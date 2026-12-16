@@ -37,7 +37,7 @@ from kiln.bambu_trays import tray_name as _bambu_tray_name
 from kiln.bambu_trays import unit_name as _bambu_unit_name
 from kiln.cli_command import kiln_command
 from kiln.plain_words import listed as _listed
-from kiln.printer_backends import need_where
+from kiln.printer_backends import as_typed, need_where
 from kiln.printer_intelligence import chamber_sensor_for_model
 from kiln.printers.bambu_hms_text import (
     device_type_from_serial,
@@ -822,7 +822,7 @@ _SD_CARD_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p", "p
 _INTERNAL_STORAGE = "internal"
 
 #: Families that print from internal storage with no storage stick, for a printer that has not said so itself.
-_INTERNAL_STORAGE_FAMILIES: frozenset[str] = frozenset({"h2c", "h2d", "h2d_pro", "h2s", "h3c", "p2s", "x2d"})
+_INTERNAL_STORAGE_FAMILIES: frozenset[str] = frozenset({"h2c", "h2d", "h2d_pro", "h2s", "h3c", "p2s", "p3c", "x2d"})
 
 #: The storage-stick states a printer reports: none inserted, inserted and working (then faulty, read-only).
 _STICK_NONE, _STICK_READY = 0, 1
@@ -855,6 +855,7 @@ _BAMBU_MODEL_FAMILIES: dict[str, str] = {
     "N9": "a2l",
     "N7": "p2s",
     "N10": "h3c",
+    "N11": "p3c",
     "O1C2": "h2c",
     "O1D": "h2d",
     "O1E": "h2d_pro",
@@ -869,6 +870,7 @@ _BAMBU_MODEL_FAMILIES: dict[str, str] = {
     "Bambu Lab P2S": "p2s",
     "Bambu Lab H2C": "h2c",
     "Bambu Lab H3C": "h3c",
+    "Bambu Lab P3C": "p3c",
     "Bambu Lab H2D": "h2d",
     "Bambu Lab H2D Pro": "h2d_pro",
     "Bambu Lab H2S": "h2s",
@@ -884,6 +886,7 @@ _BAMBU_MODEL_FAMILIES: dict[str, str] = {
     "26A": "a2l",
     "31B": "h2c",
     "32X": "h3c",
+    "331": "p3c",
     "094": "h2d",
     "239": "h2d_pro",
     "093": "h2s",
@@ -891,7 +894,7 @@ _BAMBU_MODEL_FAMILIES: dict[str, str] = {
 
 
 def model_of_serial(serial: object) -> str | None:
-    """The catalogue model a Bambu Lab serial number names, or ``None`` when its prefix is not one Kiln knows."""
+    """The catalog model a Bambu Lab serial number names, or ``None`` when its prefix is not one Kiln knows."""
     family = _BAMBU_MODEL_FAMILIES.get(str(serial or "").strip()[:3].upper())
     return f"bambu_{family}" if family else None
 
@@ -1034,6 +1037,9 @@ _RTSPS_FAMILIES: frozenset[str] = frozenset(
 
 #: Models whose camera is the port-6000 JPEG feed.
 _PORT6000_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p", "p1s"})
+
+#: Models whose maker has not said which camera they have: the printer's own report is the only word.
+_CAMERA_DOOR_UNSTATED: frozenset[str] = frozenset({"p3c"})
 
 _LIVEVIEW_OFF = (
     "This printer last said LAN Only Liveview is off, so Kiln can't read its camera. "
@@ -1396,20 +1402,20 @@ def _first_real_job_id(*candidates: Any) -> str | None:
 
 
 def _declared_model_id(printer_model: str | None) -> str:
-    """The catalogue id a declared model spells ("Bambu Lab P2S" is ``bambu_p2s``).
+    """The catalog id a declared model spells ("Bambu Lab P2S" is ``bambu_p2s``).
 
-    The camera, storage folder and AMS choices compare catalogue ids.  A
+    The camera, storage folder and AMS choices compare catalog ids.  A
     spelling Kiln cannot place stays as written, lower-cased, never guessed.
     """
     written = (printer_model or "").strip().lower()
     if not written:
         return ""
     try:
-        from kiln.printers.bed_fit import catalogue_printer_id
+        from kiln.printers.bed_fit import catalog_printer_id
 
-        return catalogue_printer_id(written, typos=False) or written
-    except Exception:  # noqa: BLE001 -- an unreadable catalogue leaves the model as written
-        logger.debug("Bambu: catalogue unreadable while reading printer_model %r", written, exc_info=True)
+        return catalog_printer_id(written, typos=False) or written
+    except Exception:  # noqa: BLE001 -- an unreadable catalog leaves the model as written
+        logger.debug("Bambu: catalog unreadable while reading printer_model %r", written, exc_info=True)
         return written
 
 
@@ -1430,7 +1436,7 @@ class BambuAdapter(PrinterAdapter):
             return None
         return True
 
-    def camera_catalogue_model(self) -> str:
+    def camera_catalog_model(self) -> str:
         """The declared model -- except for a machine that could be the X1 (see :attr:`camera_fitted_at_factory`)."""
         if self.camera_fitted_at_factory is None:
             return ""
@@ -1453,6 +1459,7 @@ class BambuAdapter(PrinterAdapter):
         tls_fingerprint: str | None = None,
         printer_model: str | None = None,
     ) -> None:
+        access_code, serial = as_typed(access_code) or "", as_typed(serial) or ""
         if not host:
             raise ValueError("host must not be empty")
         if not access_code:
@@ -1678,12 +1685,12 @@ class BambuAdapter(PrinterAdapter):
         return None, ""
 
     def _chamber_lookup_model(self) -> str | None:
-        """The catalogue id the chamber-sensor fact is looked up by."""
-        declared = getattr(self, "_printer_model", "")
-        if declared:
-            return declared
-        family = _BAMBU_MODEL_FAMILIES.get(getattr(self, "_serial", "")[:3].upper())
-        return f"bambu_{family}" if family else None
+        """The catalog id the chamber-sensor fact is looked up by."""
+        return self._known_model()
+
+    def _known_model(self) -> str | None:
+        """The model declared for this printer, else the one its serial number names."""
+        return getattr(self, "_printer_model", "") or model_of_serial(getattr(self, "_serial", ""))
 
     def _identity_families(self) -> tuple[str | None, str | None, str]:
         """``(serial_family, mqtt_family, product_name)``."""
@@ -2925,7 +2932,7 @@ class BambuAdapter(PrinterAdapter):
                 enabled=None,
                 unverified_reason=(
                     "the printer reported a nozzle clumping detection value "
-                    "Kiln does not recognise"
+                    "Kiln does not recognize"
                 ),
                 **stamps,
             )
@@ -3538,6 +3545,7 @@ class BambuAdapter(PrinterAdapter):
             TEXTURED_PLATE,
             BambuPrintSettings,
             build_bambu_3mf,
+            model_for_print_file,
             multi_nozzle_print_package,
         )
 
@@ -3585,7 +3593,7 @@ class BambuAdapter(PrinterAdapter):
             source_3mf_path=source_3mf_path,
             stl_paths=stl_paths,
             resume_mode=resume_mode,
-            printer_model=self._printer_model,
+            printer_model=model_for_print_file(self._printer_model, model_of_serial(self._serial)),
             quiet_start=quiet_start,
             lift_floor_mm=lift_floor_mm,
         )
@@ -4718,7 +4726,7 @@ class BambuAdapter(PrinterAdapter):
             with self._state_lock:
                 status = dict(self._last_status or {})
         except Exception:  # noqa: BLE001 — telemetry never blocks a wrap
-            logger.debug("AMS colour unavailable", exc_info=True)
+            logger.debug("AMS color unavailable", exc_info=True)
             return None
         if not status:
             return None
@@ -5826,7 +5834,7 @@ class BambuAdapter(PrinterAdapter):
     def _camera_family(self) -> str:
         """The model the camera transport falls back to: declared, else what the printer says it is.
 
-        A declaration names a model only when it is a catalogue id; one Kiln
+        A declaration names a model only when it is a catalog id; one Kiln
         cannot place gives way to the printer's own serial and report.
         """
         declared = self._family() if self._printer_model.startswith("bambu_") else ""

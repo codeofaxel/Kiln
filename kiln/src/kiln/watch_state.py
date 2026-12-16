@@ -180,9 +180,9 @@ def _camera_state(adapter: Any) -> dict[str, Any]:
     registered = getattr(adapter, "external_camera", None)
     if registered is not None:
         return {"readable": True, "source": "registered"}
-    own = bool(getattr(getattr(adapter, "capabilities", None), "can_snapshot", False))
+    # No camera of the person's is registered, so a camera Kiln can read is the printer's own.
     readable = adapter_has_camera(adapter)
-    return {"readable": readable, "source": "printer" if readable and own else None}
+    return {"readable": readable, "source": "printer" if readable else None}
 
 
 def _stall_threshold_seconds() -> float:
@@ -281,7 +281,7 @@ def _attach_fault_banner(inner: Any, ctx: Any, name: str | None) -> None:
     MCP gives a server no way to push a message into the model's context;
     the only channel is the results of the calls the agent makes.  So the
     banner rides EVERY result while a watched printer is faulted -- the
-    agent polling ``ams_status`` for a colour change sees it there, on the
+    agent polling ``ams_status`` for a color change sees it there, on the
     call it is actually making, instead of on the one it did not think to
     make.  It rides twice: as ``printer_fault`` in the structured content
     for a host that renders that, and as a text block for a host that

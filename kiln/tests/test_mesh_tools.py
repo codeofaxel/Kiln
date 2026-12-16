@@ -308,7 +308,7 @@ class TestCenterModelOnBed:
     @patch("kiln.generation.validation.center_on_bed")
     def test_printer_id_resolves_bed_size(self, mock_center, _auth, mesh_tools) -> None:
         # Named by its display name; a synthetic printer the session holds
-        # (a 350 x 350 bed).  A real printer's bed is its catalogue record,
+        # (a 350 x 350 bed).  A real printer's bed is its catalog record,
         # which public CI does not hold.
         mock_center.return_value = {"translation_mm": {"x": 175, "y": 175, "z": 0}}
         result = mesh_tools["center_model_on_bed"](
@@ -1138,7 +1138,7 @@ class TestAnalyzeMeshGeometryHonesty:
     ):
         """This tool never answers a .step by telling the user to convert it
         themselves: it goes through the shared mesh-input door.  Volume,
-        area, centre of mass and overhangs are all questions about the
+        area, center of mass and overhangs are all questions about the
         SHAPE, and a tessellation answers every one of them.
         """
         import inspect

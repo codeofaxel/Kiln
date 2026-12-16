@@ -40,7 +40,7 @@ _RECORDS = {
 }
 _LINE = (
     "Your Invented Two has two nozzles. Kiln uses both once Bambu Studio is installed (free). "
-    "Until then, multi-colour prints use one nozzle with filament swaps. Get it from "
+    "Until then, multi-color prints use one nozzle with filament swaps. Get it from "
     "bambulab.com/download/studio."
 )
 
@@ -53,7 +53,7 @@ def _served(spelling: str, block: str):
 @pytest.fixture
 def served(tmp_path, monkeypatch):
     """The invented records served, nothing installed, what was said kept in the test's own file."""
-    monkeypatch.setattr("kiln.printer_intelligence.catalogue_block", _served)
+    monkeypatch.setattr("kiln.printer_intelligence.catalog_block", _served)
     monkeypatch.setattr(maker_slicer_notes, "store_path", lambda: tmp_path / "notes.json")
     monkeypatch.setattr(maker_slicer_notes, "_hosted", lambda: False)
     monkeypatch.setattr(maker_slicer, "_brew_command", lambda *_a, **_k: None)
@@ -305,11 +305,11 @@ class TestEveryDoorCarriesTheLine:
             {"id": 2, "fitted": True, "diameter_mm": None, "material": None},
         ])]
 
-    def test_the_print_approval_says_one_colour(self, monkeypatch):
+    def test_the_print_approval_says_one_color(self, monkeypatch):
         from tests.test_the_user_is_actually_asked import _ask
 
-        kept = {"colours_flattened": True, "colours": "one colour", "because": "Invented Two's two-nozzle and "
-                "multi-colour slicing needs Bambu Studio"}
+        kept = {"colours_flattened": True, "colours": "one color", "because": "Invented Two's two-nozzle and "
+                "multi-color slicing needs Bambu Studio"}
         asked: list = []
 
         def resolve(file_name, *, local_paths=()):
@@ -320,18 +320,18 @@ class TestEveryDoorCarriesTheLine:
         _ask(monkeypatch, "accept")
         # A record kept before it named the slicer is said from the slicer
         # its reason names, in the one wording the account's card uses too.
-        assert "  Colours: One colour: Bambu Studio isn't installed on the computer slicing this print." in (
+        assert "  Colors: One color: Bambu Studio isn't installed on the computer slicing this print." in (
             _ask.last_message.splitlines()
         )
         assert asked == ["benchy.3mf"]
         kept["maker_slicer"] = {"name": "Bambu Studio", "need": "install", "floor": ""}
         _ask(monkeypatch, "accept")
-        assert "  Colours: One colour: Bambu Studio isn't installed on the computer slicing this print." in (
+        assert "  Colors: One color: Bambu Studio isn't installed on the computer slicing this print." in (
             _ask.last_message.splitlines()
         )
         monkeypatch.setattr("kiln.print_lineage.resolve", lambda file_name, *, local_paths=(): {"part": "unknown"})
         _ask(monkeypatch, "accept")
-        assert "Colours:" not in _ask.last_message
+        assert "Colors:" not in _ask.last_message
 
     def test_the_checkup(self, monkeypatch, tmp_path):
         from kiln.cli.main import cli

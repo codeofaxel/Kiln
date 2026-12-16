@@ -396,8 +396,8 @@ def assess_food_safety(material: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _normalise(material: str) -> str:
-    """Normalise material name for lookup (uppercase, strip whitespace)."""
+def _normalize(material: str) -> str:
+    """Normalize material name for lookup (uppercase, strip whitespace)."""
     return material.strip().upper()
 
 
@@ -466,7 +466,7 @@ _CONSERVATIVE_PURGE_MM3 = 800
 #: Purge (mm³) between two colors of one material when Kiln's check gave no
 #: figure for them: the default a slicer's own project carries for a change
 #: of filament, never a judged one.
-_COLOUR_CHANGE_PURGE_MM3 = 280
+_COLOR_CHANGE_PURGE_MM3 = 280
 
 
 def nozzle_range(material: str) -> tuple[str, float, float] | None:
@@ -562,7 +562,7 @@ def check_material_compatibility(materials: list[str]) -> dict[str, Any]:
         missing and how to get it, with ``why`` / ``why_code`` /
         ``why_detail`` beside it.
     """
-    clean = [_normalise(m) for m in materials if m and m.strip()]
+    clean = [_normalize(m) for m in materials if m and m.strip()]
     if not clean:
         return {"safe": True, "level": "ok", "pairs": [], "hardware_warnings": [],
                 "purge_matrix": [], "message": "No materials specified."}
@@ -700,7 +700,7 @@ def _basic_mix_check(clean: list[str], miss: Any) -> dict[str, Any]:
     ventilation (:func:`needs_ventilation`), and a warning per other pair
     from :func:`basic_pair_finding`.  The same material in two slots is
     ``"ok"`` with a slicer's default purge between its colors
-    (:data:`_COLOUR_CHANGE_PURGE_MM3`).  With one material loaded there is
+    (:data:`_COLOR_CHANGE_PURGE_MM3`).  With one material loaded there is
     no pair of different materials, and ``caution`` speaks of its hardware
     alone."""
     from kiln.catalog_keys import same_material_spelling
@@ -735,9 +735,9 @@ def _basic_mix_check(clean: list[str], miss: Any) -> dict[str, Any]:
                 entry = {
                     "level": "ok",
                     "warning": basic_pair_finding(clean[i], clean[j])[0]
-                    + " The purge between its colours was not judged.",
+                    + " The purge between its colors was not judged.",
                     "mitigations": [],
-                    "purge_volume_mm3": _COLOUR_CHANGE_PURGE_MM3,
+                    "purge_volume_mm3": _COLOR_CHANGE_PURGE_MM3,
                 }
             else:
                 entry = {
@@ -769,7 +769,7 @@ def _basic_mix_check(clean: list[str], miss: Any) -> dict[str, Any]:
             elif refused is not None:
                 row.append(float(refused["purge_volume_mm3"]))
             elif same_material_spelling(clean[i], clean[j]):
-                row.append(float(_COLOUR_CHANGE_PURGE_MM3))
+                row.append(float(_COLOR_CHANGE_PURGE_MM3))
             else:
                 row.append(float(_CONSERVATIVE_PURGE_MM3))
         purge_matrix.append(row)
@@ -800,7 +800,7 @@ def _basic_mix_check(clean: list[str], miss: Any) -> dict[str, Any]:
             cannot="check what hardware this material needs",
             wont=(
                 "warned only from the material's name and the catalog on this computer"
-                + (", and set a slicer's default purge between its colours" if n > 1 else "")
+                + (", and set a slicer's default purge between its colors" if n > 1 else "")
             ),
             then=then,
         )
@@ -811,7 +811,7 @@ def _basic_mix_check(clean: list[str], miss: Any) -> dict[str, Any]:
                 f"set the conservative purge of {_CONSERVATIVE_PURGE_MM3} mm³ a change between different materials"
             )
         if any(p["level"] == "ok" for p in pairs):
-            did.append("set a slicer's default purge between colours of one material")
+            did.append("set a slicer's default purge between colors of one material")
         caution = sentence(
             miss,
             feature="multi-material check",
@@ -882,10 +882,10 @@ def is_abrasive_filament(material: str) -> bool:
     filled-filament market moves faster than any fixed list, and a lookup
     miss must not read as "not abrasive".  Errs toward warning: a needless
     caution costs a moment, a missed one costs a nozzle.  An underscore is
-    a word break, so a catalogue id (``wood_pla``) reads as the name it
+    a word break, so a catalog id (``wood_pla``) reads as the name it
     stands for.
     """
-    name = _normalise(material).replace("_", " ")
+    name = _normalize(material).replace("_", " ")
     if not name:
         return False
     if any(re.search(p, name) for p in _ABRASIVE_FILL_PATTERNS):
@@ -968,7 +968,7 @@ def build_bambu_flush_matrix(
     purge: dict[frozenset, Any] = {}
     for pair in check.get("pairs") or []:
         if isinstance(pair, dict):
-            key = frozenset({_normalise(str(pair.get("material_a") or "")), _normalise(str(pair.get("material_b") or ""))})
+            key = frozenset({_normalize(str(pair.get("material_a") or "")), _normalize(str(pair.get("material_b") or ""))})
             purge[key] = pair.get("purge_volume_mm3")
     values: list[str] = []
     for i in range(n_slots):
@@ -976,7 +976,7 @@ def build_bambu_flush_matrix(
             if i == j:
                 values.append("0")
             elif padded[i] and padded[j]:
-                vol = purge.get(frozenset({_normalise(padded[i]), _normalise(padded[j])}))
+                vol = purge.get(frozenset({_normalize(padded[i]), _normalize(padded[j])}))
                 ok = isinstance(vol, (int, float)) and not isinstance(vol, bool)
                 values.append(str(int(vol)) if ok else str(_CONSERVATIVE_PURGE_MM3))
             else:

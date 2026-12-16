@@ -20,8 +20,8 @@ user-owned endpoint nothing in Kiln can read back, so flagging paid
 callers incomplete over it would be a false alarm — and false alarms
 teach callers to ignore the flag.
 
-These tests pin behaviour, not wording, except where a sentence IS the
-behaviour (the machine boundary, the page total).
+These tests pin behavior, not wording, except where a sentence IS the
+behavior (the machine boundary, the page total).
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ import pytest
 from kiln.queue import JobStatus, PrintQueue
 
 # ---------------------------------------------------------------------------
-# Tier fixtures — a licence shim exists only in a process that has kiln-pro
+# Tier fixtures — a license shim exists only in a process that has kiln-pro
 # ---------------------------------------------------------------------------
 
 

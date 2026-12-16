@@ -5,8 +5,8 @@ Contract
 :func:`outlines_by_height` splits the part's height into equal bands, from
 its lowest point to its highest, and returns for each band the closed
 outlines the part has there, each with its section properties: its area,
-the length of its edge, its box, its centre, and the smallest and largest
-second moment of its area about that centre.  Each band is cut at three
+the length of its edge, its box, its center, and the smallest and largest
+second moment of its area about that center.  Each band is cut at three
 evenly spaced heights, and each outline is reported as its weakest cut (the
 smallest second moment), so a short neck inside a band is not missed.
 
@@ -31,7 +31,7 @@ smallest second moment), so a short neck inside a band is not missed.
 * ``read`` is false, with ``reason``, when no band of the part produced any
   outline.
 
-Heights are millimetres up from the part's lowest point, as the file has
+Heights are millimeters up from the part's lowest point, as the file has
 it.  Nothing is judged here and nothing is kept.
 """
 
@@ -72,7 +72,7 @@ _DOUBT = 0.25
 _GRID_SHIFTS = ((0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (0.5, 0.5))
 _CELL_LIMIT = 2**30 - 1
 # Columns of an outline row.
-_AREA, _LENGTH, _BOX, _CENTRE, _MOMENT_MIN, _MOMENT_MAX = 0, 1, slice(2, 6), slice(6, 8), 8, 9
+_AREA, _LENGTH, _BOX, _CENTER, _MOMENT_MIN, _MOMENT_MAX = 0, 1, slice(2, 6), slice(6, 8), 8, 9
 _ROW = 10
 
 
@@ -474,7 +474,7 @@ def _outline(row: Any) -> dict[str, Any]:
         "area_mm2": round(float(row[_AREA]), 3),
         "length_mm": round(float(row[_LENGTH]), 3),
         "box": [round(float(v), 3) for v in row[_BOX]],
-        "centre": [round(float(v), 3) for v in row[_CENTRE]],
+        "centre": [round(float(v), 3) for v in row[_CENTER]],  # spelling-ok: wire key
         "moment_min_mm4": round(float(row[_MOMENT_MIN]), 3),
         "moment_max_mm4": round(float(row[_MOMENT_MAX]), 3),
     }
@@ -580,7 +580,7 @@ def outlines_by_height(path: str, *, levels: int = MAX_LEVELS) -> dict[str, Any]
         wide, deep = np.ptp(triangles[:, :, :2].reshape(-1, 2), axis=0)
         part["reason"] = (
             f"nothing in this part is large enough to read: it measures {height:.3g} mm tall and "
-            f"{max(wide, deep):.3g} mm across, the size a part has when its file was saved in metres"
+            f"{max(wide, deep):.3g} mm across, the size a part has when its file was saved in meters"
             if wide * deep < MIN_AREA_MM2 else
             "no closed outline could be read from this file's surface at any height"
         )

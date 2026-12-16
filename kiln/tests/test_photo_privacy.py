@@ -114,9 +114,13 @@ def test_text_notes_and_a_second_picture_after_the_end_are_gone():
     assert clean == png
 
 
-def test_a_broken_picture_is_left_as_it_is():
+def test_a_broken_picture_is_never_handed_back():
+    """A picture whose sections cannot be followed may hold a location
+    nobody can find, so it is refused, never passed on as it is."""
     jpeg = _phone_photo("JPEG")
-    assert photo_privacy.without_hidden_details(jpeg[:40]) == jpeg[:40]
+    with pytest.raises(photo_privacy.PictureNotCleaned):
+        photo_privacy.without_hidden_details(jpeg[:40])
+    # A WebP header with nothing after it holds nothing hidden.
     assert photo_privacy.without_hidden_details(b"RIFF\x04\x00\x00\x00WEBP") == b"RIFF\x04\x00\x00\x00WEBP"
 
 

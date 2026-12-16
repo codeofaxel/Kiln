@@ -135,6 +135,10 @@ _CALLER_DECIDES = {
     # get_post_processing_guide for (True) and the strengthening tips the
     # diagnostic fetches on its own (False).
     "_pro_finishing_bridge": "asked_by_user",
+    # The spool swap bridge carries a slice the person asked to swap spools
+    # in (True) and the plan a one-color slice for a one-spool printer
+    # fetches on its own (False).
+    "_pro_color_swap_bridge": "asked_by_person",
 }
 
 #: Bridges with more than one served call where the calls answer differently,

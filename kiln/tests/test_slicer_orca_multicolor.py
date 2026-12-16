@@ -341,12 +341,25 @@ class TestDetectionForSlicing:
         assert evidence is not None
         assert evidence["filament_slots_needed"] == 3
 
-    def test_colors_fall_back_past_the_palette(self, tmp_path):
+    def test_a_slot_past_the_palette_is_not_given_a_color(self, tmp_path):
+        """A slot the file states no color for gets none here: never a
+        stand-in passed off as the file's (the slice draws it in a plain
+        placeholder and says so)."""
+        from kiln.multicolor_3mf import NOT_STATED, slot_colors
+
         evidence = detect_3mf_multicolor(_painted_3mf(tmp_path))
         colors = multicolor_filament_colors(evidence, 5)
         assert colors[:3] == _COLORS
-        assert len(colors) == 5
-        assert all(re.fullmatch(r"#[0-9A-F]{6}", c) for c in colors[3:])
+        assert colors[3:] == [None, None]
+        assert [where for _, where in slot_colors(evidence, 5)][3:] == [NOT_STATED, NOT_STATED]
+
+    def test_a_slot_the_file_leaves_takes_the_color_loaded(self, tmp_path):
+        from kiln.multicolor_3mf import FROM_FILE, FROM_LOADED, slot_colors
+
+        evidence = {**detect_3mf_multicolor(_painted_3mf(tmp_path)), "loaded_colors": [None, None, None, "#123456"]}
+        pairs = slot_colors(evidence, 4)
+        assert pairs[:3] == [(c, FROM_FILE) for c in _COLORS]
+        assert pairs[3] == ("#123456", FROM_LOADED)
 
 
 # ---------------------------------------------------------------------------
@@ -540,7 +553,7 @@ class TestPrusaAutoSwitch:
         # never re-scans the archive to learn what slice_file already knew.
         assert seen["multicolor"]["filament_slots_needed"] == 3
 
-    def test_explicit_slicer_path_is_honoured(self, tmp_path):
+    def test_explicit_slicer_path_is_honored(self, tmp_path):
         """An explicit slicer_path is the user's choice: no switch, even
         for a painted file with an Orca installed."""
         threemf = _painted_3mf(tmp_path)
@@ -710,7 +723,7 @@ class TestRealOrcaMulticolor:
     refusal of an off-bed plate is pinned in ``test_slicer_refusals.py``.
     """
 
-    #: The bed centre of the A1 the bundled profile is for, less half a part.
+    #: The bed center of the A1 the bundled profile is for, less half a part.
     _MID_BED = (113.0, 113.0)
 
     def test_painted_3mf_keeps_all_colors(self, tmp_path):
@@ -867,7 +880,7 @@ class TestTheOpeningFilamentIsStated:
         """The mark's filament is loaded before the first layer and the
         part's after it; unstated, the package loads neither."""
         from kiln.gcode import state_first_filament
-        from kiln.printers.bambu_3mf import KILN_COLOUR_CHANGE_NOTE, _reset_cache, build_bambu_3mf
+        from kiln.printers.bambu_3mf import KILN_COLOR_CHANGE_NOTE, _reset_cache, build_bambu_3mf
 
         def loads(body: str) -> list[str]:
             _reset_cache()
@@ -876,7 +889,7 @@ class TestTheOpeningFilamentIsStated:
             with zipfile.ZipFile(out) as zf:
                 plate = zf.read("Metadata/plate_1.gcode").decode(errors="replace")
             _reset_cache()
-            return [ln.split()[1] for ln in plate.splitlines() if KILN_COLOUR_CHANGE_NOTE in ln]
+            return [ln.split()[1] for ln in plate.splitlines() if KILN_COLOR_CHANGE_NOTE in ln]
 
         path = tmp_path / "plate.gcode"
         path.write_text(_opens_with(";VT1 H-1"))

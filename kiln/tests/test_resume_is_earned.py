@@ -1,7 +1,7 @@
 """A resume is offered only where Kiln has reason to, and the plate question
 lands at the pre-flight, before anyone presses start.
 
-* The wire carries the printer's catalogue model word and the person's two
+* The wire carries the printer's catalog model word and the person's two
   answers about the resume beside the failure's facts, and never the
   printer's name.
 * A plan that arrives with ``not_offered`` keeps it, so the person hears

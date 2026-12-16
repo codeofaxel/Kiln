@@ -59,7 +59,7 @@ def serving_account(read: Callable[[], dict[str, Any]]) -> Iterator[None]:
     finally:
         _account.reset(token)
 
-#: Beds a stated size may have, each side in millimetres.
+#: Beds a stated size may have, each side in millimeters.
 _SIDE_MM = (10.0, 5000.0)
 
 
@@ -74,9 +74,9 @@ def _bed(value: Any) -> tuple[float, float, float] | None:
 
 
 def _row_of(model: Any) -> str | None:
-    from kiln.printers.bed_fit import catalogue_printer_id
+    from kiln.printers.bed_fit import catalog_printer_id
 
-    return catalogue_printer_id(str(model or ""), typos=False) if model else None
+    return catalog_printer_id(str(model or ""), typos=False) if model else None
 
 
 def _from(entry: Any, row: str) -> tuple[tuple[float, float, float], str, str] | None:

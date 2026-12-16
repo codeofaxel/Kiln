@@ -9,7 +9,7 @@ reads as a rendering bug rather than a missing font.
 
 So these are not "does the resolver work" tests.  They are drift pins:
 each caller is checked by *emptying the shared list* (or spying on the
-shared function) and asserting the caller's own behaviour changes.  A
+shared function) and asserting the caller's own behavior changes.  A
 module that regrows a private list keeps rendering exactly as before,
 and that is precisely what fails here.
 """
@@ -87,7 +87,7 @@ def fake_renders(tmp_path, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.parametrize("bold", [False, True])
-def test_find_font_skips_what_will_not_open_and_honours_order(
+def test_find_font_skips_what_will_not_open_and_honors_order(
     bold: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A real face at the asked size, taken from the shared list in order."""
@@ -243,7 +243,7 @@ def test_plate_stamp_is_skipped_rather_than_drawn_in_the_fallback_face(
     if _first_openable(_fonts._CANDIDATES_BOLD) is None:
         pytest.skip("host has no bold face; the stamp is skipped either way")
 
-    # The stamp is warm ink on a cool grey plate (the stand-in recipe keeps
+    # The stamp is warm ink on a cool gray plate (the stand-in recipe keeps
     # that much of the real one's shape), so "red above blue" finds it
     # without pinning the composited value.
     look = _stand_in_look(monkeypatch, tmp_path)

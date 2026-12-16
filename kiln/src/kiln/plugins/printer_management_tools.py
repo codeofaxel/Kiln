@@ -64,9 +64,15 @@ class _PrinterManagementToolsPlugin:
         def discover_printers(timeout: float = 5.0) -> dict:
             """Scan the local network for 3D printers.
 
-            Uses mDNS/Bonjour and HTTP subnet probing to find OctoPrint,
-            Moonraker/Creality, Bambu Lab, Elegoo, and Prusa printers on
-            the local network.
+            Finds OctoPrint, Moonraker/Creality, Bambu Lab, Elegoo, Prusa
+            and Duet printers on the local network.
+
+            A scan that finds nothing says so in ``message``, lists what
+            each search did in ``searched`` and says what to do in ``next``:
+            read those to the person as written.  A printer the network
+            hides can still be added by its address with
+            ``register_printer``.  When printers were found and part of the
+            search could not run, ``could_not_search`` says which part.
 
             Args:
                 timeout: Maximum scan duration in seconds (default 5).
@@ -80,14 +86,19 @@ class _PrinterManagementToolsPlugin:
             first (``first``).  Ask for exactly those, in plain words, then
             add the printer with ``register_printer``.  ``suggested_name``
             is a name for it with no address or serial in it; propose that
-            name, and use the person's own name when they give one.
+            name, and use the person's own name when they give one.  A
+            printer carrying ``unconfirmed`` was found only by the port it
+            answers on: say that line, and let the person confirm it is
+            theirs before setting it up.
             """
             try:
                 from kiln.discovery import discover_printers as _discover
+                from kiln.discovery import nothing_found, unconfirmed_note
                 from kiln.printer_backends import connection_guide
                 from kiln.printer_names import discovered_name
 
-                results = _discover(timeout=timeout)
+                searches: list[dict[str, Any]] = []
+                results = _discover(timeout=timeout, report=searches)
                 printers = []
                 for found in results:
                     entry = found.to_dict()
@@ -98,13 +109,22 @@ class _PrinterManagementToolsPlugin:
                         found={"host": found.host, "serial": found.serial},
                         discovered=True,
                     )
+                    note = unconfirmed_note(found)
+                    if note:
+                        entry["unconfirmed"] = note
                     printers.append(entry)
-                return {
-                    "success": True,
-                    "printers": printers,
-                    "count": len(results),
-                    "message": f"Found {len(results)} printer(s) on the network.",
-                }
+                reply: dict[str, Any] = {"success": True, "printers": printers, "count": len(results)}
+                if not results:
+                    reply.update(nothing_found(searches))
+                    return reply
+                reply["message"] = (
+                    "Found 1 printer on this network." if len(results) == 1
+                    else f"Found {len(results)} printers on this network."
+                )
+                missed = [str(row["said"]) for row in searches if not row.get("ran") and row.get("said")]
+                if missed:
+                    reply["could_not_search"] = missed
+                return reply
             except Exception as exc:
                 _logger.exception("Unexpected error in discover_printers")
                 return _srv._error_dict(
@@ -464,8 +484,10 @@ class _PrinterManagementToolsPlugin:
             """Tell Kiln a printer needs repair, or that you have repaired it.
 
             Kiln judges a printer by its own prints.  Mark it ``needed`` when
-            you are taking it out of service: routing stops choosing it, and
-            a print you start on it yourself still runs, with a warning.
+            you are taking it out of service: Kiln starts no queued job,
+            standing-window or always-allow print on it, a new job for it is
+            not queued, and routing stops choosing it.  A print you start on
+            it yourself still runs, with a warning.
             Mark it ``done`` once it is fixed: from that moment it is judged
             by what it prints next, and its earlier prints stop counting
             against it.  Nothing is deleted, and the record stays yours.

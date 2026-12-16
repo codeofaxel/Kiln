@@ -321,12 +321,12 @@ def test_compose_color_hex_in_settings(stl_a: Path, tmp_path: Path):
 def test_compose_material_in_settings(stl_a: Path, tmp_path: Path):
     out = str(tmp_path / "out.3mf")
     compose_multicolor_3mf(
-        [ColorPart(stl_path=str(stl_a), extruder=1, material="PLA Grey")],
+        [ColorPart(stl_path=str(stl_a), extruder=1, material="PLA Gray")],
         output_path=out,
     )
     with zipfile.ZipFile(out) as zf:
         cfg = zf.read("Metadata/model_settings.config").decode()
-    assert "PLA Grey" in cfg
+    assert "PLA Gray" in cfg
 
 
 # ---------------------------------------------------------------------------
@@ -768,8 +768,8 @@ def test_compose_invalid_color_hint_is_not_a_color_claim(stl_a: Path, tmp_path: 
 def test_compose_accepts_css_shorthand_hex(stl_a: Path, stl_b: Path, tmp_path: Path):
     """``#F00`` is a color claim.  Under a six/eight-digit-only parse it
     fails, and a rejected hint is SILENT — the colorgroup is omitted while
-    the tool still returns success, still summarises the requested colors
-    and still maps AMS slots, so the file comes out grey with nothing
+    the tool still returns success, still summarizes the requested colors
+    and still maps AMS slots, so the file comes out gray with nothing
     telling the user why."""
     out = tmp_path / "out.3mf"
     compose_multicolor_3mf(
@@ -814,7 +814,7 @@ def test_spec_colors_survive_without_the_sidecar(stl_a: Path, stl_b: Path, tmp_p
 
 def test_thumbnail_is_the_colored_render(stl_a: Path, stl_b: Path, tmp_path: Path):
     """The embedded plate_1.png shows the parts in their real colors —
-    a grey thumbnail undersells a multicolor print on every slicer LCD."""
+    a gray thumbnail undersells a multicolor print on every slicer LCD."""
     Image = pytest.importorskip("PIL.Image", reason="colored renderer needs PIL")
 
     out = tmp_path / "out.3mf"
@@ -834,7 +834,7 @@ def test_thumbnail_is_the_colored_render(stl_a: Path, stl_b: Path, tmp_path: Pat
     reddish = sum(1 for r, g, b in pixels if r > 140 and g < 90 and b < 90)
     bluish = sum(1 for r, g, b in pixels if b > 140 and r < 90 and g < 110)
     assert reddish > 0 and bluish > 0, (
-        "the embedded thumbnail carries neither part color — it regressed to grey"
+        "the embedded thumbnail carries neither part color — it regressed to gray"
     )
 
 
@@ -1015,7 +1015,7 @@ class TestComposePainted:
             _cube_soup(), ["#F72323"], output_path=str(tmp_path / "y.3mf"),
         )
         assert result["success"] is False
-        assert "one colour per triangle" in result["error"]
+        assert "one color per triangle" in result["error"]
 
     def test_thumbnail_is_embedded(self, tmp_path: Path):
         pytest.importorskip("PIL.Image", reason="colored renderer needs PIL")
@@ -1542,18 +1542,18 @@ def test_compose_single_extruder_has_no_slicer_note(stl_a: Path, tmp_path: Path)
 
 
 # ---------------------------------------------------------------------------
-# Duplicate part names — colour is addressed per object BY NAME downstream
+# Duplicate part names — color is addressed per object BY NAME downstream
 # ---------------------------------------------------------------------------
 
 
-def test_compose_keeps_colours_when_two_parts_share_a_name(
+def test_compose_keeps_colors_when_two_parts_share_a_name(
     stl_a: Path, stl_b: Path, tmp_path: Path
 ):
     """Two parts called "body" is an ordinary thing for a caller to ask for.
 
-    Left duplicated, the name makes every colour in the file unattributable —
+    Left duplicated, the name makes every color in the file unattributable —
     Kiln's own parser declines to guess which part is which and the preview
-    goes grey, so the composer makes the names unique on the way out.
+    goes gray, so the composer makes the names unique on the way out.
     """
     from kiln.threemf_parser import object_display_colors
 

@@ -75,7 +75,7 @@ def _make_feedback(
 
 
 class TestOperatorProfile:
-    """OperatorProfile computed properties and serialisation."""
+    """OperatorProfile computed properties and serialization."""
 
     def test_success_rate_no_orders(self):
         profile = OperatorProfile(operator_id="op-1", display_name="Test")
@@ -199,7 +199,7 @@ class TestOperatorProfile:
 
 
 class TestOrderFeedback:
-    """OrderFeedback serialisation."""
+    """OrderFeedback serialization."""
 
     def test_to_dict(self):
         fb = _make_feedback(comment="Great!")
@@ -216,7 +216,7 @@ class TestOrderFeedback:
 
 
 class TestReputationEvent:
-    """ReputationEvent serialisation and valid types."""
+    """ReputationEvent serialization and valid types."""
 
     def test_to_dict(self):
         event = ReputationEvent(

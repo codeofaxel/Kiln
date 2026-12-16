@@ -49,7 +49,7 @@ class ModelCacheEntry:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to a plain dict suitable for JSON output."""
+        """Serialize to a plain dict suitable for JSON output."""
         d = asdict(self)
         return d
 

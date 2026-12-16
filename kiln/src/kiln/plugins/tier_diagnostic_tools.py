@@ -75,7 +75,7 @@ def _walk_resolution_chain() -> dict[str, Any]:
         })
 
         # Step 2: OAuth session (kiln signin).  The file the session resolver
-        # and the licence reader both read, and the resolver's verdict on it:
+        # and the license reader both read, and the resolver's verdict on it:
         # a session this machine can no longer renew changes what the tier
         # below is good for, and the answer has to say so.
         from kiln.auth_session import _tokens_path, resolve_session_bearer

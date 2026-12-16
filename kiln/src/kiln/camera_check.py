@@ -545,7 +545,8 @@ def camera_setup_line(adapter: Any, *, door: str) -> tuple[CameraHandshake | Non
     the door shows nothing.
     """
     handshake, line = _handshake_line(adapter, door=door)
-    return handshake, join_camera_lines(line, _addon_line(adapter, door=door))
+    beside = _beside_line(adapter, handshake, door=door)
+    return handshake, join_camera_lines(beside or line, _addon_line(adapter, door=door))
 
 
 def _handshake_line(adapter: Any, *, door: str) -> tuple[CameraHandshake | None, str]:
@@ -560,6 +561,27 @@ def _handshake_line(adapter: Any, *, door: str) -> tuple[CameraHandshake | None,
     if not isinstance(handshake, CameraHandshake):
         return None, ""
     return handshake, describe_handshake(handshake, door=door)
+
+
+def _beside_line(adapter: Any, handshake: CameraHandshake | None, *, door: str) -> str:
+    """The camera line for a printer whose camera is a device of its own that Kiln has not been given, or ``""``.
+
+    Asks Kiln's servers about the printer's model once, at setup, and keeps
+    the answer.  Said in place of the handshake's line only when no camera
+    answered; never a reason a setup fails.
+    """
+    if handshake is not None and (handshake.answered is True or handshake.where == "external"):
+        return ""
+    try:
+        from kiln import camera_find
+
+        if camera_find.route_for(adapter) is None:
+            return ""
+        said = camera_find.pointer(adapter, door=door)
+    except Exception:  # noqa: BLE001 -- setup has already succeeded; a camera line must not undo it
+        logger.debug("camera pointer skipped during setup", exc_info=True)
+        return ""
+    return f"{_CAMERA_LABEL}{said}" if said else ""
 
 
 def _addon_line(adapter: Any, *, door: str) -> str:

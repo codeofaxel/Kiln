@@ -50,7 +50,7 @@ class TestTheWord:
 
     def test_a_license_key_in_the_environment_is_not_read(self, home, monkeypatch):
         """There are no license keys: the sign-in alone says the state."""
-        monkeypatch.setenv("KILN_LICENSE_KEY", "kiln-licence-xyz")
+        monkeypatch.setenv("KILN_LICENSE_KEY", "kiln-license-xyz")
         assert heartbeat._account_state() == "signed_out"
         _write(home, {"access_token": "a", "refresh_token": "r"})
         assert heartbeat._account_state() == "signed_in"

@@ -683,7 +683,7 @@ def material_list() -> dict[str, Any]:
     category, and one sentence saying why and what fixes it."""
     from kiln import _pro_routing_bridge
 
-    materials, miss = _pro_routing_bridge.catalogue()
+    materials, miss = _pro_routing_bridge.catalog()
     if materials is not None:
         return {"success": True, "materials": materials, "count": len(materials)}
     return basic_material_list(miss or Miss("unanswered"))
@@ -691,7 +691,7 @@ def material_list() -> dict[str, Any]:
 
 def basic_material_list(miss: Miss) -> dict[str, Any]:
     """The plastics a basic pick lists (the nozzle temperature table Kiln
-    ships with), by name and category only, as the material catalogue Kiln
+    ships with), by name and category only, as the material catalog Kiln
     ships with names them."""
     from kiln import served_answer
     from kiln._pro_routing_bridge import FEATURE
@@ -711,7 +711,7 @@ def basic_material_list(miss: Miss) -> dict[str, Any]:
                     "display_name": profiles[key].display_name,
                     "category": profiles[key].category,
                 })
-    except Exception:  # noqa: BLE001 -- an unreadable catalogue lists nothing, and says why
+    except Exception:  # noqa: BLE001 -- an unreadable catalog lists nothing, and says why
         logger.debug("material names unreadable", exc_info=True)
     note = served_answer.sentence(
         miss,

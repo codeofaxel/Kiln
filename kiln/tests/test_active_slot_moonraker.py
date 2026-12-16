@@ -152,7 +152,7 @@ class TestGenericUnit:
         (reading,) = _drive(_adapter(), _Backend(objects, payload))
         assert reading == ActiveSlotReading(slot="3", source="moonraker:ace", verified=False)
 
-    def test_flags_are_skipped_in_favour_of_an_id(self) -> None:
+    def test_flags_are_skipped_in_favor_of_an_id(self) -> None:
         objects = {"result": {"objects": ["ace"]}}
         (reading,) = _drive(_adapter(), _Backend(objects, _query(ace={"gate": True, "slot": 4})))
         assert reading is not None and reading.slot == "4"

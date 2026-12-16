@@ -17,7 +17,7 @@ persists the rotated pair atomically.  Callers get an explicit state:
     ``needs_signin``  the refresh token was rejected — the session is
                       revoked or too stale to save.  ``token`` is empty
                       and ``detail`` carries the re-signin instruction.
-                      Persisted, and honoured before the clock: a revoked
+                      Persisted, and honored before the clock: a revoked
                       session's access token can read valid for an hour.
     ``signed_out``    no session file / no access token at all.
 
@@ -464,14 +464,14 @@ def _rejected_verdict(stored: dict) -> SessionBearer | None:
 
     A refresh the server REJECTED is a settled verdict, not a retriable
     condition — the rejection handler strips the dead refresh token and
-    stamps the file, and every resolve honours the stamp so no later
+    stamps the file, and every resolve honors the stamp so no later
     caller re-pays the doomed exchange.  Without it, every long-lived
     caller (the bridge daemon resolves the bearer on every reconnect)
     re-POSTs the same dead token indefinitely, 401 after 401.
     Only a fresh ``kiln signin`` / ``kiln pair`` — which writes a new
     token file with no stamp — clears it.
 
-    Honoured BEFORE the clock is consulted: the access token beside the
+    Honored BEFORE the clock is consulted: the access token beside the
     stamp may read valid for up to an hour, and the server refuses it on
     every use regardless (a session terminated server-side keeps a JWT
     that says ``exp`` in the future).  Judged by the clock alone, that
@@ -520,8 +520,8 @@ def session_rejected(stored: dict | None = None) -> bool:
     The persisted ``needs_signin`` verdict, read from the file alone: no
     clock, no network.  Not "offline" and not "near expiry", both of which
     a refresh can still fix; this is the state only a new sign-in clears.
-    What a sign-in GRANTS is decided elsewhere (the licence manager reads
-    this, and stops honouring a paid tier cached by a session that ended).
+    What a sign-in GRANTS is decided elsewhere (the license manager reads
+    this, and stops honoring a paid tier cached by a session that ended).
     """
     return _rejected_verdict(_read_tokens() if stored is None else stored) is not None
 
@@ -579,7 +579,7 @@ def resolve_session_bearer(
     resolve on this machine says so without a network call), or cannot be
     made (``degraded`` — the stored token stays in play).  One exchange
     per call, under the same cross-process lock as a routine refresh; a
-    rival that verified first is honoured from its re-read, not repeated.
+    rival that verified first is honored from its re-read, not repeated.
     """
     stored = _read_tokens()
     token = str(stored.get("access_token") or "").strip()
@@ -611,7 +611,7 @@ def resolve_session_bearer(
 
     with _refresh_lock() as rival_renewing:
         # Another process may have acted while we waited on the lock —
-        # re-read, and honour what it found before exchanging anything.
+        # re-read, and honor what it found before exchanging anything.
         stored = _read_tokens()
         if (rejected := _rejected_verdict(stored)) is not None:
             # A rival's exchange was refused: the verdict is on file, and

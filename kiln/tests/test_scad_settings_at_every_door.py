@@ -1,11 +1,8 @@
 """A misnamed OpenSCAD setting gets the same answer at every door that compiles.
 
 :mod:`kiln.scad_settings` reads a setting OpenSCAD ignored by the module's own
-name when a measured build confirms it.  It was reached from one compile path,
-and its tests called that path's engine.  So the compile TOOL an agent calls
-had no test of its own, the code checker called code "invalid" that the
-compile beside it would read and build, and the Gemini provider's compile sent
-the model the bare refusal.  Each door now builds through
+name when a measured build confirms it.  The compile tool, the code checker and
+the OpenSCAD provider each build through
 :func:`kiln.scad_settings.run_resolving`; these tests call the doors
 themselves.  Skipped where OpenSCAD is absent.
 """
@@ -121,32 +118,29 @@ class TestTheCodeChecker:
         assert "settings_read" not in reply and "corrected_scad_code" not in reply
 
 
-class TestTheGeminiProvidersCompile:
-    """The model's code is built behind a library Kiln writes in front of it."""
+class TestTheOpenSCADProvider:
+    """The provider ``generate_model(provider="openscad")`` builds through."""
 
     def _provider(self):
-        from kiln.generation.gemini import GeminiDeepThinkProvider
+        from kiln.generation.openscad import OpenSCADProvider
 
-        return GeminiDeepThinkProvider(api_key="not-used-here")
+        return OpenSCADProvider()
 
-    def test_the_models_misnamed_setting_is_read_and_its_code_kept_corrected(self, tmp_path):
+    def test_a_misnamed_setting_is_read_and_the_code_kept_corrected(self, tmp_path):
         from kiln.generation.base import GenerationStatus
 
         provider = self._provider()
-        out = tmp_path / "part.stl"
-        job = provider._compile_scad("cylinder(height=10, d=5);\n", str(out), "job-1", "a rod", "stl")
+        job = provider.generate("cylinder(height=10, d=5);\n", output_dir=str(tmp_path))
 
         assert job.status == GenerationStatus.SUCCEEDED, job.error
         assert job.corrected_source == "cylinder(h=10, d=5);\n"
-        assert provider.get_scad_code("job-1") == "cylinder(h=10, d=5);\n"
-        # The line is counted in the model's own code, not behind the library.
         assert job.settings_read[0].startswith("Kiln read height=10 on cylinder() (line 1) as h=10")
-        assert _extents(str(out))[2] == pytest.approx(10.0, abs=0.01)
+        assert _extents(provider.download_result(job.id).local_path)[2] == pytest.approx(10.0, abs=0.01)
 
-    def test_a_setting_it_cannot_read_fails_with_the_real_settings_for_the_retry(self, tmp_path):
+    def test_a_setting_it_cannot_read_fails_with_the_real_settings(self, tmp_path):
         from kiln.generation.base import GenerationStatus
 
-        job = self._provider()._compile_scad("cube(width=10);\n", str(tmp_path / "part.stl"), "job-2", "a box", "stl")
+        job = self._provider().generate("cube(width=10);\n", output_dir=str(tmp_path))
 
         assert job.status == GenerationStatus.FAILED
         assert "OpenSCAD ignored width=10 on cube() (line 1)" in (job.error or "")

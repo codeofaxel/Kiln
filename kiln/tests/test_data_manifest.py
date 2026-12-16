@@ -54,11 +54,11 @@ class TestBundledDataManifest:
             if not key.startswith("_")
         }
         for path in data_manifest.REFERENCE_DATA_FILES:
-            catalogue = data_manifest.load(path)
-            if not isinstance(catalogue, dict):
+            catalog = data_manifest.load(path)
+            if not isinstance(catalog, dict):
                 continue
             keyed_by_printer = {
-                key for key in catalogue if not key.startswith("_")
+                key for key in catalog if not key.startswith("_")
             } & printer_ids
             assert not keyed_by_printer, (
                 f"{path} is keyed by printer id ({sorted(keyed_by_printer)[:5]}) "
@@ -67,7 +67,7 @@ class TestBundledDataManifest:
 
 
 class TestPublicProfileFields:
-    """The positive half of the printer catalogue's schema statement.
+    """The positive half of the printer catalog's schema statement.
 
     ``PUBLIC_PROFILE_FIELDS`` names what a printer row carries and
     ``RESERVED_FIELD_MARKERS`` names what it must not.  A field in both
@@ -92,16 +92,16 @@ class TestPublicProfileFields:
         generic ``default`` row is exempt by name: it is the one bundled
         row that carries the full spec sheet, as the floor.
         """
-        catalogue = data_manifest.load("printer_intelligence.json")
+        catalog = data_manifest.load("printer_intelligence.json")
         rows = {
             key: value
-            for key, value in catalogue.items()
+            for key, value in catalog.items()
             if not key.startswith("_") and key != "default"
         }
         assert rows, "the printer roster has no rows to check"
         for key, row in rows.items():
             assert set(row) - data_manifest.PUBLIC_OPTIONAL_PROFILE_FIELDS == data_manifest.PUBLIC_PROFILE_FIELDS, key
-        default = catalogue["default"]
+        default = catalog["default"]
         # The generic row carries the spec sheet whole, and every roster
         # field but the rated bed: its envelope is the floor's own
         # build_volume_mm, never a printer's marketed bed.
@@ -113,7 +113,7 @@ class TestPublicProfileFields:
 class TestReservedMarkersAreAbsent:
     """Reserved field names and schema ids, absent from every printer file.
 
-    ``test_printer_intelligence.py`` checks the printer catalogue itself;
+    ``test_printer_intelligence.py`` checks the printer catalog itself;
     this sweep covers the other printer-keyed files with the same markers.
     """
 
@@ -192,7 +192,7 @@ class TestProseExtraction:
         ]
         assert roster and all(key in published for key in roster)
 
-    def test_a_marked_hazard_passage_is_recognised(self) -> None:
+    def test_a_marked_hazard_passage_is_recognized(self) -> None:
         assert data_manifest.is_safety_marked(
             "Ventilation note: this enclosure has no filter."
         )
@@ -211,7 +211,7 @@ class TestProseExtraction:
 
 
 class TestSafetyNotesAreRequired:
-    """Hazard guidance must exist for every machine the catalogues know.
+    """Hazard guidance must exist for every machine the catalogs know.
 
     The safety profile and the per-material refusal note are where a user
     meets a hazard, so they must be populated for the whole fleet.
@@ -230,13 +230,13 @@ class TestSafetyNotesAreRequired:
     def test_the_generic_safety_profile_carries_notes(self) -> None:
         """The one bundled row with limits says what its numbers are.  That
         every served record's notes are populated is pinned beside the
-        records, in kiln-pro's ``tests/test_printer_catalogue_numbers.py``."""
+        records, in kiln-pro's ``tests/test_printer_catalog_numbers.py``."""
         profile = data_manifest.load("safety_profiles.json")["default"]
         assert profile.get("notes", "").strip(), "the generic safety profile has no notes"
 
     def test_every_printer_has_material_refusals(self) -> None:
         """The bundled file is the generic row ONLY: the row a printer with
-        no record in hand is answered from.  A catalogued printer's own row
+        no record in hand is answered from.  A cataloged printer's own row
         is its record's ``compat`` block, served one printer at a time, so a
         per-printer row reappearing here fails."""
         compatibility = data_manifest.load(

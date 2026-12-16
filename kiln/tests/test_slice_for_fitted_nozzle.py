@@ -29,14 +29,13 @@ from kiln.slicer_orca import ini_to_settings
 from kiln.slicer_profiles import (
     nozzle_fit_of,
     profile_with_overrides,
-    resolve_multiextruder_profile,
     resolve_slicer_profile,
 )
 
 A1 = "bambu_a1"
 
 #: A hotend flow ceiling stated for the slices below, in mm3/s.  A1's slicer
-#: profile is bundled; its catalogue record (whose ceiling the slice would
+#: profile is bundled; its catalog record (whose ceiling the slice would
 #: otherwise state) is kiln-pro's, served per printer and absent from public
 #: CI.  So the ceiling under test is stated here, through the one door for
 #: printer limits, and below the PLA profile's own limit (12), so it is the
@@ -55,7 +54,7 @@ def _state_a_flow_ceiling(patch) -> None:
 
     def get_profile(printer_id, **kwargs):
         profile = real(printer_id, **kwargs)
-        if safety._normalise(printer_id) == A1:
+        if safety._normalize(printer_id) == A1:
             return dataclasses.replace(profile, max_volumetric_flow=_STATED_FLOW)
         return profile
 
@@ -347,12 +346,6 @@ class TestWhichMachineASliceIsFor:
 
 
 class TestEveryDoorCarriesIt:
-    def test_the_multi_extruder_door_changes_every_slot(self, monkeypatch):
-        _records(monkeypatch, **{A1: 0.6})
-        path = resolve_multiextruder_profile(A1, 4)
-        assert ini_to_settings(path)["nozzle_diameter"] == "0.6;0.6;0.6;0.6"
-        assert nozzle_fit_of(path)["changed"]["nozzle_diameter"] == "0.4 -> 0.6"
-
     def test_a_profile_derived_from_it_still_says_which_nozzle(self, monkeypatch):
         _records(monkeypatch, **{A1: 0.6})
         base = resolve_slicer_profile(A1)

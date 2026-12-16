@@ -3,7 +3,7 @@
 Drawn from the plan itself (``fleet_fill/1``) and what this install knows of
 each printer: its bed, and the parts its plate record says are on it.  Each
 plate is to scale, front edge at the bottom; parts already there are solid
-grey, the copies that print now are outlined at the spots the plan gives, and
+gray, the copies that print now are outlined at the spots the plan gives, and
 the line under each plate says how many print now and how many follow.
 Printers that need the person come first (a plate nobody has looked at, a
 machine marked for repair), then the ones printing, then the ones the run does
@@ -190,9 +190,9 @@ def _tile(
     if row.get("status") == "unknown":
         # The full sentence is in the plan for the agent; the plate says the one thing to do.
         why = _NO_RECORD
-    colour = _NEEDS_YOU if row.get("kind") == "needs_you" else _TEXT_DIM
+    color = _NEEDS_YOU if row.get("kind") == "needs_you" else _TEXT_DIM
     for i, line in enumerate(_wrap(d, why[:1].upper() + why[1:], small, _TILE_W)):
-        d.text((x0, note_y + i * 18), line, font=small, fill=colour)
+        d.text((x0, note_y + i * 18), line, font=small, fill=color)
 
 
 _NUMBER = re.compile(r"^\d+(?:[.,]\d+)?[.,;:]?$")

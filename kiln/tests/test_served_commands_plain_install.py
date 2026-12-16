@@ -226,7 +226,7 @@ def test_every_command_names_a_tool_the_manifest_serves():
 
 
 def test_creator_set_leaves_out_what_was_not_said(server):
-    """Nothing said is nothing sent: the account keeps its links and licence."""
+    """Nothing said is nothing sent: the account keeps its links and license."""
     calls, _ = server
 
     out = CliRunner().invoke(_root(), ["creator", "set", "--handle", "ada"])

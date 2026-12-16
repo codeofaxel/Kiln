@@ -8,7 +8,7 @@ answering):
 * the homing check (a plate that moves before homing);
 * the bed fit (a plate that prints past the bed);
 * a same-bed retry header, which waives homing only for the plate carrying it;
-* the colour-change chute check;
+* the color-change chute check;
 * the occupied-region read the head's safe moves stay out of.
 """
 
@@ -19,7 +19,7 @@ import zipfile
 
 from kiln.printers import bed_fit
 from kiln.printers import print_gate as pg
-from kiln.printers.bambu_3mf import KILN_COLOUR_CHANGE_NOTE
+from kiln.printers.bambu_3mf import KILN_COLOR_CHANGE_NOTE
 from tests.test_print_gate import _HOMED, _NO_HOMING, _FakeAdapter, _tile_slots
 
 _OFF_BED = _HOMED.replace("G1 X116.4 Y113.37 E.06961", "G1 X900 Y113.37 E.06961")
@@ -69,7 +69,7 @@ def test_a_same_bed_header_on_one_plate_waives_nothing_for_another(tmp_path):
 
 
 def _purging_at(x: float) -> str:
-    return _HOMED + f"M620 S1A {KILN_COLOUR_CHANGE_NOTE} 1\nG1 X{x} F18000\nM621 S1A\n"
+    return _HOMED + f"M620 S1A {KILN_COLOR_CHANGE_NOTE} 1\nG1 X{x} F18000\nM621 S1A\n"
 
 
 class _A1(_FakeAdapter):
@@ -81,10 +81,10 @@ _A1.__abstractmethods__ = frozenset()
 
 
 def test_the_chute_check_reads_the_printed_plate(tmp_path):
-    two_colours = json.dumps({"filament_colors": ["#FF0000", "#0000FF"]})
+    two_colors = json.dumps({"filament_colors": ["#FF0000", "#0000FF"]})
     path = _project(
         tmp_path, {1: _purging_at(-48.2), 2: _purging_at(250.0)},
-        {"Metadata/plate_1.json": two_colours, "Metadata/plate_2.json": two_colours},
+        {"Metadata/plate_1.json": two_colors, "Metadata/plate_2.json": two_colors},
     )
     adapter = _A1()
     assert pg._filament_path_verdict(adapter, path, "two.gcode.3mf", {"plate_number": 2})["blocked"]

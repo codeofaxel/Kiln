@@ -2,7 +2,7 @@
 
 Contract
 --------
-* The wish is a list of height ranges, each measured in millimetres up from
+* The wish is a list of height ranges, each measured in millimeters up from
   the plate, each with one speed: ``{"from_mm": 0, "to_mm": 6, "percent": 50}``
   or ``{"from_mm": 6, "speed_mm_s": 120}``.  ``to_mm`` left out means "to the
   top of the part".  ``percent`` is of the profile's own speeds, so every
@@ -116,7 +116,7 @@ INSIDE_KINDS = frozenset({
 })
 
 #: Two speeds closer than this are the same speed: a slicer writes whole
-#: millimetres a minute.
+#: millimeters a minute.
 _SAME_MM_S = 0.5
 _SAME_SHARE = 0.02
 #: A move shorter than this is not judged for its speed or its flow.
@@ -147,7 +147,7 @@ class SpeedByHeightError(SlicerError):
 
 @dataclass(frozen=True)
 class SpeedRange:
-    """One checked range: millimetres up from the plate, and its one speed."""
+    """One checked range: millimeters up from the plate, and its one speed."""
 
     from_mm: float
     to_mm: float | None
@@ -194,7 +194,7 @@ class SpeedRange:
 
 _SHAPE = (
     'speed_by_height takes a list of height ranges, each like {"from_mm": 0, "to_mm": 6, "percent": 50}, '
-    '{"from_mm": 6, "speed_mm_s": 120} or {"from_mm": 20, "max_mm_s": 60}: millimetres up from the plate, '
+    '{"from_mm": 6, "speed_mm_s": 120} or {"from_mm": 20, "max_mm_s": 60}: millimeters up from the plate, '
     "and one speed."
 )
 _RANGE_KEYS = frozenset({"from_mm", "to_mm", "speed_mm_s", "percent", "max_mm_s", "lines", "max_acceleration_mm_s2"})
@@ -238,7 +238,7 @@ def checked(wish: Any) -> list[SpeedRange]:
         start = _number(raw.get("from_mm", 0))
         end = None if raw.get("to_mm") is None else _number(raw.get("to_mm"))
         if start is None or (raw.get("to_mm") is not None and end is None):
-            raise SpeedByHeightError(f"Range {number}: `from_mm` and `to_mm` are heights in millimetres. {_SHAPE}")
+            raise SpeedByHeightError(f"Range {number}: `from_mm` and `to_mm` are heights in millimeters. {_SHAPE}")
         if start < 0:
             raise SpeedByHeightError(f"Range {number} starts {abs(start):g} mm below the plate; heights start at 0.")
         if end is not None and end <= start:
@@ -624,9 +624,9 @@ def _ranges_xml(plan: Sequence[tuple[SpeedRange, dict[str, str]]], objects: int,
 _BUILD_ITEM = re.compile(r"<(?:\w+:)?item\b")
 
 
-def plate_3mf(input_path: str, out_dir: str, *, bed_centre: tuple[float, float] | None) -> str:
+def plate_3mf(input_path: str, out_dir: str, *, bed_center: tuple[float, float] | None) -> str:
     """*input_path* as a 3MF the slicer takes where it stands: a 3MF is a
-    copy of itself, and a mesh is centred on *bed_centre* (left where the
+    copy of itself, and a mesh is centered on *bed_center* (left where the
     file has it when that is ``None``) and set on the plate."""
     from kiln.slicer_supports import _CONTENT_TYPES, _ROOT_RELS
 
@@ -659,8 +659,8 @@ def plate_3mf(input_path: str, out_dir: str, *, bed_centre: tuple[float, float] 
     if not rows:
         raise SpeedByHeightError(f"{Path(input_path).name} holds no triangles, so there is nothing to slice.")
     xs, ys, zs = zip(*corner_ids, strict=True)
-    tx = 0.0 if bed_centre is None else bed_centre[0] - (min(xs) + max(xs)) / 2.0
-    ty = 0.0 if bed_centre is None else bed_centre[1] - (min(ys) + max(ys)) / 2.0
+    tx = 0.0 if bed_center is None else bed_center[0] - (min(xs) + max(xs)) / 2.0
+    ty = 0.0 if bed_center is None else bed_center[1] - (min(ys) + max(ys)) / 2.0
     model = "".join([
         '<?xml version="1.0" encoding="UTF-8"?>\n',
         '<model unit="millimeter" xml:lang="en-US" ',
@@ -952,7 +952,7 @@ def sliced(
 
     *run* makes one slice: ``run(out_path, prepare=..., first_layer_speed=...)``
     returns a slice result, having handed the slicer whatever ``prepare(plate
-    input, scratch dir, bed centre)`` returned in place of the input; a run
+    input, scratch dir, bed center)`` returned in place of the input; a run
     told ``record=False`` leaves no record of itself.  The part is sliced
     without the wish first, to a file that is not kept, then with it.
 
@@ -969,7 +969,7 @@ def sliced(
     scratch = tempfile.mkdtemp(prefix="kiln_speed_by_height_")
     try:
         plain_file = os.path.join(scratch, "without.gcode")
-        run(plain_file, prepare=lambda path, out_dir, centre: plate_3mf(path, out_dir, bed_centre=centre), record=False)
+        run(plain_file, prepare=lambda path, out_dir, center: plate_3mf(path, out_dir, bed_center=center), record=False)
         plain = read_gcode(plain_file)
         if not plain.layers:
             raise SpeedByHeightError("The slice could not be read back, so the speed ranges were not put into it.")
@@ -999,7 +999,7 @@ def sliced(
             }
             if not ranges:
                 result = run(
-                    out_file, prepare=lambda path, out_dir, centre: plate_3mf(path, out_dir, bed_centre=centre),
+                    out_file, prepare=lambda path, out_dir, center: plate_3mf(path, out_dir, bed_center=center),
                     record=True,
                 )
                 unchanged: dict[str, Any] = {"ranges": [], "outside_ranges": "unchanged"}
@@ -1035,10 +1035,10 @@ def sliced(
         ]
         first_speed = _first_layer_speed(ranges, asked, plain)
 
-        def _prepare(path: str, out_dir: str, centre: tuple[float, float] | None) -> str:
+        def _prepare(path: str, out_dir: str, center: tuple[float, float] | None) -> str:
             plate_dir = tempfile.mkdtemp(prefix="plate_", dir=scratch)
             return with_ranges(
-                plate_3mf(path, plate_dir, bed_centre=centre), out_dir, plan, family, top_mm=math.ceil(top) + 1.0,
+                plate_3mf(path, plate_dir, bed_center=center), out_dir, plan, family, top_mm=math.ceil(top) + 1.0,
             )
 
         result = run(out_file, prepare=_prepare, first_layer_speed=first_speed, record=True)

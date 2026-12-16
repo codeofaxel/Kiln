@@ -104,7 +104,7 @@ class TestAStaleReadingCarriesNoTemperatures:
         # The age is the evidence; the reader sees the rule being applied.
         assert f"{INCIDENT_AGE:.0f}s" in note
 
-    def test_the_serialised_form_carries_the_sentence_and_no_number(self) -> None:
+    def test_the_serialized_form_carries_the_sentence_and_no_number(self) -> None:
         data = _stale_state().to_dict()
 
         assert data["temperature_note"]
@@ -404,7 +404,7 @@ class TestPrinterStatus:
         assert "does not know" in out["printer"]["temperature_note"]
         # Promoted beside the telemetry warning, where an agent reads warnings.
         assert "does not know" in out["temperature_warning"]
-        # The printer block is the serialised PrinterState; the number is
+        # The printer block is the serialized PrinterState; the number is
         # not in it, in any field, under any name.
         assert str(int(INCIDENT_CACHED_TARGET)) not in json.dumps(out["printer"])
 

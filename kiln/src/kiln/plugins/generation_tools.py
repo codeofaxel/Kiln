@@ -51,8 +51,8 @@ class _GenerationToolsPlugin:
     def description(self) -> str:
         return (
             "Text-to-3D and image-to-3D model generation tools "
-            "(Meshy, Gemini, OpenSCAD, Tripo3D, Stability), including "
-            "image-to-3D via Gemini and closed-loop original design generation"
+            "(Meshy, OpenSCAD, Tripo3D), including "
+            "closed-loop original design generation"
         )
 
     def register(self, mcp: Any) -> None:  # noqa: PLR0915
@@ -99,7 +99,8 @@ class _GenerationToolsPlugin:
             calling ``generate_model_with_provider`` directly.
 
             Provider notes:
-            - ``auto`` prefers Gemini for idea-to-CAD when available.
+            - ``auto`` picks the first cloud provider with a key set on this
+              computer: Meshy, then Tripo3D.
             - ``openscad`` is intentionally rejected here because it compiles
               code; it does not turn a natural-language idea into geometry.
 
@@ -117,7 +118,7 @@ class _GenerationToolsPlugin:
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
                 requirements: Natural-language description of the part to create.
-                provider: ``auto``, ``gemini``, ``meshy``, ``tripo3d``, or ``stability``.
+                provider: ``auto``, ``meshy`` or ``tripo3d``.
                 material: Optional material target (e.g. ``"petg"``).
                 printer_model: Optional printer model ID (e.g. ``"bambu_a1"``).
                 style: Optional style hint for providers that support it.
@@ -170,7 +171,7 @@ class _GenerationToolsPlugin:
                     # Which way up it arrived, stood on its base when Kiln is
                     # sure (kiln.arrival_pose), then where it came from and
                     # what its size means (the provider's own scale, or
-                    # millimetres).
+                    # millimeters).
                     from kiln.arrival import announce, extent
                     from kiln.arrival_pose import stand_up
 
@@ -235,7 +236,7 @@ class _GenerationToolsPlugin:
             - Elephant's foot risk on first layer
 
             **Required workflow:**
-            1. Call ``generate_model`` or ``generate_model_from_image``
+            1. Make the model
             2. **MUST** call ``preview_generated_model`` — view ALL angles
             3. If the model doesn't match the request, regenerate with refined prompt
             4. Call ``validate_generated_mesh`` for structural checks
@@ -288,7 +289,7 @@ class _GenerationToolsPlugin:
                                 "`analyze_printability` for printability."
                             ),
                         }
-                    # No per-face colors — fall through to VisualVerifier's
+                    # No per-face colors — fall through to the
                     # uniform-color render path
                     _logger.debug("3MF has no per-face colors — using uniform-color render path")
                 except ImportError:
@@ -300,13 +301,9 @@ class _GenerationToolsPlugin:
                     )
 
             try:
-                from kiln.generation.visual_verify import VisualVerifier
+                from kiln.stl_preview import render_views
 
-                verifier = VisualVerifier(
-                    api_key="unused",  # Not needed for rendering
-                    model="unused",
-                )
-                paths = verifier.render_multi_angle(file_path)
+                paths = render_views(file_path)
 
                 return {
                     "success": True,
@@ -449,7 +446,7 @@ class _GenerationToolsPlugin:
                         auto_scale=auto_scale,
                         # Forwarded even though the bed is usually resolved
                         # above: the pipeline's placement check falls back to
-                        # its own catalogue lookup for ids this door could
+                        # its own catalog lookup for ids this door could
                         # not resolve, so the tuned axis stays reachable here.
                         printer_id=printer_id or None,
                     )

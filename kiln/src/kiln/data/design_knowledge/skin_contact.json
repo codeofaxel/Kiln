@@ -19,7 +19,7 @@
   },
   "family_inheritance": {
    "_why": "A worn part must never be met with SILENCE. A material with no record of its own used to return nothing, and nothing reads as 'no concern' — the opposite of the truth, which is 'untested'. An unmatched grade now inherits the closest characterised family and is labelled as inherited, so the caution reaches the user without ever being passed off as a record for their exact grade.",
-   "_direction": "Inheritance resolves to the MOST RESTRICTIVE candidate, never the most convenient. In a filled grade the FILLER is usually the hazard, so a carbon-filled PLA inherits the fibre record, not plain PLA's. Resolving to the unfilled base would understate the risk, which is the one direction a safety floor must never fail in.",
+   "_direction": "Inheritance resolves to the MOST RESTRICTIVE candidate, never the most convenient. In a filled grade the FILLER is usually the hazard, so a carbon-filled PLA inherits the fiber record, not plain PLA's. Resolving to the unfilled base would understate the risk, which is the one direction a safety floor must never fail in.",
    "token_families": {
     "cf": "cf_nylon",
     "gf": "cf_nylon",
@@ -52,7 +52,7 @@
     "named_hazards": [
      "no published skin-contact characterisation for this material",
      "undisclosed colorant and additive load (the dominant unlabelled variable in every consumer filament)",
-     "as-printed layer lines wick sweat and are far harder to clean than a moulded surface"
+     "as-printed layer lines wick sweat and are far harder to clean than a molded surface"
     ],
     "refer_to_medical": "For implanted, broken-skin, mucosal (mouth/eye/in-canal), piercing-post, or children's-mouthing use, stop: this is out of scope for a printed part. See a medical professional and use a certified medical-grade material."
    }
@@ -316,15 +316,15 @@
   "display_name": "PA6-GF (Glass-Filled Nylon 6)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "a heavy glass-fibre filler in a filament its maker restricts to industrial use; fibreglass dermatitis is a documented skin-irritation condition",
+  "concern_basis": "a heavy glass-fiber filler in a filament its maker restricts to industrial use; fiberglass dermatitis is a documented skin-irritation condition",
   "safety_floor": {
-   "honesty_note": "Glass fibre irritates skin, this filament has never been tested for it, and its maker restricts it to industrial use only. Fibreglass dermatitis is a real, documented condition caused by fibre fragments piercing the outer skin layer — but whether fibre ends stick out of a printed surface has never been measured, so the risk is known for loose fibre and unknown for the part you would wear.",
+   "honesty_note": "Glass fiber irritates skin, this filament has never been tested for it, and its maker restricts it to industrial use only. Fiberglass dermatitis is a real, documented condition caused by fiber fragments piercing the outer skin layer — but whether fiber ends stick out of a printed surface has never been measured, so the risk is known for loose fiber and unknown for the part you would wear.",
    "named_hazards": [
-    "glass fibre at a quarter to half of its weight, a hazardous ingredient",
-    "fibreglass dermatitis — skin irritation from fibre fragments piercing the outer skin layer",
+    "glass fiber at a quarter to half of its weight, a hazardous ingredient",
+    "fiberglass dermatitis — skin irritation from fiber fragments piercing the outer skin layer",
     "the manufacturer restricts this filament to industrial use only, which a worn part sits outside",
     "nylon's own moisture uptake, which swells and softens the part against sweat",
-    "whether fibre ends stick out of a printed surface is unmeasured — the key unknown for any worn part"
+    "whether fiber ends stick out of a printed surface is unmeasured — the key unknown for any worn part"
    ],
    "refer_to_medical": "For implanted, broken-skin, mucosal (mouth/eye/in-canal), piercing-post, or children's-mouthing use, stop: this is out of scope for a printed part. See a medical professional and use a certified medical-grade material."
   }
@@ -339,7 +339,7 @@
    "named_hazards": [
     "undisclosed colorant/additive load (the dominant, unlabelled variable in the base polymer)",
     "low softening temperature (Tg ~55-65 C) under warm, prolonged wear",
-    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fibre decides which hazard applies",
+    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fiber decides which hazard applies",
     "some grades on sale use carbon nanotubes, whose effects on skin are little known; take particular care with broken or abraded skin",
     "rubbing and wear can free nanotube filler from the plastic, and how much reaches skin has never been measured",
     "no static-dissipative filament carries ISO 10993 skin testing"
@@ -357,7 +357,7 @@
    "named_hazards": [
     "undisclosed colorant/additive package (often the real sensitizer)",
     "antimony trioxide polycondensation catalyst residue",
-    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fibre decides which hazard applies",
+    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fiber decides which hazard applies",
     "some grades on sale use carbon nanotubes, whose effects on skin are little known; take particular care with broken or abraded skin",
     "rubbing and wear can free nanotube filler from the plastic, and how much reaches skin has never been measured",
     "no static-dissipative filament carries ISO 10993 skin testing"
@@ -375,7 +375,7 @@
    "named_hazards": [
     "residual styrene monomer, a skin irritant and IARC Group 2A by inhalation",
     "acrylonitrile residue, for which dermal absorption is documented",
-    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fibre decides which hazard applies",
+    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fiber decides which hazard applies",
     "some grades on sale use carbon nanotubes, whose effects on skin are little known; take particular care with broken or abraded skin",
     "rubbing and wear can free nanotube filler from the plastic, and how much reaches skin has never been measured",
     "no static-dissipative filament carries ISO 10993 skin testing"
@@ -393,7 +393,7 @@
    "named_hazards": [
     "bisphenol A, a documented skin sensitiser and the polymer's own building block",
     "never measured in sweat for polycarbonate — reaching skin is plausible, not shown",
-    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fibre decides which hazard applies",
+    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fiber decides which hazard applies",
     "some grades on sale use carbon nanotubes, whose effects on skin are little known; take particular care with broken or abraded skin",
     "rubbing and wear can free nanotube filler from the plastic, and how much reaches skin has never been measured",
     "no static-dissipative filament carries ISO 10993 skin testing"
@@ -405,13 +405,13 @@
   "display_name": "PA612-ESD (Static-Dissipative Nylon 612)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "a dual filler system — carbon nanotube plus chopped carbon fibre in some grades — on a nylon base",
+  "concern_basis": "a dual filler system — carbon nanotube plus chopped carbon fiber in some grades — on a nylon base",
   "safety_floor": {
-   "honesty_note": "This grade can stack two fillers: some grades on sale combine carbon nanotubes with chopped carbon fibre, so both hazards apply at once. A dissipative grade is its base polymer plus a conductive carbon whose identity is usually not disclosed. What is known about that carbon's hazards is about breathing in loose powder, not about a printed part worn against skin, and no maker publishes skin testing for these grades — so the skin risk of an ESD part is not established as low, it is unmeasured.",
+   "honesty_note": "This grade can stack two fillers: some grades on sale combine carbon nanotubes with chopped carbon fiber, so both hazards apply at once. A dissipative grade is its base polymer plus a conductive carbon whose identity is usually not disclosed. What is known about that carbon's hazards is about breathing in loose powder, not about a printed part worn against skin, and no maker publishes skin testing for these grades — so the skin risk of an ESD part is not established as low, it is unmeasured.",
    "named_hazards": [
-    "some grades combine carbon nanotubes with chopped carbon fibre, stacking a nanomaterial hazard and a fibre hazard",
+    "some grades combine carbon nanotubes with chopped carbon fiber, stacking a nanomaterial hazard and a fiber hazard",
     "nylon's own moisture uptake, which swells and softens the part against sweat",
-    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fibre decides which hazard applies",
+    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fiber decides which hazard applies",
     "some grades on sale use carbon nanotubes, whose effects on skin are little known; take particular care with broken or abraded skin",
     "rubbing and wear can free nanotube filler from the plastic, and how much reaches skin has never been measured",
     "no static-dissipative filament carries ISO 10993 skin testing"
@@ -429,7 +429,7 @@
    "named_hazards": [
     "an industrial-scope polymer, not a consumer wearable material",
     "the filler's identity is withheld entirely, as proprietary",
-    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fibre decides which hazard applies",
+    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fiber decides which hazard applies",
     "some grades on sale use carbon nanotubes, whose effects on skin are little known; take particular care with broken or abraded skin",
     "rubbing and wear can free nanotube filler from the plastic, and how much reaches skin has never been measured",
     "no static-dissipative filament carries ISO 10993 skin testing"
@@ -447,7 +447,7 @@
    "named_hazards": [
     "an industrial-scope polymer, not a consumer wearable material",
     "no dermal characterisation exists for the PAEK family as a printed consumer part",
-    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fibre decides which hazard applies",
+    "conductive filler not disclosed — named only as generic \"carbon additives\", and whether that is carbon black, carbon nanotube or carbon fiber decides which hazard applies",
     "some grades on sale use carbon nanotubes, whose effects on skin are little known; take particular care with broken or abraded skin",
     "rubbing and wear can free nanotube filler from the plastic, and how much reaches skin has never been measured",
     "no static-dissipative filament carries ISO 10993 skin testing"
@@ -456,69 +456,69 @@
   }
  },
  "cf_pla": {
-  "display_name": "CF-PLA (Carbon-Fibre PLA)",
+  "display_name": "CF-PLA (Carbon-Fiber PLA)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "chopped carbon fibre at the printed surface, on a benign base polymer",
+  "concern_basis": "chopped carbon fiber at the printed surface, on a benign base polymer",
   "safety_floor": {
-   "honesty_note": "The base polymer is the benign part; the fibre is not. Carbon fibre causes passing skin itch, the coating on the fibre can include a known skin sensitiser, and no toxicology information exists for the filament itself. What nobody has measured is whether fibre ends stick out of a printed surface — which is exactly the question a worn part turns on.",
+   "honesty_note": "The base polymer is the benign part; the fiber is not. Carbon fiber causes passing skin itch, the coating on the fiber can include a known skin sensitiser, and no toxicology information exists for the filament itself. What nobody has measured is whether fiber ends stick out of a printed surface — which is exactly the question a worn part turns on.",
    "named_hazards": [
-    "chopped fibre ends at printed surfaces and cut edges — mechanical irritation, documented as transient skin itch on carbon fibre and as fibreglass dermatitis on glass",
-    "undisclosed fibre coating, which on some carbon fibre includes BADGE, a classified skin sensitiser",
-    "whether fibre ends stick out of a printed surface is UNMEASURED — the key unknown for a worn part",
-    "no fibre-filled filament of any kind carries ISO 10993 skin testing",
+    "chopped fiber ends at printed surfaces and cut edges — mechanical irritation, documented as transient skin itch on carbon fiber and as fiberglass dermatitis on glass",
+    "undisclosed fiber coating, which on some carbon fiber includes BADGE, a classified skin sensitiser",
+    "whether fiber ends stick out of a printed surface is UNMEASURED — the key unknown for a worn part",
+    "no fiber-filled filament of any kind carries ISO 10993 skin testing",
     "PLA's own low softening temperature (Tg ~55-65 C) under warm, prolonged wear"
    ],
    "refer_to_medical": "For implanted, broken-skin, mucosal (mouth/eye/in-canal), piercing-post, or children's-mouthing use, stop: this is out of scope for a printed part. See a medical professional and use a certified medical-grade material."
   }
  },
  "cf_petg": {
-  "display_name": "CF-PETG (Carbon-Fibre PETG)",
+  "display_name": "CF-PETG (Carbon-Fiber PETG)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "chopped carbon fibre at the printed surface, plus a 'no skin hazard' claim with no test behind it",
+  "concern_basis": "chopped carbon fiber at the printed surface, plus a 'no skin hazard' claim with no test behind it",
   "safety_floor": {
-   "honesty_note": "If you see a 'no skin hazard' claim for this material, it comes with no test behind it. That is an absence of evidence, not evidence of safety, and the fibre hazard underneath it is real.",
+   "honesty_note": "If you see a 'no skin hazard' claim for this material, it comes with no test behind it. That is an absence of evidence, not evidence of safety, and the fiber hazard underneath it is real.",
    "named_hazards": [
-    "chopped fibre ends at printed surfaces and cut edges — mechanical irritation, documented as transient skin itch on carbon fibre and as fibreglass dermatitis on glass",
-    "undisclosed fibre coating, which on some carbon fibre includes BADGE, a classified skin sensitiser",
-    "whether fibre ends stick out of a printed surface is UNMEASURED — the key unknown for a worn part",
-    "no fibre-filled filament of any kind carries ISO 10993 skin testing",
+    "chopped fiber ends at printed surfaces and cut edges — mechanical irritation, documented as transient skin itch on carbon fiber and as fiberglass dermatitis on glass",
+    "undisclosed fiber coating, which on some carbon fiber includes BADGE, a classified skin sensitiser",
+    "whether fiber ends stick out of a printed surface is UNMEASURED — the key unknown for a worn part",
+    "no fiber-filled filament of any kind carries ISO 10993 skin testing",
     "a maker's 'no skin hazard' claim with no test behind it — treat it as unknown, not safe"
    ],
    "refer_to_medical": "For implanted, broken-skin, mucosal (mouth/eye/in-canal), piercing-post, or children's-mouthing use, stop: this is out of scope for a printed part. See a medical professional and use a certified medical-grade material."
   }
  },
  "petg_cf": {
-  "display_name": "PETG-CF (Carbon-Fibre PETG)",
+  "display_name": "PETG-CF (Carbon-Fiber PETG)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "chopped carbon fibre at the printed surface, plus a 'no skin hazard' claim with no test behind it",
+  "concern_basis": "chopped carbon fiber at the printed surface, plus a 'no skin hazard' claim with no test behind it",
   "safety_floor": {
-   "honesty_note": "The same compound family as CF-PETG, with the same answer: a 'no skin hazard' claim for it has no test behind it, and the fibre underneath irritates skin. Whether fibre ends stick out of a printed surface has never been measured.",
+   "honesty_note": "The same compound family as CF-PETG, with the same answer: a 'no skin hazard' claim for it has no test behind it, and the fiber underneath irritates skin. Whether fiber ends stick out of a printed surface has never been measured.",
    "named_hazards": [
-    "chopped fibre ends at printed surfaces and cut edges — mechanical irritation, documented as transient skin itch on carbon fibre and as fibreglass dermatitis on glass",
-    "undisclosed fibre coating, which on some carbon fibre includes BADGE, a classified skin sensitiser",
-    "whether fibre ends stick out of a printed surface is UNMEASURED — the key unknown for a worn part",
-    "no fibre-filled filament of any kind carries ISO 10993 skin testing",
+    "chopped fiber ends at printed surfaces and cut edges — mechanical irritation, documented as transient skin itch on carbon fiber and as fiberglass dermatitis on glass",
+    "undisclosed fiber coating, which on some carbon fiber includes BADGE, a classified skin sensitiser",
+    "whether fiber ends stick out of a printed surface is UNMEASURED — the key unknown for a worn part",
+    "no fiber-filled filament of any kind carries ISO 10993 skin testing",
     "a maker's 'no skin hazard' claim with no test behind it — treat it as unknown, not safe"
    ],
    "refer_to_medical": "For implanted, broken-skin, mucosal (mouth/eye/in-canal), piercing-post, or children's-mouthing use, stop: this is out of scope for a printed part. See a medical professional and use a certified medical-grade material."
   }
  },
  "pet_cf": {
-  "display_name": "PET-CF (Carbon-Fibre PET)",
+  "display_name": "PET-CF (Carbon-Fiber PET)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "chopped carbon fibre at the printed surface, with no skin testing at all",
+  "concern_basis": "chopped carbon fiber at the printed surface, with no skin testing at all",
   "safety_floor": {
-   "honesty_note": "No skin testing exists for this material, and no clearance for chopped carbon fibre applies to it: the only one covers a different polymer, in contact with food, not skin.",
+   "honesty_note": "No skin testing exists for this material, and no clearance for chopped carbon fiber applies to it: the only one covers a different polymer, in contact with food, not skin.",
    "named_hazards": [
-    "chopped fibre ends at printed surfaces and cut edges — mechanical irritation, documented as transient skin itch on carbon fibre and as fibreglass dermatitis on glass",
-    "undisclosed fibre coating, which on some carbon fibre includes BADGE, a classified skin sensitiser",
-    "whether fibre ends stick out of a printed surface is UNMEASURED — the key unknown for a worn part",
-    "no fibre-filled filament of any kind carries ISO 10993 skin testing",
-    "the only regulatory clearance for chopped carbon fibre in a plastic covers PEEK in contact with food, and does not carry over to this material or to skin"
+    "chopped fiber ends at printed surfaces and cut edges — mechanical irritation, documented as transient skin itch on carbon fiber and as fiberglass dermatitis on glass",
+    "undisclosed fiber coating, which on some carbon fiber includes BADGE, a classified skin sensitiser",
+    "whether fiber ends stick out of a printed surface is UNMEASURED — the key unknown for a worn part",
+    "no fiber-filled filament of any kind carries ISO 10993 skin testing",
+    "the only regulatory clearance for chopped carbon fiber in a plastic covers PEEK in contact with food, and does not carry over to this material or to skin"
    ],
    "refer_to_medical": "For implanted, broken-skin, mucosal (mouth/eye/in-canal), piercing-post, or children's-mouthing use, stop: this is out of scope for a printed part. See a medical professional and use a certified medical-grade material."
   }
@@ -533,7 +533,7 @@
    "named_hazards": [
     "wood flour at about 40 percent of its weight",
     "wood dust causes irritant and allergic contact dermatitis (dermal route) — documented for free dust, not demonstrated for flour bound in a printed part",
-    "the wood filler lets moisture in, and a damp wood-filled PLA surface can be covered in mould within about a week",
+    "the wood filler lets moisture in, and a damp wood-filled PLA surface can be covered in mold within about a week",
     "the IARC Group 1 wood-dust classification is INHALATION-only and must not be read as a skin-contact finding"
    ],
    "refer_to_medical": "For implanted, broken-skin, mucosal (mouth/eye/in-canal), piercing-post, or children's-mouthing use, stop: this is out of scope for a printed part. See a medical professional and use a certified medical-grade material."
@@ -579,7 +579,7 @@
   "safety_floor": {
    "honesty_note": "TPU is the material most likely to end up as a watch strap, and it is untested in that use. The isocyanate chemistry that gets quoted about polyurethanes is a hazard to whoever prints and dries it, not a known hazard of the finished part. What remains genuinely unknown is the additive package and the printed part.",
    "named_hazards": [
-    "undisclosed additive package — described only as polyurethane with stabilisers and additives, with up to about a tenth of the material unnamed",
+    "undisclosed additive package — described only as polyurethane with stabilizers and additives, with up to about a tenth of the material unnamed",
     "any 'not sensitising' statement is a guess from its chemistry, not a skin test",
     "no consumer TPU filament has ISO 10993 skin testing for its specific grade, and a certificate for a test sample does not cover a printed part",
     "process-generated isocyanate is a PRINTING and DRYING hazard to the operator, not a demonstrated hazard of the finished worn part",
@@ -596,7 +596,7 @@
   "safety_floor": {
    "honesty_note": "Chemically this is the same as the softer grade: the same undisclosed additive package, and no skin testing for this grade. It does soak up less sweat as printed, but that is a physical difference, not a safety clearance.",
    "named_hazards": [
-    "undisclosed additive package — described only as polyurethane with stabilisers and additives, with up to about a tenth of the material unnamed",
+    "undisclosed additive package — described only as polyurethane with stabilizers and additives, with up to about a tenth of the material unnamed",
     "any 'not sensitising' statement is a guess from its chemistry, not a skin test",
     "no consumer TPU filament has ISO 10993 skin testing for its specific grade, and a certificate for a test sample does not cover a printed part",
     "process-generated isocyanate is a PRINTING and DRYING hazard to the operator, not a demonstrated hazard of the finished worn part",
@@ -647,7 +647,7 @@
    "named_hazards": [
     "'CG' on Ultem 9085 means documented lot traceability, NOT biocompatibility — the 1010 grade's identical 'CG' label means NSF 51 plus ISO 10993 / USP Class VI, and confusing the two produces false safety copy",
     "this material makes no ISO 10993, USP Class VI, food-contact or biocompatibility claim — its certifications are UL94 V-0, rail and aerospace fire performance",
-    "a printed 9085 part is porous and soaks up water, far more than a solid moulded one — a sweat-exposed surface that cannot be shown to be cleanable",
+    "a printed 9085 part is porous and soaks up water, far more than a solid molded one — a sweat-exposed surface that cannot be shown to be cleanable",
     "its polycarbonate component breaks down with long exposure to water, and release to skin has never been measured — not ruled out"
    ],
    "refer_to_medical": "For implanted, broken-skin, mucosal (mouth/eye/in-canal), piercing-post, or children's-mouthing use, stop: this is out of scope for a printed part. See a medical professional and use a certified medical-grade material."
@@ -675,9 +675,9 @@
   "concern_level": "not_applicable",
   "concern_basis": "reinforcing fillers plus a complete absence of dermal data, on a polymer whose real pedigree is hot-food equipment rather than skin",
   "safety_floor": {
-   "honesty_note": "PPS does hold genuine FDA and EU food-contact compliance — but only for specific glass-filled moulding compounds used in coffee makers and food-processing equipment. That is a different material in a different form, and it was never a skin-contact clearance. No skin data of any kind exists for it.",
+   "honesty_note": "PPS does hold genuine FDA and EU food-contact compliance — but only for specific glass-filled molding compounds used in coffee makers and food-processing equipment. That is a different material in a different form, and it was never a skin-contact clearance. No skin data of any kind exists for it.",
    "named_hazards": [
-    "glass fibre at about a third of its weight is a HAZARDOUS ingredient: particles from it cause mechanical skin irritation",
+    "glass fiber at about a third of its weight is a HAZARDOUS ingredient: particles from it cause mechanical skin irritation",
     "no skin data exists for it — not for toxicity, corrosion and irritation, or sensitisation",
     "a 'no skin hazard' claim you may see for it has no test behind it — treat it as unknown, not safe",
     "carbon black in the filled compound is IARC Group 2B by INHALATION of dust during sanding or drilling — not a dermal finding for filler bound in a solid part"
@@ -691,10 +691,10 @@
   "concern_level": "not_applicable",
   "concern_basis": "a real medical and infant-feeding pedigree attaching to named polymer grades, not to the printed article",
   "safety_floor": {
-   "honesty_note": "This material is easy to misread, because the pedigree is real: PPSU genuinely is the BPA-free baby-bottle and autoclavable surgical-tray plastic, and the BPA-free part is backbone chemistry rather than marketing — the polymer simply has no bisphenol-A unit in its chain. But every one of those credentials belongs to a named moulding or extrusion grade, its maker allows tissue contact beyond 24 hours only for a separate medical line, and none of it survives the trip through a nozzle onto a porous printed surface.",
+   "honesty_note": "This material is easy to misread, because the pedigree is real: PPSU genuinely is the BPA-free baby-bottle and autoclavable surgical-tray plastic, and the BPA-free part is backbone chemistry rather than marketing — the polymer simply has no bisphenol-A unit in its chain. But every one of those credentials belongs to a named molding or extrusion grade, its maker allows tissue contact beyond 24 hours only for a separate medical line, and none of it survives the trip through a nozzle onto a porous printed surface.",
    "named_hazards": [
     "the producer restricts contact with bodily fluids or tissues beyond 24 hours to a separate biomaterials family only — prolonged wear sits outside the sanctioned envelope of every ordinary grade",
-    "the certified grades are named moulding and extrusion grades; the producer states that the user alone must finally determine suitability, and a printed part is not a certified article",
+    "the certified grades are named molding and extrusion grades; the producer states that the user alone must finally determine suitability, and a printed part is not a certified article",
     "open pores in an extrusion-printed part take in body fluids and disinfectant, and no print settings are known to seal them well enough against fluid intake",
     "no skin irritation or sensitisation testing is known for PPSU"
    ],

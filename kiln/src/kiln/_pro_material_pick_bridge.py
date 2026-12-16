@@ -317,7 +317,7 @@ def _score(pick: dict[str, Any]) -> float | None:
 
 def _named_on_the_wire(pick: dict[str, Any]) -> Any:
     """The picked material as the servers named it (its name and family),
-    for a material this computer's catalogue does not record: a newer one
+    for a material this computer's catalog does not record: a newer one
     than this install knows still shows, with no heat or chemistry beside it
     that this computer cannot vouch for.  Unnamed, its id is its name."""
     from kiln.design_intelligence import MaterialProfile
@@ -358,9 +358,9 @@ def _rebuild(pick: Any) -> Any:
 def _rebuild_floor(pick: Any) -> Any:
     """The served pick on every other plan as public Kiln's
     ``MaterialRecommendation``, or ``None`` when it is not one: the material
-    as this computer's own catalogue records it (its name, family, heat and
+    as this computer's own catalog records it (its name, family, heat and
     chemistry), and, when nothing met the constraints, that material's own
-    design limits as the summary.  A material the catalogue does not record
+    design limits as the summary.  A material the catalog does not record
     is shown as the servers named it."""
     from kiln.design_intelligence import (
         MaterialProfile,

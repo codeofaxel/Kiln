@@ -32,8 +32,8 @@ _OWNER_NOTE = "(owner-set limit, not Kiln-verified)"
 _GENERIC_NOTE = "generic fallback"
 
 #: A curated printer the session's bundled copy holds: the synthetic
-#: PTFE-lined machine from tests/fixtures/printer_catalogue_test.json.  A
-#: real printer's limits are kiln-pro's catalogue and are not in public CI.
+#: PTFE-lined machine from tests/fixtures/printer_catalog_test.json.  A
+#: real printer's limits are kiln-pro's catalog and are not in public CI.
 _CURATED = "kilntest_ptfe"
 
 _BASE = {

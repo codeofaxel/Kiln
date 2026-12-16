@@ -18,9 +18,7 @@ from kiln.printability import analyze_printability
 def _force_free_tier(monkeypatch):
     """Force the warping path to use public defaults (no overlay)."""
     from kiln import design_intelligence as _di
-    from kiln import printability as _p
     monkeypatch.setattr(_di, "load_pro_overlay_or_empty", lambda kind: {})
-    monkeypatch.setattr(_p, "_material_physics_from_overlay", lambda mat: {})
 
 
 def _write_box_stl(path: str, x: float, y: float, z: float) -> None:

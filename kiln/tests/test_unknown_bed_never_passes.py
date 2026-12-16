@@ -14,14 +14,14 @@ What holds, one test class each:
 
 * the name rule takes a slicer preset's suffix off ("0.4 nozzle", "5T") and
   a maker's name alone names no printer;
-* one reader gives every fit door its bed -- the catalogue's, else the bed
+* one reader gives every fit door its bed -- the catalog's, else the bed
   the printer states, else one its owner confirmed -- with where it came from;
 * every fit door that has no bed SAYS so, in one sentence that never asks
   the person to know a size;
 * the first print start on such a printer waits for the bed, once, after
   trying the model the printer reports and its own configuration;
 * ``set_printer_model`` records a bed only with its source and the person's
-  yes, and never for a catalogue printer;
+  yes, and never for a catalog printer;
 * the safety profile's silent-service fallback no longer hands a spelling
   another row's limits by prefix.
 
@@ -235,7 +235,7 @@ class TestEveryFitDoorSaysTheBedIsUnknown:
 class TestOneBedReaderWithItsSource:
     def test_a_confirmed_bed_is_what_every_fit_door_reads(self, tmp_path):
         """Main: an owner's bed reached the slicer's layout but not the
-        fit validators, which read the catalogue alone."""
+        fit validators, which read the catalog alone."""
         sp.set_local_printer_bed(
             "prusa_mk2_5s", [250, 220, 270], kind=sp.BED_FROM_MAKER_SPEC, where="https://www.prusa3d.com/mk2-5s",
         )
@@ -248,10 +248,10 @@ class TestOneBedReaderWithItsSource:
             "error_message"
         ]
 
-    def test_a_catalogue_printer_never_reads_a_recorded_bed(self):
+    def test_a_catalog_printer_never_reads_a_recorded_bed(self):
         sp.set_local_printer_bed("kilntest_small", [999, 999, 999], kind=sp.BED_FROM_OWNER)
         bed = bed_fit.printer_bed("kilntest_small")
-        assert bed is not None and bed.source == bed_fit.BED_FROM_CATALOGUE
+        assert bed is not None and bed.source == bed_fit.BED_FROM_CATALOG
         assert bed.volume != (999.0, 999.0, 999.0)
 
     def test_the_source_survives_a_restart(self):
@@ -363,7 +363,7 @@ class TestTheBedIsRecordedOnAYes:
         assert out["code"] == "BED_ALREADY_SET"
         assert bed_fit.printer_bed("prusa_mk2_5s").volume == (250.0, 220.0, 270.0)
 
-    def test_a_catalogue_printers_bed_is_never_taken(self, tmp_path):
+    def test_a_catalog_printers_bed_is_never_taken(self, tmp_path):
         from kiln.printer_setup import set_printer_model
 
         out = set_printer_model(
@@ -386,7 +386,7 @@ class TestAPrefixNamesNoOtherMachine:
         sp.get_profile("kilntest_small")  # held now
         # A plain install (no kiln-pro here to be the resolver), and the
         # service says nothing.
-        monkeypatch.setattr("kiln._pro_catalogue_bridge.available", lambda: False)
+        monkeypatch.setattr("kiln._pro_catalog_bridge.available", lambda: False)
         monkeypatch.setattr(sp, "_fetch_curated", lambda spelling: None)
         assert sp.get_profile("kilntest_s").id == "default"
 
@@ -404,7 +404,7 @@ def test_the_override_file_records_the_source_beside_the_bed(tmp_path):
 
 class TestFoundBedsAreReported:
     """New: Kiln sees how many installs agree on a model's bed before
-    it is added to the catalogue.  Nothing like it existed on main."""
+    it is added to the catalog.  Nothing like it existed on main."""
 
     @pytest.fixture
     def install(self, monkeypatch):
@@ -423,7 +423,7 @@ class TestFoundBedsAreReported:
         )
         sp.set_local_printer_bed("acme_klipper", [235, 235, 250], kind=sp.BED_FROM_PRINTER, where="[stepper_x] 235")
         reports = {r["p_printer_id"]: r for r in gather()}
-        assert set(reports) == {"prusa_mk2_5s", "acme_klipper"}  # never a catalogue printer, never one with no bed
+        assert set(reports) == {"prusa_mk2_5s", "acme_klipper"}  # never a catalog printer, never one with no bed
         assert reports["prusa_mk2_5s"] == {
             "p_installation_id": "0b9c5e1e-2f6a-4f53-9d1c-111111111111",
             "p_printer_id": "prusa_mk2_5s",
@@ -620,7 +620,7 @@ class TestAGenericKlipperPrinter:
     def test_the_generic_row_gives_no_bed(self):
         assert bed_fit.get_build_volume("klipper_generic") is None
         assert bed_fit.printer_bed("klipper_generic") is None
-        assert bed_fit.catalogue_printer_id("klipper_generic") is None
+        assert bed_fit.catalog_printer_id("klipper_generic") is None
 
     def test_a_start_is_judged_against_the_printers_own_travel(self, tmp_path):
         voron_zero = _Machine("klipper_generic", travel=(120.0, 120.0, 120.0))

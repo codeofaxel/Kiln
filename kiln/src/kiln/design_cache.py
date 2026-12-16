@@ -93,7 +93,7 @@ class CachedDesign:
     - ``estimated_print_time_s`` (float): Estimated print duration in seconds.
     - ``dimensions_mm`` (dict): Bounding box ``{"x": float, "y": float, "z": float}``.
     - ``slicer_used`` (str): Slicer name and version string.
-    - ``layer_height_mm`` (float): Layer height in millimetres.
+    - ``layer_height_mm`` (float): Layer height in millimeters.
     - ``infill_percent`` (int): Infill density percentage.
     - ``supports`` (bool): Whether support structures are enabled.
     - ``printer_model`` (str): Target printer model name.
@@ -122,7 +122,7 @@ class CachedDesign:
     provider: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to a plain dict suitable for JSON output."""
+        """Serialize to a plain dict suitable for JSON output."""
         return asdict(self)
 
 
@@ -141,7 +141,7 @@ class CacheStats:
     newest_file: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to a plain dict suitable for JSON output."""
+        """Serialize to a plain dict suitable for JSON output."""
         return asdict(self)
 
 
@@ -160,7 +160,7 @@ def _compute_sha256(file_path: str) -> str:
 
 
 def _extension_to_format(file_name: str) -> str:
-    """Extract the normalised file extension (without dot) from a filename."""
+    """Extract the normalized file extension (without dot) from a filename."""
     _, ext = os.path.splitext(file_name)
     return ext.lstrip(".").lower()
 
@@ -236,12 +236,12 @@ class DesignCache:
 
     @property
     def hits(self) -> int:
-        """Total number of cache hits since initialisation."""
+        """Total number of cache hits since initialization."""
         return self._hits
 
     @property
     def misses(self) -> int:
-        """Total number of cache misses since initialisation."""
+        """Total number of cache misses since initialization."""
         return self._misses
 
     # ------------------------------------------------------------------

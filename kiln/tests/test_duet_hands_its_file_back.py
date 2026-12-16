@@ -399,7 +399,7 @@ def test_a_complete_copy_on_the_board_starts_the_file_that_was_read(tmp_path: An
     complete_gcode_for_printer(str(source), "duet")
     board = _FakeBoard({"0:/gcodes/jobs/ready.gcode": source.read_bytes()})
     duet = _duet(board)
-    duet.printer_id = "kilntest_open"  # a catalogue row with a known bed, so the fit is judged
+    duet.printer_id = "kilntest_open"  # a catalog row with a known bed, so the fit is judged
 
     result = duet.start_print("jobs/ready.gcode")
 

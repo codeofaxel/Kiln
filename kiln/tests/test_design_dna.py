@@ -79,12 +79,12 @@ class TestDesignDNAFields:
             file_format="stl",
             scad_source="cube([1,1,1]);",
             generation_prompt="a cube",
-            provider="gemini",
+            provider="meshy",
         )
         result = d.to_dict()
         assert result["scad_source"] == "cube([1,1,1]);"
         assert result["generation_prompt"] == "a cube"
-        assert result["provider"] == "gemini"
+        assert result["provider"] == "meshy"
 
 
 class TestAddWithSource:
@@ -213,7 +213,7 @@ class TestSearchByProvider:
         stl2.write_text("solid b\nendsolid b\n")
 
         cache.add(str(stl1), provider="openscad", scad_source="cube();")
-        cache.add(str(stl2), provider="gemini", scad_source="sphere();")
+        cache.add(str(stl2), provider="meshy", scad_source="sphere();")
 
         results = cache.search_by_provider("openscad")
         assert len(results) == 1

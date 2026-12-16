@@ -29,7 +29,7 @@ def _own_stats_file(tmp_path, monkeypatch):
 
 def _today() -> dict:
     """The raw on-disk day, which is what the rollover and the heartbeat
-    both read — not the summarised public view."""
+    both read — not the summarized public view."""
     return daily_stats._read()
 
 
@@ -85,7 +85,7 @@ def test_a_junk_tool_name_is_not_recorded():
         ("unstructured", {"status": "error"}),
     ],
 )
-def test_both_failure_spellings_are_recognised(result):
+def test_both_failure_spellings_are_recognized(result):
     """``success: False`` and ``status: "error"`` both count as failures."""
     assert daily_stats._result_looks_failed(result) is True
 

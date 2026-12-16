@@ -562,9 +562,9 @@ class TestOneMachineJobs:
             {"file_name": "c.gcode", "material_type": "PLA", "required_grams": 100.0, "color": "black"},
         ]
         a, b, c = plan_jobs_for_one_machine(db, jobs=jobs)
-        assert a.recommended_printer == "ender3" and a.reason.endswith("(colour match: white)")
+        assert a.recommended_printer == "ender3" and a.reason.endswith("(color match: white)")
         assert b.material_match is False and b.recommended_printer == ""
-        assert c.recommended_printer == "ender3" and "colour match" not in c.reason
+        assert c.recommended_printer == "ender3" and "color match" not in c.reason
         assert c.remaining_after_print_grams == 0.0
 
     def test_no_matching_printer(self, db):

@@ -453,7 +453,7 @@ class ThermalStressAnalysis:
     max_area_change_ratio: float  # largest layer-to-layer area change ratio
     stress_concentration_zones: list[dict[str, float]]  # [{z_mm, area_change_ratio, layer_area_mm2}]
     layer_count_analyzed: int
-    material_stress_factor: float  # multiplier from material thermal properties
+    material_stress_factor: float  # kept for the report's shape; 1.0 here
     recommendations: list[str]
     #: What raised ``risk_level`` above ``low``: ``"geometry"`` when the part
     #: has a change in cross-section that reaches the risk on its own,
@@ -806,6 +806,11 @@ class PrintabilityReport:
     #: and, the first time this session, ``note``, the sentence the verdict
     #: carries (:mod:`kiln._pro_printability_bridge`).  ``None`` otherwise.
     plan_check: dict[str, Any] | None = None
+    #: For a file whose own note says it shows a kit put together
+    #: (:func:`kiln.assembly_stage.put_together_said`): the sentence saying
+    #: so and how each piece prints on its own.  The rest of the report reads
+    #: the file as it stands, as one print.  ``""`` for every other file.
+    put_together: str = ""
     #: Whether Kiln Pro tuned this report (:func:`_mark_tuned`).  A tuned
     #: report's reply keeps the verdict, every check's risk and reasons, and
     #: what to do; see :func:`_served`.
@@ -858,100 +863,27 @@ _HIGH_WARP_MATERIALS: frozenset[str] = frozenset({
 })
 
 def _bedslinger_printers() -> frozenset[str]:
-    """Catalogue printers whose bed moves in Y, where that motion worsens
+    """Catalog printers whose bed moves in Y, where that motion worsens
     adhesion: read from each row's motion layout
     (:data:`kiln.motion_facts.BED_IN_Y_LAYOUTS`), never a hand-kept list."""
-    from kiln.motion_facts import BED_IN_Y_LAYOUTS, catalogue_ids_where
+    from kiln.motion_facts import BED_IN_Y_LAYOUTS, catalog_ids_where
 
-    return catalogue_ids_where(lambda facts: facts.xy_layout in BED_IN_Y_LAYOUTS)
+    return catalog_ids_where(lambda facts: facts.xy_layout in BED_IN_Y_LAYOUTS)
 
 
 def __getattr__(name: str) -> Any:
     # ``_BEDSLINGER_PRINTERS`` is derived on read, so a reader importing the
-    # name gets the catalogue's answer.
+    # name gets the catalog's answer.
     if name == "_BEDSLINGER_PRINTERS":
         return _bedslinger_printers()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # Conservative single defaults for per-material physics constants.
 #
-# Public Kiln keeps a single conservative default for each constant —
-# chosen so a free-tier report is safe, but uniform across materials.
-# When kiln-pro is installed, the bridge helpers below consult
-# ``kiln_pro.printability_overlay.lookup_material`` for SME-tuned
-# per-material values.  https://kiln3d.com — per-material
-# differentiation is a kiln-pro Pro+ feature.
-_DEFAULT_STRESS_FACTOR: float = 1.0
+# One figure of each for every plastic, chosen so the check is safe on any
+# of them.
 _DEFAULT_ADHESION_STRENGTH: float = 0.10  # N/mm²
 _DEFAULT_SHRINKAGE_STRAIN: float = 0.005  # mm/mm
-
-
-def _material_physics_from_overlay(material: str | None) -> dict[str, float]:
-    """Pull per-material physics fields from the kiln-pro overlay.
-
-    Returns ``{}`` when kiln-pro is not installed or the overlay has
-    no entry for ``material``.  Callers branch on truthiness and
-    fall back to the conservative public default.  This is the
-    single bridge point used by the three helpers below — keeping
-    the import + isinstance plumbing in one place.
-    """
-    if not material:
-        return {}
-    try:
-        from kiln_pro.bridge import pro_features  # type: ignore[import-not-found]
-    except ImportError:
-        return {}
-    if not pro_features.is_available("printability_overlay"):
-        return {}
-    try:
-        entry = pro_features.printability_overlay.lookup_material(material)
-    except Exception:  # noqa: BLE001 — overlay failure must not break public path
-        return {}
-    return entry if isinstance(entry, dict) else {}
-
-
-def _material_stress_factor(material: str | None) -> float:
-    """Return the thermal-stress multiplier for ``material``.
-
-    Free tier (no kiln-pro): the conservative default ``1.0`` for
-    every material — high enough to flag genuine stress risks
-    without being so high that every PLA print looks dangerous.
-    Pro+ tier: per-material curated values come from the kiln-pro
-    overlay.
-    """
-    overlay_entry = _material_physics_from_overlay(material)
-    value = overlay_entry.get("stress_factor")
-    if isinstance(value, (int, float)):
-        return float(value)
-    return _DEFAULT_STRESS_FACTOR
-
-
-def _material_adhesion_strength(material: str | None) -> float:
-    """Return bed-adhesion strength (N/mm²) for ``material``.
-
-    Free tier: the conservative default ``0.10 N/mm²``, midway
-    between PLA (good adhesion) and Nylon (poor adhesion).  Pro+
-    tier: per-material curated values from the kiln-pro overlay.
-    """
-    overlay_entry = _material_physics_from_overlay(material)
-    value = overlay_entry.get("adhesion_strength")
-    if isinstance(value, (int, float)):
-        return float(value)
-    return _DEFAULT_ADHESION_STRENGTH
-
-
-def _material_shrinkage_strain(material: str | None) -> float:
-    """Return linear shrinkage strain (mm/mm) for ``material``.
-
-    Free tier: the conservative default ``0.005`` (~0.5% linear
-    shrinkage) — a typical mid-range value.  Pro+ tier: per-material
-    curated values from the kiln-pro overlay.
-    """
-    overlay_entry = _material_physics_from_overlay(material)
-    value = overlay_entry.get("shrinkage_strain")
-    if isinstance(value, (int, float)):
-        return float(value)
-    return _DEFAULT_SHRINKAGE_STRAIN
 
 
 
@@ -1007,12 +939,8 @@ _THERMAL_STRESS_PUBLIC_DEFAULTS: dict[str, Any] = {
          "template": "Cross-section changes abruptly between layers (peak ratio {max_ratio:.1f}x at z={peak_zone_z:.1f}mm). Add a 2-4mm chamfer or fillet at the transition to spread thermal contraction stress."},
         {"metric": "geometry_risk_level",   "operator": "==", "threshold": "critical",
          "template": "Critical thermal stress risk. Slow print speed to 30-40mm/s through the transition zone, and increase fan ramp-up to avoid sudden cooling at the geometry change."},
-        {"metric": "material_risk_level",   "operator": "in", "threshold": ["moderate", "high", "critical"],
-         "template": "The part's cross-section holds steady; the thermal stress risk here comes from the material ({material}), not from a change in shape."},
         {"metric": "many_zones",            "operator": "==", "threshold": True,
          "template": "Multiple stress concentration zones detected ({stress_zones_count} layers above threshold). Consider splitting the part at the worst transition and printing as two pieces."},
-        {"metric": "amplification_active",  "operator": "==", "threshold": True,
-         "template": "Material ({material}) amplifies thermal stress. Print in an enclosed chamber, increase bed temperature 5-10°C above the default, and avoid sudden layer cooling."},
         {"metric": "geometry_risk_level",   "operator": "==", "threshold": "moderate",
          "template": "Moderate cross-section variation (max ratio {max_ratio:.1f}x). Adding transition layers (3-5mm chamfer at the geometry change) typically eliminates the stress concentration."},
     ],
@@ -1167,9 +1095,24 @@ def judge_supports(
             clear_with_none_held=clear_with_none_held, plate_number=plate_number,
         )
         runner = _analysis_runner()
-        if runner is None:
-            return _judge_supports_here(file_path, **kwargs)
-        return runner(_judge_supports_here, file_path, **kwargs)
+        judged = _judge_supports_here(file_path, **kwargs) if runner is None else runner(
+            _judge_supports_here, file_path, **kwargs,
+        )
+    if plate_number is None:
+        judged.put_together = _put_together_of(file_path)
+    return judged
+
+
+def _put_together_of(file_path: str) -> str:
+    """:func:`kiln.assembly_stage.put_together_said` for *file_path*, or
+    ``""`` when its note cannot be read."""
+    try:
+        from kiln.assembly_stage import put_together_said
+
+        return put_together_said(file_path)
+    except Exception:  # noqa: BLE001 -- a file with no readable note is one print
+        logger.debug("kit note not read for %s", file_path, exc_info=True)
+        return ""
 
 
 def _judge_supports_here(
@@ -1241,6 +1184,10 @@ def support_verdict(report: PrintabilityReport | SupportJudgement) -> str | None
         reasons.append(f"bridges={bridge_mm:.1f}mm")
     if sticks_out_mm:
         reasons.append(f"sticks out {sticks_out_mm:.1f}mm")
+    if reasons and getattr(report, "put_together", ""):
+        # A kit shown put together: what the whole file needs as one print,
+        # said as that, never as what its pieces need.
+        return "as this file stands, put together, " + ", ".join(reasons)
     return ", ".join(reasons) if reasons else None
 
 
@@ -1711,10 +1658,10 @@ def _drop_membrane_pairs(
                 probes = []
                 for key_root in unsure:
                     face = np.asarray(triangles[twins[members[key_root][0]][0]], dtype=np.float64)
-                    centre = face.mean(axis=0)
+                    center = face.mean(axis=0)
                     normal = np.asarray(_normalize(_triangle_normal(*face.tolist())), dtype=np.float64)
-                    probes.append(centre + 0.05 * normal)
-                    probes.append(centre - 0.05 * normal)
+                    probes.append(center + 0.05 * normal)
+                    probes.append(center - 0.05 * normal)
                 verdicts = np.concatenate([
                     _points_inside_mesh(np.asarray(probes[k:k + 128]), solid)
                     for k in range(0, len(probes), 128)
@@ -1731,7 +1678,7 @@ def _drop_membrane_pairs(
                 continue
             # A surface written twice: keep one side, wound as one.  flip[i]
             # True keeps the turned copy.  Walk the sheet from its first
-            # face: neighbours across an edge must run it opposite ways.
+            # face: neighbors across an edge must run it opposite ways.
             # Each edge's twins are settled the first time it is reached.
             flip: dict[int, bool] = {group[0]: False}
             queue = [group[0]]
@@ -1749,7 +1696,7 @@ def _drop_membrane_pairs(
                         same_way = edge in directed[j]  # both first copies run it alike
                         flip[j] = flip[i] if not same_way else not flip[i]
                         queue.append(j)
-            # The vote: a kept face agrees with an untwinned neighbour when
+            # The vote: a kept face agrees with an untwinned neighbor when
             # they run their shared edge opposite ways.
             agree = disagree = 0
             for i in group:
@@ -2179,7 +2126,7 @@ def _faces_at_a_start_in_mid_air(tris: np.ndarray, first_cut_z: float) -> np.nda
     that the first layer does not reach: ``(T,)`` booleans.
 
     A lowest point is a corner, or a level patch of corners, with no
-    neighbouring corner below it.  Above *first_cut_z*, the height the
+    neighboring corner below it.  Above *first_cut_z*, the height the
     first layer is cut at, nothing of the part is under it or beside it to
     grow from, so whatever prints there starts in mid-air: the tip of a
     nub, the heel of a foot that stands on its toe.  A thread's flank, a
@@ -2229,7 +2176,7 @@ _MOST_FOOT_CORNERS = 64
 #: times those crossings, held whole, is the size of the mesh many times over.
 _MOST_PAIRS_AT_ONCE = 2_000_000
 #: How near the layer below may be, sideways, for a piece to grow out of it
-#: rather than start on nothing: past this a line has no neighbour to hold
+#: rather than start on nothing: past this a line has no neighbor to hold
 #: to.  A wall that leans, however far, keeps the layer below within it.
 _START_REACH_MM = 1.0
 
@@ -2299,7 +2246,7 @@ def _starts_on_nothing(tris: np.ndarray, z_min: float, layer_height: float) -> t
     corner of the piece's foot and nothing within :data:`_START_REACH_MM`
     beside one: a ledge that touches a wall grows out of the wall.  That sets
     aside what a mesh draws as a lowest point and a printer never meets as
-    one: a corner a hair below its neighbours on a leaning wall, the floor
+    one: a corner a hair below its neighbors on a leaning wall, the floor
     of a hollow box whose inner skin is drawn facing out, a body resting on
     or sunk into the one below it.
     """
@@ -2458,7 +2405,7 @@ _CAVITY_CRACK_FLOOR_MM: float = 0.1
 # tapers toward; a wall or groove of real width holds everywhere.  Set
 # close to the corners so the wide end of a wedge cannot pass on its
 # centroid alone, but strictly inside the face so a probe never sits on
-# an edge shared with a differently-oriented neighbour.
+# an edge shared with a differently-oriented neighbor.
 _CHORD_SUPPORT_FRACTION: float = 0.9
 
 # How far outside a triangle's own edges, as a fraction of the triangle, a
@@ -2481,7 +2428,7 @@ _CORNER_THINNING: float = 0.9
 # every corner's walk; the rest are found by where they start.
 _CORNER_WIDE_QUANTILE: float = 0.99
 # A corner's walk reads crossings this many chords either side of its run
-# (and never fewer millimetres than the second): far enough to see the run
+# (and never fewer millimeters than the second): far enough to see the run
 # end to end, near enough to keep the triangles it reads few.  A point with
 # no crossing that near is read against the whole part.
 _CORNER_WINDOW_CHORDS: float = 4.0
@@ -2774,7 +2721,7 @@ def _cast_within_components(
     components touched by the rays: a single-body mesh is one iteration
     (a plain global cast); a lattice of N struts casts each strut's rays
     only against that strut's triangles, so a joint overlap with a
-    neighbour never reads as a wall or a cavity.
+    neighbor never reads as a wall or a cavity.
 
     A component of at least :data:`_RAY_INDEX_MIN_TARGETS` triangles is
     cast through :class:`kiln.triangle_index.RayBoxes`, which finds the
@@ -3164,7 +3111,7 @@ def _supported_chord_mask(
     return keep, corner_mask
 
 
-# Thin samples within this many millimetres of a band's thinnest sample
+# Thin samples within this many millimeters of a band's thinnest sample
 # are the same wall: CAD walls come in discrete thicknesses, and a band
 # kept this narrow still separates a 1.4 mm standoff from a 1.5 mm boss.
 _THIN_FEATURE_BAND_MM: float = 0.05
@@ -3199,7 +3146,7 @@ _DETAIL_HEIGHT_MAX_MM: float = 2.5
 #: over a half turn (each axis is read both ways): 15 degrees apart.
 _DETAIL_AXES: int = 12
 #: How far the detail probes look.  Every answer they need lies within a
-#: few millimetres; past this a run is "long" either way.
+#: few millimeters; past this a run is "long" either way.
 _DETAIL_WINDOW_MM: float = 50.0
 
 # What Kiln's slicer does with a thin reading that is not tip detail
@@ -3236,7 +3183,7 @@ _CRACK_STEP_MM: float = 1e-4
 #: The reads that judge what the slicer does with a thin reading (crack
 #: sealing, the probes across a layer, the walk along a pin) share one budget,
 #: this share of the corner budget, apart from the corners and gaps; every
-#: read it takes is a few millimetres long.
+#: read it takes is a few millimeters long.
 _SLICE_FATE_SHARE: int = 4
 #: The thinnest readings from the nozzle up to the pin line that are read
 #: for pins: a pin that stops the print shows in its thinnest few.
@@ -3303,8 +3250,8 @@ def _surface_detail_mask(
     printable solid, not a wall.
 
     A photo carved into a pen cup's floor is not "a wall of 0.31 mm": one
-    ray between two pits of the relief measures a ridge a millimetre tall
-    on two millimetres of floor, not the part.  The slicer drops a feature
+    ray between two pits of the relief measures a ridge a millimeter tall
+    on two millimeters of floor, not the part.  The slicer drops a feature
     finer than its nozzle either way; what
     decides a stop is whether the part depends on it.  From the chord's
     midpoint, casts along :data:`_DETAIL_AXES` axes across it find how far
@@ -3346,10 +3293,10 @@ def _surface_detail_mask(
     # A crumb: a speck small enough across every way that Kiln's slicer drops it.
     out |= np.all(span <= 2.0 * nozzle, axis=1)
 
-    def stands_on_solid(axis: np.ndarray, chosen: np.ndarray, centre: np.ndarray | None = None) -> None:
+    def stands_on_solid(axis: np.ndarray, chosen: np.ndarray, center: np.ndarray | None = None) -> None:
         """Detail where the feature ends within the height limit one way
         along *axis* and a step the other way finds solid the nozzle lays down.
-        With *centre*, the step is first brought to the middle of the solid
+        With *center*, the step is first brought to the middle of the solid
         along that axis: a strand's root read off its middle reads thin."""
         a, b = ahead[rows, axis], behind[rows, axis]
         end, base = np.minimum(a, b), np.maximum(a, b)
@@ -3359,8 +3306,8 @@ def _surface_detail_mask(
         toward = np.where(a[idx] < b[idx], -1.0, 1.0)  # the base's side of the axis
         step = np.minimum(_DETAIL_HEIGHT_MAX_MM, base[idx] * 0.5)
         probe = mid[idx] + axes[idx, axis[idx]] * (toward * step)[:, None]
-        if centre is not None:
-            side = axes[idx, centre[idx]]
+        if center is not None:
+            side = axes[idx, center[idx]]
             fore, aft = runs(probe, side, comps[idx])
             shift = np.where(np.isfinite(fore) & np.isfinite(aft), 0.5 * (fore - aft), 0.0)
             probe = probe + side * shift[:, None]
@@ -3377,7 +3324,7 @@ def _surface_detail_mask(
     stands_on_solid(np.argmin(np.minimum(ahead, behind), axis=1), np.ones(n, dtype=bool))
     longest = np.argmax(span, axis=1)
     across = (longest + _DETAIL_AXES // 2) % _DETAIL_AXES
-    stands_on_solid(longest, span[rows, across] <= _DETAIL_HEIGHT_MAX_MM, centre=across)
+    stands_on_solid(longest, span[rows, across] <= _DETAIL_HEIGHT_MAX_MM, center=across)
     return out
 
 
@@ -3804,7 +3751,7 @@ def _measure_thin_walls(
     Known limitation: helical features (threaded rods, springs) form a
     single component, so per-component scoping does not help — rays
     cast from helical faces near the rod's end caps can hit the cap
-    from very close, returning sub-millimetre tessellation artifacts
+    from very close, returning sub-millimeter tessellation artifacts
     on a structurally-thick part.  Cylindrical hole-bore tessellation
     artifacts on round holes are similarly out-of-scope.  Engraved-
     groove widths are measured separately by
@@ -3892,7 +3839,7 @@ def _measure_thin_walls(
 
     # Component labelling: identify which connected piece of the mesh
     # each triangle belongs to.  Single-body meshes return all-zeros and
-    # behaviour reduces to the prior global ray-cast.
+    # behavior reduces to the prior global ray-cast.
     if comp_ids is None:
         comp_ids = _label_mesh_components(tris)  # (T,)
     # A void sealed inside the part is measured with the body around it.
@@ -4157,7 +4104,7 @@ def _analyze_cavity_widths(
     Per-component scoping matters for the same reason it does for
     walls: in a multi-body soup (lattice/scaffold), outward rays from
     one strut's surface can otherwise graze the surface of a
-    neighbouring strut at the joint overlap, producing a phantom
+    neighboring strut at the joint overlap, producing a phantom
     "cavity" reading equal to the strut-half-thickness.  Real cavities
     are by construction inside a single body, so component-scoping
     drops the artifact without affecting any legitimate cavity
@@ -4447,7 +4394,7 @@ class _DownwardRegion:
     patch with none -- a steep slope, such as every flank of a screw
     thread -- is judged at its faces and at the corners of its free
     edges, because a slope's farthest point from what holds it is on its
-    free edge: a thread flank closes from its root within a millimetre,
+    free edge: a thread flank closes from its root within a millimeter,
     a 60-degree shelf 20 mm deep does not.
 
     ``span_mm`` is the reported worst effective span: per point the
@@ -4507,10 +4454,10 @@ _BRIDGE_SPAN_SAMPLE_CAP: int = 200
 # in the gap.
 _BED_PROXIMATE_CEILING_MM: float = 0.61
 
-# A boundary edge counts as supported when the neighbouring
+# A boundary edge counts as supported when the neighboring
 # non-region triangle extends below the edge by more than this (mm) —
 # i.e. there is a wall descending from the bridge deck for the
-# filament to land on.  Neighbours that only rise (the side face of
+# filament to land on.  Neighbors that only rise (the side face of
 # the very slab whose underside we are measuring, the continuation of
 # a dome) are free edges: bridging toward them has nothing to anchor
 # on.
@@ -4576,7 +4523,7 @@ def _downward_region_members(
     region that can clear it) and facing down at or past the region limit.
     A face that leans up out of the plate band is a member: the thread
     start at the foot of a rod is an overhang, and a region must hold it
-    (a centre inside the band is not a face resting on the plate).
+    (a center inside the band is not a face resting on the plate).
 
     Read from whole arrays (:func:`_face_leans`), which agree with the
     per-triangle helpers to the bit; one face at a time for a mesh those
@@ -4754,7 +4701,7 @@ def _grid_points(faces: np.ndarray) -> np.ndarray | None:
     """Points across *faces* ``(F, 3, 3)`` as ``(P, 3)``: each face read on
     a grid no coarser than the lateral reach
     (:data:`_MAX_LATERAL_REACH_MM`), corners and edges included, so a large
-    face is read across its whole area and not at its centre alone.
+    face is read across its whole area and not at its center alone.
     ``None`` past :data:`_GRID_POINT_CAP` points, and for faces with a
     corner that is not a finite number: the count is taken before any grid
     is laid, so a face of any size costs nothing to refuse."""
@@ -4995,7 +4942,7 @@ def _analyze_downward_regions(
     asked = {e for edge_count, _ in boundary.values() for e, count in edge_count.items() if count == 1}
 
     # Full-mesh edge map so boundary edges can be classified by their
-    # non-region neighbour (supported wall below vs free rise above):
+    # non-region neighbor (supported wall below vs free rise above):
     # every triangle on each asked edge, in index order.
     mesh_edges = _mesh_edges_among(triangles, asked, tris, _ekey)
 
@@ -5041,7 +4988,7 @@ def _analyze_downward_regions(
 
         # Boundary edges of the region: edges owned by exactly one
         # region triangle.  Each carries a supported flag from its
-        # non-region neighbours.
+        # non-region neighbors.
         edge_count, edge_verts = boundary[root]
 
         seg_a: list[tuple[float, float]] = []
@@ -5094,8 +5041,8 @@ def _analyze_downward_regions(
             """How far (x, y) is from the nearest supported boundary segment."""
             return float(_distances_to_segments(np.array([[x, y]]), sup_a, sup_d, sup_len_sq)[0])
 
-        # Deck points: the flat faces' centres; on a steep slope, every
-        # face's centre and the corners of its free edges.
+        # Deck points: the flat faces' centers; on a steep slope, every
+        # face's center and the corners of its free edges.
         points = [
             _triangle_centroid(*triangles[gi])
             for gi in _stride_sample(flat_indices or tri_indices)
@@ -5169,9 +5116,9 @@ def _analyze_downward_regions(
         sticks_out = 0.0
         if region_needs_supports and flat_indices and free_corners and len(sup_a):
             # How far the deck's free edge gets from what holds it, measured
-            # at that edge's corners: a face's centre stops short of the
+            # at that edge's corners: a face's center stops short of the
             # edge by a third of the face, and a shelf in a corner has its
-            # centres between the two walls and its far corner off both.
+            # centers between the two walls and its far corner off both.
             reach = max(_to_held(c[0], c[1]) for c in _stride_sample(sorted(set(free_corners))))
             # Across a bridge no point of a free edge is farther from a hold
             # than half the span, so twice the reach never passes the chord;
@@ -5410,16 +5357,16 @@ class _ContactUnion:
             return 0.0
         pts = np.stack([self.lo[0] + (xs + 0.5) * self.cell, self.lo[1] + (ys + 0.5) * self.cell], axis=1)
         each = self.cell * self.cell
-        centre = pts.mean(axis=0)
-        q = pts - centre
-        own = each * each / 12.0  # a cell's moment about its own centre
+        center = pts.mean(axis=0)
+        q = pts - center
+        own = each * each / 12.0  # a cell's moment about its own center
         ixx = float(each * (q[:, 0] * q[:, 0]).sum() + len(xs) * own)
         iyy = float(each * (q[:, 1] * q[:, 1]).sum() + len(xs) * own)
         ixy = float(each * (q[:, 0] * q[:, 1]).sum())
         corners = _outline_corners(pts)
         angles = np.radians(np.arange(0.0, 180.0, 5.0))
         c, s = np.cos(angles), np.sin(angles)
-        reach = np.abs((corners - centre) @ np.vstack([c, s])).max(axis=0)
+        reach = np.abs((corners - center) @ np.vstack([c, s])).max(axis=0)
         second = c * c * ixx + 2 * c * s * ixy + s * s * iyy
         held = reach > 0.0
         return float((second[held] / reach[held]).min()) if held.any() else 0.0
@@ -5450,10 +5397,10 @@ class _BedContact:
 def _contact_union_area(xy: np.ndarray) -> _ContactUnion | None:
     """The union of the ``(T, 3, 2)`` triangles *xy* (:class:`_ContactUnion`),
     measured on a grid of :data:`_CONTACT_RASTER_CELLS` across the longer
-    side (a cell counts where its centre lies in a triangle).  ``None``
+    side (a cell counts where its center lies in a triangle).  ``None``
     when the measurement would spend more than :data:`_CONTACT_RASTER_PAIRS`
     (triangle, row) pairs.  Whole-array work: each triangle's rows are cut
-    into the span its edges cross at the row's centre, and the spans are
+    into the span its edges cross at the row's center, and the spans are
     summed into a coverage count by a difference array, so a triangle
     costs its rows and not its bounding box."""
     flat = xy.reshape(-1, 2)
@@ -5686,8 +5633,8 @@ def _patch_hold(patch: np.ndarray, corners: np.ndarray) -> tuple[float, float]:
     area = float(areas.sum())
     if area <= 0.0:
         return 0.0, 0.0
-    centre = ((p0 + p1 + p2) / 3.0 * areas[:, None]).sum(axis=0) / area
-    q0, q1, q2 = p0 - centre, p1 - centre, p2 - centre
+    center = ((p0 + p1 + p2) / 3.0 * areas[:, None]).sum(axis=0) / area
+    q0, q1, q2 = p0 - center, p1 - center, p2 - center
     x0, x1, x2, y0, y1, y2 = q0[:, 0], q1[:, 0], q2[:, 0], q0[:, 1], q1[:, 1], q2[:, 1]
     ixx = float((areas / 6.0 * (x0 * x0 + x1 * x1 + x2 * x2 + x0 * x1 + x1 * x2 + x2 * x0)).sum())
     iyy = float((areas / 6.0 * (y0 * y0 + y1 * y1 + y2 * y2 + y0 * y1 + y1 * y2 + y2 * y0)).sum())
@@ -5696,7 +5643,7 @@ def _patch_hold(patch: np.ndarray, corners: np.ndarray) -> tuple[float, float]:
     )).sum())
     angles = np.radians(np.arange(0.0, 180.0, 5.0))
     c, s = np.cos(angles), np.sin(angles)
-    reach = np.abs((corners - centre) @ np.vstack([c, s])).max(axis=0)
+    reach = np.abs((corners - center) @ np.vstack([c, s])).max(axis=0)
     second = c * c * ixx + 2 * c * s * ixy + s * s * iyy
     held = reach > 0.0
     return area, float((second[held] / reach[held]).min()) if held.any() else 0.0
@@ -5897,9 +5844,9 @@ def _likely_bridge_substituted(
     Geometric test: probe a grid of points one probe-depth below the
     overhang underside and classify each inside/outside the solid via
     even-odd ray casting.  Per axis, the overhang bridges when solid
-    fills the band straddling BOTH footprint edges and the centre band
-    is open — the open centre is the gap the slicer bridges.  A central
-    post fills the centre, not the edges; a one-sided arm reaches one
+    fills the band straddling BOTH footprint edges and the center band
+    is open — the open center is the gap the slicer bridges.  A central
+    post fills the center, not the edges; a one-sided arm reaches one
     edge only; a solid base fills everything (no gap); each fails.  An
     axis whose span exceeds the reliable bridging length also fails — a
     gap that wide sags even when it is truly two-sided.
@@ -5953,7 +5900,7 @@ def _likely_bridge_substituted(
         cross_span = cross_hi - cross_lo
         # ~1mm steps along the bridged axis; the cross axis is inset so
         # every sample sits strictly inside the footprint, yet dense
-        # enough to catch an off-centre anchor (a corner leg).
+        # enough to catch an off-center anchor (a corner leg).
         n_main = max(9, min(80, int(span + 2 * margin) + 1))
         n_cross = max(3, min(20, int(cross_span) + 1))
         main = np.linspace(lo - margin, hi + margin, n_main)
@@ -5967,12 +5914,12 @@ def _likely_bridge_substituted(
         pts[:, 2] = probe_z
         inside = _points_inside_mesh(pts, tris).reshape(mg.shape)
         # A footprint edge is anchored if ANY cross-axis sample in its
-        # band is solid; the centre is open if NO sample there is.
+        # band is solid; the center is open if NO sample there is.
         col_solid = inside.any(axis=1)
-        centre = lo + span / 2.0
+        center = lo + span / 2.0
         left_anchored = bool(col_solid[np.abs(main - lo) <= margin].any())
         right_anchored = bool(col_solid[np.abs(main - hi) <= margin].any())
-        mid_band = np.abs(main - centre) <= span / 6.0
+        mid_band = np.abs(main - center) <= span / 6.0
         mid_open = mid_band.any() and not bool(col_solid[mid_band].any())
         return left_anchored and right_anchored and mid_open
 
@@ -6139,7 +6086,7 @@ def _get_material_warping_tendency(material: str) -> str:
         return "moderate"
     thermal = mat_entry.get("thermal", {})
     tendency = thermal.get("warping_tendency", "moderate")
-    # Normalise "none" to "low" since our risk model uses low/moderate/high/very_high
+    # Normalize "none" to "low" since our risk model uses low/moderate/high/very_high
     if tendency == "none":
         tendency = "low"
     return tendency
@@ -6519,97 +6466,6 @@ def _analyze_warping(
     )
 
 
-# Thickness bands used by the thermal slenderness gate.
-_STURDY_FEATURE_MM = 4.5   # sturdy band, mm
-_CHUNKY_FEATURE_MM = 8.0   # chunky band, mm
-
-# The gate applies only to materials the Pro overlay marks with low
-# thermal amplification; the free tier uses a uniform 1.0 factor.
-_FORGIVING_STRESS_FACTOR = 0.8
-
-# Height of the band the slenderness gate reads, mm.
-_SUFFIX_BAND_MM = 6.0
-
-
-def _clip_triangle_above(
-    tri: tuple[tuple[float, ...], ...], z0: float,
-) -> list[tuple[tuple[float, ...], ...]]:
-    """Return the portion of ``tri`` with z >= z0, as 0-2 triangles."""
-    above = [v for v in tri if v[2] >= z0]
-    if len(above) == 3:
-        return [tri]
-    if not above:
-        return []
-
-    def lerp(a, b):
-        t = (z0 - a[2]) / (b[2] - a[2])
-        return (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), z0)
-
-    # Preserve winding: walk the original vertex order.
-    poly: list[tuple[float, ...]] = []
-    for i in range(3):
-        a, b = tri[i], tri[(i + 1) % 3]
-        if a[2] >= z0:
-            poly.append(a)
-        if (a[2] >= z0) != (b[2] >= z0):
-            poly.append(lerp(a, b))
-    if len(poly) < 3:
-        return []
-    return [(poly[0], poly[i], poly[i + 1]) for i in range(1, len(poly) - 1)]
-
-
-def _volume_above_plane(
-    triangles: list[tuple[tuple[float, ...], ...]], z0: float,
-) -> float:
-    """Exact mesh volume above the plane z=z0.
-
-    Each boundary triangle is clipped at z0 and its signed tetrahedron
-    volume taken against an apex ON the plane, so the unknown
-    cross-section cap at z0 contributes nothing.
-    """
-    apex = (0.0, 0.0, z0)
-    volume = 0.0
-    for tri in triangles:
-        for piece in _clip_triangle_above(tri, z0):
-            p = tuple(c - a for c, a in zip(piece[0], apex, strict=True))
-            q = tuple(c - a for c, a in zip(piece[1], apex, strict=True))
-            r = tuple(c - a for c, a in zip(piece[2], apex, strict=True))
-            volume += (
-                p[0] * (q[1] * r[2] - q[2] * r[1])
-                - p[1] * (q[0] * r[2] - q[2] * r[0])
-                + p[2] * (q[0] * r[1] - q[1] * r[0])
-            ) / 6.0
-    return abs(volume)
-
-
-def _suffix_thickness_mm(
-    triangles: list[tuple[tuple[float, ...], ...]], z0: float,
-    band: float = _SUFFIX_BAND_MM,
-) -> float:
-    """Hydraulic thickness (4V/A) of the geometry in the band just
-    above ``z0`` — the neck the transition hands the print to.
-
-    Band volume is the difference of two exact above-plane volumes.
-    The area term counts wall-like faces only (|nz| < 0.7), clipped to
-    the band; flat tops would dilute the thickness reading without
-    describing any wall.
-    """
-    volume = (_volume_above_plane(triangles, z0)
-              - _volume_above_plane(triangles, z0 + band))
-    wall_area = 0.0
-    for tri in triangles:
-        for piece in _clip_triangle_above(tri, z0):
-            # Clip the band's top by mirroring through its midplane.
-            flipped = tuple((v[0], v[1], 2 * z0 + band - v[2]) for v in piece)
-            for kept in _clip_triangle_above(flipped, z0):
-                n = _normalize(_triangle_normal(*kept))
-                if abs(n[2]) < 0.7:
-                    wall_area += _triangle_area(*kept)
-    if wall_area < 1e-6:
-        return 0.0
-    return 4.0 * abs(volume) / wall_area
-
-
 def _wall_area_by_layer(
     triangles: list[tuple[tuple[float, ...], ...]], z_min: float, layer_height: float, num_layers: int,
 ) -> list[float]:
@@ -6753,9 +6609,6 @@ def _analyze_thermal_stress(
     Soft tier seam: free tier uses :data:`_THERMAL_STRESS_PUBLIC_DEFAULTS`;
     Pro+ overlay supplies tuned thresholds + recommendation templates
     via the ``printability_judgment`` overlay's ``thermal_stress`` block.
-    Material stress factor: free tier uses :data:`_DEFAULT_STRESS_FACTOR`
-    (1.0) for every material; kiln-pro overlay supplies per-material
-    curated values via :func:`_material_stress_factor`.
     """
     cfg = (overlay or {}).get("thermal_stress") or _THERMAL_STRESS_PUBLIC_DEFAULTS
     zone_ratio_threshold = cfg.get("stress_zone_ratio_threshold", 2.0)
@@ -6773,7 +6626,7 @@ def _analyze_thermal_stress(
             max_area_change_ratio=1.0,
             stress_concentration_zones=[],
             layer_count_analyzed=0,
-            material_stress_factor=_material_stress_factor(material),
+            material_stress_factor=1.0,
             recommendations=[],
         )
 
@@ -6824,8 +6677,7 @@ def _analyze_thermal_stress(
     stress_zones.sort(key=lambda z: z["area_change_ratio"], reverse=True)
     stress_zones = stress_zones[:max_emitted]
 
-    stress_factor = _material_stress_factor(material)
-    combined_score = max_ratio * stress_factor
+    combined_score = max_ratio
 
     risk_thresholds = cfg.get("risk_thresholds", {})
     if combined_score >= risk_thresholds.get("critical", 5.0):
@@ -6837,54 +6689,23 @@ def _analyze_thermal_stress(
     else:
         risk_level = "low"
 
-    # Slenderness gate: may lower the thermal-stress verdict for a sturdy
-    # section above the peak zone, for some materials only.  The free tier
-    # keeps the conservative verdict.
-    if (stress_zones and risk_level != "low"
-            and stress_factor <= _FORGIVING_STRESS_FACTOR):
-        suffix_mm = _suffix_thickness_mm(triangles, stress_zones[0]["z_mm"])
-        if suffix_mm >= _CHUNKY_FEATURE_MM:
-            risk_level = {"critical": "moderate",
-                          "high": "low", "moderate": "low"}[risk_level]
-        elif suffix_mm >= _STURDY_FEATURE_MM:
-            risk_level = {"critical": "high",
-                          "high": "moderate", "moderate": "low"}[risk_level]
-
     score_deduction = int(cfg.get("score_deductions", {}).get(risk_level, 0))
 
-    # Which reason raised the risk: a change in section the part really has
-    # (one that reaches the lowest risk line with no help from the plastic),
-    # or the plastic alone on a section that holds steady.
-    if risk_level == "low":
-        raised_by = ""
-    elif max_ratio >= risk_thresholds.get("moderate", 1.8):
-        raised_by = "geometry"
-    else:
-        raised_by = "material"
+    # A risk here is raised by a change in the part's section.
+    raised_by = "" if risk_level == "low" else "geometry"
 
     # Peak-zone z-coordinate for the recommendation template: the
     # author of the part wants to know WHERE to add the chamfer.
     peak_zone_z = stress_zones[0]["z_mm"] if stress_zones else 0.0
     stress_zones_count = len(stress_zones)
 
-    # What a recommendation template may say.  The material's factor is
-    # not among them: a sentence is a reply, and the factor is a number
-    # the check is worked out from (``ThermalStressAnalysis._WORKED_OUT``),
-    # so no template, the overlay's included, can print it.
+    # What a recommendation template may say.
     rec_metrics: dict[str, Any] = {
         "risk_level": risk_level,
-        # What raised the risk, and the risk under each reason: the level
-        # when that reason raised it, "low" otherwise.  A rule that speaks
-        # of a transition reads ``geometry_risk_level``; one that speaks of
-        # the plastic alone reads ``material_risk_level``.
         "raised_by": raised_by,
-        "geometry_risk_level": risk_level if raised_by == "geometry" else "low",
-        "material_risk_level": risk_level if raised_by == "material" else "low",
+        "geometry_risk_level": risk_level,
         "max_ratio": max_ratio,
         "material": material,
-        # The enclosure recommendation is offered only when the material's
-        # amplification is at or above this threshold.
-        "amplification_active": (stress_factor >= 1.2 and risk_level != "low"),
         "peak_zone_z": peak_zone_z,
         "stress_zones_count": stress_zones_count,
         # `many_zones` is a derived flag for the "split the part" rec:
@@ -6902,7 +6723,7 @@ def _analyze_thermal_stress(
         max_area_change_ratio=round(max_ratio, 2),
         stress_concentration_zones=stress_zones,
         layer_count_analyzed=num_layers,
-        material_stress_factor=stress_factor,
+        material_stress_factor=1.0,
         recommendations=recommendations,
         raised_by=raised_by,
     )
@@ -7222,9 +7043,9 @@ def _held_stretch_modulus(pts: np.ndarray, height: float, budget: int) -> tuple[
             if patches > 1:
                 lo = np.minimum(lo, np.delete(reach_lo, i).min())
                 hi = np.maximum(hi, np.delete(reach_hi, i).max())
-            centre = first_ / area_
-            inertia = np.maximum(second_ - area_ * centre * centre, 0.0)
-            reach = np.maximum(hi - centre, centre - lo)
+            center = first_ / area_
+            inertia = np.maximum(second_ - area_ * center * center, 0.0)
+            reach = np.maximum(hi - center, center - lo)
             weakest = min(weakest, float((inertia / reach).min()))
     return weakest, work
 
@@ -7665,19 +7486,16 @@ def _estimate_adhesion_force(
     Soft tier seam: free tier uses :data:`_ADHESION_FORCE_PUBLIC_DEFAULTS`;
     Pro+ overlay supplies tuned risk thresholds, peel-force scale, and
     recommendation templates via the ``printability_judgment`` overlay's
-    ``adhesion_force`` block.  Material adhesion strength + shrinkage
-    strain: free tier uses :data:`_DEFAULT_ADHESION_STRENGTH` (0.10
-    N/mm²) and :data:`_DEFAULT_SHRINKAGE_STRAIN` (0.005 mm/mm) for
-    every material; kiln-pro overlay supplies per-material curated
-    values via :func:`_material_adhesion_strength` and
-    :func:`_material_shrinkage_strain`.
+    ``adhesion_force`` block.  Every material is weighed with one
+    adhesion strength (:data:`_DEFAULT_ADHESION_STRENGTH`) and one
+    shrinkage strain (:data:`_DEFAULT_SHRINKAGE_STRAIN`).
 
     Two tests, and the worse one decides the verdict: the peel balance
     above (``force_ratio``) and the push test (``tipping_ratio``), whether
     the part's bed contact holds the sideways push the nozzle can give the
     top of the part.  Tuning may make the push test stricter, never looser:
-    the push is never taken below the public floor's, nor the hold above
-    it.  *footing_modulus_mm3* is the contact's
+    the push is never taken below the public floor's.
+    *footing_modulus_mm3* is the contact's
     :func:`_footing_section_modulus`; without it the contact is read as a
     solid strip as long as the part, of which the stretch that holds a push
     at one point (:func:`_held_stretch`) is what counts.
@@ -7686,8 +7504,8 @@ def _estimate_adhesion_force(
     peel_scale = cfg.get("peel_force_scale", 0.01)
 
     mat_key = material.lower()
-    adhesion_strength = _material_adhesion_strength(material)
-    shrinkage_strain = _material_shrinkage_strain(material)
+    adhesion_strength = _DEFAULT_ADHESION_STRENGTH
+    shrinkage_strain = _DEFAULT_SHRINKAGE_STRAIN
 
     x_span = bbox["x_max"] - bbox["x_min"]
     y_span = bbox["y_max"] - bbox["y_min"]
@@ -7710,19 +7528,17 @@ def _estimate_adhesion_force(
     # thermal_z_scale to ``None`` in the overlay.
     thermal_z_scale = cfg.get("peel_thermal_z_scale", 100.0)
     if thermal_z_scale is not None and z_span > 0:
-        stress_factor = _material_stress_factor(material)
-        peel_force *= 1.0 + float(stress_factor) * (z_span / float(thermal_z_scale))
+        peel_force *= 1.0 + z_span / float(thermal_z_scale)
 
     force_ratio = adhesion_force / max(peel_force, 0.001)
 
     # The push test, read against the public floor whatever the tier.
     floor_push_n = float(_ADHESION_FORCE_PUBLIC_DEFAULTS["nozzle_push_force_n"])
     push_n = max(float(cfg.get("nozzle_push_force_n") or floor_push_n), floor_push_n)
-    hold_strength = min(adhesion_strength, _DEFAULT_ADHESION_STRENGTH)
     if footing_modulus_mm3 is None:
         width = contact_area_mm2 / longest_xy if longest_xy > 0 else 0.0
         footing_modulus_mm3 = width * width * min(longest_xy, _held_stretch(z_span, width)) / 6.0
-    tipping_ratio = hold_strength * footing_modulus_mm3 / max(push_n * z_span, 1e-9)
+    tipping_ratio = adhesion_strength * footing_modulus_mm3 / max(push_n * z_span, 1e-9)
 
     deciding_ratio = min(force_ratio, tipping_ratio)
     will_detach = deciding_ratio < 1.0
@@ -8005,7 +7821,7 @@ def _resolve_placement_volume(
     already chose through :func:`kiln.assumed_bed.assumed_bed`, so a size a
     caller typed has already given way to the printer on record.  A door
     that hands a caller's typed size here without that step skips the rule.
-    Failing that the printer catalogue is consulted, which answers ``None`` for a machine it does
+    Failing that the printer catalog is consulted, which answers ``None`` for a machine it does
     not know.  A bed that cannot be resolved skips the fit check rather
     than raising — the same "unknown, don't block" contract
     :func:`kiln.printers.bed_fit.get_build_volume` documents.
@@ -8017,12 +7833,12 @@ def _resolve_placement_volume(
             from kiln.printers.bed_fit import printer_bed_volume
 
             # A model id, else a printer by the name its owner gave it:
-            # the bed every fit door reads (the catalogue's, else the one
+            # the bed every fit door reads (the catalog's, else the one
             # recorded for it on this machine).  A NAMED printer with none
             # is unchecked and says so (:func:`_apply_placement_check`);
             # another machine's plate is never its bed.
             return printer_bed_volume(printer_id)
-        except Exception:  # pragma: no cover - catalogue unavailable
+        except Exception:  # pragma: no cover - catalog unavailable
             return None
     # No printer named: fall back to the bed THIS INSTALL is configured
     # for, resolved through the same helper the 3D stage draws its plate
@@ -8532,54 +8348,6 @@ def _analyze_cost(
 # ---------------------------------------------------------------------------
 
 
-def _material_wall_floor(
-    material: str,
-    *,
-    printer_id: str | None,
-    nozzle_diameter: float,
-    connected_components: int,
-    component_size_uniformity: float,
-    genus: int,
-) -> float | None:
-    """The material's minimum wall, when there is one to give.
-
-    Asked BEFORE the walls are measured, so the thin-wall block reports
-    against the same floor kiln-pro's material wall rule judges by
-    (https://kiln3d.com) — one measurement that both read, never a
-    second pass re-measured to agree.  Without kiln-pro's rule here, the
-    plastic's own wall floor from the one helper every check reads
-    (:func:`_plastic_recommended_wall`), which is also the floor when
-    kiln-pro's rule is there but gives this caller no answer: the
-    plastic's own recommended wall is every signed-in account's.  ``None``
-    — no floor of the
-    plastic's own for this caller — leaves the nozzle as the threshold,
-    the safety floor every tier gets.
-    """
-    try:
-        from kiln_pro.bridge import pro_features
-    except ImportError:
-        return _plastic_recommended_wall(material, nozzle_diameter)
-    try:
-        if not pro_features.is_available("printability_overlay"):
-            return _plastic_recommended_wall(material, nozzle_diameter)
-        resolve = getattr(pro_features.printability_overlay, "resolve_wall_floor", None)
-        if resolve is None:
-            return _plastic_recommended_wall(material, nozzle_diameter)
-        floor = resolve(
-            material,
-            printer_id=printer_id,
-            nozzle_diameter_mm=nozzle_diameter,
-            connected_components=connected_components,
-            component_size_uniformity=component_size_uniformity,
-            genus=genus,
-        )
-        floor = float(floor) if floor is not None else 0.0
-    except Exception:  # noqa: BLE001 — the overlay must never break the public path
-        logger.debug("material wall floor unavailable", exc_info=True)
-        return _plastic_recommended_wall(material, nozzle_diameter)
-    return floor if floor > 0.0 else _plastic_recommended_wall(material, nozzle_diameter)
-
-
 def _plastic_recommended_wall(material: str, nozzle_diameter: float) -> float | None:
     """The plastic's own wall floor at *nozzle_diameter*
     (:func:`kiln.material_limits.limits_for`): the larger of its own
@@ -8645,7 +8413,7 @@ def analyze_printability(
     """Run a full printability analysis on a mesh file.
 
     :param file_path: Path to a mesh (STL, OBJ, GLB, 3MF) or a STEP file,
-        which is analysed as Kiln's mesh of it.
+        which is analyzed as Kiln's mesh of it.
     :param nozzle_diameter: Printer nozzle diameter in mm.  Left unsaid,
         the size is the one :func:`kiln.assumed_nozzle.assumed_nozzle`
         picks for *printer_id* -- the nozzle on record, else the printer's
@@ -8701,7 +8469,7 @@ def analyze_printability(
         :class:`kiln.step_import.StepImportError` (a
         :class:`~kiln.step_import.NoBackendError` carries ``remedy``).
         Raised, never swallowed: a CAD file nobody could read must not come
-        back looking analysed.
+        back looking analyzed.
 
     Where it runs: with kiln-pro installed, the analysis goes through
     kiln-pro's ``run_mesh_analysis``, which may run it outside the calling
@@ -8727,10 +8495,35 @@ def analyze_printability(
         }
         runner = _analysis_runner()
         if runner is not None:
-            return runner(_analyze_printability_here, file_path, **kwargs)
+            return _said_as_a_kit(runner(_analyze_printability_here, file_path, **kwargs), file_path, plate_number)
         report = _analyze_printability_here(file_path, **kwargs)
         _with_servers_check(report, file_path, kwargs)
+        return _said_as_a_kit(report, file_path, plate_number)
+
+
+#: Said after the kit's sentence, before the advice that reads the whole file.
+AS_ONE_PRINT = "The advice below reads the file as it stands, as one print."
+
+
+def _said_as_a_kit(report: PrintabilityReport, file_path: str, plate_number: int | None) -> PrintabilityReport:
+    """*report*, leading with what its file's own note says when the file
+    shows a kit put together (:func:`kiln.assembly_stage.put_together_said`):
+    its pieces print one at a time, so the supports the whole file needs are
+    not theirs.  The verdict says it (:func:`verdict`); the advice that
+    follows still reads the file as one print.  Every other file, and a
+    plate of a project, is returned as it was."""
+    if plate_number is not None:
         return report
+    said = _put_together_of(file_path)
+    if said:
+        report.put_together = said
+        report.recommendations = [f"{said} {AS_ONE_PRINT}", *report.recommendations]
+        if report.pieces is not None and report.pieces.floating:
+            from kiln.fusion_check import kit_floating_said
+
+            was, report.pieces.floating = report.pieces.floating, kit_floating_said(report.pieces.floating_bodies or 1)
+            report.recommendations = [report.pieces.floating if r == was else r for r in report.recommendations]
+    return report
 
 
 def _with_servers_check(report: PrintabilityReport, file_path: str, kwargs: dict[str, Any]) -> None:
@@ -8915,9 +8708,12 @@ class SupportJudgement:
     #: (:func:`_plate_reaches_every_support`).  ``False`` for every other
     #: part.
     plate_reaches_supports: bool = False
+    #: For a file whose own note says it shows a kit put together, the
+    #: sentence saying so (:attr:`PrintabilityReport.put_together`).
+    put_together: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "overhangs": self.overhangs.to_dict(),
             "bridging": self.bridging.to_dict(),
             "supports": self.supports.to_dict(),
@@ -8926,6 +8722,9 @@ class SupportJudgement:
             "triangle_count": self.triangle_count,
             "regions": [region.to_dict() for region in self.regions],
         }
+        if self.put_together:
+            out["put_together"] = self.put_together
+        return out
 
 
 #: Samples per region for the stands-on question: enough to cover an arm
@@ -8974,19 +8773,19 @@ def _summarize_regions(
         total = float(weights.sum())
         if total <= 0:
             continue
-        centre = (centroids[idx] * weights[:, None]).sum(axis=0) / total
+        center = (centroids[idx] * weights[:, None]).sum(axis=0) / total
         angles = np.degrees(np.arccos(np.clip(-unit_nz[idx], -1.0, 1.0)))
         max_angle = float(np.max(np.maximum(0.0, 90.0 - angles)))
         height = max(0.0, float(centroids[idx][:, 2].min()) - z_min)
         stride = max(1, idx.size // _REGION_SAMPLE_CAP)
         samples.append(centroids[idx[::stride]])
-        read.append((region, idx, total, centre, max_angle, height))
+        read.append((region, idx, total, center, max_angle, height))
     over = _regions_over_model(tris, [entry[1] for entry in read], samples, layer_height)
 
     out: list[RegionSummary] = []
-    for (region, idx, total, centre, max_angle, height), over_model in zip(read, over, strict=True):
+    for (region, idx, total, center, max_angle, height), over_model in zip(read, over, strict=True):
         out.append(RegionSummary(
-            centroid=(float(centre[0]), float(centre[1]), float(centre[2])),
+            centroid=(float(center[0]), float(center[1]), float(center[2])),
             area_mm2=total,
             max_angle_deg=max_angle,
             height_above_bed_mm=height,
@@ -9188,11 +8987,11 @@ def _support_volume_of(tris: np.ndarray, faces: list[int], z_min: float) -> tupl
         return 0.0, 0.0, []
     held = tris[np.asarray(faces, dtype=np.int64)]
     area = np.linalg.norm(np.cross(held[:, 1] - held[:, 0], held[:, 2] - held[:, 0]), axis=1) / 2.0
-    centre = held.mean(axis=1)
-    volume = area * np.maximum(centre[:, 2] - z_min, 0.0)
+    center = held.mean(axis=1)
+    volume = area * np.maximum(center[:, 2] - z_min, 0.0)
     largest = np.argsort(-volume, kind="stable")[:5]
     regions = [
-        {"x": round(float(centre[i, 0]), 2), "y": round(float(centre[i, 1]), 2), "z": round(float(centre[i, 2]), 2),
+        {"x": round(float(center[i, 0]), 2), "y": round(float(center[i, 1]), 2), "z": round(float(center[i, 2]), 2),
          "volume_mm3": round(float(volume[i]), 2)}
         for i in largest if volume[i] > 0
     ]
@@ -9449,7 +9248,7 @@ def _plate_reaches_every_support(
 
     Each patch that needs supports is read for the points a plate support
     does not serve (:func:`_points_plate_supports_miss`): there may be
-    none.  Every *held* face outside those patches is read at its centre
+    none.  Every *held* face outside those patches is read at its center
     and corners: none may have a face of the part straight below it, more
     than a layer away.  ``False`` when the part needs no supports, a patch
     could not be read, or a corner of the part is not a finite number.
@@ -9717,9 +9516,9 @@ def _judge_pieces(
     lows: dict[int, np.ndarray] = {}
     highs: dict[int, np.ndarray] = {}
     for piece, solid in zip(reading.pieces, solid_of, strict=True):
-        centre, half = np.asarray(piece.center), np.asarray(piece.size) / 2.0
-        lows[solid] = np.minimum(lows.get(solid, centre - half), centre - half)
-        highs[solid] = np.maximum(highs.get(solid, centre + half), centre + half)
+        center, half = np.asarray(piece.center), np.asarray(piece.size) / 2.0
+        lows[solid] = np.minimum(lows.get(solid, center - half), center - half)
+        highs[solid] = np.maximum(highs.get(solid, center + half), center + half)
     size_of = {s: [round(float(v), 2) for v in highs[s] - lows[s]] for s in lows}
     largest_first = sorted(size_of, key=lambda s: (-float(np.prod(size_of[s])), size_of[s]))
     block = PiecesAnalysis(
@@ -10051,7 +9850,7 @@ def _standing_said(
             sentences.append(_moving_gaps_said(who, moving_gaps, beside_stuck=beside_stuck))
             if still_gaps:
                 # Said by the gap, not by the part: a part that moves against
-                # one neighbour can stand still beside another.
+                # one neighbor can stand still beside another.
                 sentences.append(_still_gaps_said(
                     "Other parts", still_gaps, floor, beside_moving=True, beside_stuck=beside_stuck,
                 ))
@@ -10220,14 +10019,14 @@ _PARTS_LISTED: int = 20
 
 
 def _mesh_path_for_analysis(file_path: str, plate_number: int | None = None) -> str:
-    """A CAD file is analysed as Kiln's mesh of it, through the shared door
+    """A CAD file is analyzed as Kiln's mesh of it, through the shared door
     (cached by content; anything already a mesh passes straight through).
     A failed conversion keeps the analysis's one error type, so every
     caller that handles an unreadable mesh handles this too; a path that
     is not a file is left for the parser, which says so in the same words
     whatever the extension.
 
-    A slicer project of several plates is analysed one plate at a time, as
+    A slicer project of several plates is analyzed one plate at a time, as
     it is sliced (:func:`kiln.project_plates.one_plate`): plate
     *plate_number*, or a refusal that lists the plates
     (:class:`kiln.project_plates.PlateChoiceError`, a ``ValueError``) when
@@ -10255,7 +10054,7 @@ def _load_mesh_for_analysis(
     file_path: str,
 ) -> tuple[list[tuple[tuple[float, ...], ...]], list[tuple[float, ...]], dict[str, float], float]:
     """The mesh as every analysis here reads it: parsed, membranes dropped,
-    winding normalised, with its bounding box and the plate it rests on."""
+    winding normalized, with its bounding box and the plate it rests on."""
     triangles, vertices = _parse_mesh(file_path)
     return _prepare_parsed(triangles, vertices)
 
@@ -10315,7 +10114,7 @@ def _analyze_printability_here(
     if layer_height is None:
         layer_height = _fitted_layer_height(nozzle_diameter)
 
-    # A CAD file is analysed as Kiln's mesh of it, through the shared door
+    # A CAD file is analyzed as Kiln's mesh of it, through the shared door
     # (cached by content; anything already a mesh passes straight through).
     # Here rather than in each caller, so no door that slices a STEP can
     # skip this analysis without a word or grow its own conversion.
@@ -10446,17 +10245,8 @@ def _analyze_printability_here(
             tris_arr_for_pro = None
             shared_tris = shared_comp_ids = None
     # Walls are measured once, against the floor they will be judged by:
-    # the material's minimum wall when kiln-pro supplies one, the nozzle
-    # otherwise.  The topology is part of the question; the answer can
-    # depend on it.
-    wall_floor = _material_wall_floor(
-        material,
-        printer_id=printer_id,
-        nozzle_diameter=nozzle_diameter,
-        connected_components=component_count,
-        component_size_uniformity=round(component_size_uniformity, 3),
-        genus=mesh_genus,
-    )
+    # the plastic's recommended wall when it has one, the nozzle otherwise.
+    wall_floor = _plastic_recommended_wall(material, nozzle_diameter)
     # What Kiln's own slice keeps at this nozzle, asked once for the report.
     from kiln.material_limits import sliced_floors
 
@@ -10893,7 +10683,6 @@ def _analyze_printability_here(
         judgment_overlay
         or wall_floor is not None
         or report.enrichment is not None
-        or _material_physics_from_overlay(material)
     ):
         _mark_tuned(report)
     elif _own_overhang:
@@ -11258,9 +11047,21 @@ def verdict(report: PrintabilityReport) -> tuple[str, str]:
     answer that the part prints, or asks for a check, goes on to say how it
     must be held down when it stands on one small spot or could come off the
     bed (:func:`footing`), after its first sentence, and then that it prints
-    as separate parts when it does (:class:`PiecesAnalysis`).
+    as separate parts when it does (:class:`PiecesAnalysis`).  A file that
+    shows a kit put together (:attr:`PrintabilityReport.put_together`) is
+    ``check``, saying so and how each piece prints on its own: its pieces
+    print one at a time, so what the whole file would need is not the answer.
     """
     found = stops(report)
+    if report.put_together:
+        # A kit shown put together is printed piece by piece: what the whole
+        # file would need as one print is not the answer, and its pieces
+        # standing apart are the kit.  Every other stop is still said first.
+        kit_apart = report.pieces.floating if report.pieces is not None else ""
+        found = [stop for stop in found if stop != kit_apart]
+        if found:
+            return "wont_print", f"Won't print as it is: {found[0]} {report.put_together}"
+        return "check", f"Check before printing: {report.put_together[0].lower()}{report.put_together[1:]}"
     if found:
         return "wont_print", f"Won't print as it is: {found[0]}"
     held = footing(report)
@@ -11369,7 +11170,7 @@ def _printer_adhesion_context(printer_id: str | None) -> tuple[bool, bool]:
 
     An unknown printer reads as open-frame and not a bed-slinger — the
     same defaults the decision takes when no printer is named.  The
-    catalogue's ``"default"`` profile, which stands in for any printer it
+    catalog's ``"default"`` profile, which stands in for any printer it
     does not know, is unknown, not a statement about that printer.  The
     profile is a :class:`~kiln.printer_intelligence.PrinterIntel`, never a
     dict: a read that fails into the ``except`` judges every printer, an
@@ -11384,7 +11185,7 @@ def _printer_adhesion_context(printer_id: str | None) -> tuple[bool, bool]:
         intel = get_printer_intel(printer_id)
         if getattr(intel, "id", "default") != "default":
             has_enclosure = bool(getattr(intel, "has_enclosure", False))
-    except Exception:  # noqa: BLE001 — a missing catalogue row is not an error
+    except Exception:  # noqa: BLE001 — a missing catalog row is not an error
         logger.debug("printer intel unavailable for %s", printer_id, exc_info=True)
     return has_enclosure, is_bedslinger(printer_id)
 
@@ -11690,7 +11491,7 @@ def failure_symptom_queries(signals: dict[str, Any]) -> list[str]:
         # a 32-bit decimal (302022663), and the machine's own display and
         # every searchable reference render that as 1200-8007.  The decimal
         # matched nothing and is not a string any user or catalog would
-        # recognise; the screen form is what the failure modes claim.
+        # recognize; the screen form is what the failure modes claim.
         from kiln.printers.base import format_error_code
 
         queries.append(
@@ -11735,8 +11536,8 @@ def collect_failure_signals(
 
     :param state: The printer's state (``PrinterState``) or ``None``.
     :param report: The failed model's printability report, or ``None``.
-    :param printer_id: Catalogue id of the machine being diagnosed.  An id
-        the catalogue does not know comes back as its ``"default"``
+    :param printer_id: Catalog id of the machine being diagnosed.  An id
+        the catalog does not know comes back as its ``"default"``
         stand-in, which says nothing about this printer, so it stays
         unknown: no enclosure claim and no stand-in failure modes.
     :param material: The material that was printed.
@@ -11770,7 +11571,7 @@ def collect_failure_signals(
                     modes.extend(diagnose_issue(printer_id, symptom))
                 if modes:
                     signals["failure_modes_from_intel"] = modes
-        except Exception:  # noqa: BLE001 — a catalogue miss is not a diagnosis error
+        except Exception:  # noqa: BLE001 — a catalog miss is not a diagnosis error
             logger.debug("printer intelligence unavailable for %s", printer_id, exc_info=True)
     return signals
 

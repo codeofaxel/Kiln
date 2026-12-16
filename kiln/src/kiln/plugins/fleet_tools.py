@@ -339,6 +339,21 @@ def _queue_figures(queue: Any) -> dict[str, int] | None:
     }
 
 
+def _queue_ironing() -> dict[str, Any] | None:
+    """What ironing adds across the queued jobs, for the fleet report; ``None``
+    for an empty queue or a block that could not be built.  Never raises."""
+    try:
+        import kiln.server as _srv
+        from kiln import _pro_ironing_bridge
+        from kiln.queue import JobStatus
+
+        queued = _srv._get_queue().list_jobs(status=JobStatus.QUEUED, limit=10_000)
+        return _pro_ironing_bridge.queue_ironing(queued)
+    except Exception:  # noqa: BLE001 -- the ironing block never fails the fleet report
+        _logger.debug("queue ironing block not built", exc_info=True)
+        return None
+
+
 class _FleetToolsPlugin:
     """Fleet analytics, site grouping, routing, and orchestration tools.
 
@@ -376,7 +391,10 @@ class _FleetToolsPlugin:
             For live printer status (current state/temps), use ``fleet_status``.
             Returns statistics for every registered printer including total prints,
             success rate, average print duration, and total print hours.  Also
-            includes fleet-wide aggregate metrics.
+            includes fleet-wide aggregate metrics.  When jobs are queued,
+            ``queue_ironing`` says what ironing adds across them: read the
+            sentences in it to the person as written, and name the jobs it
+            lists as not read.  Nothing in the queue is changed.
 
             Requires Business license.
             """
@@ -410,7 +428,7 @@ class _FleetToolsPlugin:
                 # Queue stats
                 queue_counts = _srv._get_queue().summary()
 
-                return {
+                report = {
                     "success": True,
                     "printers": printer_stats,
                     "fleet_totals": {
@@ -421,6 +439,10 @@ class _FleetToolsPlugin:
                     },
                     "queue": queue_counts,
                 }
+                ironing = _queue_ironing()
+                if ironing is not None:
+                    report["queue_ironing"] = ironing
+                return report
             except Exception as exc:
                 _logger.exception("Unexpected error in fleet_analytics")
                 return _srv._error_dict(f"Kiln couldn't put together the fleet report: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -489,7 +511,7 @@ class _FleetToolsPlugin:
                 material: Required filament material (e.g. "PLA", "PETG").
                 quality: Quality preference — "draft", "standard", or "fine".
                 priority: Job urgency — "low", "normal", or "high"; "high"
-                    favours a printer that can start now, beside a part
+                    favors a printer that can start now, beside a part
                     still on its plate included.
                 version_id: The kept design version this file is a print of,
                     when the caller knows it.  Left out, Kiln resolves it

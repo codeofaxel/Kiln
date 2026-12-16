@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 #: without anyone having to go looking for it.
 _BREADCRUMB_NAME = "last-startup-error.log"
 
-#: Set to opt out of safe mode and get the old behaviour back: the
+#: Set to opt out of safe mode and get the old behavior back: the
 #: process dies and the host reports a generic startup failure.  Here for
 #: supervisors that treat "process is up" as "service is healthy" and
 #: would rather crash-loop than serve a server that cannot print.
@@ -387,7 +387,7 @@ def read() -> dict | None:
     """Read the breadcrumb back, or ``None`` if there is not one.
 
     Returns the parsed header fields plus the raw text, so ``kiln
-    doctor`` can summarise in one line and still point at the file.
+    doctor`` can summarize in one line and still point at the file.
     """
     try:
         path = breadcrumb_path()

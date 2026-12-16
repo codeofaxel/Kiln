@@ -1458,7 +1458,7 @@ class ElegooAdapter(PrinterAdapter):
     _ACTIVE_SLOT_SOURCE: ClassVar[str] = "sdcp:active_tray_id"
 
     def read_active_slot(self) -> ActiveSlotReading | None:
-        """Which slot the multi-colour unit is feeding, read from the cache."""
+        """Which slot the multi-color unit is feeding, read from the cache."""
         try:
             with self._state_lock:
                 status = dict(self._last_status)
@@ -1558,7 +1558,7 @@ def _listed_stamp(item: dict[str, Any]) -> int | None:
 
 
 def _slot_index(value: Any) -> int | None:
-    """A multi-colour unit's slot or unit index from a cached field, or ``None``."""
+    """A multi-color unit's slot or unit index from a cached field, or ``None``."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):

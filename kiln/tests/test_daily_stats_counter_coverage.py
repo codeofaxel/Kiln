@@ -126,7 +126,7 @@ class TestToolEventMap:
 
     def test_every_tool_in_a_making_module_counts_or_says_why_not(self):
         """A tool that makes or changes a part is counted: in the map, or in
-        its own body.  A tool that changes a part's colours and counts
+        its own body.  A tool that changes a part's colors and counts
         nothing leaves the usage heartbeat reading zero for it on every
         install, and nothing goes red.  A new tool in one
         of these modules has to be counted, or named here with the reason
@@ -158,7 +158,7 @@ class TestToolEventMap:
     @pytest.mark.parametrize(
         "tool", ["auto_color_by_height", "auto_color_by_region", "paint_decoration_faces"],
     )
-    def test_a_colour_tool_counts_a_decoration(self, stats_path, tool):
+    def test_a_color_tool_counts_a_decoration(self, stats_path, tool):
         daily_stats.record_tool_event(tool, {"success": True})
         assert daily_stats.get_daily_stats()["decorations"] == 1
 

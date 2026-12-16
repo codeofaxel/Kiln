@@ -1,6 +1,6 @@
 """Two material lookups read the table that owns their answer, never a copy.
 
-* ``kiln.materials.normalise_material_type`` writes a short name out through
+* ``kiln.materials.normalize_material_type`` writes a short name out through
   the shared spelling map, ``kiln.catalog_keys._MATERIAL_ABBREVIATIONS``.
 * ``kiln preflight --material`` checks the printer's targets against the
   ranges the live-printer G-code checks read, ``kiln.gcode._MATERIAL_TEMPS``.
@@ -19,40 +19,40 @@ from click.testing import CliRunner
 
 from kiln import catalog_keys, gcode
 from kiln.cli.main import cli
-from kiln.materials import MATERIAL_TEMPS, normalise_material_type
+from kiln.materials import MATERIAL_TEMPS, normalize_material_type
 from kiln.printers.base import PrinterCapabilities, PrinterState, PrinterStatus
 
 # ---------------------------------------------------------------------------
-# normalise_material_type
+# normalize_material_type
 # ---------------------------------------------------------------------------
 
-#: The short names normalise_material_type wrote out from its own map, and
+#: The short names normalize_material_type wrote out from its own map, and
 #: what it answered for each.
 SHORT_NAMES_ANSWERED = {"PA": "NYLON", "PA6": "NYLON", "PA12": "NYLON"}
 
 
 @pytest.mark.parametrize(("raw", "answer"), sorted(SHORT_NAMES_ANSWERED.items()))
 def test_every_short_name_gets_the_answer_it_got(raw, answer):
-    assert normalise_material_type(raw) == answer
-    assert normalise_material_type(f"  {raw.lower()} ") == answer
+    assert normalize_material_type(raw) == answer
+    assert normalize_material_type(f"  {raw.lower()} ") == answer
 
 
 @pytest.mark.parametrize("name", sorted(MATERIAL_TEMPS))
 def test_a_name_with_defaults_is_returned_as_it_is(name):
-    assert normalise_material_type(name) == name
-    assert normalise_material_type(name.lower()) == name
+    assert normalize_material_type(name) == name
+    assert normalize_material_type(name.lower()) == name
 
 
 @pytest.mark.parametrize("raw", ["", None, "POLYCARBONATE", "PETG-CF", "PA11", "wood"])
 def test_a_name_without_defaults_is_unknown(raw):
     # "POLYCARBONATE" is what the shared map writes "PC" out to; this table
     # spells it "PC", so the long form stays unknown here, as it was.
-    assert normalise_material_type(raw) is None
+    assert normalize_material_type(raw) is None
 
 
 def test_a_short_name_added_to_the_shared_map_is_read(monkeypatch):
     monkeypatch.setitem(catalog_keys._MATERIAL_ABBREVIATIONS, "pa11", "nylon")
-    assert normalise_material_type("PA11") == "NYLON"
+    assert normalize_material_type("PA11") == "NYLON"
 
 
 # ---------------------------------------------------------------------------

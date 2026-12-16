@@ -1,33 +1,33 @@
-"""Which catalogue model a saved printer is, and the one door that sets it.
+"""Which catalog model a saved printer is, and the one door that sets it.
 
 Kiln checks a print against the bed it will land on and the temperatures the
-machine can take, and both checks are read from the catalogue row named by
+machine can take, and both checks are read from the catalog row named by
 the printer's ``printer_model``.  With no model set the checks are skipped.
 Until this module the only way to set one was to edit ``config.yaml`` by
-hand, knowing the catalogue's spelling.
+hand, knowing the catalog's spelling.
 
 Two ways to say the model, one writer:
 
-* by name -- any spelling the catalogue recognises (``"Bambu Lab A1"``,
+* by name -- any spelling the catalog recognizes (``"Bambu Lab A1"``,
   ``"bambu_a1"``, ``"MK4"``);
 * by slicer file -- a project saved from Bambu Studio, OrcaSlicer or
   PrusaSlicer, or a settings file exported from one, already names the
   printer it was set up for, with its bed and nozzle.
 
-A NAME the catalogue does not hold is never written: an unrecognised model
+A NAME the catalog does not hold is never written: an unrecognised model
 skips the same checks a missing one does, while looking like an answer.  A
 printer that already has a different model is not overwritten unless the
 caller says to.  What the file says about the bed and the nozzle is reported
 beside what Kiln holds, and changes nothing.
 
-A FILE for a printer outside the catalogue can still set it up, because the
+A FILE for a printer outside the catalog can still set it up, because the
 file states the one fact Kiln cannot do without: the bed.  The printer is
 saved on this machine under its own key (:data:`LOCAL_PREFIX`) with the
 file's bed and Kiln's generic limits -- the most cautious it has, the ones
 an unidentified printer already runs on.  Nothing in the file raises a
 limit; the bed lets Kiln measure a design against the bed that is really
 there and lay a slice out on it.  The motion planner and the print-start
-bounds still read the catalogue alone.
+bounds still read the catalog alone.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ from kiln import plain_words as _plain_words
 
 logger = logging.getLogger(__name__)
 
-#: A bed in a slicer file and in the catalogue are one bed within this.
+#: A bed in a slicer file and in the catalog are one bed within this.
 _BED_SAME_MM = 2.0
 
 #: Two nozzle sizes closer than this are one size.
@@ -69,7 +69,7 @@ _POINT = re.compile(r"(-?\d+(?:\.\d+)?)x(-?\d+(?:\.\d+)?)")
 #: it will write over, and only when asked.
 _FROM_FILE = "slicer_file"
 
-#: What a printer outside the catalogue is saved under.  No catalogue key,
+#: What a printer outside the catalog is saved under.  No catalog key,
 #: bundled profile or vendor spelling starts with it, so the loose prefix
 #: matching those lookups use can never hand it another machine's row.
 LOCAL_PREFIX = "custom_"
@@ -91,7 +91,7 @@ CLI_REMEDY = (
 
 def names_no_printer(model: object) -> bool:
     """Whether a saved ``printer_model`` names no particular printer: unset,
-    or a generic catalogue row ("klipper_generic", "default"), which a setup
+    or a generic catalog row ("klipper_generic", "default"), which a setup
     from before make and model were asked for could leave behind.  Every
     door that asks the person which printer it is reads this, so a printer
     set up as "Generic Klipper" is asked the same as one with no model."""
@@ -218,7 +218,7 @@ def _mm(volume: tuple[float, float, float]) -> str:
 
 
 def _held_bed(key: str | None) -> tuple[float, float, float] | None:
-    """The bed Kiln holds for *key*: the catalogue's, else the one its owner
+    """The bed Kiln holds for *key*: the catalog's, else the one its owner
     stated on this machine."""
     if not key:
         return None
@@ -228,7 +228,7 @@ def _held_bed(key: str | None) -> tuple[float, float, float] | None:
 
 
 def _kit_size_held(key: str | None, printer: str | None) -> tuple[float, float, float] | None:
-    """The size recorded for the saved printer *printer* of the catalogue
+    """The size recorded for the saved printer *printer* of the catalog
     model *key*, when it is built in several sizes; ``None`` otherwise."""
     from kiln.printers.bed_fit import kit_beds
     from kiln.printers.kit_bed import bed_of
@@ -300,7 +300,7 @@ def _file_notes(setup: SlicerSetup, key: str | None, target: str | None, *, bed_
 
 
 def _local_key(name: str) -> str:
-    """The key a printer outside the catalogue is saved under on this machine."""
+    """The key a printer outside the catalog is saved under on this machine."""
     slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
     return slug if slug.startswith(LOCAL_PREFIX) else f"{LOCAL_PREFIX}{slug}"
 
@@ -357,7 +357,7 @@ def _set_up_locally(setup: SlicerSetup, key: str | None = None) -> tuple[str, st
         source=_FROM_FILE,
     )
     return key, (
-        f"{setup.printer} is not in Kiln's catalogue, so it was set up on this machine from the file: "
+        f"{setup.printer} is not in Kiln's catalog, so it was set up on this machine from the file: "
         f"a {_mm(setup.bed_mm)} bed, and Kiln's generic limits ({generic.max_hotend_temp:g} C nozzle, "
         f"{generic.max_bed_temp:g} C bed).  Kiln lays slices out on that bed and measures designs against "
         "it; it has no tuned profile or motion record for this printer."
@@ -396,12 +396,11 @@ def _bed_given(bed_mm: Any, bed_source: str | None, bed_confirmed: bool) -> tupl
 
 
 def _record_bed(key: str, bed: tuple[float, float, float], bed_source: str, *, printer: str | None = None) -> str:
-    """Save *bed* as the bed of *key*, a printer outside the catalogue (or
+    """Save *bed* as the bed of *key*, a printer outside the catalog (or
     the size of one built in several sizes), and say so.  A web page is the maker's published spec; anything else (a
     manual, the person's own measurement) is recorded as the owner's word."""
-    from kiln.safety_profiles import BED_FROM_MAKER_SPEC, BED_FROM_OWNER, set_local_printer_bed
-
     from kiln.printers.bed_fit import kit_beds
+    from kiln.safety_profiles import BED_FROM_MAKER_SPEC, BED_FROM_OWNER, set_local_printer_bed
 
     where = str(bed_source).strip()
     kind = BED_FROM_MAKER_SPEC if re.match(r"https?://", where, re.IGNORECASE) else BED_FROM_OWNER
@@ -440,14 +439,14 @@ def set_printer_model(
     ``message``.
 
     The config gets one field of one entry, and only when the model is
-    known -- in the catalogue, set up on this machine, or declared with its
+    known -- in the catalog, set up on this machine, or declared with its
     make (:mod:`kiln.printer_declaration`) -- suits the printer's
     connection, and replaces no other model unasked.  A declared printer
-    outside the catalogue is recorded as ``<make>_<model>`` under the
+    outside the catalog is recorded as ``<make>_<model>`` under the
     generic limits; one given by a file that states its bed is set up on
     this machine, and *replace* also lets a newer file correct that bed.
-    A catalogue model is refused for a saved Bambu Lab printer whose own
-    serial number names another catalogue model
+    A catalog model is refused for a saved Bambu Lab printer whose own
+    serial number names another catalog model
     (``MODEL_DISAGREES_WITH_PRINTER``); nothing is written.  Its owner can
     say the model is right for that machine (*owner_says_so*): the answer is
     then ``OWNER_MUST_SAY_SO`` with the ``statement`` and the ``question`` a
@@ -456,11 +455,11 @@ def set_printer_model(
     the statement on the printer's record
     (:data:`kiln.printer_model_check.STATEMENT_FIELD`).  Any later change of
     its model takes the statement back.
-    A printer outside the catalogue with no file gets its bed from
+    A printer outside the catalog with no file gets its bed from
     *bed_mm*: the size its maker publishes, *bed_source* saying where, and
     *bed_confirmed* the person's yes (:func:`_bed_given`); *replace* also
-    lets it correct a bed already recorded.  A catalogue printer's bed is
-    the catalogue's, and is never taken from a caller, except for a printer
+    lets it correct a bed already recorded.  A catalog printer's bed is
+    the catalog's, and is never taken from a caller, except for a printer
     built in several sizes, where *bed_mm* is the one of its maker's sizes
     its owner built (``NOT_ONE_OF_ITS_SIZES`` otherwise).
     Refused outright on the hosted server, before any file is opened.
@@ -505,17 +504,17 @@ def set_printer_model(
             )
         named = setup.printer
 
-    # Which model this is: the catalogue's, else one already set up on this
+    # Which model this is: the catalog's, else one already set up on this
     # machine, else -- from a file that states its bed -- one to set up now.
     key, close = resolve_declared_model(named)
-    in_catalogue = key is not None
+    in_catalog = key is not None
     key = key or _known_locally(named)
     has_bed = setup is not None and setup.bed_mm is not None
     create = key is None and has_bed
     # A setup this module wrote from an earlier file is a newer file's to
     # correct, when asked.  Limits an owner typed are never written over.
     refresh = (
-        replace and not in_catalogue and key is not None and setup is not None
+        replace and not in_catalog and key is not None and setup is not None
         and _bed_differs(setup, key) and _written_from_a_file(key)
     )
     if create:
@@ -530,7 +529,7 @@ def set_printer_model(
         current = str(saved[target].get("printer_model") or "").strip()
         if current and _slug(current) == _slug(named):
             key = current
-    if bed is not None and in_catalogue:
+    if bed is not None and in_catalog:
         from kiln.printers.bed_fit import get_build_volume, kit_bed_named, kit_beds
 
         if kit_beds(key):
@@ -546,13 +545,13 @@ def set_printer_model(
         else:
             held = get_build_volume(key)
             return _refused(
-                "BED_IS_THE_CATALOGUES",
-                f"{key} is in Kiln's catalogue, and Kiln checks its prints against the catalogue's bed"
+                "BED_IS_THE_CATALOGUES",  # spelling-ok: wire key
+                f"{key} is in Kiln's catalog, and Kiln checks its prints against the catalog's bed"
                 f"{f' ({_mm(held)})' if held else ''}, never one given here.  Nothing was changed; set the "
                 "model without bed_mm.",
             )
 
-    # A model the catalogue does not know, named with no file: recorded as
+    # A model the catalog does not know, named with no file: recorded as
     # the printer its make and model say, under the generic limits.
     declared = None
     undeclared: Any = None
@@ -574,8 +573,8 @@ def set_printer_model(
         "printer": target,
         "printer_model": key,
         "previous": None,
-        "recognised": key is not None and declared is None,
-        "in_catalogue": in_catalogue,
+        "recognised": key is not None and declared is None,  # spelling-ok: wire key
+        "in_catalogue": in_catalog,  # spelling-ok: wire key
         "close_matches": close,
     }
     if declared is not None:
@@ -591,11 +590,11 @@ def set_printer_model(
         return _refused(code, message, **{k: v for k, v in out.items() if k not in ("success", "applied")})
 
     if key is None:
-        nearest = f"  Closest in the catalogue: {', '.join(close)}." if close else ""
+        nearest = f"  Closest in the catalog: {', '.join(close)}." if close else ""
         if setup is not None:
             return refused(
                 "UNKNOWN_MODEL",
-                f"{named!r} is not a printer in Kiln's catalogue, so nothing was changed.{nearest}  If one "
+                f"{named!r} is not a printer in Kiln's catalog, so nothing was changed.{nearest}  If one "
                 "of those is the same machine, name it.  This file names the printer and not its bed; a "
                 "project saved with the printer chosen states both, and the bed is what Kiln needs to set "
                 "it up.",
@@ -604,7 +603,7 @@ def set_printer_model(
             return refused("INVALID_PRINTER_MODEL", f"{undeclared.message}  Nothing was changed.")
         return refused(
             "UNKNOWN_MODEL",
-            f"{named!r} is not a printer in Kiln's catalogue, so nothing was changed.{nearest}  If one of "
+            f"{named!r} is not a printer in Kiln's catalog, so nothing was changed.{nearest}  If one of "
             "those is the same machine, name it.  Otherwise say who makes it (printer_make, or --make) and Kiln records "
             "it as that printer under generic safe limits; or hand Kiln a project saved from your slicer with "
             "this printer chosen, whose bed size lets Kiln set it up fully.",
@@ -618,7 +617,7 @@ def set_printer_model(
             how = "name which one with printer_name" if saved else "add the printer with register_printer"
             out["printer_model"] = None
             said = (
-                f"{named} is not in Kiln's catalogue, and the file gives its bed, so Kiln can set it up.  "
+                f"{named} is not in Kiln's catalog, and the file gives its bed, so Kiln can set it up.  "
                 f"Nothing was changed yet: {how}, then run this again."
             )
         else:
@@ -627,7 +626,7 @@ def set_printer_model(
                 else f'add one with register_printer(printer_model="{key}")'
             )
             where = (
-                "in Kiln's catalogue" if in_catalogue
+                "in Kiln's catalog" if in_catalog
                 else "a printer Kiln has no record for yet" if declared is not None
                 else "set up on this machine"
             )
@@ -638,16 +637,16 @@ def set_printer_model(
     entry = saved[target]
     previous = str(entry.get("printer_model") or "").strip() or (legacy_model if target == active else None)
     out["previous"] = previous
-    # A previous value Kiln does not recognise was never doing anything.
+    # A previous value Kiln does not recognize was never doing anything.
     previous_key = (resolve_declared_model(previous)[0] or _known_locally(previous)) if previous else None
-    stated = _kit_size_held(key, target) if in_catalogue else _held_bed(key)
+    stated = _kit_size_held(key, target) if in_catalog else _held_bed(key)
     if bed is not None and stated is not None and not replace and _bed_differs_from(bed, stated):
         return refused(
             "BED_ALREADY_SET",
             f"Kiln already holds a {_mm(stated)} bed for {key}, and this says {_mm(bed)}.  Nothing was "
             "changed; pass replace=True if the new size is right.",
         )
-    disagreement = _serial_check(entry, key) if in_catalogue else None
+    disagreement = _serial_check(entry, key) if in_catalog else None
     statement: dict[str, Any] | None = None
     if disagreement is not None and (owner_says_so or said_by is not None):
         statement, question = _statement(entry, key, disagreement, target)
@@ -666,7 +665,7 @@ def set_printer_model(
         return out
 
     kind = str(entry.get("type") or "").strip().lower()
-    if kind and in_catalogue and (key.startswith("bambu_") != (kind == "bambu")):
+    if kind and in_catalog and (key.startswith("bambu_") != (kind == "bambu")):
         return refused(
             "MODEL_DOES_NOT_SUIT_PRINTER",
             f"{target} is saved as a {kind} connection, and {key} is not a printer that connection "
@@ -690,7 +689,7 @@ def set_printer_model(
             key, said = _set_up_locally(setup, key)
         except ValueError as exc:
             return refused("LOCAL_SETUP_REFUSED", f"{named} could not be set up on this machine: {_plain_words.said(exc)}")
-    elif in_catalogue:
+    elif in_catalog:
         said = "Kiln checks its prints against that model's bed and temperature limits and slices with its profile."
     elif declared is not None:
         said = declared.note
@@ -701,7 +700,7 @@ def set_printer_model(
         invalidate_cache()
     if bed is not None:
         said = f"{said} {_record_bed(key, bed, str(bed_source), printer=target)}"
-    elif in_catalogue and (size_note := _kit_size_note(key, target)):
+    elif in_catalog and (size_note := _kit_size_note(key, target)):
         said = f"{said} {size_note}"
     out["applied"] = True
     # The model is set: fetch its record now, and say once what an install
@@ -772,7 +771,7 @@ def _serial_check(entry: dict[str, Any], key: str) -> Any:
     """The disagreement between *key* and the model a saved Bambu Lab printer's serial number names, or ``None``.
 
     Only a serial number whose prefix Kiln knows says anything, only when it
-    names a catalogue model other than *key*, and not when the printer's
+    names a catalog model other than *key*, and not when the printer's
     owner has said *key* is right for this machine.
     """
     if str(entry.get("type") or "").strip().lower() != "bambu":

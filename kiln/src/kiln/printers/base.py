@@ -14,6 +14,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar
@@ -114,13 +115,31 @@ class PrinterError(Exception):
 _READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
+#: True while a stop is being sent (:func:`sending_a_stop`).
+_SENDING_A_STOP: ContextVar[bool] = ContextVar("kiln_sending_a_stop", default=False)
+
+
+@contextlib.contextmanager
+def sending_a_stop():
+    """Mark the requests made inside as a stop (an emergency stop or a cancel):
+    safe to repeat and must reach the printer, so :func:`may_send_again` lets
+    it go again however its last try ended.  Every adapter's own stops run
+    inside it (:func:`_wrap_stops_sent_until_answered`)."""
+    token = _SENDING_A_STOP.set(True)
+    try:
+        yield
+    finally:
+        _SENDING_A_STOP.reset(token)
+
+
 def may_send_again(method: str, cause: BaseException | None, *, acts: bool | None = None) -> bool:
     """Whether a request that failed with *cause* may be sent again.
 
-    A read may.  A request that makes the printer act (*acts*, else any
-    method but a read) may only when *cause* shows the connection was never
-    made: once it may have arrived, the printer may still be carrying it out.
-    """
+    A read may, and so may a stop (:func:`sending_a_stop`).  Any other request
+    that makes the printer act (*acts*, else any non-read) may only when *cause*
+    shows the connection was never made: it may still be carrying one out."""
+    if _SENDING_A_STOP.get():
+        return True
     if not (method.upper() not in _READ_METHODS if acts is None else acts):
         return True
     from requests.exceptions import ConnectionError as ReqConnectionError
@@ -247,7 +266,7 @@ _UNREAD = object()
 
 
 class ModelDeclarationRequired(PrinterError):
-    """Raised when a motion needs the catalogue and no printer_model names the row."""
+    """Raised when a motion needs the catalog and no printer_model names the row."""
 
 
 class PrinterModelDisagrees(PrinterError):
@@ -308,7 +327,7 @@ INDETERMINATE_STATES: frozenset[PrinterStatus] = frozenset(
 
 
 def as_status(value: Any) -> PrinterStatus | None:
-    """A :class:`PrinterStatus` from a member or its serialised word."""
+    """A :class:`PrinterStatus` from a member or its serialized word."""
     if isinstance(value, PrinterStatus):
         return value
     try:
@@ -336,7 +355,7 @@ def _state_attr(reading: Any, name: str) -> Any:
 
 
 def row_run_state(row: Any) -> str | None:
-    """The run-state WORD from a serialised reading, seen through a headline."""
+    """The run-state WORD from a serialized reading, seen through a headline."""
     if not isinstance(row, dict):
         return None
     last = row.get("last_known_state")
@@ -549,7 +568,7 @@ _FAULT_STOPPED_STATES: frozenset[str] = frozenset({"paused", "error"})
 
 
 def _reading_field(reading: Any, name: str) -> Any:
-    """Attribute-or-key read off a state object or its serialised dict."""
+    """Attribute-or-key read off a state object or its serialized dict."""
     if reading is None:
         return None
     if isinstance(reading, dict):
@@ -1000,7 +1019,7 @@ def stuck_job_note(state: PrinterState, job: JobProgress) -> str | None:
     return (
         f"The printer is still holding a job it already finished"
         f"{ended} and has sent no update for {aged}. On the "
-        f"machine itself this is what greys out Load and Unload, so filament "
+        f"machine itself this is what grays out Load and Unload, so filament "
         f"cannot be changed by hand. Power-cycle the printer — switch it off, "
         f"wait about ten seconds, switch it on — and the held job clears. "
         f"Clearing the error code from here does not release it."
@@ -1796,6 +1815,34 @@ def _wrap_head_moves(cls: type) -> None:
         setattr(cls, action, _make(action.split("_")[0], original))
 
 
+def _wrap_stops_sent_until_answered(cls: type) -> None:
+    """Wrap *cls*'s own ``emergency_stop`` and ``cancel_print`` in
+    :func:`sending_a_stop`, so a stop whose answer is slow or lost is sent
+    again rather than left to chance."""
+    import functools
+
+    for action in ("emergency_stop", "cancel_print"):
+        original = cls.__dict__.get(action)
+        if (
+            original is None
+            or not callable(original)
+            or getattr(original, "_kiln_stop_resent", False)
+            or getattr(original, "__isabstractmethod__", False)
+        ):
+            continue
+
+        def _make(original):
+            @functools.wraps(original)
+            def _stop(self, *args, **kwargs):
+                with sending_a_stop():
+                    return original(self, *args, **kwargs)
+
+            _stop._kiln_stop_resent = True  # type: ignore[attr-defined]
+            return _stop
+
+        setattr(cls, action, _make(original))
+
+
 def _wrap_emergency_reads_nothing(cls: type) -> None:
     """Wrap *cls*'s own ``emergency_stop`` so no spool bookkeeping sits in front of it."""
     original = cls.__dict__.get("emergency_stop")
@@ -2317,6 +2364,7 @@ class PrinterAdapter(ABC):
         # ------------------------------------------------------------------
         # ------------------------------------------------------------------
         _install_engagement_gate(cls, own_methods_only=True)
+        _wrap_stops_sent_until_answered(cls)
 
         # ------------------------------------------------------------------
         # A camera the user supplied, used first
@@ -2494,6 +2542,15 @@ class PrinterAdapter(ABC):
         from kiln import print_keeping
 
         keep_record = print_keeping.requested(kwargs.pop("keep_record", None))
+        # A printer stopped with the emergency stop starts nothing until the
+        # stop is cleared, whoever asks and through whichever door.
+        from kiln.emergency_start import start_refusal as _stopped
+
+        stopped = _stopped(self)
+        if stopped is not None:
+            return CodedPrintResult(
+                success=False, message=stopped["reason"], refused_before_send=True, code=stopped["code"],
+            )
         # The plate printed is worked out once, here: the gate, every reader
         # and the printer's own command all read this value.
         from kiln.printers.print_gate import PLATE_NUMBER_REFUSED, printed_plate_number
@@ -2540,6 +2597,19 @@ class PrinterAdapter(ABC):
             if code:
                 return CodedPrintResult(success=False, message=message, refused_before_send=True, code=code)
             return PrintResult(success=False, message=message, refused_before_send=True)
+        # Read before the consent backstop consumes it: whether a person
+        # asked for this print in this call, for the repair rule below.
+        try:
+            from kiln.print_signoff import a_person_asked_now, current
+
+            asking = current()
+            if asking is not None and not asking.covers(
+                file_name=file_name, printer_name=getattr(self, "_kiln_registered_name", None) or None,
+            ):
+                asking = None
+            person_asked = a_person_asked_now(asking)
+        except Exception:  # noqa: BLE001 -- unreadable reads as nobody asking
+            person_asked = False
         # The consent backstop
         try:
             from kiln.print_signoff import adapter_verdict
@@ -2559,6 +2629,38 @@ class PrinterAdapter(ABC):
                     success=False, message=unsigned["reason"], refused_before_send=True, code=unsigned["code"],
                 )
             return PrintResult(success=False, message=unsigned["reason"], refused_before_send=True)
+        # What the person said about this printer holds for a print nobody
+        # asked for in this call: repair, plastic, nozzle, leveling; and a
+        # file that stops for spool swaps waits for a person.
+        try:
+            from kiln import bed_leveling, filament_change, loaded_plastic, nozzle_size_check
+            from kiln.machine_repairs import unattended_refusal
+            from kiln.print_signoff import signoff_required, verified_resume
+            from kiln.printers.print_gate import _resolve_local_job
+
+            out_of_service = None
+            if signoff_required(self):
+                local_copy = kept[0] if kept else _resolve_local_job(file_name, kwargs)
+                out_of_service = (
+                    unattended_refusal(self, file_name, person_asked)
+                    or loaded_plastic.unattended_refusal(self, file_name, local_copy, person_asked)
+                    or nozzle_size_check.recorded_size_refusal(self, file_name, local_copy, person_asked)
+                    or filament_change.unattended_refusal(
+                        self, file_name, local_copy, person_asked, plate_number=plate_number,
+                    )
+                    or bed_leveling.unattended_refusal(
+                        self, person_asked or _continues_held_print(self, file_name)
+                        or verified_resume(file_name, kwargs, adapter=self),
+                    )
+                )
+        except Exception:  # noqa: BLE001 -- a record that cannot be read refuses nothing
+            out_of_service = None
+        if out_of_service is not None:
+            _discard_copies(kept)
+            return CodedPrintResult(
+                success=False, message=out_of_service["reason"], refused_before_send=True,
+                code=out_of_service["code"],
+            )
         # How this print is kept: decided once, before anything is sent.  A
         # print that carries on the one held for this printer keeps its way.
         continuing = is_resume_mode_3mf(file_name) or _continues_held_print(self, file_name)
@@ -2631,6 +2733,13 @@ class PrinterAdapter(ABC):
                 _logging.getLogger(__name__).debug(
                     "engagement not recorded", exc_info=True
                 )
+            if not continuing:
+                try:
+                    from kiln.bed_leveling import note_print_started as _count_toward_leveling
+
+                    _count_toward_leveling(self)
+                except Exception:  # noqa: BLE001 — bookkeeping never blocks a print
+                    pass
             print_keeping.print_started(outcome_printer_name(self), file_name, keeping)
             result.print_kept = keeping.level
             result.print_kept_said = keeping.said
@@ -3271,7 +3380,7 @@ class PrinterAdapter(ABC):
             if action == "purge" and not 1.0 <= length_mm <= MAX_PURGE_LENGTH_MM:
                 raise PrinterError(
                     f"Purge length {length_mm:g} mm is outside 1–{MAX_PURGE_LENGTH_MM:g} mm. "
-                    "A clog test needs tens of millimetres; a longer extrude is a "
+                    "A clog test needs tens of millimeters; a longer extrude is a "
                     "runaway, not a purge."
                 )
             if action != "purge" and not 1.0 <= length_mm <= 1000.0:
@@ -3418,7 +3527,7 @@ class PrinterAdapter(ABC):
     def _plate_witness(self) -> str | None:
         """A camera frame of the plate, saved to disk, or ``None`` without a camera."""
         try:
-            if not getattr(self.capabilities, "can_snapshot", False):
+            if not self._has_own_camera():
                 return None
             data = self.get_snapshot()
             if not data:
@@ -3599,7 +3708,7 @@ class PrinterAdapter(ABC):
         return str(getattr(self, "_safety_profile_id", "") or "").strip()
 
     def motion_facts(self) -> Any:
-        """The catalogue's motion block for the declared model, or ``None``."""
+        """The catalog's motion block for the declared model, or ``None``."""
         declared = self.declared_printer_model()
         if not declared:
             return None
@@ -3679,13 +3788,13 @@ class PrinterAdapter(ABC):
 
             if owner_stated_build_volume(model) is not None:
                 return (
-                    f"{model!r} is a printer outside Kiln's catalogue, set up on this machine. Kiln has no "
+                    f"{model!r} is a printer outside Kiln's catalog, set up on this machine. Kiln has no "
                     "motion record for it, and does not move a head it has no record for."
                 )
             return (
-                f"Kiln has no motion record for {model!r} -- not a catalogue key it knows. "
+                f"Kiln has no motion record for {model!r} -- not a catalog key it knows. "
                 f"Set it with `{kiln_command('set-model')}` or the `set_printer_model` tool, which accept the printer's "
-                "name or a project saved from your slicer and write the catalogue's own key "
+                "name or a project saved from your slicer and write the catalog's own key "
                 "(KILN_PRINTER_MODEL for the env door)."
             )
         return (
@@ -3895,7 +4004,7 @@ class PrinterAdapter(ABC):
         if motion is None:
             parts.append("Kiln has no motion record for this model, so it assumes the Z home descends onto the plate and that the head may travel sideways before Z is known")
             return "; ".join(parts)
-        parts.append(f"the catalogue record for {motion.printer_id} says")
+        parts.append(f"the catalog record for {motion.printer_id} says")
         read = motion.machine_read_fields
         if read:
             parts.append("read off this machine itself: " + ", ".join(read))
@@ -4370,7 +4479,7 @@ class PrinterAdapter(ABC):
             return StreamCapability(True, "http_mjpeg")
         url = self.get_stream_url()
         if url is None:
-            if getattr(self.capabilities, "can_snapshot", False):
+            if self._has_own_camera():
                 reason = (
                     "This printer backend has no live video stream Kiln can "
                     "relay; snapshots still work."
@@ -4469,14 +4578,21 @@ class PrinterAdapter(ABC):
     @property
     def has_camera(self) -> bool:
         """Whether :meth:`capture_snapshot` has any camera to ask."""
-        return self._external_camera is not None or bool(
-            getattr(self.capabilities, "can_snapshot", False)
-        )
+        return self._external_camera is not None or self._has_own_camera()
+
+    def _has_own_camera(self) -> bool:
+        """Whether the printer's own camera is one Kiln can read: ``capabilities.can_snapshot``.
+
+        Every camera question this class answers asks here.  An adapter
+        whose printer says for itself whether it has a camera answers by
+        asking the printer.
+        """
+        return bool(getattr(self.capabilities, "can_snapshot", False))
 
     camera_fitted_at_factory: bool | None = None
 
-    def camera_catalogue_model(self) -> str:
-        """The model Kiln's catalogue may be asked about for THIS machine's camera: the declared model."""
+    def camera_catalog_model(self) -> str:
+        """The model Kiln's catalog may be asked about for THIS machine's camera: the declared model."""
         return self.declared_printer_model()
 
     @property
@@ -4484,7 +4600,7 @@ class PrinterAdapter(ABC):
         """``"user_supplied"``, ``"printer"``, or ``None`` when there is no camera."""
         if self._external_camera is not None:
             return "user_supplied"
-        if getattr(self.capabilities, "can_snapshot", False):
+        if self._has_own_camera():
             return "printer"
         return None
 

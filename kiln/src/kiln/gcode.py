@@ -440,10 +440,10 @@ def _strip_line_number(line: str) -> str:
 
 
 def _parse_command_word(line: str) -> str | None:
-    """Extract and normalise the command word from a G-code line.
+    """Extract and normalize the command word from a G-code line.
 
     Returns the command in upper-case canonical form (e.g. ``"G28"``,
-    ``"M104"``), or ``None`` if the line doesn't start with a recognised
+    ``"M104"``), or ``None`` if the line doesn't start with a recognized
     command pattern.
     """
     m = _CMD_RE.match(line)
@@ -451,7 +451,7 @@ def _parse_command_word(line: str) -> str | None:
         return None
     letter = m.group(1).upper()
     number = m.group(2)
-    # Normalise: strip leading zeros, drop trailing ".0" for integer commands.
+    # Normalize: strip leading zeros, drop trailing ".0" for integer commands.
     try:
         num_val = float(number)
         if num_val == int(num_val):
@@ -1154,7 +1154,7 @@ def validate_gcode(
 
     Accepts either a single string (with commands separated by newlines)
     or a list of individual command strings.  Each command is cleaned
-    (comments stripped, whitespace normalised) and checked against the
+    (comments stripped, whitespace normalized) and checked against the
     safety rules.
 
     Args:
@@ -1168,7 +1168,7 @@ def validate_gcode(
             for the print it would start and the heat it asks for.
 
     Returns:
-        A :class:`GCodeValidationResult` summarising which commands are
+        A :class:`GCodeValidationResult` summarizing which commands are
         safe to send, which were blocked, and any warnings.
 
     Examples:
@@ -1265,10 +1265,10 @@ def _bed_for_bounds(profile: Any, printer_id: str | None) -> tuple[float, float,
     if not printer_id:
         return None
     try:
-        from kiln.printers.bed_fit import catalogue_printer_id, get_build_volume, kit_beds
+        from kiln.printers.bed_fit import catalog_printer_id, get_build_volume, kit_beds
         from kiln.printers.kit_bed import bed_of
 
-        row = catalogue_printer_id(printer_id)
+        row = catalog_printer_id(printer_id)
         sizes = kit_beds(row) if row else ()
         if sizes:
             kept = bed_of(printer_id, row)
@@ -1957,7 +1957,7 @@ def detect_printer_from_header(file_path: str) -> str | None:
 
 
 def _match_printer_name(raw_name: str) -> str | None:
-    """The catalogue row a slicer-embedded printer name spells, or ``None``.
+    """The catalog row a slicer-embedded printer name spells, or ``None``.
 
     The one name rule every door reads (:func:`kiln.printer_profile_ids.
     map_printer_hint_to_profile_id`): the row's id, a name it lists, a vendor
@@ -2121,7 +2121,7 @@ def scan_gcode_file(
 FIRST_PSEUDO_TOOL = 255
 
 #: The command word at the head of a line: ``G1`` in ``G1X10E.5`` and in
-#: ``G01 X10``.  A subcode (``G91.1``, the arc-centre mode) is a different
+#: ``G01 X10``.  A subcode (``G91.1``, the arc-center mode) is a different
 #: command and never changes how E is read.
 _COMMAND_WORD_RE = re.compile(r"([A-Za-z])\s*(\d+)(\.\d+)?")
 
@@ -2325,7 +2325,7 @@ class SlicerFilamentTotals:
 #: Bambu Studio ``; total filament length [mm] : 1227.58``, Cura
 #: ``;Filament used: 4.523m``, Slic3r ``; filament used = 1034.5mm
 #: (7.4cm3)`` and Simplify3D ``; Filament length: 4523.4 mm``.  Where the
-#: kind is ``None`` the unit written with the value decides it, millimetres
+#: kind is ``None`` the unit written with the value decides it, millimeters
 #: when none is written.  Every value of a list is kept.
 _FILAMENT_LINES: tuple[tuple[str | None, re.Pattern[str]], ...] = (
     ("mm", re.compile(r"^;[ \t]*filament used \[mm\][ \t]*=[ \t]*(?P<v>.+?)[ \t]*$", re.I | re.M)),
@@ -2346,7 +2346,7 @@ def filament_values(text: str) -> tuple[list[float], str | None]:
     """The numbers of a slicer's comma-separated list, and their kind.
 
     Each piece is read from its head, so trailing text is left alone
-    (``1034.5mm (7.4cm3)`` is 1034.5 mm), and metres become millimetres.
+    (``1034.5mm (7.4cm3)`` is 1034.5 mm), and meters become millimeters.
     The kind is ``"mm"``, ``"g"`` or ``"cm3"`` when a unit is written and
     ``None`` when none is.  The list stops at the first piece that does
     not start with a number; pieces written in different kinds of unit

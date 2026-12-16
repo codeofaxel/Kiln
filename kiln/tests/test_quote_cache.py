@@ -11,7 +11,7 @@ def test_quote_cache_accepts_provider_quote_id() -> None:
     cached = cache.put(
         "craftcloud",
         "PLA Standard (Gray)",
-        "pla-gray",
+        "pla-grey",  # spelling-ok: a provider's material id
         1,
         3.04,
         "USD",
@@ -24,7 +24,7 @@ def test_quote_cache_accepts_provider_quote_id() -> None:
 
 
 def _quote(cache: QuoteCache, quote_id: str, price: float = 3.04):
-    return cache.put("craftcloud", "PLA Standard (Gray)", "pla-gray", 1, price, "USD", 5, quote_id=quote_id)
+    return cache.put("craftcloud", "PLA Standard (Gray)", "pla-grey", 1, price, "USD", 5, quote_id=quote_id)  # spelling-ok: a provider's material id
 
 
 def test_a_second_quote_for_the_same_material_does_not_replace_the_first() -> None:
@@ -48,7 +48,7 @@ def test_a_lookup_by_request_returns_the_newest_matching_quote() -> None:
     newest = _quote(cache, "quote-2", price=4.10)
     newest.cached_at += 1.0  # two puts can share a clock tick
 
-    assert cache.get("craftcloud", "PLA Standard (Gray)", "pla-gray", 1) is newest
+    assert cache.get("craftcloud", "PLA Standard (Gray)", "pla-grey", 1) is newest  # spelling-ok: a provider's material id
 
 
 def test_the_same_quote_cached_twice_is_still_one_entry() -> None:

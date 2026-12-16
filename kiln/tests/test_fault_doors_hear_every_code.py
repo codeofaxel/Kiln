@@ -137,9 +137,9 @@ def _join_fault_notices(timeout: float = 5.0) -> None:
 
 
 #: The printer the playbook below is served for: a synthetic row the session
-#: holds (tests/fixtures/printer_catalogue_test.json).  An overlay entry
+#: holds (tests/fixtures/printer_catalog_test.json).  An overlay entry
 #: merges over a row this process holds, and a real printer's row is
-#: kiln-pro's catalogue, which public CI does not hold.  The code matcher
+#: kiln-pro's catalog, which public CI does not hold.  The code matcher
 #: does not care whose codes they are.
 _PLAYBOOK_PRINTER = "kilntest_open"
 

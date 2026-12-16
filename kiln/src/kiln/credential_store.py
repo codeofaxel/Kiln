@@ -118,7 +118,7 @@ class EncryptedCredential:
     label: str
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to a dict suitable for JSON output.
+        """Serialize to a dict suitable for JSON output.
 
         The encrypted value and salt are intentionally **excluded** to
         prevent accidental leakage of ciphertext.

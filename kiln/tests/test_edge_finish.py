@@ -165,7 +165,7 @@ def test_a_block_rounded_on_every_edge_has_the_closed_form_volume(tmp_path, radi
 
 
 @needs_cad_kernel
-def test_the_two_millimetre_round_is_the_number_the_spec_states(tmp_path):
+def test_the_two_millimeter_round_is_the_number_the_spec_states(tmp_path):
     """5,804.6961 mm3: the figure the rebuild was specified against."""
     assert rounded_block_volume(30, 20, 10, 2.0) == pytest.approx(5804.6961, abs=1e-4)
 

@@ -241,20 +241,18 @@ class _DesignToolsPlugin:
 
             This is the best pre-generation tool for original designs. It takes
             a natural-language idea and appends manufacturing constraints,
-            printer-fit limits, and material guidance so text-to-3D backends
-            receive a prompt grounded in real printability constraints.
+            printer-fit limits, and material guidance, so the design you write
+            is grounded in real printability constraints.
 
-            When provider is specified, the prompt length is optimized for that
-            backend. Use provider="openscad" for maximum constraint injection
-            (100K chars), "meshy" for lean prompts (600 chars), or omit for
-            the default limit.
+            ``provider`` sets the length budget. Use provider="openscad" for
+            the full set of constraints, or omit it for the default limit.
 
             Args:
                 requirements: Natural language description of the desired part.
                 material: Optional material override (e.g. "petg").
                 printer_model: Optional printer model ID (e.g. "bambu_a1").
-                provider: Optional generation provider (e.g. "openscad", "meshy",
-                    "gemini"). Controls prompt length budget.
+                provider: Optional length budget, e.g. "openscad" (the
+                    fullest) or the name of an attached outside service.
             """
             from kiln.design_intelligence import with_design_notes_note
             from kiln.generation_feedback import enhance_prompt_with_design_intelligence
@@ -383,6 +381,9 @@ class _DesignToolsPlugin:
                         r if r.endswith((".", "!", "?")) else f"{r}." for r in rest
                     )
                 result["message"] = f"{said}  {outcome}".strip()
+                # The part that was checked goes on the 3D stage beside the
+                # answer; the stage reads the file this key names.
+                result["stage_mesh_path"] = file_path
                 return with_design_notes_note(result)
             except ValueError as exc:
                 return {"success": False, "error": _plain_words.sentence(exc), **_plain_words.detail_field(exc)}
@@ -1126,7 +1127,7 @@ class _DesignToolsPlugin:
             """Diagnose a 3D printing problem by material and symptom.
 
             Searches the troubleshooting knowledge base for matching issues
-            and returns root causes, prioritised fixes, prevention tips, and
+            and returns root causes, prioritized fixes, prevention tips, and
             storage/drying requirements for that specific symptom.
 
             Use this when a user reports a print failure, quality issue, or
@@ -1719,6 +1720,7 @@ class _DesignToolsPlugin:
             goal_id: str = "",
             color: str = "",
             motion: dict | str | None = None,
+            idea: str = "",
         ) -> dict:
             """Compile OpenSCAD code into an STL file.
 
@@ -1754,7 +1756,7 @@ class _DesignToolsPlugin:
             Otherwise the compile is refused and ``error`` lists the
             module's real settings.
 
-            Colour: pass ``color`` (a name such as ``"teal"`` or a hex) when
+            Color: pass ``color`` (a name such as ``"teal"`` or a hex) when
             the user asked for one, and the preview and the 3D stage show
             the part in it.  Left out, a single ``color("...")`` in the
             source is used.  It is how the part is SHOWN; it prints in
@@ -1787,6 +1789,10 @@ class _DesignToolsPlugin:
                 goal_id: The saved goal's id from ``design_session``, so this make
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
+                idea: What the person asked for, in a short sentence of their own
+                    words (``"a stand that holds my phone upright on the desk"``).
+                    With no ``goal_id``, Kiln keeps it as what the object is, as
+                    ``design_session`` does.  Leave it empty rather than guess.
                 scad_code: Valid OpenSCAD source code (provide this OR scad_path).
                 scad_path: Path to a .scad file (provide this OR scad_code).
                 timeout: Maximum compilation time in seconds (default 300).
@@ -1794,13 +1800,13 @@ class _DesignToolsPlugin:
                     only if they actually said one.  Kiln does NOT read your
                     OpenSCAD looking for screw holes; guessing intent out of
                     geometry would be wrong often. No argument, no advisory.
-                color: The colour the user asked for, shown on the preview and
+                color: The color the user asked for, shown on the preview and
                     the stage (a name or ``#rrggbb``).  Not a print setting.
                 motion: When the part has pieces that move against each other (a
                     hinge, a gearbox, a slider): how it moves, in your source's own
                     part names, so the reply's ``motion`` can say whether it plays
                     and what was found.  ``{"parts": {name: [x, y, z]}}`` gives each
-                    piece a point inside its material (millimetres, as modelled);
+                    piece a point inside its material (millimeters, as modelled);
                     ``"joints"`` lists ``{"parts": [stays, moves], "kind": "hinge" |
                     "slider" | "fixed", "axis_point", "axis_direction", and
                     "range": [lo, hi] or "continuous": true}``; ``"driver"`` names
@@ -1916,14 +1922,14 @@ class _DesignToolsPlugin:
                 response = attach_fusion_report(response, stl_path, refuse_floating=True)
                 if response.get("success") is not False:
                     _say_bed(response, stl_path)
-                # A source in several colours prints in one; a source drawing
-                # a logo is told the path that keeps its colours.
-                from kiln.colour_route import steer_compile
+                # A source in several colors prints in one; a source drawing
+                # a logo is told the path that keeps its colors.
+                from kiln.color_route import steer_compile
 
                 if response.get("success") is not False:
                     steer_compile(response, code)
-                # The colour the part is SHOWN in: the caller's word first,
-                # else the one colour the source itself names.  Recorded on
+                # The color the part is SHOWN in: the caller's word first,
+                # else the one color the source itself names.  Recorded on
                 # the result in either case, so a stage with no renderer of
                 # its own can still read it.
                 from kiln.declared_color import attach_declared_color
@@ -1956,6 +1962,7 @@ class _DesignToolsPlugin:
             material: str | None = None,
             goal_id: str = "",
             color: str = "",
+            idea: str = "",
         ) -> dict:
             """Update a parameter in OpenSCAD code and recompile to STL.
 
@@ -1965,18 +1972,22 @@ class _DesignToolsPlugin:
 
             A tweak that leaves a piece floating with nothing under it is
             refused like a compile is (``code: "FLOATING_PIECES"``, the fix
-            in ``error``).  ``color`` shows the part in the colour the user
+            in ``error``).  ``color`` shows the part in the color the user
             asked for, as on ``compile_scad``.
 
             Args:
                 goal_id: The saved goal's id from ``design_session``, so this make
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
+                idea: What the person asked for, in a short sentence of their own
+                    words (``"a stand that holds my phone upright on the desk"``).
+                    With no ``goal_id``, Kiln keeps it as what the object is, as
+                    ``design_session`` does.  Leave it empty rather than guess.
                 scad_code: OpenSCAD source code.
                 parameter_name: Variable name to update (e.g. "wall_thickness").
                 new_value: New numeric value.
                 material: Optional material for limit validation (e.g. "pla").
-                color: The colour the user asked for, shown on the preview and
+                color: The color the user asked for, shown on the preview and
                     the stage (a name or ``#rrggbb``).  Not a print setting.
             """
             import kiln.server as _srv
@@ -2159,7 +2170,7 @@ class _DesignToolsPlugin:
                 file_path: Path to the design file (STL, 3MF, etc.).
                 scad_source: OpenSCAD source code that produced this file.
                 generation_prompt: The prompt used to generate the design.
-                provider: Generation provider name (e.g. "openscad", "gemini").
+                provider: Generation provider name (e.g. "openscad", "meshy").
                 tags: Optional tags for search.
                 filament_type: Material type (e.g. "PLA", "PETG").
             """

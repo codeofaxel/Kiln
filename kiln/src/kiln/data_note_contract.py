@@ -1,6 +1,6 @@
 """What a note in the bundled data may say, and what it may not.
 
-The catalogues under ``data/`` ship in the public package, and the prose in
+The catalogs under ``data/`` ship in the public package, and the prose in
 them -- a printer's notes, the motion block's per-cell notes, a material's
 caveats -- is a product surface: the plan text, the doctor and the site can
 quote it.  The research behind a fact (the pages fetched, the archives
@@ -46,7 +46,7 @@ _RESEARCH_VERB = r"(?:captured|harvested|extracted|fetched|pulled|copied|scraped
 
 #: How a vendor sequence or value was captured, as opposed to what it is.
 #: A public file may say a value is the maker's own -- its source CLASS --
-#: and carry the licence line; the build it was read from, the path inside
+#: and carry the license line; the build it was read from, the path inside
 #: the slicer's profile bundle, the capture method and the date the work was
 #: done are the private half.  One list, shared with the comment-leak gate,
 #: which applies it to comments, docstrings, docs and G-code headers, and

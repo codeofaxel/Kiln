@@ -166,7 +166,7 @@ def _run_center(r, zs, pick) -> float:
 
 def _seated(jar, lid, *, height: float, wall: float, pitch: float):
     """The lid screwed home: turned over, floor on the rim, and turned about
-    the axis to where its ridge sits centred between the neck's teeth (the
+    the axis to where its ridge sits centered between the neck's teeth (the
     one place a lid screwed down can be), found from the two parts' own
     cuts."""
     lid = lid.copy()
@@ -332,7 +332,7 @@ def _edges(rows, center, top: float, *, outer: bool):
 
 @pytest.fixture
 def _sliced(tmp_path, monkeypatch):
-    """Slice a mesh centred on the bed through Kiln's own slicing step."""
+    """Slice a mesh centered on the bed through Kiln's own slicing step."""
     if _PRUSA is None:
         pytest.skip("PrusaSlicer not installed: public CI has no slicer")
     from kiln import monitor_twin

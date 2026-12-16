@@ -655,8 +655,8 @@ def one_plate(
             archive = _ModelArchive(zf, errors)
             to_mm = archive.root_transform_mm()
             if to_mm is not _IDENTITY_3MF:
-                # A move is written in the model's own unit; a project is in millimetres.
-                raise not_read("it is not measured in millimetres")
+                # A move is written in the model's own unit; a project is in millimeters.
+                raise not_read("it is not measured in millimeters")
             bounds = _placed_vertex_bounds(archive, to_mm, keep=set(kept).__contains__)
             if bounds is None:
                 raise not_read("its objects could not be measured")

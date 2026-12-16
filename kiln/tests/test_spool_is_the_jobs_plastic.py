@@ -24,7 +24,7 @@ WHITE, GREEN, RED, BLUE = "FFFFFFFF", "00A000FF", "FF0000FF", "0000FFFF"
 
 
 def _ams(*trays: tuple[str, str]) -> dict[str, Any]:
-    """An AMS reading with one unit holding *trays* as ``(type, colour)``."""
+    """An AMS reading with one unit holding *trays* as ``(type, color)``."""
     return {
         "tray_now": "255", "ams_exist_bits": "1", "tray_exist_bits": "f",
         "units": [{"unit_id": 0, "trays": [
@@ -141,7 +141,7 @@ class TestSamePlastic:
 
 
 class TestTheRouter:
-    def test_a_spool_of_another_plastic_is_not_a_match_even_in_the_right_colour(self):
+    def test_a_spool_of_another_plastic_is_not_a_match_even_in_the_right_color(self):
         plan = plan_ams_mapping([Filament("0000FF", "PC")], [Tray(0, "PLA-CF", "0000FF"), Tray(1, "PLA", "FFFFFF")])
         assert not plan.ok
         assert plan.warnings == ["no loaded spool is PC"]
@@ -165,10 +165,10 @@ class TestThePrintGate:
         assert said.startswith("This print needs PC, and none of your spools are PC (you have white PLA-CF and white PLA).")
         assert "Load a PC spool and I'll start it." in said
 
-    def test_the_asked_colour_loaded_in_another_plastic_is_said_as_that(self, tmp_path):
+    def test_the_asked_color_loaded_in_another_plastic_is_said_as_that(self, tmp_path):
         gcode = tmp_path / "part.gcode"
         gcode.write_text("G28\n; filament_colour = #FFFFFF\n; filament_type = PLA\n")
-        dc.record(str(gcode), dc.ShownColour("teal", "#008080"))
+        dc.record(str(gcode), dc.ShownColor("teal", "#008080"))
         out = _resolve(_ams(("PETG", "008080FF"), ("PLA", WHITE)), material="PLA", file_path=str(gcode))
         assert out["blocked"] is True and out["code"] == "COLOR_NOT_LOADED"
         assert "re-slice it for the teal PETG in slot A1" in out["warnings"][0]
@@ -176,7 +176,7 @@ class TestThePrintGate:
     def test_a_cf_pla_job_does_not_take_plain_pla(self):
         assert _resolve(_ams(("PLA", WHITE)), material="cf_pla")["blocked"] is True
 
-    def test_a_pla_job_passes_over_the_carbon_fibre_spool(self):
+    def test_a_pla_job_passes_over_the_carbon_fiber_spool(self):
         out = _resolve(_ams(("PLA-CF", WHITE), ("PLA", WHITE)), material="PLA")
         assert out["ams_mapping"] == [1]
 
@@ -225,9 +225,9 @@ class TestSmartReprint:
         assert doors.calls[0]["ams_mapping"] == "[1]" and doors.calls[0]["use_ams"] is True
         assert result["ams_slot_selected"]["slot"] == 1
 
-    def test_a_colour_that_is_not_loaded_holds_the_print(self, tmp_path):
+    def test_a_color_that_is_not_loaded_holds_the_print(self, tmp_path):
         model = _stl(str(tmp_path / "part.stl"))
-        dc.record(model, dc.ShownColour("teal", "#008080"))
+        dc.record(model, dc.ShownColor("teal", "#008080"))
         doors = _Doors(_ams(("PLA", WHITE), ("PLA", GREEN)))
         result = doors.reprint(model, "pla")
         assert result["success"] is False and doors.calls == []
@@ -257,7 +257,7 @@ class TestMultiMaterialPrint:
         assert [m["name"] for m in result["ams_mapping"]] == ["A2", "A3"]
         assert "ams_warning" not in result
 
-    def test_a_colour_that_is_not_loaded_is_refused(self, tmp_path):
+    def test_a_color_that_is_not_loaded_is_refused(self, tmp_path):
         doors = _Doors(_ams(("PLA", WHITE), ("PLA", GREEN)))
         result = doors.materials([
             {"file_path": _stl(str(tmp_path / "a.stl")), "material_id": "pla", "color": "#FF0000"},
@@ -277,7 +277,7 @@ class TestMultiMaterialPrint:
 
 
 class TestMultiColorCopies:
-    def test_a_pla_job_leaves_the_carbon_fibre_spool_out(self, tmp_path):
+    def test_a_pla_job_leaves_the_carbon_fiber_spool_out(self, tmp_path):
         doors = _Doors(_ams(("PLA-CF", "111111FF"), ("PLA", WHITE), ("PLA", GREEN)))
         doors.copies(_stl(str(tmp_path / "part.stl")))
         assert doors.calls[0]["ams_mapping"] == "[1, 2]"
@@ -297,13 +297,13 @@ class TestMultiColorCopies:
         doors.copies(_stl(str(tmp_path / "part.stl")), material="nylon")
         assert doors.calls[0]["ams_mapping"] == "[1, 2]"
 
-    def test_named_colours_that_are_not_loaded_are_refused(self, tmp_path):
+    def test_named_colors_that_are_not_loaded_are_refused(self, tmp_path):
         doors = _Doors(_ams(("PLA", WHITE), ("PLA", GREEN)))
         result = doors.copies(_stl(str(tmp_path / "part.stl")), colors=["#FF0000", "#0000FF"])
         assert result["success"] is False and doors.calls == []
         assert result["error"]["code"] == "AMS_COLOR_MISMATCH"
 
-    def test_named_colours_print_from_the_spools_of_those_colours(self, tmp_path):
+    def test_named_colors_print_from_the_spools_of_those_colors(self, tmp_path):
         doors = _Doors(_ams(("PLA", WHITE), ("PLA", GREEN), ("PLA", RED)))
         result = doors.copies(_stl(str(tmp_path / "part.stl")), copies=2, colors=["#FF0000", "#FFFFFF"])
         assert doors.calls[0]["ams_mapping"] == "[2, 0]"

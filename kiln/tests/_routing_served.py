@@ -53,7 +53,7 @@ def served_pick(
 
 def stand_in_answer(request: dict[str, Any]) -> dict[str, Any]:
     """A served answer that follows the request's shelf: the first of PETG or
-    PLA on hand, else a catalogue pick labelled as the request warrants.  A
+    PLA on hand, else a catalog pick labelled as the request warrants.  A
     stand-in for the door's own wiring, never the recommender."""
     names = request.get("on_hand_materials")
     if names is None:

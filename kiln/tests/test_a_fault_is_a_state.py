@@ -4,7 +4,7 @@ A printer's status payload can contradict itself: an ``idle`` state beside
 an active error code, including for a fault raised by something started at the
 printer's own screen rather than by Kiln.
 
-The shape of the fix is the one the two neighbouring defects already
+The shape of the fix is the one the two neighboring defects already
 settled.  A fact that decides what the reader should do next takes the
 HEADLINE, and the fact it displaces is kept rather than destroyed: the
 stale-job fix moved the run state to ``last_known_state`` and led with the
@@ -68,6 +68,19 @@ def _push(adapter: BambuAdapter, **fields: Any) -> None:
     msg = mock.MagicMock()
     msg.payload = json.dumps({"print": {"command": "push_status", **fields}}).encode()
     adapter._on_message(adapter._mqtt_client, None, msg)
+
+
+@pytest.fixture(autouse=True)
+def _no_notice_outlives_its_test():
+    """Each test starts and ends with no fault notice still publishing.
+
+    A notice publishes from its own thread to whichever event bus is in
+    place when it runs, so one left over from an earlier test would land on
+    the next test's bus and be counted there.
+    """
+    _join_fault_notices()
+    yield
+    _join_fault_notices()
 
 
 def _join_fault_notices(timeout: float = 5.0) -> None:

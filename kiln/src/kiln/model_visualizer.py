@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -28,6 +29,7 @@ import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from kiln import _fonts
 from kiln import plain_words as _plain_words
@@ -154,7 +156,7 @@ _CAMERA_ANGLES: list[tuple[str, str]] = [
     # Camera rotation: 7-param format rotX,rotY,rotZ
     # rotX,rotY,rotZ applied to default OpenSCAD view (looking down -Z)
     ("isometric", "3/4 overview showing overall shape"),
-    ("wedge_iso", "Pitched-up 3/4 view — optimised for nameplates and angled-canvas products"),
+    ("wedge_iso", "Pitched-up 3/4 view — optimized for nameplates and angled-canvas products"),
     ("front", "Front face — check symmetry and proportions"),
     ("right", "Right side — check profile and thickness"),
     ("top", "Top-down — check surface features and logo placement"),
@@ -459,7 +461,7 @@ def _make_scad_wrapper(
 
 
 #: The tone a mark is drawn in so it can be read in a picture of a part that
-#: prints in one colour.  A shade, not a second filament's colour.
+#: prints in one color.  A shade, not a second filament's color.
 MARK_HIGHLIGHT = (58, 58, 62)
 #: What the result says when a mark was drawn in that tone.
 MARK_HIGHLIGHT_NOTE = (
@@ -569,6 +571,29 @@ def _bbox_from_triangles(triangles: list) -> _BoundingBoxInfo:
             os.unlink(tmp)
 
 
+def _shows_nothing(png_path: str) -> bool:
+    """True when a drawn picture is one flat color: the background with no
+    part on it.  A picture that cannot be read is not judged."""
+    try:
+        from PIL import Image
+
+        with Image.open(png_path) as picture:
+            low, high = zip(*picture.convert("RGB").getextrema(), strict=True)
+    except Exception:
+        return False
+    return low == high
+
+
+def _empty_pictures_unseated(views: list[dict]) -> None:
+    """A view whose picture shows nothing is not a picture of the part: it
+    loses its path and says why, so it is never counted as drawn."""
+    for view in views:
+        path = view.get("path")
+        if path and _shows_nothing(path):
+            view["path"] = None
+            view["error"] = "The picture came out empty: nothing in the file was drawn."
+
+
 def _sha_of_views(views: list[dict]) -> str:
     """One hash over every PNG a result shows, in view order."""
     import hashlib
@@ -580,6 +605,73 @@ def _sha_of_views(views: list[dict]) -> str:
         except OSError:
             h.update(str(view.get("path")).encode())
     return h.hexdigest()[:32]
+
+
+#: Said when the time ran out before one picture of the part was drawn.  The
+#: person asked to see their part, so this is all they are told; why is the
+#: reply's ``code``, and what to change on the next try is ``retry_note``.
+NOT_DRAWN = "Kiln couldn't draw {name} this time. Your file is fine. Try again."
+
+#: Said when no picture was drawn and it was not for lack of time.  Each says
+#: what is wrong with the file, as far as Kiln can tell by reading it; the
+#: last two are for a file Kiln read without trouble and one it has no
+#: reading of.
+NOT_DRAWN_EMPTY_FILE = "{name} is an empty file, so there is nothing to draw. Save or export the part again."
+NOT_DRAWN_NOT_A_MODEL = (
+    "{name} isn't a 3D model Kiln can read. It may be damaged, or another kind of file "
+    "saved under this name. Export it again from the program it was made in."
+)
+NOT_DRAWN_MISTAKE = "{name} has a mistake on line {line}, so it can't be built yet."
+NOT_DRAWN_MISTAKE_NO_LINE = "{name} has a mistake in it, so it can't be built yet."
+NOT_DRAWN_NO_SHAPE = "{name} builds, but nothing in it makes a shape, so there is nothing to draw."
+NOT_DRAWN_FILE_READS = "Kiln couldn't draw {name}, though the file itself reads as a sound 3D model. Try again."
+NOT_DRAWN_UNKNOWN = "Kiln couldn't draw {name} and could not tell why. Try again."
+
+#: For the assistant, beside a design file that does not build or draws nothing.
+FIX_THE_DESIGN = "Fix this in the design's code, then draw it again: {reason}"
+NO_SHAPE_REASON = "the code runs but produces no geometry (nothing is called, or every shape is cut away)"
+
+_MISTAKE_LINE = re.compile(r"(?:Parser error|ERROR)[^\n]*?line (\d+)")
+
+
+def _why_not_drawn(file_path: str, views: list[dict]) -> tuple[str, str, str | None]:
+    """Why no picture was drawn, read from the file itself: the reason code,
+    the sentence for the person, and a note for the assistant when the file is
+    one it can mend."""
+    name = Path(file_path).name
+    try:
+        if os.path.getsize(file_path) == 0:
+            return "FILE_EMPTY", NOT_DRAWN_EMPTY_FILE.format(name=name), None
+    except OSError:
+        return "RENDER_FAILED", NOT_DRAWN_UNKNOWN.format(name=name), None
+    said_by_openscad = " ".join(str(v.get("error") or "") for v in views)
+    if file_path.lower().endswith(".scad"):
+        if "Parser error" in said_by_openscad or "Can't parse" in said_by_openscad:
+            found = _MISTAKE_LINE.search(said_by_openscad)
+            sentence = (
+                NOT_DRAWN_MISTAKE.format(name=name, line=found.group(1))
+                if found else NOT_DRAWN_MISTAKE_NO_LINE.format(name=name)
+            )
+            reason = f"a syntax error on line {found.group(1)}" if found else "a syntax error OpenSCAD could not place"
+            return "DESIGN_HAS_A_MISTAKE", sentence, FIX_THE_DESIGN.format(reason=reason)
+        if any("came out empty" in str(v.get("error") or "") for v in views):
+            return (
+                "NOTHING_TO_DRAW", NOT_DRAWN_NO_SHAPE.format(name=name),
+                FIX_THE_DESIGN.format(reason=NO_SHAPE_REASON),
+            )
+        return "RENDER_FAILED", NOT_DRAWN_UNKNOWN.format(name=name), None
+    try:
+        from kiln.mesh_frame import load_mesh
+
+        faces = len(load_mesh(file_path, force="mesh", process=False).faces)
+    except Exception:
+        faces = 0
+    if not faces:
+        return "FILE_NOT_A_MODEL", NOT_DRAWN_NOT_A_MODEL.format(name=name), None
+    return "RENDER_FAILED", NOT_DRAWN_FILE_READS.format(name=name), None
+
+#: For the assistant, when the time ran out before any picture was drawn.
+RETRY_WITH_ONE = "No picture fit in the time this call had. On the next try, ask for one angle."
 
 
 def visualize_model(
@@ -698,6 +790,7 @@ def visualize_model(
                     height=height,
                     angles=angles,
                 )
+                _empty_pictures_unseated(colored_views)
                 successful = [v for v in colored_views if v.get("path")]
                 failed = [v for v in colored_views if not v.get("path")]
                 return {
@@ -1014,6 +1107,7 @@ def visualize_model(
                 "path": png_path,
             })
 
+        _empty_pictures_unseated(views)
         successful = [v for v in views if v.get("path")]
         failed = [v for v in views if not v.get("path")]
         # Skipped angles count as failed and are also reported apart.
@@ -1062,6 +1156,18 @@ def visualize_model(
                 + outcome
             ),
         }
+        if not successful:
+            # Nothing was drawn: one plain sentence, a reason, and (out of
+            # time) what the assistant changes on the next try.
+            out_of_time = bool(skipped) and not broken
+            if out_of_time:
+                why, said, note = "RENDER_TIMEOUT", NOT_DRAWN.format(name=Path(file_path).name), RETRY_WITH_ONE
+            else:
+                why, said, note = _why_not_drawn(file_path, views)
+            # The count and what happened to each angle stay, as the detail.
+            result.update(error=said, detail=result["message"], message=said, code=why)
+            if note:
+                result["retry_note"] = note
         if mark_highlighted and used_colored:
             result["mark_highlight"] = MARK_HIGHLIGHT_NOTE
         from kiln.openscad_setup import attach_set_up_note

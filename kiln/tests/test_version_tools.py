@@ -152,7 +152,7 @@ class TestSaveDesignVersion:
         """FREE-TIER REGRESSION: with the kiln-pro bridge unimportable
         (the exact shape of a free install where kiln-pro is absent),
         ``save_design_version`` must still succeed recipe-only — no crash,
-        no branch block, identical behaviour to before the hook existed.
+        no branch block, identical behavior to before the hook existed.
 
         We force the ImportError deterministically even though kiln-pro
         is installed in this dev env, so the regression is proven, not

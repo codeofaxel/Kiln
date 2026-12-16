@@ -16,7 +16,7 @@ class TestFilamentUsedFromHeader:
         assert meta.extra["filament_used"] == pytest.approx(11624.56)
         assert meta.extra["filament_used_unit"] == "mm"
 
-    def test_cura_metres_become_mm(self):
+    def test_cura_meters_become_mm(self):
         meta = _extract_gcode_metadata_from_lines([";Filament used: 4.523m"])
         assert meta.extra["filament_used"] == pytest.approx(4523.0)
         assert meta.extra["filament_used_unit"] == "mm"

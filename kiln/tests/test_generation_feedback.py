@@ -65,9 +65,9 @@ class TestFeedbackTypeEnum:
 
 
 class TestPrintFeedbackDataclass:
-    """PrintFeedback to_dict() serialises enum."""
+    """PrintFeedback to_dict() serializes enum."""
 
-    def test_to_dict_serialises_feedback_type(self):
+    def test_to_dict_serializes_feedback_type(self):
         fb = PrintFeedback(
             original_prompt="a phone stand",
             feedback_type=FeedbackType.PRINTABILITY,
@@ -91,9 +91,9 @@ class TestPrintFeedbackDataclass:
 
 
 class TestImprovedPromptDataclass:
-    """ImprovedPrompt to_dict() serialises nested feedback."""
+    """ImprovedPrompt to_dict() serializes nested feedback."""
 
-    def test_to_dict_serialises_feedback_list(self):
+    def test_to_dict_serializes_feedback_list(self):
         fb = PrintFeedback(
             original_prompt="a vase",
             feedback_type=FeedbackType.PRINTABILITY,
@@ -533,7 +533,7 @@ def _mock_printer_profile(
 
 
 class TestEnhancePromptProvider:
-    """enhance_prompt_with_design_intelligence honours provider limits."""
+    """enhance_prompt_with_design_intelligence honors provider limits."""
 
     @patch("kiln.design_intelligence.get_printer_design_profile", return_value=None)
     @patch("kiln.design_intelligence.get_design_constraints")
@@ -1025,7 +1025,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a phone stand",
             printer_context=ctx,
-            provider="gemini",  # large budget
+            provider="tripo3d",  # large budget
         )
         assert "Avoid:" in result.improved_prompt
         # Both anti-patterns should appear in the avoid clause text.
@@ -1044,7 +1044,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a bracket",
             printer_context=ctx,
-            provider="gemini",
+            provider="tripo3d",
         )
         # Requirements clause must precede Avoid clause.
         req_idx = result.improved_prompt.find("Requirements:")
@@ -1074,7 +1074,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a custom design",
             printer_context=ctx,
-            provider="gemini",
+            provider="tripo3d",
             anti_patterns=["sharp internal corners", "isolated thin pins"],
         )
         # Caller-supplied anti-patterns win.
@@ -1094,7 +1094,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a vase",
             printer_context=ctx,
-            provider="gemini",
+            provider="tripo3d",
         )
         # Anti-patterns appear in constraints_added with the "avoid:" prefix
         # so callers can introspect what was excluded.
@@ -1113,7 +1113,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a cube",
             printer_context=ctx,
-            provider="gemini",
+            provider="tripo3d",
         )
         # Hardware failures contribute no anti-patterns.
         assert "Avoid:" not in result.improved_prompt
@@ -1130,7 +1130,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a part",
             printer_context=ctx,
-            provider="gemini",
+            provider="tripo3d",
             anti_patterns=["thin overhangs"],
         )
         # Avoid clause should still be emitted alongside the always-included
@@ -1172,7 +1172,7 @@ class TestNegativeConstraintInjection:
         result = enhance_prompt_with_design_intelligence(
             "a cube",
             printer_context=ctx,
-            provider="gemini",
+            provider="tripo3d",
         )
         # Only top-3 history entries become anti-patterns.
         avoid_entries = [c for c in result.constraints_added if c.startswith("avoid: ")]
@@ -1320,7 +1320,7 @@ class TestPromptSanityGate:
         )
         contradictions = [f for f in result.failures if f.kind == "contradiction"]
         # Detection still depends on the regex matching — this is a
-        # softer surface; we accept either behaviour but if it does
+        # softer surface; we accept either behavior but if it does
         # match, the contradiction must be flagged.
         if contradictions:
             assert any("wall thickness" in f.message for f in contradictions)

@@ -1,7 +1,7 @@
 """The cost pass of the printability analysis reads the mesh once.
 
 It estimates twice (as asked, and at a cheaper infill for the saving it
-suggests); an estimate that parsed and analysed the file again would repeat
+suggests); an estimate that parsed and analyzed the file again would repeat
 work the analysis has already done.  And it reads only what an estimate
 uses (size, volume, surface, overhang share), never the mesh's pieces,
 which the analysis has already read for itself.
@@ -41,7 +41,7 @@ def test_the_cost_pass_analyses_the_file_once(tmp_path, monkeypatch):
     monkeypatch.setattr(validation, "measure_mesh", counted)
     cost = printability._analyze_cost(None, path, material="PLA", infill_percent=20.0)
     assert cost.material_cost_usd > 0
-    assert len(reads) == 1, f"the file was analysed {len(reads)} times"
+    assert len(reads) == 1, f"the file was analyzed {len(reads)} times"
 
 
 def test_the_cost_pass_does_not_read_the_pieces(tmp_path, monkeypatch):
@@ -65,8 +65,8 @@ def test_the_estimate_is_the_one_the_full_analysis_gives(tmp_path):
     path = _cube(tmp_path / "cube.stl")
     estimator = CostEstimator()
     measured = estimator.estimate_from_mesh(path, material="PETG", include_supports=True, adhesion_type="brim")
-    analysed = estimator.estimate_from_mesh(
+    analyzed = estimator.estimate_from_mesh(
         path, material="PETG", include_supports=True, adhesion_type="brim",
         analysis=validation.analyze_mesh(path),
     )
-    assert measured == analysed
+    assert measured == analyzed

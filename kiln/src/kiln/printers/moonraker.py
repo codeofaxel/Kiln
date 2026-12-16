@@ -1846,7 +1846,7 @@ class MoonrakerAdapter(PrinterAdapter):
 
     def get_multi_material_status(self) -> Any:
         """Read the MMU this Klipper carries, if any — a read, never a route."""
-        from kiln.multi_material import from_afc, from_happy_hare, none_status
+        from kiln.multi_material import from_afc, from_happy_hare, from_qidi_box, none_status
 
         try:
             listing = self._get_json("/printer/objects/list")
@@ -1883,6 +1883,9 @@ class MoonrakerAdapter(PrinterAdapter):
                 raise PrinterError("Klipper lists an AFC object but returned no status for it")
             return from_afc(afc)
 
+        box = from_qidi_box(sorted(names))
+        if box is not None:
+            return box
         return none_status("moonraker:no_mmu_object")
 
     def _active_slot_object_names_cached(self) -> list[str]:

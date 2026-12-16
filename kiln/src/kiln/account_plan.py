@@ -5,7 +5,7 @@ one.  This module answers "which plan is that?" for every gate in this
 package: it reads the plan saved with the sign-in
 (``~/.kiln/auth_tokens.json``) and keeps it current by asking the Kiln API
 (``GET /api/auth/whoami``), so a person who upgrades is on their new plan
-without signing in again and a plan that ended stops being honoured.
+without signing in again and a plan that ended stops being honored.
 
 ``kiln.licensing`` re-exports everything here, and that is the name gates
 import.  Nothing in this module decides what a plan includes beyond the
@@ -51,7 +51,7 @@ from kiln.plan_proof import (
     plan_is_proven,
     proof_fields,
     proof_present,
-    unproven_plan_still_honoured,
+    unproven_plan_still_honored,
 )
 
 logger = logging.getLogger(__name__)
@@ -176,7 +176,7 @@ def _saved_plan(stored: dict, now: float) -> LicenseTier:
     # carries its own window.  A proof that does not verify never counts.
     if plan_is_proven(stored, plan.value, now):
         return plan
-    if proof_present(stored) or not unproven_plan_still_honoured(now):
+    if proof_present(stored) or not unproven_plan_still_honored(now):
         return LicenseTier.FREE
     # A sign-in that carries no stamp cannot be timed, so it is asked about
     # (see ``get_tier``) but not expired: only a known age runs out.

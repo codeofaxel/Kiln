@@ -581,7 +581,7 @@ class TestStartByNameDoor:
 
     # A start needs a printer whose bed Kiln knows (a printer with none waits
     # for it), so the two that should start are set up as a
-    # catalogue printer: the subject here is the file, not the bed.
+    # catalog printer: the subject here is the file, not the bed.
 
     def test_a_completed_printer_copy_starts(self, tmp_path, preview):
         path = raw_gcode(tmp_path)

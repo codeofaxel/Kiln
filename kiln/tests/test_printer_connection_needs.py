@@ -226,7 +226,7 @@ def test_a_refused_access_code_points_where_setup_did() -> None:
 
     where = _bambu_need("access_code").where
     adapter = BambuAdapter(host="10.0.0.5", access_code="00000000", serial=_BAMBU_SERIAL)
-    assert where in adapter._refusal_message(5, "not authorised")
+    assert where in adapter._refusal_message(5, "not authorized")
     remedy = diagnose_read_failure("Connection refused: not authorized", host="10.0.0.5", reachable=True).remedy
     assert where in remedy, remedy
 

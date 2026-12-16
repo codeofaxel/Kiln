@@ -199,6 +199,9 @@ class TestPercentDoor:
         sent_by_kiln(bare)
         printer = _Fdm()
         _doors(monkeypatch, printer)
+        # No printer model on record either: a model another test left behind
+        # would bring its own melt limit.
+        monkeypatch.setattr("kiln.printers.base.upload_scan_target", lambda adapter: None)
         answer = server.set_speed_profile(percent=300)
         assert printer.sent == ["M220 S300"]
         assert floor.NO_LIMIT in answer["message"]

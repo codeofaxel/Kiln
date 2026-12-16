@@ -14,7 +14,7 @@ the slice:
   a slice of a different or rescaled part is refused with a reason rather
   than drawn around the wrong object;
 * the budget samples layers, never silently drops a class, and says so;
-* the viewer-frame rotation and the plate-centring shift are the same
+* the viewer-frame rotation and the plate-centering shift are the same
   rules the payload's positions follow.
 """
 
@@ -314,7 +314,7 @@ class TestParsing:
 
 
 # ===========================================================================
-# 2b. Filaments and tools — the colour a segment really prints in
+# 2b. Filaments and tools — the color a segment really prints in
 # ===========================================================================
 
 
@@ -327,7 +327,7 @@ def _u8(b64: str) -> np.ndarray:
 
 
 class TestFilamentsAndTools:
-    def test_the_slicers_filament_colours_are_read_from_the_config_block(self, tmp_path):
+    def test_the_slicers_filament_colors_are_read_from_the_config_block(self, tmp_path):
         """Orca / Bambu / Prusa write ``filament_colour`` at the END of the
         file, one entry per tool — so the whole file is scanned."""
         g = tmp_path / "job.gcode"
@@ -337,12 +337,12 @@ class TestFilamentsAndTools:
         block = sg.slicer_features_block(g, (0.0, 0.0, 0.0), (40.0, 30.0, 10.0))
         assert block["filaments"] == ["#FFFFFF", "#C81E1E", "#161616"]
 
-    def test_a_file_that_names_no_colours_names_none(self, tmp_path):
+    def test_a_file_that_names_no_colors_names_none(self, tmp_path):
         g = tmp_path / "job.gcode"
         g.write_text(_orca_job(layers=1))
         assert sg.parse_slicer_features(g).filament_colors == []
 
-    def test_a_colour_list_with_junk_is_dropped_whole_never_guessed(self, tmp_path):
+    def test_a_color_list_with_junk_is_dropped_whole_never_guessed(self, tmp_path):
         g = tmp_path / "job.gcode"
         g.write_text(_orca_job(layers=1) + "; filament_colour = #FFFFFF;;#161616\n")
         assert sg.parse_slicer_features(g).filament_colors == []
@@ -417,7 +417,7 @@ class TestFilamentsAndTools:
 
 
 class TestAlignment:
-    def test_footprint_centre_maps_to_the_mesh_centre_and_floor(self, tmp_path):
+    def test_footprint_center_maps_to_the_mesh_center_and_floor(self, tmp_path):
         g = tmp_path / "job.gcode"
         g.write_text(_orca_job(layers=1))
         parsed = sg.parse_slicer_features(g)
@@ -500,7 +500,7 @@ class TestBlock:
         for f in block["features"]:
             assert len(_segments(f)) == f["count"]
 
-    def test_a_single_colour_job_carries_its_skirt_only(self, tmp_path):
+    def test_a_single_color_job_carries_its_skirt_only(self, tmp_path):
         g = tmp_path / "one.gcode"
         g.write_text(_orca_job(layers=2, tower=False))
         block = sg.slicer_features_block(g, (0.0, 0.0, 0.0), (40.0, 30.0, 10.0))
@@ -859,7 +859,7 @@ def _l_prism(h: float = 10.0) -> tuple[np.ndarray, np.ndarray]:
 
 def _l_job(deg: int, *, tower: bool = True) -> str:
     """The L prism sliced after the slicer turned it *deg* about its own
-    centre and set that centre at bed (128, 128): outer wall every layer,
+    center and set that center at bed (128, 128): outer wall every layer,
     a solid bottom on layer 1, a 10 mm prime tower to the right."""
     import math as _m
 
@@ -897,7 +897,7 @@ class TestTheSlicerTurnedThePart:
     BBOX = ((0.0, 0.0, 0.0), (40.0, 50.0, 10.0))
 
     @pytest.mark.parametrize("deg", [90, 270])
-    def test_a_quarter_turn_is_recognised_and_settled_by_the_floor(self, tmp_path, deg):
+    def test_a_quarter_turn_is_recognized_and_settled_by_the_floor(self, tmp_path, deg):
         g = tmp_path / "turned.gcode"
         g.write_text(_l_job(deg))
         parsed = sg.parse_slicer_features(g)
@@ -905,10 +905,10 @@ class TestTheSlicerTurnedThePart:
         pose, reason = sg.align_pose(parsed, *self.BBOX, mesh_floor=_l_prism())
         assert reason is None and pose is not None
         assert pose["rotation_deg"] == deg and pose["resolved"] is True
-        # The turn is about the centre, so the offset is centre to centre.
+        # The turn is about the center, so the offset is center to center.
         assert pose["offset"] == pytest.approx((20.0 - 128.0, 25.0 - 128.0, 0.0), abs=1e-6)
 
-    def test_a_half_turn_of_an_asymmetric_floor_is_recognised(self, tmp_path):
+    def test_a_half_turn_of_an_asymmetric_floor_is_recognized(self, tmp_path):
         g = tmp_path / "flipped.gcode"
         g.write_text(_l_job(180))
         pose, _ = sg.align_pose(sg.parse_slicer_features(g), *self.BBOX, mesh_floor=_l_prism())
@@ -955,7 +955,7 @@ class TestTheSlicerTurnedThePart:
         assert block["available"] is True
         assert block["pose"] == {"rotation_deg": 90, "resolved": True}
         assert {f["class"] for f in block["features"]} == {"prime_tower"}
-        # The footprint is the TURNED part's, in mesh XY about the same centre.
+        # The footprint is the TURNED part's, in mesh XY about the same center.
         assert block["model_footprint"]["min"] == pytest.approx([-5.0, 5.0], abs=1e-3)
         assert block["model_footprint"]["max"] == pytest.approx([45.0, 45.0], abs=1e-3)
 
@@ -973,7 +973,7 @@ class TestTheSlicerTurnedThePart:
         sg.apply_pose_to_payload(payload, 90)
         pos = np.frombuffer(base64.b64decode(payload["positions"]), dtype="<f4").reshape(-1, 3)
         mesh_x, mesh_y = pos[:, 0], -pos[:, 2]
-        # A quarter turn about the centre (20, 25): (0, 0) → (45, 5), (40, 50) → (-5, 45).
+        # A quarter turn about the center (20, 25): (0, 0) → (45, 5), (40, 50) → (-5, 45).
         assert (mesh_x.min(), mesh_y.min()) == pytest.approx((-5.0, 5.0), abs=1e-4)
         assert (mesh_x.max(), mesh_y.max()) == pytest.approx((45.0, 45.0), abs=1e-4)
         assert payload["bbox"]["size"] == pytest.approx([50.0, 40.0, 10.0], abs=1e-4)
@@ -985,7 +985,7 @@ class TestTheSlicerTurnedThePart:
 
     def test_a_first_layer_that_matches_no_floor_leaves_the_turn_unresolved(self, tmp_path):
         """Same bbox, but the printed first layer is a lone stroke the floor
-        comparison cannot recognise: the turn is a guess, and says so."""
+        comparison cannot recognize: the turn is a guess, and says so."""
         g = tmp_path / "odd.gcode"
         g.write_text(
             "; generated by OrcaSlicer 2.3.2\nG90\nM83\n;LAYER_CHANGE\n;Z:0.2\n;TYPE:Outer wall\n"

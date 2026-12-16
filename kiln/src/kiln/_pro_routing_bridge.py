@@ -65,7 +65,7 @@ __all__ = [
     "MAX_PRINTER_ID_CHARS",
     "SIGN_IN_NAME",
     "WIRE_TOOL",
-    "catalogue",
+    "catalog",
     "input_refusal",
     "pick",
     "refusal_for",
@@ -127,16 +127,16 @@ def pick(
     answer, miss = _ask("pick", request)
     if answer is None or on_hand_materials is None or sent is None:
         return answer, miss
-    # Which catalogue material each on-hand name is, keyed by the name as
+    # Which catalog material each on-hand name is, keyed by the name as
     # this computer spells it.
     matched = answer.get("on_hand_catalog") or {}
     own = {name: matched[wire] for name, wire in zip(on_hand_materials, sent, strict=True) if wire in matched}
     return {**answer, "on_hand_catalog": own}, None
 
 
-def catalogue() -> tuple[list[dict[str, Any]] | None, Miss | None]:
+def catalog() -> tuple[list[dict[str, Any]] | None, Miss | None]:
     """The material list, by name, or why there is none.  Never raises."""
-    answer, miss = _ask("catalogue", {})
+    answer, miss = _ask("catalogue", {})  # spelling-ok: wire key
     if answer is None:
         return None, miss
     return [dict(m) for m in answer["materials"]], None
@@ -226,7 +226,7 @@ def _checked(want: str, answer: Any) -> tuple[Any, Miss | None]:
 def _is_answer(want: str, answer: Any) -> bool:
     if not (isinstance(answer, dict) and answer.get("success") is True and answer.get("status") == "ok"):
         return False
-    if want == "catalogue":
+    if want == "catalogue":  # spelling-ok: wire key
         materials = answer.get("materials")
         return isinstance(materials, list) and all(_is_record(m) for m in materials)
     pick = answer.get("pick")

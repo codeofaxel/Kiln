@@ -749,6 +749,6 @@ class TestZeroAreaFacesAreNotInvertedNormals:
         keep = mesh.area_faces > 1e-14 * float((mesh.extents ** 2).sum())
         assert mesh.submesh([np.nonzero(keep)[0]], append=True).is_winding_consistent
 
-    def test_the_count_is_the_same_in_metres(self):
-        metres = diagnose_mesh(str(self.DONUT.with_name("donut_m.stl")))
-        assert metres.degenerate_face_count == 192 and metres.normals.inverted_count == 0
+    def test_the_count_is_the_same_in_meters(self):
+        meters = diagnose_mesh(str(self.DONUT.with_name("donut_m.stl")))
+        assert meters.degenerate_face_count == 192 and meters.normals.inverted_count == 0

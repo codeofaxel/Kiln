@@ -361,11 +361,11 @@ def _resolve_pipeline_adapter(printer_name: str | None) -> Any:
     """Resolve the adapter a pipeline step should talk to.
 
     Never reach for the raw ``kiln.server`` registry global here: it stays
-    ``None`` until the server's registry initialiser runs, and a step that
+    ``None`` until the server's registry initializer runs, and a step that
     reads it directly raises, has the exception swallowed into a failed
     "Upload failed" step, and fails every pipeline upload with a registered
     printer.  This is the shared door for the pipelines (the same one
-    ``retry_print_with_fix`` uses): ``_resolve_adapter`` initialises the
+    ``retry_print_with_fix`` uses): ``_resolve_adapter`` initializes the
     registry, handles the default-printer case for a falsy name, and falls
     back to config.yaml.
     """
@@ -441,18 +441,28 @@ def _loaded_material(adapter: Any, material: str | None) -> str | None:
 
 def _owner_asks(
     soft_nozzle_confirmed: Any, filament_map: Any, mixed_nozzle_experiment: Any = False, speed_by_height: Any = None,
+    swap_spools: Any = False,
 ) -> dict[str, Any]:
     """:func:`kiln.slicer.owner_asks`, imported when a pipeline slices."""
     from kiln.slicer import owner_asks
 
-    return owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height)
+    return owner_asks(
+        soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
+        swap_spools=swap_spools,
+    )
 
 
 def _slice_step_data(result: Any) -> dict[str, Any]:
     """What a slice step records: the file, the slicer, the filament it was
-    weighed with, the nozzle it was sliced for and whether it carries
-    supports."""
+    weighed with, the nozzle it was sliced for, whether it carries supports,
+    the colors a multicolor file asked for that the slice prints in fewer
+    filaments (its sentence is in the step's message too), the spool swaps
+    the print stops for or the plan offered, where each filament's color
+    came from, and Kiln's notes on a slice that irons."""
     data: dict[str, Any] = {"output_path": result.output_path, "slicer": result.slicer}
+    ironing = getattr(result, "ironing", None)
+    if ironing is not None:
+        data["ironing"] = ironing
     staged = getattr(result, "stage_mesh_path", None)
     if staged:
         data["stage_mesh_path"] = staged
@@ -471,6 +481,15 @@ def _slice_step_data(result: Any) -> dict[str, Any]:
     speeds = getattr(result, "speed_by_height", None)
     if isinstance(speeds, dict):
         data["speed_by_height"] = speeds
+    flattened = getattr(result, "multicolor_flattened", None)
+    if isinstance(flattened, dict):
+        data["multicolor_flattened"] = flattened
+    swaps = getattr(result, "color_swaps", None)
+    if isinstance(swaps, dict):
+        data["color_swaps"] = swaps
+    sources = getattr(result, "slot_colors", None)
+    if isinstance(sources, list):
+        data["slot_colors"] = sources
     return data
 
 
@@ -655,7 +674,7 @@ def _target_printer_id(printer_id: str | None, printer_name: str | None) -> str 
     Resolved through the server's one resolver so a pipeline and a
     single-shot tool cannot disagree about what a printer is.  Falls
     back to the caller's own ``printer_id`` if the server module is
-    unavailable (import cycles during partial initialisation).
+    unavailable (import cycles during partial initialization).
     """
     try:
         import kiln.server as _server
@@ -758,6 +777,7 @@ def quick_print(
     filament_map: list[int] | None = None,
     keep_record: bool | None = None,
     speed_by_height: Any = None,
+    swap_spools: bool = False,
 ) -> PipelineResult:
     """Validate → slice → preflight → upload → start print in one call.
 
@@ -770,7 +790,9 @@ def quick_print(
 
     ``speed_by_height`` is the person's own speeds for height ranges of the
     part, or ``"kiln"`` for Kiln to choose them for this printer
-    (:func:`kiln.slicer.slice_file`).  The slice step's data carries what
+    (:func:`kiln.slicer.slice_file`).  ``swap_spools`` is the person's word
+    to print a file of several filaments with spool swaps on a printer that
+    holds one spool (:func:`kiln.slicer.slice_file`).  The slice step's data carries what
     each range commands under ``speed_by_height``; a wish that cannot be
     planned or applied fails the slice step with its ``code``, and nothing
     is sliced or printed without it.
@@ -905,6 +927,7 @@ def quick_print(
                 loaded_material=_loaded_material(ctx.get("adapter"), material),
                 **_owner_asks(
                     soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
+                    swap_spools=swap_spools,
                 ),
             )
             ctx["quiet_start"] = (step.data or {}).get("quiet_start")
@@ -1025,8 +1048,8 @@ def quick_print(
                 ams_mapping,
                 adapter,
                 material=material,
-                # The G-code just sliced says which colours it wants, so
-                # each extruder is routed to the tray of that colour.
+                # The G-code just sliced says which colors it wants, so
+                # each extruder is routed to the tray of that color.
                 file_path=ctx.get("gcode_path"),
             )
             ams_warnings = list(ams_decision.get("warnings") or [])
@@ -1162,6 +1185,7 @@ def reslice_and_print(
     filament_map: list[int] | None = None,
     keep_record: bool | None = None,
     speed_by_height: Any = None,
+    swap_spools: bool = False,
     identity: dict[str, str] | None = None,
     in_place_of: str | None = None,
 ) -> PipelineResult:
@@ -1182,7 +1206,8 @@ def reslice_and_print(
 
     ``speed_by_height`` is read as in :func:`quick_print`: the person's own
     ranges, or ``"kiln"``; a refused wish fails the slice step with its
-    ``code`` and prints nothing.
+    ``code`` and prints nothing.  ``swap_spools`` is read as in
+    :func:`quick_print`.
 
     ``still_wanted``, when given, is asked right before the upload and again
     right before the start; a sentence back means the print is no longer
@@ -1347,6 +1372,7 @@ def reslice_and_print(
                 loaded_material=_loaded_material(adapter, material),
                 **_owner_asks(
                     soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
+                    swap_spools=swap_spools,
                 ),
             )
             ctx["quiet_start"] = (step.data or {}).get("quiet_start")
@@ -1533,7 +1559,7 @@ def reslice_and_print(
                 # Every 3MF and raw G-code goes through the shared resolver.
                 # A multi-material 3MF deferred to the adapter feeds extruder
                 # N from slot N whatever is loaded there; the resolver reads
-                # the colours the file wants and matches them to the trays.
+                # the colors the file wants and matches them to the trays.
                 # When it cannot read them, the deferral stands.  Lazy import
                 # avoids the server<->pipelines cycle (R1).
                 from kiln.server import _resolve_use_ams

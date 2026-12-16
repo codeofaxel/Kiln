@@ -22,7 +22,7 @@ from kiln.printers.bed_fit import (
 )
 from kiln.printers.print_gate import evaluate_pre_print_gate
 
-#: A synthetic printer from the test catalogue: 120 x 120 x 120 mm.
+#: A synthetic printer from the test catalog: 120 x 120 x 120 mm.
 SMALL = "kilntest_small"
 
 

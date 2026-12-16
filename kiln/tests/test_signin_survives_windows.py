@@ -4,7 +4,7 @@ Every Kiln process on a computer reads one sign-in file.  Windows refuses to
 replace a file another process has open, waits a bounded time for a lock
 another process holds, and the server ends a session whose refresh token is
 used twice.  Each test stands in for one of those with the smallest fake that
-shows the behaviour on any platform:
+shows the behavior on any platform:
 
 * a replace refused while the file is busy is tried again, and a write that
   never lands leaves no temp file behind;
@@ -59,7 +59,7 @@ def auth_home(tmp_path, monkeypatch):
     monkeypatch.setattr(account_plan, "_last_ask_at", 0.0)
     monkeypatch.setattr(account_plan, "_last_ask_answered", True)
     # A paid plan the answer states counts whatever today's date is.
-    monkeypatch.setattr(plan_proof, "UNPROVEN_PLAN_HONOURED_UNTIL", float("inf"))
+    monkeypatch.setattr(plan_proof, "UNPROVEN_PLAN_HONORED_UNTIL", float("inf"))
     return tmp_path
 
 

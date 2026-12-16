@@ -313,7 +313,7 @@ _BUILT_IN: dict[str, list[Param]] = {
     "resize": _own("newsize: the size to end at, [x, y, z]; auto: true keeps the proportions of a 0 side"),
     "offset": _own("r: distance, with rounded corners; delta: distance, with sharp corners; "
                    "chamfer: true cuts the sharp corners off"),
-    "color": _own("c: a colour name or [r, g, b]; alpha: how see-through, 0 to 1"),
+    "color": _own("c: a color name or [r, g, b]; alpha: how see-through, 0 to 1"),
     "text": _own("text: the words; size: letter height; font: the font's name; halign: left, center or right; "
                  "valign: top, center, baseline or bottom; spacing: letter spacing factor; "
                  "direction: ltr, rtl, ttb or btt; language: a language code; script: a script name"),

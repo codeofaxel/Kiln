@@ -123,7 +123,7 @@ class _SmartPrintToolsPlugin:
                     the printer.
                 placement: Where the part goes when the plate still holds
                     the last print: ``[x, y]`` in mm, a named region
-                    (``"front-left"``, ``"centre"``, …), or ``"keep"``.
+                    (``"front-left"``, ``"center"``, …), or ``"keep"``.
                     Omitted, an occupied plate refuses before slicing and
                     lists the spots that would work.
                     The clearance verdict is always given; placing and
@@ -337,8 +337,7 @@ class _SmartPrintToolsPlugin:
                 )
             except SlicerNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Kiln couldn't find a slicer: {_plain_words.said(exc)}. "
-                    "Install PrusaSlicer or OrcaSlicer.",
+                    f"Kiln couldn't find a slicer: {_plain_words.said(exc)}",
                     code="SLICER_NOT_FOUND",
                 )
             except SlicerError as exc:

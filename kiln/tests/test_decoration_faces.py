@@ -240,7 +240,7 @@ class TestDistancePass:
         from kiln.decoration_faces import _min_distance_to_mesh
 
         # 600 stacked triangles inside one 4 x 4 x 3 mm block, so every
-        # point's 3x3x3 cell neighbourhood holds all of them.
+        # point's 3x3x3 cell neighborhood holds all of them.
         corner = np.array([[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]])
         lift = np.zeros((600, 1, 3))
         lift[:, 0, 2] = np.linspace(0.0, 3.0, 600)
@@ -268,14 +268,14 @@ def _cap_spokes(radius: float = 45.0, sections: int = 96, z: float = 7.0):
 
     angles = np.linspace(0.0, 2 * np.pi, sections, endpoint=False)
     rim = np.stack([radius * np.cos(angles), radius * np.sin(angles), np.full(sections, z)], axis=1)
-    centre = np.array([0.0, 0.0, z])
-    return np.stack([np.broadcast_to(centre, rim.shape), rim, np.roll(rim, -1, axis=0)], axis=1)
+    center = np.array([0.0, 0.0, z])
+    return np.stack([np.broadcast_to(center, rim.shape), rim, np.roll(rim, -1, axis=0)], axis=1)
 
 
 class TestDistancePassOnLongThinTriangles:
     def test_a_point_finds_every_spoke_within_reach(self):
         """Exact against brute force for points over a fan of spokes, at the
-        classification's own reach and at the default one, near the centre
+        classification's own reach and at the default one, near the center
         (where every spoke meets) and out by the rim."""
         import numpy as np
 
@@ -362,7 +362,7 @@ class TestSurfaceSamplesStayInProportion:
         np.testing.assert_allclose(got[near], expected[near], rtol=0, atol=1e-12)
 
     def test_a_count_that_would_wrap_still_samples_the_triangle(self):
-        """Two edges of (2^32 - 1) quarter-millimetres meet at this needle's
+        """Two edges of (2^32 - 1) quarter-millimeters meet at this needle's
         middle corner, so its grid at the base spacing is (2^32)^2 = 2^64
         samples: in 64-bit integers that wraps to exactly zero, the cap read
         it as nothing, and the triangle was laid no samples at all, so no
@@ -963,7 +963,7 @@ class TestStepColors:
         }
 
 
-class TestPaintSaysWhetherTheColourIsLoaded:
+class TestPaintSaysWhetherTheColorIsLoaded:
     def test_paint_door_carries_the_advisory(self, carved_pair, tmp_path, monkeypatch):
         from kiln import server
 
@@ -971,8 +971,8 @@ class TestPaintSaysWhetherTheColourIsLoaded:
         record_decoration_faces(original, decorated, face_normal=(0, 0, 1))
         seen: dict[str, Any] = {}
 
-        def fake(colours, *, printer_name=None, adapter=None):
-            seen["colours"] = list(colours)
+        def fake(colors, *, printer_name=None, adapter=None):
+            seen["colours"] = list(colors)
             return {"verdict": "mismatch", "message": "No red loaded on default."}
 
         monkeypatch.setattr(server, "_spool_advisory", fake)

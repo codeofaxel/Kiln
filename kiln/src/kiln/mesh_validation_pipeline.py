@@ -366,7 +366,7 @@ def run_validation_pipeline(
         from kiln.printability import _placement_faults, _resolve_placement_volume
 
         # Resolve the bed once — an explicit build_volume wins, else the
-        # printer catalogue answers (or answers None for a machine it
+        # printer catalog answers (or answers None for a machine it
         # does not know, which skips the fit check rather than failing).
         resolved_build_volume = _resolve_placement_volume(
             build_volume, printer_id,

@@ -169,7 +169,7 @@ def _sweep(n_a: list[float], n_b: list[float]) -> list[tuple[float, float, float
 def _away_from_edge(n_here: list[float], n_other: list[float], corner: str) -> tuple[float, float, float]:
     """The direction across a face, straight away from the edge it shares with another.
 
-    On an outside corner the face runs away behind its neighbour; on an
+    On an outside corner the face runs away behind its neighbor; on an
     inside corner it runs out in front of it.
     """
     dot = sum(a * b for a, b in zip(n_here, n_other, strict=True))

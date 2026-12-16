@@ -28,13 +28,6 @@ _pro_overlay_required = pytest.mark.skipif(
 )
 
 
-@pytest.fixture
-def _force_free_tier(monkeypatch):
-    """Force the warping path to use public defaults (no overlay)."""
-    from kiln import printability as _p
-    monkeypatch.setattr(_p, "_material_physics_from_overlay", lambda mat: {})
-
-
 def _design_tools() -> dict:
     """The design plugin's tools as registered, keyed by name."""
     from kiln.plugins.design_tools import plugin

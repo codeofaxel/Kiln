@@ -37,7 +37,7 @@ def plain_install(monkeypatch):
     """An install without kiln-pro whose bundled manifest names the four
     doors as served; ``missed(miss)`` makes Kiln's servers miss with *miss*."""
     import kiln.printer_intelligence as pi
-    from kiln import _pro_catalogue_bridge
+    from kiln import _pro_catalog_bridge
     from kiln.mcp_compat import FastMCP
 
     srv._register_pro_tool_stubs(FastMCP("printer-notes-test"))
@@ -45,7 +45,7 @@ def plain_install(monkeypatch):
     monkeypatch.setattr(served_public, "_said", set())
     # No printer record and no curated rows, whatever another test left in
     # this process: what an install that never reached Kiln's servers holds.
-    monkeypatch.setattr(_pro_catalogue_bridge, "printer_record", lambda *a, **k: None)
+    monkeypatch.setattr(_pro_catalog_bridge, "printer_record", lambda *a, **k: None)
     monkeypatch.setattr(pi, "_overlay_for_caller", lambda: None)
     pi._reset_caches()
     for door in ("troubleshoot_printer", "check_printer_material_compatibility",

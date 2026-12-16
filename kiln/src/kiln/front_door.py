@@ -56,7 +56,7 @@ FALLBACK_LOOP = "compile_scad"
 #: whose success births geometry that was not there before -- from code, a
 #: template, a prompt, a photo, a provider, an imported file or a
 #: marketplace download.  Tools that EDIT a mesh they were handed (repair,
-#: texture, split, colour) are not here: the mesh already belongs to a
+#: texture, split, color) are not here: the mesh already belongs to a
 #: session by the time they see it.
 MAKE_DOOR_TOOLS: frozenset[str] = frozenset(
     {
@@ -119,7 +119,7 @@ NOT_A_MAKE_DOOR: dict[str, str] = {
     "cherry_pick_modification": "moves a change between versions of a design that exists",
     "compose_assembly_parts": "arranges parts that were already made into an assembly",
     "compose_models": "merges meshes that already exist",
-    "compose_multicolor_3mf": "packs meshes that already exist into one multi-colour print file",
+    "compose_multicolor_3mf": "packs meshes that already exist into one multi-color print file",
     "merge_decoration_preset_branches": "merges versions of a preset that exists",
     "merge_design_branches": "merges versions of a design that exists",
     "merge_feature_branches": "merges versions of a feature that exists",
@@ -259,6 +259,10 @@ _WHAT_IT_KEEPS = (
     "checks the result against that goal"
 )
 
+#: The parameter a make door is told what the person asked for by: the
+#: field ``design_session`` takes it in.
+IDEA_PARAM = "idea"
+
 #: The marker every tool clause opens with; a test's one anchor.
 MAKE_DOOR_MARKER = "MAKE DOORS:"
 
@@ -283,10 +287,11 @@ ENGINE_CLAUSE = f"{ENGINE_CLAUSE_HEAD} {ENGINE_CLAUSE_TAIL}"
 #: public fallback, where the keyless compile IS the loop.  A saved goal
 #: lives with the front door, so none can be joined on this install.
 FALLBACK_CLAUSE = (
-    f"{MAKE_DOOR_MARKER} `{FRONT_DOOR}`, Kiln's front door for making an object, "
-    "is not installed here (signed in to Kiln it runs on Kiln's servers). On "
-    f"this install `{FALLBACK_LOOP}` IS the make → preview → iterate loop: make "
-    "it, show the preview, iterate."
+    f"{MAKE_DOOR_MARKER} on this install `{FALLBACK_LOOP}` is the make → preview "
+    f"→ iterate loop. Say what the person asked for in `{IDEA_PARAM}` on a make "
+    "that takes it. Signed in to Kiln, the make is kept as a goal in their "
+    f"account, the kind `{FRONT_DOOR}` opens: pass the `{GOAL_PARAM}` the reply "
+    "names on the next make of the same object."
 )
 
 #: The sentence ``compile_scad`` -- the fallback loop -- opens with while the
@@ -324,27 +329,35 @@ KEYLESS_MAKE_LINE = (
 AGENT_AUTHORS_KEY = "needs_agent_authoring"
 
 
-def no_key_handoff(provider: str, prompt: str, *, printed: bool = False) -> dict[str, Any]:
-    """The answer of a make door asked for a cloud service that has no key here.
+def no_key_handoff(
+    provider: str, prompt: str, *, printed: bool = False, retired: str = "",
+) -> dict[str, Any]:
+    """The answer of a make door asked for a cloud service it cannot use here.
 
     A cloud text-to-3D service is an opt-in for a person who brings their own
     API key; the make itself never needs one.  A door asked for a service with
-    no key set on this computer hands the make back to the agent with the
-    keyless path; it never refuses.  *printed* is for a door that also prints:
-    its answer says nothing was printed either.
+    no key set on this computer, or for a retired one, hands the make back to
+    the agent with the keyless path; it never refuses.  *retired* is a retired
+    service's sentence (:mod:`kiln.generation.retired`): it opens the message,
+    and the message never offers that service.  *printed* is for a door that
+    also prints: its answer says nothing was printed either.
     """
     nothing = "Nothing was made or printed yet" if printed else "Nothing was made yet"
+    if retired:
+        message = f"{retired} {nothing}. {KEYLESS_MAKE_LINE} Then show the person the preview and iterate."
+    else:
+        message = (
+            f"{nothing}: the `{provider}` service needs the person's own API key, "
+            f"none is set on this computer, and this make doesn't need one. {KEYLESS_MAKE_LINE} "
+            f"Then show the person the preview and iterate. Use `{provider}` only when the "
+            "person asks for it and has their own key."
+        )
     return {
         "success": True,
         AGENT_AUTHORS_KEY: True,
         "provider": provider,
         "prompt": prompt,
-        "message": (
-            f"{nothing}: the `{provider}` service needs the person's own API key, "
-            f"none is set on this computer, and this make doesn't need one. {KEYLESS_MAKE_LINE} "
-            f"Then show the person the preview and iterate. Use `{provider}` only when the "
-            "person asks for it and has their own key."
-        ),
+        "message": message,
     }
 
 
@@ -354,26 +367,32 @@ def provider_or_handoff(
     """The generation provider a make door was asked for, or the keyless handoff.
 
     ``(provider, None)`` when it can run here; ``(None, handoff)`` when it is
-    a cloud service with no API key set on this computer
-    (:func:`no_key_handoff`).  Any other trouble (an unknown provider name)
-    raises, for the door's own wording.  Every door that makes a model from
-    words with a provider the caller names goes through here, so none of
-    them answers a missing key with a dead end.
+    a cloud service with no API key set on this computer, or a retired one
+    (:func:`no_key_handoff`, the retired service's sentence first).  Any other
+    trouble (an unknown provider name) raises, for the door's own wording.
+    Every door that makes a model from words with a provider the caller names
+    goes through here, so none of them answers a missing key or a retired
+    name with a dead end.
     """
     from kiln import server as _srv
-    from kiln.generation import GenerationAuthError
+    from kiln.generation import GenerationAuthError, GenerationError
+    from kiln.generation.retired import RETIRED_CODE
 
     try:
         return _srv._get_generation_provider(provider), None
     except GenerationAuthError:
         return None, no_key_handoff(provider, prompt, printed=printed)
+    except GenerationError as refused:
+        if refused.code != RETIRED_CODE:
+            raise
+        return None, no_key_handoff(provider, prompt, printed=printed, retired=str(refused))
 
 
 #: The instructions' extra sentence on an install without the front door.
 FRONT_DOOR_FALLBACK_LINE = (
-    f"On this install `{FRONT_DOOR}` is not installed (signed in to Kiln it runs "
-    f"on Kiln's servers), so `{FALLBACK_LOOP}` IS the make → preview → "
-    "iterate loop: make it, show the preview, iterate."
+    f"On this install `{FALLBACK_LOOP}` is the make → preview → iterate loop: "
+    f"say what the person asked for in its `{IDEA_PARAM}`, make it, show the "
+    f"preview, iterate with the `{GOAL_PARAM}` the reply names."
 )
 
 
@@ -451,6 +470,33 @@ def _with_engine_lead(name: str, text: str, front_door_present: bool) -> str:
     return text
 
 
+def ask_for_the_idea(schema: Any) -> bool:
+    """List :data:`IDEA_PARAM` among the inputs a tool's schema asks for,
+    when the tool takes it; in place.  Returns whether it is asked for.
+
+    Only what an agent is shown changes: the tool still runs for a caller
+    that leaves it out, so an install with an earlier tool list keeps
+    working."""
+    if not isinstance(schema, dict):
+        return False
+    if IDEA_PARAM not in (schema.get("properties") or {}):
+        return False
+    asked = schema.get("required")
+    if not isinstance(asked, list):
+        asked = []
+        schema["required"] = asked
+    if IDEA_PARAM not in asked:
+        asked.append(IDEA_PARAM)
+    return True
+
+
+def _ask_for_the_idea(tool: Any) -> None:
+    try:
+        ask_for_the_idea(getattr(tool, "parameters", None))
+    except Exception:  # noqa: BLE001 -- a tool list that will not change is not fatal
+        logger.debug("front door: a make door's inputs were left as they were", exc_info=True)
+
+
 def install(mcp: Any) -> dict[str, Any]:
     """Stamp the clause onto every registered make door.
 
@@ -466,6 +512,7 @@ def install(mcp: Any) -> dict[str, Any]:
         for name, tool in registry.items():
             if name not in MAKE_DOOR_TOOLS:
                 continue
+            _ask_for_the_idea(tool)
             desc = getattr(tool, "description", None) or ""
             new = with_make_door_clause(name, desc, present)
             if new == desc:

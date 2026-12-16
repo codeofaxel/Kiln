@@ -14,12 +14,12 @@ way :mod:`kiln.arrival` keeps where a file came from:
   range by Kiln's servers, :mod:`kiln._pro_assembly_bridge`), so the stage
   can play the joint and show the pose where its parts meet;
 * :func:`shift_block` moves the block with the geometry when the stage
-  centres it on the plate (:func:`kiln.stage_plate.stand_on_plate`), and
+  centers it on the plate (:func:`kiln.stage_plate.stand_on_plate`), and
   :func:`withhold` keeps the record while saying why it cannot be played.
 
 THE BLOCK (``kiln.joints.v1``)
 ------------------------------
-Coordinates are millimetres, Z up, in the frame of the geometry the block
+Coordinates are millimeters, Z up, in the frame of the geometry the block
 travels with: on the stage payload, the frame of ``bbox`` (the plate step
 moves both by one offset); beside a served file, that file's own frame.  A
 renderer turns an axis point exactly as it turns a vertex of that geometry,
@@ -43,7 +43,7 @@ one's run of triangles in ``moving.spans``, ``[first, count]`` in the file's
 own triangle order); every other part stays.  A hinge or gear turns ``pose``
 degrees about the line through ``axis_point_mm`` along ``axis_direction``,
 right-handed; a
-slider moves ``pose`` millimetres along it; a ball swings ``pose`` degrees
+slider moves ``pose`` millimeters along it; a ball swings ``pose`` degrees
 about the line through ``axis_point_mm`` along ``swing_axis`` (the direction
 its sweep found the parts meet first, otherwise the direction read first).
 A renderer copies the spans' triangles out rather than moving shared
@@ -226,12 +226,14 @@ def _rotation_axis(rotation: Any) -> list[float]:
 
 def record(
     file_path: str, joints: list[dict[str, Any]], *, total_triangles: int, upgrade: Any = None,
+    stated: str | None = None,
 ) -> str | None:
     """Write the joints note beside *file_path*.  Returns its path, or
     ``None`` when there is nothing to write or it could not be written.
     *upgrade* is the servers' upgrade block for these joints, kept when it
-    passes :func:`checked_upgrade`.  Never raises: a composed file is never
-    lost for the sake of its note."""
+    passes :func:`checked_upgrade`.  *stated* marks a note written from an
+    assembly record's own statement (:func:`stated_by`).  Never raises: a
+    composed file is never lost for the sake of its note."""
     try:
         if not joints:
             return None
@@ -248,6 +250,8 @@ def record(
         kept = checked_upgrade(upgrade)
         if kept is not None:
             body["upgrade"] = kept
+        if stated:
+            body["stated"] = stated
         with open(note, "w", encoding="utf-8") as fh:
             json.dump(body, fh, indent=2)
         return note
@@ -276,6 +280,32 @@ def _body(file_path: str) -> dict[str, Any] | None:
         return body
     except Exception:  # noqa: BLE001 -- no note reads as no joints
         return None
+
+
+def stated_by(file_path: str) -> tuple[bool, str | None, set[frozenset[str]]]:
+    """``(there, stated, pairs)`` for the note bound to *file_path*'s present
+    bytes: whether there is one, the mark of the record statement it was
+    written from (``None`` for a note written any other way), and the pairs
+    of parts its joints join.  Never raises."""
+    body = _body(file_path)
+    if body is None:
+        return False, None, set()
+    mark = body.get("stated")
+    pairs = {frozenset((str(j.get("part_a")), str(j.get("part_b")))) for j in body["joints"] if isinstance(j, dict)}
+    return True, (mark if isinstance(mark, str) else None), pairs
+
+
+def forget(file_path: str) -> None:
+    """Take the joints note away from beside *file_path*, when there is
+    one.  Never raises."""
+    import os
+
+    try:
+        os.remove(note_path_for(file_path))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.debug("joints note not removed for %s", file_path, exc_info=True)
 
 
 # ---------------------------------------------------------------------------

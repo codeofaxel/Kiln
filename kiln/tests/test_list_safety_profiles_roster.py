@@ -1,8 +1,8 @@
 """``list_safety_profiles`` names printers; it reads no printer's limits.
 
-A catalogued printer's limits are one record per printer, fetched through
-``kiln._pro_catalogue_bridge`` the first time a door asks.  A list that
-called ``get_profile`` for every id on the roster would be one catalogue
+A cataloged printer's limits are one record per printer, fetched through
+``kiln._pro_catalog_bridge`` the first time a door asks.  A list that
+called ``get_profile`` for every id on the roster would be one catalog
 fetch per printer on an install that has none of them -- and, answered, a
 single call that hands back every ceiling Kiln holds.  So it returns ids and
 names from the roster this install carries, and points at
@@ -49,9 +49,9 @@ def _tools() -> dict[str, Any]:
 @pytest.fixture
 def listing(monkeypatch, tmp_path):
     """The tool, with this machine's overrides in a folder of the test's own,
-    and every ask of the catalogue counted."""
+    and every ask of the catalog counted."""
     import kiln.server as srv
-    from kiln import _pro_catalogue_bridge as bridge
+    from kiln import _pro_catalog_bridge as bridge
 
     monkeypatch.setattr(srv, "_check_auth", lambda *_a, **_k: None)
     monkeypatch.setattr(sp, "_LOCAL_OVERRIDE_FILE", tmp_path / "local_printer_overrides.json")
@@ -80,7 +80,7 @@ def test_the_list_names_the_roster_and_carries_no_limit(listing):
     assert not leaked, f"the list carries limits: {sorted(leaked)}"
 
 
-def test_listing_asks_the_catalogue_for_nothing(listing):
+def test_listing_asks_the_catalog_for_nothing(listing):
     tool, asked = listing
     tool()
     assert asked == []

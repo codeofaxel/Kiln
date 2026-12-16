@@ -29,7 +29,7 @@ def _union(*parts):
     return trimesh.boolean.union(list(parts), engine="manifold")
 
 
-#: Square pegs, 6 mm across and 15 mm tall, at these centres on a
+#: Square pegs, 6 mm across and 15 mm tall, at these centers on a
 #: 100 x 100 x 3 plate.
 PEGS = [(x, y) for x in (15, 45, 75) for y in (20, 80)]
 

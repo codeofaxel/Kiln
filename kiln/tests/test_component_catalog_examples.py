@@ -224,11 +224,11 @@ def _thread(mesh, z0: float, z1: float, *, outer: bool) -> dict[str, float]:
         tooth = (r > (crest + root) / 2) if outer else (r < (crest + root) / 2)
         starts = np.flatnonzero(np.diff(tooth.astype(int)) == 1) + 1
         ends = np.flatnonzero(np.diff(tooth.astype(int)) == -1)
-        centres = [z[(a + b) // 2] for a in starts for b in ends[ends > a][:1]]
+        centers = [z[(a + b) // 2] for a in starts for b in ends[ends > a][:1]]
         crests.append(crest)
         roots.append(root)
-        if len(centres) >= 3:
-            pitches.append(float(np.mean(np.diff(centres))))
+        if len(centers) >= 3:
+            pitches.append(float(np.mean(np.diff(centers))))
     return {
         "crest_d": 2 * float(np.median(crests)),
         "root_d": 2 * float(np.median(roots)),

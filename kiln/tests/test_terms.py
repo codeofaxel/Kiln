@@ -334,7 +334,7 @@ class TestAccountScopedAcceptance:
         assert db.get_setting(_SETTINGS_KEY_SERVER_CHECK) is not None
 
     def test_is_current_offline_without_account_is_false(self, db, monkeypatch):
-        """A bearer with no account identity on disk (a licence key alone)
+        """A bearer with no account identity on disk (a license key alone)
         never fails open: the local record is its only gate."""
         import urllib.error
         import urllib.request

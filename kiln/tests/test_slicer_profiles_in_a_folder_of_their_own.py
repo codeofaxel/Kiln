@@ -30,7 +30,7 @@ def _three_profiles() -> list[str]:
     return [
         slicer_profiles.resolve_slicer_profile("bambu_a1"),
         slicer_profiles.profile_with_overrides(None, {"layer_height": "0.16"}),
-        slicer_profiles.resolve_multiextruder_profile("bambu_a1", 2),
+        slicer_profiles.profile_with_overrides(None, {"layer_height": "0.24"}),
     ]
 
 

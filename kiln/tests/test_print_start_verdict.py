@@ -328,9 +328,6 @@ def _run_slice_and_print(
                 _st, "_apply_bed_fit_gate",
                 return_value=(str(stl), None, bed_fit or {}),
             ), \
-            patch.object(
-                _st, "_multicolor_flatten_advisory", return_value=(None, None),
-            ), \
             patch("kiln.slicer.slice_file", side_effect=fake_slice_file):
         return slicer_tools["slice_and_print"](
             input_path=str(stl), material="PLA", skip_validation=True,
@@ -395,7 +392,7 @@ class TestSliceAndPrintEnvelope:
     def test_what_the_gate_did_to_the_mesh_rides_the_result(
         self, slicer_tools, tmp_path,
     ):
-        """The gate may slice a copy -- centred, turned, Kiln's mesh of a
+        """The gate may slice a copy -- centered, turned, Kiln's mesh of a
         STEP turned -- and this door must say so, as ``slice_model`` does,
         never print it silently."""
         turned = {

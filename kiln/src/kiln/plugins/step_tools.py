@@ -62,12 +62,12 @@ class _StepToolsPlugin:
             existing FreeCAD / Gmsh / CadQuery install).
 
             **The output format follows what the file carries.**  A plain
-            single-solid STEP becomes an STL.  A STEP with part colours or
+            single-solid STEP becomes an STL.  A STEP with part colors or
             several parts (an assembly: each placed part, a part placed
             twice is two) becomes ONE 3MF that keeps each part's name,
-            position and colour — so a CAD assembly arrives as its parts,
+            position and color — so a CAD assembly arrives as its parts,
             ready to print apart or together, instead of one flattened mesh.
-            Colours need the OCCT kernel; every backend keeps the parts.
+            Colors need the OCCT kernel; every backend keeps the parts.
             Pass ``output_format="stl"`` or ``"3mf"`` to force either.
 
             Use ``check_step_support`` first to verify that a conversion
@@ -87,7 +87,7 @@ class _StepToolsPlugin:
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
                 file_path: Path to the STEP/STP file.
-                output_format: ``"auto"`` (default — 3MF when colour or
+                output_format: ``"auto"`` (default — 3MF when color or
                     multiple bodies are present, else STL), ``"stl"``, or
                     ``"3mf"``.
                 merge_bodies: Leave unset to follow the format: ``"auto"``

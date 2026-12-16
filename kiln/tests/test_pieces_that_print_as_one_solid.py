@@ -126,7 +126,7 @@ def test_cells_meeting_only_at_their_edges_stay_apart():
     assert reading.solid_count == reading.piece_count == 450
 
 
-def test_spheres_sunk_a_tenth_of_a_millimetre_into_a_plate_are_one_solid():
+def test_spheres_sunk_a_tenth_of_a_millimeter_into_a_plate_are_one_solid():
     """The probes are spread over every triangle of a piece, so every side
     of it is sampled."""
     from kiln.mesh_bodies import read_triangles
@@ -301,7 +301,7 @@ def test_the_premise_a_slicer_prints_a_shared_face_as_one_solid_and_a_shared_edg
 
 def _coated(tmp_path: Path, *, with_a_loose_piece: bool = False) -> Path:
     """A block on the bed, a coat laid on its top face, three sprinkles sunk
-    half a millimetre into the coat: five pieces, one solid.  Optionally a
+    half a millimeter into the coat: five pieces, one solid.  Optionally a
     sixth piece 15 mm up in the air, joined to nothing."""
     parts = [_box((0, 0, 0), (30, 30, 10)), _box((0, 0, 10), (30, 30, 12))]
     parts += [_cylinder(1.0, 8.0, (x, 15, 12.5), lying=True) for x in (8, 15, 22)]

@@ -1,6 +1,6 @@
 """Every program Kiln starts is started without fork() on macOS.
 
-The launcher (:mod:`kiln.run_program`) is checked by behaviour: each launch
+The launcher (:mod:`kiln.run_program`) is checked by behavior: each launch
 below runs a real child and watches the two ways :mod:`subprocess` can start
 one, ``posix_spawn`` (recorded) and ``fork`` (refused).  The census at the end
 proves every launch in Kiln goes through the launcher, and that the census
@@ -124,7 +124,7 @@ def test_a_stream_on_a_low_descriptor_is_handed_over(no_fork, capfd):
     assert no_fork
 
 
-def test_an_option_spawn_cannot_honour_is_left_as_given(monkeypatch):
+def test_an_option_spawn_cannot_honor_is_left_as_given(monkeypatch):
     monkeypatch.setattr(run_program, "_avoids_fork", lambda: True)
     args, kwargs, opened = run_program._prepare(["true"], {"pass_fds": (5,)})
     assert (args, kwargs, opened) == (["true"], {"pass_fds": (5,)}, [])

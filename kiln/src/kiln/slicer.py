@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import glob
 import json
 import logging
 import os
@@ -45,7 +46,7 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln import run_program
-from kiln.gcode import LAYER_CHANGE_LINE, LAYER_Z_LINE, state_first_filament
+from kiln.gcode import FIRST_PSEUDO_TOOL, LAYER_CHANGE_LINE, LAYER_Z_LINE, state_first_filament
 from kiln.multicolor_3mf import plate_parts_readable
 from kiln.openscad_runner import present_signals
 from kiln.output_paths import kiln_output_dir
@@ -131,15 +132,76 @@ _MACOS_PATHS: list[str] = (
     else []
 )
 
-# One place to say how to get a slicer Kiln can drive, so the advice cannot
-# drift from the capability; this is the only copy of the sentence.
-_INSTALL_SLICER = (
-    "Kiln slices with PrusaSlicer, OrcaSlicer, BambuStudio or Creality Print:\n"
-    "  Windows: install OrcaSlicer or PrusaSlicer from orcaslicer.com / prusaslicer.org\n"
-    "  macOS: brew install --cask prusaslicer  (or orcaslicer)\n"
-    "  Linux/WSL: apt install prusa-slicer  (or download from prusaslicer.org)\n"
-    "Or set KILN_SLICER_PATH to any of their binaries."
+#: Slicers installed from Flathub, by application ID, and the name Kiln knows
+#: each one by.  OrcaSlicer is listed under both of its Flathub IDs, so either
+#: install is found.
+_FLATPAK_SLICERS: dict[str, str] = {
+    "com.prusa3d.PrusaSlicer": "prusaslicer",
+    "com.orcaslicer.OrcaSlicer": "orcaslicer",
+    "io.github.softfever.OrcaSlicer": "orcaslicer",
+    "com.bambulab.BambuStudio": "bambustudio",
+}
+
+#: Where Flatpak keeps the launchers of installed apps: one person's own
+#: installs first, then the ones installed for the whole computer.
+_FLATPAK_LAUNCHER_DIRS: tuple[str, ...] = (
+    "~/.local/share/flatpak/exports/bin",
+    "/var/lib/flatpak/exports/bin",
 )
+
+#: A word in an AppImage's file name (lowercase, letters and digits only) that
+#: says which slicer it is, and the name Kiln knows that slicer by.
+_APPIMAGE_SLICERS: dict[str, str] = {
+    "prusaslicer": "prusaslicer",
+    "orcaslicer": "orcaslicer",
+    "bambustudio": "bambustudio",
+    "crealityprint": "crealityprint",
+}
+
+#: Folders an AppImage is installed into, read one level deep; the second
+#: list is also read one folder further down (``/opt/OrcaSlicer/...``).
+#: Only install folders: Kiln starts what it finds here to read its version,
+#: so a download nobody installed is never one of them.
+_APPIMAGE_DIRS: tuple[str, ...] = ("~/Applications", "~/.local/bin", "~/bin", "/opt")
+_APPIMAGE_PARENT_DIRS: tuple[str, ...] = ("~/Applications", "/opt")
+
+#: The program each slicer's Windows installer leaves in its folder under
+#: Program Files or a person's own Programs folder, and the name Kiln knows it
+#: by.  PrusaSlicer's console build is the one that answers on a command line.
+_WINDOWS_SLICERS: dict[str, str] = {
+    "prusa-slicer-console.exe": "prusa-slicer",
+    "orca-slicer.exe": "orcaslicer",
+    "bambu-studio.exe": "bambustudio",
+    "crealityprint.exe": "crealityprint",
+}
+
+#: How to get a slicer Kiln can run, said for the kind of computer Kiln is on.
+#: The one place the advice lives, so it cannot drift from what Kiln looks for.
+_INSTALL_ADVICE: dict[str, str] = {
+    "linux": (
+        "Install PrusaSlicer from Flathub with `flatpak install flathub com.prusa3d.PrusaSlicer`, "
+        "or keep OrcaSlicer or Bambu Studio as an AppImage in `~/Applications`; Kiln finds either."
+    ),
+    "darwin": (
+        "Install PrusaSlicer with `brew install --cask prusaslicer`, or put OrcaSlicer, "
+        "Bambu Studio or Creality Print in Applications from its maker's site."
+    ),
+    "win32": (
+        "Install PrusaSlicer, OrcaSlicer or Bambu Studio from its maker's site; Kiln looks "
+        "where the installer puts it."
+    ),
+}
+_INSTALL_ADVICE_ELSEWHERE = "Install PrusaSlicer, OrcaSlicer, Bambu Studio or Creality Print."
+_NAMED_SLICER_ADVICE = "Kiln also runs whichever slicer `KILN_SLICER_PATH` names."
+
+
+def install_advice(platform: str | None = None) -> str:
+    """How to get a slicer Kiln can run, in plain sentences for this kind of
+    computer (*platform* is a :data:`sys.platform` value; this computer's by
+    default)."""
+    where = platform or next((known for known in ("linux", "darwin", "win32") if _on(known)), sys.platform)
+    key = "linux" if where.startswith("linux") else where
+    return f"{_INSTALL_ADVICE.get(key, _INSTALL_ADVICE_ELSEWHERE)} {_NAMED_SLICER_ADVICE}"
 
 # CLI dialects.  OrcaSlicer and BambuStudio are forks of the same non-Slic3r
 # command line: they take --slice / --outputdir / --load-settings rather than
@@ -282,6 +344,19 @@ class SlicerRefusal(SlicerError):
         self.objects = objects
 
 
+class ColorSwapRefusal(SlicerError):
+    """A slice asked for with spool swaps that Kiln did not make: the plan
+    could not be had, it says one spool cannot print this file, or the
+    stops could not be written.  No file is kept.  ``code`` is the door's
+    error code and ``why`` the miss's cause, when the plan did not come."""
+
+    def __init__(self, message: str, *, code: str, why: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        if why:
+            self.why = why
+
+
 # ---------------------------------------------------------------------------
 # Dataclasses
 # ---------------------------------------------------------------------------
@@ -356,6 +431,14 @@ class SliceResult:
     #: ``maker_slicer`` (:func:`kiln.maker_slicer_notes.after_layer_routines`).
     #: ``None`` for any other slice.
     time_lapse: dict[str, Any] | None = None
+    #: A slice for one nozzle and one filament of a printer whose record
+    #: names its maker's own routines for the whole file: ``in_file`` says
+    #: whether the file carries them; with them, the maker's slicer and the
+    #: settings bundle they were read from; without, ``maker_slicer`` when
+    #: the reply says what adds them
+    #: (:func:`kiln.maker_slicer_notes.after_file_routines`).  ``None`` for
+    #: any other slice.
+    start_routine: dict[str, Any] | None = None
     #: A print Kiln would slice for more than one nozzle, sliced for one
     #: because the printer's maker's slicer is missing or too old here:
     #: ``filament_swaps``, read from the sliced file, and when the reply names
@@ -383,6 +466,26 @@ class SliceResult:
     #: sentence that says so (:func:`kiln.slicer_creality.plate_placed`).
     #: ``None`` for every other slice.
     plate_placed: dict[str, Any] | None = None
+    #: Set when the file asks for more filaments than the slice prints in:
+    #: how many it asks for, what the G-code selects, and the sentence that
+    #: says so, also in :attr:`message` (:func:`multicolor_flatten_note`).
+    #: ``None`` for every other slice.
+    multicolor_flattened: dict[str, Any] | None = None
+    #: For a slice whose file irons: the surfaces ironed and Kiln's notes on
+    #: it (:func:`kiln._pro_ironing_bridge.note_ironing`).  ``None`` for a
+    #: slice that does not iron.
+    ironing: dict[str, Any] | None = None
+    #: For a slice of several filaments: per slot, the color the slicer was
+    #: handed and where it came from (``file``, ``loaded`` or
+    #: ``not_stated``, :func:`kiln.multicolor_3mf.slot_colors`).  ``None``
+    #: for a slice of one filament.
+    slot_colors: list[dict[str, Any]] | None = None
+    #: For a file of several filaments sliced into one for a printer that
+    #: holds one spool: the spool swap plan Kiln's servers gave (its
+    #: sentence and choices), or why none came (``offered`` false); for a
+    #: slice asked with ``swap_spools``: the stops written into the file.
+    #: ``None`` for every other slice (:func:`slice_file`).
+    color_swaps: dict[str, Any] | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -411,6 +514,8 @@ class SliceResult:
             d["one_nozzle"] = self.one_nozzle
         if self.time_lapse is not None:
             d["time_lapse"] = self.time_lapse
+        if self.start_routine is not None:
+            d["start_routine"] = self.start_routine
         if self.soft_nozzle is not None:
             d["soft_nozzle"] = self.soft_nozzle
         if self.experimental is not None:
@@ -421,6 +526,14 @@ class SliceResult:
             d["brim"] = self.brim
         if self.plate_placed is not None:
             d["plate_placed"] = self.plate_placed
+        if self.multicolor_flattened is not None:
+            d["multicolor_flattened"] = self.multicolor_flattened
+        if self.ironing is not None:
+            d["ironing"] = self.ironing
+        if self.slot_colors is not None:
+            d["slot_colors"] = self.slot_colors
+        if self.color_swaps is not None:
+            d["color_swaps"] = self.color_swaps
         if self.stderr:
             d["stderr"] = self.stderr[:500]
         return d
@@ -431,13 +544,137 @@ class SliceResult:
 # ---------------------------------------------------------------------------
 
 
+def _runs(path: str) -> bool:
+    """Whether *path* is a program file this computer lets Kiln start."""
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def _on(platform: str) -> bool:
+    """Whether Kiln is running on *platform* (``linux`` or ``win32``)."""
+    return sys.platform.startswith(platform)
+
+
+def _installed_safely(path: str) -> bool:
+    """Whether *path* belongs to this person or the computer's administrator
+    and nobody else can change it: Kiln starts what it finds, so a file
+    another account could rewrite is passed over."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    owners = {0, os.getuid()} if hasattr(os, "getuid") else set()
+    return (not owners or st.st_uid in owners) and not st.st_mode & 0o022
+
+
+def _flatpak_slicers() -> list[str]:
+    """The launchers of the slicers installed from Flathub on this computer."""
+    if not _on("linux"):
+        return []
+    found: list[str] = []
+    for folder in _FLATPAK_LAUNCHER_DIRS:
+        for app_id in _FLATPAK_SLICERS:
+            launcher = os.path.join(os.path.expanduser(folder), app_id)
+            if _runs(launcher) and _installed_safely(launcher):
+                found.append(launcher)
+    return found
+
+
+def _appimage_slicers() -> tuple[list[str], list[str]]:
+    """The slicer AppImages on this computer, newest first: the ones that can
+    run, and the ones that are there but not yet allowed to run."""
+    if not _on("linux"):
+        return [], []
+    folders = [os.path.expanduser(d) for d in _APPIMAGE_DIRS]
+    for parent in _APPIMAGE_PARENT_DIRS:
+        top = os.path.expanduser(parent)
+        with contextlib.suppress(OSError):
+            folders += [entry.path for entry in os.scandir(top) if entry.is_dir()]
+    found: dict[str, float] = {}
+    for folder in folders:
+        with contextlib.suppress(OSError):
+            for entry in os.scandir(folder):
+                if entry.is_file() and _appimage_name(entry.name) is not None and _installed_safely(entry.path):
+                    found[entry.path] = entry.stat().st_mtime
+    newest_first = sorted(found, key=lambda path: found[path], reverse=True)
+    runnable = [path for path in newest_first if os.access(path, os.X_OK)]
+    return runnable, [path for path in newest_first if path not in runnable]
+
+
+def _appimage_name(file_name: str) -> str | None:
+    """The slicer an AppImage's *file_name* says it is, or ``None``."""
+    lowered = file_name.lower()
+    if not lowered.endswith(".appimage"):
+        return None
+    squashed = re.sub(r"[^a-z0-9]", "", lowered)
+    return next((name for word, name in _APPIMAGE_SLICERS.items() if word in squashed), None)
+
+
+def _windows_slicers() -> list[str]:
+    """The slicers installed in Program Files or a person's own Programs
+    folder, in the order :data:`_WINDOWS_SLICERS` names them."""
+    if not _on("win32"):
+        return []
+    roots: list[str] = []
+    for variable in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+        if os.environ.get(variable):
+            roots.append(os.environ[variable])
+    if os.environ.get("LOCALAPPDATA"):
+        roots.append(os.path.join(os.environ["LOCALAPPDATA"], "Programs"))
+    found: list[str] = []
+    for program in _WINDOWS_SLICERS:
+        for root in dict.fromkeys(roots):
+            for pattern in (os.path.join(root, "*", program), os.path.join(root, "*", "*", program)):
+                found += sorted(path for path in glob.glob(pattern) if _runs(path))
+    return list(dict.fromkeys(found))
+
+
+def installed_slicer_paths() -> list[str]:
+    """Every slicer Kiln can run on this computer, in the order Kiln picks
+    one: on the ``PATH``, the Mac apps, the one ``KILN_SLICER_PATH`` names,
+    then where each maker's installer puts it on Windows and Linux (Program
+    Files, Flathub, an AppImage).  Every door that looks for a slicer reads
+    this list."""
+    paths = [found for name in _SLICER_NAMES if (found := shutil.which(name))]
+    paths += [path for path in _MACOS_PATHS if _runs(path)]
+    named = os.environ.get("KILN_SLICER_PATH")
+    if named and _runs(named):
+        paths.append(named)
+    paths += _windows_slicers() + _flatpak_slicers() + _appimage_slicers()[0]
+    return list(dict.fromkeys(paths))
+
+
+def slicer_name(path: str) -> str:
+    """The name Kiln knows the slicer at *path* by: a Flatpak launcher by its
+    app, an AppImage by the slicer its file name says, anything else by its
+    file name."""
+    base = os.path.basename(path)
+    if base in _FLATPAK_SLICERS:
+        return _FLATPAK_SLICERS[base]
+    lowered = base.lower()
+    return _WINDOWS_SLICERS.get(lowered) or _appimage_name(base) or Path(path).stem.lower()
+
+
+def _no_slicer_sentence() -> str:
+    """What a person is told when this computer has no slicer Kiln can run:
+    the AppImage that is there but not yet allowed to run, else how to get
+    one."""
+    waiting = _appimage_slicers()[1]
+    if waiting:
+        return (
+            f"`{waiting[0]}` looks like a slicer, but it isn't allowed to run, so Kiln won't start it. "
+            "If you downloaded it from its maker yourself, allow it to run in its file properties, "
+            "then try again."
+        )
+    return f"No slicer is installed where Kiln can find it. {install_advice()}"
+
+
 def find_slicer(slicer_path: str | None = None) -> SlicerInfo:
     """Locate a slicer binary on the system.
 
     Args:
         slicer_path: Explicit path to a slicer binary.  If provided,
             this is used directly (validated for existence).  If ``None``,
-            auto-detection is performed.
+            the first of :func:`installed_slicer_paths` is used.
 
     Returns:
         A :class:`SlicerInfo` with the resolved path and name.
@@ -446,34 +683,12 @@ def find_slicer(slicer_path: str | None = None) -> SlicerInfo:
         SlicerNotFoundError: If no slicer binary can be found.
     """
     if slicer_path:
-        if os.path.isfile(slicer_path) and os.access(slicer_path, os.X_OK):
-            name = Path(slicer_path).stem.lower()
-            version = _get_version(slicer_path)
-            return SlicerInfo(path=slicer_path, name=name, version=version)
+        if _runs(slicer_path):
+            return SlicerInfo(path=slicer_path, name=slicer_name(slicer_path), version=_get_version(slicer_path))
         raise SlicerNotFoundError(f"Slicer binary not found or not executable: {slicer_path}")
-
-    # Check PATH
-    for name in _SLICER_NAMES:
-        found = shutil.which(name)
-        if found:
-            version = _get_version(found)
-            return SlicerInfo(path=found, name=name.lower(), version=version)
-
-    # Check macOS app bundles
-    for path in _MACOS_PATHS:
-        if os.path.isfile(path) and os.access(path, os.X_OK):
-            name = Path(path).stem.lower()
-            version = _get_version(path)
-            return SlicerInfo(path=path, name=name, version=version)
-
-    # Check env var
-    env_path = os.environ.get("KILN_SLICER_PATH")
-    if env_path and os.path.isfile(env_path) and os.access(env_path, os.X_OK):
-        name = Path(env_path).stem.lower()
-        version = _get_version(env_path)
-        return SlicerInfo(path=env_path, name=name, version=version)
-
-    raise SlicerNotFoundError(f"No slicer found. {_INSTALL_SLICER}")
+    for path in installed_slicer_paths():
+        return SlicerInfo(path=path, name=slicer_name(path), version=_get_version(path))
+    raise SlicerNotFoundError(_no_slicer_sentence())
 
 
 def slicer_cli_family(info: SlicerInfo) -> str:
@@ -506,24 +721,12 @@ def _find_bambu_dialect_slicer(*, besides_creality_print: bool = False) -> Slice
     resolved.  *besides_creality_print* passes over Creality Print, for a
     file it cannot slice with Kiln's settings (:func:`kiln.slicer_creality.is_project_3mf`).
     """
-    candidates: list[str] = []
-    for name in _SLICER_NAMES:
-        found = shutil.which(name)
-        if found:
-            candidates.append(found)
-    candidates.extend(
-        p for p in _MACOS_PATHS if os.path.isfile(p) and os.access(p, os.X_OK)
-    )
-    env_path = os.environ.get("KILN_SLICER_PATH")
-    if env_path and os.path.isfile(env_path) and os.access(env_path, os.X_OK):
-        candidates.append(env_path)
+    candidates = installed_slicer_paths()
 
     for path in candidates:
         if besides_creality_print and named_creality_print(path):
             continue
-        info = SlicerInfo(
-            path=path, name=Path(path).stem.lower(), version=_get_version(path),
-        )
+        info = SlicerInfo(path=path, name=slicer_name(path), version=_get_version(path))
         if slicer_cli_family(info) == _CLI_BAMBU:
             return info
     return None
@@ -576,6 +779,10 @@ def _app_bundle_version(slicer_path: str) -> str | None:
     return None
 
 
+#: A line of ``--version`` output that names a slicer and its version.
+_VERSION_BANNER = re.compile(r"(?i)(prusaslicer|orcaslicer|bambu ?studio|creality ?print|superslicer|slic3r)\S*[ -]v?\d+\.\d+")
+
+
 def _get_version(slicer_path: str) -> str | None:
     """Try to get the slicer version string.
 
@@ -600,8 +807,13 @@ def _get_version(slicer_path: str) -> str | None:
         output = (result.stdout or result.stderr or "").strip()
         # PrusaSlicer outputs "PrusaSlicer-2.7.1+linux-..."
         # OrcaSlicer outputs "OrcaSlicer 2.0.0"
-        if output:
-            return output.split("\n")[0].rstrip("\r")[:100]
+        # A packaged slicer's launcher may print lines of its own first (a
+        # rule of dashes, a start message), so the banner is the first line
+        # that names a slicer with a version, else the first line with words.
+        lines = [line.strip() for line in output.splitlines() if re.search(r"[A-Za-z0-9]", line)]
+        banner = next((line for line in lines if _VERSION_BANNER.search(line)), lines[0] if lines else "")
+        if banner:
+            return banner[:100]
     except Exception as exc:
         logger.debug("Failed to get slicer version from %s: %s", slicer_path, exc)
     return None
@@ -949,15 +1161,18 @@ MAP_ADVICE = "give a filament-to-nozzle map with "
 
 def owner_asks(
     soft_nozzle_confirmed: Any = False, filament_map: Any = None, mixed_nozzle_experiment: Any = False,
-    *, speed_by_height: Any = None,
+    *, speed_by_height: Any = None, swap_spools: Any = False,
 ) -> dict[str, Any]:
     """The slice keywords a door hands on for the owner's word to print
     anyway (``soft_nozzle_confirmed``), the filament-to-nozzle map
     (``filament_map``), the person's yes to nozzles of different sizes
-    for this print (``mixed_nozzle_experiment``) and their own speeds for
-    height ranges (``speed_by_height``): only what was given, so a door
-    passes all of them the same way (:func:`slice_file`)."""
+    for this print (``mixed_nozzle_experiment``), their own speeds for
+    height ranges (``speed_by_height``) and their word to print a file of
+    several filaments with spool swaps (``swap_spools``): only what was
+    given, so a door passes all of them the same way (:func:`slice_file`)."""
     out: dict[str, Any] = {}
+    if swap_spools is True:
+        out["swap_spools"] = True
     if speed_by_height:
         out["speed_by_height"] = speed_by_height
     if soft_nozzle_confirmed is True:
@@ -1239,6 +1454,60 @@ def _printer_name_of(profile: str | None) -> str | None:
     return str(name) if name else None
 
 
+def _whole_file_machine_facts(slicer: SlicerInfo, profile: str | None) -> dict[str, Any]:
+    """The maker's settings of the printer for a file its slicer writes whole
+    (:func:`kiln.maker_slicer.whole_file_machine_facts`)."""
+    from kiln.maker_slicer import whole_file_machine_facts
+    from kiln.slicer_profiles import nozzle_record_of
+
+    return whole_file_machine_facts(nozzle_record_of(profile), slicer, profile=profile)
+
+
+def _plate_the_profile_names(profile: str | None) -> str | None:
+    """The plate the settings file *profile* names for itself
+    (``curr_bed_type``), as Kiln names it, or ``None``.  Never raises."""
+    if not profile:
+        return None
+    from kiln.maker_slicer import plate_named
+
+    try:
+        return plate_named(ini_to_settings(profile).get("curr_bed_type"))
+    except Exception:  # noqa: BLE001 -- an unreadable file names no plate
+        return None
+
+
+def _plate_swap_said(profile: str | None, plate: Any, slicer: SlicerInfo) -> str:
+    """A sentence when the plate the person's own settings name is not the
+    plate this slice was told: one Kiln does not know, or one this slicer
+    has no setting for.  Empty otherwise, and when the call named the plate.
+    Never raises."""
+    try:
+        from kiln.maker_slicer import PLATE_SAID, is_slicer, plate_named
+
+        named = str(ini_to_settings(profile).get("curr_bed_type") or "").strip() if profile else ""
+        if not named:
+            return ""
+        slicer_id = "bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer"
+        if not (is_slicer("bambu_studio", slicer) or is_slicer("orcaslicer", slicer)):
+            return ""
+        own = plate_named(named)
+        if own is None:
+            if plate is not None and plate.stated:
+                return ""  # the call named the plate
+            return f"Your settings name a plate Kiln doesn't know ({named}), so the slicer chose the plate."
+        if plate is None or plate.plate != own:
+            return ""  # the call named another plate
+        told = plate.setting_name(slicer_id)
+        if told and plate_named(told) != own:
+            return (
+                f"Your settings name the {PLATE_SAID[own]}, which this slicer has no setting for, "
+                f"so this slice is for the {told}."
+            )
+    except Exception:  # noqa: BLE001 -- a sentence never fails a slice
+        return ""
+    return ""
+
+
 def _plate_for_slice(
     slicer: SlicerInfo,
     profile: str | None,
@@ -1257,12 +1526,15 @@ def _plate_for_slice(
     :raises FilamentNotForPlateError: a plate Kiln does not know, or one a
         filament's maker says it must not be printed on.
     """
-    from kiln.maker_slicer import PlateRefused, plate_for_print
+    from kiln.maker_slicer import PlateRefused, is_slicer, plate_for_print, whole_file_filament_keys
     from kiln.slicer_filament import slicer_type_name
-    from kiln.slicer_profiles import profile_origin, roster_display_name
+    from kiln.slicer_profiles import nozzle_record_of, profile_origin, roster_display_name
 
     own = filament.filament_type or "PLA"
     kinds = [slicer_type_name(word) or own if word else own for word in _file_slot_types(input_abs, slots)]
+    if not (bed_type and str(bed_type).strip()):
+        # A plate the person's own settings name is theirs, as if named here.
+        bed_type = _plate_the_profile_names(profile)
     # The printer the slice is for, also when the generic profile stands in for it.
     origin = profile_origin(profile)
     printer_id = origin.standing_in_for or origin.printer_id
@@ -1273,6 +1545,10 @@ def _plate_for_slice(
             plate=bed_type,
             nozzle=nozzle_mm,
             slicer=slicer,
+            # What the maker's routines read about the filament, for a file its slicer writes whole.
+            keys=whole_file_filament_keys(
+                nozzle_record_of(profile), "bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer",
+            ),
         )
     except PlateRefused as exc:
         from kiln.plain_words import sentence
@@ -1354,13 +1630,246 @@ def profile_filament_slots(profile: str | None) -> int:
     return max(1, len([v for v in str(value).split(",") if v.strip()]))
 
 
-def colours_expressed(profile: str | None, counted: tuple[int, int] | None) -> int:
+def colors_expressed(profile: str | None, counted: tuple[int, int] | None) -> int:
     """How many filaments a slice with *profile* can print: the profile's
     own slots (:func:`profile_filament_slots`) or the tools the sliced file
     selects (*counted*, :func:`kiln.gcode.tool_changes`), whichever is more.
     A plate asking for more filaments than this prints them folded
     together, in one color when this is 1."""
     return max(profile_filament_slots(profile), counted[1] if counted is not None else 0)
+
+
+#: The color a filament slot is shown in when neither the file nor the
+#: printer says one: plain gray, said as not stated, never the file's.
+UNSTATED_COLOR = "#808080"
+
+
+def multicolor_flatten_note(
+    input_path: str,
+    profile: str | None,
+    gcode_path: str | None,
+    evidence: dict[str, Any] | None = None,
+    *,
+    chosen: bool = False,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """``(block, sentence)`` for a 3MF that asks for more filaments than its
+    slice prints in, ``(None, None)`` otherwise.
+
+    *evidence* is :func:`kiln.multicolor_3mf.detect_3mf_multicolor` of
+    *input_path*, read here when not handed in.  The file asks for its
+    highest filament slot (parts on slots 1 and 3 need three); the slice
+    prints in as many as *profile* has slots or the G-code at *gcode_path*
+    selects tools (:func:`colors_expressed`), and the colors are said lost
+    whenever that is fewer.  *chosen* says the person named the slicer, so
+    the advice is to slice without naming one.  Never raises: the slice
+    already succeeded.
+    """
+    try:
+        if not str(input_path).lower().endswith(".3mf"):
+            return None, None
+        if evidence is None:
+            from kiln.multicolor_3mf import detect_3mf_multicolor
+
+            evidence = detect_3mf_multicolor(input_path)
+        if evidence is None:
+            return None, None
+        colors_needed = int(
+            evidence.get("filament_slots_needed")
+            or max(
+                len(evidence.get("extruders") or ()),
+                int(evidence.get("paint_filaments") or 0),
+                int(evidence.get("palette_colors") or 0),
+            )
+        )
+        slots = profile_filament_slots(profile)
+        counted = _counted_tools(gcode_path)
+        expressed = colors_expressed(profile, counted)
+        if expressed >= colors_needed:
+            return None, None
+
+        block: dict[str, Any] = {
+            "multicolor_input": True,
+            "colors_flattened": True,
+            "colors_in_file": colors_needed,
+            "profile_filament_slots": slots,
+            **{key: value for key, value in evidence.items() if key != "loaded_colors"},
+        }
+        if counted is not None:
+            block["tool_changes"] = counted[0]
+            block["distinct_tools"] = counted[1]
+        if "extruders" in evidence:
+            carries = f"its parts on {len(evidence['extruders'])} filaments"
+        elif "paint_attribute" in evidence:
+            carries = f"colors painted on in {colors_needed} filaments"
+        else:
+            carries = f"a palette of {evidence['palette_colors']} colors"
+        never = " (the sliced file never changes filament)" if counted is not None and counted[0] == 0 else ""
+        if expressed <= 1:
+            lost = (
+                f"Sliced in ONE color: this file has {colors_needed} colors ({carries}), and this slice "
+                f"prints them all in one filament{never}."
+            )
+        else:
+            lost = (
+                f"Sliced in {expressed} colors: this file has {colors_needed} ({carries}), so some of its "
+                "colors print together."
+            )
+        if chosen:
+            fix = (
+                "Slice again without naming a slicer and Kiln uses OrcaSlicer or Bambu Studio when one "
+                "is installed, which keep every color."
+            )
+        else:
+            fix = (
+                "Kiln keeps the colors when it slices with OrcaSlicer or Bambu Studio: install one "
+                "(or point `slicer_path` at it) and slice again."
+            )
+        sentence = f"{lost} {fix} Starting this print asks first."
+        return block, sentence
+    except Exception:  # noqa: BLE001 -- a note never costs a slice
+        logger.debug("multicolor flatten note not made for %s", input_path, exc_info=True)
+        return None, None
+
+
+def _counted_tools(gcode_path: str | None) -> tuple[int, int] | None:
+    """``(tool_changes, distinct_tools)`` of the G-code at *gcode_path*
+    (:func:`kiln.gcode.tool_changes`), ``None`` when it cannot be read."""
+    if not gcode_path:
+        return None
+    from kiln.gcode import tool_changes
+
+    try:
+        with open(gcode_path, errors="replace", encoding="utf-8") as fh:
+            return tool_changes(fh)
+    except OSError:
+        return None
+
+
+def _say_colors_flattened(
+    result: SliceResult, input_path: str, evidence: dict[str, Any] | None, profile: str | None,
+    *, chosen: bool = False,
+) -> None:
+    """*result* saying, in its message and ``multicolor_flattened``, that
+    the file asks for more filaments than the slice prints in."""
+    if not result.success or not result.output_path or evidence is None:
+        return
+    block, sentence = multicolor_flatten_note(input_path, profile, result.output_path, evidence, chosen=chosen)
+    if block is None or sentence is None:
+        return
+    result.multicolor_flattened = {**block, "said": sentence}
+    result.message = f"{sentence} {result.message}".strip()
+
+
+#: The G-code line saying where each filament's color came from, when any
+#: came from somewhere other than the file: ``file``, ``loaded`` or
+#: ``not_stated`` per slot, comma-separated (:func:`slot_color_sources`).
+SLOT_COLORS_LINE = "; kiln_slot_colors = "
+#: The G-code line saying a file of several colors was sliced into fewer:
+#: ``{"v": 1, "in_file": N, "printed": M}`` (:func:`colors_flattened_note`).
+COLORS_FLATTENED_LINE = "; kiln_colors_flattened = "
+#: Lines read from the top of a file for these notes: a printer's own
+#: header and start lines are put above them when the file is wrapped for
+#: the printer (a Bambu file's run past six hundred).
+NOTE_HEAD_LINES = 5000
+
+
+def carry_color_notes(result: SliceResult) -> None:
+    """Write into *result*'s G-code, at its top, where each filament's color
+    came from (when not all from the file) and that its colors were folded
+    together, so a reader of the file alone (the routing to a printer's
+    slots, the start of a print) knows it; and keep both on the slice's
+    record.  Never raises."""
+    try:
+        path = result.output_path
+        if not path or str(path).lower().endswith((".3mf", ".stl", ".obj")):
+            return
+        lines: list[str] = []
+        sources = [str(s.get("from") or "") for s in result.slot_colors or ()]
+        if sources and any(src != "file" for src in sources):
+            lines.append(SLOT_COLORS_LINE + ",".join(sources))
+        flat = result.multicolor_flattened
+        if flat:
+            printed = int(flat.get("distinct_tools") or 1)
+            note = {"v": 1, "in_file": int(flat.get("colors_in_file") or 0), "printed": max(printed, 1)}
+            lines.append(COLORS_FLATTENED_LINE + json.dumps(note, separators=(",", ":")))
+        if not lines:
+            return
+        from kiln.printers.bambu_3mf import print_package_path_for
+
+        if os.path.exists(print_package_path_for(path)):
+            # A print package holds this file byte for byte: it stays as made.
+            return
+        _write_head_lines(path, lines)
+        from kiln.print_lineage import _note_on_record
+
+        if result.slot_colors:
+            _note_on_record(path, "slot_colors", {"slots": list(result.slot_colors)})
+        if flat:
+            _note_on_record(path, "colors_flattened", {**note, "agreed": False})
+    except Exception:  # noqa: BLE001 -- the slice stands without the notes
+        logger.debug("color notes not carried into %s", result.output_path, exc_info=True)
+
+
+def _write_head_lines(path: str, lines: Sequence[str]) -> None:
+    """Put *lines* at the top of the G-code at *path*, each one whose key
+    the file's top does not already carry.  A binary G-code file (a
+    person's own profile can ask the slicer for one) is left as made: text
+    above its header would break it."""
+    from kiln.binary_gcode import holds_binary_gcode, is_binary_gcode
+
+    if is_binary_gcode(path) or holds_binary_gcode(path):
+        return
+    with open(path, encoding="utf-8", errors="surrogateescape") as fh:
+        body = fh.read()
+    head = body[:8192]
+    new = [line for line in lines if line.split("=", 1)[0] not in head]
+    if not new:
+        return
+    with open(path, "w", encoding="utf-8", errors="surrogateescape") as fh:
+        fh.write("\n".join(new) + "\n" + body)
+
+
+def _note_lines(head: Sequence[str], prefix: str) -> str | None:
+    for line in head[:NOTE_HEAD_LINES]:
+        if line.startswith(prefix):
+            return line[len(prefix):].strip()
+    return None
+
+
+def slot_color_sources(head: Sequence[str]) -> list[str] | None:
+    """Where each filament's color came from, per the top lines *head* of a
+    sliced file (:data:`SLOT_COLORS_LINE`), or ``None`` when it says none."""
+    value = _note_lines(head, SLOT_COLORS_LINE)
+    return [w.strip() for w in value.split(",")] if value else None
+
+
+def colors_flattened_note(head: Sequence[str]) -> dict[str, Any] | None:
+    """The note *head* (a sliced file's top lines) carries that its colors
+    were folded together (:data:`COLORS_FLATTENED_LINE`), or ``None``."""
+    value = _note_lines(head, COLORS_FLATTENED_LINE)
+    if not value:
+        return None
+    try:
+        note = json.loads(value)
+    except ValueError:
+        return None
+    if not isinstance(note, dict) or int(note.get("in_file") or 0) < 2:
+        return None
+    return {"in_file": int(note["in_file"]), "printed": max(int(note.get("printed") or 1), 1)}
+
+
+def _say_unstated_colors(result: SliceResult) -> None:
+    """*result* saying, in its message, which filaments the file gave no
+    color for and neither did the printer (:data:`UNSTATED_COLOR`)."""
+    missing = [str(s["slot"]) for s in result.slot_colors or () if s.get("from") == "not_stated"]
+    if not missing:
+        return
+    which = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + f" and {missing[-1]}"
+    noun = "filament" if len(missing) == 1 else "filaments"
+    result.message = (
+        f"{result.message} This file gives no color for {noun} {which}, so {'it is' if len(missing) == 1 else 'they are'} "
+        "shown in plain gray."
+    ).strip()
 
 
 #: The bed PrusaSlicer, OrcaSlicer and Bambu Studio slice on when the profile
@@ -1703,11 +2212,11 @@ def _check_3mf_on_bed(input_abs: str, profile: str | None) -> None:
     )
     fix = (
         # No translation can fit an oversize footprint — say so instead of
-        # sending the user in circles re-centring it.
+        # sending the user in circles re-centering it.
         "The footprint is larger than the bed: rescale the model or "
         "split it into parts that fit."
         if too_big
-        else "Re-export the 3MF centred on the bed, or translate the "
+        else "Re-export the 3MF centered on the bed, or translate the "
         "model so its footprint fits."
     )
     raise SlicerError(
@@ -1715,8 +2224,8 @@ def _check_3mf_on_bed(input_abs: str, profile: str | None) -> None:
         f"X[{bbox['x_min']:.1f}..{bbox['x_max']:.1f}] "
         f"Y[{bbox['y_min']:.1f}..{bbox['y_max']:.1f}] mm, outside the "
         f"profile's bed X[{bed_x_min:g}..{bed_x_max:g}] "
-        f"Y[{bed_y_min:g}..{bed_y_max:g}] mm. Slicers honour a 3MF's "
-        f"placement literally (no auto-centre), so this would slice to "
+        f"Y[{bed_y_min:g}..{bed_y_max:g}] mm. Slicers honor a 3MF's "
+        f"placement literally (no auto-center), so this would slice to "
         f"nothing. {fix}"
     )
 
@@ -1797,8 +2306,14 @@ def _slice_with_orca(
     part_path: str | None = None,
     plate: Any = None,
     figure: str | None = None,
+    whole_file: bool = False,
 ) -> SliceResult:
     """Slice through the BambuStudio/OrcaSlicer command line.
+
+    *whole_file* says the slicer writes the whole print, its start and end
+    included (:func:`kiln.maker_slicer.slicer_for_file_routines`): the print
+    package it makes with the slice is kept, as it is for more than one
+    nozzle.
 
     *figure* is the figure the filament preset weighs the print by, marked
     on the sliced file (:func:`_record_slice`).
@@ -1879,12 +2394,18 @@ def _slice_with_orca(
         # re-read the whole model XML.  Absent or below two slots, the
         # slice proceeds single-filament, exactly as before.
         filament_colors: list[str] | None = None
+        sources: list[dict[str, Any]] | None = None
         wipe_xy: tuple[float, float] | None = None
         tower: tuple[float, float, float] | None = None
         if slots >= 2:
-            from kiln.multicolor_3mf import multicolor_filament_colors
+            from kiln.multicolor_3mf import slot_colors
 
-            filament_colors = multicolor_filament_colors(multicolor, slots)
+            pairs = slot_colors(multicolor, slots)
+            filament_colors = [color or UNSTATED_COLOR for color, _ in pairs]
+            sources = [
+                {"slot": i + 1, "color": color or UNSTATED_COLOR, "from": where}
+                for i, (color, where) in enumerate(pairs)
+            ]
             from kiln.slicer_profiles import rect_polygon, shared_reach
 
             # Every nozzle prints the tower, so it stands where all reach.
@@ -1909,6 +2430,9 @@ def _slice_with_orca(
             nozzles=nozzles,
             routines=routines,
             makers=getattr(plate, "makers", None),
+            # The maker's slicer writes this whole file: its plates' temperatures are the maker's too.
+            maker_plate_values=whole_file,
+            machine_facts=_whole_file_machine_facts(slicer, profile) if whole_file else None,
             bed_type_name=(
                 plate.setting_name("bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer")
                 if plate is not None else None
@@ -1918,7 +2442,7 @@ def _slice_with_orca(
         cmd += ["--load-filaments", ";".join(presets.filament_paths)]
         if filament_map:
             cmd += ["--filament-map-mode", "Manual", "--filament-map", ",".join(str(n) for n in filament_map)]
-        if nozzles and is_slicer("bambu_studio", slicer):
+        if (nozzles or whole_file) and is_slicer("bambu_studio", slicer):
             # The slicer writes the print package for this slice beside it.
             cmd += ["--export-3mf", _SLICER_PACKAGE_NAME]
 
@@ -2016,15 +2540,14 @@ def _slice_with_orca(
                     f"again, and if it crashes the same way, slice this printer with "
                     f"PrusaSlicer instead; Kiln wraps the result as a Bambu 3MF itself, "
                     f"so nothing about the print is lost. Please report it with "
-                    f"`report_issue` so it can be looked into.\n"
-                    f"{_INSTALL_SLICER}"
+                    f"`report_issue` so it can be looked into. {install_advice()}"
                 )
             for_printer = f" for the {printer_name}" if printer_name else ""
             raise SlicerError(
                 f"{slicer_name} crashed while slicing{for_printer} (it was stopped by "
                 f"signal {_signal_of(result.returncode)}): the slicer failed, not the "
                 f"print. Slice again; if it crashes the same way, slice this printer "
-                f"with PrusaSlicer instead.\n{_INSTALL_SLICER}"
+                f"with PrusaSlicer instead. {install_advice()}"
             )
 
         if result.returncode != 0 and not crashed_after_finishing:
@@ -2090,9 +2613,13 @@ def _slice_with_orca(
             settle_creality_accelerations(str(produced[0]))
         state_first_filament(str(produced[0]))
         shutil.move(str(produced[0]), out_file)
+        if sources and any(slot["from"] != "file" for slot in sources):
+            # Written before a print package is made from the file, so the
+            # package holds it too.
+            _write_head_lines(out_file, [SLOT_COLORS_LINE + ",".join(slot["from"] for slot in sources)])
         made_package: str | None = None
         written = Path(work_dir, _SLICER_PACKAGE_NAME)
-        if nozzles and written.is_file():
+        if (nozzles or whole_file) and written.is_file():
             made_package = out_file + ".made.3mf"
             shutil.move(str(written), made_package)
 
@@ -2117,11 +2644,11 @@ def _slice_with_orca(
     # the file it was sliced into, so the print door that reads the G-code
     # still knows it (kiln.declared_color).
     try:
-        from kiln.declared_color import carry as _carry_colour
+        from kiln.declared_color import carry as _carry_color
 
-        _carry_colour(part_path or input_abs, out_file)
+        _carry_color(part_path or input_abs, out_file)
     except Exception:  # noqa: BLE001 -- a note never costs a slice
-        logger.debug("colour note not carried to %s", out_file, exc_info=True)
+        logger.debug("color note not carried to %s", out_file, exc_info=True)
     return SliceResult(
         success=True,
         output_path=out_file,
@@ -2131,6 +2658,7 @@ def _slice_with_orca(
         stderr=(result.stderr or "").strip(),
         filament_map=used_map,
         plate_placed=placed,
+        slot_colors=sources,
     )
 
 
@@ -2183,10 +2711,26 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
     on a part smaller than anything a printer makes is said as a likely
     unit mistake (a model exported in meters); any other failure keeps the
     slicer's words.
+
+    A 3MF of several filaments sliced into one for a printer read as
+    holding one spool gets Kiln's spool swap plan on ``color_swaps``, said
+    in its message too, or why none came.  ``swap_spools=True`` is the
+    person's word to print such a file with spool swaps: the plan is asked
+    for first, the file is sliced in one filament, and every stop the plan
+    names is written in at its height; a plan that cannot be had, says one
+    spool cannot print it, or names a stop Kiln does not write is refused
+    (:class:`ColorSwapRefusal`) and no file is kept.
     """
     from kiln.speed_by_height import SpeedByHeightError
 
+    swap_spools = kwargs.pop("swap_spools", False) is True
+    if callable(kwargs.get("one_feed")):
+        # One reading of the printer per slice, whichever step asks first.
+        kwargs["one_feed"] = _read_once(kwargs["one_feed"])
     try:
+        swaps = _planned_swaps(input_path, kwargs) if swap_spools else None
+        if swaps is not None:
+            kwargs["one_feed"] = True
         result = _slice_file(input_path, **kwargs)
         if result.success and result.output_path:
             # A look made only of color says so in the G-code too, so the
@@ -2195,15 +2739,34 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
             from kiln.color_only import carry_into_gcode
             from kiln.filament_change import apply_to_gcode, not_written
 
+            if swaps is not None:
+                _carry_swaps(result, swaps)
+            else:
+                _offer_swaps(result, input_path, kwargs)
             carry_into_gcode(input_path, result.output_path)
+            carry_color_notes(result)
+            _keep_swaps_on_record(result)
+            from kiln._pro_ironing_bridge import note_ironing
+
+            note_ironing(result)
             written = apply_to_gcode(input_path, result.output_path)
-            if written:
+            if written and written.get("stops"):
+                layers = ", ".join(f"{stop['layer']} (Z {stop['z_mm']:g} mm)" for stop in written["stops"])
+                result.message = (
+                    f"{result.message.rstrip('.')}. The print stops {len(written['stops'])} times, before "
+                    f"layers {layers}, for the filament changes."
+                ).lstrip(". ")
+            elif written:
                 result.message = (
                     f"{result.message.rstrip('.')}. The print stops once, before layer {written['layer']} "
                     f"(Z {written['z_mm']:g} mm), for the filament change."
                 ).lstrip(". ")
             elif not_written(input_path, result.output_path):
                 result.message = (
+                    f"{result.message.rstrip('.')}. This file asks for filament changes that are not in the "
+                    "sliced file, so the print runs in one filament from start to end: add the changes in "
+                    "your slicer, or make the part again."
+                    if len(_changes_in(input_path)) > 1 else
                     f"{result.message.rstrip('.')}. This file asks for one filament change, and it is not "
                     "in the sliced file, so the print runs in one filament from start to end: add the "
                     "change in your slicer, or make the part again."
@@ -2213,7 +2776,7 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
         raise
     except (
         SlicerNotFoundError, MaterialNotPrintableError, SlicerRefusal, ProjectPlateError, NozzleMapError,
-        SliceTimeLimitError,
+        SliceTimeLimitError, ColorSwapRefusal,
     ):
         # A refusal is about where the print lands, never its unit, and a
         # door answers it by its kind: rewrapped, it would lose both.
@@ -2225,6 +2788,219 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
         if _NO_LAYERS.search(str(exc)):
             raise SlicerError(f"{question}  At that size the slicer found no layer to print.") from exc
         raise SlicerError(f"{question}  The slicer said: {_plain_words.said(exc)}") from exc
+
+
+def _changes_in(input_path: str) -> list[dict[str, Any]]:
+    """The filament changes the 3MF at *input_path* carries."""
+    from kiln.filament_change import changes_of, read_note
+
+    return changes_of(read_note(input_path))
+
+
+#: A slice asked with spool swaps that Kiln did not make.
+COLOR_SWAPS_REFUSED = "COLOR_SWAPS_REFUSED"
+
+
+def _read_once(reading: Callable[[], Any]) -> Callable[[], Any]:
+    """*reading*, made at most once however often it is asked."""
+    made: list[Any] = []
+
+    def once() -> Any:
+        if not made:
+            made.append(reading())
+        return made[0]
+
+    return once
+
+
+def _read_now(value: Any) -> Any:
+    """*value*, or what it reads when it is a reading made on call; ``None``
+    when the reading fails."""
+    try:
+        return value() if callable(value) else value
+    except Exception:  # noqa: BLE001 -- a slice never fails on a status query
+        logger.debug("printer reading not made", exc_info=True)
+        return None
+
+
+def _swap_request(input_path: str, kwargs: dict[str, Any], *, one_feed: bool | None, layer: Any = None) -> Any:
+    """The spool swap request for *input_path* as the slice's keywords
+    describe the printer (:func:`kiln._pro_color_swap_bridge.request_for`)."""
+    from kiln._pro_color_swap_bridge import request_for
+
+    loaded = _read_now(kwargs.get("loaded_colors"))
+    first = loaded[0] if isinstance(loaded, (list, tuple)) and loaded else None
+    return request_for(
+        input_path,
+        printer_model=_printer_id_of(kwargs.get("profile")),
+        one_feed=one_feed,
+        loaded_color=first if isinstance(first, str) else None,
+        layer_height_mm=getattr(layer, "height_mm", None),
+    )
+
+
+def _planned_swaps(input_path: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """The plan for a slice asked with spool swaps, with its stops as a
+    filament-change note (:func:`kiln.filament_change.make_notes`).
+
+    :raises ColorSwapRefusal: the file's parts cannot be read, the plan
+        could not be had, it says one spool cannot print this file, or it
+        names a stop Kiln does not write.  Nothing is sliced."""
+    from kiln._pro_color_swap_bridge import plan_for
+    from kiln.filament_change import make_notes
+
+    request = _swap_request(input_path, kwargs, one_feed=_read_now(kwargs.get("one_feed")))
+    if request is None:
+        raise ColorSwapRefusal(
+            "Kiln could not read which parts of this file are which filament, so it made no file. It still "
+            "prints in one color: slice it again without `swap_spools`.",
+            code=COLOR_SWAPS_REFUSED,
+        )
+    plan = plan_for(request, asked_by_person=True)
+    if plan.get("success") is not True:
+        raise ColorSwapRefusal(
+            f"{plan.get('error')} Kiln made no file.", code=str(plan.get("code") or COLOR_SWAPS_REFUSED),
+            why=plan.get("why"),
+        )
+    swap = plan["swap"]
+    if not swap["ok"]:
+        why_not = swap.get("why_not") or plan.get("say") or "One spool cannot print this file with stops."
+        raise ColorSwapRefusal(
+            f"{why_not.rstrip('.')}. Kiln made no file.", code=COLOR_SWAPS_REFUSED,
+        )
+    changes = swap["changes"]
+    note = make_notes([
+        {key: change.get(key) for key in ("after_mm", "lines", "color", "color_words")} for change in changes
+    ])
+    if note is None or (swap["count"] and swap["count"] != len(changes)):
+        raise ColorSwapRefusal(
+            "The spool swap plan names a stop Kiln does not write into a print, so Kiln made no file. It "
+            "still prints in one color: slice it again without `swap_spools`.",
+            code=COLOR_SWAPS_REFUSED,
+        )
+    return {"plan": plan, "note": note}
+
+
+def _carry_swaps(result: SliceResult, swaps: dict[str, Any]) -> None:
+    """Write the planned stops into *result*'s G-code and lead its message
+    with them.  The slice keeps no file color notes of its own: its colors
+    are swapped in, not lost.
+
+    :raises ColorSwapRefusal: the slice still changes filament, or the stops
+        could not all be written; the file is taken away."""
+    from kiln.filament_change import apply_note, changes_of
+
+    path = str(result.output_path)
+    counted = _counted_tools(path)
+    refusal = None
+    if counted is not None and counted[1] > 1:
+        refusal = (
+            "This slicer kept the file's filaments apart, so the file would change filament on its own. Kiln "
+            "kept no file. Slice it again with PrusaSlicer to print it with spool swaps."
+        )
+    written = None if refusal else apply_note(swaps["note"], path)
+    if refusal is None and written is None:
+        from kiln.binary_gcode import holds_binary_gcode, is_binary_gcode
+
+        refusal = (
+            "The sliced file is binary G-code, which Kiln does not write stops into, so Kiln kept no file. "
+            "Slice it again with a profile that writes plain G-code."
+            if is_binary_gcode(path) or holds_binary_gcode(path)
+            else "Not every spool swap has a layer above it in the sliced file, so Kiln kept no file."
+        )
+    if refusal is not None:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise ColorSwapRefusal(refusal, code=COLOR_SWAPS_REFUSED)
+    changes = changes_of(swaps["note"])
+    stops = written.get("stops") or [{
+        "layer": written["layer"], "z_mm": written["z_mm"],
+        "color": changes[0].get("color") or "", "color_words": changes[0].get("color_words") or "",
+    }]
+    first = swaps["plan"]["swap"].get("first") or {}
+    first_words = str(first.get("color_words") or first.get("color") or "the first color")
+    flat = result.multicolor_flattened
+    if flat:
+        result.message = result.message.replace(str(flat.get("said") or ""), "").strip()
+        result.multicolor_flattened = None
+    times = "once" if len(stops) == 1 else f"{len(stops)} times"
+    each = "; ".join(
+        f"before layer {stop['layer']} (Z {stop['z_mm']:g} mm), put in {stop['color_words'] or stop['color'] or 'the next color'}"
+        for stop in stops
+    )
+    lead = (
+        f"Load {first_words} to start. The print stops {times} for spool swaps: {each}. Someone has to be at "
+        "the printer for each stop."
+    )
+    result.message = f"{lead} {result.message}".strip()
+    result.color_swaps = {
+        "asked": True,
+        "kind": swaps["plan"]["kind"],
+        "first": {"color": str(first.get("color") or ""), "color_words": first_words},
+        "stops": stops,
+        "stay_with_printer": True,
+    }
+
+
+def _offer_swaps(result: SliceResult, input_path: str, kwargs: dict[str, Any]) -> None:
+    """For a file of several filaments sliced into one for a printer read as
+    holding one spool, put Kiln's spool swap plan (its sentence and
+    choices) on *result*, or say why none came.  Asked once per slice, and
+    for no other slice.  Never raises."""
+    try:
+        flat = result.multicolor_flattened
+        if not flat or int(flat.get("distinct_tools") or 1) > 1:
+            return
+        if _read_now(kwargs.get("one_feed")) is not True:
+            return
+        from kiln._pro_color_swap_bridge import plan_for
+
+        request = _swap_request(input_path, kwargs, one_feed=True, layer=result.layer)
+        if request is None:
+            return
+        plan = plan_for(request)
+        if plan.get("success") is True:
+            result.color_swaps = {
+                "offered": True,
+                "kind": plan["kind"],
+                "say": plan["say"],
+                "choices": plan["choices"],
+                "swap": {"ok": plan["swap"]["ok"], "count": plan["swap"]["count"]},
+                "stay_with_printer": plan["stay_with_printer"],
+                **({"hides": plan["hides"]} if plan.get("hides") else {}),
+                **({"how_to_swap": "Slice it again with `swap_spools` set to true."} if plan["swap"]["ok"] else {}),
+            }
+            said = plan["say"]
+        else:
+            result.color_swaps = {
+                "offered": False,
+                "said": plan["error"],
+                **{key: plan[key] for key in ("why", "why_code") if key in plan},
+            }
+            said = plan["error"]
+        result.message = f"{result.message} {said}".strip()
+    except Exception:  # noqa: BLE001 -- the slice stands without the plan
+        logger.debug("spool swap plan not asked for %s", input_path, exc_info=True)
+
+
+def _keep_swaps_on_record(result: SliceResult) -> None:
+    """Keep on the slice's record the swaps a slice was made with, or that
+    a plan was offered for it.  Never raises."""
+    swaps = result.color_swaps
+    if not swaps or not result.output_path:
+        return
+    try:
+        from kiln.print_lineage import _note_on_record
+
+        if swaps.get("asked"):
+            kept = {"asked": True, "stops": [
+                {key: stop.get(key) for key in ("layer", "z_mm", "color", "color_words")} for stop in swaps["stops"]
+            ], "first": swaps.get("first")}
+        else:
+            kept = {"offered": bool(swaps.get("offered")), "swappable": bool((swaps.get("swap") or {}).get("ok"))}
+        _note_on_record(result.output_path, "color_swaps", kept)
+    except Exception:  # noqa: BLE001 -- a record never costs a slice
+        logger.debug("spool swaps not kept on the record", exc_info=True)
 
 
 def take_project_plate(input_path: str, plate_number: int | None, profile: str | None) -> Any | None:
@@ -2423,12 +3199,12 @@ def mixed_size_nozzles(
     servers did not answer, or they said no -- and its ``why`` names which.
     Nothing is sliced on a guess.
     """
-    from kiln import _pro_catalogue_bridge, served_answer
+    from kiln import _pro_catalog_bridge, served_answer
     from kiln.slicer_profiles import _sizes_said, mixed_sizes, profile_origin
 
     used = mixed_sizes(nozzles)
     printer_id = profile_origin(profile).printer_id if profile else None
-    served, miss = _pro_catalogue_bridge.nozzles_for_sizes(
+    served, miss = _pro_catalog_bridge.nozzles_for_sizes(
         printer_id, [n["diameter_mm"] for n in used], filament_map,
     )
     if served is None:
@@ -2467,6 +3243,8 @@ def _slice_file(
     mixed_nozzle_experiment: bool = False,
     speed_by_height: Any = None,
     bed_type: str | None = None,
+    loaded_colors: Sequence[str | None] | Callable[[], Sequence[str | None] | None] | None = None,
+    one_feed: bool | Callable[[], bool | None] | None = None,
 ) -> SliceResult:
     """Slice a 3D model file to G-code.
 
@@ -2525,6 +3303,17 @@ def _slice_file(
         loaded_material: The spool loaded on the target printer, when the
             door knows it (:func:`kiln.slicer_filament.loaded_filament_type`).
             Answers when nothing was declared.
+        loaded_colors: The color loaded in each of the target printer's
+            filament slots, in slot order, when the door read them
+            (:func:`kiln.slicer_filament.loaded_slot_colors`), or a reading
+            of them made only when a slot needs one.  A slot the file states
+            no color for takes its loaded color.
+        one_feed: True when the door read the target printer as feeding
+            one filament with nothing that changes it, false when it saw a
+            filament changer, ``None`` when no printer was read; or a reading
+            made only for a file of several filaments.  A slice for a
+            one-feed printer is never switched to a slicer that would write
+            filament changes into it.
         loaded_determined_by: Who decided *loaded_material* -- ``observed``
             when the door read the machine's own unit (the default),
             ``user_reported`` when it read Kiln's record of what a person
@@ -2617,6 +3406,11 @@ def _slice_file(
         from kiln.multicolor_3mf import detect_3mf_multicolor
 
         multicolor = detect_3mf_multicolor(input_abs)
+    if multicolor is not None and loaded_colors:
+        multicolor = {
+            **multicolor,
+            "loaded_colors": loaded_colors if callable(loaded_colors) else list(loaded_colors),
+        }
     slots_needed = int((multicolor or {}).get("filament_slots_needed", 0))
 
     # A multicolor 3MF through the Slic3r dialect flattens to one filament:
@@ -2685,9 +3479,19 @@ def _slice_file(
             profile = _several_nozzle_ini(profile, nozzles, several, slots=slots_needed, asked_map=asked_map)
             if printed_only is None:
                 printed_only = _printed_parts_for_prusa(input_abs)
+    feeds_one: bool | None = None
+    if slots_needed >= 2:
+        try:
+            feeds_one = one_feed() if callable(one_feed) else one_feed
+        except Exception:  # noqa: BLE001 -- a slice never fails on a status query
+            logger.debug("printer feed not read", exc_info=True)
+        if nozzles_of(profile) is not None:
+            # A printer sliced with more than one nozzle feeds more than one.
+            feeds_one = False
     if (
         slicer_path is None
         and slots_needed >= 2
+        and feeds_one is not True
         and slicer_cli_family(slicer) == _CLI_PRUSA
         and profile_filament_slots(profile) < slots_needed
     ):
@@ -2700,6 +3504,15 @@ def _slice_file(
             )
             slicer = alt
             multicolor_switched = True
+
+    # A printer whose start Kiln does not hold starts on its maker's own,
+    # which its maker's slicer alone writes: an unnamed slicer gives way.
+    if several is None and instead is None and slicer_path is None and slots_needed < 2:
+        from kiln.maker_slicer import maker_slicer_for_own_start
+
+        own_start = maker_slicer_for_own_start(nozzle_record_of(profile), slicer, printer=_printer_id_of(profile))
+        if own_start is not None:
+            slicer = own_start
 
     # A slice for one nozzle carries the printer's own routines the record
     # names for it when the slicer making it is the printer's maker's; made
@@ -2767,6 +3580,25 @@ def _slice_file(
         )
     except MaterialRefused as exc:
         raise MaterialNotPrintableError(_plain_words.sentence(exc), code=exc.code, verdict=exc.verdict) from exc
+    # A slice for one nozzle and one filament whose whole file the slicer
+    # writes opens and ends with the printer's own routines its record
+    # names, when the slicer making it is the printer's maker's; made by any
+    # other it keeps the start Kiln writes, and the reply says what adds them.
+    file_routines = None
+    without_file_routines = None
+    if several is None and instead is None and slots_needed < 2:
+        from kiln.maker_slicer import Miss as _RoutineMiss
+        from kiln.maker_slicer import slicer_for_file_routines, with_file_routines
+
+        named = slicer_for_file_routines(nozzle_record_of(profile), slicer, profile=slicer_profile)
+        if isinstance(named, _RoutineMiss):
+            without_file_routines = named
+        elif named is not None and slicer_cli_family(slicer) == _CLI_PRUSA:
+            carrying = with_file_routines(slicer_profile, named.routines)
+            if carrying != slicer_profile:
+                slicer_profile, file_routines = carrying, named
+        elif named is not None and slicer_cli_family(slicer) == _CLI_BAMBU:
+            file_routines = named
     # Supports, decided at the same place: a caller's statement (a stated
     # support_material, or their own profile) is read and kept.
     # A project keeps the supports its person saved in it.
@@ -2866,11 +3698,11 @@ def _slice_file(
         keep_xy = is_3mf or "--dont-arrange" in (extra_args or [])
         bed = None if keep_xy else (_bed_xy_bounds_from_profile(slicer_profile) or _UNSTATED_BED)
         kept_off_scratch = tempfile.mkdtemp(prefix="kiln_kept_off_")
-        centre = None if bed is None else ((bed[0] + bed[2]) / 2.0, (bed[1] + bed[3]) / 2.0)
+        center = None if bed is None else ((bed[0] + bed[2]) / 2.0, (bed[1] + bed[3]) / 2.0)
         unpainted = sliced_input
         under = None
         if supports.under and PAINTED_ONLY_KEY not in profile_origin(slicer_profile).stated:
-            under = asked_under_input(sliced_input, supports, kept_off_scratch, bed_centre=centre)
+            under = asked_under_input(sliced_input, supports, kept_off_scratch, bed_center=center)
         if under is not None:
             sliced_input, faces = under
             only_painted = {PAINTED_ONLY_KEY: "0"}
@@ -2880,7 +3712,7 @@ def _slice_file(
             )
             supports = replace(supports, under_painted=faces, settings={**supports.settings, **only_painted})
         else:
-            painted = kept_off_input(sliced_input, supports, kept_off_scratch, bed_centre=centre)
+            painted = kept_off_input(sliced_input, supports, kept_off_scratch, bed_center=center)
             if painted is not None:
                 sliced_input, faces = painted
                 supports = replace(supports, kept_off_painted=faces)
@@ -2892,7 +3724,7 @@ def _slice_file(
                         prefix=f"{Path(slicer_profile).stem}_" if slicer_profile else None, stated=False,
                     )
                     supports = replace(supports, settings={**supports.settings, **stand_off})
-        supports = placed_for_reading(unpainted, supports, bed_centre=centre)
+        supports = placed_for_reading(unpainted, supports, bed_center=center)
     # A slice that asks for a brim and whose supports Kiln decided is set up
     # so the brim is kept; a support style the caller stated is theirs.  The
     # sliced file is read for the brim either way.
@@ -2912,9 +3744,11 @@ def _slice_file(
             slicer, input_abs, sliced_input, out_path, ext=ext, input_path=input_path,
             profile=profile, slicer_profile=with_profile, extra_args=extra_args, timeout=timeout,
             multicolor=multicolor, multicolor_switched=multicolor_switched, drawn=drawn,
+            changer_needed=slots_needed if slots_needed >= 2 and feeds_one is not False else 0,
             project_switched=project_switched,
             filament=filament, nozzle=nozzle, supports=supports, layer=layer,
             nozzles=nozzles, filament_map=asked_map, several=several, maker=maker, prepare=prepare,
+            whole_file=file_routines if slicer_cli_family(slicer) == _CLI_BAMBU else None,
             plate=plate,
         )
 
@@ -2929,7 +3763,7 @@ def _slice_file(
                 "Speed ranges need the printer's bed to place the part on, and this slice has no profile that "
                 "states one. Name the printer, or slice without `speed_by_height`."
             )
-        centre = None if bed is None else ((bed[0] + bed[2]) / 2.0, (bed[1] + bed[3]) / 2.0)
+        center = None if bed is None else ((bed[0] + bed[2]) / 2.0, (bed[1] + bed[3]) / 2.0)
 
         def _run(out_path: str, *, prepare: Any, first_layer_speed: float | None = None, record: bool) -> SliceResult:
             with_profile = slicer_profile
@@ -2944,7 +3778,7 @@ def _slice_file(
             try:
                 return _decided(
                     out_path, with_profile=with_profile,
-                    prepare=lambda path, out_dir: prepare(path, out_dir, centre),
+                    prepare=lambda path, out_dir: prepare(path, out_dir, center),
                 )
             finally:
                 _unrecorded.reset(quiet)
@@ -3013,6 +3847,7 @@ def _slice_file(
                 if brim_kept and made.success and made.output_path:
                     brim_again = brim_joins_pieces(made.output_path, drawn, brim_kept, apart=True)
         result = _say_left_out(say_project_plate(made, taken), left_out)
+        _say_unstated_colors(result)
         _say_brim_joined(result, asked_brim, brim_join, brim_kept, brim_again)
         if brim_kept != 0.0:
             _say_brim_left_out(result, brim_kept or asked_brim, slicer, slicer_profile)
@@ -3029,9 +3864,21 @@ def _slice_file(
             maker_slicer_notes.after_layer_routines(
                 result, printer=routines_printer, miss=without_routines, made_with=slicer,
             )
+        if file_routines is not None:
+            result.start_routine = {"in_file": True, **file_routines.sliced_with}
+        elif without_file_routines is not None:
+            maker_slicer_notes.after_file_routines(
+                result, printer=_printer_id_of(profile), miss=without_file_routines, made_with=slicer,
+            )
+        if instead is None and several is None:
+            # A slice made for one nozzle of several says its own colors
+            # (maker_slicer_notes.after_slice), and one made for several
+            # nozzles is the maker's slicer's, which keeps every filament;
+            # every other slice says here.
+            _say_colors_flattened(result, input_abs, multicolor, slicer_profile, chosen=slicer_path is not None)
         return maker_slicer_notes.after_slice(
             result, printer=printer, miss=instead.miss if instead else None, nozzles=would_use,
-            colours=slots_needed, profile=profile,
+            colors=slots_needed, profile=profile,
         )
     finally:
         for scratch in (layer_scratch, kept_off_scratch):
@@ -3404,6 +4251,7 @@ def _slice_decided(
     timeout: int,
     multicolor: dict[str, Any] | None,
     multicolor_switched: bool,
+    changer_needed: int = 0,
     drawn: str | None,
     filament: Any,
     nozzle: dict[str, Any] | None,
@@ -3416,6 +4264,7 @@ def _slice_decided(
     prepare: Any = None,
     plate: Any = None,
     project_switched: bool = False,
+    whole_file: Any = None,
 ) -> SliceResult:
     """Run the slicer on *sliced_input* with everything :func:`_slice_file`
     decided; *input_abs* is the part as the caller named it.  *plate* is the
@@ -3449,7 +4298,11 @@ def _slice_decided(
                 # Named only for a slice for more than one nozzle, and for one
                 # carrying the printer's own routines read from its maker's slicer.
                 **({"nozzles": nozzles, "filament_map": filament_map} if nozzles else {}),
-                **({"routines": chosen.routines} if chosen is not None else {}),
+                **(
+                    {"routines": {**getattr(chosen, "routines", {}), **getattr(whole_file, "routines", {})}}
+                    if chosen is not None or whole_file is not None else {}
+                ),
+                **({"whole_file": True} if whole_file is not None else {}),
                 **({"part_path": sliced_input} if prepare is not None else {}),
                 **({"plate": plate} if plate is not None else {}),
                 figure=filament.figure or None,
@@ -3467,6 +4320,14 @@ def _slice_decided(
                 f" (multicolor 3MF: auto-selected "
                 f"{os.path.basename(slicer.path)} to keep the colors)"
             )
+        if changer_needed and result.multicolor_flattened is None:
+            result.message += (
+                f" This file prints in {changer_needed} filaments: it needs a printer that changes filament "
+                "itself. A printer that holds one spool cannot print it as sliced."
+            )
+        plate_said = _plate_swap_said(slicer_profile, plate, slicer)
+        if plate_said:
+            result.message += f" {plate_said}"
         if project_switched:
             result.message += (
                 f" (a project file: sliced with {os.path.basename(slicer.path)}, because "
@@ -3613,11 +4474,11 @@ def _slice_with_slic3r(
     # the file it was sliced into, so the print door that reads the G-code
     # still knows it (kiln.declared_color).
     try:
-        from kiln.declared_color import carry as _carry_colour
+        from kiln.declared_color import carry as _carry_color
 
-        _carry_colour(input_path, out_file)
+        _carry_color(input_path, out_file)
     except Exception:  # noqa: BLE001 -- a note never costs a slice
-        logger.debug("colour note not carried to %s", out_file, exc_info=True)
+        logger.debug("color note not carried to %s", out_file, exc_info=True)
     return SliceResult(
         success=True,
         output_path=out_file,
@@ -4013,7 +4874,7 @@ def slice_multicolor_copies(
                 f"Kiln sliced the {count} copies as one plate with {result.slicer or 'the slicer'}, but the file "
                 f"{wrong[0]}, so it is not handed over. OrcaSlicer and Bambu Studio give each copy its own "
                 "filament: slice with one of them (`--slicer`), or leave out `--ams-mapping` to print the "
-                "copies in one colour."
+                "copies in one color."
             )
 
         out_dir = output_dir or kiln_output_dir(_DEFAULT_OUTPUT_NAME)
@@ -4036,6 +4897,11 @@ def slice_multicolor_copies(
     from kiln.print_lineage import note_soft_nozzle
 
     _record_slice(profile, os.path.abspath(input_path), merged_path)
+    if result.ironing is not None:
+        # Read again off the merged file: its ironing is every copy's.
+        from kiln._pro_ironing_bridge import note_ironing
+
+        note_ironing(merged_result)
     if result.soft_nozzle:
         merged_result.soft_nozzle = result.soft_nozzle
         merged_result.message = f"{merged_result.message} {result.soft_nozzle.get('said') or ''}".strip()
@@ -4091,7 +4957,10 @@ def _one_print_faults(gcode: str, *, tools: int = 0) -> list[str]:
             )
             break
     if tools:
-        called = {int(m.group(1)) for line in lines if (m := _TOOL_WORD.match(line))}
+        called = {
+            int(m.group(1)) for line in lines
+            if (m := _TOOL_WORD.match(line)) and int(m.group(1)) < FIRST_PSEUDO_TOOL
+        }
         missing = sum(1 for tool in range(tools) if tool not in called)
         if missing:
             faults.append(
@@ -4108,7 +4977,7 @@ def merge_multipart_gcode(
 ) -> dict[str, Any]:
     """Merge separately-sliced gcode files into one multi-tool gcode.
 
-    Uses a **batched** strategy that minimises tool changes: parts are
+    Uses a **batched** strategy that minimizes tool changes: parts are
     grouped by Z-height overlap so the printer completes all layers of
     one tool in the overlap zone before switching, then continues with
     whichever tool has layers remaining.
@@ -4125,7 +4994,7 @@ def merge_multipart_gcode(
 
     - ``gcode_path``: Path to the ``.gcode`` file.
     - ``tool_index``: Tool number (T0, T1, ...) for AMS mapping.
-    - ``name``: Human-readable name (e.g. ``"body_grey"``).
+    - ``name``: Human-readable name (e.g. ``"body_gray"``).
 
     :param parts: List of part dicts.
     :param output_path: Output file path.  Defaults to a temp file.
@@ -4263,7 +5132,7 @@ def merge_multipart_gcode(
     if wrong:
         raise ValueError(
             f"Kiln merged the parts, but the merged file {wrong[0]}, so it is not handed over. "
-            "Slice the parts together as one multi-colour plate instead."
+            "Slice the parts together as one multi-color plate instead."
         )
 
     # Each part's own figures, read from the top and the end of its file,

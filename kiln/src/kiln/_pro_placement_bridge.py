@@ -452,7 +452,7 @@ def job_envelope(file_path: str) -> dict[str, Any]:
                     ],
                     "layer_height_mm": _DEFAULT_LAYER_HEIGHT_MM,
                     "tower_mm": None,
-                    "colour_changes_at_mm": [],
+                    "colour_changes_at_mm": [],  # spelling-ok: wire key
                     "skirt_mm": _DEFAULT_SKIRT_MM,
                 }
         if part is None:
@@ -467,7 +467,7 @@ def job_envelope(file_path: str) -> dict[str, Any]:
                     "size_mm": [round(x1 - x0, 3), round(y1 - y0, 3), round(float(max_z), 3)],
                     "layer_height_mm": _DEFAULT_LAYER_HEIGHT_MM,
                     "tower_mm": None,
-                    "colour_changes_at_mm": [],
+                    "colour_changes_at_mm": [],  # spelling-ok: wire key
                     "skirt_mm": 0.0,
                 }
     except Exception:  # noqa: BLE001 -- unreadable geometry is "no envelope", and the survey says so

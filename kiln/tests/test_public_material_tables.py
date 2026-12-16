@@ -2,7 +2,7 @@
 
 Proves the gate finds a per-material table by its shape in a data file and in
 Python source, under names it is handed at run time as well as the
-catalogue's own, that each ledger check can fail, and that the real tree is
+catalog's own, that each ledger check can fail, and that the real tree is
 clean against the real ledger.
 """
 from __future__ import annotations
@@ -105,7 +105,7 @@ def test_a_set_keyed_mapping_of_names_with_no_cells_is_not_a_table(tmp_path):
 
 
 def test_the_refused_pairs_are_kept_public_with_their_reason():
-    """The pairs the multi-colour composer refuses with no server at all are
+    """The pairs the multi-color composer refuses with no server at all are
     found by the gate, listed by ``--list``, and kept with a recorded door."""
     found = gate.discover()
     table = "material_safety.py::_REFUSED_PAIRS"
@@ -135,7 +135,7 @@ def test_names_handed_in_at_run_time_are_read_as_materials(tmp_path, monkeypatch
     extra = tmp_path / "names.txt"
     extra.write_text("alloy_one\nalloy_two\nalloy_three\n", encoding="utf-8")
     monkeypatch.setenv("KILN_EXTRA_MATERIAL_NAMES", str(extra))
-    names = gate.material_names(tmp_path / "no_catalogue.json")
+    names = gate.material_names(tmp_path / "no_catalog.json")
     assert {"alloy_one", "alloy_two", "alloy_three"} <= names
     src = _tree(tmp_path / "src", {"feeds.py": '_FEED = {"alloy_one": 1, "alloy_two": 2, "alloy_three": 3}\n'})
     assert gate.discover(src, names) == {"feeds.py::_FEED": 3}

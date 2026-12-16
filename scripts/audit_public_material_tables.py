@@ -8,12 +8,12 @@ it are separate questions.  A per-material table belongs in the public
 package only when a public code path must work with no server at all and
 cannot refuse something harmful without it.
 
-The gate recognises a table by its SHAPE, not by a list of today's
+The gate recognizes a table by its SHAPE, not by a list of today's
 materials: a mapping with several keys that are material names, or a list of
 rows that each name a material, in a bundled data file or in Python source;
 and, in source, a function that makes the same call several times with a
 material beside a figure or a sentence each time.
-Material names are the bundled catalogue's own ids and short forms, plus any
+Material names are the bundled catalog's own ids and short forms, plus any
 names in the file ``KILN_EXTRA_MATERIAL_NAMES`` points at (one per line),
 so names that are not public are never written here.
 
@@ -55,11 +55,11 @@ import yaml
 REPO = Path(__file__).resolve().parent.parent
 SRC = REPO / "kiln" / "src" / "kiln"
 LEDGER = REPO / "scripts" / "public_material_tables.yaml"
-CATALOGUE = SRC / "data" / "design_knowledge" / "materials.json"
+CATALOG = SRC / "data" / "design_knowledge" / "materials.json"
 SKIP_DIRS = ("scad_libraries", "__pycache__")
 #: A mapping with at least this many material-named keys is a table.
 MIN_MATERIALS = 3
-#: Short forms people write for catalogued materials.
+#: Short forms people write for cataloged materials.
 SHORT_FORMS = (
     "pa", "pa6", "pa12", "pa66", "pc", "pei", "pet", "pom", "hips", "tpe", "pmma",
     "pla+", "nylon", "ultem", "polypropylene", "polyamide", "resin",
@@ -70,11 +70,11 @@ def _norm(name: str) -> str:
     return re.sub(r"[^a-z0-9+]+", "_", str(name).strip().lower()).strip("_")
 
 
-def material_names(catalogue: Path = CATALOGUE) -> set[str]:
+def material_names(catalog: Path = CATALOG) -> set[str]:
     """Every name the gate reads as a material."""
     names = {_norm(n) for n in SHORT_FORMS}
-    if catalogue.is_file():
-        rows = json.loads(catalogue.read_text(encoding="utf-8"))
+    if catalog.is_file():
+        rows = json.loads(catalog.read_text(encoding="utf-8"))
         rows = rows.get("materials", rows)
         names |= {_norm(k) for k in rows if not str(k).startswith("_")}
     extra = os.environ.get("KILN_EXTRA_MATERIAL_NAMES", "")

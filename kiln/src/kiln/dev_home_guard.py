@@ -203,7 +203,7 @@ def protect(*, source_checkout: bool | None = None) -> str | None:
             source_checkout = is_source_checkout()
         reason = decide(
             # Windows reads USERPROFILE where POSIX reads HOME; whichever the
-            # platform honours is the home this process would actually use.
+            # platform honors is the home this process would actually use.
             home=os.environ.get("HOME") or (os.environ.get("USERPROFILE", "") if os.name == "nt" else ""),
             real_home=account_home(),
             kiln_home=os.environ.get("KILN_HOME") or None,

@@ -117,7 +117,12 @@ class _GenerationAIToolsPlugin:
             Returns details about each provider: name, description,
             available styles, and whether it requires an API key.
             Use this to discover providers before calling ``generate_model``.
+            When a retired service's key is still set on this computer,
+            ``retired`` names that service with the sentence to tell the
+            person.
             """
+            from kiln.generation.retired import RETIRED_PROVIDERS, retired_keys_set
+
             providers = [
                 {
                     "name": "meshy",
@@ -146,22 +151,6 @@ class _GenerationAIToolsPlugin:
                     "typical_time_seconds": 5,
                 },
                 {
-                    "name": "gemini",
-                    "display_name": "Gemini Deep Think",
-                    "description": (
-                        "AI-reasoned text-to-3D via Google Gemini.  Gemini deeply "
-                        "reasons about geometry and produces OpenSCAD code, compiled "
-                        "locally to STL.  Supports natural language and napkin-sketch "
-                        "descriptions.  Requires KILN_GEMINI_API_KEY."
-                    ),
-                    "requires_api_key": True,
-                    "api_key_env": "KILN_GEMINI_API_KEY",
-                    "api_key_set": bool(_srv._GEMINI_API_KEY),
-                    "styles": ["organic", "mechanical", "decorative"],
-                    "async": False,
-                    "typical_time_seconds": 30,
-                },
-                {
                     "name": "tripo3d",
                     "display_name": "Tripo3D",
                     "description": (
@@ -175,25 +164,15 @@ class _GenerationAIToolsPlugin:
                     "async": True,
                     "typical_time_seconds": 90,
                 },
-                {
-                    "name": "stability",
-                    "display_name": "Stability AI",
-                    "description": (
-                        "Synchronous text-to-3D generation via Stability AI. Returns "
-                        "GLB output directly. Requires KILN_STABILITY_API_KEY."
-                    ),
-                    "requires_api_key": True,
-                    "api_key_env": "KILN_STABILITY_API_KEY",
-                    "api_key_set": bool(os.environ.get("KILN_STABILITY_API_KEY", "").strip()),
-                    "styles": [],
-                    "async": False,
-                    "typical_time_seconds": 60,
-                },
             ]
-            return {
+            listing: dict[str, Any] = {
                 "success": True,
                 "providers": providers,
             }
+            retired = [{"name": name, "message": RETIRED_PROVIDERS[name]} for name in retired_keys_set()]
+            if retired:
+                listing["retired"] = retired
+            return listing
 
         # ------------------------------------------------------------------
         # generate_model
@@ -253,16 +232,13 @@ class _GenerationAIToolsPlugin:
 
             Args:
                 prompt: Text description (or OpenSCAD code for ``openscad``).
-                provider: Generation provider: ``"meshy"``, ``"gemini"``,
-                    ``"tripo3d"``, ``"stability"`` (cloud, each needs the
-                    person's own key) or ``"openscad"`` (local, keyless;
-                    the prompt must be OpenSCAD code).  Default
-                    ``"meshy"``.
+                provider: Generation provider: ``"meshy"``, ``"tripo3d"``
+                    (cloud, each needs the person's own key) or
+                    ``"openscad"`` (local, keyless; the prompt must be
+                    OpenSCAD code).  Default ``"meshy"``.
                 format: Desired output format (``"stl"``).  Default: ``"stl"``.
                 style: Optional style hint: ``"realistic"`` or ``"sculpture"``
-                    for ``"meshy"``; ``"organic"``, ``"mechanical"`` or
-                    ``"decorative"`` for ``"gemini"``.  Ignored by other
-                    providers.
+                    for ``"meshy"``.  Ignored by other providers.
                 material: Material the generated model is meant to print in,
                     kept with the result for the slice; ``"PLA"`` by default.
             """
@@ -504,9 +480,8 @@ class _GenerationAIToolsPlugin:
 
             Args:
                 job_id: Job ID returned by ``generate_model``.
-                provider: Provider that owns the job: ``"meshy"``, ``"gemini"``,
-                    ``"tripo3d"``, ``"stability"`` or ``"openscad"``.  Default
-                    ``"meshy"``.
+                provider: Provider that owns the job: ``"meshy"``,
+                    ``"tripo3d"`` or ``"openscad"``.  Default ``"meshy"``.
             """
             from kiln.generation import (
                 GenerationAuthError,
@@ -550,7 +525,7 @@ class _GenerationAIToolsPlugin:
 
             The result says where the model came from (``came_from``: the
             provider and the prompt) and, when the provider was asked for a
-            shape and not a size, that its numbers are not millimetres
+            shape and not a size, that its numbers are not millimeters
             (``size_check``).  A note beside the file keeps where it came
             from, so the stage and design history can say so later.
 
@@ -564,9 +539,8 @@ class _GenerationAIToolsPlugin:
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
                 job_id: Job ID of a completed generation job.
-                provider: Provider that owns the job: ``"meshy"``, ``"gemini"``,
-                    ``"tripo3d"``, ``"stability"`` or ``"openscad"``.  Default
-                    ``"meshy"``.
+                provider: Provider that owns the job: ``"meshy"``,
+                    ``"tripo3d"`` or ``"openscad"``.  Default ``"meshy"``.
                 output_path: Directory to save the file.  Defaults to Kiln's
                     own ``kiln_generated`` output folder.
             """
@@ -846,10 +820,9 @@ class _GenerationAIToolsPlugin:
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
                 prompt: Text description of the 3D model to generate.
-                provider: Generation provider: ``"meshy"``, ``"gemini"``,
-                    ``"tripo3d"``, ``"stability"`` (cloud, each needs its own
-                    key) or ``"openscad"`` (local, keyless).  Default
-                    ``"meshy"``.
+                provider: Generation provider: ``"meshy"``, ``"tripo3d"``
+                    (cloud, each needs its own key) or ``"openscad"`` (local,
+                    keyless).  Default ``"meshy"``.
                 style: Optional style hint for cloud providers.
                 printer_name: Target printer.  Omit for the default printer.
                 profile: Slicer profile path.
@@ -863,7 +836,7 @@ class _GenerationAIToolsPlugin:
                     ``slice.filament`` says which.
                 placement: Where the part goes when the plate still holds
                     the last print: ``[x, y]`` in mm, a named region
-                    (``"front-left"``, ``"centre"``, …), or ``"keep"``.
+                    (``"front-left"``, ``"center"``, …), or ``"keep"``.
                     Omitted, an occupied plate refuses before slicing and
                     lists the spots that would work.  The clearance verdict
                     is free; placing and starting a second print on an
@@ -963,7 +936,7 @@ class _GenerationAIToolsPlugin:
                             bed_size_model_id, _build_vol = resolved
                             bed_size_source = "printer_intelligence"
                         elif printer_id:
-                            from kiln.printers.bed_fit import catalogue_printer_id, no_bed_reason
+                            from kiln.printers.bed_fit import catalog_printer_id, no_bed_reason
 
                             return _srv._error_dict(
                                 no_bed_reason(
@@ -972,7 +945,7 @@ class _GenerationAIToolsPlugin:
                                 ),
                                 code=(
                                     "PRINTER_RECORD_UNAVAILABLE"
-                                    if catalogue_printer_id(printer_id)
+                                    if catalog_printer_id(printer_id)
                                     else "UNKNOWN_PRINTER_MODEL"
                                 ),
                             )

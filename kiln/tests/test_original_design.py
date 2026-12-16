@@ -90,8 +90,8 @@ def _write_stl(tmpdir: str, triangles: list[tuple], name: str) -> str:
 
 
 class _StubGenerationProvider:
-    name = "gemini"
-    display_name = "Gemini Deep Think"
+    name = "meshy"
+    display_name = "Meshy"
 
     def __init__(self, paths: list[str]) -> None:
         self._paths = paths
@@ -178,9 +178,9 @@ class TestGenerateOriginalDesign:
             with patch(
                 "kiln.original_design._resolve_original_design_provider",
                 return_value=(
-                    "gemini",
+                    "meshy",
                     provider,
-                    "Gemini is preferred for original printable designs.",
+                    "Meshy selected as the best available cloud text-to-3D fallback.",
                 ),
             ):
                 session = generate_original_design(
@@ -1149,7 +1149,7 @@ class TestUnrunGatesAreReported:
             if not gate.checked:
                 assert gate.passed is False, gate.name
 
-    def test_checked_survives_serialisation(self, monkeypatch):
+    def test_checked_survives_serialization(self, monkeypatch):
         # Callers read the audit as a dict; the distinction has to reach
         # them, not just live on the dataclass.
         _no_kiln_pro(monkeypatch)

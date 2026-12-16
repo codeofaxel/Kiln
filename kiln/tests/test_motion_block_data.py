@@ -50,7 +50,7 @@ class TestEveryRowAnswers:
                 assert set(src) == {"class"}, f"{key}.{field_name}: provenance shipped public: {sorted(set(src) - {'class'})}"
 
     def test_no_research_link_ships_public(self):
-        """The split rule every catalogue field honours: facts public, provenance in Kiln Pro."""
+        """The split rule every catalog field honors: facts public, provenance in Kiln Pro."""
         for key, row in _rows().items():
             blob = json.dumps(row["motion"])
             assert "http://" not in blob and "https://" not in blob, f"{key}: a link in the public motion block"
@@ -248,20 +248,20 @@ class TestThePublicNoteIsAProductSurface:
 class TestTheListsAMotionFactDecides:
     """Which machines are bed-slingers and which run Klipper are read from the
     motion block, never kept by hand.  A hand-kept list drifts: machines go
-    missing from it as the catalogue grows, and it names ids the catalogue
-    never had.  A row added to the catalogue joins both lists the day it
+    missing from it as the catalog grows, and it names ids the catalog
+    never had.  A row added to the catalog joins both lists the day it
     lands."""
 
     @staticmethod
     def _with_new_row(monkeypatch, motion_from: str) -> str:
         from kiln.printers import bed_fit
 
-        catalogue = dict(bed_fit._load_printer_intelligence())
-        catalogue["acme_newcomer"] = {
+        catalog = dict(bed_fit._load_printer_intelligence())
+        catalog["acme_newcomer"] = {
             "display_name": "Acme Newcomer",
             "motion": json.loads(json.dumps(_rows()[motion_from]["motion"])),
         }
-        monkeypatch.setattr(bed_fit, "_load_printer_intelligence", lambda: catalogue)
+        monkeypatch.setattr(bed_fit, "_load_printer_intelligence", lambda: catalog)
         return "acme_newcomer"
 
     def test_a_new_row_whose_bed_moves_in_y_is_a_bed_slinger(self, monkeypatch):
@@ -289,7 +289,7 @@ class TestTheListsAMotionFactDecides:
         assert not is_bedslinger("voron_2") and not is_bedslinger("aon_m2_plus")
         assert {"qidi_q2", "flashforge_adventurer5m", "sovol_sv07_plus"} <= klipper
 
-    def test_an_id_the_catalogue_never_had_is_no_bed_slinger(self):
+    def test_an_id_the_catalog_never_had_is_no_bed_slinger(self):
         from kiln.printability import is_bedslinger
 
         assert is_bedslinger("anycubic_mega") is False

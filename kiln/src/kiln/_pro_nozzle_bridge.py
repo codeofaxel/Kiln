@@ -46,9 +46,12 @@ the caller already has stands.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -245,42 +248,46 @@ def consult_recorded_nozzle(printer_id: str) -> dict[str, Any]:
     """The nozzle on record for *printer_id*, when somebody recorded one.
 
     ``{"diameter_mm": float | None, "material": str | None, "answered": bool,
-    "positions": list | None}``.  ``diameter_mm`` and ``material`` are set
-    only for a record a person or the machine stated; a catalogue default is
-    nobody's record and comes back ``None``, and so does a material nobody
-    knows.  ``positions`` is the owner's statement of each nozzle position,
-    when the record holds one (:func:`recorded_positions_of`), else ``None``.
-    ``answered`` is ``False`` when the record could not be asked at all
-    (offline, signed out, no answer), so a caller can tell "no record" from
-    "could not ask".  From kiln-pro locally when it is installed, asked
-    every time; else from the hosted door with a short timeout, and only
-    that answer is remembered, for :data:`RECORD_MEMO_S`.
+    "positions": list | None, "feeds": int | None}``.  ``diameter_mm`` and
+    ``material`` are set only for a record a person or the machine stated; a
+    catalog default is nobody's record and comes back ``None``, and so does a
+    material nobody knows.  ``positions`` is the owner's statement of each
+    nozzle position, when the record holds one (:func:`recorded_positions_of`),
+    else ``None``.  ``feeds`` is how many filaments the owner said this
+    printer prints in one job, else ``None``; when the servers cannot be asked
+    it is the number they last answered to this install
+    (:func:`kept_feeds`).  ``answered`` is ``False`` when the record could not
+    be asked at all (offline, signed out, no answer), so a caller can tell
+    "no record" from "could not ask".  From kiln-pro locally when it is
+    installed, asked every time; else from the hosted door with a short
+    timeout, and only that answer is remembered, for :data:`RECORD_MEMO_S`.
     """
     pid = (printer_id or "").strip() if isinstance(printer_id, str) else ""
     if not pid:
-        return {"diameter_mm": None, "material": None, "answered": True, "positions": None}
+        return {"diameter_mm": None, "material": None, "answered": True, "positions": None, "feeds": None}
     if available():
         # Asked of the store each time, never remembered: the read is local,
         # the record can change between two checks, and a process that
         # answers for more than one account must not hand one caller's
-        # nozzle to the next.  Only the record is asked for: a catalogue
+        # nozzle to the next.  Only the record is asked for: a catalog
         # default is nobody's record, so nothing here looks one up.
         try:
             from kiln_pro.nozzle_intelligence.store_resolver import recorded_nozzle
         except ImportError:  # a kiln-pro from before this door existed
-            return {"diameter_mm": None, "material": None, "answered": True, "positions": None}
+            return {"diameter_mm": None, "material": None, "answered": True, "positions": None, "feeds": None}
         try:
             state = recorded_nozzle(pid, tool_name=RECORD_TOOL)
         except Exception:  # noqa: BLE001 -- one rung of a check, never the check
             logger.debug("recorded nozzle lookup failed", exc_info=True)
-            return {"diameter_mm": None, "material": None, "answered": True, "positions": None}
+            return {"diameter_mm": None, "material": None, "answered": True, "positions": None, "feeds": None}
         if state is None:
-            return {"diameter_mm": None, "material": None, "answered": True, "positions": None}
+            return {"diameter_mm": None, "material": None, "answered": True, "positions": None, "feeds": None}
         return {
             "diameter_mm": state.diameter_mm,
             "material": _material_word(getattr(state, "material", None)),
             "answered": True,
             "positions": recorded_positions_of(getattr(state, "positions", None)),
+            "feeds": feeds_count_of(getattr(state, "feeds", None)),
         }
     now = time.monotonic()
     memo = _record_memo.get(pid)
@@ -369,14 +376,109 @@ def _served_state(printer_id: str) -> dict[str, Any] | None:
 def _served_recorded_nozzle(printer_id: str) -> dict[str, Any]:
     answer = _served_state(printer_id)
     if answer is None:
-        return {"diameter_mm": None, "material": None, "answered": False, "positions": None}
+        return {
+            "diameter_mm": None, "material": None, "answered": False, "positions": None,
+            "feeds": kept_feeds(printer_id),
+        }
     stated = answer.get("found") and answer.get("trusted_for_verdicts")
+    # The owner's number is theirs whatever the nozzle's own record is.
+    feeds = feeds_count_of(answer.get("feeds")) if answer.get("found") else None
+    _keep_feeds(printer_id, feeds)
     return {
         "diameter_mm": answer.get("diameter_mm") if stated else None,
         "material": _material_word(answer.get("material")) if stated else None,
         "answered": True,
         "positions": recorded_positions_of(answer.get("positions")) if stated else None,
+        "feeds": feeds,
     }
+
+
+def feeds_count_of(raw: Any) -> int | None:
+    """The number in an owner's ``feeds`` statement (``{"count": int, ...}``),
+    or ``None`` for anything else."""
+    count = raw.get("count") if isinstance(raw, dict) else None
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        return None
+    return count
+
+
+def _feeds_keep_path() -> Path:
+    """Where this install keeps the owner's numbers: in the person's own
+    Kiln folder, read when it is used, never fixed at import."""
+    return Path.home() / ".kiln" / "printer_feeds.json"
+
+
+def _keeper() -> str | None:
+    """A one-way code for the account signed in on this computer, or ``None``
+    when nobody is: the kept numbers are one account's."""
+    try:
+        import hashlib
+
+        from kiln.auth_session import signed_in_account_id
+
+        account = signed_in_account_id()
+    except Exception:  # noqa: BLE001 -- no sign-in read, no keeper
+        return None
+    return hashlib.sha256(account.encode("utf-8")).hexdigest()[:16] if account else None
+
+
+def _kept_feeds_all() -> dict[str, Any]:
+    """The numbers kept on this computer, by printer name: the ones the
+    signed-in account's own answers left, or, with nobody signed in, the
+    last account's.  Another account's are never read."""
+    try:
+        raw = json.loads(_feeds_keep_path().read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 -- nothing kept, or unreadable: nothing
+        return {}
+    if not isinstance(raw, dict) or not isinstance(raw.get("printers"), dict):
+        return {}
+    keeper = _keeper()
+    if keeper is not None and raw.get("account") != keeper:
+        return {}
+    return raw["printers"]
+
+
+def kept_feeds(printer_id: str) -> int | None:
+    """How many filaments the owner said *printer_id* prints in one job, as
+    Kiln's servers last answered it to this install, or ``None``.  Read when
+    the servers cannot be asked.  Never asks anything, never raises."""
+    from kiln.runtime_env import is_hosted_multitenant
+
+    if is_hosted_multitenant():
+        return None
+    return feeds_count_of(_kept_feeds_all().get((printer_id or "").strip()))
+
+
+def _keep_feeds(printer_id: str, count: int | None) -> None:
+    """Keep the servers' answer for *printer_id* on this computer, under the
+    account it was answered to: the number, or nothing when the owner has
+    said none.  Never on Kiln's shared servers, where the person's own
+    record is read in process."""
+    from kiln.runtime_env import is_hosted_multitenant
+
+    pid = (printer_id or "").strip()
+    if not pid or is_hosted_multitenant():
+        return
+    keeper = _keeper()
+    if keeper is None:
+        return
+    kept = dict(_kept_feeds_all())
+    if feeds_count_of(kept.get(pid)) == count and (count is not None or pid not in kept):
+        return
+    if count is None:
+        kept.pop(pid, None)
+    else:
+        kept[pid] = {"count": count}
+    path = _feeds_keep_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(
+            json.dumps({"account": keeper, "printers": kept}, indent=2, sort_keys=True), encoding="utf-8",
+        )
+        os.replace(tmp, path)
+    except Exception:  # noqa: BLE001 -- not kept costs the number while offline
+        logger.debug("owner's filament count not kept", exc_info=True)
 
 
 #: The memo key for :func:`consult_only_recorded_nozzle`; no printer is named so.
@@ -446,6 +548,25 @@ def forget_recorded_nozzle() -> None:
     """Drop every remembered record lookup: the record was just written."""
     _record_memo.clear()
     _state_memo.clear()
+
+
+#: A remembered record lookup younger than this is the answer just asked for.
+_JUST_ASKED_S: float = 2.0
+
+
+def ask_again_if_remembered(printer_id: str) -> bool:
+    """Drop what is remembered of *printer_id*'s record when it was asked
+    for longer ago than a moment, so the next lookup asks afresh; ``True``
+    when something was dropped.  For a check about to hold a start on a
+    remembered answer: the owner may have told Kiln since, through another
+    door.  Never raises."""
+    pid = (printer_id or "").strip() if isinstance(printer_id, str) else ""
+    held = _record_memo.get(pid)
+    if not pid or held is None or time.monotonic() - held[0] < _JUST_ASKED_S:
+        return False
+    _record_memo.pop(pid, None)
+    _state_memo.pop(pid, None)
+    return True
 
 
 def consult_sliced_file(printer_id: str, file_nozzle_mm: float) -> dict[str, Any] | None:
@@ -964,6 +1085,7 @@ def _served_odometer_report(
 
 
 __all__ = [
+    "ask_again_if_remembered",
     "ABRASIVE_TOOL",
     "CLUMPING_TOOL",
     "FLOW_REPORT_WINDOW_S",
@@ -980,7 +1102,9 @@ __all__ = [
     "consult_recorded_nozzle",
     "recorded_positions_of",
     "consult_sliced_file",
+    "feeds_count_of",
     "forget_recorded_nozzle",
+    "kept_feeds",
     "nozzle_unchecked",
     "sliced_file_unchecked",
     "consult_abrasive_escalation",

@@ -68,7 +68,7 @@ def _bridge(span: float, x0: float = 0.0) -> list[_Tri]:
 def _blocks(xs: list[float], ys: list[float], zs: list[float], filled) -> list[_Tri]:
     """One closed solid from the cells of a grid: *filled(i, j, k)* says
     which cells are material.  Every face is a whole cell face, so
-    neighbouring faces always share their edges."""
+    neighboring faces always share their edges."""
     def solid(i: int, j: int, k: int) -> bool:
         inside = 0 <= i < len(xs) - 1 and 0 <= j < len(ys) - 1 and 0 <= k < len(zs) - 1
         return inside and bool(filled(i, j, k))
@@ -96,7 +96,7 @@ def _blocks(xs: list[float], ys: list[float], zs: list[float], filled) -> list[_
 
 def _corner_shelf() -> list[_Tri]:
     """Two 4 mm walls meeting at a corner under a 30 mm square deck: the
-    deck is held along two neighbouring sides and its far corner hangs
+    deck is held along two neighboring sides and its far corner hangs
     26 mm from the nearer wall."""
     return _blocks([0, 4, 30], [0, 4, 30], [0, 20, 23], lambda i, j, k: k == 1 or i == 0 or j == 0)
 
@@ -192,7 +192,7 @@ def test_the_design_check_reads_no_bridge_limit_against_a_shelf(tmp_path: Path) 
 
 
 def test_a_shelf_in_a_corner_is_said_by_its_far_corner(tmp_path: Path) -> None:
-    """Held along two neighbouring walls, its far corner still hangs off
+    """Held along two neighboring walls, its far corner still hangs off
     one side: it was "bridges=34.7mm", read against the bridge limit."""
     report = analyze_printability(_stl(tmp_path / "corner.stl", _corner_shelf()), material="pla")
     verdict = support_verdict(report)

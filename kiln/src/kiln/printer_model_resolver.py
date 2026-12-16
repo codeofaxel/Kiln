@@ -108,7 +108,7 @@ def _read_printer_model_from_config() -> str | None:
     """Parse ~/.kiln/config.yaml and return the active printer's
     ``printer_model`` field, or None if missing / malformed.
 
-    A spelling of a catalogue row ("Bambu Lab P2S") is returned as that
+    A spelling of a catalog row ("Bambu Lab P2S") is returned as that
     row's id (``bambu_p2s``), so every reader downstream compares ids.
     When the field IS set but matches no printer Kiln knows, it logs a
     loud warning (typo check) and returns the value as written; the
@@ -125,16 +125,16 @@ def _read_printer_model_from_config() -> str | None:
     if model:
         model_str = str(model).strip()
         # Typo check — warn loudly if the value isn't in our database.
-        # catalogue_printer_id answers from the roster, so a catalogued
+        # catalog_printer_id answers from the roster, so a cataloged
         # printer is known whether or not its record has been fetched;
         # get_printer_intel would silently fall back to "default".
         try:
-            from kiln.printers.bed_fit import catalogue_printer_id, owner_stated_build_volume
+            from kiln.printers.bed_fit import catalog_printer_id, owner_stated_build_volume
 
-            row_id = catalogue_printer_id(model_str, typos=False)
+            row_id = catalog_printer_id(model_str, typos=False)
             if row_id is not None:
                 return row_id
-            known = catalogue_printer_id(model_str) is not None or owner_stated_build_volume(model_str) is not None
+            known = catalog_printer_id(model_str) is not None or owner_stated_build_volume(model_str) is not None
             if not known:
                 logger.warning(
                     "printer_model=%r in %s doesn't match any known printer.  "

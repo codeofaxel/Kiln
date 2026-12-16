@@ -244,7 +244,7 @@ _LABEL = re.compile(r";\s*(?:TYPE|FEATURE)\s*:\s*(.+)")
 
 def _first_layer(gcode: str) -> tuple[np.ndarray, np.ndarray]:
     """The first layer's brim (or PrusaSlicer's skirt/brim) samples and the
-    whole file's outer-wall samples, every fifth of a millimetre."""
+    whole file's outer-wall samples, every fifth of a millimeter."""
     brim: list[tuple[float, float, float]] = []
     walls: list[tuple[float, float, float]] = []
     x = y = z = last_e = 0.0

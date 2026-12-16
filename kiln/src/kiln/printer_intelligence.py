@@ -169,19 +169,19 @@ _public_built_at: int = -1
 #: It is a ROSTER: each row carries ``display_name`` and the
 #: ``motion`` block, and the generic ``default`` row carries everything.  A
 #: printer's spec sheet, limits and material recipes are kiln-pro's, one
-#: record per printer, fetched through :mod:`kiln._pro_catalogue_bridge` the
+#: record per printer, fetched through :mod:`kiln._pro_catalog_bridge` the
 #: first time a door asks and merged into the roster row here.
 _public_raw: dict[str, Any] | None = None
 
-#: Catalogue rows this process has resolved: ``{id: the roster row merged
+#: Catalog rows this process has resolved: ``{id: the roster row merged
 #: with the record's intel block}``.  Grows per printer; never the roster.
-_catalogue_rows: dict[str, dict[str, Any]] = {}
-#: The whole record behind each row above, by catalogue id: the four blocks
+_catalog_rows: dict[str, dict[str, Any]] = {}
+#: The whole record behind each row above, by catalog id: the four blocks
 #: the bridge parsed.  This module reads ``intel``; :mod:`kiln.slicer_profiles`
 #: and :mod:`kiln.design_intelligence` read their blocks through
-#: :func:`catalogue_block`, so the record is fetched ONCE per printer and
+#: :func:`catalog_block`, so the record is fetched ONCE per printer and
 #: resolved ONCE (:func:`_row_for`), never three times by three loaders.
-_catalogue_records: dict[str, dict[str, Any]] = {}
+_catalog_records: dict[str, dict[str, Any]] = {}
 #: Bumped when a row lands, so every decoded view rebuilds on its next read
 #: instead of answering from before the row existed.
 _rows_version: int = 0
@@ -244,31 +244,31 @@ def _full_rows() -> dict[str, dict[str, Any]]:
     if cached is not None and cached[0] == _rows_version:
         return cached[1]
     rows = {k: v for k, v in _read_public_json().items() if not k.startswith("_") and _is_full_row(v)}
-    for key, row in _catalogue_rows.items():
+    for key, row in _catalog_rows.items():
         rows.setdefault(key, row)
     _full_rows_cache = (_rows_version, rows)
     return rows
 
 
-def _normalise(printer_id: str) -> str:
+def _normalize(printer_id: str) -> str:
     return printer_id.lower().replace("-", "_").strip()
 
 
 def _candidates(printer_id: str) -> list[str]:
-    normalised = _normalise(printer_id)
-    candidates = [normalised]
-    if normalised.startswith("creality_"):
-        candidates.append(normalised.removeprefix("creality_"))
+    normalized = _normalize(printer_id)
+    candidates = [normalized]
+    if normalized.startswith("creality_"):
+        candidates.append(normalized.removeprefix("creality_"))
     return candidates
 
 
 def _fetch_row(spelling: str) -> tuple[str, dict[str, Any]] | None:
-    """The catalogue's row for *spelling*, merged into this process, or ``None``."""
+    """The catalog's row for *spelling*, merged into this process, or ``None``."""
     global _rows_version
     if not spelling or spelling == "default":
         return None
     try:
-        from kiln._pro_catalogue_bridge import printer_record
+        from kiln._pro_catalog_bridge import printer_record
 
         record = printer_record(spelling)
     except Exception:  # noqa: BLE001 -- the bridge never raises; a lookup never fails for it
@@ -277,20 +277,20 @@ def _fetch_row(spelling: str) -> tuple[str, dict[str, Any]] | None:
     if record is None:
         return None
     key = str(record["printer_id"])
-    held = _catalogue_rows.get(key)
+    held = _catalog_rows.get(key)
     if held is not None:
         return key, held
     public = _read_public_json().get(key)
     row = dict(public) if isinstance(public, dict) else {}
     row.update(record.get("intel") or {})
     row.setdefault("display_name", record.get("display_name") or key)
-    _catalogue_rows[key] = row
-    _catalogue_records[key] = record
+    _catalog_rows[key] = row
+    _catalog_records[key] = record
     _rows_version += 1
     return key, row
 
 
-def catalogue_block(
+def catalog_block(
     printer_id: str, block: str, *, exact: bool = False,
 ) -> tuple[str, dict[str, Any]] | None:
     """``(id, the record's *block*)`` for *printer_id*, or ``None``.
@@ -298,7 +298,7 @@ def catalogue_block(
     The one door the other loaders read their block of a record through
     (``design`` for :mod:`kiln.design_intelligence`, ``slicer`` for
     :mod:`kiln.slicer_profiles`): resolved by :func:`_row_for` -- exact among
-    the rows held, else the catalogue's answer (fetched, and held with its
+    the rows held, else the catalog's answer (fetched, and held with its
     whole record), else the prefix rule -- so a spelling cannot get one
     printer's spec sheet and another's slicer profile.  ``exact`` demands the
     resolved id BE the spelling, for a fact that belongs to one model.
@@ -307,35 +307,35 @@ def catalogue_block(
     with no record behind it (the generic row, a fixture's full row): the
     caller then reads its own bundled copy.  Never raises.
     """
-    normalised = _normalise(printer_id or "")
-    if not normalised or normalised == "default":
+    normalized = _normalize(printer_id or "")
+    if not normalized or normalized == "default":
         return None
-    resolved = _row_for(normalised)
-    if resolved is None or (exact and resolved[0] != normalised):
+    resolved = _row_for(normalized)
+    if resolved is None or (exact and resolved[0] != normalized):
         return None
-    record = _catalogue_records.get(resolved[0])
+    record = _catalog_records.get(resolved[0])
     found = record.get(block) if isinstance(record, dict) else None
     if not isinstance(found, dict):
         return None
     return resolved[0], dict(found)
 
 
-def held_catalogue_blocks(block: str) -> dict[str, dict[str, Any]]:
+def held_catalog_blocks(block: str) -> dict[str, dict[str, Any]]:
     """Every record this process has fetched so far, as ``{id: block}``.
     Never fetches: a listing on an install whose records are served must
     not ask the servers for every printer on the roster."""
     return {
         key: dict(record[block])
-        for key, record in _catalogue_records.items()
+        for key, record in _catalog_records.items()
         if isinstance(record.get(block), dict)
     }
 
 
-def catalogue_here() -> bool:
-    """True when kiln-pro's catalogue is on this computer: every record is a
+def catalog_here() -> bool:
+    """True when kiln-pro's catalog is on this computer: every record is a
     dict read away, so a listing may resolve the whole roster."""
     try:
-        from kiln._pro_catalogue_bridge import available
+        from kiln._pro_catalog_bridge import available
 
         return available()
     except Exception:  # noqa: BLE001
@@ -344,9 +344,9 @@ def catalogue_here() -> bool:
 
 def _row_for(printer_id: str) -> tuple[str, dict[str, Any]] | None:
     """``(id, row)`` for *printer_id*: exact among the rows held, else the
-    catalogue's answer (fetched and held), else the prefix rule over the
+    catalog's answer (fetched and held), else the prefix rule over the
     rows held -- the order every public door has always resolved in, with
-    the catalogue in the middle so one resolver answers family and prefix
+    the catalog in the middle so one resolver answers family and prefix
     for the spec sheet and the ceilings alike."""
     if not printer_id:
         return None
@@ -362,7 +362,7 @@ def _row_for(printer_id: str) -> tuple[str, dict[str, Any]] | None:
     if fetched is not None:
         return fetched
     try:
-        from kiln._pro_catalogue_bridge import available
+        from kiln._pro_catalog_bridge import available
     except Exception:  # noqa: BLE001
         available = lambda: False  # noqa: E731
     if available():
@@ -815,7 +815,7 @@ def read_load_step(printer_id: str, step: int) -> dict[str, Any] | None:
 
 
 def intel_to_dict(intel: PrinterIntel) -> dict[str, Any]:
-    """Serialise a :class:`PrinterIntel` to a plain dict for MCP responses."""
+    """Serialize a :class:`PrinterIntel` to a plain dict for MCP responses."""
     return {
         "id": intel.id,
         "display_name": intel.display_name,
@@ -863,7 +863,7 @@ def _load_raw() -> None:
 
 
 def _stated_bool(value: Any) -> bool | None:
-    """A catalogue boolean that may be unstated.
+    """A catalog boolean that may be unstated.
 
     Only a literal ``true`` / ``false`` counts; anything else is "nobody has
     written this down", which is a different answer from either.
@@ -872,9 +872,9 @@ def _stated_bool(value: Any) -> bool | None:
 
 
 def chamber_sensor_for_model(printer_id: str | None) -> bool | None:
-    """Whether *printer_id* has a chamber temperature sensor, per the catalogue.
+    """Whether *printer_id* has a chamber temperature sensor, per the catalog.
 
-    ``True`` / ``False`` only where the public catalogue states
+    ``True`` / ``False`` only where the public catalog states
     ``has_chamber_sensor`` for exactly this id; ``None`` for an unknown id,
     an empty one, or a row that never recorded the fact.
 
@@ -892,17 +892,17 @@ def chamber_sensor_for_model(printer_id: str | None) -> bool | None:
     """
     if not printer_id:
         return None
-    normalised = _normalise(printer_id)
-    if normalised == "default":
+    normalized = _normalize(printer_id)
+    if normalized == "default":
         return None
-    resolved = _row_for(normalised)
-    if resolved is None or resolved[0] != normalised:
+    resolved = _row_for(normalized)
+    if resolved is None or resolved[0] != normalized:
         return None
     return _stated_bool(resolved[1].get("has_chamber_sensor"))
 
 
 def _get_raw(printer_id: str) -> dict[str, Any] | None:
-    """Return the raw row for *printer_id* (the catalogue's answer, by the
+    """Return the raw row for *printer_id* (the catalog's answer, by the
     same resolution as :func:`get_printer_intel`), or ``None``."""
     resolved = _row_for(printer_id)
     return resolved[1] if resolved is not None else None
@@ -928,18 +928,18 @@ def roster_firmware(printer_id: str) -> str | None:
 
 
 def row_for_exact(printer_id: str) -> dict[str, Any] | None:
-    """The catalogue row for the EXACT roster id *printer_id*, or ``None``.
+    """The catalog row for the EXACT roster id *printer_id*, or ``None``.
 
     Fetched through the bridge like every other read, but never a prefix
     hit: a fact read here (a probe rectangle, a sensor) belongs to one
     model, and a sibling's would be a wrong fact stated confidently.
     Never the generic row.
     """
-    normalised = _normalise(printer_id or "")
-    if not normalised or normalised == "default":
+    normalized = _normalize(printer_id or "")
+    if not normalized or normalized == "default":
         return None
-    resolved = _row_for(normalised)
-    if resolved is None or resolved[0] != normalised:
+    resolved = _row_for(normalized)
+    if resolved is None or resolved[0] != normalized:
         return None
     return resolved[1]
 
@@ -951,11 +951,11 @@ def build_volume_for(printer_id: str) -> tuple[str, tuple[float, float, float]] 
     candidate.  Exact: the caller walks its own spellings, and a fuzzy hit
     here would answer a candidate it never meant.  Never the generic row.
     """
-    normalised = _normalise(printer_id or "")
-    if not normalised or normalised == "default":
+    normalized = _normalize(printer_id or "")
+    if not normalized or normalized == "default":
         return None
-    resolved = _row_for(normalised)
-    if resolved is None or resolved[0] != normalised:
+    resolved = _row_for(normalized)
+    if resolved is None or resolved[0] != normalized:
         return None
     volume = resolved[1].get("build_volume_mm")
     if isinstance(volume, dict):
@@ -963,7 +963,7 @@ def build_volume_for(printer_id: str) -> tuple[str, tuple[float, float, float]] 
     if not volume or len(volume) < 3:
         return None
     try:
-        return normalised, (float(volume[0]), float(volume[1]), float(volume[2]))
+        return normalized, (float(volume[0]), float(volume[1]), float(volume[2]))
     except (TypeError, ValueError):
         return None
 
@@ -977,8 +977,8 @@ def _reset_caches() -> None:
     _merged_cache = None
     _raw_cache.clear()
     _raw_loaded = False
-    _catalogue_rows.clear()
-    _catalogue_records.clear()
+    _catalog_rows.clear()
+    _catalog_records.clear()
     _rows_version += 1
     _full_rows_cache = None
 
@@ -1088,9 +1088,9 @@ def _resolve_caps(printer_id: str) -> dict[str, Any] | None:
        per-model figure: the same answer for every printer of that firmware,
        offline and signed out included.
     """
-    normalised = printer_id.lower().replace("-", "_").strip()
+    normalized = printer_id.lower().replace("-", "_").strip()
 
-    raw = _get_raw(normalised)
+    raw = _get_raw(normalized)
     if raw and "max_speed_mm_s" in raw:
         # has_input_shaping is read from the printer entry, the same at every
         # plan; an entry without the field falls back to its firmware.
@@ -1104,7 +1104,7 @@ def _resolve_caps(printer_id: str) -> dict[str, Any] | None:
             "quality_factor": 0.50,
         }
 
-    ecosystem = _FIRMWARE_SPEED_TYPE.get(roster_firmware(normalised) or "")
+    ecosystem = _FIRMWARE_SPEED_TYPE.get(roster_firmware(normalized) or "")
     if ecosystem is not None:
         return _TYPE_SPEED_DEFAULTS[ecosystem]
     return None
@@ -1148,8 +1148,12 @@ def get_slicer_speed_overrides_for_type(printer_type: str) -> dict[str, str]:
         Dict of PrusaSlicer speed overrides for a generic printer
         of the given type.  Empty dict if the type is not recognized.
     """
-    normalised = printer_type.lower().strip()
-    caps = _TYPE_SPEED_DEFAULTS.get(normalised)
+    normalized = printer_type.lower().strip()
+    caps = _TYPE_SPEED_DEFAULTS.get(normalized)
     if caps is None:
         return {}
     return _build_speed_overrides(caps)
+
+
+# Old names, still importable.  spelling-ok: old names
+_normalise = _normalize  # spelling-ok: old name

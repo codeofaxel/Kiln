@@ -1,6 +1,6 @@
 """A printer's own name finds its row at every door that resolves printers.
 
-Kiln resolved a printer name in five places -- the catalogue matcher behind
+Kiln resolved a printer name in five places -- the catalog matcher behind
 the compatibility and safety doors, the bed-fit candidates behind the build
 volume and the motion gate, the slicer-profile hint table, and the write-time
 declared-model check -- and each had grown its own rules.  They disagreed:
@@ -10,7 +10,7 @@ compatibility row or its safety profile, which fell back to the generic one;
 "AON3D Hylo", written exactly as its own row writes it, found no door at
 all.
 
-The corpus here is DERIVED from the catalogue -- every row's id, every model
+The corpus here is DERIVED from the catalog -- every row's id, every model
 its display name lists, and the way Bambu Lab and Prusa owners write the
 maker's name -- so a printer added tomorrow is checked the day it lands, and
 a door that stops agreeing with the others fails here rather than in a
@@ -30,10 +30,10 @@ from kiln.printers.bed_fit import _load_printer_intelligence
 
 GENERIC_ROWS = {"default", "klipper_generic"}
 #: The session fixture's synthetic printers (``tests/fixtures/
-#: printer_catalogue_test.json``) ride in the roster copy this test reads,
+#: printer_catalog_test.json``) ride in the roster copy this test reads,
 #: but in no other surface -- and one of them is roster-only on purpose, a
-#: catalogued printer whose record is served, which without kiln-pro and a
-#: sign-in resolves to the generic floor (test_pro_catalogue_bridge proves
+#: cataloged printer whose record is served, which without kiln-pro and a
+#: sign-in resolves to the generic floor (test_pro_catalog_bridge proves
 #: the served path).  Every door is held to the REAL rows.
 SYNTHETIC_PREFIX = "kilntest_"
 
@@ -74,10 +74,10 @@ def _misses(answer) -> list[str]:
 
 
 class TestEveryDoorAgrees:
-    def test_the_catalogue_matcher(self):
+    def test_the_catalog_matcher(self):
         """The compatibility and material doors.  A spelling is resolved
         against the roster the compatibility door lists (a printer's own row
-        is fetched once it is named).  A/B: with the catalogue's own names
+        is fetched once it is named).  A/B: with the catalog's own names
         left out of ``printer_key_candidates`` this fails."""
         from kiln.design_intelligence import list_compatibility_printers
 
@@ -90,7 +90,7 @@ class TestEveryDoorAgrees:
         reach, a 200mm cube -- for a printer Kiln has curated limits for.
         A/B: with the Bambu Lab vendor form removed this fails; and with the
         served door sealed (the session default) every name misses, because
-        the door asks the catalogue and nothing answers."""
+        the door asks the catalog and nothing answers."""
         from kiln import safety_profiles
 
         def profile_of(name):
@@ -119,7 +119,7 @@ class TestEveryDoorAgrees:
 
     def test_the_slicer_profile(self):
         """The bundled slicer profile a slice runs with.  A/B: with the
-        catalogue fallback removed from ``map_printer_hint_to_profile_id``
+        catalog fallback removed from ``map_printer_hint_to_profile_id``
         this fails on five rows its hand-written table never listed: the
         AnkerMake M5 by its id, four industrial machines by id and by name."""
         from kiln.printer_profile_ids import map_printer_hint_to_profile_id
@@ -128,7 +128,7 @@ class TestEveryDoorAgrees:
 
     def test_the_declared_model_check(self):
         """The check a stated printer model passes when it is written down.
-        A/B: with the catalogue's own names left out this fails on the
+        A/B: with the catalog's own names left out this fails on the
         industrial machines' own names."""
         from kiln.printer_profile_ids import resolve_declared_model
 
@@ -144,8 +144,8 @@ def served_roster(monkeypatch, tmp_path):
     """The servers answer every ROSTER id with a synthetic record.
 
     A printer's limits and spec sheet are served per printer; the safety
-    and bed-fit doors ask the catalogue by the roster
-    id a spelling names (and the catalogue's own resolver, pinned in
+    and bed-fit doors ask the catalog by the roster
+    id a spelling names (and the catalog's own resolver, pinned in
     kiln-pro, answers the rest).  Public CI has no kiln-pro and no sign-in,
     so the servers are stood in for here: a record for an exact roster id,
     nothing for any other spelling.  Every number is made up; only the id
@@ -153,7 +153,7 @@ def served_roster(monkeypatch, tmp_path):
     """
     import json
 
-    from kiln import _pro_catalogue_bridge as bridge
+    from kiln import _pro_catalog_bridge as bridge
     from kiln import printer_intelligence as pi
     from kiln import safety_profiles as sp
     from kiln.printers import bed_fit
@@ -201,7 +201,7 @@ class TestTheNamesThemselves:
         """A name two rows share names neither, and is dropped -- so a new
         printer whose listed name collides with another's is caught here,
         by name, instead of silently answering for one of them."""
-        shared = [name for name, key in catalog_keys._catalogue_names().items() if key is None]
+        shared = [name for name, key in catalog_keys._catalog_names().items() if key is None]
         assert shared == []
 
     @pytest.mark.parametrize(
@@ -254,7 +254,7 @@ class TestTheNamesThemselves:
     def test_a_name_another_row_owns_as_its_key_stays_that_rows(self, monkeypatch):
         """A listed name that is itself another row's key belongs to that
         row, and a name two rows list names neither."""
-        catalogue = {
+        catalog = {
             # Lists "Alpha One Pro", which is the next row's own key.
             "alpha_one": {"display_name": "Alpha One / Alpha One Pro"},
             "alpha_one_pro": {"display_name": "Maker Alpha One Pro"},
@@ -262,13 +262,13 @@ class TestTheNamesThemselves:
             "beta": {"display_name": "Maker Beta / Gamma"},
             "delta": {"display_name": "Maker Delta / Gamma"},
         }
-        monkeypatch.setattr("kiln.printers.bed_fit._load_printer_intelligence", lambda: catalogue)
+        monkeypatch.setattr("kiln.printers.bed_fit._load_printer_intelligence", lambda: catalog)
         monkeypatch.setattr(catalog_keys, "_names_cache", None)
         assert "alpha_one" not in printer_key_candidates("Alpha One Pro")
-        assert resolve_printer_key("Alpha One Pro", list(catalogue)) == "alpha_one_pro"
-        assert resolve_printer_key("Maker Gamma", list(catalogue)) is None
+        assert resolve_printer_key("Alpha One Pro", list(catalog)) == "alpha_one_pro"
+        assert resolve_printer_key("Maker Gamma", list(catalog)) is None
         assert not {"beta", "delta"} & set(printer_key_candidates("Maker Gamma"))
-        assert resolve_printer_key("Maker Beta", list(catalogue)) == "beta"
+        assert resolve_printer_key("Maker Beta", list(catalog)) == "beta"
 
 
 class TestAVendorNameStaysWithItsVendor:
@@ -312,14 +312,14 @@ class TestOneTypoIsForgiven:
     def test_one_letter_off_under_its_maker_is_its_row(self, spelling, row):
         assert resolve_printer_key(spelling, list(_rows())) == row
         # The shared candidates are what the safety, bed-fit and motion
-        # doors, and the catalogue's served lookup, all try.
+        # doors, and the catalog's served lookup, all try.
         assert row in printer_key_candidates(spelling)
 
     def test_the_setup_door_records_it_as_that_printer(self):
         from kiln.printer_declaration import declare_printer
 
         declared = declare_printer("Elegoo", "Centuri Carbon 2")
-        assert declared.in_catalogue is True
+        assert declared.in_catalog is True
         assert declared.make == "Elegoo"
 
     @pytest.mark.parametrize(
@@ -340,14 +340,14 @@ class TestOneTypoIsForgiven:
         assert resolve_printer_key(spelling, list(_rows())) is None
 
     def test_a_typo_two_rows_are_equally_close_to_names_neither(self, monkeypatch):
-        catalogue = {
+        catalog = {
             "acme_rocket": {"display_name": "Acme Rocket"},
             "acme_pocket": {"display_name": "Acme Pocket"},
             "zenith_rocket": {"display_name": "Zenith Rocket"},
         }
-        monkeypatch.setattr("kiln.printers.bed_fit._load_printer_intelligence", lambda: catalogue)
+        monkeypatch.setattr("kiln.printers.bed_fit._load_printer_intelligence", lambda: catalog)
         monkeypatch.setattr(catalog_keys, "_names_cache", None)
-        keys = list(catalogue)
+        keys = list(catalog)
         # One letter from Rocket and one from Pocket: either printer, so neither.
         assert resolve_printer_key("Acme Locket", keys) is None
         assert not {"acme_rocket", "acme_pocket"} & set(printer_key_candidates("Acme Locket"))

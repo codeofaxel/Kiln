@@ -136,7 +136,7 @@ def test_a_crash_loop_stops_and_says_why():
     """A bridge that dies seconds after every start is refusing, not crashing.
 
     Restarting it forever would burn a core and bury the reason (a revoked
-    licence, a missing dependency, a broken install).
+    license, a missing dependency, a broken install).
     """
     clock = _Clock()
     spawn, made = _spawner(clock, [(0.5, 1)])

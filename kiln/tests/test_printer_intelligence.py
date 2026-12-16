@@ -3,11 +3,11 @@ compatibility, calibration guidance, and known failure modes.
 
 The bundled file is a roster and a real printer's spec
 sheet is served per printer, so the curated printers here are the session
-fixture's SYNTHETIC rows (``tests/fixtures/printer_catalogue_test.json``);
+fixture's SYNTHETIC rows (``tests/fixtures/printer_catalog_test.json``);
 the real printers' real spec sheets and recipes are pinned beside the real
-rows, in kiln-pro's ``tests/test_printer_catalogue_numbers.py``.  The tests
+rows, in kiln-pro's ``tests/test_printer_catalog_numbers.py``.  The tests
 that need kiln-pro's curated overlay keep their real ids: the overlay is
-keyed by them, and an install with the overlay has the catalogue too.
+keyed by them, and an install with the overlay has the catalog too.
 
 Covers:
     - get_printer_intel() for curated printers
@@ -110,9 +110,9 @@ class TestGetPrinterIntel:
         assert intel.has_enclosure is False
 
     def test_a_roster_printer_whose_record_is_not_held_is_generic(self, signed_out_install) -> None:
-        """A catalogue name with no record here (a signed-out install, on
+        """A catalog name with no record here (a signed-out install, on
         purpose) answers as the generic row; the served path is proved in
-        test_pro_catalogue_bridge."""
+        test_pro_catalog_bridge."""
         intel = get_printer_intel("kilntest_served")
         assert intel.id == "default"
         assert "kilntest_served" in list_intel_profiles()
@@ -128,7 +128,7 @@ class TestGetPrinterIntel:
 
     def test_hyphen_normalization(self) -> None:
         """'Kilntest-Ptfe' normalizes hyphens to underscores and finds its
-        row; a spelling whose normalised form is no key and no prefix of
+        row; a spelling whose normalized form is no key and no prefix of
         one falls back to default."""
         intel = get_printer_intel("Kilntest-Ptfe")
         assert intel.id == "kilntest_ptfe"
@@ -272,7 +272,7 @@ class TestPerCallerEntitlement:
         # The temperatures a caller could hurt a printer with are the floor.
         assert intel.materials["PLA"].hotend == 200
         assert intel.materials["PLA"].bed == 60
-        # Losing the overlay costs depth, never the catalogue.
+        # Losing the overlay costs depth, never the catalog.
         assert "kilntest_ptfe" in list_intel_profiles()
 
     def test_entitlement_is_re_asked_but_the_merge_is_not_repeated(

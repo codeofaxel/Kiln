@@ -13,7 +13,7 @@ A new one fails.
 
 Bounds: only tools every required input of which is a material are called;
 a tool that also needs a file, a printer or a number is not.  A record is
-recognised by its own field names and values together, so a reply that
+recognized by its own field names and values together, so a reply that
 renames every field is unseen.
 """
 from __future__ import annotations
@@ -155,7 +155,7 @@ def _ledger() -> dict:
     return doc.get("whole_record_doors") or {}
 
 
-def test_a_record_is_recognised_whole_and_turned_on_its_side():
+def test_a_record_is_recognized_whole_and_turned_on_its_side():
     record = {"a": 1, "b": {"c": 2.5, "d": "text"}, "e": [1, 2], "f": ""}
     assert _share(record, "petg", json.dumps({"x": record})) == 1.0
     sideways = {"a": {"petg": 1}, "c": {"petg": 2.5}, "d": {"petg": "text"}, "e": {"petg": [1, 2]}}

@@ -1,7 +1,7 @@
 """A Bambu printer declared by the name on its box reads as that model.
 
 The camera transport, the storage folder and the AMS readings compare
-against catalogue ids, so a ``printer_model`` written "Bambu Lab P2S" has
+against catalog ids, so a ``printer_model`` written "Bambu Lab P2S" has
 to read as ``bambu_p2s``, and the config resolver has to hand every reader
 the id, not the words.
 """
@@ -80,7 +80,7 @@ def _config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str) -> None
     invalidate_cache()
 
 
-def test_the_box_name_in_config_reads_as_the_catalogue_id_without_a_warning(
+def test_the_box_name_in_config_reads_as_the_catalog_id_without_a_warning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
     _config(tmp_path, monkeypatch, "Bambu Lab P2S")

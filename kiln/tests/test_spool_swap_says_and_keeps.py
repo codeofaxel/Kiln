@@ -291,7 +291,7 @@ def _real_printer(reading: dict[str, Any], files: tuple[str, ...]) -> Any:
 
 
 class TestTheChoiceLandsOnThePartsHistory:
-    def test_the_third_choice_of_a_colour_miss_carries_the_part_and_its_plastic(self, monkeypatch, tmp_path):
+    def test_the_third_choice_of_a_color_miss_carries_the_part_and_its_plastic(self, monkeypatch, tmp_path):
         from tests.test_spool_miss_says_and_offers import ORANGE, TestSliceAndPrint
 
         _served(monkeypatch, plan_line=None, rows=[{"material": "PETG", "suits": True, "why": None, "offer": True}])
@@ -314,7 +314,7 @@ class TestTheChoiceLandsOnThePartsHistory:
         model = _cube(kiln_home / "bracket.stl")
         first = _gcode(kiln_home / "bracket.gcode", "#FF0000", "PETG")
         _record_slice(None, model, first)
-        dc.record(first, dc.ShownColour("red", "#FF0000"))
+        dc.record(first, dc.ShownColor("red", "#FF0000"))
         printer = _real_printer(FOUR_PLA, (first,))
         ids = {"version_id": "v-bracket-3", "design_id": "d-bracket", "branch_id": "b-main"}
 

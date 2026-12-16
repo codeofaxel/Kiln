@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 import pytest
 
-from kiln import _pro_catalogue_bridge as catalogue
+from kiln import _pro_catalog_bridge as catalog
 from kiln import ending_question, experimental_print, outcome_courier, print_signoff, server, slicer_profiles
 from kiln.persistence import KilnDB
 from kiln.print_consent import SOURCE_ELICITED, SOURCE_WINDOW, consent_for
@@ -86,7 +86,7 @@ def served(monkeypatch):
         asked.append((printer_id, list(sizes), filament_map))
         return (None, answer["miss"]) if answer["miss"] else (dict(answer["record"]), None)
 
-    monkeypatch.setattr(catalogue, "nozzles_for_sizes", nozzles_for_sizes)
+    monkeypatch.setattr(catalog, "nozzles_for_sizes", nozzles_for_sizes)
     return asked, answer
 
 
@@ -193,7 +193,7 @@ class TestTheSliceModelDoor:
 class TestTheServedAsk:
     @pytest.fixture(autouse=True)
     def _plain_install(self, monkeypatch):
-        monkeypatch.setattr(catalogue, "available", lambda: False)
+        monkeypatch.setattr(catalog, "available", lambda: False)
 
     def test_it_asks_for_one_printer_and_its_sizes_and_returns_the_nozzle_record(self, monkeypatch):
         sent: list = []
@@ -203,7 +203,7 @@ class TestTheServedAsk:
             return {"success": True, "known": True, "slicer": {"nozzles": _SERVED}}
 
         monkeypatch.setattr(server, "_pro_api_call", wire)
-        record, miss = catalogue.nozzles_for_sizes("invented_two", [0.4, 0.6], [2, 1])
+        record, miss = catalog.nozzles_for_sizes("invented_two", [0.4, 0.6], [2, 1])
         assert miss is None and record["preset_extras"] == _SERVED["preset_extras"]
         assert sent == [
             ("get_printer_record", {"printer_model": "invented_two", "nozzle_sizes": [0.4, 0.6], "filament_map": [2, 1]})
@@ -221,7 +221,7 @@ class TestTheServedAsk:
     )
     def test_an_answer_that_is_not_a_record_is_a_miss(self, monkeypatch, answer, cause):
         monkeypatch.setattr(server, "_pro_api_call", lambda tool, **kwargs: answer)
-        record, miss = catalogue.nozzles_for_sizes("invented_two", [0.4, 0.6])
+        record, miss = catalog.nozzles_for_sizes("invented_two", [0.4, 0.6])
         assert record is None and miss.cause == cause
 
     def test_a_network_failure_is_a_miss_never_an_exception(self, monkeypatch):
@@ -229,7 +229,7 @@ class TestTheServedAsk:
             raise ConnectionResetError("gone")
 
         monkeypatch.setattr(server, "_pro_api_call", wire)
-        record, miss = catalogue.nozzles_for_sizes("invented_two", [0.4, 0.6])
+        record, miss = catalog.nozzles_for_sizes("invented_two", [0.4, 0.6])
         assert record is None and miss.cause in ("offline", "unanswered")
 
 

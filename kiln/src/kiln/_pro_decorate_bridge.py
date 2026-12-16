@@ -4,9 +4,18 @@
 Kiln's servers (kiln-pro, https://kiln3d.com) add four things to the same
 tool: a depth too shallow to show is raised, for everyone; a decoration on
 the face that sits on the bed is put in a shallow recess (Kiln Pro); a QR
-code is put on the part as one print file in two colours (raised on top:
-Kiln Pro); and a mark is set flush into the face that sits on the bed, in
-its own colour (``mode="inlay"``, on every plan, counted as a decoration).
+code is put on the part as one print file in two colors (raised on top:
+Kiln Pro); a mark is set flush into the face that sits on the bed, in
+its own color (``mode="inlay"``, on every plan, counted as a decoration);
+and words are carved in a font of the person's own, which their Kiln account
+keeps (Kiln Pro).
+A photo set flush is drawn there in plain colors (:func:`photo_to_set_flush`),
+and so is a photo asked for in colors cut in or raised (:func:`photo_in_colors`).
+A mark raised or cut in that has colors of its own gets its print file there
+(:func:`finish_in_colors`).
+A drawing (an SVG file) is read there too, on every plan: the call is
+sent whole (:func:`drawing_on_servers`), and a miss carves the drawing as
+this computer reads it.
 When a call names no style, the servers pick one for the part
 (:func:`style_for`), on every plan, and say which colors the mark prints in
 for how the part will really be printed, from what the person's own printers
@@ -38,25 +47,38 @@ LOCAL_MODULE = "kiln_pro.decoration.one_door"
 NO_QR_CODE = "QR_NOT_MADE"
 #: The code on an answer that says the servers were not reached for an inlay.
 NO_INLAY_CODE = "INLAY_NOT_MADE"
+#: The code on an answer that says the servers were not reached for words in
+#: the person's own font.
+NO_OWN_FONT_CODE = "OWN_FONT_NOT_CARVED"
 
 __all__ = [
     "LOCAL_MODULE",
     "NO_INLAY_CODE",
+    "NO_OWN_FONT_CODE",
     "NO_QR_CODE",
     "WIRE_TOOL",
     "before_carve",
     "distinct_colors",
+    "drawing",
+    "drawing_at_size",
+    "drawing_on_servers",
     "finish_carve",
+    "finish_in_colors",
     "finish_inlay",
     "inlay_missed",
     "on_servers",
+    "own_font_loan",
+    "own_font_missed",
+    "photo_in_colors",
+    "photo_to_set_flush",
+    "placed",
     "plan_includes_recess",
     "printers_colors",
     "qr_missed",
     "qr_on_part",
     "sketch_face",
     "style_for",
-    "this_printers_two_colour",
+    "this_printers_two_color",
 ]
 
 
@@ -80,6 +102,76 @@ def finish_carve(carved_path: str, recess: dict[str, Any]) -> dict[str, Any]:
     return finish(carved_path, recess)
 
 
+def photo_to_set_flush(**facts: Any) -> dict[str, Any] | None:
+    """The picture a photo is set flush as: ``content`` (a picture file in
+    plain colors) and ``done`` (what to say), or ``error`` in words;
+    ``None`` on an install where that part is not here."""
+    try:
+        from kiln_pro.decoration.one_door import photo_to_set_flush as draw
+    except ImportError:
+        return None
+    return draw(**_taken_by(draw, facts))
+
+
+def photo_in_colors(**facts: Any) -> dict[str, Any] | None:
+    """What a photo whose call names a color is cut in or raised as:
+    ``content`` (a picture file in plain colors) and ``done`` when the
+    words ask for colors, ``warnings`` when they do and it stays as it is,
+    and nothing when they do not; ``None`` on an install where that part is
+    not here (the caller then asks the servers, :func:`on_servers`)."""
+    try:
+        from kiln_pro.decoration.one_door import photo_in_colors as draw
+    except ImportError:
+        return None
+    return draw(**_taken_by(draw, facts))
+
+
+def placed(**facts: Any) -> dict[str, Any] | None:
+    """Where a mark nobody placed goes on its face and which way up, from
+    Kiln's servers: offsets and a size to carve at, a turn, what to say, or
+    ``error`` in words when it fits nowhere.  ``None`` when nothing changes,
+    and on an install where that part is not here."""
+    try:
+        from kiln_pro.decoration.one_door import placed as place
+    except ImportError:
+        return None
+    return place(**_taken_by(place, facts))
+
+
+def drawing(svg_path: str, work_dir: str, **sizes: Any) -> dict[str, Any]:
+    """The record of a drawing to carve: as Kiln's servers read it where
+    that part is here, else as this computer reads it."""
+    from kiln.image_to_surface import prepare_svg_for_emboss
+
+    info = prepare_svg_for_emboss(svg_path, work_dir, **sizes)
+    try:
+        from kiln_pro.decoration.one_door import drawing_read as read
+    except ImportError:
+        return info
+    return read(info, svg_path, **_taken_by(read, sizes))
+
+
+def drawing_at_size(content_info: dict[str, Any], width_mm: float, height_mm: float) -> dict[str, Any]:
+    """*content_info* for the box the drawing is carved into; unchanged
+    where the servers' reading is not here."""
+    try:
+        from kiln_pro.decoration.one_door import drawing_read_at_size as read
+    except ImportError:
+        return content_info
+    return read(content_info, width_mm, height_mm)
+
+
+def drawing_on_servers(arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, Any]:
+    """A call that carves a drawing, run on Kiln's servers: ``(answer,
+    None)``, or ``(None, miss)`` saying why not.  ``(None, None)`` where the
+    servers' reading is in this process, and the call runs here."""
+    try:
+        from kiln_pro.decoration.one_door import drawing_read  # noqa: F401
+    except ImportError:
+        return on_servers(arguments)
+    return None, None
+
+
 def qr_on_part(**asked: Any) -> dict[str, Any] | None:
     """The QR code for a part, or ``None`` on an install where the QR maker
     is not here (the caller then asks the servers, :func:`on_servers`)."""
@@ -92,10 +184,23 @@ def qr_on_part(**asked: Any) -> dict[str, Any] | None:
 
 def finish_inlay(**asked: Any) -> dict[str, Any] | None:
     """The carved part and the piece that fills its carve, as one print file
-    in two colours, or ``None`` on an install where that part is not here
+    in two colors, or ``None`` on an install where that part is not here
     (the caller asked the servers before carving, :func:`on_servers`)."""
     try:
         from kiln_pro.decoration.one_door import finish_inlay as finish
+    except ImportError:
+        return None
+    return finish(**_taken_by(finish, asked))
+
+
+def finish_in_colors(**asked: Any) -> dict[str, Any] | None:
+    """What a mark raised or cut in adds to its reply when it has colors of
+    its own: each key of the answer goes on the reply as it is (a print
+    file with a piece per color, and how to print it), and a key answered
+    with nothing comes off the reply.  ``None`` when there is nothing to
+    add, and on an install where that part is not here."""
+    try:
+        from kiln_pro.decoration.one_door import finish_in_colors as finish
     except ImportError:
         return None
     return finish(**_taken_by(finish, asked))
@@ -135,7 +240,7 @@ def printers_colors(colors: list[str] | None = None, material: str | None = None
     """The printers this call is about, each as read: what multi-material
     unit it has and the color in each loaded slot, and for *colors*
     whether each is loaded there, a spool on record, or neither
-    (:func:`kiln.colour_availability.colour_availability`).
+    (:func:`kiln.color_availability.color_availability`).
 
     On Kiln's servers these are what the caller's own install read and
     sent with the call (:mod:`kiln.callers_printers`); anywhere else this
@@ -159,11 +264,11 @@ def printers_colors(colors: list[str] | None = None, material: str | None = None
                 return None
             from kiln import served_steps
 
-            asked = {"colours": list(colors or []), "material": material}
+            asked = {"colours": list(colors or []), "material": material}  # spelling-ok: wire key
             read, refusal = served_steps.read_first(
                 WIRE_TOOL,
                 [{"kind": "printer_facts", "want": ["every_loaded_spools"],
-                  "colours_from": "colours", "material_from": "material"}],
+                  "colours_from": "colours", "material_from": "material"}],  # spelling-ok: wire key
                 printer_name="",
                 call=asked,
             )
@@ -191,7 +296,7 @@ def _printer_colors(fact: dict[str, Any]) -> dict[str, Any] | None:
             "color": f"#{slot.hex6}" if slot.hex6 else None,
             "material": None if slot.material in ("", "UNKNOWN") else slot.material,
         })
-    availability = fact.get("colour_availability")
+    availability = fact.get("colour_availability")  # spelling-ok: wire key
     return {
         "name": str(fact.get("name") or ""),
         "model": str(fact.get("model") or ""),
@@ -204,7 +309,7 @@ def _printer_colors(fact: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def this_printers_two_colour() -> str:
+def this_printers_two_color() -> str:
     """Whether the printer this call is about prints two colors in one
     print, from what is loaded on it: ``"yes"`` with two different colors
     loaded, ``"no"`` with no unit or fewer than two, ``"unknown"`` when it
@@ -232,7 +337,7 @@ def distinct_colors(codes: list[str]) -> list[str]:
     (:data:`kiln.ams_routing.MATCH_DELTA_E` apart or closer) kept once, in
     order."""
     from kiln.ams_routing import MATCH_DELTA_E
-    from kiln.colour_distance import delta_e_76, hex_to_lab, normalize_hex
+    from kiln.color_distance import delta_e_76, hex_to_lab, normalize_hex
 
     kept: list[str] = []
     for raw in codes:
@@ -250,6 +355,19 @@ def sketch_face(model_path: str, face: str) -> dict[str, Any] | None:
     except ImportError:
         return None
     return resolve(model_path, face)
+
+
+def own_font_loan(font_id: str, words: str) -> tuple[dict[str, Any] | None, Any] | None:
+    """``(refusal, carve)`` for carving *words* in the person's own font
+    *font_id*: a refusal in words, or ``carve(call)``, which carves the call
+    as it was made in that font and answers as this tool does.  ``None`` on
+    an install where fonts are not kept: there Kiln's servers carve the
+    words."""
+    try:
+        from kiln_pro.decoration.own_fonts import loan_for_carve
+    except ImportError:
+        return None
+    return loan_for_carve(font_id, words)
 
 
 def plan_includes_recess() -> bool:
@@ -292,12 +410,24 @@ def qr_missed(miss: Any, model_name: str, *, face: str = "top") -> dict[str, Any
 
 
 def inlay_missed(miss: Any, model_name: str) -> dict[str, Any]:
-    """The answer for a flush colour inlay the servers did not make, in words."""
+    """The answer for a flush color inlay the servers did not make, in words."""
     return _missed(
         miss, model_name,
         on_the_line="Kiln sets a mark flush into a part, in its own color, on its servers",
         cannot=f"set the mark into {model_name}",
         code=NO_INLAY_CODE,
+    )
+
+
+def own_font_missed(miss: Any, model_name: str) -> dict[str, Any]:
+    """The answer for words in the person's own font the servers did not
+    carve, in words.  Nothing is carved in another font in their place."""
+    return _missed(
+        miss, model_name,
+        on_the_line="Kiln keeps your own fonts in your Kiln account and carves with them on its servers, with Kiln Pro",
+        cannot=f"carve the words into {model_name} in your font",
+        code=NO_OWN_FONT_CODE,
+        plan="pro",
     )
 
 

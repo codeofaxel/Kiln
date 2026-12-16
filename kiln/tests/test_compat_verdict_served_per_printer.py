@@ -1,9 +1,9 @@
-"""Which materials a catalogued printer runs reaches a plain install, one
+"""Which materials a cataloged printer runs reaches a plain install, one
 printer at a time.
 
 The bundled compatibility file is the generic ``default`` row alone; a
-catalogued printer's own verdicts are its catalogue record's
-``compat`` block, fetched through ``kiln._pro_catalogue_bridge`` the first
+cataloged printer's own verdicts are its catalog record's
+``compat`` block, fetched through ``kiln._pro_catalog_bridge`` the first
 time the printer is asked about and kept on this computer for a week.  These
 tests run as an install without kiln-pro: the record arrives through the
 served door (``kiln.server._pro_api_call``, stubbed here) and the bridge's own
@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from kiln import _pro_catalogue_bridge as bridge
+from kiln import _pro_catalog_bridge as bridge
 from kiln import design_intelligence as di
 from kiln import printer_intelligence as pi
 from kiln import safety_profiles as sp
@@ -91,7 +91,7 @@ def plain_install(monkeypatch, tmp_path):
     """No kiln-pro on this computer, nothing kept yet, and the bridge's own
     served door in place.  Yields the list the stubbed request appends each
     printer-record ask to; the test sets what the request does."""
-    # Every kiln-pro module unimportable, submodules a neighbour test loaded
+    # Every kiln-pro module unimportable, submodules a neighbor test loaded
     # included: an import of one already in ``sys.modules`` would succeed.
     for name in [n for n in sys.modules if n == "kiln_pro" or n.startswith("kiln_pro.")] + ["kiln_pro"]:
         monkeypatch.setitem(sys.modules, name, None)

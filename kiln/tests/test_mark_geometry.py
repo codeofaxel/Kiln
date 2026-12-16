@@ -653,7 +653,7 @@ class TestRasterTrace:
         )
         m = trace_image_to_mark(p)
         assert m is not None
-        # Add a second anchor so the mark isn't recentred onto itself.
+        # Add a second anchor so the mark isn't recentered onto itself.
         p2 = _write_png(
             tmp_path,
             "corner2.png",
@@ -919,7 +919,7 @@ class TestWhiteInkTransparency:
         dark = trace_image_to_mark(self._logo(tmp_path, (0, 0, 0, 255)))
         assert white is not None and not white.is_empty
         assert dark is not None and not dark.is_empty
-        # Same alpha coverage -> same traced geometry, whatever the colour.
+        # Same alpha coverage -> same traced geometry, whatever the color.
         assert white.width == pytest.approx(dark.width, rel=0.02)
         assert white.height == pytest.approx(dark.height, rel=0.02)
         assert sum(len(g) for g in white.groups) == sum(

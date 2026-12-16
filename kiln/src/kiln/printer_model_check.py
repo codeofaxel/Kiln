@@ -5,7 +5,7 @@ Two answers: the model declared at setup
 model the printer reports about itself
 (:meth:`kiln.printers.base.PrinterAdapter.get_printer_info`: a Bambu Lab
 serial number or firmware name, Prusa Link's printer type, an Elegoo's
-machine name, a Marlin board's ``M115``).  When both name catalogue rows and
+machine name, a Marlin board's ``M115``).  When both name catalog rows and
 the rows differ, one of them is wrong.  When either cannot say, nothing is
 claimed: ``unchecked`` is never ``match``.
 
@@ -21,7 +21,7 @@ before a filament change) is held to more: it is planned for the model the
 printer was set up as, so it is refused while the printer names another
 (:func:`move_refusal`).  Only a printer whose report is read off its own
 serial number or firmware name is held to this, and only when both models
-are in the catalogue; stopping, pausing, cancelling and status never ask.
+are in the catalog; stopping, pausing, cancelling and status never ask.
 
 The printer's owner can settle a disagreement the other way, for that one
 machine: they say it is the model it was set up as, or that an upgrade its
@@ -115,9 +115,9 @@ class ModelCheck:
     :param status: ``"match"``, ``"differs"``, or ``"unchecked"`` (*why*
         says which side could not answer).
     :param declared: The model as the owner declared it.
-    :param declared_row: The catalogue row the declaration names, or
+    :param declared_row: The catalog row the declaration names, or
         ``None`` for a printer Kiln has no record for.
-    :param reported_row: The catalogue row the printer's own report names.
+    :param reported_row: The catalog row the printer's own report names.
     :param reported_raw: What the printer actually said, before mapping.
     """
 
@@ -131,7 +131,7 @@ class ModelCheck:
     @property
     def declared_name(self) -> str:
         """The declared model as a person reads it: the row's own name, or
-        the model as typed for a printer outside the catalogue."""
+        the model as typed for a printer outside the catalog."""
         return f"the {_display(self.declared_row)}" if self.declared_row else repr(self.declared)
 
     @property
@@ -159,11 +159,11 @@ class ModelCheck:
         if self.status != "differs":
             return ""
         if self.declared_row is None:
-            # A printer outside the catalogue may run on its owner's own bed
+            # A printer outside the catalog may run on its owner's own bed
             # and limits, so nothing here says which limits it is held to.
             return (
                 f"This printer reports itself as {self.reported_name}, and it was set up as "
-                f"{self.declared_name}, which is not in Kiln's catalogue.  If it is {self.reported_name}, "
+                f"{self.declared_name}, which is not in Kiln's catalog.  If it is {self.reported_name}, "
                 f"set it with {self.fix(printer_name)} and Kiln works to that printer's limits; until "
                 f"then Kiln will not start a part too big for {self.reported_name}'s bed."
             )
@@ -186,7 +186,7 @@ class ModelCheck:
 
 
 def _display(row: str | None) -> str:
-    """The row's own name as the catalogue writes it, else the row id."""
+    """The row's own name as the catalog writes it, else the row id."""
     try:
         from kiln.printers.bed_fit import _load_printer_intelligence
 
@@ -199,13 +199,13 @@ def _display(row: str | None) -> str:
 
 
 def _row(spelling: str | None) -> str | None:
-    """The catalogue row *spelling* names, by the resolver every door reads."""
+    """The catalog row *spelling* names, by the resolver every door reads."""
     if not spelling:
         return None
     from kiln.catalog_keys import resolve_printer_key
-    from kiln.motion_facts import catalogue_keys
+    from kiln.motion_facts import catalog_keys
 
-    return resolve_printer_key(spelling, catalogue_keys())
+    return resolve_printer_key(spelling, catalog_keys())
 
 
 def check_printer_model(adapter: Any, *, declared: str | None = None) -> ModelCheck:
@@ -214,7 +214,7 @@ def check_printer_model(adapter: Any, *, declared: str | None = None) -> ModelCh
     *declared* stands in for the adapter's declaration when a door is about
     to change it (the model being set is what the printer is compared
     with).  ``unchecked`` whenever nobody declared a model, the printer
-    reports nothing, or its report names no catalogue row.  Costs at most
+    reports nothing, or its report names no catalog row.  Costs at most
     the one bounded read ``get_printer_info`` makes.  Never raises.
     """
     try:
@@ -226,7 +226,7 @@ def check_printer_model(adapter: Any, *, declared: str | None = None) -> ModelCh
         reported_raw = getattr(info, "raw_model", None) or getattr(info, "model", None)
         reported_row = _row(getattr(info, "model", None))
         if reported_row is None:
-            why = "the printer reports no model" if info is None else "its report names no catalogue row"
+            why = "the printer reports no model" if info is None else "its report names no catalog row"
             return ModelCheck("unchecked", declared=said, reported_raw=reported_raw, why=why)
         declared_row = _row(said)
         status = "match" if declared_row == reported_row else "differs"
@@ -294,11 +294,11 @@ def _serial_of(adapter: Any) -> str:
 
 
 def reported_row(adapter: Any) -> str | None:
-    """The catalogue model *adapter*'s machine names itself, from the report a move is held to, or ``None``.
+    """The catalog model *adapter*'s machine names itself, from the report a move is held to, or ``None``.
 
     Read the way :func:`move_refusal` reads it: only on a backend whose
     report comes off the machine's own serial number or firmware name, and
-    only when that report names one catalogue model.  Never raises.
+    only when that report names one catalog model.  Never raises.
     """
     if not getattr(adapter, "_MODEL_REPORT_HOLDS_MOVES", False):
         return None
@@ -373,9 +373,9 @@ def move_refusal(adapter: Any) -> str | None:
 
     A refusal needs proof: the adapter reads its report off the machine's own
     serial number or firmware name, that report and the model its moves are
-    planned for (its ``printer_model``) each name a catalogue row, and the
+    planned for (its ``printer_model``) each name a catalog row, and the
     two rows differ.  No model set up, no report, a report or a model the
-    catalogue has no row for, and a disagreement its owner has settled for
+    catalog has no row for, and a disagreement its owner has settled for
     this machine (:func:`owner_statement`) are all ``None``.  Never raises.
     """
     try:

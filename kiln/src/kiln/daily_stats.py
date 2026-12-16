@@ -135,7 +135,7 @@ TOOL_EVENT_MAP: dict[str, str] = {
             "decorate_during_print", "decorate_during_print_fleet",
             "deboss_during_print", "iterate_decoration",
             "auto_multicolor_from_texture",
-            # Colouring a part: each changes the colours it prints in.
+            # Coloring a part: each changes the colors it prints in.
             "auto_color_by_height", "auto_color_by_region",
             "paint_decoration_faces",
         ),
@@ -151,7 +151,7 @@ def _result_payload(result: Any) -> dict | None:
 
     The result arrives in whatever shape the MCP layer produced: the raw
     dict, an ``(unstructured, structured)`` tuple, or a list of content
-    blocks whose first block's text is the JSON-serialised dict.
+    blocks whose first block's text is the JSON-serialized dict.
     """
     try:
         if isinstance(result, dict):
@@ -893,7 +893,7 @@ def _record_name_count(
 def record_tier_denial(tool_name: str) -> None:
     """Increment the TIER_REQUIRED denial counter for ``tool_name``.
 
-    Called from every path that refuses a caller for their licence tier:
+    Called from every path that refuses a caller for their license tier:
     :func:`requires_tier` here and in kiln-pro, and kiln-pro's inline
     ``check_pro`` / ``check_business`` / ``check_enterprise`` gates.
     Counts which plan-gated tools callers reach for.
@@ -1031,7 +1031,7 @@ def record_limits_nudge_offer(stage: str, printer_model: str, *, leads_to_signin
     ``leads_to_signin=False`` counts the nudge and leaves no marker: the
     sentence asked for no sign-in, so a sign-in after it is not its doing.
 
-    ``stage`` is ``offered_limits`` (a catalogued printer the install is
+    ``stage`` is ``offered_limits`` (a cataloged printer the install is
     signed out for) or ``offered_limits_unknown`` (a printer Kiln has no row
     for); any other word is dropped.  ``printer_model`` is the spelling the
     printer was set up under -- a model name, never a serial or an address --
@@ -1040,7 +1040,7 @@ def record_limits_nudge_offer(stage: str, printer_model: str, *, leads_to_signin
 
     The marker is written only where the nudge is shown: an install without
     kiln-pro, signed out.  The hosted server never shows it (kiln-pro's own
-    catalogue answers there, in-process) and never records anything
+    catalog answers there, in-process) and never records anything
     (:func:`_recording_suppressed`), so no marker is written on a machine
     that serves more than one person.  Never raises: a marker that cannot
     be written costs one uncounted conversion, never a printer's setup.
@@ -1277,7 +1277,7 @@ def record_multi_material_seen(kind: str) -> None:
     minus ``unknown`` (a failed read proves nothing); ``none`` IS recorded
     because it is the denominator — "we looked at N Klipper printers and
     M carried an MMU" is the number that decides whether lane routing is
-    ever worth building.  A kind name, never a gate map or a colour.
+    ever worth building.  A kind name, never a gate map or a color.
     Silent by contract.
     """
     _record_name_count("multi_material_seen", kind)
@@ -1306,7 +1306,7 @@ def video_model_token(raw: object) -> str:
     The config-declared model is free text ("Centauri Carbon 2 Combo"); the key
     needs a token.  Lowercased, every run of other characters folded to one
     underscore, capped at 48.  Nothing is mapped or guessed — a model the
-    catalogue spells differently stays spelled the owner's way.
+    catalog spells differently stays spelled the owner's way.
     """
     if not isinstance(raw, str):
         return "unknown"
@@ -1369,7 +1369,7 @@ def record_motion_refusal(model: object, code: str, reason: str) -> None:
     person saw (``PRINTER_MODEL_REQUIRED``, ``PLATE_CLEAR_REQUIRED``,
     ``PRINTER_MODEL_DISAGREES``);
     ``reason`` says why -- ``undeclared`` (no model set), ``unknown_key``
-    (a model the catalogue does not know), ``unknown_method`` (a blank
+    (a model the catalog does not know), ``unknown_method`` (a blank
     Z-home cell decided it), ``on_plate`` (the vendor's own descent),
     ``plate_occupied`` (a sideways move over a part the plate record
     holds) or ``another_model`` (the printer reports itself as another

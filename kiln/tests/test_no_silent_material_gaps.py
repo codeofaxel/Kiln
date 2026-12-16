@@ -1,4 +1,4 @@
-"""No catalogue material may be met with silence, on any intelligence surface.
+"""No catalog material may be met with silence, on any intelligence surface.
 
 This is the universal version of a bug this repo has now shipped three times,
 in three different tables, each time the same shape:
@@ -17,7 +17,7 @@ surface that is the worst possible failure: silence is indistinguishable from
 an all-clear, and it is reached by doing nothing at all.
 
 So this file asserts the one property that makes the whole class impossible:
-EVERY material in the catalogue gets a real answer from EVERY per-material
+EVERY material in the catalog gets a real answer from EVERY per-material
 intelligence surface. An answer may be a value, or it may be an explicit,
 reasoned refusal ("this model does not describe an elastomer", "nobody has
 characterised this material") — both are answers. Returning ``None`` or ``{}``
@@ -48,10 +48,10 @@ def _materials() -> list[str]:
 MATERIALS = _materials()
 
 
-def test_the_catalogue_is_not_empty():
+def test_the_catalog_is_not_empty():
     """Guard the guard: an empty roster would make every test below vacuous."""
     assert len(MATERIALS) >= 38, (
-        f"only {len(MATERIALS)} materials found — if the catalogue really "
+        f"only {len(MATERIALS)} materials found — if the catalog really "
         "shrank, update this floor deliberately; otherwise the loader is broken "
         "and every per-material test in this file is silently passing on nothing"
     )
@@ -106,7 +106,7 @@ def test_load_tool_never_advertises_a_stale_material_list():
         f"only-in-table={sorted(actual - advertised)}"
     )
     assert advertised >= set(MATERIALS), (
-        "every catalogue material must be answerable by the load lookup: "
+        "every catalog material must be answerable by the load lookup: "
         f"missing {sorted(set(MATERIALS) - advertised)}"
     )
 

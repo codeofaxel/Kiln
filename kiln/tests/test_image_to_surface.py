@@ -465,7 +465,7 @@ class TestAlphaFlattening:
             "the white mark vanished — the alpha-as-ink fallback is gone"
         )
 
-    def test_flat_grey_mark_on_transparency_carves_at_full_depth(self, tmp_path):
+    def test_flat_gray_mark_on_transparency_carves_at_full_depth(self, tmp_path):
         """A mark's color is identity, not depth: flat artwork on a
         transparent surround carves at the full requested depth."""
         from PIL import Image, ImageDraw
@@ -481,7 +481,7 @@ class TestAlphaFlattening:
 
         rows, w, h = _load_image_as_grayscale(str(p))
         assert rows[0][0] == 255
-        assert rows[30][30] == 0, "a grey mark must carve like a black one"
+        assert rows[30][30] == 0, "a gray mark must carve like a black one"
 
     @staticmethod
     def _two_tone_logo():
@@ -779,9 +779,9 @@ class TestToneDecisionReadsTheInterior:
         d.rectangle([20, 60, 40, 140], fill=255)
         d.line([60, 140, 140, 60], fill=255, width=14)
         alpha = alpha.filter(ImageFilter.GaussianBlur(2.5))
-        # colour = white * alpha  (bleeds to black where alpha thins)
-        colour = alpha.point(lambda a: a)
-        img = Image.merge("RGBA", (colour, colour, colour, alpha))
+        # color = white * alpha  (bleeds to black where alpha thins)
+        color = alpha.point(lambda a: a)
+        img = Image.merge("RGBA", (color, color, color, alpha))
         img.save(path)
 
     def test_bleeding_edges_do_not_turn_a_logo_into_a_photo(self, tmp_path):

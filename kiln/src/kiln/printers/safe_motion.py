@@ -376,7 +376,7 @@ def regions_not_cleared_at(
 
 
 # ---------------------------------------------------------------------------
-# Homing behaviour (per-machine, not per-family)
+# Homing behavior (per-machine, not per-family)
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -438,7 +438,7 @@ def _resolve_bed_rect(
     printer_id: str | None,
     bed_rect: tuple[float, float, float, float] | None,
 ) -> tuple[float, float, float, float] | None:
-    """The planning rectangle: explicit override first, then catalogue."""
+    """The planning rectangle: explicit override first, then catalog."""
     if bed_rect is not None:
         return bed_rect
     from kiln.printers import bed_fit
@@ -450,7 +450,7 @@ def _resolve_bed_rect(
 
 
 def analyze_homing_config(config: dict | None) -> HomingBehavior:
-    """Derive homing behaviour from a parsed Klipper config."""
+    """Derive homing behavior from a parsed Klipper config."""
     if not isinstance(config, dict):
         return HomingBehavior()
 
@@ -888,7 +888,7 @@ def build_resume_preamble(
     retract_mm: float = 2.0,
     header_comment: str | None = None,
 ) -> list[str]:
-    """The generalised resume preamble: heat -> lift -> home X/Y -> wait for temps -> travel to safe Z above the resume layer -> prime."""
+    """The generalized resume preamble: heat -> lift -> home X/Y -> wait for temps -> travel to safe Z above the resume layer -> prime."""
     commands: list[str] = []
     if header_comment:
         commands.append(f"; {header_comment}")
@@ -943,7 +943,7 @@ def build_quiet_start_preamble(
     lines = [
         f"M140 S{int(bed_temp)}  ; bed target, no wait: nothing moves yet",
         f"M104 S{int(hotend_temp)}  ; hotend target, no wait",
-        "G21  ; millimetres",
+        "G21  ; millimeters",
         "G90  ; absolute positioning: the lift below is a height, not a distance",
         "M83  ; relative extrusion, as the body was sliced",
         f"G1 Z{clear_z_mm:.2f} F{_LIFT_FEEDRATE}  ; clear of everything on the plate, wherever the head rests",

@@ -71,7 +71,7 @@ class TestTokenRejections:
         assert not ok
 
     def test_file_hash_mismatch_rejected(self, gate, sample_file, tmp_path):
-        """A token for fileA must NOT authorise printing fileB."""
+        """A token for fileA must NOT authorize printing fileB."""
         t = gate.issue(str(sample_file))
         other = tmp_path / "different.gcode"
         other.write_text("totally different contents")
@@ -175,7 +175,7 @@ class TestFilenameKeyValidation:
         t = gate.issue(str(sample_file))
         # ``coaster.3mf`` does not exist at this cwd.  If the gate
         # treats it as a path it will hash_file() -> NO_FILE: sentinel
-        # and reject.  Correct behaviour: take the filename-key path.
+        # and reject.  Correct behavior: take the filename-key path.
         ok, reason = gate.validate(t.token, "coaster.3mf")
         # Should reject with filename_mismatch, NOT hash_mismatch or
         # NO_FILE-comparison artefacts.

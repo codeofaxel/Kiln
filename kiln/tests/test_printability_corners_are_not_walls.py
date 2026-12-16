@@ -46,10 +46,10 @@ def _prism(outline, z0: float, z1: float, *, max_edge: float = 0.3):
     ring = np.asarray(ring)
     layers = max(1, int(np.ceil((z1 - z0) / max_edge)))
     m = len(ring)
-    centre = ring.mean(axis=0)
+    center = ring.mean(axis=0)
     verts = np.vstack(
         [np.c_[ring, np.full(m, z)] for z in np.linspace(z0, z1, layers + 1)]
-        + [np.array([[centre[0], centre[1], z0], [centre[0], centre[1], z1]])]
+        + [np.array([[center[0], center[1], z0], [center[0], center[1], z1]])]
     )
     bottom, top = len(verts) - 2, len(verts) - 1
     faces = []

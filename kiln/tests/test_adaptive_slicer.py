@@ -683,7 +683,7 @@ class TestEveryPlanIsBounded:
             slicer.generate_plan([], profile, model_height_mm=tallest + 1.0)
         assert slicer.generate_plan([], profile, model_height_mm=tallest).total_layers > 0
 
-    def test_the_tallest_height_is_the_catalogues_own(self):
+    def test_the_tallest_height_is_the_catalogs_own(self):
         from kiln.adaptive_slicer import max_build_height_mm
         from kiln.printer_intelligence import _read_public_json
 

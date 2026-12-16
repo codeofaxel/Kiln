@@ -91,7 +91,7 @@ class TestVolumetricSpeedIsStated:
         which PrusaSlicer reads as max_volumetric_speed and Orca only has a
         filament key for.
 
-        The ceiling is the printer's catalogue record, which public CI does
+        The ceiling is the printer's catalog record, which public CI does
         not hold, so it is stated here through the one door for printer
         limits -- a synthetic number, never the A1's -- and followed from
         the safety profile through the bundled slicer profile to Orca's key.
@@ -137,9 +137,9 @@ class TestTheScreenShowsTheSlicersEstimate:
 
     def _est(self, tmp_path, header: str, monkeypatch) -> int:
         _reset_cache()
-        # The end template reads the model's bed centre from its catalogue
+        # The end template reads the model's bed center from its catalog
         # record, which public CI does not hold; the estimate under test does
-        # not depend on where the head parks.  A synthetic centre.
+        # not depend on where the head parks.  A synthetic center.
         monkeypatch.setattr("kiln.printers.bambu_3mf._bed_center", lambda printer_model: (100.0, 100.0))
         try:
             result = build_bambu_3mf(
@@ -188,7 +188,7 @@ def _cube_stl(path: Path, size: float = 30.0) -> str:
 
 
 @pytest.mark.skipif(not _installed(_ORCA), reason="OrcaSlicer not installed")
-class TestRealSlicerHonoursTheProfileSpeeds:
+class TestRealSlicerHonorsTheProfileSpeeds:
     """Slices the same cube twice — as Kiln emits presets, and with the
     flow key stripped back out — and compares what Orca says it costs.
 

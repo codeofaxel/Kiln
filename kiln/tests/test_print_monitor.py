@@ -1,11 +1,11 @@
 """Tests for kiln.print_monitor — first-layer monitoring system.
 
 Coverage areas:
-- MonitorPolicy defaults, serialisation, from_dict round-trip
-- MonitorResult defaults and serialisation
+- MonitorPolicy defaults, serialization, from_dict round-trip
+- MonitorResult defaults and serialization
 - analyze_snapshot_basic heuristic checks (JPEG validation, brightness, variance)
 - FirstLayerMonitor — camera gating, state transitions, snapshot capture,
-  event publishing, policy customisation, error handling
+  event publishing, policy customization, error handling
 - load_monitor_policy — env var overrides, config file loading, defaults
 - Autonomy integration — require_first_layer_check constraint
 """
@@ -77,7 +77,7 @@ def _make_mock_adapter(
 
 
 class TestMonitorPolicy:
-    """MonitorPolicy dataclass defaults, serialisation, and from_dict."""
+    """MonitorPolicy dataclass defaults, serialization, and from_dict."""
 
     def test_default_values(self) -> None:
         p = MonitorPolicy()
@@ -171,7 +171,7 @@ class TestMonitorPolicy:
 
 
 class TestMonitorResult:
-    """MonitorResult defaults and serialisation."""
+    """MonitorResult defaults and serialization."""
 
     def test_default_values(self) -> None:
         r = MonitorResult(success=True, outcome="passed")
@@ -481,7 +481,7 @@ class TestFirstLayerMonitor:
         The first-layer monitor is a system actor capturing frames, so its
         events share the same type as the background watcher's.  Payload
         includes the JPEG bytes forwarded from the snap dict so downstream
-        detectors / corpus recorders can analyse without re-fetching.
+        detectors / corpus recorders can analyze without re-fetching.
         """
 
         jpeg_data = _make_jpeg(bytes(range(256)) * 2)

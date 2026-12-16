@@ -1,15 +1,15 @@
 """A 3MF that sits off the bed is moved onto it before slicing, like an STL.
 
-CAD programs and mesh tools export a 3MF with the part centred on the
+CAD programs and mesh tools export a 3MF with the part centered on the
 origin, so half of it lies at negative coordinates and below the plate.
 With ``auto_center`` on (the default) the slice gate moves such a 3MF onto
-the bed in a copy, by its build-item transforms, so its parts, colours and
+the bed in a copy, by its build-item transforms, so its parts, colors and
 settings are untouched, exactly as it moves an STL.  A format Kiln does not
 move is refused with a sentence that says what does work, and never offers
 ``auto_center``, which is already on.
 
 The bed is a stated one (bed_fit's own table of stated volumes), so the
-gate needs no catalogue record.
+gate needs no catalog record.
 """
 
 from __future__ import annotations
@@ -35,8 +35,8 @@ def _a_stated_bed(monkeypatch):
     monkeypatch.setitem(bed_fit._BUILD_VOLUME_OVERRIDES, _PRINTER, _BED)
 
 
-def _origin_centred(path: Path) -> str:
-    """A 20 x 20 x 30 mm cylinder centred on the origin, as exporters write it."""
+def _origin_centered(path: Path) -> str:
+    """A 20 x 20 x 30 mm cylinder centered on the origin, as exporters write it."""
     trimesh.creation.cylinder(radius=10, height=30).export(str(path))
     return str(path)
 
@@ -47,8 +47,8 @@ def _gate(path: str, auto_center: bool = True):
     return _apply_bed_fit_gate(path, _PRINTER, auto_center)
 
 
-def test_an_origin_centred_3mf_is_sliced_from_a_copy_on_the_bed(tmp_path: Path) -> None:
-    src = _origin_centred(tmp_path / "part.3mf")
+def test_an_origin_centered_3mf_is_sliced_from_a_copy_on_the_bed(tmp_path: Path) -> None:
+    src = _origin_centered(tmp_path / "part.3mf")
     before = Path(src).read_bytes()
     assert bed_fit.validate_mesh_for_printer(src, _PRINTER)["error_code"] == "OFF_BED_GEOMETRY"
 
@@ -59,7 +59,7 @@ def test_an_origin_centred_3mf_is_sliced_from_a_copy_on_the_bed(tmp_path: Path) 
     assert fit["auto_centered"] is True
     assert fit["approval_carries"] is False
     box = bed_fit.compute_mesh_bbox(sliced)
-    # Centred on the bed, standing on the plate, the same size as before.
+    # Centered on the bed, standing on the plate, the same size as before.
     assert (box["x_min"] + box["x_max"]) / 2 == pytest.approx(_BED[0] / 2, abs=0.01)
     assert (box["y_min"] + box["y_max"]) / 2 == pytest.approx(_BED[1] / 2, abs=0.01)
     assert box["z_min"] == pytest.approx(0.0, abs=0.01)
@@ -69,7 +69,7 @@ def test_an_origin_centred_3mf_is_sliced_from_a_copy_on_the_bed(tmp_path: Path) 
 
 
 def test_the_copy_changes_nothing_but_where_the_build_stands(tmp_path: Path) -> None:
-    src = _origin_centred(tmp_path / "part.3mf")
+    src = _origin_centered(tmp_path / "part.3mf")
     sliced, refusal, _fit = _gate(src)
     assert refusal is None and sliced != src
     with zipfile.ZipFile(src) as a, zipfile.ZipFile(sliced) as b:
@@ -83,14 +83,14 @@ def test_the_copy_changes_nothing_but_where_the_build_stands(tmp_path: Path) -> 
 
 
 def test_with_auto_center_off_it_is_still_refused(tmp_path: Path) -> None:
-    src = _origin_centred(tmp_path / "part.3mf")
+    src = _origin_centered(tmp_path / "part.3mf")
     sliced, refusal, _fit = _gate(src, auto_center=False)
     assert sliced == src
     assert refusal is not None and refusal["error_code"] == "OFF_BED_GEOMETRY"
 
 
 def test_a_format_kiln_does_not_move_says_what_does_work(tmp_path: Path) -> None:
-    src = _origin_centred(tmp_path / "part.obj")
+    src = _origin_centered(tmp_path / "part.obj")
     sliced, refusal, _fit = _gate(src)
     assert sliced == src
     assert refusal is not None and refusal["error_code"] == "OFF_BED_GEOMETRY"
@@ -124,7 +124,7 @@ def test_the_slice_model_tool_slices_it(tmp_path: Path) -> None:
             return decorator
 
     _SlicerToolsPlugin().register(_FakeMcp())
-    src = _origin_centred(tmp_path / "part.3mf")
+    src = _origin_centered(tmp_path / "part.3mf")
     with patch("kiln.server._check_auth", return_value=None):
         result = tools["slice_model"](
             input_path=src, output_dir=str(tmp_path / "out"), printer_id=_PRINTER,

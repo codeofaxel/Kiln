@@ -779,7 +779,7 @@ class _PrintWatcher:
                                     # grow linearly.
                                     #
                                     # The correct pattern: subscribe,
-                                    # analyse / hash / compare in memory,
+                                    # analyze / hash / compare in memory,
                                     # and only persist on a DERIVED
                                     # signal (e.g. publish a VISION_ALERT
                                     # and have a downstream recorder
@@ -1353,7 +1353,7 @@ class _MonitoringToolsPlugin:
                 watch_id: The watcher ID returned by ``watch_print``.
                 block_until_event: If True, block until a matching event
                     arrives on the event bus or ``timeout`` is reached.
-                    Default False (return immediately, current behaviour).
+                    Default False (return immediately, current behavior).
                 timeout: Maximum seconds to block when
                     ``block_until_event=True``.  Default 60.  MCP clients
                     should set their tool-call timeout comfortably above

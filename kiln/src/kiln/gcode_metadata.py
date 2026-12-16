@@ -294,13 +294,13 @@ _RE_S_PARAM = re.compile(r"[Ss]\s*(\d+\.?\d*)")
 
 
 # ---------------------------------------------------------------------------
-# Material normalisation
+# Material normalization
 # ---------------------------------------------------------------------------
 
 
 def _normalize_material(raw: str) -> str:
-    """Normalise a material name: uppercase, stripped, common aliases unified."""
-    normalised = raw.strip().upper()
+    """Normalize a material name: uppercase, stripped, common aliases unified."""
+    normalized = raw.strip().upper()
     # Unify common aliases
     _ALIASES: dict[str, str] = {
         "POLYLACTIC ACID": "PLA",
@@ -308,7 +308,7 @@ def _normalize_material(raw: str) -> str:
         "ACRYLONITRILE BUTADIENE STYRENE": "ABS",
         "THERMOPLASTIC POLYURETHANE": "TPU",
     }
-    return _ALIASES.get(normalised, normalised)
+    return _ALIASES.get(normalized, normalized)
 
 
 # ---------------------------------------------------------------------------

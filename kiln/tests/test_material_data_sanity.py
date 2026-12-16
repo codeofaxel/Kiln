@@ -472,7 +472,7 @@ def compat_data(printer_intel) -> dict:
     it, MERGED with the kiln-pro overlay's notes.
 
     The bundled file holds only the generic ``default`` row; a printer's
-    row is its catalogue record's ``compat`` block, fetched
+    row is its catalog record's ``compat`` block, fetched
     one printer at a time, so the matrix is read through
     ``check_printer_material_compatibility`` for each roster id (a row only
     where the printer answered as itself).  Function-scoped so every fetch
@@ -726,7 +726,7 @@ class TestMoistureAbsorptionIsAQuantity:
     """`moisture_absorption` says HOW MUCH, and the one consumer keys on "high".
 
     PVA carried `"excellent"` — the only value outside the quantity scale in
-    the whole catalogue (`very_low`/`low`/`moderate`/`high`), and a word that
+    the whole catalog (`very_low`/`low`/`moderate`/`high`), and a word that
     reads as praise in a field that means "how much does this absorb".  The
     one consumer, `generation_feedback`, appends "avoid designs requiring
     long-term water contact" only when the value is exactly `"high"`, so the

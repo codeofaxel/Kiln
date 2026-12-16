@@ -467,7 +467,7 @@ def _spread_callouts(
     """Push overlapping discs apart until every number is legible.
 
     A thread ring or a rim segments into several thin regions whose
-    visible centres land within a few pixels of each other; drawn where
+    visible centers land within a few pixels of each other; drawn where
     they fall, the discs stack and the top one hides the rest — a map that
     labels three regions with one readable number.  Pairwise repulsion,
     clamped to the field, separates them; the caller ties each moved disc
@@ -495,7 +495,7 @@ def _spread_callouts(
                 if dist >= need:
                     continue
                 if dist < 1e-6:
-                    # Coincident centres: separate along a fixed axis so
+                    # Coincident centers: separate along a fixed axis so
                     # the outcome is the same picture every run.
                     dx, dy, dist = 1.0, 0.0, 1.0
                 push = (need - dist) / 2.0
@@ -541,7 +541,7 @@ def _draw_callouts(
         drift = math.hypot(x - ox, y - oy)
         if drift <= _LEADER_AFTER_PX:
             continue
-        # From the anchor to the disc's rim, not its centre: a line that
+        # From the anchor to the disc's rim, not its center: a line that
         # runs under the number is a line that crosses it out.
         r = radii[rid]
         ux, uy = (ox - x) / drift, (oy - y) / drift

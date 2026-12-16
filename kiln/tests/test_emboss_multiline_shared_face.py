@@ -225,7 +225,7 @@ def test_resolved_plane_of_an_already_carved_face_is_the_surface(tmp_path):
     face = find_named_face(str(mesh), "top")
     assert face["plane_min"] == pytest.approx(3.0, abs=1e-3)
     assert face["plane_max"] == pytest.approx(4.2, abs=1e-3)
-    # The midpoint of that band is 3.6, where a bbox-centre anchor would go.
+    # The midpoint of that band is 3.6, where a bbox-center anchor would go.
     assert face["bbox_center"][2] == pytest.approx(3.0, abs=0.01), (
         f"top face reports its plane at z={face['bbox_center'][2]:.3f}; the "
         f"plate surface is at 3.0 and the pad tops at 4.2, so anything but "

@@ -69,8 +69,8 @@ _NEAR_CERTAIN_ADJECTIVES: frozenset[str] = frozenset({
 _ENGINEERING_MATERIALS: frozenset[str] = frozenset({
     "nylon", "pa6", "pa12", "pa-cf", "pa6-cf", "pa12-cf",
     "polycarbonate", "pc-cf", "pet-cf", "petg-cf",
-    "peek", "pps", "carbon fiber", "carbon-fiber", "carbon fibre",
-    "glass fiber", "glass-fiber", "glass fibre",
+    "peek", "pps", "carbon fiber", "carbon-fiber", "carbon fibre",  # spelling-ok: typed names
+    "glass fiber", "glass-fiber", "glass fibre",  # spelling-ok: typed names
     "polyamide",
 })
 

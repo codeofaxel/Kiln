@@ -220,67 +220,67 @@ def test_every_door_reads_a_glb_standing_up(door, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# A glTF saved in metres is read in millimetres, at every door
+# A glTF saved in meters is read in millimeters, at every door
 # ---------------------------------------------------------------------------
 
 
-def _gltf_asset_in_metres(path: Path) -> str:
+def _gltf_asset_in_meters(path: Path) -> str:
     """:func:`_gltf_asset` saved to the glTF specification: the same part,
     its numbers a thousandth (a 30 mm block is 0.03 across)."""
     scene = trimesh.load_scene(_gltf_asset(path))
-    scene.apply_transform(trimesh.transformations.scale_matrix(1.0 / mesh_frame.GLTF_METRES_TO_MM))
+    scene.apply_transform(trimesh.transformations.scale_matrix(1.0 / mesh_frame.GLTF_METERS_TO_MM))
     path.write_bytes(scene.export(file_type="glb"))
     return str(path)
 
 
-class TestAGltfIsReadInMetres:
+class TestAGltfIsReadInMeters:
     @pytest.mark.parametrize(
         ("largest_as_written", "scale"),
         [
             (0.03, 1000.0),  # a 30 mm block saved to the specification
             (0.001, 1000.0),  # the smallest printable part, 1 mm
-            (1.0, 1000.0),  # a metre: the largest printable part as metres
-            (0.0009, 1.0),  # under 1 mm as metres: left as written, the general reading speaks
-            (1.5, 1.0),  # 1.5 m as metres is no printer's part: read as millimetres
+            (1.0, 1000.0),  # a meter: the largest printable part as meters
+            (0.0009, 1.0),  # under 1 mm as meters: left as written, the general reading speaks
+            (1.5, 1.0),  # 1.5 m as meters is no printer's part: read as millimeters
             (7.0, 1.0),
-            (40.0, 1.0),  # a printable size as written: saved in millimetres, whatever the format says
+            (40.0, 1.0),  # a printable size as written: saved in millimeters, whatever the format says
             (0.0, 1.0),
         ],
     )
     def test_the_rule_on_numbers_alone(self, largest_as_written, scale):
         assert mesh_frame.gltf_unit_scale(largest_as_written) == scale
 
-    def test_the_shared_reader_reads_metres_as_millimetres_and_says_so(self, tmp_path):
-        scene = mesh_frame.load_mesh(_gltf_asset_in_metres(tmp_path / "metres.glb"))
+    def test_the_shared_reader_reads_meters_as_millimeters_and_says_so(self, tmp_path):
+        scene = mesh_frame.load_mesh(_gltf_asset_in_meters(tmp_path / "meters.glb"))
         assert _bounds(np.vstack([g.vertices for g in scene.dump()])) == _UPRIGHT
         assert scene.metadata[mesh_frame.GLTF_SCALE_KEY] == 1000.0
-        mesh = mesh_frame.load_mesh(_gltf_asset_in_metres(tmp_path / "metres2.glb"), force="mesh")
+        mesh = mesh_frame.load_mesh(_gltf_asset_in_meters(tmp_path / "meters2.glb"), force="mesh")
         assert _bounds(mesh.vertices) == _UPRIGHT
         assert mesh.metadata[mesh_frame.GLTF_SCALE_KEY] == 1000.0
 
-    def test_a_glb_saved_in_millimetres_is_read_as_written(self, tmp_path):
+    def test_a_glb_saved_in_millimeters_is_read_as_written(self, tmp_path):
         mesh = mesh_frame.load_mesh(_gltf_asset(tmp_path / "mm.glb"), force="mesh")
         assert _bounds(mesh.vertices) == _UPRIGHT
         assert mesh.metadata[mesh_frame.GLTF_SCALE_KEY] == 1.0
 
     def test_the_scale_is_read_from_the_file_alone(self, tmp_path):
-        assert mesh_frame.gltf_read_scale(_gltf_asset_in_metres(tmp_path / "m.glb")) == 1000.0
+        assert mesh_frame.gltf_read_scale(_gltf_asset_in_meters(tmp_path / "m.glb")) == 1000.0
         assert mesh_frame.gltf_read_scale(_gltf_asset(tmp_path / "mm.glb")) == 1.0
         stl = tmp_path / "box.stl"
         trimesh.creation.box(extents=(0.03, 0.03, 0.03)).export(str(stl))
-        assert mesh_frame.gltf_read_scale(str(stl)) == 1.0, "only a glTF's numbers are metres by its format"
+        assert mesh_frame.gltf_read_scale(str(stl)) == 1.0, "only a glTF's numbers are meters by its format"
 
     @pytest.mark.parametrize("door", sorted(_DOORS))
-    def test_every_door_reads_a_glb_saved_in_metres_in_millimetres(self, door, tmp_path):
-        assert _DOORS[door](_gltf_asset_in_metres(tmp_path / "metres.glb")) == _UPRIGHT
+    def test_every_door_reads_a_glb_saved_in_meters_in_millimeters(self, door, tmp_path):
+        assert _DOORS[door](_gltf_asset_in_meters(tmp_path / "meters.glb")) == _UPRIGHT
 
     def test_a_file_that_places_none_of_its_meshes_gets_one_answer_about_its_scale(self, tmp_path):
         """The reader and the from-the-file question read the scene the same
-        way: a file whose scene places none of its meshes, saved in metres,
+        way: a file whose scene places none of its meshes, saved in meters,
         is read x1000, and asking the file alone gives the same 1000."""
         verts = [(0, 0, 0), (0.01, 0, 0), (0, 0.03, 0), (0, 0, 0.02)]
         tris = [(0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3)]
-        path = tmp_path / "bare_metres.glb"
+        path = tmp_path / "bare_meters.glb"
         path.write_bytes(_nodeless_glb(verts, tris))
         mesh = mesh_frame.load_mesh(str(path), force="mesh")
         assert _bounds(mesh.vertices) == ((0.0, -20.0, 0.0), (10.0, 0.0, 30.0))
@@ -289,19 +289,19 @@ class TestAGltfIsReadInMetres:
 
     def test_a_generators_glb_with_no_real_size_is_read_as_written(self, tmp_path):
         """A generator asked for a shape, not a size, hands back numbers in no
-        unit, metres included: its arrival note says so, and the reader reads
+        unit, meters included: its arrival note says so, and the reader reads
         the file as written.  The same file noted with a real size, or with
-        no note, is read in metres."""
+        no note, is read in meters."""
         from kiln import arrival
 
-        shapeless = _gltf_asset_in_metres(tmp_path / "shape.glb")
+        shapeless = _gltf_asset_in_meters(tmp_path / "shape.glb")
         arrival.record(shapeless, arrival.Arrival(kind=arrival.GENERATED, by="CloudGen", real_size=False))
         mesh = mesh_frame.load_mesh(shapeless, force="mesh")
         assert mesh.metadata[mesh_frame.GLTF_SCALE_KEY] == 1.0
         assert float(max(mesh.extents)) == pytest.approx(0.032)
         assert mesh_frame.gltf_read_scale(shapeless) == 1.0
 
-        sized = _gltf_asset_in_metres(tmp_path / "sized.glb")
+        sized = _gltf_asset_in_meters(tmp_path / "sized.glb")
         arrival.record(sized, arrival.Arrival(kind=arrival.GENERATED, by="CloudGen", real_size=True))
         assert mesh_frame.load_mesh(sized, force="mesh").metadata[mesh_frame.GLTF_SCALE_KEY] == 1000.0
         assert mesh_frame.gltf_read_scale(sized) == 1000.0
@@ -311,7 +311,7 @@ class TestAGltfIsReadInMetres:
         wrote the STL, not from reading the file a second time."""
         from kiln.format_conversion import convert_to_stl_recorded
 
-        source = _gltf_asset_in_metres(tmp_path / "metres.glb")
+        source = _gltf_asset_in_meters(tmp_path / "meters.glb")
         reads = []
         real = mesh_frame.trimesh.load_scene
 
@@ -332,7 +332,7 @@ class TestAGltfIsReadInMetres:
 
 
 class _GlbCloud(_Cloud):
-    """A generator that hands back a GLB drawn in millimetres."""
+    """A generator that hands back a GLB drawn in millimeters."""
 
     sets_real_size = True
 

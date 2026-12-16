@@ -253,7 +253,7 @@ class AgentConfig:
     timeout: int = 120
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to a plain dict (redacts the API key)."""
+        """Serialize to a plain dict (redacts the API key)."""
         data = asdict(self)
         data["api_key"] = data["api_key"][:8] + "..." if data["api_key"] else ""
         return data
@@ -278,7 +278,7 @@ class AgentMessage:
     name: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to the OpenAI message format, omitting ``None`` fields."""
+        """Serialize to the OpenAI message format, omitting ``None`` fields."""
         d: dict[str, Any] = {"role": self.role}
         if self.content is not None:
             d["content"] = self.content
@@ -416,7 +416,16 @@ def get_all_tool_schemas(tier: str = "full") -> list[dict]:
     Returns:
         A list of OpenAI-format tool definition dicts.
     """
-    cache = _ensure_tool_cache()
+    from kiln import outside_service_menu
+
+    # The cache keeps every tool, so a call by name still runs; the list the
+    # model is shown leaves the outside-service tools off while no key is
+    # attached.
+    cache = {
+        name: entry
+        for name, entry in _ensure_tool_cache().items()
+        if outside_service_menu.shown(name)
+    }
 
     if tier == "essential":
         allowed = _ESSENTIAL_TOOLS

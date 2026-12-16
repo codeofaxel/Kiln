@@ -74,8 +74,8 @@ def _cells(filled: list[tuple[int, int, int]], size: float = 10.0) -> list:
                 continue
             u = np.roll(np.abs(normal), 1)
             v = np.cross(normal, u)
-            centre = np.add(cell, 0.5) + 0.5 * normal
-            q = [tuple((centre + s * 0.5 * u + t * 0.5 * v) * size) for s, t in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+            center = np.add(cell, 0.5) + 0.5 * normal
+            q = [tuple((center + s * 0.5 * u + t * 0.5 * v) * size) for s, t in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
             tris += [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
     return tris
 

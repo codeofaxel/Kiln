@@ -53,6 +53,10 @@ _upgrade_warned: bool = False
 
 #: Per-process OpenSCAD executable probe cache. Values are ``(ok, reason)``.
 _openscad_probe_cache: dict[str, tuple[bool, str | None]] = {}
+#: When each failed probe was made.  A failure is trusted only this long, so
+#: one slow check on a busy computer does not stop every later make.
+_openscad_probe_failed_at: dict[str, float] = {}
+_PROBE_FAILURE_TRUSTED_S = 60.0
 
 _OPENSCAD_MIN_VERSION_YEAR = 2024
 _OPENSCAD_UPGRADE_INSTRUCTIONS = (
@@ -91,23 +95,29 @@ def _probe_openscad_runs(path: str) -> tuple[bool, str | None]:
     """Return whether an OpenSCAD binary can execute on this host."""
     cached = _openscad_probe_cache.get(path)
     if cached is not None:
-        return cached
+        failed_at = _openscad_probe_failed_at.get(path)
+        if cached[0] or failed_at is None or time.monotonic() - failed_at < _PROBE_FAILURE_TRUSTED_S:
+            return cached
+        _openscad_probe_cache.pop(path, None)
 
     try:
-        # run_openscad retries a startup crash; this verdict is cached for
-        # the life of the process.
+        # run_openscad retries a startup crash.  A pass is kept until Kiln
+        # restarts; a failure only for a minute.
         result = run_openscad([path, "--version"], timeout=5)
     except subprocess.TimeoutExpired:
         probed = (False, "openscad --version timed out after 5s")
         _openscad_probe_cache[path] = probed
+        _openscad_probe_failed_at[path] = time.monotonic()
         return probed
     except OSError as exc:
         probed = (False, str(exc) or exc.__class__.__name__)
         _openscad_probe_cache[path] = probed
+        _openscad_probe_failed_at[path] = time.monotonic()
         return probed
     except subprocess.SubprocessError as exc:
         probed = (False, str(exc) or exc.__class__.__name__)
         _openscad_probe_cache[path] = probed
+        _openscad_probe_failed_at[path] = time.monotonic()
         return probed
 
     output = (result.stderr or "").strip() or (result.stdout or "").strip()
@@ -115,18 +125,22 @@ def _probe_openscad_runs(path: str) -> tuple[bool, str | None]:
         reason = output or f"openscad --version exited with status {result.returncode}"
         probed = (False, reason)
         _openscad_probe_cache[path] = probed
+        _openscad_probe_failed_at[path] = time.monotonic()
         return probed
     if not output:
         probed = (False, "openscad --version produced no output")
         _openscad_probe_cache[path] = probed
+        _openscad_probe_failed_at[path] = time.monotonic()
         return probed
     if not re.search(r"\bOpenSCAD\b", output, re.IGNORECASE):
         probed = (False, f"unexpected openscad --version output: {output[:200]}")
         _openscad_probe_cache[path] = probed
+        _openscad_probe_failed_at[path] = time.monotonic()
         return probed
 
     probed = (True, None)
     _openscad_probe_cache[path] = probed
+    _openscad_probe_failed_at.pop(path, None)
     return probed
 
 
@@ -327,7 +341,7 @@ _FOOTPRINT_MAX_SAMPLES_PER_AXIS = 15
 
 
 def _footprint_samples(extent: float) -> list[float]:
-    """Sample positions across one axis of a footprint, centred on 0."""
+    """Sample positions across one axis of a footprint, centered on 0."""
     inner = extent - 2 * _FOOTPRINT_EDGE_EPS_MM
     n = int(math.ceil(inner / _FOOTPRINT_SAMPLE_PITCH_MM)) + 1
     n = max(3, min(_FOOTPRINT_MAX_SAMPLES_PER_AXIS, n))
@@ -1381,11 +1395,11 @@ def ellipse_fit_scale(
 ) -> float:
     """Largest ``k`` in [0, 1] keeping a content rect inside an ellipse.
 
-    The rect is axis-aligned, ``2*half_w*k`` by ``2*half_h*k``, centred at
+    The rect is axis-aligned, ``2*half_w*k`` by ``2*half_h*k``, centered at
     ``(off_u, off_v)`` in the ellipse's frame.  An axis-aligned rect sits
     inside an ellipse iff its worst corner does, so this solves the corner
     quadratic ``((|off_u| + k*half_w)/a)^2 + ((|off_v| + k*half_h)/b)^2 = 1``
-    for the positive root.  Returns 0.0 when the centre itself is outside
+    for the positive root.  Returns 0.0 when the center itself is outside
     (no size fits there) and never returns more than 1.0 (fitting only
     shrinks — growing is the caller's decision).
     """
@@ -1448,6 +1462,38 @@ def _resolve_placement_offsets(
     return (offset_x_mm + px, offset_y_mm + py)
 
 
+_IN_PLANE_TURN = re.compile(r"rotate\(\[\s*0\s*,\s*0\s*,\s*(-?\d+(?:\.\d+)?)\s*\]\)")
+
+
+def _quarter_turned(transform: str) -> bool:
+    """Whether *transform* turns the content an odd number of quarter turns
+    in its own plane, so its width lies along the carve's second axis."""
+    turn = _IN_PLANE_TURN.search(transform or "")
+    if not turn:
+        return False
+    return abs(float(turn.group(1)) % 180.0 - 90.0) < 1.0
+
+
+def _room_along_carve_axes(
+    normal: list[float] | tuple[float, ...], face_w: float, face_h: float,
+) -> tuple[float, float]:
+    """The face's extent along the carve's first and second axes.
+
+    ``width_mm`` and ``height_mm`` are measured along the face's own axes;
+    where the carve's first axis runs along the face's height instead, the
+    two are handed back the other way round.
+    """
+    from kiln.surface_intelligence import _build_face_axes
+
+    unit = tuple(_vec.normalize(list(normal)))
+    width_axis, _height_axis = _build_face_axes(unit)
+    first_axis = _apply_rotation(_rotation_matrix_for_normal(list(unit)), (1.0, 0.0, 0.0))
+    along_width = abs(sum(a * b for a, b in zip(first_axis, width_axis, strict=True)))
+    if along_width < math.sqrt(0.5):
+        return face_h, face_w
+    return face_w, face_h
+
+
 def generate_emboss_scad(
     *,
     model_path: str,
@@ -1490,7 +1536,7 @@ def generate_emboss_scad(
     output_dir:
         Directory in which to write the generated ``.scad`` file.
     depth_mm:
-        Depth of the emboss/deboss in millimetres (positive = into surface).
+        Depth of the emboss/deboss in millimeters (positive = into surface).
     mode:
         ``"deboss"`` (cut into surface) or ``"emboss"`` (raised above).
     scale:
@@ -1511,7 +1557,7 @@ def generate_emboss_scad(
         never a stylist: it must not fire for layout layers that size
         with the same measured metrics.
     absolute_size_mm:
-        Exact width of the decoration in millimetres.  When > 0, overrides
+        Exact width of the decoration in millimeters.  When > 0, overrides
         *scale* so the decoration is always this width regardless of the
         product size.  Use for brand specs that require a fixed logo size
         across different products.  Clamped to 95% of face width if too
@@ -1644,10 +1690,22 @@ def generate_emboss_scad(
     # face.  The clamp runs AFTER the content branch below, against the
     # content's real dimensions (text by its measured glyph run), so a
     # multi-line layout keeps its line offsets.
+    # Offsets move the content along the carve's own two axes.  On some
+    # faces those lie a quarter turn from the face's width and height, and
+    # a caller may turn the content a quarter turn in its plane; the room
+    # each way is measured along the axis the offset moves on.
+    room_x, room_y = _room_along_carve_axes(normal, face_w, face_h)
+    lies_turned = _quarter_turned(additional_pre_text_transform)
+
+    def _as_it_lies(content_w: float, content_h: float) -> tuple[float, float]:
+        """The content's extent along the carve's first and second axes."""
+        return (content_h, content_w) if lies_turned else (content_w, content_h)
+
     def _clamp_offsets(content_w: float, content_h: float) -> None:
         nonlocal final_offset_x, final_offset_y
-        max_off_x = max((face_w - content_w) / 2.0, 0.0)
-        max_off_y = max((face_h - content_h) / 2.0, 0.0)
+        content_w, content_h = _as_it_lies(content_w, content_h)
+        max_off_x = max((room_x - content_w) / 2.0, 0.0)
+        max_off_y = max((room_y - content_h) / 2.0, 0.0)
         if abs(final_offset_x) > max_off_x or abs(final_offset_y) > max_off_y:
             clamped_x = max(-max_off_x, min(max_off_x, final_offset_x))
             clamped_y = max(-max_off_y, min(max_off_y, final_offset_y))
@@ -1670,7 +1728,7 @@ def generate_emboss_scad(
     def _material_coverage(content_w: float, content_h: float) -> dict[str, Any]:
         return footprint_material_coverage(
             model_path, face, (cx, cy, cz),
-            content_w, content_h, final_offset_x, final_offset_y,
+            *_as_it_lies(content_w, content_h), final_offset_x, final_offset_y,
             carves=carve_footprint,
         )
 
@@ -1717,7 +1775,7 @@ def generate_emboss_scad(
         cut = depth_mm + reach_extra
         under = material_under_footprint(
             model_path, face, (cx, cy, cz),
-            content_w, content_h, final_offset_x, final_offset_y,
+            *_as_it_lies(content_w, content_h), final_offset_x, final_offset_y,
             carves=carve_footprint,
         )
         columns = under["columns"]
@@ -1777,7 +1835,7 @@ def generate_emboss_scad(
     else:
         boolean_op = "union"
 
-    # Outer translate always goes to the bare face centre; placement
+    # Outer translate always goes to the bare face center; placement
     # offsets are applied after the rotation (see above).
     tx = cx
     ty = cy
@@ -1799,7 +1857,7 @@ def generate_emboss_scad(
         nonlocal tx, ty, tz, depth_mm, surface_lift_mm, surface_deepen_mm
         found = footprint_surface_rise(
             model_path, face, (cx, cy, cz),
-            content_w, content_h, final_offset_x, final_offset_y,
+            *_as_it_lies(content_w, content_h), final_offset_x, final_offset_y,
             carves=carve_footprint,
         )
         if not found["checked"] or found["rise"] <= _SURFACE_RISE_EPS_MM:
@@ -1845,6 +1903,9 @@ def generate_emboss_scad(
 
     # Build the content-specific extrusion block
     if content_type == "svg":
+        from kiln import _pro_decorate_bridge
+
+        content_info = _pro_decorate_bridge.drawing_at_size(content_info, target_w, target_h)
         # Use content bounds if available, otherwise fall back to viewBox
         svg_w = content_info.get("content_width") or content_info.get("width", 100)
         svg_h = content_info.get("content_height") or content_info.get("height", 100)
@@ -1966,7 +2027,7 @@ def generate_emboss_scad(
 
         # Openings: the fit above reads the face's OUTLINE, which cannot
         # see a hole inside it (a tag's lanyard hole, a keychain's ring).
-        # When an auto-sized run at the face's centre lands over one, it
+        # When an auto-sized run at the face's center lands over one, it
         # is re-fitted into the largest part of the face clear of every
         # opening, keeping the same margin from an opening's edge as from
         # the outer edge.  It only moves and shrinks: never larger than
@@ -1981,6 +2042,7 @@ def generate_emboss_scad(
             and placement == "center"
             and not offset_x_mm
             and not offset_y_mm
+            and not lies_turned
             and text_w_mm > 0
             and text_h_mm > 0
         ):
@@ -2167,7 +2229,7 @@ def generate_emboss_scad(
     # only the standard rotation runs.
     pre_text_clause = additional_pre_text_transform
     if pre_text_clause and not pre_text_clause.endswith(("\n", "\n        ")):
-        # Normalise indentation so the injected clause aligns with
+        # Normalize indentation so the injected clause aligns with
         # rotation_clause / inner_translate_line.
         pre_text_clause = pre_text_clause.rstrip() + "\n            "
 

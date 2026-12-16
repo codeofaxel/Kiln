@@ -123,6 +123,11 @@ class SliceFilament:
     #: words: ``maker`` or ``general`` when Kiln hands it, ``""`` when Kiln
     #: hands none and the profile's own stands.
     figure: str = GENERAL
+    #: The filament as the caller or the printer named it (``"WOOD PLA"``),
+    #: where ``material`` is the row it was weighed by (``"PLA"``) and
+    #: ``filament_type`` the type the slicer is handed.  ``""`` where no word
+    #: was matched to the table.
+    as_named: str = ""
 
     def __post_init__(self) -> None:
         if not self.filament_type:
@@ -302,6 +307,7 @@ def resolve_slice_filament(
             filament_type=slicer_type_name(as_given) or as_given,
             determined_by=(determined_by or None) if source == SOURCE_LOADED else None,
             figure=MAKER if makers else GENERAL,
+            as_named=as_given,
         )
 
     # Rungs one and two: the caller, then the printer.
@@ -364,6 +370,27 @@ def resolve_slice_filament(
 # ---------------------------------------------------------------------------
 # What the printer reports loaded
 # ---------------------------------------------------------------------------
+
+
+def loaded_slot_colors(adapter: Any) -> list[str | None] | None:
+    """The color loaded in each of *adapter*'s filament slots, in slot
+    order (unit by unit), ``None`` for a slot whose color the unit does not
+    report; for a printer with no unit, the one loaded spool's color when it
+    reports one.  ``None`` when nothing could be read.  Never raises."""
+    try:
+        from kiln.multi_material import multi_material_status
+
+        status = multi_material_status(adapter)
+        if status.detected and status.slots:
+            ordered = sorted(status.slots, key=lambda tray: (tray.unit, tray.slot))
+            colors = [tray.hex6 if tray.hex6 else None for tray in ordered]
+            return [("#" + c.lstrip("#").upper()[:6]) if c else None for c in colors] if any(colors) else None
+        single = getattr(adapter, "active_filament_color", None)
+        color = single() if callable(single) else None
+        return ["#" + str(color).lstrip("#").upper()[:6]] if color else None
+    except Exception:  # noqa: BLE001 -- a slice never fails on a status query
+        logger.debug("loaded colors not read", exc_info=True)
+        return None
 
 
 def loaded_filament_type(adapter: Any) -> str | None:

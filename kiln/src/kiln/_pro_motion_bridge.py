@@ -42,7 +42,7 @@ Plan document (``schema: "motion_plan/1"``), the contract both sides pin:
 * ``finish``: ``{fan_on, handoff_c, timeout_s, fan_off, over_chute}`` --
   the cool-down the executor runs after the heater goes off.
 
-Requests name the machine: ``printer_id`` (catalogue model), ``serial``,
+Requests name the machine: ``printer_id`` (catalog model), ``serial``,
 ``verb``, ``axes``, ``on_plate_ok`` (the person consented to a Z home onto
 the plate); ``reported_model`` (:func:`kiln.printer_model_check.reported_row`)
 when the machine names one; and ``upgrade`` when the owner recorded one

@@ -212,7 +212,7 @@ class TestWrapGcodeFidelity:
         from kiln.printers.bambu import BambuAdapter
 
         gcode = _write_body_gcode(tmp_path)
-        adapter = BambuAdapter("192.0.2.1", "code", "serial")
+        adapter = BambuAdapter("192.0.2.1", "code", "serial", printer_model="bambu_a1")
 
         with patch("kiln.server._check_auth", side_effect=_no_auth), \
                 patch("kiln.server._check_rate_limit", return_value=None), \
@@ -321,7 +321,7 @@ class TestWrapGcodeFidelity:
     def test_wrap_refuses_missing_gcode(self, tmp_path: Path):
         from kiln.printers.bambu import BambuAdapter
 
-        adapter = BambuAdapter("192.0.2.1", "code", "serial")
+        adapter = BambuAdapter("192.0.2.1", "code", "serial", printer_model="bambu_a1")
         with patch("kiln.server._check_auth", side_effect=_no_auth), \
                 patch("kiln.server._check_rate_limit", return_value=None), \
                 patch("kiln.server._get_adapter", return_value=adapter):

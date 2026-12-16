@@ -222,7 +222,7 @@ class TestWhatTheReportsSettle:
 
 
 class TestTheSerialDoor:
-    """An Ender 5 on USB: the catalogue has no Z ceiling and no firmware family; the printer does."""
+    """An Ender 5 on USB: the catalog has no Z ceiling and no firmware family; the printer does."""
 
     def _adapter(self, monkeypatch, answers: dict[str, str], status=PrinterStatus.IDLE):
         # pyserial is an optional extra; the adapter only imports it, so a
@@ -279,7 +279,7 @@ class TestTheSerialDoor:
     def test_a_firmware_without_the_commands_settles_nothing(self, monkeypatch):
         adapter, _ = self._adapter(monkeypatch, {"M115": "ok", "M211": M211_MISSING, "M119": 'echo:Unknown command: "M119"\nok'})
         assert adapter.motion_facts().machine_read_fields == ()
-        assert motion_facts_for("ender5").z_travel_limit_mm is None  # the catalogue is untouched
+        assert motion_facts_for("ender5").z_travel_limit_mm is None  # the catalog is untouched
 
 
 def test_the_doctor_names_what_it_read_off_the_machine(monkeypatch):

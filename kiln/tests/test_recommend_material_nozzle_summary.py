@@ -119,7 +119,7 @@ class TestFormatNozzleContextLine:
 
 
 class TestRecommendMaterialNozzleSummaryWire:
-    """End-to-end behaviour with the bridge mocked at the import path."""
+    """End-to-end behavior with the bridge mocked at the import path."""
 
     def test_no_printer_id_zero_behavior_change(self) -> None:
         """Existing callers that don't pass printer_id are untouched."""

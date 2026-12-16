@@ -41,7 +41,7 @@ RIG = {
 }
 
 #: The rest of the look, stand-in values.  The plate keeps 25 cells across
-#: (250 / 10): the centre-cross rounding the plate test pins needs an odd
+#: (250 / 10): the center-cross rounding the plate test pins needs an odd
 #: half, as the stage's own plate has.
 RECIPE = {
     "model": {"color": "#c8c8c8", "roughness": 0.5, "metalness": 0.0},

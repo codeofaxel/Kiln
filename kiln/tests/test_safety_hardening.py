@@ -89,7 +89,7 @@ class TestGetTempLimits:
 
     def test_a_ptfe_lined_printers_limits(self, monkeypatch) -> None:
         """A PTFE-lined hotend is clamped to 240 (the PTFE-safe ceiling)
-        below its profile's own 260; the bed honours the profile.  The
+        below its profile's own 260; the bed honors the profile.  The
         session fixture's synthetic ``kilntest_ptfe`` (260 C / 100 C,
         ``hotend_type: ptfe_lined``) stands in for the lined desktop
         machines whose real rows are served."""

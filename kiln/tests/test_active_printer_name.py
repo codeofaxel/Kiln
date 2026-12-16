@@ -1,4 +1,4 @@
-"""Behaviour of resolve_active_printer_name against real config files."""
+"""Behavior of resolve_active_printer_name against real config files."""
 import textwrap
 import pytest
 from kiln import printer_model_resolver as pmr

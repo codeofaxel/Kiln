@@ -191,7 +191,7 @@ class MaterialLimits:
 
     def cautions(self) -> list[str]:
         """For a plastic answered with the general figures, what a reply
-        should say beside them: that Kiln does not recognise the name (when
+        should say beside them: that Kiln does not recognize the name (when
         Kiln's design limits answered and could not place it), and for a
         flexible or static-safe plastic what the general figures leave out.
         Empty when its own were read."""
@@ -240,7 +240,7 @@ def _outside_what_they_cover(miss: Miss, *, on_the_line: str, wont: str) -> str 
 #: named: the one name reader every check goes through, so every door says
 #: the same.
 UNRECOGNISED = (
-    "Kiln doesn't recognise the plastic named, so the checks use the general figures; "
+    "Kiln doesn't recognize the plastic named, so the checks use the general figures; "
     "name it the way Kiln lists its plastics (PLA, PETG, ABS, ...) to check it against its own."
 )
 #: What the general figures leave out for a flexible plastic.
@@ -311,7 +311,7 @@ def miss_sentence(miss: Miss) -> str:
 
 
 @lru_cache(maxsize=1)
-def _catalogue() -> dict[str, Any]:
+def _catalog() -> dict[str, Any]:
     try:
         raw = json.loads(_DATA.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -324,7 +324,7 @@ def _public_id(material: str | None) -> str | None:
         return None
     from kiln.catalog_keys import resolve_material_key
 
-    return resolve_material_key(str(material), _catalogue().keys())
+    return resolve_material_key(str(material), _catalog().keys())
 
 
 def _written_words(material: str | None) -> list[str]:
@@ -342,7 +342,7 @@ def _plastic_written_first(material: str | None) -> str | None:
     that the catalog holds names the plastic; a flexible one is read first.
     Read only for what the general figures leave out for that plastic,
     never for a figure."""
-    held = [word for word in _written_words(material) if word in _catalogue()]
+    held = [word for word in _written_words(material) if word in _catalog()]
     flexible = next((word for word in held if _category(word) == _FLEXIBLE_CATEGORY), None)
     return flexible or (held[0] if held else None)
 
@@ -360,7 +360,7 @@ def _written_as_flexible(material: str | None) -> bool:
 
 
 def _category(material_id: str | None) -> str | None:
-    record = _catalogue().get(material_id or "")
+    record = _catalog().get(material_id or "")
     return record.get("category") if record else None
 
 

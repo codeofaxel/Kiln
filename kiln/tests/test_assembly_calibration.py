@@ -112,7 +112,7 @@ class TestNoPrinterIdRegression:
 
 
 # ---------------------------------------------------------------------------
-# Calibration narrowing behaviour
+# Calibration narrowing behavior
 # ---------------------------------------------------------------------------
 
 
@@ -236,7 +236,7 @@ class TestCalibrationUsedShape:
 
 
 class TestImportErrorDegradation:
-    """When kiln-pro can't be imported, fall back to historic behaviour silently."""
+    """When kiln-pro can't be imported, fall back to historic behavior silently."""
 
     def test_import_error_returns_historic_range(self, monkeypatch):
         # Force the lazy import inside _calibration_view_for_clearance

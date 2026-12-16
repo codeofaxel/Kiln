@@ -203,7 +203,7 @@ def test_fulfillment_quote_caches_provider_quote_id(registered_tools, tmp_path, 
 
     result = registered_tools["fulfillment_quote"](
         file_path=str(model),
-        material_id="pla-gray",
+        material_id="pla-grey",  # spelling-ok: a provider's material id
         quantity=1,
         shipping_country="US",
     )

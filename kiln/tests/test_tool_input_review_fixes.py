@@ -1,7 +1,7 @@
-"""Behaviour pinned by the tool-input review (public half).
+"""Behavior pinned by the tool-input review (public half).
 
 Each test here was shown failing on the tree before its fix landed and
-passing after; the fixes are behavioural, so every assertion goes through
+passing after; the fixes are behavioral, so every assertion goes through
 the tool door (the plugin registered against a fake MCP, or the server
 tool function) and reads what a caller would get back.
 """

@@ -168,7 +168,7 @@ def _on_bed(*_a, **_k):
             "bbox": None, "build_volume": None, "suggested_translate": None}
 
 
-def test_an_auto_centred_slice_says_the_design_yes_does_not_carry(tmp_path, monkeypatch):
+def test_an_auto_centered_slice_says_the_design_yes_does_not_carry(tmp_path, monkeypatch):
     """The gate slices a moved COPY and the ledger records the copy, so a
     yes given on the design mesh silently never reached the print file.
     Silent is the bug; the result now says so, and by how much."""
@@ -176,7 +176,7 @@ def test_an_auto_centred_slice_says_the_design_yes_does_not_carry(tmp_path, monk
 
     from kiln.plugins import slicer_tools
 
-    # The design measures off the bed and the centred copy on it, as the
+    # The design measures off the bed and the centered copy on it, as the
     # real measurement reads the two files.
     monkeypatch.setattr(
         "kiln.printers.bed_fit.validate_mesh_for_printer",

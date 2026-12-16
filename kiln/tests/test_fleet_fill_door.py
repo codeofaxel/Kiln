@@ -137,6 +137,7 @@ def world(tmp_path, monkeypatch):
     # The slicer is stood in for unless a test says otherwise: a plan's
     # times are pinned in TestHowLongTheRunTakes, and once for real below.
     monkeypatch.setattr(recovery_tools, "_sliced_seconds", lambda *a, **k: None)
+    monkeypatch.setattr(recovery_tools, "_sliced_reading", lambda *a, **k: None, raising=False)
     # Each test's stand-in slicer is its own world: times kept from another
     # test's stand-in are not this one's.
     monkeypatch.setattr(recovery_tools, "_model_time_cache", {}, raising=False)
@@ -517,8 +518,9 @@ class TestAFailedPlate:
 
 
 class TestHowLongTheRunTakes:
-    def _fake_slicer(self, monkeypatch, times):
-        """The slicer stood in: (file is a pair?, model) -> seconds."""
+    def _fake_slicer(self, monkeypatch, times, grams=None):
+        """The slicer stood in: (model, file is a pair?) -> seconds, and the
+        grams of filament it says the plate uses, when *grams* names them."""
         from kiln.plugins import recovery_tools
 
         sliced: list[tuple[str, str]] = []
@@ -526,9 +528,13 @@ class TestHowLongTheRunTakes:
         def fake(file_path, model, printer, material):
             pair = "_multi" in os.path.basename(file_path)
             sliced.append((model, "pair" if pair else "one"))
-            return times.get((model, pair))
+            seconds = times.get((model, pair))
+            return None if seconds is None else (seconds, (grams or {}).get((model, pair)))
 
-        monkeypatch.setattr(recovery_tools, "_sliced_seconds", fake)
+        monkeypatch.setattr(recovery_tools, "_sliced_reading", fake, raising=False)
+        monkeypatch.setattr(
+            recovery_tools, "_sliced_seconds", lambda *a: (fake(*a) or (None,))[0],
+        )
         return sliced
 
     def test_each_model_is_sliced_once_and_every_printer_s_time_goes_with_the_readings(self, world, monkeypatch):
@@ -548,6 +554,31 @@ class TestHowLongTheRunTakes:
             "A": {**each, "busy_seconds": 0.0}, "B": {**each, "busy_seconds": 3600.0}, "C": {**each, "busy_seconds": 0.0},
         }
         assert out["finish"] is None, "the canned plan carries no finish, and none is made up here"
+
+    def test_the_slicers_own_grams_go_with_its_times(self, world, monkeypatch):
+        """The stand-in slicer says one copy's plate uses 30 g and two copies'
+        50 g: each copy adds 20 g and each plate costs 10 g once, and that goes
+        to Kiln's servers beside the times, so the plan can count the run's
+        filament for any file.
+
+        A/B: with the grams left out of what the install sends, this fails
+        at the assertion."""
+        self._fake_slicer(
+            monkeypatch, {("bambu_a1", False): 1000.0, ("bambu_a1", True): 1600.0},
+            grams={("bambu_a1", False): 30.0, ("bambu_a1", True): 50.0},
+        )
+        _plan(world, 40, A=(10, 0, 0, "clear"), B=(6, 4, 1, "occupied"))
+        sent = world.sent[-1]["times"]
+        for name in ("A", "B", "C"):
+            assert sent[name]["per_copy_grams"] == 20.0 and sent[name]["per_plate_grams"] == 10.0, sent
+
+    def test_a_slice_that_states_no_grams_sends_none(self, world, monkeypatch):
+        """A slicer that wrote no filament weight sends the times alone: no
+        weight is made up."""
+        self._fake_slicer(monkeypatch, {("bambu_a1", False): 1000.0, ("bambu_a1", True): 1600.0},
+                          grams={("bambu_a1", False): 30.0})
+        _plan(world, 40, A=(10, 0, 0, "clear"), B=(6, 4, 1, "occupied"))
+        assert all("per_copy_grams" not in row for row in world.sent[-1]["times"].values())
 
     def test_the_finish_says_both_shares(self, world, monkeypatch):
         """Shared for the soonest finish the busiest printer is done in 5h 15m;
@@ -693,10 +724,12 @@ def test_models_sliced_side_by_side_each_get_their_own_time(tmp_path):
     together = _model_times(part, {"bambu_a1": None, "prusa_mk4": None}, "PLA")
     for model in ("bambu_a1", "prusa_mk4"):
         alone = _sliced_seconds(part, model, None, "PLA")
-        per_copy, per_plate = together[model]
+        per_copy, per_plate, copy_grams, _plate_grams = together[model]
         assert alone and abs((per_copy + per_plate) - alone) <= 0.05 * alone, (model, together, alone)
         assert per_copy > 60, together
-    own = {model: sum(together[model]) for model in together}
+        # The real slicer states its filament weight, and each copy uses some.
+        assert copy_grams and copy_grams > 0, together
+    own = {model: sum(together[model][:2]) for model in together}
     assert abs(own["bambu_a1"] - own["prusa_mk4"]) > 0.2 * min(own.values()), together
 
 

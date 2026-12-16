@@ -290,7 +290,7 @@ class TestGateNeverTouchesSafety:
         safety rests with the printer's own firmware and controls.  The
         floors that remain are pinned by the two tests after this one.
 
-        Asserted behaviourally rather than by reading source: ``functools.
+        Asserted behaviorally rather than by reading source: ``functools.
         wraps`` sets ``__wrapped__``, so ``inspect.getsource`` follows a
         wrapper straight back to the original and would report the gate
         missing while it is installed and working.
@@ -426,7 +426,7 @@ class TestModelReachesAdapter:
         for name in list(reg.list_names()):
             reg.unregister(name)
 
-        # A Neptune 4 Plus is a printer the catalogue has no row for, so it
+        # A Neptune 4 Plus is a printer the catalog has no row for, so it
         # is declared with its maker and reaches the adapter as that label.
         result = srv.register_printer(
             name="bench-neptune",
@@ -443,7 +443,7 @@ class TestModelReachesAdapter:
         reg.unregister("bench-neptune")
 
     def test_every_bambu_construction_site_passes_the_model(self):
-        """Structural pin for the doors a behavioural test can't reach
+        """Structural pin for the doors a behavioral test can't reach
         (the module-global default-printer path): no BambuAdapter may be
         constructed in server.py without threading printer_model."""
         import inspect

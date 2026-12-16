@@ -1,11 +1,11 @@
 """A print whose filament is not loaded says so once, and offers what to do.
 
-Four situations, one sentence each, at every print door: the right colour in
-the wrong plastic, the right plastic in the wrong colour, the plastic not
+Four situations, one sentence each, at every print door: the right color in
+the wrong plastic, the right plastic in the wrong color, the plastic not
 loaded at all, and one piece of a several-filament print missing.  Each
 refusal carries ``options`` an agent acts on without reading the sentence:
 ``load_spool``, ``print_from_slot`` or ``reslice_for``, the slot as Studio
-names it, the plastic and colour, and the door's own call.  A different
+names it, the plastic and color, and the door's own call.  A different
 plastic is only offered with a re-slice; nothing starts on an offer.
 """
 
@@ -22,20 +22,20 @@ import pytest
 from kiln import declared_color as dc
 from kiln.printers.base import PrinterFile, PrinterState, PrinterStatus, PrintResult, UploadResult
 
-WHITE, BLACK, GREY, RED, ORANGE, BLUE = "FFFFFFFF", "111111FF", "808080FF", "FF0000FF", "FFA500FF", "0000FFFF"
+WHITE, BLACK, GRAY, RED, ORANGE, BLUE = "FFFFFFFF", "111111FF", "808080FF", "FF0000FF", "FFA500FF", "0000FFFF"
 
 
 def _ams(*trays: tuple[str, str] | None) -> dict[str, Any]:
     """One four-slot unit; ``None`` is an empty slot."""
     rows = []
     for i, tray in enumerate(trays):
-        kind, colour = tray if tray else ("", "00000000")
-        rows.append({"slot": i, "tray_type": kind, "tray_color": colour, "remain": 50, "remaining_known": True})
+        kind, color = tray if tray else ("", "00000000")
+        rows.append({"slot": i, "tray_type": kind, "tray_color": color, "remain": 50, "remaining_known": True})
     return {"tray_now": "255", "ams_exist_bits": "1", "tray_exist_bits": "f", "units": [{"unit_id": 0, "trays": rows}]}
 
 
-#: White, black, grey and red PLA in A1-A4.
-FOUR_PLA = _ams(("PLA", WHITE), ("PLA", BLACK), ("PLA", GREY), ("PLA", RED))
+#: White, black, gray and red PLA in A1-A4.
+FOUR_PLA = _ams(("PLA", WHITE), ("PLA", BLACK), ("PLA", GRAY), ("PLA", RED))
 #: White, black and orange PLA in A1-A3.
 NO_RED = _ams(("PLA", WHITE), ("PLA", BLACK), ("PLA", ORANGE))
 #: White, black and red PLA in A1-A3; A4 empty.
@@ -46,14 +46,14 @@ S1 = ("This print is set up for red PETG, but the only red spool loaded is red P
       "Want me to re-slice it for PLA and print from A4? Or load red PETG and I'll start it as is.")
 S2 = ("This print wants red PLA. You have PLA loaded, but no red: the closest is orange in slot A3. "
       "Print it in orange, or load red first?")
-S3 = ("This print needs PETG, and none of your spools are PETG (you have white, black, grey and red PLA). "
+S3 = ("This print needs PETG, and none of your spools are PETG (you have white, black, gray and red PLA). "
       "Load a PETG spool and I'll start it. Or I can re-slice it for PLA, if PLA suits what this part is for.")
-S4 = ("Three of the four colours are loaded. The blue part needs blue PLA, and there's none loaded. "
+S4 = ("Three of the four colors are loaded. The blue part needs blue PLA, and there's none loaded. "
       "Load blue into empty slot A4 and I'll start it.")
 
 
-def _gcode(path: Path, colours: str, types: str) -> str:
-    path.write_text(f"G28\nG1 X1 Y1\n; filament_colour = {colours}\n; filament_type = {types}\n")
+def _gcode(path: Path, colors: str, types: str) -> str:
+    path.write_text(f"G28\nG1 X1 Y1\n; filament_colour = {colors}\n; filament_type = {types}\n")
     return str(path)
 
 
@@ -137,9 +137,9 @@ class TestStartPrint:
                 mock.patch.object(srv, "preflight_check", return_value={"ready": True}):
             return _tool("start_print")(file_name, **kw)
 
-    def test_the_right_colour_in_the_wrong_plastic(self, tmp_path):
+    def test_the_right_color_in_the_wrong_plastic(self, tmp_path):
         part = _gcode(tmp_path / "part.gcode", "#FF0000", "PETG")
-        dc.record(part, dc.ShownColour("red", "#FF0000"))
+        dc.record(part, dc.ShownColor("red", "#FF0000"))
         printer = _Printer(FOUR_PLA, (part,))
         out = self._start(printer, part)
         assert out["success"] is False and printer.started == []
@@ -161,8 +161,8 @@ class TestStartPrint:
         assert out["success"] is False and printer.started == []
         assert out["error"]["code"] == "AMS_COLOR_MISMATCH"
         assert out["error"]["message"] == (
-            "Three of the four colours are loaded. The blue part needs blue PLA, and there's none loaded. "
-            "Load blue in place of a spool this print doesn't use, or pick a loaded colour for that part."
+            "Three of the four colors are loaded. The blue part needs blue PLA, and there's none loaded. "
+            "Load blue in place of a spool this print doesn't use, or pick a loaded color for that part."
         )
         load = _by(out["options"], "load_spool")[0]
         assert (load["part"], load["material"], load["color"]) == (3, "PLA", "blue")
@@ -212,7 +212,7 @@ class TestSliceAndPrint:
         def fake_slice_file(path, **_kwargs):
             _gcode(sliced, "#FFFFFF", types)
             if asked:
-                dc.record(str(sliced), dc.ShownColour(asked, dc.hex_for(asked)))
+                dc.record(str(sliced), dc.ShownColor(asked, dc.hex_for(asked)))
             return SliceResult(success=True, output_path=str(sliced), slicer="prusa-slicer", message="ok")
 
         with mock.patch.object(srv, "_resolve_slice_profile_context", return_value=(None, str(ini))), \
@@ -224,12 +224,11 @@ class TestSliceAndPrint:
                 mock.patch.object(srv, "_get_heater_watchdog", return_value=mock.MagicMock()), \
                 mock.patch.object(srv, "_audit", mock.MagicMock()), \
                 mock.patch.object(st, "_apply_bed_fit_gate", return_value=(model, None, {})), \
-                mock.patch.object(st, "_multicolor_flatten_advisory", return_value=(None, None)), \
                 mock.patch("kiln.slicer.slice_file", side_effect=fake_slice_file):
             out = _slicer_tools()["slice_and_print"](input_path=model, skip_validation=True, **kw)
         return out, printer, model
 
-    def test_the_right_plastic_in_the_wrong_colour(self, tmp_path):
+    def test_the_right_plastic_in_the_wrong_color(self, tmp_path):
         out, printer, model = self._run(tmp_path, NO_RED, types="PLA", asked="red", material="PLA")
         assert out["success"] is False and printer.started == []
         assert out["error"]["code"] == "COLOR_NOT_LOADED"
@@ -313,9 +312,9 @@ class _Doors:
 
 
 class TestSmartReprint:
-    def test_the_right_colour_in_the_wrong_plastic_before_slicing(self, tmp_path):
+    def test_the_right_color_in_the_wrong_plastic_before_slicing(self, tmp_path):
         model = _stl(tmp_path / "part.stl")
-        dc.record(model, dc.ShownColour("red", "#FF0000"))
+        dc.record(model, dc.ShownColor("red", "#FF0000"))
         doors = _Doors(FOUR_PLA)
         out = doors.run("smart_reprint", file_name=model, material_id="petg")
         assert out["success"] is False and doors.calls == []
@@ -328,9 +327,9 @@ class TestSmartReprint:
             "file_path": model, "material_id": "pla", "ams_mapping": [3], "in_place_of": "petg", "chosen_by": "person"}}
         assert load["action"] == "load_spool" and load["material"] == "petg"
 
-    def test_the_right_plastic_in_the_wrong_colour_prints_from_the_slot_chosen(self, tmp_path):
+    def test_the_right_plastic_in_the_wrong_color_prints_from_the_slot_chosen(self, tmp_path):
         model = _stl(tmp_path / "part.stl")
-        dc.record(model, dc.ShownColour("red", "#FF0000"))
+        dc.record(model, dc.ShownColor("red", "#FF0000"))
         doors = _Doors(NO_RED)
         out = doors.run("smart_reprint", file_name=model, material_id="pla")
         assert out["error"]["code"] == "COLOR_NOT_LOADED" and out["error"]["message"] == S2
@@ -351,8 +350,8 @@ class TestMultiMaterialPrint:
         (load,) = out["options"]
         assert (load["part"], load["material"], load["color"], load["empty_slots"]) == (3, "pla", "blue", ["A4"])
 
-    def test_a_colour_kiln_picked_is_not_held_to(self, tmp_path):
-        doors = _Doors(_ams(("PLA", GREY), ("PLA", BLUE)))
+    def test_a_color_kiln_picked_is_not_held_to(self, tmp_path):
+        doors = _Doors(_ams(("PLA", GRAY), ("PLA", BLUE)))
         doors.run("multi_material_print", objects_json=json.dumps([
             {"file_path": _stl(tmp_path / "a.stl"), "material_id": "pla"},
             {"file_path": _stl(tmp_path / "b.stl"), "material_id": "pla", "color": "#0000FF"}]))
@@ -375,8 +374,8 @@ class TestMultiColorCopies:
         out = doors.run("multi_color_copies", model_path=model, copies=2, colors=["#FFFFFF", "#0000FF"])
         assert out["success"] is False and doors.calls == []
         assert out["error"]["message"] == (
-            "One of the two colours is loaded. The blue copy needs blue PLA, and there's none loaded. "
-            "Load blue in place of a spool this print doesn't use, or pick a loaded colour for that copy."
+            "One of the two colors is loaded. The blue copy needs blue PLA, and there's none loaded. "
+            "Load blue in place of a spool this print doesn't use, or pick a loaded color for that copy."
         )
         green = _by(out["options"], "print_from_slot")[0]
         assert green["call"] == {"tool": "multi_color_copies", "arguments": {
@@ -390,7 +389,7 @@ class TestMultiColorCopies:
         out = doors.run("multi_color_copies", model_path=model, material="PETG")
         assert out["error"]["code"] == "NO_MATERIAL" and doors.calls == []
         assert out["error"]["message"] == (
-            "This print needs PETG, and none of your spools are PETG (you have white, black, grey and red PLA). "
+            "This print needs PETG, and none of your spools are PETG (you have white, black, gray and red PLA). "
             "Load a PETG spool and I'll start it."
         )
         assert _by(out["options"], "reslice_for") == []
@@ -420,7 +419,7 @@ class TestTheGoal:
         out = self._resolve(FOUR_PLA, goal={"version_id": "v-shelf"})
         assert asked[0][0] == ("PETG", ["PLA"]) and asked[0][1]["version_id"] == "v-shelf"
         assert out["warnings"] == [
-            "This print needs PETG, and none of your spools are PETG (you have white, black, grey and red PLA). "
+            "This print needs PETG, and none of your spools are PETG (you have white, black, gray and red PLA). "
             "Re-slicing for PLA isn't a good idea here: this part holds weight, and PLA would soften where it "
             "lives. Load a PETG spool and I'll start it."
         ]
@@ -497,7 +496,7 @@ class TestPlainWords:
         said = [
             spool_miss([Filament("FF0000", "PETG")], trays, names=["red"]).message,
             spool_miss([Filament("0000FF", "PLA")], trays[:3], names=["blue"]).message,
-            spool_miss([Filament(None, "PETG")], trays, colour_counts=False).message,
+            spool_miss([Filament(None, "PETG")], trays, color_counts=False).message,
             spool_miss([Filament(h, "PLA") for h in ("FFFFFF", "111111", "FF0000", "0000FF")], trays[:3] + [trays[3]],
                        plan=plan_ams_mapping([Filament(h, "PLA") for h in ("FFFFFF", "111111", "FF0000", "0000FF")],
                                              trays)).message,

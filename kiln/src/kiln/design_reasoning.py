@@ -90,8 +90,8 @@ _CORNER_CELL_MM = 2.5
 _CORNER_FLOOR_MM = 0.4
 
 # The most points the grouping lays along a part's inside edges, a point every
-# 1.25 mm: over a kilometre of inside edge.  A file asking for more (one edge
-# kilometres long, say) is grouped by its edges' ends alone, so the work is
+# 1.25 mm: over a kilometer of inside edge.  A file asking for more (one edge
+# kilometers long, say) is grouped by its edges' ends alone, so the work is
 # bounded by the file's size, never by the distances written in it.
 _CORNER_POINT_BUDGET = 1_000_000
 
@@ -302,7 +302,7 @@ def _read_part(file_path: str) -> _Part:
     A file whose size puts its units in question is answered with that
     question and no risk: the risks are judged against sizes a printer
     makes, so at a thousandth of the part's size each one describes a part
-    nobody meant (the same scene exported in metres and in millimetres gave
+    nobody meant (the same scene exported in meters and in millimeters gave
     different risks).
     """
     from kiln.generation.validation import unit_verdict
@@ -537,7 +537,7 @@ def _find_thin_necks(
         return risks
 
     # Flag each slice that is too thin, or much thinner than the slices beside
-    # it.  Neighbouring slices flagged for the same reason are one neck: it is
+    # it.  Neighboring slices flagged for the same reason are one neck: it is
     # reported once, at its narrowest slice, where that slice is.
     flagged: list[tuple[int, str, float]] = []  # (slice, kind, what it was flagged on)
     for i in range(1, len(areas) - 1):
@@ -559,7 +559,7 @@ def _find_thin_necks(
         i, kind, measure = min(run, key=lambda item: (item[2], abs(item[0] - middle)))
         z, area = areas[i]
         low, high = areas[run[0][0]][0], areas[run[-1][0]][0]
-        cx, cy = _section_centre(_cross_section_at_z(triangles, z), bbox)
+        cx, cy = _section_center(_cross_section_at_z(triangles, z), bbox)
         size = (bbox["max_x"] - bbox["min_x"], bbox["max_y"] - bbox["min_y"], high - low + 2 * step)
         along = f", and stays that thin from Z={low:.1f} to {high:.1f} mm" if len(run) > 1 else ""
         if kind == "thin_neck":
@@ -600,7 +600,7 @@ def _find_thin_necks(
     return risks
 
 
-def _section_centre(
+def _section_center(
     segments: list[tuple[tuple[float, float], tuple[float, float]]],
     bbox: dict[str, float],
 ) -> tuple[float, float]:
@@ -697,7 +697,7 @@ def _find_cantilevers(
     index = np.full(pieces, -1, dtype=np.int64)
     index[overhang] = np.arange(int(overhang.sum()))
     pairs = []
-    for column in beside[0], beside[2]:  # each pair of neighbours once
+    for column in beside[0], beside[2]:  # each pair of neighbors once
         other = cols.piece_from(column, cols.bottom + cols.cell)
         safe = np.maximum(other, 0)
         joined = (overhang & (other >= 0) & overhang[safe]
@@ -727,7 +727,7 @@ def _find_cantilevers(
         thick = float(cols.top[base] - cols.bottom[base])
         if reach < max(_CANTILEVER_MIN_REACH_MM, thick):
             continue
-        (x, y), z = cols.centres(np.array([base]))[0], float(cols.bottom[base])
+        (x, y), z = cols.centers(np.array([base]))[0], float(cols.bottom[base])
         risks.append(
             StructuralRisk(
                 risk_type="cantilever",
@@ -766,14 +766,14 @@ def _cantilever_reach(cols: _Columns, holds: Any, hangs: Any) -> tuple[float, in
     when every point of it is held at both ends.
 
     A point's reach is its distance to the nearest support, one column added
-    for the half column at each end the centres leave out.  A point with
+    for the half column at each end the centers leave out.  A point with
     support on its far side as well (:data:`_BRIDGE_TURN_DEG`) is a bridge's,
     and reaches nothing.
     """
     import numpy as np
 
-    at = cols.centres(holds)
-    points = cols.centres(hangs)
+    at = cols.centers(holds)
+    points = cols.centers(hangs)
     nearest = np.empty(len(hangs), dtype=np.int64)
     gap = np.empty(len(hangs))
     bridged = np.empty(len(hangs), dtype=bool)
@@ -868,7 +868,7 @@ class _Columns:
             out.append(np.where(inside, jy * nx + jx, -1))
         return out
 
-    def centres(self, pieces: Any) -> Any:
+    def centers(self, pieces: Any) -> Any:
         """The (x, y) of the columns ``pieces`` stand in."""
         import numpy as np
 
@@ -930,8 +930,8 @@ def _material_columns(tri: Any) -> _Columns:
     offset = np.asarray(_COLUMN_OFFSET)
     (x0, y0), (x1, y1), (x2, y2) = (tri[:, k, :2].T for k in range(3))
     twice_area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)  # seen from above; below zero it faces down
-    centred = tri - tri.reshape(-1, 3).mean(axis=0)
-    outward = 1.0 if np.einsum("ij,ij->", centred[:, 0], np.cross(centred[:, 1], centred[:, 2])) >= 0 else -1.0
+    centered = tri - tri.reshape(-1, 3).mean(axis=0)
+    outward = 1.0 if np.einsum("ij,ij->", centered[:, 0], np.cross(centered[:, 1], centered[:, 2])) >= 0 else -1.0
     tests = count[:, 0] * count[:, 1]
     faces = np.flatnonzero((np.abs(twice_area) > 1e-12) & (tests > 0))
 
@@ -1079,8 +1079,8 @@ def _sharp_inside_edges(
     normals[whole] = cross[whole] / twice_area[whole, None]
     # An inside-out mesh turns every corner around.  Measured from the part's
     # middle, so a surface that is not closed is judged the same wherever it sits.
-    centred = tri - verts.mean(axis=0)
-    outward = 1.0 if np.einsum("ij,ij->", centred[:, 0], np.cross(centred[:, 1], centred[:, 2])) >= 0 else -1.0
+    centered = tri - verts.mean(axis=0)
+    outward = 1.0 if np.einsum("ij,ij->", centered[:, 0], np.cross(centered[:, 1], centered[:, 2])) >= 0 else -1.0
 
     halves = faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
     face_of = np.repeat(np.arange(len(faces)), 3)
@@ -1110,7 +1110,7 @@ def _sharp_inside_edges(
 
 def _corners(edges: Any, verts: Any) -> list[Any]:
     """Sharp inside edges grouped into corners, each an array of indices into
-    ``edges``: edges that meet, or pass through the same or neighbouring
+    ``edges``: edges that meet, or pass through the same or neighboring
     ``_CORNER_CELL_MM`` cells, are one corner.  Edges closer than half a cell
     are always joined, and edges further apart than about three and a half
     cells never are.
@@ -1155,7 +1155,7 @@ def _corners(edges: Any, verts: Any) -> list[Any]:
     one = owner[first]  # an edge in each cell
     pairs = [np.stack([owner, one[which.reshape(-1)]])]
     for step in itertools.product((-1, 0, 1), repeat=3):
-        if step > (0, 0, 0):  # each pair of neighbouring cells once
+        if step > (0, 0, 0):  # each pair of neighboring cells once
             there = number(grid[first] + np.asarray(step))
             at = np.minimum(np.searchsorted(cells, there), len(cells) - 1)
             hit = cells[at] == there
@@ -3149,7 +3149,7 @@ def optimize_template_params(
             plan = generate_improvement_plan(stl_path)
             score = plan.overall_structural_score
             if score is None:
-                # Nothing judged: Kiln drew it in millimetres, so a variant
+                # Nothing judged: Kiln drew it in millimeters, so a variant
                 # this small is too small to print, and no candidate.
                 continue
             grade = plan.structural_grade

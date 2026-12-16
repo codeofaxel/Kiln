@@ -2,7 +2,7 @@
 
 A name Kiln's design limits cannot place ("Acme ABS", "ABS+") is answered
 with the general figures.  Every check reads the name through the one
-helper, and its reply says once that Kiln does not recognise it: the
+helper, and its reply says once that Kiln does not recognize it: the
 OpenSCAD parameter check and the design validator included.  A miss (no
 answer at all) says nothing of the kind: nothing was asked to place it.
 Stood in here: an install without kiln-pro whose server answers.
@@ -19,7 +19,7 @@ import pytest
 from kiln import material_limits
 
 UNRECOGNISED = (
-    "Kiln doesn't recognise the plastic named, so the checks use the general figures; "
+    "Kiln doesn't recognize the plastic named, so the checks use the general figures; "
     "name it the way Kiln lists its plastics (PLA, PETG, ABS, ...) to check it against its own."
 )
 

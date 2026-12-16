@@ -342,72 +342,45 @@ class TestMembraneArtifacts:
         assert r.triangle_count == 12
 
 
-@pytest.fixture()
-def forgiving_material(monkeypatch):
-    """Pin a material stress factor that turns the slenderness gate on.
+class TestThermalLevel:
+    """The thermal level is worked out from the part and the block's risk
+    lines, and from nothing else a block may carry."""
 
-    The free tier answers 1.0 for every material and kiln-pro supplies
-    curated values, so the pin lets these assertions test the gate the same
-    way in public CI as on a machine with kiln-pro.
-    """
-    monkeypatch.setattr(P, "_material_stress_factor", lambda material: 0.8)
+    _POST = (120, 80, 5, 12, 12, 30)
 
+    def _level(self, tmp_path, name, monkeypatch, block=None):
+        if block is not None:
+            monkeypatch.setattr(
+                "kiln.design_intelligence.load_pro_overlay_or_empty",
+                lambda kind: {"thermal_stress": block} if kind == "printability_judgment" else {},
+            )
+        from tests import _real_exports as rx
 
-class TestThermalSlendernessGate:
-    """A thin fin above a cross-section step is flagged as a cracking risk; a
-    chunky post with the same step is not.
-    """
+        tris = _plate_with_post_triangles(*self._POST)
+        with rx.without_kiln_pro():
+            return analyze_printability(_write_stl(tmp_path, name, tris), material="pla").thermal_stress
 
-    def test_thick_post_is_not_a_stress_risk(self, tmp_path, forgiving_material):
-        # Exact level, not a range: the chunky branch maps critical ->
-        # moderate, the sturdy branch maps it -> high, and no gate at
-        # all leaves it critical.  A range spanning those answers would
-        # pass whether the gate ran or not.
-        tris = _plate_with_post_triangles(120, 80, 5, 12, 12, 30)
-        r = analyze_printability(
-            _write_stl(tmp_path, "post.stl", tris), material="pla")
-        assert r.thermal_stress.risk_level == "moderate"
-        assert r.thermal_stress.score_deduction >= -5
+    def test_the_floor_level_for_a_post_on_a_plate(self, tmp_path, monkeypatch):
+        assert self._level(tmp_path, "post.stl", monkeypatch).risk_level == "critical"
 
-    def test_thin_fin_keeps_full_risk(self, tmp_path, forgiving_material):
-        # Same forgiving factor as the post above, so this proves the
-        # gate DISCRIMINATES by thickness.  Without the fixture the free
-        # tier's 1.0 factor skips the gate entirely and "full risk" is
-        # its answer for any geometry — the assertion would hold even if
-        # the gate were deleted.
-        tris = _plate_with_post_triangles(120, 80, 5, 1.6, 30, 12)
-        r = analyze_printability(
-            _write_stl(tmp_path, "fin.stl", tris), material="pla")
-        assert r.thermal_stress.risk_level == "critical"
-        assert r.thermal_stress.score_deduction <= -10
+    def test_the_blocks_risk_lines_decide_the_level(self, tmp_path, monkeypatch):
+        lines = {**P._THERMAL_STRESS_PUBLIC_DEFAULTS["risk_thresholds"], "critical": 1e9, "high": 1e9}
+        block = {**P._THERMAL_STRESS_PUBLIC_DEFAULTS, "risk_thresholds": lines}
+        eased = self._level(tmp_path, "post.stl", monkeypatch, block)
+        assert eased.risk_level == "moderate"
+        assert eased.score_deduction == -5
 
-    def test_thickness_is_what_separates_them(self, tmp_path, forgiving_material):
-        """The class's whole claim, in one assertion: same abrupt
-        transition, different continuing thickness, and only the thin
-        one keeps the severe verdict.  Survives a threshold retune that
-        would move both absolute levels."""
-        order = {"low": 0, "moderate": 1, "high": 2, "critical": 3}
-        post = analyze_printability(
-            _write_stl(tmp_path, "post.stl",
-                       _plate_with_post_triangles(120, 80, 5, 12, 12, 30)),
-            material="pla").thermal_stress
-        fin = analyze_printability(
-            _write_stl(tmp_path, "fin.stl",
-                       _plate_with_post_triangles(120, 80, 5, 1.6, 30, 12)),
-            material="pla").thermal_stress
-        assert order[post.risk_level] < order[fin.risk_level]
-
-    def test_free_tier_keeps_the_conservative_verdict(self, tmp_path, monkeypatch):
-        """The seam itself, pinned: at the free tier's uniform 1.0 factor
-        the gate does not run, so a chunky post keeps the conservative
-        answer.  Deliberate (see ``_FORGIVING_STRESS_FACTOR``) — this
-        test exists so a change to that seam is visible rather than
-        silent."""
-        monkeypatch.setattr(P, "_material_stress_factor", lambda material: 1.0)
-        tris = _plate_with_post_triangles(120, 80, 5, 12, 12, 30)
-        r = analyze_printability(
-            _write_stl(tmp_path, "post.stl", tris), material="pla")
-        assert r.thermal_stress.risk_level == "critical"
+    def test_no_other_key_of_a_block_moves_the_level(self, tmp_path, monkeypatch):
+        """A block may carry keys this check does not know.  None of them
+        changes the level: only the risk lines do."""
+        plain = self._level(tmp_path, "a.stl", monkeypatch, dict(P._THERMAL_STRESS_PUBLIC_DEFAULTS))
+        rule = {"when": [{"metric": "risk_level", "operator": "!=", "threshold": "low"}], "shift": -2}
+        extras = {
+            **P._THERMAL_STRESS_PUBLIC_DEFAULTS,
+            "rules": [rule], "shift": -2, "ease": True, "anything_else": [rule],
+        }
+        assert self._level(tmp_path, "b.stl", monkeypatch, extras).risk_level == plain.risk_level
+        assert plain.risk_level != "low"
 
 
 def _plate_with_bottom_recess_triangles(pw, pd, pt, rw, rd, depth):

@@ -283,18 +283,16 @@ class TestStartGcodeSubstitutionIsAudible:
     drives X negative, and whoever presses print must know.
     """
 
-    def test_uncaptured_model_returns_a_warning(self, tmp_path) -> None:
-        """A model without its own start sequence is told a substitute was used."""
+    def test_a_model_without_its_own_start_gets_no_wrap(self, tmp_path) -> None:
+        """A named printer Kiln holds no start for is not wrapped in another's, and the reply says why."""
         gcode = _write_dummy_gcode(tmp_path)
 
         threemf, warning = _auto_wrap_bambu_3mf(
             str(gcode), effective_printer_id="bambu_never_heard_of_it", stl_path=None,
         )
 
-        assert threemf is not None, "the wrap still succeeds — this is a warning"
-        assert warning is not None, "the A1 substitution passed silently"
-        assert "bambu_never_heard_of_it" in warning
-        assert "bambu_a1" in warning
+        assert threemf is None
+        assert warning and "never starts one printer on another" in warning and "Bambu Studio" in warning
 
     def test_a_captured_model_stays_silent(self, tmp_path) -> None:
         """No warning when the file really is flavored for the machine."""
@@ -307,21 +305,16 @@ class TestStartGcodeSubstitutionIsAudible:
             assert threemf is not None
             assert warning is None, f"{model} has its own sequence, nothing to warn"
 
-    def test_result_object_carries_the_substitution(self, tmp_path) -> None:
-        """One source of truth, so every door reports the same fact."""
-        from kiln.printers.bambu_3mf import build_bambu_3mf
+    def test_the_build_itself_refuses(self, tmp_path) -> None:
+        """One source of truth, so every door meets the same refusal."""
+        from kiln.printers.bambu_3mf import NoOwnSequenceError, build_bambu_3mf
 
         gcode = _write_dummy_gcode(tmp_path)
-        result = build_bambu_3mf(
-            Path(gcode).read_text(encoding="utf-8"),
-            str(tmp_path / "out.3mf"),
-            printer_model="bambu_never_heard_of_it",
-        )
-
-        assert result.start_gcode_model == "bambu_a1"
-        assert result.requested_model == "bambu_never_heard_of_it"
-        assert "start_gcode_warning" in result.to_dict()
-
+        with pytest.raises(NoOwnSequenceError):
+            build_bambu_3mf(
+                Path(gcode).read_text(encoding="utf-8"), str(tmp_path / "out.3mf"),
+                printer_model="bambu_never_heard_of_it",
+            )
 
 class TestTheAutoWrapJoinsTheLedger:
     """``note_wrapped`` runs in the slice doors' auto-wrap as well as the

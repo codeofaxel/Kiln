@@ -136,7 +136,7 @@ BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
         "cancel_print": frozenset({"printer_name"}),
         "cancel_queued_job": frozenset({"job_id"}),
         # The printer's own record on this computer: the web's rename button
-        # and its model picker, which names a catalogue model only.
+        # and its model picker, which names a catalog model only.
         "rename_printer": frozenset({"printer_name", "new_name"}),
         "set_printer_model": frozenset({"printer_model", "printer_name", "replace"}),
         # The file the printer is printing, for the web's live layer view.
@@ -1083,7 +1083,7 @@ class BridgeClient:
         only refuse.  Re-resolving lets
         :func:`kiln.auth_session.resolve_api_bearer` hand back a refreshed
         token, which is the whole reason that resolver exists.  A bearer
-        passed in explicitly is honoured as-is and never re-read.
+        passed in explicitly is honored as-is and never re-read.
         """
         return self._pinned_license or _read_license()
 
@@ -1788,9 +1788,9 @@ class AskCard:
         facts = self.facts if isinstance(self.facts, Mapping) else {}
         # Each owner's word is always sent, with its facts when they check
         # and its plain facts when they do not: the word holds the print on
-        # the card too.  Colours only when its facts check.
+        # the card too.  Colors only when its facts check.
         from kiln.experimental_print import word_facts
-        from kiln.maker_slicer_notes import colours_row
+        from kiln.maker_slicer_notes import colors_row
 
         words = facts.get("owner_words")
         if isinstance(words, Mapping):
@@ -1798,9 +1798,9 @@ class AskCard:
             sent = {word: said for word, said in sent.items() if said is not None}
             if sent:
                 out["owner_words"] = sent
-        colours = facts.get("colours")
-        if isinstance(colours, Mapping) and colours_row(colours):
-            out["colours"] = dict(colours)
+        colors = facts.get("colours")  # spelling-ok: wire key
+        if isinstance(colors, Mapping) and colors_row(colors):
+            out["colours"] = dict(colors)  # spelling-ok: wire key
         check = _part_check_fact(facts.get("part_check"))
         if check:
             out["part_check"] = check

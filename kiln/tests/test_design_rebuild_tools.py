@@ -233,8 +233,8 @@ class TestNormalizeColor:
     def test_strips_whitespace(self) -> None:
         assert normalize_color("  Black ") == "black"
 
-    def test_grey_alias(self) -> None:
-        assert normalize_color("Grey") == "gray"
+    def test_gray_alias(self) -> None:
+        assert normalize_color("Gray") == "gray"
 
 
 class TestFreeForEveryone:

@@ -473,7 +473,7 @@ class TestPiecesInTheAir:
         assert report["floating_bodies"] == 0
         assert {f["relation"] for f in report["findings"]} == {"near"}
 
-    def test_a_lintel_resting_on_two_posts_touches_but_one_lifted_a_millimetre_floats(self, tmp_path) -> None:
+    def test_a_lintel_resting_on_two_posts_touches_but_one_lifted_a_millimeter_floats(self, tmp_path) -> None:
         posts = [_box((4, 4, 20), (-10, 0, 10)), _box((4, 4, 20), (10, 0, 10))]
         resting = _save(tmp_path / "lintel.stl", posts + [_box((26, 4, 3), (0, 0, 21.5))])
         lifted = _save(tmp_path / "lintel_gap.stl", posts + [_box((26, 4, 3), (0, 0, 22.5))])
@@ -669,7 +669,7 @@ class TestMakeDoorsRefuseFloating:
 
 
 # ---------------------------------------------------------------------------
-# The colour a part is SHOWN in rides the compile doors
+# The color a part is SHOWN in rides the compile doors
 # ---------------------------------------------------------------------------
 
 class TestDeclaredColor:
@@ -684,7 +684,7 @@ class TestDeclaredColor:
         # A name Kiln knows resolves to the hex the stage and the AMS use.
         assert response["color"]["hex"] == "#008080"
 
-    def test_a_single_colour_in_the_source_is_read(self) -> None:
+    def test_a_single_color_in_the_source_is_read(self) -> None:
         from kiln.declared_color import attach_declared_color, single_scad_color
 
         assert single_scad_color('color("Teal") { cube(1); color("teal") sphere(1); }') == "teal"
@@ -695,7 +695,7 @@ class TestDeclaredColor:
 
     def test_a_word_no_stage_can_paint_says_so_instead_of_claiming_a_picture(self) -> None:
         """An agent asks for "slate": not a CSS name, no hex.  The block must
-        not say ``shown: slate`` beside a part every stage draws grey."""
+        not say ``shown: slate`` beside a part every stage draws gray."""
         from kiln.declared_color import SHOWN_NOTE, attach_declared_color
 
         response: dict = {}
@@ -704,9 +704,9 @@ class TestDeclaredColor:
         assert "hex" not in response["color"]
         note = response["color"]["note"]
         assert note != SHOWN_NOTE
-        assert "'slate'" in note and "grey" in note and "#708090" in note
+        assert "'slate'" in note and "gray" in note and "#708090" in note
 
-    def test_two_colours_or_a_vector_pick_nothing(self) -> None:
+    def test_two_colors_or_a_vector_pick_nothing(self) -> None:
         from kiln.declared_color import attach_declared_color, single_scad_color
 
         assert single_scad_color('color("red") cube(1); color("blue") sphere(1);') is None
@@ -717,7 +717,7 @@ class TestDeclaredColor:
         assert "color" not in response
 
     @patch("kiln.server._check_auth", return_value=None)
-    def test_compile_scad_hands_the_colour_to_its_preview(self, _auth, design_tools, tmp_path) -> None:
+    def test_compile_scad_hands_the_color_to_its_preview(self, _auth, design_tools, tmp_path) -> None:
         p = tmp_path / "cube.stl"
         trimesh.creation.box(extents=(10, 10, 10)).export(p)
         seen: dict = {}

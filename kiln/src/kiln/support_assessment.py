@@ -497,7 +497,7 @@ def _read_shells(tris: list[_Triangle]) -> _Shells:
     twins = starts[run_length == 2]
     first, second = by_key[twins], by_key[twins + 1]
     face_a, face_b = face_of_edge[first], face_of_edge[second]
-    # Two neighbours wound alike traverse their shared edge in opposite
+    # Two neighbors wound alike traverse their shared edge in opposite
     # directions; the same direction means one of them is the wrong way round.
     unlike = edges[first, 0] == edges[second, 0]
     shared = np.zeros(len(edges), dtype=bool)
@@ -505,7 +505,7 @@ def _read_shells(tris: list[_Triangle]) -> _Shells:
     closed_face = np.zeros(count, dtype=bool)
     closed_face[real] = shared.reshape(-1, 3).all(axis=1)
 
-    # Join neighbours into shells, keeping for each triangle whether it is
+    # Join neighbors into shells, keeping for each triangle whether it is
     # wound like its shell's root ("flip" False) or opposite to it.  Each
     # pass hangs every root that touches a lower root under it, then follows
     # parents to the root, so a shell of any size settles in a few passes.

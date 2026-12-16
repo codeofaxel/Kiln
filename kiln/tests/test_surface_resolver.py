@@ -1,4 +1,4 @@
-"""Behavioural pins for :mod:`kiln.surface_intelligence`'s face resolution.
+"""Behavioral pins for :mod:`kiln.surface_intelligence`'s face resolution.
 
 Five fixtures: a plain plate, a tray with a rim, a hollow body, a
 recessed underside and a tilted canvas.  If a change moves these numbers,

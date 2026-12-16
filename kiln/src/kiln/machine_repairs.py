@@ -4,8 +4,10 @@ Kiln judges a machine by its own prints.  A person who fixes a printer
 tells Kiln here, and from that moment the machine is judged by what it does
 next, not by what it did before: nothing is deleted, the old prints stay in
 the record, they just stop counting against the machine.  A person taking
-a printer out of service says so here too, and routing stops choosing it
-until they say it is repaired.
+a printer out of service says so here too: from then on Kiln starts nothing
+on it that a person did not ask for in that moment (a queued job, a standing
+window, always allow), and routing does not choose it, until they say it is
+repaired.
 
 Two states, one record, keyed by the machine's own identity (the same
 fingerprint its print rows carry, :func:`kiln.registry.stable_machine_fingerprint`)::
@@ -13,7 +15,7 @@ fingerprint its print rows carry, :func:`kiln.registry.stable_machine_fingerprin
     ok --[needed]--> needs_repair --[done]--> ok (older prints stop counting)
 
 Every door -- the ``set_machine_repair`` tool, ``kiln machine repair``, the
-routing candidates, the start-print warning -- reads and writes through the
+routing candidates, the start-print warning and refusal -- reads and writes through the
 two functions here, :func:`mark` and :func:`condition`.  Kiln never sets a
 state itself: the record is the person's own claim (``user_reported``),
 about their own printer, and the worst it can do is mislead their own
@@ -466,7 +468,11 @@ def answer_identity(adapter_or_name: Any, question_id: str, *, same: bool, db: A
 
 def _next_sentence(name: str, status: str, out: dict[str, Any]) -> str:
     if status == "needed":
-        return f"{name} is out of routing until you mark it repaired; a print you start on it yourself still runs, with a warning."
+        return (
+            f"{name} is out of service until you mark it repaired: Kiln starts no queued job, standing-window "
+            "or always-allow print on it, and routing skips it. A print you start on it yourself still runs, "
+            "with a warning."
+        )
     if status == "done":
         reset = out.get("reset") or {}
         n = int(reset.get("prints_before") or 0)
@@ -540,10 +546,74 @@ def attach_repairs(statuses: list[dict[str, Any]], *, db: Any = None) -> list[st
     return needs_repair
 
 
+#: The code a start nobody asked for in that moment is refused with on a
+#: printer marked needs repair.
+NEEDS_REPAIR_CODE = "MACHINE_NEEDS_REPAIR"
+
+
+def unattended_refusal(
+    adapter: Any, file_name: str, a_person_asked: bool, *, db: Any = None,
+) -> dict[str, str] | None:
+    """The refusal for a start on a printer marked needs repair that no
+    person asked for in the call making it (*a_person_asked* is false: a
+    queued job, a standing window, always allow, a resume, a yes stored
+    earlier); ``None`` for a printer in good standing or a person's own yes,
+    which starts with :func:`start_warning`'s sentence.  Never raises: a
+    record that cannot be read allows."""
+    if a_person_asked:
+        return None
+    try:
+        summary = condition(adapter, db=db)
+    except Exception:  # noqa: BLE001 -- a record that cannot be read refuses nothing
+        return None
+    if summary.get("state") != "needs_repair":
+        return None
+    name = getattr(adapter, "_kiln_registered_name", None) or getattr(adapter, "name", None) or "This printer"
+    since = summary.get("since")
+    try:
+        since_ts = datetime.fromisoformat(since).timestamp() if since else None
+    except ValueError:
+        since_ts = None
+    from kiln.quoted_text import fence
+
+    base = str(file_name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    shown = fence(base) if base else "this print"
+    return {
+        "reason": (
+            f"{name} is marked needs repair since {day_word(since_ts)}, so Kiln did not start {shown} on it "
+            "without you. Once it is fixed, mark it repaired with `set_machine_repair` and it can print again."
+        ),
+        "code": NEEDS_REPAIR_CODE,
+    }
+
+
+def queue_refusal(printer_name: str | None, *, db: Any = None) -> dict[str, str] | None:
+    """The refusal for queuing a print for *printer_name* while the person
+    has it marked needs repair; ``None`` for a job for any printer, a printer
+    in good standing, or a record that cannot be read."""
+    name = str(printer_name or "").strip()
+    if not name:
+        return None
+    try:
+        summary = condition(name, db=db)
+    except Exception:  # noqa: BLE001 -- a record that cannot be read refuses nothing
+        return None
+    if summary.get("state") != "needs_repair":
+        return None
+    return {
+        "reason": (
+            f"{name} is marked needs repair, so Kiln won't queue a print for it. Queue it for another "
+            f"printer or for any printer, or mark {name} repaired with `set_machine_repair` once it is fixed."
+        ),
+        "code": NEEDS_REPAIR_CODE,
+    }
+
+
 def start_warning(adapter: Any, *, db: Any = None) -> str | None:
-    """One sentence for a start on a printer marked needs repair; ``None``
-    otherwise.  A warning, never a refusal: the person's hands, the person's
-    call."""
+    """One sentence for a person's own start on a printer marked needs
+    repair; ``None`` otherwise.  A warning, never a refusal: the person
+    asked for this print, on this printer, in that moment.  A start nobody
+    asked for is refused instead (:func:`unattended_refusal`)."""
     summary = condition(adapter, db=db)
     if summary.get("state") != "needs_repair":
         return None
@@ -659,4 +729,7 @@ __all__ = [
     "saved_hardware_id",
     "shared_code",
     "start_warning",
+    "unattended_refusal",
+    "queue_refusal",
+    "NEEDS_REPAIR_CODE",
 ]

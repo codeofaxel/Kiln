@@ -60,7 +60,7 @@ def _shapes():
         dtype=float,
     )
     jitter = box.triangles.copy()
-    jitter[3, 0] += 3e-9  # merges with its neighbour at trimesh's 1e-8
+    jitter[3, 0] += 3e-9  # merges with its neighbor at trimesh's 1e-8
     return {
         "closed box": box,
         "box with a sealed hollow": trimesh.util.concatenate([box, _box((8, 8, 8), inside_out=True)]),

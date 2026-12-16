@@ -15,8 +15,8 @@ sent is kept.  Two ways in, in order:
 
 A miss (offline, signed out, no answer, refused) is never a ranking.  The
 doors answer with the basic list instead (:func:`basic_substitutes`): the
-other filaments the bundled catalogue files under the same category and names
-after the same base polymer, alphabetical, with each one's catalogue name and
+other filaments the bundled catalog files under the same category and names
+after the same base polymer, alphabetical, with each one's catalog name and
 category and nothing else -- no order of merit, no match, no trade-off, no
 price.  One line (:func:`basic_line`, in :mod:`kiln.served_answer`'s voice)
 says what the list is, why Kiln's ranking is missing and how to get it.
@@ -159,46 +159,46 @@ def _read(answer: Any) -> Asked:
 # ---------------------------------------------------------------------------
 
 
-def _catalogue_entry(material: Any) -> tuple[str, dict[str, Any]] | None:
-    """The bundled catalogue's id for *material* and the catalogue, or
-    ``None`` when the catalogue does not know the name."""
+def _catalog_entry(material: Any) -> tuple[str, dict[str, Any]] | None:
+    """The bundled catalog's id for *material* and the catalog, or
+    ``None`` when the catalog does not know the name."""
     from kiln.catalog_keys import resolve_material_key
     from kiln.design_intelligence import list_public_material_profiles
 
     try:
         profiles = {p.material_id: p for p in list_public_material_profiles()}
-    except Exception:  # noqa: BLE001 -- no catalogue, no family
-        logger.debug("the bundled material catalogue could not be read", exc_info=True)
+    except Exception:  # noqa: BLE001 -- no catalog, no family
+        logger.debug("the bundled material catalog could not be read", exc_info=True)
         return None
     key = resolve_material_key(material if isinstance(material, str) else "", profiles)
     return (key, profiles) if key is not None else None
 
 
-def catalogue_name(material: Any) -> str | None:
-    """The bundled catalogue's name for *material*, or ``None`` when the
-    catalogue does not know it."""
-    entry = _catalogue_entry(material)
+def catalog_name(material: Any) -> str | None:
+    """The bundled catalog's name for *material*, or ``None`` when the
+    catalog does not know it."""
+    entry = _catalog_entry(material)
     return entry[1][entry[0]].display_name if entry is not None else None
 
 
 def basic_substitutes(material: str) -> list[dict[str, str]]:
-    """The other filaments of *material*'s family in the bundled catalogue.
+    """The other filaments of *material*'s family in the bundled catalog.
 
-    A family is the filaments the catalogue files under the same category
-    whose catalogue ids are named after the same base polymer (``silk_pla``
+    A family is the filaments the catalog files under the same category
+    whose catalog ids are named after the same base polymer (``silk_pla``
     and ``pla_plus`` after ``pla``; a blend such as ``pc_abs`` is named after
     two and belongs to neither).  Another spelling of the same material is
-    not a substitute for it and is left out, and a member the catalogue
+    not a substitute for it and is left out, and a member the catalog
     spells two ways is listed once.  Alphabetical by id, each with
-    its catalogue name and category, and a filled filament also with the
+    its catalog name and category, and a filled filament also with the
     nozzle-wear caution every filled filament carries (``abrasive_caution``).
-    Empty when the catalogue does not know the material or names no other
+    Empty when the catalog does not know the material or names no other
     filament of its family.
     """
     from kiln.catalog_keys import same_material_spelling
     from kiln.material_safety import abrasive_nozzle_floor
 
-    entry = _catalogue_entry(material)
+    entry = _catalog_entry(material)
     if entry is None:
         return []
     key, profiles = entry
@@ -223,32 +223,32 @@ def basic_substitutes(material: str) -> list[dict[str, str]]:
     return family
 
 
-def _base_polymer(key: str, catalogue: Any) -> str | None:
-    """The catalogue material *key* is named after: the one word of its id,
-    short names written out, that is itself a catalogue id; ``None`` when no
+def _base_polymer(key: str, catalog: Any) -> str | None:
+    """The catalog material *key* is named after: the one word of its id,
+    short names written out, that is itself a catalog id; ``None`` when no
     word is, or several are."""
     from kiln.catalog_keys import _material_tokens
 
-    named = {word for word in _material_tokens(key) if word in catalogue}
+    named = {word for word in _material_tokens(key) if word in catalog}
     return next(iter(named)) if len(named) == 1 else None
 
 
 def basic_line(miss: Miss | None, material: str, *, found: bool, reason: str | None = None) -> str:
     """The one line a basic answer carries: what the list is, why Kiln's
     ranking is missing, and how to get it.  The material is named once, by
-    the bundled catalogue's own name, or as "this material" when the
-    catalogue does not know it; what the caller typed is never repeated.
+    the bundled catalog's own name, or as "this material" when the
+    catalog does not know it; what the caller typed is never repeated.
     The door is asked about a material, never a part, so the list is said
     to be checked against none."""
     if miss is None:
         miss = Miss("unanswered", detail="no substitutes")
-    label = catalogue_name(material) or "this material"
+    label = catalog_name(material) or "this material"
     then = "ask again for Kiln's ranked substitutes and their trade-offs" + free_account_note(miss)
     if not found:
         return sentence(
             miss,
             feature="servers",
-            on_the_line=f"Kiln's catalogue lists no other filament of the same family as {label}",
+            on_the_line=f"Kiln's catalog lists no other filament of the same family as {label}",
             cannot="rank substitutes for it",
             wont="names none",
             then=then,
@@ -259,7 +259,7 @@ def basic_line(miss: Miss | None, material: str, *, found: bool, reason: str | N
     return sentence(
         miss,
         feature="servers",
-        on_the_line=f"These are filaments of the same family as {label} in Kiln's catalogue, {unchecked}",
+        on_the_line=f"These are filaments of the same family as {label} in Kiln's catalog, {unchecked}",
         cannot="rank them",
         wont="lists only the same family",
         safe_remedy="check each one against what the part has to do",
@@ -284,7 +284,7 @@ __all__ = [
     "ask",
     "basic_line",
     "basic_substitutes",
-    "catalogue_name",
+    "catalog_name",
     "miss_fields",
     "refusal_for",
 ]

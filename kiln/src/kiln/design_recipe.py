@@ -83,7 +83,7 @@ class DesignRecipe:
     # Provenance fields (absorbed from DesignVersion system)
     design_id: str | None = None  # unique identifier grouping versions of the same design
     prompt: str | None = None  # natural-language prompt that produced this design
-    generation_provider: str | None = None  # e.g. "gemini", "openscad", "manual"
+    generation_provider: str | None = None  # e.g. "openscad", "meshy", "manual"
     provenance: dict[str, Any] | None = None  # freeform context (tools_used, change_summary, source_files)
     stl_path: str | None = None  # path to the primary output STL
     # Saved-goal provenance: when the recipe was produced via the

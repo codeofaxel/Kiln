@@ -1289,7 +1289,7 @@ class TestGetLatestSignals:
     The MCP ``monitor_print`` one-shot tool reads this surface to show
     agents the latest predictive + detective signals alongside printer
     state.  These tests pin the shape and the latest-wins selection
-    behaviour.
+    behavior.
     """
 
     def _build_active_session(

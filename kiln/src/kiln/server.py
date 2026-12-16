@@ -74,6 +74,7 @@ from pydantic import Field
 
 from kiln import callers_printers
 from kiln import plain_words as _plain_words
+from kiln import recovery_floor as _recovery_floor
 from kiln import tool_context as _tool_context
 from kiln.cli_command import kiln_command
 from kiln.mcp_compat import (
@@ -177,15 +178,14 @@ except ImportError:
     get_fulfillment_provider = None
 from kiln.gcode import validate_commands
 from kiln.generation import (
-    GeminiDeepThinkProvider,
     GenerationError,
     GenerationProvider,
     MeshyProvider,
     OpenSCADProvider,
-    StabilityProvider,
     Tripo3DProvider,
     validate_mesh,
 )
+from kiln.generation.retired import refuse_retired
 from kiln.heater_watchdog import HeaterWatchdog
 
 # The plan gates read.  ``kiln.licensing`` is kiln-pro's licensing module when
@@ -519,7 +519,6 @@ _MARKETPLACE_SETUP_GUIDE = (
 _CRAFTCLOUD_API_KEY: str = os.environ.get("KILN_CRAFTCLOUD_API_KEY", "")
 _FULFILLMENT_PROVIDER: str = os.environ.get("KILN_FULFILLMENT_PROVIDER", "")
 _MESHY_API_KEY: str = os.environ.get("KILN_MESHY_API_KEY", "")
-_GEMINI_API_KEY: str = os.environ.get("KILN_GEMINI_API_KEY", "")
 _ESTOP_INPUT_TOKEN: str = os.environ.get("KILN_ESTOP_INPUT_TOKEN", "")
 
 # Auto-print toggles: OFF by default for safety.  Generated models are
@@ -600,7 +599,7 @@ def _reload_env_config() -> None:
     #   always see the same printer.
     #
     # Escape hatch: set ``KILN_PRINTER_CONFIG_IGNORE_YAML=1`` to force the
-    # old env-first behaviour (for CI pipelines that deliberately override
+    # old env-first behavior (for CI pipelines that deliberately override
     # a checked-in config.yaml).  Otherwise, edit the YAML or delete it.
     #
     # Even when YAML wins, we still surface any env/YAML disagreement as
@@ -667,7 +666,6 @@ def _reload_env_config() -> None:
     _CRAFTCLOUD_API_KEY = os.environ.get("KILN_CRAFTCLOUD_API_KEY", "")
     _FULFILLMENT_PROVIDER = os.environ.get("KILN_FULFILLMENT_PROVIDER", "")
     _MESHY_API_KEY = os.environ.get("KILN_MESHY_API_KEY", "")
-    _GEMINI_API_KEY = os.environ.get("KILN_GEMINI_API_KEY", "")
     _ESTOP_INPUT_TOKEN = os.environ.get("KILN_ESTOP_INPUT_TOKEN", "")
     _AUTO_PRINT_MARKETPLACE = os.environ.get("KILN_AUTO_PRINT_MARKETPLACE", "").lower() in ("1", "true", "yes")
     _AUTO_PRINT_GENERATED = os.environ.get("KILN_AUTO_PRINT_GENERATED", "").lower() in ("1", "true", "yes")
@@ -864,8 +862,6 @@ def _build_instructions() -> str:
     gen_providers: list[str] = []
     if _MESHY_API_KEY:
         gen_providers.append("Meshy")
-    if _GEMINI_API_KEY:
-        gen_providers.append("Gemini")
     if gen_providers:
         parts.append(
             f"GENERATION: {', '.join(gen_providers)} available. "
@@ -1727,6 +1723,17 @@ _install_mcp_request_context_capture()
 _install_published_schema()
 
 
+def _install_outside_service_menu() -> None:
+    """Leave the outside-service make tools off the list while no key is
+    attached (``kiln.outside_service_menu``)."""
+    from kiln import outside_service_menu
+
+    outside_service_menu.install(mcp)
+
+
+_install_outside_service_menu()
+
+
 # ---------------------------------------------------------------------------
 # Printer adapter singleton
 # ---------------------------------------------------------------------------
@@ -1766,7 +1773,7 @@ _NO_PRINTER_HOSTED_HINT = (
 
 
 def _get_adapter() -> PrinterAdapter:
-    """Return the lazily-initialised printer adapter.
+    """Return the lazily-initialized printer adapter.
 
     The adapter is created on first use so that the MCP server module can
     be imported without requiring environment variables to be set (useful
@@ -1918,7 +1925,7 @@ def _get_adapter() -> PrinterAdapter:
     )
 
     logger.info(
-        "Initialised %s adapter for %s",
+        "Initialized %s adapter for %s",
         _adapter.name,
         host,
     )
@@ -2097,7 +2104,7 @@ def coverage_watching_sentence(
 
     Every fact is a kiln-pro bucket, the block's own ``printer_label`` and
     ``conditions``, or Kiln's watch state; nothing is inferred.  The
-    printer is named by its catalogue name ("your Bambu Lab A1"), and
+    printer is named by its catalog name ("your Bambu Lab A1"), and
     "your printer" only when the wire carries none -- never "the printer".
     Exactly one sentence shape per bucket combination:
 
@@ -2622,7 +2629,7 @@ def _resolve_adapter(printer_name: str | None = None) -> PrinterAdapter:
     to config.yaml and lazily build + register the adapter, so the
     next call hits the fast path.
 
-    Behaviour:
+    Behavior:
       * ``printer_name=None``: return ``_get_adapter()`` — the env/YAML
         resolved default adapter, same path used by tools that don't
         expose a printer_name arg.
@@ -2707,7 +2714,7 @@ def _resolve_control_target(printer_name: str | None) -> tuple[PrinterAdapter, s
     one resolution, is what stops a command being *sent* to one machine and
     *recorded* (or *safety-checked*) against another.
 
-    ``printer_name=None`` keeps the default-printer behaviour these tools
+    ``printer_name=None`` keeps the default-printer behavior these tools
     had before they could be aimed.
     """
     adapter = _resolve_adapter(printer_name)
@@ -2816,14 +2823,14 @@ def _file_plastic(file_path: str | None, wanted: list[Any] | None = None) -> str
 def _consent_filament_line(
     tool_name: str, file_value: str, printer_name: str | None, arguments: dict[str, Any] | None = None,
 ) -> str | None:
-    """The colour routing the person is approving, in one line — or None.
+    """The color routing the person is approving, in one line — or None.
 
     Read from the same planner the print will use, against the AMS as it
     is right now, so what the dialog says is what the printer does.  A
     file whose filaments cannot be read gets no line rather than a guess;
-    a colour nothing loaded can supply is said in capitals, because the
-    yes being asked for would otherwise put the wrong colour on the part.
-    A file that names only its own plastic, with no material, colour or
+    a color nothing loaded can supply is said in capitals, because the
+    yes being asked for would otherwise put the wrong color on the part.
+    A file that names only its own plastic, with no material, color or
     tray named (*arguments*), says which spool it prints from
     (:func:`kiln.ams_routing.first_spool_said`).
     Never raises: a dialog that fails to open beats one that lies.
@@ -2838,7 +2845,7 @@ def _consent_filament_line(
         )
         wanted = read_file_filaments(local).filaments
         named = any((arguments or {}).get(k) for k in ("material", "ams_mapping", "color"))
-        plastic = _file_plastic(local, wanted) if not named and _asked_colour(local) is None else None
+        plastic = _file_plastic(local, wanted) if not named and _asked_color(local) is None else None
         first_only = len(wanted) <= 1 and bool(plastic)
         if not (first_only or any(f.hex6 for f in wanted)):
             return None
@@ -2853,7 +2860,7 @@ def _consent_filament_line(
         plan = plan_ams_mapping(wanted, trays)
         if plan.ok:
             return plan.summary + (" (" + "; ".join(plan.warnings) + ")" if plan.warnings else "")
-        line = "MISSING COLOUR — " + plan.summary
+        line = "MISSING COLOR — " + plan.summary
         if len(wanted) >= 2:
             # The print gate will refuse this file; the dialog says what to
             # load in the refusal's own words.  No question here: a dialog
@@ -2971,7 +2978,13 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     # A recovery onto the part still on the plate is asked about every time:
     # a part can lift off the bed as it cools, so no standing window answers
     # for it (kiln.plate_state.start_hold holds it without this print's yes).
-    on_plate = await asyncio.to_thread(_recovery_plate_line, file_value, printer_name)
+    # The person is shown the plate before they answer: one look, used by
+    # every question below and by the refusal that follows one.
+    from kiln.plate_state import note_recovery_look, recovery_look
+
+    recovery = await asyncio.to_thread(functools.partial(recovery_look, file_value, printer_name=printer_name))
+    note_recovery_look(recovery)
+    on_plate = recovery.for_the_person() if recovery is not None else None
     # What the print itself is, said in the question: an experimental print,
     # and one the owner said to print anyway, are asked about every time too
     # (kiln.experimental_print).
@@ -3020,6 +3033,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     if not can_ask:
         return await _offer_screen_code(
             tool_name, file_value, aimed, ctx, hook_path=hook_path, fallback=NOT_ASKED_HOST_CANNOT, states=states,
+            on_plate=recovery.check_line() if recovery is not None else None,
         )
 
     offer_window, offer_fleet = dialog_offers()
@@ -3037,9 +3051,9 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
             "material": arguments.get("material"),
             "printer model": arguments.get("printer_id"),
             "filament slots": _consent_filament_line(tool_name, file_value, printer_name, arguments),
-            # A plate of several colours Kiln sliced in one, for want of the
+            # A plate of several colors Kiln sliced in one, for want of the
             # printer's maker's slicer: said as the fact it is.
-            "colours": about.get("colours"),
+            "colours": about.get("colours"),  # spelling-ok: wire key
             # What the file IS, when the served side can say (a design drawn
             # as a sketch: its outline, holes, thickness, CAD exactness).
             "built": describe_file_for_approval(
@@ -3081,6 +3095,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     _audit(tool_name, "consent_dialog_unavailable", details={"file": file_value, "detail": answer.detail})
     return await _offer_screen_code(
         tool_name, file_value, aimed, ctx, hook_path=None, fallback=f"unavailable:{answer.detail}", states=states,
+        on_plate=recovery.check_line() if recovery is not None else None,
     )
 
 
@@ -3366,7 +3381,7 @@ def _sha256_if_local(file_value: str) -> str:
 
 async def _offer_screen_code(
     tool_name: str, file_value: str, aimed: str, ctx: Any, *, hook_path: str | None, fallback: str,
-    states: dict[str, Any] | None = None,
+    states: dict[str, Any] | None = None, on_plate: str | None = None,
 ):
     """The screen door: show a code for this print on this machine's
     screen and record that nobody has answered yet, so the refusal can
@@ -3380,16 +3395,19 @@ async def _offer_screen_code(
     refusal can name the page where a person answers it.  *states* are
     the facts of what the print itself is
     (:func:`kiln.print_consent.what_the_print_states`), said on the banner
-    and sent for the account's card, whose server says them the same way."""
+    and sent for the account's card, whose server says them the same way.
+    *on_plate* is what a person checks before they say yes to a recovery
+    onto the part still on the plate, said on the banner beside them."""
     if _hosted_now():
         return note_not_asked(fallback)
     from kiln.print_consent import print_rows_of
 
     file_sha256 = _sha256_if_local(file_value)
     printer_label = _printer_label_for_a_person(aimed)
+    rows = {**print_rows_of(states), **({"part_on_the_plate": on_plate} if on_plate else {})}
     shown = screen_code.issue(
         tool=tool_name, file_name=file_value, file_sha256=file_sha256,
-        printer_name=aimed, host=_host_label(ctx), printer_label=printer_label, rows=print_rows_of(states),
+        printer_name=aimed, host=_host_label(ctx), printer_label=printer_label, rows=rows,
     )
     outcome = shown.get("outcome")
     if outcome == screen_code.SHOWN:
@@ -3442,7 +3460,7 @@ def _paint_still_for_ask(file_value: str, output_dir: str) -> tuple[str | None, 
     """``(png, case)``: one stage-look still of the file, painted now for
     an ask when none is on record — the stage painter only, whose look
     (``stage_paint``) is one ``issue_preview_token(door="png")`` accepts,
-    never the grey inspection render.  Records no preview evidence: nobody
+    never the gray inspection render.  Records no preview evidence: nobody
     has looked at it on this machine.  *case* says what happened —
     ``rendered``, ``no_local_copy``, ``no_mesh``, ``renderer_unavailable``
     or ``render_failed``."""
@@ -3460,8 +3478,8 @@ def _paint_still_for_ask(file_value: str, output_dir: str) -> tuple[str | None, 
         return None, "no_mesh"
     if os.environ.get(stage_paint._OPT_OUT_ENV, "").strip() or stage_paint._deps() is None:
         return None, "renderer_unavailable"
-    # A part that carries its own colours is painted in them or not at
-    # all: the part in one colour is the wrong picture to approve.
+    # A part that carries its own colors is painted in them or not at
+    # all: the part in one color is the wrong picture to approve.
     require_colors = False
     if staged.lower().endswith(".3mf"):
         with contextlib.suppress(Exception):
@@ -3885,7 +3903,7 @@ async def _consent_from_account(
 
     Raises :class:`RuntimeError` when the person declined the ask THIS
     machine posted for this print, as a dialog's No does; a decline this
-    process did not post (or already honoured) refuses nothing, so the
+    process did not post (or already honored) refuses nothing, so the
     next start can ask again.  Nothing here runs on the hosted server."""
     if _hosted_now():
         return None
@@ -4099,7 +4117,7 @@ def dialog_offers() -> tuple[bool, bool]:
     form asks for, so the hosted wire and a native sheet offer exactly
     what the MCP dialog offers.
 
-    A window is offered where one can be honoured: locally always; on the
+    A window is offered where one can be honored: locally always; on the
     hosted server only when the account's window store is registered.
     One printer is every tier's.  "Every printer" is offered on top only
     when the tier runs several printers at once (a per-request read on
@@ -4473,25 +4491,6 @@ def _no_yes_at_home(tool_name: str, name: str, aimed: str) -> str:
     return f"{ready} A yes {doors}{always}"
 
 
-def _recovery_plate_line(file_value: str, printer_name: str | None) -> str | None:
-    """The line a person is shown when *file_value* is a recovery Kiln made
-    for the print still on the plate (:func:`kiln.resume_provenance.recovery_on_plate`),
-    else ``None``.  Never raises."""
-    try:
-        from kiln.plate_state import pretty_job_name
-        from kiln.resume_provenance import recovery_on_plate
-
-        record = recovery_on_plate(file_value, printer_name=printer_name)
-    except Exception:  # noqa: BLE001 -- unreadable is not a recovery
-        return None
-    if record is None:
-        return None
-    return (
-        f"This picks {pretty_job_name(record.job)} up again on the part still on the plate. A part "
-        "can lift off the bed as it cools: check it is still stuck down before you say yes."
-    )
-
-
 def _said_go(
     tool_name: str, file_name: str, printer_name: str | None, *, is_resume: bool = False,
 ) -> tuple[Any, str, Any]:
@@ -4543,7 +4542,10 @@ def _changed_part_error(tool_name: str, file_name: str) -> dict | None:
 
 
 def _no_yes_error(tool_name: str, file_name: str, preview_token: str | None, aimed: str) -> dict:
-    """The refusal for a print nobody said go to."""
+    """The refusal for a print nobody said go to.  For a recovery onto the
+    part still on the plate it carries the look the person is shown before
+    they say yes (:func:`kiln.plate_state.recovery_look`), for the agent to
+    show them while their yes is asked for at the screen or the account."""
     from kiln import print_signoff
 
     if block := _changed_part_error(tool_name, file_name):
@@ -4551,8 +4553,18 @@ def _no_yes_error(tool_name: str, file_name: str, preview_token: str | None, aim
     if preview_token:
         # The token is left unspent: it is still good for the call that
         # carries the yes.
-        return _error_dict(_no_yes_message(tool_name, file_name, aimed), code="PREVIEW_NOT_CONFIRMED")
-    return _error_dict(print_signoff.not_confirmed_message(tool_name), code="PREVIEW_NOT_CONFIRMED")
+        message = _no_yes_message(tool_name, file_name, aimed)
+    else:
+        message = print_signoff.not_confirmed_message(tool_name)
+    from kiln.plate_state import recovery_look
+
+    recovery = recovery_look(file_name, printer_name=aimed)
+    if recovery is None:
+        return _error_dict(message, code="PREVIEW_NOT_CONFIRMED")
+    return _error_dict(
+        f"{message} {recovery.check_line()} {recovery.for_the_agent()}", code="PREVIEW_NOT_CONFIRMED",
+        extra=recovery.fields(),
+    )
 
 
 def _no_yes_before_sending(
@@ -5004,7 +5016,7 @@ def _on_print_ended_event(event: Any) -> None:
     ``kiln.print_recovery`` publishes PRINT_FAILED with the printer's name in
     it, so this was reachable without anything new being wired.
 
-    An event that names no machine keeps the old default-printer behaviour;
+    An event that names no machine keeps the old default-printer behavior;
     a name the registry does not know is skipped rather than guessed, which
     costs a late cooldown instead of a cold bed mid-print.
     """
@@ -5360,7 +5372,7 @@ _pending_uploads: dict[str, tuple[str, str | None, str]] = {}
 
 #: Printer-side file name -> the local file it was uploaded from.  A later
 #: ``start_print`` names only the printer-side file; this is how it still
-#: learns what that file WANTS (its filament colours) without a round-trip
+#: learns what that file WANTS (its filament colors) without a round-trip
 #: to the printer.  Bounded, newest wins; a miss just means "not checked".
 _UPLOADED_FROM: dict[str, str] = {}
 _UPLOADED_FROM_MAX = 64
@@ -5702,7 +5714,7 @@ _REHEAT_WATCH_PERIOD_S: float = 40.0
 _REHEAT_WATCH_RISE_C: float = 2.0
 # How long the bed is held.  Every planned pause (a decoration swap, an
 # insert, a filament reload) is done well inside it; a pause still going
-# past it has been forgotten, and the printer's own behaviour takes over.
+# past it has been forgotten, and the printer's own behavior takes over.
 # The resume still heats the nozzle back.
 _BED_HOLD_LIMIT_S: float = 3600.0
 # How often the reheat reads the nozzle while it waits.
@@ -6580,7 +6592,7 @@ def _install_print_lifecycle_hooks() -> None:
 
 
 def _get_registry() -> PrinterRegistry:
-    """Return the lazily-initialised printer registry.
+    """Return the lazily-initialized printer registry.
 
     Converges with :func:`kiln.registry.get_printer_registry` so that
     callers outside ``kiln.server`` (print_health_monitor, heartbeat,
@@ -6686,7 +6698,7 @@ _QUEUE_HOSTED_REFUSAL = (
 
 
 def _get_queue() -> PrintQueue:
-    """Return the lazily-initialised job queue.
+    """Return the lazily-initialized job queue.
 
     Refuses on the hosted multi-tenant deploy.  ``~/.kiln/queue.db`` has no
     tenant column, and the hosted server runs ONE ``~/.kiln`` for every
@@ -6714,7 +6726,7 @@ def _get_queue() -> PrintQueue:
 
 
 def _get_event_bus() -> EventBus:
-    """Return the lazily-initialised event bus, wiring subscriptions on first access."""
+    """Return the lazily-initialized event bus, wiring subscriptions on first access."""
     global _event_bus, _event_subs_wired  # noqa: PLW0603
     if _event_bus is None:
         _event_bus = EventBus()
@@ -6744,7 +6756,7 @@ def _get_event_bus() -> EventBus:
 
 
 def _get_scheduler() -> JobScheduler:
-    """Return the lazily-initialised job scheduler."""
+    """Return the lazily-initialized job scheduler."""
     global _scheduler  # noqa: PLW0603
     if _scheduler is None:
         _scheduler = JobScheduler(
@@ -6757,7 +6769,7 @@ def _get_scheduler() -> JobScheduler:
 
 
 def _get_webhook_mgr() -> WebhookManager:
-    """Return the lazily-initialised webhook manager."""
+    """Return the lazily-initialized webhook manager."""
     global _webhook_mgr  # noqa: PLW0603
     if _webhook_mgr is None:
         _webhook_mgr = WebhookManager(_get_event_bus())
@@ -6765,7 +6777,7 @@ def _get_webhook_mgr() -> WebhookManager:
 
 
 def _get_auth() -> AuthManager:
-    """Return the lazily-initialised auth manager."""
+    """Return the lazily-initialized auth manager."""
     global _auth  # noqa: PLW0603
     if _auth is None:
         _auth = AuthManager()
@@ -6773,7 +6785,7 @@ def _get_auth() -> AuthManager:
 
 
 def _get_billing() -> BillingLedger | None:
-    """Return the lazily-initialised billing ledger (None if unavailable)."""
+    """Return the lazily-initialized billing ledger (None if unavailable)."""
     global _billing  # noqa: PLW0603
     if _billing is None and BillingLedger is not None:
         _billing = BillingLedger(db=get_db())
@@ -6781,7 +6793,7 @@ def _get_billing() -> BillingLedger | None:
 
 
 def _get_cost_estimator() -> CostEstimator:
-    """Return the lazily-initialised cost estimator."""
+    """Return the lazily-initialized cost estimator."""
     global _cost_estimator  # noqa: PLW0603
     if _cost_estimator is None:
         _cost_estimator = CostEstimator()
@@ -6789,7 +6801,7 @@ def _get_cost_estimator() -> CostEstimator:
 
 
 def _get_material_tracker() -> MaterialTracker:
-    """Return the lazily-initialised material tracker."""
+    """Return the lazily-initialized material tracker."""
     global _material_tracker  # noqa: PLW0603
     if _material_tracker is None:
         _material_tracker = MaterialTracker(db=get_db(), event_bus=_get_event_bus())
@@ -6918,7 +6930,7 @@ def _material_match_report(
 
 
 def _get_bed_level_mgr() -> BedLevelManager:
-    """Return the lazily-initialised bed level manager."""
+    """Return the lazily-initialized bed level manager."""
     global _bed_level_mgr  # noqa: PLW0603
     if _bed_level_mgr is None:
         _bed_level_mgr = BedLevelManager(
@@ -6930,7 +6942,7 @@ def _get_bed_level_mgr() -> BedLevelManager:
 
 
 def _get_stream_proxy() -> MJPEGProxy:
-    """Return the lazily-initialised MJPEG stream proxy."""
+    """Return the lazily-initialized MJPEG stream proxy."""
     global _stream_proxy  # noqa: PLW0603
     if _stream_proxy is None:
         _stream_proxy = MJPEGProxy()
@@ -6938,7 +6950,7 @@ def _get_stream_proxy() -> MJPEGProxy:
 
 
 def _get_heater_watchdog() -> HeaterWatchdog:
-    """Return the lazily-initialised heater watchdog of the default printer."""
+    """Return the lazily-initialized heater watchdog of the default printer."""
     global _heater_watchdog  # noqa: PLW0603
     if _heater_watchdog is None:
         _heater_watchdog = HeaterWatchdog(
@@ -7007,7 +7019,7 @@ def _stop_heater_watchdogs() -> None:
 
 
 def _get_plugin_mgr() -> PluginManager:
-    """Return the lazily-initialised plugin manager."""
+    """Return the lazily-initialized plugin manager."""
     global _plugin_mgr  # noqa: PLW0603
     if _plugin_mgr is None:
         _plugin_mgr = PluginManager()
@@ -7020,7 +7032,7 @@ _thingiverse: ThingiverseClient | None = None
 
 
 def _get_thingiverse() -> ThingiverseClient:
-    """Return the lazily-initialised Thingiverse client."""
+    """Return the lazily-initialized Thingiverse client."""
     global _thingiverse  # noqa: PLW0603
 
     if _thingiverse is not None:
@@ -7096,7 +7108,7 @@ _fulfillment: FulfillmentProvider | None = None
 
 
 def _get_fulfillment() -> FulfillmentProvider:
-    """Return the lazily-initialised fulfillment provider.
+    """Return the lazily-initialized fulfillment provider.
 
     Provider selection order:
     1. ``KILN_FULFILLMENT_PROVIDER`` env var (explicit choice)
@@ -7122,7 +7134,7 @@ _fulfillment_monitor: Any | None = None
 
 
 def _get_fulfillment_monitor() -> Any | None:
-    """Return the lazily-initialised fulfillment monitor.
+    """Return the lazily-initialized fulfillment monitor.
 
     Starts the background polling thread on first access.
     Returns None if the fulfillment_monitor module is not installed.
@@ -7196,7 +7208,7 @@ def _provider_routing_metadata(
 
 
 def _get_payment_mgr():
-    """Return the lazily-initialised payment manager."""
+    """Return the lazily-initialized payment manager."""
     global _payment_mgr  # noqa: PLW0603
 
     if PaymentManager is None:
@@ -7252,7 +7264,7 @@ def _get_payment_mgr():
 
 
 def _get_billing_alert_mgr():
-    """Return the lazily-initialised billing alert manager."""
+    """Return the lazily-initialized billing alert manager."""
     global _billing_alert_mgr  # noqa: PLW0603
 
     if BillingAlertManager is None:
@@ -7399,6 +7411,7 @@ _SECRET_ENV_VARS = (
     "KILN_MMF_API_KEY",
     "KILN_CULTS3D_API_KEY",
     "KILN_MESHY_API_KEY",
+    "KILN_TRIPO3D_API_KEY",
     "KILN_GEMINI_API_KEY",
     "KILN_CRAFTCLOUD_API_KEY",
     "KILN_PRINTER_ACCESS_CODE",
@@ -7461,7 +7474,7 @@ def _error_dict(
     retryable: bool | None = None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a standardised error response dict.
+    """Build a standardized error response dict.
 
     If *retryable* is not supplied explicitly it is inferred from *code*:
     codes in ``_RETRYABLE_CODES`` are assumed retryable, everything else
@@ -8157,7 +8170,7 @@ def printer_status(
             )
         except Exception as exc:  # noqa: BLE001 — context beside the reading, never the reading
             logger.debug("watch state unavailable for %r: %s", printer_name, exc)
-        # Which catalogue machine this is (``bambu_x1c``), resolved live the
+        # Which catalog machine this is (``bambu_x1c``), resolved live the
         # way every safety gate resolves it, so a reader that is not on this
         # box (the hosted monitor door) can ask what this model's own
         # detectors watch.  Reported at BOTH detail levels for the same reason
@@ -8184,12 +8197,12 @@ def printer_status(
         # `printer` already carries state_age_seconds when the adapter measures
         # it; this promotes the age to a sentence when it is past the point of
         # being evidence, so the answer cannot be read as current by accident.
-        # Read from the serialised form, so an adapter returning a duck-typed
+        # Read from the serialized form, so an adapter returning a duck-typed
         # state object cannot turn a status read into an AttributeError.
         # The adapter has already made staleness the HEADLINE — `state` reads
         # "stale" and the run state has moved to `last_known_state` — so this
         # is the sentence beside it, not the only place it appears.  Read
-        # from the serialised form, so an adapter returning a duck-typed
+        # from the serialized form, so an adapter returning a duck-typed
         # state object cannot turn a status read into an AttributeError.
         stale_note = describe_stale_state(
             response["printer"].get("state_age_seconds"),
@@ -8224,7 +8237,7 @@ def printer_status(
                 if why:
                     response["fault_reading_why"] = why
         # A printer holding a job it already finished, which is also what
-        # greys out Load and Unload on its own screen.  Named with its
+        # grays out Load and Unload on its own screen.  Named with its
         # remedy, because no amount of retrying from here clears it.
         try:
             held = stuck_job_note(state, job)
@@ -8778,7 +8791,7 @@ def monitor_print(
             sd.get("last_known_state", state_str),
             sd.get("state_stale_after_seconds") or STALE_STATE_WARN_AGE,
         ) or ""
-        # A held job — finished, still being served, still greying out Load
+        # A held job — finished, still being served, still graying out Load
         # and Unload on the printer's screen — with the one fix that clears
         # it.  Sits with the staleness sentence because that is the reading
         # it is a consequence of.
@@ -8978,14 +8991,7 @@ def monitor_print(
                 _local = local_sliced_path(file_name)
                 if _local:
                     _file_filaments = _get_cost_estimator().filament_pricing(_local)
-                    from kiln.gcode import FIRST_PSEUDO_TOOL
-
-                    with open(_local, errors="replace", encoding="utf-8") as _f:
-                        _seen = {
-                            int(w[1:]) for w in (ln.split(";", 1)[0].strip() for ln in _f)
-                            if len(w) > 1 and w[0] == "T" and w[1:].isdigit() and int(w[1:]) < FIRST_PSEUDO_TOOL
-                        }
-                    _tool_changes = max(0, len(_seen) - 1)
+                    _tool_changes = _filament_changes_in(_local)
             except Exception:
                 pass  # Fallback to time-based
 
@@ -9271,7 +9277,7 @@ def upload_file(file_path: str, printer_name: str | None = None) -> dict:
                             "bbox": bed_fit_result.get("bbox"),
                         },
                     )
-                    # A part that fits is not moved by centring it: the
+                    # A part that fits is not moved by centering it: the
                     # message already names what prints past the edge.
                     remedy = "" if bed_fit_result.get("part_fits_the_bed") else (
                         " This would have driven the nozzle into the printer frame. "
@@ -9605,11 +9611,11 @@ def _unsuppliable_color_words(
     printer_name: str | None = None,
     offer: bool = True,
 ) -> str:
-    """What to tell a person about the colours *plan* could not supply.
+    """What to tell a person about the colors *plan* could not supply.
 
-    Worded by :func:`kiln.colour_availability.not_loaded_say`, so a print
-    door says what a colouring says about the same colours: a spool on
-    record is named with a reminder to load it, a colour with nothing on
+    Worded by :func:`kiln.color_availability.not_loaded_say`, so a print
+    door says what a coloring says about the same colors: a spool on
+    record is named with a reminder to load it, a color with nothing on
     record gets one offer of help.  The gate's decision is the plan's; this
     is only its words.  Falls back to the plain instruction when there is
     nothing more to say.
@@ -9619,7 +9625,7 @@ def _unsuppliable_color_words(
         if printer_name is None:
             registered = getattr(adapter, "_kiln_registered_name", None)
             printer_name = registered if isinstance(registered, str) and registered else None
-        from kiln.colour_availability import not_loaded_say
+        from kiln.color_availability import not_loaded_say
 
         in_use = {m.get("slot") for m in plan.matches if m.get("slot") is not None}
         words = not_loaded_say(
@@ -9629,40 +9635,40 @@ def _unsuppliable_color_words(
             offer=offer,
         )
     except Exception:  # noqa: BLE001 -- words never change or break the gate's decision
-        logger.debug("unsupplied colours not worded", exc_info=True)
-    return words or "Load the missing colour."
+        logger.debug("unsupplied colors not worded", exc_info=True)
+    return words or "Load the missing color."
 
 
 
-def _asked_colour(file_path: str | None) -> Any:
-    """The colour the file was asked to be printed in (``kiln.declared_color``
+def _asked_color(file_path: str | None) -> Any:
+    """The color the file was asked to be printed in (``kiln.declared_color``
     note beside it), or ``None``.  Never raises."""
     if not file_path:
         return None
     try:
-        from kiln.declared_color import read as _read_colour
+        from kiln.declared_color import read as _read_color
 
-        return _read_colour(file_path)
+        return _read_color(file_path)
     except Exception:  # noqa: BLE001 -- a note never decides a print on its own
         return None
 
 
 def _single_feed_decision(file_path: str | None) -> dict[str, Any]:
-    """The external-spool decision, saying so when a colour was asked for."""
+    """The external-spool decision, saying so when a color was asked for."""
     decision: dict[str, Any] = {"use_ams": False, "ams_mapping": None, "warnings": []}
-    asked = _asked_colour(file_path)
+    asked = _asked_color(file_path)
     if asked is not None:
-        decision["colour"] = _asked_colour_block(asked, "no_unit", None, [])
-        decision["warnings"].append(decision["colour"]["message"])
+        decision["colour"] = _asked_color_block(asked, "no_unit", None, [])  # spelling-ok: wire key
+        decision["warnings"].append(decision["colour"]["message"])  # spelling-ok: wire key
     return decision
 
 
-def _asked_colour_block(asked: Any, outcome: str, plan: Any, trays: list[Any]) -> dict[str, Any]:
-    """What happened to the colour the part was asked for, in one block and
+def _asked_color_block(asked: Any, outcome: str, plan: Any, trays: list[Any]) -> dict[str, Any]:
+    """What happened to the color the part was asked for, in one block and
     one sentence: ``loaded`` (a spool of it is used), ``held`` (none loaded;
     the nearest is named and the print waits), ``no_unit`` / ``unread`` (it
-    prints in whatever is loaded; the colour was how the part was shown)."""
-    from kiln.ams_routing import advise_colours
+    prints in whatever is loaded; the color was how the part was shown)."""
+    from kiln.ams_routing import advise_colors
 
     block: dict[str, Any] = {"asked": asked.name, "hex": asked.hex6, "outcome": outcome}
     if outcome == "loaded" and plan is not None and plan.matches:
@@ -9675,7 +9681,7 @@ def _asked_colour_block(asked: Any, outcome: str, plan: Any, trays: list[Any]) -
         )
         return block
     if outcome == "held":
-        advice = advise_colours([asked.hex6], list(trays))
+        advice = advise_colors([asked.hex6], list(trays))
         nearest = ""
         if advice is not None and advice.missing:
             miss = advice.missing[0]
@@ -9686,7 +9692,7 @@ def _asked_colour_block(asked: Any, outcome: str, plan: Any, trays: list[Any]) -
                 block["nearest_delta_e"] = miss.get("delta_e")
         block["message"] = (
             f"No {asked.name} spool is loaded, so this print is waiting.{nearest} "
-            f"To print it in that colour, call again with color=\"<that colour>\"; "
+            f"To print it in that color, call again with color=\"<that color>\"; "
             f"to print it in {asked.name}, load a {asked.name} spool and call again; "
             f"color=\"any\" prints in whatever is loaded."
         )
@@ -9714,8 +9720,8 @@ def _undriven_multi_material_decision(
     * **could not ask** (``kind="unknown"``) — the probe failed.  Said as
       such; never mistaken for "no unit".
     * **a unit Kiln reads but does not drive** (Happy Hare, AFC) — the
-      gate map judges the file's colours through the SAME matcher the
-      AMS gate uses, so a file whose colours the loaded gates cannot
+      gate map judges the file's colors through the SAME matcher the
+      AMS gate uses, so a file whose colors the loaded gates cannot
       supply comes back ``blocked``, exactly as it would at an AMS.
       ``use_ams`` stays False: Kiln emits no slot routing at an MMU; the
       unit's own tool map decides where each ``Tn`` pulls from, and the
@@ -9741,8 +9747,8 @@ def _undriven_multi_material_decision(
 
     if wanted is None and file_path:
         wanted = read_file_filaments(file_path).filaments
-    coloured = [f for f in (wanted or []) if getattr(f, "hex6", None)]
-    if coloured and mm.slots:
+    colored = [f for f in (wanted or []) if getattr(f, "hex6", None)]
+    if colored and mm.slots:
         plan = plan_ams_mapping(list(wanted), list(mm.slots))
         out["plan"] = plan.to_dict()
         if plan.ok:
@@ -9769,7 +9775,7 @@ def _undriven_multi_material_decision(
     elif len(wanted or []) >= 2:
         warnings_out.append(
             f"{mm.describe()} It reports no loaded filament, so the file's "
-            f"{len(wanted)} colours could not be checked against it."
+            f"{len(wanted)} colors could not be checked against it."
         )
     else:
         warnings_out.append(mm.describe())
@@ -9886,7 +9892,7 @@ def _refuse_undriven_multi_material(
     )
 
 
-def _spool_miss_decision(miss: Any, *, plan: Any = None, colour: dict[str, Any] | None = None) -> dict[str, Any]:
+def _spool_miss_decision(miss: Any, *, plan: Any = None, color: dict[str, Any] | None = None) -> dict[str, Any]:
     """The blocked decision for a print no loaded spool fits: one sentence
     (:func:`kiln.ams_routing.spool_miss`) and the choices it offers."""
     logger.warning("AMS routing blocked: %s", miss.message)
@@ -9901,8 +9907,8 @@ def _spool_miss_decision(miss: Any, *, plan: Any = None, colour: dict[str, Any] 
     }
     if plan is not None:
         decision["plan"] = plan.to_dict()
-    if colour is not None:
-        decision["colour"] = {**colour, "message": miss.message}
+    if color is not None:
+        decision["colour"] = {**color, "message": miss.message}  # spelling-ok: wire key
     return decision
 
 
@@ -10003,7 +10009,7 @@ def _mapping_of(option: dict[str, Any]) -> list[int]:
 
 
 def _material_arg(option: dict[str, Any]) -> str:
-    """An option's plastic as the catalogue names it, for a door's material argument."""
+    """An option's plastic as the catalog names it, for a door's material argument."""
     word = str(option.get("material") or "")
     try:
         from kiln.catalog_keys import resolve_material_key
@@ -10018,8 +10024,8 @@ def _spool_refusal(decision: dict[str, Any], *, prefix: str = "Not started: ", *
     """The error a door returns for a blocked spool decision, its choices
     carrying the door's own calls; a sentence with choices stands alone."""
     extra: dict[str, Any] = {"ams_plan": decision.get("plan"), "printed": False}
-    if decision.get("colour"):
-        extra["colour"] = decision["colour"]
+    if decision.get("colour"):  # spelling-ok: wire key
+        extra["colour"] = decision["colour"]  # spelling-ok: wire key
     if decision.get("options"):
         extra["options"] = _spool_calls(decision["options"], **calls)
     said = decision.get("warnings") or ["The loaded spools don't match this print."]
@@ -10084,6 +10090,20 @@ def _door_spools(
     return decision, _spool_refusal(decision, print_from=print_from, reslice=reslice)
 
 
+def _filament_changes_in(gcode_path: str) -> int:
+    """How many filaments beyond the first the G-code file at *gcode_path*
+    lays plastic with: a tool it selects and never prints with is not
+    counted.  ``0`` for a file that cannot be read."""
+    from kiln.gcode import extruded_mm_per_tool
+
+    try:
+        with open(gcode_path, errors="replace", encoding="utf-8") as body:
+            laid = extruded_mm_per_tool(body)
+    except OSError:
+        return 0
+    return max(0, sum(1 for mm in laid if mm > 0) - 1)
+
+
 def _resolve_use_ams(
     use_ams: str | bool,
     ams_mapping: list[int] | None,
@@ -10106,6 +10126,11 @@ def _resolve_use_ams(
         use_ams, ams_mapping, adapter, material,
         file_path=file_path, wanted=wanted, goal=goal, sliced=sliced, noun=noun, reslice=reslice,
     )
+    # An explicit false is the person's word to print in one feed: a file of
+    # several colors sliced into fewer prints as it was sliced.
+    from kiln.printers.print_gate import answer_one_color
+
+    answer_one_color(use_ams)
     if isinstance(use_ams, bool) or str(use_ams).lower().strip() not in ("auto", ""):
         return _color_only_said(decision, use_ams, file_path)
     return _color_only_hold(decision, file_path, wanted, ams_mapping, adapter)
@@ -10230,8 +10255,8 @@ def _resolve_spools(
     :param file_path: A local copy of the file about to print.  When it
         declares its filaments (a sliced G-code, a Bambu ``.gcode.3mf``, a
         painted ``.3mf``), each one is matched to the loaded tray of the
-        closest colour and material and the mapping is built from that —
-        see :mod:`kiln.ams_routing`.  A multi-colour file with a colour no
+        closest color and material and the mapping is built from that —
+        see :mod:`kiln.ams_routing`.  A multi-color file with a color no
         loaded spool can stand in for comes back ``blocked``, never routed
         to whatever happens to sit in the next slot.
     :param wanted: The filaments themselves, when the caller already has
@@ -10247,7 +10272,7 @@ def _resolve_spools(
         optional ``warnings`` (list of human-readable strings), and — when
         the file's filaments were known — ``plan`` (see
         :class:`kiln.ams_routing.AmsPlan`) and ``blocked`` when routing
-        would put the wrong colour on the part.  A blocked decision for a
+        would put the wrong color on the part.  A blocked decision for a
         spool that is not loaded carries one sentence and ``options``
         (:func:`kiln.ams_routing.spool_miss`).
     """
@@ -10267,10 +10292,10 @@ def _resolve_spools(
 
     # One question, one record: what does this printer have?  A Bambu AMS
     # continues into the routing below.  Nothing else falls out here at a
-    # ``hasattr`` gate with ``warnings=[]`` — that would let a four-colour
-    # file at a Voron ERCF skip the colour-mismatch refusal an AMS owner
+    # ``hasattr`` gate with ``warnings=[]`` — that would let a four-color
+    # file at a Voron ERCF skip the color-mismatch refusal an AMS owner
     # gets, a refusal vendor-gated instead of hardware-gated.  A Klipper
-    # MMU is READ (the gate map judges the file's colours) even though it
+    # MMU is READ (the gate map judges the file's colors) even though it
     # is not DRIVEN (``use_ams`` stays
     # False; the MMU's own tool map routes each ``Tn``).
     if not hasattr(adapter, "get_ams_status"):
@@ -10284,13 +10309,13 @@ def _resolve_spools(
             file_path=file_path, wanted=wanted, adapter=adapter,
         )
         # A single-feed printer, or one whose unit Kiln cannot read: the
-        # asked colour cannot be checked, so the result says what the stage
-        # colour was -- a picture, not a promise -- rather than nothing.
+        # asked color cannot be checked, so the result says what the stage
+        # color was -- a picture, not a promise -- rather than nothing.
         if "plan" not in decision:
-            asked_here = _asked_colour(file_path)
+            asked_here = _asked_color(file_path)
             if asked_here is not None:
-                decision["colour"] = _asked_colour_block(asked_here, "unread", None, [])
-                decision.setdefault("warnings", []).append(decision["colour"]["message"])
+                decision["colour"] = _asked_color_block(asked_here, "unread", None, [])  # spelling-ok: wire key
+                decision.setdefault("warnings", []).append(decision["colour"]["message"])  # spelling-ok: wire key
         return decision
 
     try:
@@ -10345,7 +10370,7 @@ def _resolve_spools(
             # Hardware bits say AMS exists but no tray state.  This
             # is almost always stale cache or an unplugged AMS cable.
             # Either way, refusing to silent-route is the correct
-            # behaviour per the "always route to AMS" memory rule.
+            # behavior per the "always route to AMS" memory rule.
             logger.warning(
                 "AMS hardware present (ams_exist_bits=%s, tray_exist_bits=%s) "
                 "but no tray state available after retry.  Refusing silent "
@@ -10400,16 +10425,16 @@ def _resolve_spools(
 
     warnings_out: list[str] = []
 
-    # Colour-aware routing: when the file says which filaments it wants,
-    # match each to the loaded tray that is actually that colour.  The
-    # legacy single-tray pick below is the N=1 case with no colour to go on.
+    # Color-aware routing: when the file says which filaments it wants,
+    # match each to the loaded tray that is actually that color.  The
+    # legacy single-tray pick below is the N=1 case with no color to go on.
     if wanted is None and file_path:
         wanted = read_file_filaments(file_path).filaments
-    # The colour the part was ASKED for (kiln.declared_color, the note the
+    # The color the part was ASKED for (kiln.declared_color, the note the
     # make left and the slicer carried).  A one-filament file then wants that
-    # colour -- not the slicer's default white -- and a miss is a HOLD, not a
+    # color -- not the slicer's default white -- and a miss is a HOLD, not a
     # fall-through to whatever is loaded: the person decides before the print.
-    asked = _asked_colour(file_path)
+    asked = _asked_color(file_path)
     if asked is not None and len(wanted or []) <= 1:
         from kiln.ams_routing import Filament as _Filament
 
@@ -10428,7 +10453,7 @@ def _resolve_spools(
             warnings_out.extend(plan.warnings)
             first = resolved[0]
             first_type = next((t.material for t in trays if t.tray_id == first), "")
-            logger.info("AMS colour routing: %s", plan.summary)
+            logger.info("AMS color routing: %s", plan.summary)
             decision = {
                 "use_ams": True,
                 "ams_mapping": None if ams_mapping is not None else resolved,
@@ -10437,7 +10462,7 @@ def _resolve_spools(
                 "plan": plan.to_dict(),
             }
             if asked is not None:
-                decision["colour"] = _asked_colour_block(asked, "loaded", plan, trays)
+                decision["colour"] = _asked_color_block(asked, "loaded", plan, trays)  # spelling-ok: wire key
             return decision
         if ams_mapping is not None and (asked is not None or len(wanted) >= 2):
             # The person's own trays stand, said once.
@@ -10447,8 +10472,8 @@ def _resolve_spools(
             )
         elif asked is not None and len(wanted) == 1 or len(wanted) >= 2:
             # A spool that is not loaded: one sentence and its choices.  A
-            # missing colour is held for the person, never routed elsewhere.
-            from kiln.colour_availability import spools_on_record
+            # missing color is held for the person, never routed elsewhere.
+            from kiln.color_availability import spools_on_record
 
             in_use = {m.get("slot") for m in plan.matches if m.get("slot") is not None}
             miss = spool_miss(
@@ -10461,8 +10486,8 @@ def _resolve_spools(
                 ) if len(wanted) >= 2 else None,
             )
             if miss is not None:
-                colour = _asked_colour_block(asked, "held", plan, trays) if asked is not None else None
-                return _spool_miss_decision(miss, plan=plan, colour=colour)
+                color = _asked_color_block(asked, "held", plan, trays) if asked is not None else None
+                return _spool_miss_decision(miss, plan=plan, color=color)
             return {
                 "use_ams": True,
                 "ams_mapping": None,
@@ -10496,7 +10521,7 @@ def _resolve_spools(
             from kiln.ams_routing import Filament as _Filament
 
             miss = spool_miss(
-                [_Filament(hex6=None, material=material)], trays, colour_counts=False, sliced=sliced,
+                [_Filament(hex6=None, material=material)], trays, color_counts=False, sliced=sliced,
                 judge=_stand_in_judge(goal, file_path), reslice=reslice,
             )
             if miss is not None:
@@ -10535,27 +10560,27 @@ def _resolve_spools(
 
 
 def _spool_advisory(
-    colours: list[str | None],
+    colors: list[str | None],
     *,
     printer_name: str | None = None,
     adapter: PrinterAdapter | None = None,
 ) -> dict[str, Any] | None:
-    """Say whether *colours* are loaded on the printer, for a colouring tool.
+    """Say whether *colors* are loaded on the printer, for a coloring tool.
 
-    The reading under :func:`kiln.colour_availability.colour_availability`,
-    which every colouring door attaches the moment a colour is chosen, so
+    The reading under :func:`kiln.color_availability.color_availability`,
+    which every coloring door attaches the moment a color is chosen, so
     "make it red" is answered with whether red is on the printer instead of
     leaving the miss for a warning at print time.  Advice only — the
     print gate (:func:`_resolve_use_ams`) still decides, on whatever
     printer is in front of the job when it starts.
 
     *printer_name* may be a registered printer or a printer MODEL id, as
-    the colouring tools take one; an unregistered name falls back to the
+    the coloring tools take one; an unregistered name falls back to the
     default printer.  Returns ``None`` — says nothing — when there is no
     printer, the printer cannot report its spools, or it reports no AMS.
-    Never raises: a colouring that succeeded is never failed by advice.
+    Never raises: a coloring that succeeded is never failed by advice.
     """
-    from kiln.ams_routing import advise_colours
+    from kiln.ams_routing import advise_colors
 
     label = printer_name or None
     try:
@@ -10600,7 +10625,7 @@ def _spool_advisory(
     if not mm.slots:
         return None if mm.driven_by_kiln else _advisory_without_slots(mm, label)
 
-    advisory = advise_colours(colours, list(mm.slots), printer=label)
+    advisory = advise_colors(colors, list(mm.slots), printer=label)
     if not advisory:
         return None
     out = advisory.to_dict()
@@ -11005,7 +11030,7 @@ def start_print(
 
         # Resolve tri-state use_ams: "auto" | "true"/"false" | bool.  The
         # local copy (when this session uploaded the file) says which
-        # colours it wants, so the mapping is by colour, not by slot number.
+        # colors it wants, so the mapping is by color, not by slot number.
         _ams_decision = _resolve_use_ams(
             use_ams, ams_mapping, adapter, file_path=_local_copy_of(file_name),
             goal={"version_id": version_id} if isinstance(version_id, str) and version_id.strip() else None,
@@ -11456,7 +11481,7 @@ def _cancel_print_on(
     _stop_print_watchdog(target_name)
 
     # Re-assert targets AFTER cancel so the firmware's default-cool
-    # behaviour is overridden.  Only fires when the caller asked for
+    # behavior is overridden.  Only fires when the caller asked for
     # it AND the pre-cancel targets were non-zero (no point restoring
     # a printer that was already idle).  Uses the adapter's split
     # ``set_tool_temp`` / ``set_bed_temp`` methods — present on every
@@ -11561,7 +11586,7 @@ def cancel_print(
         start-print transition.  Without this, Bambu firmware defaults
         to cooling on cancel, which can warp the existing part or kill
         bed adhesion on a partial print you're about to resume.
-        Default ``False`` preserves legacy behaviour (cool down to idle).
+        Default ``False`` preserves legacy behavior (cool down to idle).
 
     :param expected_tool_target: Optional caller-supplied tool target to
         preserve.  When provided AND ``preserve_temperatures=True``,
@@ -12207,7 +12232,7 @@ def pause_print(
 
     A temperature the person sets during the pause is the one kept.  An
     emergency stop ends the hold.  On a printer Kiln cannot set temperatures
-    on (Prusa Link) the printer's own pause behaviour applies.
+    on (Prusa Link) the printer's own pause behavior applies.
 
     Args:
         keep_temps: When ``True`` (default), the bed is held at its
@@ -12762,7 +12787,7 @@ def ams_status() -> dict:
                     f"{mm.describe()} An AMS tray dump is Bambu-specific, so "
                     f"this tool cannot show it — the loaded slots are in "
                     f"`multi_material` on this response, and `preflight_check` "
-                    f"reports them against a file's colours.",
+                    f"reports them against a file's colors.",
                     code="UNSUPPORTED",
                     extra={"multi_material": mm.to_dict()},
                 )
@@ -13357,7 +13382,7 @@ def wrap_gcode_as_3mf(
     what is loaded).  Relay its ``say`` as written and add nothing about
     filament: never suggest buying filament unless the person asks for one
     or says yes to the offer in ``say``.  On a yes, call
-    ``find_closest_filaments`` with these colours and the print's material.
+    ``find_closest_filaments`` with these colors and the print's material.
     """
     if err := _check_auth("files"):
         return err
@@ -13458,9 +13483,9 @@ def wrap_gcode_as_3mf(
             "num_filaments": num_filaments,
         }
         if filament_colors:
-            # The colours were chosen here; say now whether they are on the
+            # The colors were chosen here; say now whether they are on the
             # printer.  The material counts only when the print has one.
-            from kiln.colour_availability import attach_colour_availability
+            from kiln.color_availability import attach_color_availability
 
             types = {str(t).strip().upper() for t in (filament_types or []) if t}
             if len(types) > 1:
@@ -13469,7 +13494,7 @@ def wrap_gcode_as_3mf(
                 material = next(iter(types))
             else:
                 material = result.get("filament_type")
-            attach_colour_availability(
+            attach_color_availability(
                 result, list(filament_colors), adapter=adapter, material=material,
             )
         return result
@@ -13631,7 +13656,7 @@ def preflight_check(
     - Multi-material: what unit the printer carries (AMS, a Klipper MMU)
       and, with ``file_path``, whether the file's filaments are loaded.
       Advisory for a unit Kiln drives (the print gate decides at start);
-      a FAILURE when a multi-filament file needs more colours than a
+      a FAILURE when a multi-filament file needs more colors than a
       unit Kiln does not drive has loaded — that print comes out wrong
       and nothing downstream stops it.  Absent for a single-feed printer;
       a read that failed is reported as such, never as "no unit".
@@ -13777,11 +13802,11 @@ def preflight_check(
                 logger.debug("Filament sensor check failed: %s", exc)  # Filament sensor not available -- skip silently
 
         # -- Multi-material check ------------------------------------------
-        # Says what unit the printer carries and whether the file's colours
+        # Says what unit the printer carries and whether the file's colors
         # are loaded on it.  Absent for a single-feed printer; advisory for
         # a unit Kiln drives (the print gate decides at start); and a REAL
         # failure — not an advisory — when a multi-filament file needs more
-        # colours than a unit Kiln does not drive has loaded, because that
+        # colors than a unit Kiln does not drive has loaded, because that
         # print comes out wrong and nothing downstream will stop it.
         try:
             from kiln.ams_routing import read_file_filaments
@@ -13864,7 +13889,7 @@ def preflight_check(
                     )
                     if _judged is None:
                         # Kiln could not ask for the curated judgement: the
-                        # catalogue's facts above stand, and the entry says
+                        # catalog's facts above stand, and the entry says
                         # why the rest is missing rather than going quiet.
                         _clump_gap = _pro_nozzle_bridge.clumping_unchecked(_pf_model)
                         if _clump_gap is not None:
@@ -13872,7 +13897,7 @@ def preflight_check(
                     if isinstance(_judged, dict):
                         _entry["detail"] = _judged
                         # The curated judgement adds what it knows beyond the
-                        # catalogue's published numbers; anything it repeats is
+                        # catalog's published numbers; anything it repeats is
                         # dropped, so one fact is never said twice.
                         _extra = [
                             w for w in (_judged.get("warnings") or [])
@@ -15339,13 +15364,13 @@ def register_printer(
             For Bambu, True maps to TLS pin mode and False maps to
             insecure mode.
         printer_model: Which printer this is, in any spelling the
-            catalogue knows ("K1 Max", "k1_max", "Prusa MK4").  Required: a
+            catalog knows ("K1 Max", "k1_max", "Prusa MK4").  Required: a
             registration without it is refused (``PRINTER_MODEL_REQUIRED``).
             Ask the person, who knows what they bought; never guess one.
-            A model outside the catalogue is recorded as they name it, with
+            A model outside the catalog is recorded as they name it, with
             its make, under Kiln's generic limits.
         printer_make: Who makes the printer ("Prusa", "Anycubic").  Needed
-            only for a model outside the catalogue, and implied by a Bambu
+            only for a model outside the catalog, and implied by a Bambu
             Lab, Creality, Elegoo or Prusa Link connection.
         persist: Save the printer to ``~/.kiln/config.yaml`` so future MCP
             sessions load the same printer. Default ``True``.
@@ -15440,8 +15465,12 @@ def register_printer(
             )
         # Agents call this with whatever the docs they read said, and older
         # docs say "serial".  Normalize before anything branches on it, so
-        # the tool honours the same aliases config.yaml and the env var do.
+        # the tool honors the same aliases config.yaml and the env var do.
         printer_type = _normalize_printer_type(printer_type)
+        # A pasted code or serial often carries a space or a line break.
+        from kiln.printer_backends import as_typed
+
+        api_key, serial = as_typed(api_key) or None, as_typed(serial) or None
 
         # Validate and clean the printer URL.  Asked over the network once,
         # here: the save below reuses the answer, and so does the bench
@@ -15677,10 +15706,10 @@ def register_printer(
                 # The CLI's setup asks before recording an unknown model; this
                 # door records it, so it says here what home_axes and
                 # park_head will say later, and offers the rows that are close.
-                hint = f" Closest catalogue rows: {', '.join(close)}." if close else ""
+                hint = f" Closest catalog rows: {', '.join(close)}." if close else ""
                 url_warnings = [
                     *url_warnings,
-                    f"printer_model {live_model!r} is not a catalogue row Kiln knows, so the "
+                    f"printer_model {live_model!r} is not a catalog row Kiln knows, so the "
                     "per-model safety checks stay off and home_axes / park_head will refuse to home Z "
                     f"or park until printer_model names one.{hint}",
                 ]
@@ -15960,7 +15989,7 @@ def set_printer_model(
 
     Two ways to say it -- give exactly one:
 
-    * ``printer_model``: any name the catalogue recognises (``"Bambu Lab
+    * ``printer_model``: any name the catalog recognizes (``"Bambu Lab
       A1"``, ``"bambu_a1"``, ``"MK4"``, ``"K1 Max"``).
     * ``slicer_file``: a project the user saved from Bambu Studio,
       OrcaSlicer or PrusaSlicer (File > Save Project), or a printer
@@ -15968,14 +15997,14 @@ def set_printer_model(
       was set up for.  Ask a new user for one instead of asking them to
       look up a model key.
 
-    A printer that is NOT in Kiln's catalogue is recorded as the person
+    A printer that is NOT in Kiln's catalog is recorded as the person
     names it, with its make (``printer_make="Prusa"``,
     ``printer_model="MK2.5S"`` is saved as ``prusa_mk2_5s``) and
-    held to Kiln's generic limits; never substitute a near catalogue model
+    held to Kiln's generic limits; never substitute a near catalog model
     the person did not name.  A slicer file sets such a printer up more
     fully: it states the bed, so Kiln also lays slices out on it and
     measures designs against it.  Either way Kiln has no tuned profile for
-    it and will not move its head.  A model outside the catalogue with no
+    it and will not move its head.  A model outside the catalog with no
     make (none given, and none implied by the connection) is refused
     (``UNKNOWN_MODEL``, with the closest matches); ask who makes it.
 
@@ -15984,26 +16013,26 @@ def set_printer_model(
     publishes (spec page or manual), show the person the size and the page,
     and when they say it is right pass ``bed_mm``, ``bed_source`` and
     ``bed_confirmed=True``.  Never guess the size and never ask the person
-    to know it.  A catalogue printer's bed is the catalogue's
-    (``BED_IS_THE_CATALOGUES``), except a printer built in several sizes
+    to know it.  A catalog printer's bed is the catalog's
+    (``BED_IS_THE_CATALOGS``), except a printer built in several sizes
     (a Voron 2.4 or Trident, a RatRig V-Core 3): its own configuration
     states the size at its first print, or ask the person which of the
     maker's sizes they built (the refusal lists them) and pass that one as
     ``bed_mm`` (``NOT_ONE_OF_ITS_SIZES`` for any other).  Never pick a size.
 
     Args:
-        printer_model: The model, in any spelling the catalogue knows.
+        printer_model: The model, in any spelling the catalog knows.
         slicer_file: Path to a saved slicer project or exported settings.
         printer_name: The saved printer to set.  Omit for the active one.
         printer_make: Who makes the printer ("Prusa", "Anycubic").  Needed
-            only for a model outside the catalogue.
+            only for a model outside the catalog.
         replace: Allow changing a printer that already has a different
             model, or taking a newer file's bed for a printer set up from
             an earlier file, or a new ``bed_mm`` over a recorded one.  Off
             by default: the model decides the limits Kiln checks against,
             so a wrong one is worse than none.
         bed_mm: The bed size ``[x, y, z]`` in mm its maker publishes, for a
-            printer outside the catalogue, or the size the person built for
+            printer outside the catalog, or the size the person built for
             one built in several sizes.  With ``printer_model`` only.
         bed_source: Where that size came from: the maker's page (a URL)
             or manual.  Required with ``bed_mm``.
@@ -17407,10 +17436,19 @@ def printer_snapshot(
 
         image_data = adapter.get_snapshot()
         if image_data is None:
+            from kiln import camera_find
+
             return _error_dict(
-                "This printer has no camera Kiln can read. A camera you point at "
-                "the bed yourself can be added with `register_printer` "
-                "(`camera_snapshot_url` or `camera_stream_url`).",
+                " ".join(
+                    part
+                    for part in (
+                        "This printer has no camera Kiln can read.",
+                        camera_find.pointer(adapter, door="tool"),
+                        "A camera you point at the bed yourself can be added with `register_printer` "
+                        "(`camera_snapshot_url` or `camera_stream_url`).",
+                    )
+                    if part
+                ),
                 code="NO_WEBCAM",
             )
 
@@ -17506,7 +17544,8 @@ def set_material(
     never report the recorded material back as confirmed or sensed.
 
     Args:
-        printer_name: Target printer name.
+        printer_name: Target printer name; recorded under the name the
+            printer is registered under.
         material: Material type (PLA, PETG, ABS, etc.).
         color: Optional filament color.
         spool_id: Optional ID of a tracked spool (see ``list_spools``).
@@ -17520,7 +17559,7 @@ def set_material(
         return err
     try:
         mat = _get_material_tracker().set_material(
-            printer_name=printer_name,
+            printer_name=_resolve_effective_printer_name(printer_name),
             material_type=material,
             color=color,
             spool_id=spool_id,
@@ -17546,8 +17585,10 @@ def get_material(printer_name: str | None = None) -> dict:
         printer_name: Target printer.  Omit for the default printer.
     """
     try:
-        name = printer_name or "default"
-        materials = _get_material_tracker().get_all_materials(name)
+        from kiln.loaded_plastic import loaded_rows
+
+        tracker = _get_material_tracker()
+        materials = loaded_rows(_resolve_effective_printer_name(printer_name), db=tracker._db)
         return {
             "success": True,
             "materials": [m.to_dict() for m in materials],
@@ -17578,7 +17619,7 @@ def check_material_match(
         printer_name: Target printer.  Omit to resolve the active printer.
     """
     try:
-        name = printer_name or _material_store_name()
+        name = _resolve_effective_printer_name(printer_name) if printer_name else _material_store_name()
         report = _material_match_report(name, expected_material)
         result: dict[str, Any] = {
             "success": True,
@@ -17769,8 +17810,10 @@ def bed_level_status(printer_name: str | None = None) -> dict:
         printer_name: Target printer.  Omit for the default printer.
     """
     try:
-        name = printer_name or "default"
-        status = _get_bed_level_mgr().check_needed(name)
+        from kiln.registry import printer_names
+
+        name = _resolve_effective_printer_name(printer_name)
+        status = _get_bed_level_mgr().check_needed(name, also=printer_names(name))
         return {"success": True, "status": status.to_dict()}
     except Exception as exc:
         logger.exception("Unexpected error in bed_level_status")
@@ -17804,12 +17847,8 @@ def trigger_bed_level(printer_name: str | None = None) -> dict:
     if err := _check_auth("calibrate"):
         return err
     try:
-        if printer_name:
-            adapter = _get_registry().get(printer_name)
-            name = printer_name
-        else:
-            adapter = _get_adapter()
-            name = "default"
+        adapter = _get_registry().get(printer_name) if printer_name else _get_adapter()
+        name = _resolve_effective_printer_name(printer_name)
 
         result = _get_bed_level_mgr().trigger_level(
             name, adapter, triggered_by="manual", printer_id=_leveling_printer_model(printer_name),
@@ -17848,7 +17887,7 @@ def set_leveling_policy(
 
         if (refused := leveling_command_refusal(gcode_command, _leveling_printer_model(printer_name))) is not None:
             return _error_dict(f"{refused} The leveling rule was not changed.", code="VALIDATION_ERROR")
-        name = printer_name or "default"
+        name = _resolve_effective_printer_name(printer_name)
         policy = LevelingPolicy(
             enabled=enabled,
             max_prints_between_levels=max_prints,
@@ -17872,6 +17911,7 @@ def webcam_stream(
     printer_name: str | None = None,
     action: str = "status",
     port: int = 8081,
+    camera_address: str | None = None,
 ) -> dict:
     """Control the local live-video relay for the print monitor.
 
@@ -17894,10 +17934,23 @@ def webcam_stream(
     ``check_available: true``; ``action="check"`` then looks at what that
     printer's likely camera addresses actually serve.
 
+    Some printers' cameras are a device of their own on the network, not
+    reached through the printer.  For one of those, ``"check"`` also looks
+    beside the printer and replies with ``nearby``: ``found`` (each camera's
+    ``address`` and a ``picture`` saved from it, or the name of the printer
+    it is already ``saved_for``), a ``summary`` and a ``next_step``.  Kiln
+    cannot tell whose camera it found: show the person each picture and ask
+    whether it shows this printer's plate.  ``action="keep"`` with
+    ``camera_address`` saves one as this printer's camera, only after they
+    say yes; it is then read by ``look_at_plate``, ``printer_snapshot`` and
+    every other picture reader.  When nothing is found, ``next_step`` says
+    what the person turns on first.
+
     Args:
         printer_name: Target printer.  Omit for the default printer.
-        action: One of ``"start"``, ``"stop"``, ``"status"``, or
-            ``"check"``.  ``"check"`` runs only when asked: it tries each
+        camera_address: For ``"keep"``: one ``address`` from ``nearby``.
+        action: One of ``"start"``, ``"stop"``, ``"status"``, ``"check"``
+            or ``"keep"``.  ``"check"`` runs only when asked: it tries each
             address this printer type's camera is known to answer on, on
             the printer's own host, with one GET each (a printer that gives
             out its camera address on request is asked for it first, as a
@@ -17935,15 +17988,55 @@ def webcam_stream(
             )
 
             adapter = _get_registry().get(printer_name) if printer_name else _get_adapter()
+            from kiln import camera_find, plate_state
+
+            nearby = None
+            if plate_state.camera_of(adapter) != "printer":
+                nearby = camera_find.look_beside(adapter, printer_name, door="tool")
             if not has_camera_check(adapter):
-                return _error_dict(NO_CAMERA_CHECK_MESSAGE, code="NO_CAMERA_CHECK")
+                if nearby is None:
+                    return _error_dict(NO_CAMERA_CHECK_MESSAGE, code="NO_CAMERA_CHECK")
+                return {
+                    "success": True,
+                    "checks": [],
+                    "summary": nearby["summary"],
+                    "next_step": nearby["next_step"],
+                    "nearby": nearby,
+                }
             results = run_camera_checks(adapter, printer_name=printer_name)
             summary, next_step = summarize_camera_checks(results, adapter, door="tool")
-            return {
+            reply = {
                 "success": True,
                 "checks": [result.to_dict() for result in results],
                 "summary": summary,
                 "next_step": next_step,
+            }
+            if nearby is not None:
+                reply["nearby"] = nearby
+            return reply
+
+        if action == "keep":
+            from kiln import camera_find
+            from kiln.runtime_env import is_hosted_multitenant
+
+            if is_hosted_multitenant():
+                return _error_dict(camera_find.LOCAL_ONLY, code="LOCAL_ONLY")
+            if not (camera_address or "").strip():
+                return _error_dict(
+                    "Say which camera to keep: `camera_address` is one address the camera check found.",
+                    code="VALIDATION_ERROR",
+                )
+            adapter = _get_registry().get(printer_name) if printer_name else _get_adapter()
+            try:
+                kept = camera_find.keep_for(adapter, printer_name, camera_address, by=camera_find.BY_AGENT)
+            except camera_find.NotKept as exc:
+                return _error_dict(str(exc), code="CAMERA_NOT_KEPT")
+            return {
+                "success": True,
+                "kept": kept,
+                "message": (
+                    f"Saved as {kept['printer']}'s camera. `look_at_plate` and `printer_snapshot` now show its picture."
+                ),
             }
 
         if action == "start":
@@ -17987,7 +18080,7 @@ def webcam_stream(
             return reply
 
         return _error_dict(
-            f"Unknown action {action!r}. Use 'start', 'stop', 'status', or 'check'.",
+            f"Unknown action {action!r}. Use 'start', 'stop', 'status', 'check' or 'keep'.",
             code="BAD_REQUEST",
         )
     except PrinterNotFoundError:
@@ -19171,7 +19264,11 @@ def _get_generation_provider(provider: str = "meshy") -> GenerationProvider:
     by later calls (status, wait, download), so each provider here keeps its
     jobs where every later call can find them
     (:func:`kiln.generation.job_records.share_records`).
+
+    A retired service is refused by name before anything is built or cached
+    (:func:`kiln.generation.retired.refuse_retired`).
     """
+    refuse_retired(provider)
     if provider in _generation_providers:
         return _generation_providers[provider]
 
@@ -19179,15 +19276,11 @@ def _get_generation_provider(provider: str = "meshy") -> GenerationProvider:
         inst = MeshyProvider(api_key=_MESHY_API_KEY)
     elif provider == "openscad":
         inst = OpenSCADProvider()
-    elif provider == "gemini":
-        inst = GeminiDeepThinkProvider(api_key=_GEMINI_API_KEY)
     elif provider == "tripo3d":
         inst = Tripo3DProvider(api_key=os.environ.get("KILN_TRIPO3D_API_KEY", ""))
-    elif provider == "stability":
-        inst = StabilityProvider(api_key=os.environ.get("KILN_STABILITY_API_KEY", ""))
     else:
         raise GenerationError(
-            f"Unknown generation provider: {provider!r}.  Supported: meshy, openscad, gemini, tripo3d, stability.",
+            f"Unknown generation provider: {provider!r}.  Supported: meshy, openscad, tripo3d.",
             code="UNKNOWN_PROVIDER",
         )
 
@@ -19254,7 +19347,7 @@ def visualize_model(
         width: Image width in pixels (default 800).
         height: Image height in pixels (default 600).
         color: Hex color for the model (e.g. ``"#F72323"`` for red).
-            Defaults to neutral grey.  Pass the filament color to see
+            Defaults to neutral gray.  Pass the filament color to see
             a realistic preview matching the printed result.
             Ignored for colored 3MF files (per-face colors used instead).
     """
@@ -19744,7 +19837,7 @@ def list_plate_objects(file_path: str, plate_number: int = 1) -> dict:
     :param plate_number: Which plate to inspect (1-based, default 1).
     :returns: Dict with ``objects`` list (each with a ``label_id`` that
         ``skip_print_objects`` consumes), plate metadata (bed type,
-        filament colours, nozzle diameter, sequential print flag),
+        filament colors, nozzle diameter, sequential print flag),
         and ``plates_available``.
     """
     if err := _check_auth("generate"):
@@ -20149,8 +20242,7 @@ def validate_openscad_code(scad_code: str = "", code: str = "") -> dict:
     """Validate OpenSCAD code without generating geometry.
 
     Compiles the code and returns structured error/warning information
-    with line numbers.  Use this to check code before calling
-    generate_model with OpenSCAD.
+    with line numbers.  Use this to check code before compiling it.
 
     :param scad_code: OpenSCAD source code to validate — the same parameter
         name ``compile_scad`` / ``analyze_scad_code`` / ``tweak_and_compile_scad``
@@ -20321,7 +20413,7 @@ def design_to_gcode_pipeline(
         when there is no goal.
     :param speed_by_height: The person's own speeds for height ranges of the part, only when they
         ask for them: a list like ``[{"from_mm": 0, "to_mm": 6, "percent": 50}, {"from_mm": 6,
-        "speed_mm_s": 120}]`` (millimetres up from the plate; ``to_mm`` left out means to the top;
+        "speed_mm_s": 120}]`` (millimeters up from the plate; ``to_mm`` left out means to the top;
         one speed per range), or ``"kiln"`` to have Kiln choose them from the part's shape (Kiln Pro).
         ``slice_model`` says what is read back and what is refused.
     :param mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused with
@@ -20345,7 +20437,7 @@ def design_to_gcode_pipeline(
     :returns: Dict with paths to SCAD, STL, G-code files, weight, risks.
     :param placement: Where the part goes when the plate still holds the last
         print: ``[x, y]`` in mm, a named region (``"front-left"``,
-        ``"centre"``, …) or ``"keep"``.  Omitted, an occupied plate refuses at
+        ``"center"``, …) or ``"keep"``.  Omitted, an occupied plate refuses at
         the slice step and lists the spots that would work.
     """
     _check_auth("design:generate")
@@ -20465,12 +20557,12 @@ def compose_multicolor_3mf(
 
     Typical two-color workflow::
 
-        # 1. Export body STL (main color, e.g. grey PLA)
+        # 1. Export body STL (main color, e.g. gray PLA)
         # 2. Export accent STL (second color, same coordinate origin)
         # 3. Compose:
         result = compose_multicolor_3mf(parts=[
             {"stl_path": "/tmp/body.stl",    "extruder": 1,
-             "name": "body",    "color": "#AAAAAA", "material": "PLA Grey"},
+             "name": "body",    "color": "#AAAAAA", "material": "PLA Gray"},
             {"stl_path": "/tmp/qr_pads.stl", "extruder": 2,
              "name": "qr_code", "color": "#111111", "material": "PLA Black"},
         ])
@@ -20488,7 +20580,7 @@ def compose_multicolor_3mf(
 
             * ``name`` (str) — label shown in the slicer object list
             * ``color`` (str) — hex preview color e.g. ``"#AAAAAA"`` (display only)
-            * ``material`` (str) — filament label e.g. ``"PLA Grey"`` (display only)
+            * ``material`` (str) — filament label e.g. ``"PLA Gray"`` (display only)
 
         output_path: Where to write the .3mf.  Defaults to a temp file whose
             path is returned in the result.
@@ -20502,10 +20594,10 @@ def compose_multicolor_3mf(
             material is then not named as one to load.
         printer_id: Optional supported printer model id.  When it resolves,
             its build volume overrides ``plate_width`` / ``plate_depth``.
-            The composer centres an off-plate group on THIS plate, so name
+            The composer centers an off-plate group on THIS plate, so name
             the printer whenever you know it — a group arranged for a
             larger or smaller bed and composed against the 256 default is
-            re-centred onto a plate the machine does not have.
+            re-centered onto a plate the machine does not have.
 
     Returns:
         Dict with ``success``, ``output_path``, ``parts``, ``objects`` (build
@@ -20514,12 +20606,12 @@ def compose_multicolor_3mf(
         (which parts print from each slot), ``fits_bed`` (``False`` when the
         plate is bigger than its bed, ``None`` when it could not be measured),
         ``bed_fit`` (the sizes behind that verdict), and ``message``.  It also says
-        whether the part colours are on the printer, as
+        whether the part colors are on the printer, as
         ``colour_availability`` (absent when Kiln cannot see what is loaded).
         Relay its ``say`` as written and add nothing about filament: never
         suggest buying filament unless the person asks for one or says yes
         to the offer in ``say``.  On a yes, call ``find_closest_filaments``
-        with these colours and the print's material.
+        with these colors and the print's material.
     """
     _check_auth("design:compose")
 
@@ -20576,12 +20668,12 @@ def compose_multicolor_3mf(
     if isinstance(result, dict):
         result[REPLY_KEY] = bed.to_dict()
     if result.get("success"):
-        # The part colours were chosen here; say now whether they are on
+        # The part colors were chosen here; say now whether they are on
         # the printer.  A part's ``material`` is a display label ("PLA
-        # Grey"), not the print's material, so it is not passed.
-        from kiln.colour_availability import attach_colour_availability
+        # Gray"), not the print's material, so it is not passed.
+        from kiln.color_availability import attach_color_availability
 
-        attach_colour_availability(
+        attach_color_availability(
             result, [p.get("color") for p in parts], printer_name=printer_id or None,
             material=material or None,
         )
@@ -21222,6 +21314,7 @@ def run_quick_print(
     mixed_nozzle_experiment: bool = False,
     filament_map: list[int] | None = None,
     keep_record: bool | None = None,
+    swap_spools: bool = False,
 ) -> dict:
     """Full print pipeline: validate + slice + safety-check + upload + print (recommended one-shot tool).
 
@@ -21247,6 +21340,12 @@ def run_quick_print(
         mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused with
             ``MULTI_NOZZLE_MIXED_SIZES`` (nozzles of different sizes at once, an experiment). Only
             on their yes, each time; ``slice_model`` says what follows.
+        swap_spools: The person's word to print a file of several filaments
+            on a printer that holds one spool, with stops to change the
+            spool: the slice step asks Kiln's servers where to stop and
+            writes each stop in, and fails with nothing printed when the
+            plan cannot be had or one spool cannot print the file.  The
+            print needs someone at the printer for each stop.
         soft_nozzle_confirmed: The owner has said to print anyway a slice
             refused with ``ABRASIVE_ON_SOFT_NOZZLE`` (an abrasive filament
             through a nozzle on record that is not wear-resistant).  Only on
@@ -21280,7 +21379,7 @@ def run_quick_print(
             printer, so it is gated exactly as ``start_print`` is.
         placement: Where the part goes when the plate still holds the last
             print: ``[x, y]`` in mm, a named region (``"front-left"``,
-            ``"centre"``, …), or ``"keep"``.  Omitted, an occupied plate
+            ``"center"``, …), or ``"keep"``.  Omitted, an occupied plate
             refuses at the slice step and lists the spots that would work.
 
     On Bambu AMS printers the response carries ``ams_selection``
@@ -21334,7 +21433,7 @@ def run_quick_print(
             signoff=signoff,
             **({"keep_record": keep_record} if isinstance(keep_record, bool) else {}),
             placement=placement,
-            **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
+            **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, swap_spools=swap_spools),
         )
         resp = {"success": result.success, **result.to_dict()}
         # Hoist the AMS selection from the start_print step to the top
@@ -21382,6 +21481,7 @@ def run_reslice_and_print(
     design_id: str | None = None,
     branch_id: str | None = None,
     in_place_of: str | None = None,
+    swap_spools: bool = False,
 ) -> dict:
     """Reslice with custom slicer overrides + print (use for retries with adjusted settings).
 
@@ -21407,6 +21507,12 @@ def run_reslice_and_print(
         mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused with
             ``MULTI_NOZZLE_MIXED_SIZES`` (nozzles of different sizes at once, an experiment). Only
             on their yes, each time; ``slice_model`` says what follows.
+        swap_spools: The person's word to print a file of several filaments
+            on a printer that holds one spool, with stops to change the
+            spool: the slice step asks Kiln's servers where to stop and
+            writes each stop in, and fails with nothing printed when the
+            plan cannot be had or one spool cannot print the file.  The
+            print needs someone at the printer for each stop.
         soft_nozzle_confirmed: The owner has said to print anyway a slice
             refused with ``ABRASIVE_ON_SOFT_NOZZLE`` (an abrasive filament
             through a nozzle on record that is not wear-resistant).  Only on
@@ -21442,7 +21548,7 @@ def run_reslice_and_print(
             before they reach the printer.
         placement: Where the part goes when the plate still holds the last
             print: ``[x, y]`` in mm, a named region (``"front-left"``,
-            ``"centre"``, …), or ``"keep"``.  Omitted, an occupied plate
+            ``"center"``, …), or ``"keep"``.  Omitted, an occupied plate
             refuses at the slice step and lists the spots that would work.
         preview_token: Token from ``issue_preview_token`` proving this model
             was shown to the person before printing.  Required beside their
@@ -21521,7 +21627,7 @@ def run_reslice_and_print(
             placement=placement,
             identity={"version_id": version_id, "design_id": design_id, "branch_id": branch_id},
             in_place_of=in_place_of if isinstance(in_place_of, str) and in_place_of.strip() else None,
-            **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
+            **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, swap_spools=swap_spools),
         )
         resp = {"success": result.success, **result.to_dict()}
         # Surface the AMS tray selection and the start narrative (parity
@@ -21736,7 +21842,7 @@ def multi_copy_print(
         if fill:
             # The plate gate lays the copies (as many as fit, beside anything
             # already there) and the slicer gets one merged part: no
-            # --duplicate, which would centre a grid on whatever is there.
+            # --duplicate, which would center a grid on whatever is there.
             result = _pipeline_reslice_and_print(
                 model_path=model_path,
                 printer_name=printer_name,
@@ -22200,7 +22306,7 @@ def _anonymous_api_call(tool_name: str, /, **kwargs) -> dict:
     context.setdefault("app_version", _current_version())
     context.setdefault("os", platform.system().lower())
     payload["context"] = context
-    # contact_ok cannot be honoured without a verified identity, and the
+    # contact_ok cannot be honored without a verified identity, and the
     # server ignores it on this route.  Dropping it here too keeps the
     # request honest rather than sending a preference nothing can act on.
     payload.pop("contact_ok", None)
@@ -23335,7 +23441,7 @@ def _ensure_internal_tool_plugins_registered() -> None:
     paths still need the plugin-backed tools to exist on the shared MCP
     instance, or they get a false, incomplete capability surface.
 
-    **Self-healing behaviour for kiln-pro plugins.**  This function is
+    **Self-healing behavior for kiln-pro plugins.**  This function is
     auto-called once at the bottom of :mod:`kiln.server` module load
     (the line right above "Backward-compatible re-exports").  When that
     auto-call fires *during* the module's own load, the kiln-pro plugin
@@ -23624,7 +23730,7 @@ def _start() -> None:
     """
     # Load .env, then re-snapshot env/config.yaml-backed globals — they were
     # read at import time, before .env was loaded.  Shared with the REST API
-    # and the web->printer bridge so all three doors initialise identically.
+    # and the web->printer bridge so all three doors initialize identically.
     ensure_runtime_config()
 
     # Configure structured logging if requested (before any log calls).
@@ -23761,7 +23867,7 @@ def _start() -> None:
     # name differs across SDK majors).
     set_instructions(mcp, _build_instructions())
 
-    # Initialise cloud sync from saved config
+    # Initialize cloud sync from saved config
     _saved_sync = get_db().get_setting("cloud_sync_config")
     if _saved_sync:
         import json as _json
@@ -23969,7 +24075,7 @@ def _start() -> None:
     # stands on a printer the watchdog is watching.  MCP cannot push a
     # message into the agent's context; the result of whatever the agent
     # polls is the one channel there is, so the banner rides all of them
-    # (an agent polling ams_status for a colour change would otherwise
+    # (an agent polling ams_status for a color change would otherwise
     # never see the pause the printer is sitting in).
     try:
         from kiln import watch_state
@@ -24306,7 +24412,7 @@ def find_material_substitute(
     # The ranked substitutes and their trade-offs are Kiln's servers' answer
     # (kiln._pro_substitution_bridge), free on every plan for a signed-in
     # account.  With no answer (signed out, offline, unanswered, refused) the
-    # reply is the basic list: the same family from the bundled catalogue,
+    # reply is the basic list: the same family from the bundled catalog,
     # unranked, ``basic: true`` and a ``note`` saying why.
     try:
         from kiln import _pro_substitution_bridge as substitution
@@ -25220,7 +25326,7 @@ def _multi_material_recipe(
     part_specs: list[dict[str, Any]], material_ids: list[str], printer_id: str | None,
 ) -> str:
     """A digest of what a multi-material plate is built from: each object's
-    file, material, colour, name and group, and the printer model the plate
+    file, material, color, name and group, and the printer model the plate
     is laid out for.  The same objects give the same digest."""
     import hashlib
     import json
@@ -25311,7 +25417,7 @@ def multi_material_print(
         printer_name: Registered printer name in fleet.
         printer_id: Printer model ID for profile selection.
         auto_ams: Match each filament to a loaded spool of its material and
-            colour before slicing (default ``True``); refused when one is not
+            color before slicing (default ``True``); refused when one is not
             loaded.
         extra_overrides: Optional JSON object of slicer overrides merged on
             top of the material settings (e.g.
@@ -25326,7 +25432,7 @@ def multi_material_print(
             nozzle (1 for the first) each filament prints from, one number
             per filament (``[2, 1]`` puts filament 1 on nozzle 2).  Filaments
             are numbered in the order their objects first appear in
-            ``objects_json``, one per material and colour (the result's
+            ``objects_json``, one per material and color (the result's
             ``filament_index`` is that number less one).  Leave unset to let
             the slicer map them.  A map that does not fit is refused before
             slicing, as ``slice_model`` refuses it.
@@ -25414,7 +25520,8 @@ def multi_material_print(
             # Resolve color — prefer user-specified, then material default
             color = obj.get("color")
             if not color:
-                # Use a distinct default color per filament index
+                # A key that keeps each uncolored object on a filament of its
+                # own; never written into the file (part_specs below).
                 default_colors = [
                     "#FFFFFFFF",
                     "#FF0000FF",
@@ -25505,7 +25612,10 @@ def multi_material_print(
                     "stl_path": built["file_path"],
                     "extruder": built["filament_index"] + 1,
                     "name": built["name"],
-                    "color": built["color"],
+                    # Only a color the person gave goes into the file: a slot
+                    # the file states no color for is said as such by the
+                    # slice, never handed a color nobody chose.
+                    "color": obj.get("color") or None,
                     "material": built["material_name"],
                     "group": obj.get("group", i),
                 }
@@ -25570,7 +25680,7 @@ def multi_material_print(
                 compose_result = {**plate_material_safety(positioned), "reused_previewed_plate": True}
             else:
                 # Compose onto the plate the arrangement was packed for: the
-                # composer re-centres a group it judges off ITS plate, so a
+                # composer re-centers a group it judges off ITS plate, so a
                 # layout packed for a wider bed and composed at the 256
                 # default would be shifted — undoing the arrangement.  An
                 # unknown id falls back to the same default on both sides.
@@ -25660,7 +25770,7 @@ def multi_material_print(
         ):
             return refusal
         # The loaded spool each filament prints from, decided by the print
-        # gate from the materials and colours named here.
+        # gate from the materials and colors named here.
         ams_mapping_list: list[int] | None = None
         ams_info: list[dict[str, Any]] = []
 
@@ -25670,7 +25780,7 @@ def multi_material_print(
 
             sorted_filaments = sorted(unique_filaments.items(), key=lambda kv: kv[1])
             keys = [key for key, _idx in sorted_filaments]
-            # A colour the person gave is held to; one Kiln picked for the preview is not.
+            # A color the person gave is held to; one Kiln picked for the preview is not.
             given = {(obj["material_id"].lower(), obj.get("color")) for obj in objects if obj.get("color")}
             _here = {"printer_name": printer_name} if printer_name else {}
 
@@ -25697,7 +25807,8 @@ def multi_material_print(
             if spools.get("use_ams") and spools.get("ams_mapping") and len(matches) == len(sorted_filaments):
                 ams_mapping_list = list(spools["ams_mapping"])
                 ams_info = [
-                    {"material": mat, "color": color, "slot": m["slot"], "name": m["name"], "tray": m["tray"]}
+                    {"material": mat, "color": color if (mat, color) in given else None,
+                     "slot": m["slot"], "name": m["name"], "tray": m["tray"]}
                     for ((mat, color), _idx), m in zip(sorted_filaments, matches, strict=True)
                 ]
             elif spools.get("use_ams") and spools.get("ams_mapping") and spools.get("selection"):
@@ -25705,8 +25816,8 @@ def multi_material_print(
                 (mat, color), _idx = sorted_filaments[0]
                 picked = spools["selection"]
                 ams_info = [
-                    {"material": mat, "color": color, "slot": picked["slot"], "name": picked["name"],
-                     "tray_type": picked["type"]}
+                    {"material": mat, "color": color if (mat, color) in given else None,
+                     "slot": picked["slot"], "name": picked["name"], "tray_type": picked["type"]}
                 ]
 
         if not plate_cleared:
@@ -25798,7 +25909,7 @@ def merge_multicolor_gcode(
 ) -> dict:
     """Merge separately-sliced gcode files into one multi-tool gcode.
 
-    Uses a batched strategy that minimises tool changes for multi-color
+    Uses a batched strategy that minimizes tool changes for multi-color
     prints.  Parts with overlapping Z ranges are printed in tool order
     within the overlap zone, then remaining layers continue above.
 
@@ -25817,7 +25928,7 @@ def merge_multicolor_gcode(
 
             - ``gcode_path``: Path to the sliced ``.gcode`` file.
             - ``tool_index``: Tool number (0, 1, ...) for AMS mapping.
-            - ``name``: Human-readable name (e.g. ``"body_grey"``).
+            - ``name``: Human-readable name (e.g. ``"body_gray"``).
 
             Example::
 
@@ -25884,7 +25995,7 @@ def multi_color_copies(
     **Only a printer Kiln drives can make this print** — today a Bambu with
     an AMS.  At any other printer the copies are REFUSED before slicing
     with code ``MULTI_MATERIAL_NOT_DRIVEN`` (every copy would print in one
-    colour; the slot map below is a Bambu instruction).  The refusal
+    color; the slot map below is a Bambu instruction).  The refusal
     carries what Kiln saw on the printer (``multi_material``) and the
     composed plate (``multi_material_3mf``) for slicing elsewhere.
 
@@ -25916,8 +26027,8 @@ def multi_color_copies(
     :param colors: Hex color strings per copy.
         E.g. ``["#FF0000", "#00FF00", "#0000FF", "#FFFF00"]``.
         Auto-read from AMS if omitted.  Given without *ams_slots*, each
-        copy prints from the loaded spool of its colour, and the print is
-        refused when a colour is not loaded.
+        copy prints from the loaded spool of its color, and the print is
+        refused when a color is not loaded.
     :param material: The material the copies print in (default ``"PLA"``).
         Auto-detect uses only loaded spools of that plastic.
     :param spacing_mm: Gap between copies on the plate (default 10 mm).
@@ -25965,7 +26076,8 @@ def multi_color_copies(
         # ``ams_mapping`` takes; ``resolved_names`` what Studio calls them.
         resolved_slots: list[int] = []
         resolved_names: dict[int, str] = {}
-        resolved_colors: list[str] = []
+        resolved_colors: list[str | None] = []
+        chosen_tray_colors: dict[int, str] = {}
         ams_warning: str | None = None
 
         if ams_slots is not None:
@@ -25993,6 +26105,11 @@ def multi_color_copies(
                     tid: name
                     for tid, name, tray in _ams_tray_rows(ams_check)
                     if (tray.get("tray_type") or "").strip()
+                }
+                chosen_tray_colors = {
+                    tid: "#" + str(tray.get("tray_color"))[:6].upper()
+                    for tid, _name, tray in _ams_tray_rows(ams_check)
+                    if (tray.get("tray_type") or "").strip() and tray.get("tray_color")
                 }
                 missing = sorted(s for s in resolved_slots if s not in loaded)
                 if missing:
@@ -26040,7 +26157,7 @@ def multi_color_copies(
 
                 miss = spool_miss(
                     [_Filament(hex6=None, material=material)], _loaded_trays(ams_result),
-                    colour_counts=False, sliced=False, reslice=False,
+                    color_counts=False, sliced=False, reslice=False,
                 )
                 if miss is None:
                     return _error_dict(
@@ -26060,7 +26177,7 @@ def multi_color_copies(
         n_copies = len(resolved_slots)
         if n_copies < 2:
             return _error_dict(
-                "Copies in more than one colour need at least 2 AMS slots. For one colour, use `start_print`.",
+                "Copies in more than one color need at least 2 AMS slots. For one color, use `start_print`.",
                 code="VALIDATION_ERROR",
             )
         if n_copies > 16:
@@ -26069,33 +26186,18 @@ def multi_color_copies(
                 code="VALIDATION_ERROR",
             )
 
-        # Fill in colors if not provided
+        # Fill in colors if not provided: what the chosen trays hold, when
+        # the AMS was read; never a color nobody chose.
         if colors is not None:
             resolved_colors = list(colors[:n_copies])
+        elif ams_slots is not None and not resolved_colors:
+            resolved_colors = [chosen_tray_colors.get(slot) for slot in resolved_slots[:n_copies]]
         # Pad colors if too few
-        default_colors = [
-            "#FF0000",
-            "#00FF00",
-            "#0000FF",
-            "#FFFF00",
-            "#FF00FF",
-            "#00FFFF",
-            "#FFFFFF",
-            "#000000",
-            "#FF8000",
-            "#8000FF",
-            "#0080FF",
-            "#FF0080",
-            "#80FF00",
-            "#00FF80",
-            "#808080",
-            "#C0C0C0",
-        ]
-        asked_colours = list(colors[:n_copies]) if colors is not None and ams_slots is None else []
+        asked_colors = list(colors[:n_copies]) if colors is not None and ams_slots is None else []
         while len(resolved_colors) < n_copies:
-            resolved_colors.append(default_colors[len(resolved_colors) % len(default_colors)])
-        if asked_colours:
-            # Colours the person named: the print gate picks the loaded spool
+            resolved_colors.append(None)
+        if asked_colors:
+            # Colors the person named: the print gate picks the loaded spool
             # of each, or refuses.
             from kiln.ams_routing import Filament as _Filament
             from kiln.ams_routing import normalize_hex as _hex6
@@ -26105,7 +26207,7 @@ def multi_color_copies(
             spools, refusal = _door_spools(
                 None,
                 wanted=[
-                    _Filament(hex6=_hex6(asked_colours[i]) if i < len(asked_colours) else None, material=material)
+                    _Filament(hex6=_hex6(asked_colors[i]) if i < len(asked_colors) else None, material=material)
                     for i in range(n_copies)
                 ],
                 printer_id=printer_id,
@@ -26161,12 +26263,12 @@ def multi_color_copies(
             )
         except Exception as exc:
             return _error_dict(
-                f"Kiln couldn't build the multi-colour 3MF: {_plain_words.said(exc)}.",
+                f"Kiln couldn't build the multi-color 3MF: {_plain_words.said(exc)}.",
                 code="INTERNAL_ERROR",
             )
         if not compose_result.get("success"):
             return _error_dict(
-                f"Kiln couldn't build the multi-colour 3MF: {compose_result.get('error')}",
+                f"Kiln couldn't build the multi-color 3MF: {compose_result.get('error')}",
                 code="INTERNAL_ERROR",
             )
         if refusal := _plate_too_big_refusal(compose_result, output_3mf):
@@ -26180,7 +26282,7 @@ def multi_color_copies(
         # --- Refuse honestly, or slice and print with explicit AMS mapping ---
         # The slot map below is a Bambu instruction.  At a printer Kiln does
         # not drive it was forwarded anyway and dropped by the adapter, so
-        # every copy printed in one colour with a soft "unchecked" warning.
+        # every copy printed in one color with a soft "unchecked" warning.
         if refusal := _refuse_undriven_multi_material(
             "multi_color_copies", None, output_3mf, needs=n_copies,
         ):
@@ -26408,8 +26510,8 @@ def plan_print_recovery(
 #: run from the card and never one OctoPrint streamed over USB.
 _FIRMWARE_RESUME_WITHOUT_PRO = (
     "Without it: if the print ran from the printer's own memory card and its power-loss "
-    "recovery is on, the printer's screen offers to continue it; a print OctoPrint sent over "
-    "USB can't be continued by the printer itself, so clear the bed and reprint"
+    f"recovery is on, the printer's screen offers to continue it, but {_recovery_floor.CHECK_THE_PART_FIRST}. "
+    "A print OctoPrint sent over USB can't be continued by the printer itself, so clear the bed and reprint"
 )
 
 
@@ -26857,6 +26959,11 @@ def check_ambient_conditions(
         return _error_dict(f"Kiln couldn't check the ambient conditions: {_plain_words.said(exc)}.", code="AMBIENT_CHECK_ERROR")
 
 
+def _turned(degrees: float) -> str:
+    """The statement that turns a mark *degrees* in its own plane, or ``""``."""
+    return f"rotate([0, 0, {degrees:g}])" if degrees else ""
+
+
 def _refund_decoration_quota(consumed: bool) -> None:
     """Give back the decoration a failed decorate_surface exit consumed.
 
@@ -26899,8 +27006,8 @@ def _finish_decoration_result(result_dict: dict, *, content: str, before: str | 
         pass
 
     if result_dict.get("decoration_faces") and result_dict.get("output_stl"):
-        # The carved faces are recorded: the next call colours them.
-        from kiln.colour_route import NEXT_STEP_KEY, PAINT_NEXT_STEP
+        # The carved faces are recorded: the next call colors them.
+        from kiln.color_route import NEXT_STEP_KEY, PAINT_NEXT_STEP
 
         result_dict.setdefault(NEXT_STEP_KEY, PAINT_NEXT_STEP)
 
@@ -26954,6 +27061,46 @@ def _unknown_font_error(exc: Exception) -> dict[str, Any]:
     return refusal
 
 
+def _words_of(content: str, content_type: str) -> str | None:
+    """The words a carve's *content* is, or ``None`` when it is a picture,
+    a drawing or a code."""
+    kind = (content_type or "").strip().lower()
+    if kind == "text":
+        return content.split(":", 1)[1] if content.lower().startswith("text:") else content
+    if kind in ("", "auto") and content.lower().startswith("text:"):
+        return content.split(":", 1)[1]
+    return None
+
+
+def _carve_in_own_font(call: dict[str, Any], wire: dict[str, Any]) -> dict:
+    """Carve the words of *call* in the person's own font.
+
+    Where Kiln keeps fonts (its servers), the call is carved again with the
+    font lent to it; a refusal (the plan, a font the account does not keep,
+    a letter the font lacks) is said as it is.  Anywhere else the servers
+    run the call whole and the files come back; a miss carves nothing, in
+    any font.
+    """
+    from kiln import _pro_decorate_bridge as servers
+
+    if (str(call.get("face") or "").strip().lower()) == "wall":
+        return _error_dict(
+            "A word in your own font goes on a flat face of the part. On a curved "
+            "wall, carve it in one of Kiln's fonts.",
+            code="OWN_FONT_FLAT_FACE",
+        )
+    loan = servers.own_font_loan(call["font"], _words_of(call["content"], call["content_type"]) or "")
+    if loan is None:
+        served, miss = servers.on_servers(wire)
+        if served is not None:
+            return served
+        return servers.own_font_missed(miss, os.path.basename(str(call["model_path"])))
+    refusal, carve = loan
+    if refusal is not None:
+        return refusal
+    return carve(call)
+
+
 @mcp.tool(annotations=destructive("Decorate a surface"))
 def decorate_surface(
     model_path: str,
@@ -26973,10 +27120,12 @@ def decorate_surface(
     svg_layer: str = "",
     template_id: str = "",
     font: str = "",
-    two_colour: str = "auto",
+    two_color: str = "auto",
     mark_color: str = "",
     part_color: str = "",
     printed_by: str = "auto",
+    two_colour: str = "",  # spelling-ok: old parameter name
+    word_colors: str = "",
 ) -> dict:
     """Put any image, text, or pattern onto a 3D model surface.
 
@@ -26996,18 +27145,18 @@ def decorate_surface(
     - **Text**: ``"text:KILN"`` or ``"text:Hello World"``
     - **QR code**: ``"qr:https://example.com"`` (made on Kiln's servers).
       ``output_3mf`` is one print file holding the part and the code in two
-      colours, with ``print_recipe`` saying which goes in which slot.
+      colors, with ``print_recipe`` saying which goes in which slot.
       ``face`` is ``"top"`` (raised, printed last; the default; Kiln Pro) or
       ``"bottom"`` (set flush into the face on the bed, reading from below;
       on every plan, counted as one decoration).
 
-    **Flush colour inlay** (``mode="inlay"``, made on Kiln's servers): a
+    **Flush color inlay** (``mode="inlay"``, made on Kiln's servers): a
     logo, text, SVG or QR code set flush into the face that prints against
-    the bed, as its own piece in a second colour, printing first.  It shows
+    the bed, as its own piece in a second color, printing first.  It shows
     on that face: underneath the part, or on top of a part printed upside
     down, like a lid.  ``output_3mf`` is one print file holding the part
     (slot 1) and the mark (slot 2, named after the mark); ``print_recipe``
-    says the first layer to slice with and which colour goes where.  On
+    says the first layer to slice with and which color goes where.  On
     every plan, counted as one decoration.  A photo is refused (it is carved
     in depth), and so is a face that does not print against the bed.
 
@@ -27060,14 +27209,14 @@ def decorate_surface(
         the part is for and the printer it prints on, and says which and
         why in ``style_picked``: show the person that line), ``"deboss"`` (cut into surface),
         ``"emboss"`` (raised) or ``"inlay"`` (set flush into the face that
-        prints against the bed, in a second colour; see above).  Name a
+        prints against the bed, in a second color; see above).  Name a
         style when the person asked for one.  A raised mark on the bed
         face is offered the inlay first, then cut in, then the top face.
     :param scale: Fraction of the face to cover (0.1-1.0, default 0.7).
     :param material: Material for depth auto-tuning (default ``"PLA"``).
     :param content_type: Override auto-detection: ``"svg"``, ``"image"``,
         ``"text"``.  Default ``"auto"`` detects from *content*.
-    :param offset_x_mm: Placement offset from the face centre along the
+    :param offset_x_mm: Placement offset from the face center along the
         face's own WIDTH axis, in mm — positive slides the content
         toward the content's right.  Offsets are FACE-LOCAL: they are
         applied inside the face-aligning rotation, so they always move
@@ -27097,13 +27246,20 @@ def decorate_surface(
         ``mode``, ``scale``, and ``image_style`` from a template's curated
         decoration profile, call ``resolve_template_decoration()`` first
         (kiln-pro) and pass its results explicitly.
-    :param two_colour: Whether the printer this prints on prints two
-        colours in one print: ``"yes"``, ``"no"``, or ``"auto"`` (Kiln
+    :param two_color: Whether the printer this prints on prints two
+        colors in one print: ``"yes"``, ``"no"``, or ``"auto"`` (Kiln
         reads what is loaded on the person's printer).  Say ``"yes"`` or
         ``"no"`` only when the person told you.
+    :param two_colour: The earlier name of ``two_color``, still accepted.
     :param mark_color: The color the person asked for the mark in
         ("orange", "#FF8000"), when they named one.  Kiln keeps it, or says
-        once why it cannot and the nearest way to get it.
+        once why it cannot and the nearest way to get it.  For a photo the
+        person asked for in color, ``"in color"`` or a count like
+        ``"3 colors"``: on a top face it is cut in or raised in plain colors
+        (made on Kiln's servers), with ``output_3mf`` the print file.
+    :param word_colors: For text, a color for each word, when the person
+        named them: each word with its color, like ``"KILN orange, 3D
+        white"``.  ``mark_color`` beside it is the color of the other words.
     :param part_color: The color the person asked for the part in, when
         they named one; else the color the part was made in, if any.
     :param printed_by: How the part will be printed, when the person said:
@@ -27113,6 +27269,10 @@ def decorate_surface(
         (the default: Kiln reads the person's printers).  A mark is never
         made in a way the part, printed like that, would hide.
     :returns: Dict with output STL path, preview info, and metadata.  A
+        mark with colors of its own (a logo's, or words given a color each),
+        raised on a top face or cut into one, also comes back as
+        ``output_3mf``, one print file with a piece per color, and
+        ``print_recipe`` says what to load where (made on Kiln's servers).  A
         text carve also reports the ``font`` it used.  ``style_picked``
         says the style Kiln picked and why, when the call named none, and
         ``style_change`` how to ask for another;
@@ -27129,11 +27289,17 @@ def decorate_surface(
         and narrow) or ``"saira-stencil"`` (stencil, for a cut-through word).
         Every font is free on every plan.  When the person names none,
         carve with the default and tell them which font was used and that
-        they can pick another.  An unknown font is refused naming the
-        accepted list.  Ignored for images.
+        they can pick another.  A font the person's own Kiln account keeps
+        is named by its ``own:...`` id, which ``list_decoration_presets``
+        shows on each word saved in it; it goes on a flat face.  An unknown
+        font is refused naming the accepted list.  Ignored for images.
     """
+    # This call as it was made, for carving it again inside a font's loan.
+    this_call = dict(locals())
     if err := _check_auth("design:decorate"):
         return err
+    if two_colour:  # spelling-ok: old parameter name
+        two_color = two_colour  # spelling-ok: old parameter name
 
     # --- Decoration quota (3/month for free tier) ---
     # check_decoration_quota() is check-and-increment, so from here on every
@@ -27235,11 +27401,37 @@ def decorate_surface(
             code="VALIDATION_ERROR",
         )
 
+    # What Kiln's servers add to this tool (kiln._pro_decorate_bridge), and
+    # this call as it was made, for the times the servers run it whole.
+    from kiln import _pro_decorate_bridge as _servers_add
+
+    asked = {
+        "model_path": model_path, "content": content, "face": face,
+        "depth_mm": depth_mm, "mode": mode, "scale": scale,
+        "material": material, "content_type": content_type,
+        "offset_x_mm": offset_x_mm, "offset_y_mm": offset_y_mm,
+        "image_style": image_style, "placement": placement,
+        "absolute_size_mm": absolute_size_mm, "font": font,
+        "two_colour": two_color, "mark_color": mark_color,  # spelling-ok: wire key
+        "part_color": part_color, "printed_by": printed_by,
+    }
+
     from kiln.text_fonts import (
         DEFAULT_TEXT_FONT,
         UnknownTextFontError,
+        is_lent,
+        is_own_font_id,
         resolve_text_font,
     )
+
+    if is_own_font_id(font) and not is_lent(font):
+        if _words_of(content, content_type) is not None:
+            # Words in the person's own font: their Kiln account keeps it,
+            # so the font is lent to this carve where it is kept (Kiln's
+            # servers), and anywhere else the servers carve the words.
+            _refund_decoration_quota(quota_consumed)
+            return _carve_in_own_font(this_call, asked)
+        font = ""  # a font is ignored for a picture
 
     try:
         text_font = resolve_text_font(font)
@@ -27254,20 +27446,6 @@ def decorate_surface(
     # models must never share a folder.
     work_dir = tempfile.mkdtemp(prefix="carve_", dir=kiln_output_dir("kiln_decorate_surface"))
     warnings: list[str] = []
-    # What Kiln's servers add to this tool (kiln._pro_decorate_bridge), and
-    # this call as it was made, for the times the servers run it whole.
-    from kiln import _pro_decorate_bridge as _servers_add
-
-    asked = {
-        "model_path": model_path, "content": content, "face": face,
-        "depth_mm": depth_mm, "mode": mode, "scale": scale,
-        "material": material, "content_type": content_type,
-        "offset_x_mm": offset_x_mm, "offset_y_mm": offset_y_mm,
-        "image_style": image_style, "placement": placement,
-        "absolute_size_mm": absolute_size_mm, "font": font,
-        "two_colour": two_colour, "mark_color": mark_color,
-        "part_color": part_color, "printed_by": printed_by,
-    }
     done: list[str] = []
     style_said: list[str] = []
     # Which colors the mark and the part print in, and how (Kiln's servers).
@@ -27287,7 +27465,7 @@ def decorate_surface(
         done.append(cad_note)
 
     try:
-        from kiln import colour_route as _colour_route
+        from kiln import color_route as _color_route
 
         # --- Step 1: Detect content type ---
         # A style nobody named is chosen once the face is known; until
@@ -27302,16 +27480,19 @@ def decorate_surface(
                 code="VALIDATION_ERROR",
             )
         printed_by = (printed_by or "").strip().lower().replace(" ", "_").replace("-", "_") or "auto"
-        if printed_by not in _colour_route.PRINTED_BY:
+        if printed_by not in _color_route.PRINTED_BY:
             _refund_decoration_quota(quota_consumed)
             return _error_dict(
                 "Kiln doesn't know that way of printing the part. For `printed_by`, use "
-                f"{_plain_words.listed(_colour_route.PRINTED_BY)}.",
+                f"{_plain_words.listed(_color_route.PRINTED_BY)}.",
                 code="VALIDATION_ERROR",
             )
-        mark_color = " ".join(str(mark_color or "").split())[:_colour_route.COLOR_WORDS_LIMIT]
-        part_color = " ".join(str(part_color or "").split())[:_colour_route.COLOR_WORDS_LIMIT]
+        mark_color = " ".join(str(mark_color or "").split())[:_color_route.COLOR_WORDS_LIMIT]
+        part_color = " ".join(str(part_color or "").split())[:_color_route.COLOR_WORDS_LIMIT]
+        word_colors = " ".join(str(word_colors or "").split())[:_color_route.WORD_COLORS_LIMIT]
         asked.update({"printed_by": printed_by, "mark_color": mark_color, "part_color": part_color})
+        if word_colors:
+            asked["word_colors"] = word_colors
         if not style_named:
             mode = "deboss"
         is_inlay = (mode or "").strip().lower() == "inlay"
@@ -27324,7 +27505,7 @@ def decorate_surface(
             if is_inlay:
                 if face.lower().strip() not in ("auto", "bottom"):
                     _refund_decoration_quota(quota_consumed)
-                    return _error_dict(_colour_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
+                    return _error_dict(_color_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
                 face = "bottom"
             if face.lower().strip() not in ("auto", "top", "bottom"):
                 _refund_decoration_quota(quota_consumed)
@@ -27353,7 +27534,7 @@ def decorate_surface(
         if is_inlay:
             if face.lower().strip() == "wall":
                 _refund_decoration_quota(quota_consumed)
-                return _error_dict(_colour_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
+                return _error_dict(_color_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
             # Carved here as a cut-in mark is; Kiln's servers finish the
             # inlay (finish_inlay, below).
             mode = "deboss"
@@ -27378,6 +27559,26 @@ def decorate_surface(
                     f"Kiln can't find {content!r}. Give a file path, or 'text:...' for text.",
                     code="INVALID_CONTENT",
                 )
+
+        if ctype == "svg" and not is_inlay:
+            # A drawing is read on Kiln's servers.  With kiln-pro in the
+            # process that is this call; anywhere else the servers run it
+            # whole, and a miss carves it here and says why once.
+            served, served_miss = _servers_add.drawing_on_servers(asked)
+            if served is not None:
+                _refund_decoration_quota(quota_consumed)
+                return served
+            if served_miss is not None:
+                from kiln import served_public as _drawing_said
+                from kiln.served_answer import sentence as _drawing_sentence
+
+                if _drawing_said.first_this_session(f"decorate_surface:drawing:{served_miss.cause}"):
+                    warnings.append(_drawing_sentence(
+                        served_miss, feature="servers",
+                        on_the_line="Kiln reads a drawing's thin lines and white parts more closely on its servers",
+                        cannot="read this one there",
+                        wont="carved it as this computer reads it",
+                    ))
 
         # --- Curved-wall path: face="wall" wraps content around the
         # upright round wall of a cup, jar, vase or bowl.  Text wraps letter
@@ -27544,10 +27745,7 @@ def decorate_surface(
                 # the placement (plain band, radius, size), then prepare the
                 # artwork at its final width so SVG stroke floors scale to
                 # printable widths, and wrap.
-                from kiln.image_to_surface import (
-                    prepare_logo_image_for_emboss,
-                    prepare_svg_for_emboss,
-                )
+                from kiln.image_to_surface import prepare_logo_image_for_emboss
 
                 mark_kwargs: dict[str, Any] = {}
                 if absolute_size_mm > 0:
@@ -27556,7 +27754,7 @@ def decorate_surface(
                     mark_kwargs["width_fraction"] = min(0.95, scale)
                 try:
                     if ctype == "svg":
-                        probe = prepare_svg_for_emboss(
+                        probe = _servers_add.drawing(
                             content, work_dir, min_physical_width_mm=1.5, target_size_mm=0,
                         )
                         _pw = float(probe.get("content_width") or probe.get("width") or 0)
@@ -27573,7 +27771,7 @@ def decorate_surface(
                             None,
                             depth_mm=wall_depth,
                             plan=mark_plan,
-                            prepare=lambda w, _c=content, _d=work_dir: prepare_svg_for_emboss(
+                            prepare=lambda w, _c=content, _d=work_dir: _servers_add.drawing(
                                 _c, _d, min_physical_width_mm=1.5, target_size_mm=w,
                             ),
                             output_dir=work_dir,
@@ -27677,6 +27875,8 @@ def decorate_surface(
 
         face_lower = face.lower().strip()
         sketch_wall: str | None = None
+        served_face: dict[str, Any] | None = None
+        mark_turn_deg = 0.0
         if ":" in face_lower:
             # A sketch-built part's own wall name, read on Kiln's servers.
             try:
@@ -27687,6 +27887,11 @@ def decorate_surface(
             if named:
                 face_lower = str(named["face"]).lower()
                 sketch_wall = named.get("sketch_face")
+                # A surface named by a point on the part: the servers hand
+                # back the face to carve on and which way up a mark goes.
+                if isinstance(named.get("face_info"), dict):
+                    served_face = named["face_info"]
+                mark_turn_deg = float(named.get("turn_deg") or 0.0)
         # This tool names faces by the direction they point.  The product
         # face registry and the template decoration profiles name them by
         # what they are FOR (interior_bed, exterior_bottom, exterior, a flat
@@ -27713,7 +27918,7 @@ def decorate_surface(
         # no top-facing geometry.
         if is_inlay and face_lower == "auto":
             face_lower = "bottom"
-        face_info = resolve_decoratable_face(model_path, face_lower)
+        face_info = served_face or resolve_decoratable_face(model_path, face_lower)
         on_the_bed = (
             face_info.get("face_name") == "bottom"
             and face_info.get("center", (0, 0, 0))[2] < 0.5
@@ -27731,26 +27936,26 @@ def decorate_surface(
                 )
             except Exception:  # noqa: BLE001 -- unread: carved as a photo is
                 flat_mark = image_style in ("stencil", "logo")
-        colors_named = bool(mark_color.strip() or part_color.strip())
+        colors_named = bool(mark_color.strip() or part_color.strip() or word_colors.strip())
         if flat_mark and (not style_named or colors_named or printed_by != "auto"):
             # Kiln's servers pick the style for what the part is for and the
             # colors for how it will really be printed.  Here, with kiln-pro
             # in the process, that is this call; anywhere else the servers
             # run this call whole.  A miss carves on this computer, as
             # before, and says so once.
-            stated = (two_colour or "").strip().lower()
+            stated = (two_color or "").strip().lower()
             stated = stated if stated in ("yes", "no") else "unknown"
             chosen = _servers_add.style_for(
                 model_path=model_path, face_name=str(face_info.get("face_name") or ""),
                 touches_bed=on_the_bed, flat_mark=flat_mark,
-                template_id=template_id, two_colour=stated,
+                template_id=template_id, two_colour=stated,  # spelling-ok: kiln-pro keyword
                 asked_style=("inlay" if is_inlay else mode) if style_named else "",
                 mark_color=mark_color, part_color=part_color, printed_by=printed_by,
                 material=material, on_a_wall=face_lower == "wall",
             )
             if chosen is None:
                 served, served_miss = _servers_add.on_servers(
-                    {**asked, "two_colour": stated if stated != "unknown" else "auto"},
+                    {**asked, "two_colour": stated if stated != "unknown" else "auto"},  # spelling-ok: wire key
                 )
                 if served is not None:
                     _refund_decoration_quota(quota_consumed)
@@ -27788,7 +27993,7 @@ def decorate_surface(
                     mode = "deboss" if is_inlay else picked
         if is_inlay and not on_the_bed:
             _refund_decoration_quota(quota_consumed)
-            return _error_dict(_colour_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
+            return _error_dict(_color_route.INLAY_FACE_SENTENCE, code="INVALID_FACE")
         # A recess can go under a decoration cut to one depth everywhere.
         one_depth = mode == "deboss" and ctype in ("text", "svg")
         carve_facts: dict[str, Any] = {
@@ -27858,12 +28063,10 @@ def decorate_surface(
         if ctype == "svg":
             # An SVG mark is a decoration like a photo or text: it spends the
             # same monthly allowance, at every plan.
-            from kiln.image_to_surface import prepare_svg_for_emboss
-
             # Pass face size so SVG strokes scale to printable widths, never
             # below a minimum physical stroke width.
             target_mm = face_width_mm * scale if face_width_mm > 0 else 0
-            content_info = prepare_svg_for_emboss(
+            content_info = _servers_add.drawing(
                 content,
                 work_dir,
                 min_physical_width_mm=1.5,
@@ -27904,8 +28107,51 @@ def decorate_surface(
                     effective_style = "auto"
 
             if is_inlay and effective_style not in ("stencil", "logo"):
-                _refund_decoration_quota(quota_consumed)
-                return _error_dict(_colour_route.INLAY_CONTENT_SENTENCE, code="INVALID_CONTENT")
+                # A photo set flush is drawn in plain colors on Kiln's
+                # servers, and that picture is the one set.
+                drawn = _servers_add.photo_to_set_flush(
+                    content=content, work_dir=work_dir,
+                    size_mm=face_width_mm * scale if face_width_mm > 0 else 0,
+                )
+                if not drawn or not drawn.get("content"):
+                    _refund_decoration_quota(quota_consumed)
+                    return _error_dict(
+                        (drawn or {}).get("error") or _color_route.INLAY_CONTENT_SENTENCE,
+                        code="INVALID_CONTENT",
+                    )
+                content = str(drawn["content"])
+                done.extend(drawn.get("done") or [])
+                effective_style = "stencil"
+            elif mark_color and effective_style not in ("stencil", "logo"):
+                # A photo whose call names a color: Kiln's servers say
+                # whether it is drawn in plain colors, and draw it.  A miss
+                # carves the photo here, in depth, and says why once.
+                drawn = _servers_add.photo_in_colors(
+                    content=content, work_dir=work_dir, style=mode,
+                    size_mm=face_width_mm * scale if face_width_mm > 0 else 0,
+                    face_name=str(face_info.get("face_name") or ""), touches_bed=on_the_bed,
+                )
+                if drawn is None:
+                    served, served_miss = _servers_add.on_servers(asked)
+                    if served is not None:
+                        _refund_decoration_quota(quota_consumed)
+                        return served
+                    from kiln import served_public as _photo_said
+                    from kiln.served_answer import sentence as _photo_sentence
+
+                    if _photo_said.first_this_session(f"decorate_surface:photo_colors:{served_miss.cause}"):
+                        warnings.append(_photo_sentence(
+                            served_miss, feature="servers",
+                            on_the_line="Kiln draws a photo in plain colors on its servers",
+                            cannot="draw this one there",
+                            wont="carved it in depth on this computer, in one color",
+                        ))
+                else:
+                    warnings.extend(drawn.get("warnings") or [])
+                    if drawn.get("content"):
+                        content = str(drawn["content"])
+                        done.extend(drawn.get("done") or [])
+                        effective_style = "stencil"
             if effective_style in ("stencil", "logo"):
                 # Crisp mark path: trace the ink into native polygon()
                 # geometry and carve ONLY the strokes — no tile frame, no
@@ -27917,7 +28163,7 @@ def decorate_surface(
                 except (ValueError, ImportError):
                     if is_inlay:
                         _refund_decoration_quota(quota_consumed)
-                        return _error_dict(_colour_route.INLAY_CONTENT_SENTENCE, code="INVALID_CONTENT")
+                        return _error_dict(_color_route.INLAY_CONTENT_SENTENCE, code="INVALID_CONTENT")
                     logger.warning(
                         "Mark trace failed for %s — heightmap stencil fallback",
                         content,
@@ -27974,7 +28220,7 @@ def decorate_surface(
                 )
             # Words on lines of their own, where the caller wrote a line
             # break between them: every line the same size, stacked and
-            # centred on the face.
+            # centered on the face.
             text_lines = [ln.strip() for ln in re.split(r"\r?\n|\\n", text_content) if ln.strip()]
             if len(text_lines) > 1:
                 from kiln.decoration_helpers import (
@@ -28033,7 +28279,7 @@ def decorate_surface(
                     result_dict["lettering_change"] = "For one line, send the words without the line break."
                 if style_said:
                     result_dict["style_picked"] = " ".join(style_said)
-                    result_dict["style_change"] = _colour_route.STYLE_CHANGE
+                    result_dict["style_change"] = _color_route.STYLE_CHANGE
                 if warnings:
                     result_dict["warnings"] = warnings
                 if done:
@@ -28106,10 +28352,10 @@ def decorate_surface(
         if face_info.get("face_name") == "bottom" and not recess:
             center_z = face_info.get("center", (0, 0, 0))[2]
             if center_z < 0.5 and mode == "emboss":
-                from kiln import colour_route as _colour_route
+                from kiln import color_route as _color_route
 
-                warnings.append(_colour_route.RAISED_ON_BED)
-                bed_next_step = _colour_route.RAISED_ON_BED_NEXT_STEP
+                warnings.append(_color_route.RAISED_ON_BED)
+                bed_next_step = _color_route.RAISED_ON_BED_NEXT_STEP
 
         # --- Step 4: Resolve depth ---
         from kiln.emboss_generator import get_default_depth
@@ -28136,22 +28382,73 @@ def decorate_surface(
         from kiln.emboss_generator import generate_emboss_scad
 
         carve_depth = effective_depth + (float(recess["depth_mm"]) if recess else 0.0)
-        scad_result = generate_emboss_scad(
-            model_path=os.path.abspath(model_path),
-            content_info=content_info,
-            face=face_info,
-            output_dir=work_dir,
-            depth_mm=carve_depth,
-            mode=mode,
-            scale=scale,
-            absolute_size_mm=absolute_size_mm,
-            offset_x_mm=offset_x_mm,
-            offset_y_mm=offset_y_mm,
-            placement=placement,
-            svg_id=svg_id,
-            svg_layer=svg_layer,
-            nozzle_diameter_mm=nozzle_mm,
+        not_where_planned: ValueError | None = None
+        try:
+            scad_result = generate_emboss_scad(
+                model_path=os.path.abspath(model_path),
+                content_info=content_info,
+                face=face_info,
+                output_dir=work_dir,
+                depth_mm=carve_depth,
+                mode=mode,
+                scale=scale,
+                absolute_size_mm=absolute_size_mm,
+                offset_x_mm=offset_x_mm,
+                offset_y_mm=offset_y_mm,
+                placement=placement,
+                svg_id=svg_id,
+                svg_layer=svg_layer,
+                nozzle_diameter_mm=nozzle_mm,
+                additional_pre_text_transform=_turned(mark_turn_deg) if ctype == "text" else "",
+            )
+        except ValueError as refused:
+            # The mark does not go where it was planned: the servers may
+            # still know a place for it, asked next.
+            not_where_planned, scad_result = refused, {}
+        # Where a mark nobody placed goes, and which way up, is answered on
+        # Kiln's servers; the carve is made again exactly there.
+        spot = _servers_add.placed(
+            model_path=os.path.abspath(model_path), face_info=face_info,
+            content_info=content_info, made=scad_result, scale=scale,
+            planned_size_mm=absolute_size_mm,
+            caller_placed=bool(offset_x_mm or offset_y_mm or placement != "center" or size_named),
         )
+        placed_for_them = False
+        if spot:
+            if spot.get("error"):
+                _refund_decoration_quota(quota_consumed)
+                return _error_dict(str(spot["error"]), code="DOES_NOT_FIT")
+            placed_for_them = "offset_x_mm" in spot
+            if isinstance(spot.get("content"), dict):
+                content_info = spot["content"]
+            mark_turn_deg = float(spot.get("turn_deg") or mark_turn_deg)
+            offset_x_mm = float(spot.get("offset_x_mm", offset_x_mm))
+            offset_y_mm = float(spot.get("offset_y_mm", offset_y_mm))
+            scad_result = generate_emboss_scad(
+                model_path=os.path.abspath(model_path),
+                content_info=content_info,
+                face=face_info,
+                output_dir=work_dir,
+                depth_mm=carve_depth,
+                mode=mode,
+                scale=scale,
+                absolute_size_mm=float(spot.get("size_mm") or absolute_size_mm),
+                offset_x_mm=offset_x_mm,
+                offset_y_mm=offset_y_mm,
+                placement=placement,
+                svg_id=svg_id,
+                svg_layer=svg_layer,
+                nozzle_diameter_mm=nozzle_mm,
+                additional_pre_text_transform=_turned(mark_turn_deg) if ctype == "text" else "",
+                **({"min_edge_margin_mm": 0.0} if placed_for_them else {}),
+            )
+            done.extend(spot.get("done") or [])
+            if spot.get("checked"):
+                # The servers checked this place on the part themselves, so
+                # the carve's own notes about its fit are not repeated.
+                scad_result.pop("warnings", None)
+        if not_where_planned is not None and not scad_result:
+            raise not_where_planned
         if ctype == "text":
             # Words nobody sized or chose a font for: where they are there
             # to be read, or would come out under the size that prints
@@ -28166,7 +28463,7 @@ def decorate_surface(
             first_tall = _tall(scad_result)
             plain_font = text_font
             if (
-                not font_named and not size_named and first_tall > 0
+                not font_named and not size_named and not placed_for_them and first_tall > 0
                 and text_font.id != NARROW_TEXT_FONT
                 and (read_at_a_glance or first_tall < _floor)
             ):
@@ -28466,9 +28763,10 @@ def decorate_surface(
                 "many of the relief's levels print at it."
             ) if _note_path else None
 
-        # The picture goes with the part it was put on.
-        if _picture:
-            carved_picture.keep_beside(output_stl, content)
+        # The picture goes with the part it was put on, or the reply says
+        # why it did not.
+        if _picture and carved_picture.keep_beside(output_stl, content) is None:
+            warnings.append(carved_picture.why_not_kept(content))
 
         result_dict = {
             "success": True,
@@ -28552,17 +28850,17 @@ def decorate_surface(
             result_dict["preview_note"] = MARK_HIGHLIGHT_NOTE
         if lettering:
             result_dict["lettering"] = lettering
-            result_dict["lettering_change"] = _colour_route.LETTERING_CHANGE
+            result_dict["lettering_change"] = _color_route.LETTERING_CHANGE
         if two_lines_offer:
             result_dict["two_lines_offer"] = two_lines_offer
             result_dict["two_lines_how"] = two_lines_how
         if style_said:
             result_dict["style_picked"] = " ".join(style_said)
-            result_dict["style_change"] = _colour_route.STYLE_CHANGE
+            result_dict["style_change"] = _color_route.STYLE_CHANGE
         if bed_next_step:
             result_dict["next_step"] = bed_next_step
             # The reply's first line carries the raised mark on the bed face.
-            result_dict["message"] = f"{_colour_route.RAISED_ON_BED} {result_dict['message']}"
+            result_dict["message"] = f"{_color_route.RAISED_ON_BED} {result_dict['message']}"
         if color_plan:
             # Which colors the mark and the part print in, and how: the
             # servers' line as given, and the print file that keeps them.
@@ -28580,6 +28878,21 @@ def decorate_surface(
                 elif made.get("error"):
                     warnings_out = result_dict.setdefault("warnings", [])
                     warnings_out.append(f"{made['error'][0].upper()}{made['error'][1:]}; the part is in output_stl.")
+        if not is_inlay:
+            # A mark raised or cut in that has colors of its own: what
+            # Kiln's servers add to this reply for them.
+            in_colors = _servers_add.finish_in_colors(
+                original_path=os.path.abspath(model_path), carved_path=output_stl,
+                content=content, content_type=ctype, depth_mm=effective_depth, style=mode,
+                face_name=str(face_info.get("face_name") or ""), touches_bed=on_the_bed,
+                material=material, **_inlay_colors(color_plan),
+            )
+            for key, value in (in_colors or {}).items():
+                # A key answered with nothing comes off the reply.
+                if value is None:
+                    result_dict.pop(key, None)
+                else:
+                    result_dict[key] = value
         if is_inlay:
             inlaid = _servers_add.finish_inlay(
                 original_path=os.path.abspath(model_path), carved_path=output_stl,

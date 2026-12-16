@@ -12,19 +12,19 @@ keep:
     why: with no server they must refuse a nozzle temperature outside the material's range
   'catalog_keys.py::_MATERIAL_ABBREVIATIONS':
     door: every material lookup
-    why: a spelling map from short names to catalogue ids; it carries no figure or judgement
+    why: a spelling map from short names to catalog ids; it carries no figure or judgement
   'data/design_knowledge/finishing_cautions.json::(top)':
     door: the finishing guide (get_post_processing_guide) when Kiln's servers cannot be reached or the install is signed out
     why: it must still say the fire, fume, dust and skin warnings of each finish a plastic takes; it carries the finish names and those warnings only
   'material_safety.py::_REFUSED_PAIRS':
-    door: the multi-colour composer and the print doors that load several materials into one print
+    door: the multi-color composer and the print doors that load several materials into one print
     why: with no server they must still refuse loading two plastics whose nozzle temperatures cannot share one print, a clog and failed-print floor
   'printers/bambu_3mf.py::_TABLE_ROW_TO_BAMBU':
     door: writing a print file a Bambu printer accepts
     why: maps Kiln's filament rows to the closed set of filament type names a Bambu accepts; a different vocabulary from the shared spelling map, and it carries no figure or judgement
   'cli/main.py::_MATERIAL_ALIASES':
     door: the print-service material search (kiln fulfillment-materials, kiln compare-cost)
-    why: maps a word a person types to search terms for a print service's own catalogue names; a different vocabulary from the shared spelling map, and it carries no figure or judgement
+    why: maps a word a person types to search terms for a print service's own catalog names; a different vocabulary from the shared spelling map, and it carries no figure or judgement
   'data/support_profiles.json::(top)':
     door: the pre-print check every print door runs, validate_and_prepare and prepare_ai_model_for_print
     why: with no server they must still warn which plastics fuse to their own supports or are hard to free, and which plastic to put under them, before a part is wrecked getting its supports off

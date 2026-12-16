@@ -1,7 +1,7 @@
 {
   "_meta": {
     "version": "2.0.0",
-    "description": "The slicer-profile roster: each printer's row is its display name. Since 2026-10-12 a printer's tuned PrusaSlicer/OrcaSlicer settings (INI-style key-value pairs written to a temporary .ini and passed to the slicer via --load, the recommended slicer, and the built-in tool-change record) are its catalogue record, served one printer at a time by Kiln and read through kiln.slicer_profiles.get_slicer_profile; a roster printer whose record this install does not hold slices with the generic 'default' profile, which stays bundled whole. The multi-material add-on definitions under _multi_material_addons stay bundled too.",
+    "description": "The slicer-profile roster: each printer's row is its display name. Since 2026-10-12 a printer's tuned PrusaSlicer/OrcaSlicer settings (INI-style key-value pairs written to a temporary .ini and passed to the slicer via --load, the recommended slicer, and the built-in tool-change record) are its catalog record, served one printer at a time by Kiln and read through kiln.slicer_profiles.get_slicer_profile; a roster printer whose record this install does not hold slices with the generic 'default' profile, which stays bundled whole. The multi-material add-on definitions under _multi_material_addons stay bundled too.",
     "updated": "2026-10-12"
   },
   "_multi_material_addons": {
@@ -69,7 +69,7 @@
         "elegoo_centauri_carbon_2"
       ],
       "requires_klipper": false,
-      "notes": "Elegoo's four-spool, single-nozzle multi-colour feeder. Ships with the Centauri Carbon 2 Combo (and the Centauri 2 Combo); sold separately by the maker as a fitting add-on for the first Centauri Carbon (its own CANVAS product) and for the Centauri Carbon 2 / Centauri 2. 70s average per color change. RFID filament detection. Source: NotebookCheck CC2 review (Jan 2026) for the timing; the maker's two CANVAS product pages for the fit."
+      "notes": "Elegoo's four-spool, single-nozzle multi-color feeder. Ships with the Centauri Carbon 2 Combo (and the Centauri 2 Combo); sold separately by the maker as a fitting add-on for the first Centauri Carbon (its own CANVAS product) and for the Centauri Carbon 2 / Centauri 2. 70s average per color change. RFID filament detection. Source: NotebookCheck CC2 review (Jan 2026) for the timing; the maker's two CANVAS product pages for the fit."
     }
   },
   "default": {
@@ -281,7 +281,8 @@
     "display_name": "Generic Klipper Printer (Moonraker)"
   },
   "aon_m2_plus": {
-    "display_name": "AON3D AON-M2+"
+    "display_name": "AON3D AON-M2+",
+    "feeds": 2
   },
   "qidi_plus4": {
     "display_name": "QIDI Plus 4"
@@ -311,28 +312,39 @@
     "display_name": "Creality Ender 3 S1 Pro"
   },
   "aon_hylo": {
-    "display_name": "AON3D Hylo"
+    "display_name": "AON3D Hylo",
+    "feeds": 2
   },
   "intamsys_610ht": {
-    "display_name": "INTAMSYS FUNMAT PRO 610HT"
+    "display_name": "INTAMSYS FUNMAT PRO 610HT",
+    "feeds": 2
   },
   "visionminer_22idex_v4": {
-    "display_name": "Vision Miner 22 IDEX v4"
+    "display_name": "Vision Miner 22 IDEX v4",
+    "feeds": 2
   },
   "bambu_h2d": {
-    "display_name": "Bambu Lab H2D"
+    "display_name": "Bambu Lab H2D",
+    "feeds": 2,
+    "nozzle_count": 2
   },
   "bambu_h2d_pro": {
-    "display_name": "Bambu Lab H2D Pro"
+    "display_name": "Bambu Lab H2D Pro",
+    "feeds": 2,
+    "nozzle_count": 2
   },
   "bambu_h2c": {
-    "display_name": "Bambu Lab H2C"
+    "display_name": "Bambu Lab H2C",
+    "feeds": 2
   },
   "bambu_x2d": {
-    "display_name": "Bambu Lab X2D"
+    "display_name": "Bambu Lab X2D",
+    "feeds": 2,
+    "nozzle_count": 2
   },
   "snapmaker_u1": {
-    "display_name": "Snapmaker U1"
+    "display_name": "Snapmaker U1",
+    "feeds": 4
   },
   "anycubic_kobra_x": {
     "display_name": "Anycubic Kobra X"
@@ -348,5 +360,8 @@
   },
   "bambu_h3c": {
     "display_name": "Bambu Lab H3C"
+  },
+  "bambu_p3c": {
+    "display_name": "Bambu Lab P3C"
   }
 }

@@ -114,7 +114,7 @@ class _AssemblyToolsPlugin:
                 material: Filament material for the part (default ``"PLA"``).
                 role: Structural role of the part (default ``"structural"``).
                     ``"base"`` marks the part the build starts from.
-                color: Optional colour the part is shown in on Kiln's 3D
+                color: Optional color the part is shown in on Kiln's 3D
                     stage, written ``#rrggbb`` (for example ``"#f26b21"``).
                     Omit it to leave the choice to the stage.
                 install_after: Build order, when it matters: the ids of the
@@ -240,9 +240,9 @@ class _AssemblyToolsPlugin:
                     relative to part A, in the assembly's frame): ``kind``
                     (``"hinge"``, ``"slider"``, ``"ball"`` or ``"gear"``),
                     ``axis_point_mm`` (a point on the axis; a ball joint's
-                    centre), ``axis_direction`` (the axis as x, y, z),
+                    center), ``axis_direction`` (the axis as x, y, z),
                     ``range_min`` and ``range_max`` (degrees for a hinge,
-                    ball or gear with 0 the pose as modelled, millimetres
+                    ball or gear with 0 the pose as modelled, millimeters
                     for a slider), and optionally ``mating`` (the gap class
                     the clearance is judged in; follows the kind when
                     omitted), and ``continuous`` (``true`` for a hinge or
@@ -421,7 +421,10 @@ class _AssemblyToolsPlugin:
             file too, so the stage plays every part together; the reply's
             ``mechanism`` says whether it plays (``playable``), the sentence
             to tell the person (``says``) and how many places parts meet
-            (``clashes``).  Which
+            (``clashes``).  When motion that played beside this file
+            before this make no longer does, the reply's
+            ``motion_taken_back`` lists why, one sentence each; tell the
+            person.  Which
             triangles are each part, and which parts come off the printer
             as one piece, are kept too; the reply's ``assembly`` says how
             many pieces there are, why parts were kept together and, under

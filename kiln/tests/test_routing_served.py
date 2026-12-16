@@ -13,7 +13,7 @@ stood in (public tests cannot import kiln-pro), these pin:
 * a miss (offline, signed out, no answer, refused) makes no pick: the reply is
   basic, lists the plastics the printer can melt, applies the food floor and
   the skin caution, and says why in one sentence in the shared voice;
-* the basic replies carry no figure of the material catalogue beyond names and
+* the basic replies carry no figure of the material catalog beyond names and
   categories;
 * the recommender's table and scoring are not in the public package.
 """
@@ -110,7 +110,7 @@ class TestWhatIsSent:
             doors["recommend_material"](intent="strong", on_hand_only=True, printer_id="a1-right")
         assert _picks(sent)[0]["on_hand_materials"] == ["PLA"]
 
-    def test_the_list_asks_for_the_catalogue(self, doors):
+    def test_the_list_asks_for_the_catalog(self, doors):
         with plain_install_served({"success": True, "status": "ok", "materials": []}) as sent:
             doors["list_available_materials"]()
         assert _picks(sent) == [{"want": "catalogue"}]
@@ -347,8 +347,8 @@ class TestAMissIsBasic:
 
     @pytest.mark.parametrize("cause", sorted(MISSES))
     def test_the_list_door_gives_the_basic_plastics_by_name_and_category(self, doors, cause):
-        """The same plastics a basic pick lists, named as the catalogue names
-        them, with nothing else of the catalogue."""
+        """The same plastics a basic pick lists, named as the catalog names
+        them, with nothing else of the catalog."""
         from kiln.catalog_keys import resolve_material_key
         from kiln.design_intelligence import list_public_material_profiles
         from kiln.material_basics import plastics_printer_can_melt
@@ -560,7 +560,7 @@ class TestAMalformedAnswerIsAMiss:
 
 
 # ---------------------------------------------------------------------------
-# The basic replies carry nothing of the catalogue but names and categories
+# The basic replies carry nothing of the catalog but names and categories
 # ---------------------------------------------------------------------------
 
 
@@ -572,8 +572,8 @@ def _leaves(value: Any) -> list[Any]:
     return [value]
 
 
-def _catalogue_figures() -> set[Any]:
-    """Every value the shipped material catalogue holds, other than each
+def _catalog_figures() -> set[Any]:
+    """Every value the shipped material catalog holds, other than each
     material's names and category."""
     data = json.loads((_SRC / "data" / "design_knowledge" / "materials.json").read_text())
     figures: set[Any] = set()
@@ -589,10 +589,10 @@ def _catalogue_figures() -> set[Any]:
 
 
 @pytest.mark.parametrize("intent", ["strong", "a ring worn daily", CEREAL, "something magical"])
-def test_a_basic_reply_carries_no_catalogue_figure(doors, intent):
+def test_a_basic_reply_carries_no_catalog_figure(doors, intent):
     from kiln.gcode import _MATERIAL_TEMPS
 
-    figures = _catalogue_figures()
+    figures = _catalog_figures()
     names = set(_MATERIAL_TEMPS)
     with plain_install_served(SIGNED_OUT):
         replies = [doors["recommend_material"](intent=intent), doors["list_available_materials"]()]

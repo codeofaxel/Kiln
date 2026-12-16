@@ -80,9 +80,9 @@ class TestGenerationToolsPlugin:
         captured_kwargs = {}
 
         session = SimpleNamespace(
-            summary="Best of 1 attempt(s), via gemini. The design is ready for print.",
+            summary="Best of 1 attempt(s), via meshy. The design is ready for print.",
             to_dict=lambda: {
-                "provider_used": "gemini",
+                "provider_used": "meshy",
                 "ready_for_print": True,
                 "attempts_made": 1,
             },
@@ -95,7 +95,7 @@ class TestGenerationToolsPlugin:
         monkeypatch.setattr("kiln.original_design.generate_original_design", fake_generate)
 
         # A synthetic printer the session holds (a 256 mm cube): a real
-        # printer's bed is its catalogue record, which public CI does not hold.
+        # printer's bed is its catalog record, which public CI does not hold.
         result = registered_tools["generate_model_with_provider"](
             "phone stand with cable slot",
             provider="auto",
@@ -105,7 +105,7 @@ class TestGenerationToolsPlugin:
 
         assert result["status"] == "success"
         assert result["message"] == session.summary
-        assert result["provider_used"] == "gemini"
+        assert result["provider_used"] == "meshy"
         assert result["ready_for_print"] is True
         assert result["bed_size_model_id"] == "kilntest_enclosed"
         assert result["bed_dims_mm"] == [256.0, 256.0, 256.0]

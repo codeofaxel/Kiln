@@ -45,21 +45,21 @@ def design_template_counts() -> dict[str, int]:
         return {"parametric_parts": 0, "design_patterns": 0}
 
 
-#: The catalogue of Kiln's served tools, written by kiln-pro
+#: The catalog of Kiln's served tools, written by kiln-pro
 #: (https://kiln3d.com) and bundled with this package.
-_SERVED_CATALOGUE = Path(__file__).parent / "pro_tool_manifest.json"
+_SERVED_CATALOG = Path(__file__).parent / "pro_tool_manifest.json"
 #: The band that says what each plan keeps of a design's own history.
 _HISTORY_BAND = "design_versions"
 
 
 @lru_cache(maxsize=1)
-def _served_catalogue() -> dict[str, Any]:
-    """The bundled served-tool catalogue, or ``{}`` when it cannot be read."""
+def _served_catalog() -> dict[str, Any]:
+    """The bundled served-tool catalog, or ``{}`` when it cannot be read."""
     try:
-        catalogue = json.loads(_SERVED_CATALOGUE.read_text(encoding="utf-8"))
+        catalog = json.loads(_SERVED_CATALOG.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return catalogue if isinstance(catalogue, dict) else {}
+    return catalog if isinstance(catalog, dict) else {}
 
 
 def _pro_printer_clause() -> str:
@@ -81,22 +81,22 @@ def pro_tier_line() -> str:
     """What Kiln Pro adds, as the manifest's ``tiers["pro"]`` line.
 
     Every fact in it is read where it is kept, never restated here: the
-    paid-tier summary and the design-history band from the served catalogue,
+    paid-tier summary and the design-history band from the served catalog,
     the printer cap from :mod:`kiln.licensing`, and the price from the pricing
-    page the line links to.  Without a readable catalogue the line keeps the
+    page the line links to.  Without a readable catalog the line keeps the
     printer cap and the link and names no capability.
     """
     from kiln.tiers_and_terms import PRICING_URL
 
-    catalogue = _served_catalogue()
+    catalog = _served_catalog()
     said: list[str] = []
-    summary = ((catalogue.get("tiers") or {}).get("pro") or {}).get("benefits")
+    summary = ((catalog.get("tiers") or {}).get("pro") or {}).get("benefits")
     if isinstance(summary, str) and summary.strip():
         said.append(summary.strip())
     band = next(
         (
             entry["band"]
-            for entry in catalogue.get("tools") or []
+            for entry in catalog.get("tools") or []
             if isinstance(entry, dict)
             and isinstance(entry.get("band"), dict)
             and entry["band"].get("domain") == _HISTORY_BAND
@@ -132,10 +132,8 @@ class SkillManifest:
             "KILN_PRINTER_SERIAL",
             "KILN_AUTONOMY_LEVEL",
             "KILN_HEATER_TIMEOUT",
-            "GEMINI_API_KEY",
             "KILN_MESHY_API_KEY",
             "KILN_TRIPO3D_API_KEY",
-            "KILN_STABILITY_API_KEY",
             "KILN_THIRDOS_API_KEY",
         ]
     )
@@ -202,7 +200,6 @@ class SkillManifest:
             "When any result carries `safety_notes`, show EVERY one to the user as written, before anything else about the part: never summarize, soften or leave one out. Notes under `owner_safety_notes` are the designer's own: show them under the designer's name, never as Kiln's. Ask an `open_question` once, as it is worded.",
             "Never guess on physical operations — ask the user when uncertain.",
             "For print failures: analyze_print_failure_smart() → get_recovery_plan() → retry_print_with_fix().",
-            "Use build_generation_prompt() to enhance generation prompts with design intelligence before calling generate_model().",
             "Use ams_status() to check loaded AMS filaments before multi-color prints.",
             "During a print, poll printer_status(detail=\"lite\") to follow it (monitor_print for the full report); ams_status carries no fault line. A fault the printer stops for rides EVERY tool result as `printer_fault` while Kiln's watchdog sees it standing — the moment you see one, stop and tell the user; polling will not clear it.",
             "After Kiln's code, plugins, or config change, call restart_server() to apply it — never tell the user to quit and reopen their client app.",
@@ -357,8 +354,7 @@ class SkillManifest:
             "material_selection": "recommend_design_material(requirements) — intelligent material pick",
             "material_rules": "get_material_design_profile(material) — constraints and rules",
             "load_analysis": "estimate_structural_load(cross_section_mm2, cantilever_length_mm, material) — strength validation",
-            "generation": "generate_model(prompt) — text-to-3D (Gemini, Meshy, Tripo3D, Stability)",
-            "generation_enhance": "build_generation_prompt(requirements) — enhance with design intelligence",
+            "generation_enhance": "build_generation_prompt(requirements) — design intelligence for the part you are about to write",
             "preview": "preview_generated_model(file_path) — multi-angle visual check (mandatory)",
             "show_in_3d": (
                 "show_on_stage(file_path) — open the interactive inline 3D "

@@ -101,7 +101,7 @@ def _read_png_pixels(file_path: str) -> tuple[list[list[int]], int, int]:
 
     # Transparency carried beside the pixels rather than in them: a palette
     # image's tRNS is a per-index alpha table; a grayscale or RGB image's
-    # tRNS names the one colour that is fully transparent.
+    # tRNS names the one color that is fully transparent.
     # Pillow's own L conversion, rounded, so both decoders agree.
     def _lum(r: int, g: int, b: int) -> int:
         return (299 * r + 587 * g + 114 * b + 500) // 1000
@@ -220,11 +220,11 @@ def _read_png_pixels(file_path: str) -> tuple[list[list[int]], int, int]:
         # the whole image, never per pixel.
         rows = _resolve_alpha_rows(rows, alpha_rows)
     elif rgb_rows:
-        # No alpha to say where the mark is; the colours may.  The same
+        # No alpha to say where the mark is; the colors may.  The same
         # rule, on the same plain data, as the Pillow door asks -- so a
-        # machine without Pillow carves a coloured logo exactly as one
-        # with it (see _colour_rule).
-        decided = _colour_ink_rows(rgb_rows)
+        # machine without Pillow carves a colored logo exactly as one
+        # with it (see _color_rule).
+        decided = _color_ink_rows(rgb_rows)
         if decided is not None:
             rows = decided[0]
 
@@ -347,21 +347,21 @@ def _alpha_is_the_ink(opaque_lum_hist: list[int]) -> bool:
 
 #: Color clusters a flat piece of artwork may have (the alpha rule's own
 #: constant).
-_COLOUR_FLAT_ART_MAX_CLUSTERS = _ALPHA_FLAT_ART_MAX_TONES
+_COLOR_FLAT_ART_MAX_CLUSTERS = _ALPHA_FLAT_ART_MAX_TONES
 
 #: Palette entries asked of the quantiser.
-_COLOUR_PALETTE = 8
+_COLOR_PALETTE = 8
 
 #: How far apart, in RGB (0-441), the mark and the ground must be to count
 #: as different colors; closer than this they are not told apart.
-_COLOUR_MIN_DISTANCE = 60.0
+_COLOR_MIN_DISTANCE = 60.0
 
 
 #: Long edge of the sample the color decision is made on.
-_COLOUR_SAMPLE_EDGE = 128
+_COLOR_SAMPLE_EDGE = 128
 
 #: Bits dropped from each channel when counting colors.
-_COLOUR_BIN_SHIFT = 3
+_COLOR_BIN_SHIFT = 3
 
 RGB = tuple[int, int, int]
 
@@ -370,19 +370,19 @@ def _rgb_distance(a: RGB, b: RGB) -> float:
     return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b, strict=True)))
 
 
-def _nearest_centre(centres: list[RGB], rgb: RGB) -> int:
-    return min(range(len(centres)), key=lambda i: _rgb_distance(centres[i], rgb))
+def _nearest_center(centers: list[RGB], rgb: RGB) -> int:
+    return min(range(len(centers)), key=lambda i: _rgb_distance(centers[i], rgb))
 
 
-def _colour_rule(sample: list[RGB], width: int, height: int) -> tuple[list[RGB], int] | None:
-    """The colour rule, on plain data, so every decoder can ask it.
+def _color_rule(sample: list[RGB], width: int, height: int) -> tuple[list[RGB], int] | None:
+    """The color rule, on plain data, so every decoder can ask it.
 
     *sample* is a row-major list of *width* x *height* RGB pixels -- a
     thumbnail of the image, taken without blending (nearest pixels, never
-    averaged, or the resize would invent colours between the real ones).
-    Returns ``(centres, ground)``: the few colours the artwork is made of
-    and the index of its background; or ``None`` when colour has nothing
-    to add -- a photograph, a blank, or two shades of one colour.
+    averaged, or the resize would invent colors between the real ones).
+    Returns ``(centers, ground)``: the few colors the artwork is made of
+    and the index of its background; or ``None`` when color has nothing
+    to add -- a photograph, a blank, or two shades of one color.
 
     Decides which few colors the artwork is made of and which one is its
     background; everything else is the mark.
@@ -392,75 +392,75 @@ def _colour_rule(sample: list[RGB], width: int, height: int) -> tuple[list[RGB],
     counts: dict[tuple[int, int, int], int] = {}
     sums: dict[tuple[int, int, int], list[int]] = {}
     for r, g, b in sample:
-        key = (r >> _COLOUR_BIN_SHIFT, g >> _COLOUR_BIN_SHIFT, b >> _COLOUR_BIN_SHIFT)
+        key = (r >> _COLOR_BIN_SHIFT, g >> _COLOR_BIN_SHIFT, b >> _COLOR_BIN_SHIFT)
         counts[key] = counts.get(key, 0) + 1
         acc = sums.setdefault(key, [0, 0, 0])
         acc[0] += r
         acc[1] += g
         acc[2] += b
-    biggest = sorted(counts, key=counts.__getitem__, reverse=True)[:_COLOUR_FLAT_ART_MAX_CLUSTERS]
+    biggest = sorted(counts, key=counts.__getitem__, reverse=True)[:_COLOR_FLAT_ART_MAX_CLUSTERS]
     total = len(sample)
     if sum(counts[k] for k in biggest) / total < _ALPHA_FLAT_ART_COVERAGE:
         return None  # a photograph: its tones are the relief
-    centres: list[RGB] = [
+    centers: list[RGB] = [
         (sums[k][0] // counts[k], sums[k][1] // counts[k], sums[k][2] // counts[k])
         for k in biggest
     ]
-    border = [0] * len(centres)
+    border = [0] * len(centers)
     for y in range(height):
         step = 1 if y in (0, height - 1) else width - 1
         for x in range(0, width, step):
-            border[_nearest_centre(centres, sample[y * width + x])] += 1
+            border[_nearest_center(centers, sample[y * width + x])] += 1
     area = [counts[k] for k in biggest]
-    ground = max(range(len(centres)), key=lambda i: (border[i], area[i]))
+    ground = max(range(len(centers)), key=lambda i: (border[i], area[i]))
     farthest = max(
-        (_rgb_distance(centres[ground], c) for i, c in enumerate(centres) if i != ground),
+        (_rgb_distance(centers[ground], c) for i, c in enumerate(centers) if i != ground),
         default=0.0,
     )
-    if farthest < _COLOUR_MIN_DISTANCE:
-        return None  # two shades of one colour: not told apart, and said so
-    return centres, ground
+    if farthest < _COLOR_MIN_DISTANCE:
+        return None  # two shades of one color: not told apart, and said so
+    return centers, ground
 
 
-def _colour_said(centres: list[RGB]) -> str:
+def _color_said(centers: list[RGB]) -> str:
     return (
-        f"read as a {len(centres)}-colour mark: carving the shapes, leaving the "
+        f"read as a {len(centers)}-color mark: carving the shapes, leaving the "
         "background as the surface"
     )
 
 
-def _colour_ink_rows(rgb_rows: list[list[RGB]]) -> tuple[list[list[int]], str] | None:
-    """The colour rule over plain RGB rows (the pure-Python decoder's
+def _color_ink_rows(rgb_rows: list[list[RGB]]) -> tuple[list[list[int]], str] | None:
+    """The color rule over plain RGB rows (the pure-Python decoder's
     data): ink rows (0 = mark, 255 = field) and what was read, or ``None``.
     Same rule, same answer as the Pillow door, so the two decoders cannot
-    disagree about what a coloured logo means."""
+    disagree about what a colored logo means."""
     height = len(rgb_rows)
     width = len(rgb_rows[0]) if height else 0
     if not width:
         return None
-    stride = max(1, math.ceil(max(width, height) / _COLOUR_SAMPLE_EDGE))
+    stride = max(1, math.ceil(max(width, height) / _COLOR_SAMPLE_EDGE))
     ys = range(0, height, stride)
     xs = range(0, width, stride)
     sample = [rgb_rows[y][x] for y in ys for x in xs]
-    decided = _colour_rule(sample, len(xs), len(ys))
+    decided = _color_rule(sample, len(xs), len(ys))
     if decided is None:
         return None
-    centres, ground = decided
+    centers, ground = decided
     ink = [
-        [255 if _nearest_centre(centres, px) == ground else 0 for px in row]
+        [255 if _nearest_center(centers, px) == ground else 0 for px in row]
         for row in rgb_rows
     ]
-    return ink, _colour_said(centres)
+    return ink, _color_said(centers)
 
 
-def _colour_decision(rgb) -> tuple[Any, str] | None:
-    """The colour rule over a Pillow image: ``(ink_image, said)``, or
-    ``None`` when colour has nothing to add.
+def _color_decision(rgb) -> tuple[Any, str] | None:
+    """The color rule over a Pillow image: ``(ink_image, said)``, or
+    ``None`` when color has nothing to add.
 
-    The decision is :func:`_colour_rule`, the same function the
+    The decision is :func:`_color_rule`, the same function the
     pure-Python decoder asks; every pixel then snaps to its nearest color,
     so the result is ink or field.  Two shades of one color closer than
-    :data:`_COLOUR_MIN_DISTANCE` are not told apart; a photograph is left
+    :data:`_COLOR_MIN_DISTANCE` are not told apart; a photograph is left
     to the brightness path.
     """
     from PIL import Image
@@ -470,31 +470,31 @@ def _colour_decision(rgb) -> tuple[Any, str] | None:
     except Exception:  # noqa: BLE001 — a mode Pillow cannot take to RGB is not artwork
         return None
     width, height = full.size
-    scale = max(width, height) / _COLOUR_SAMPLE_EDGE
+    scale = max(width, height) / _COLOR_SAMPLE_EDGE
     size = (max(4, round(width / scale)), max(4, round(height / scale))) if scale > 1 else (width, height)
-    # NEAREST: a thumbnail that keeps the image's own colours rather than
+    # NEAREST: a thumbnail that keeps the image's own colors rather than
     # inventing ones between them.
     thumb = full.resize(size, Image.NEAREST)
-    decided = _colour_rule(list(thumb.getdata()), *thumb.size)
+    decided = _color_rule(list(thumb.getdata()), *thumb.size)
     if decided is None:
         return None
-    centres, ground = decided
-    # Snap every pixel to its nearest colour with Pillow's own palette
+    centers, ground = decided
+    # Snap every pixel to its nearest color with Pillow's own palette
     # quantiser -- the apply, not the rule.
     palette = Image.new("P", (1, 1))
-    flat = [c for centre in centres for c in centre]
+    flat = [c for center in centers for c in center]
     palette.putpalette(flat + [0] * (768 - len(flat)))
     snapped = full.quantize(palette=palette, dither=Image.Dither.NONE)
     ink = snapped.point(lambda index: 255 if index == ground else 0, mode="L")
-    return ink, _colour_said(centres)
+    return ink, _color_said(centers)
 
 
-def _colour_verdict(image_path: str) -> str | None:
-    """What the colour rule decided for this file: a sentence when the
-    colours are the ink, else ``None``.  Read once by
+def _color_verdict(image_path: str) -> str | None:
+    """What the color rule decided for this file: a sentence when the
+    colors are the ink, else ``None``.  Read once by
     :func:`prepare_image_for_emboss`, beside the alpha verdict."""
     try:
-        decided = _colour_decision(_open_reduced(image_path))
+        decided = _color_decision(_open_reduced(image_path))
     except Exception:  # noqa: BLE001 — the loader reports unreadable images itself
         return None
     return decided[1] if decided else None
@@ -568,7 +568,7 @@ def _flatten_alpha_on_white(img):
     """Resolve transparency BEFORE any grayscale convert.
 
     Two outcomes, decided by :func:`_alpha_is_the_ink` on the opaque
-    pixels' own colours:
+    pixels' own colors:
 
     * Flat artwork: the alpha coverage is the ink, black on a white field;
       every color variant of the same mark debosses identically.
@@ -745,10 +745,10 @@ def _open_grayscale(image_path: str, *, exif_transpose: bool = False):
         img = ImageOps.exif_transpose(img)
     flat = _flatten_alpha_on_white(img)
     if flat.mode != "L":
-        # No alpha said where the mark is; the colours may.  Decided here,
+        # No alpha said where the mark is; the colors may.  Decided here,
         # at the one door, so every style that opens an image as grayscale
         # gets the mark a brightness read would have lost.
-        decided = _colour_decision(flat)
+        decided = _color_decision(flat)
         if decided is not None:
             return decided[0]
     return flat.convert("L")
@@ -1058,7 +1058,7 @@ def _write_dat(path: str, rows: list[list[int]], w: int, h: int) -> None:
 
     OpenSCAD's ``surface()`` reads text-based DAT files: one row per
     line, space-separated float values.  Values represent height — 0 is
-    flat, higher values are taller.  We normalise to 0.0–1.0 range so
+    flat, higher values are taller.  We normalize to 0.0–1.0 range so
     the ``scale()`` in OpenSCAD controls the actual depth.
     """
     with open(path, "w", encoding="ascii") as f:
@@ -1197,7 +1197,7 @@ def prepare_image_for_emboss(
     _mark_mode = _alpha_verdict(image_path) == "ink"
     if not _mark_mode:
         # The color rule, beside the alpha rule, decided on the source.
-        _read_as = _colour_verdict(image_path)
+        _read_as = _color_verdict(image_path)
         _mark_mode = _read_as is not None
     if not _mark_mode:
         _probe = None

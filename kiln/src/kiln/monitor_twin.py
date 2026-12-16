@@ -56,6 +56,11 @@ logger = logging.getLogger(__name__)
 _TWIN_DIR = Path("~/.kiln/monitor_twin").expanduser()
 _SLICES_FILE = _TWIN_DIR / "slices.json"
 _ACTIVE_FILE = _TWIN_DIR / "active.json"
+#: Kiln's record of the copies it finished for a printer's screen: each the
+#: SHA-256 of the file finished and of the copy made from it.
+_FINISHED_FILE = _TWIN_DIR / "finished.json"
+_MAX_FINISHED_ENTRIES = 256
+_FULL_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 #: Recent-slice ledger depth.  Every G-code or wrap path belongs to the newest
 #: row that wrote it, so re-slicing a model to the same path adds no rows (see
@@ -204,6 +209,41 @@ def note_wrapped(gcode_path: str, wrapped_path: str) -> None:
         _lineage_wrapped(gcode_path, wrapped_path)
     except Exception:  # noqa: BLE001 — bookkeeping never blocks a wrap
         logger.debug("wrap lineage note failed", exc_info=True)
+
+
+def note_finished(source_sha256: str, copy_sha256: str) -> None:
+    """Record that Kiln finished the file whose bytes have *source_sha256*
+    into a copy whose bytes have *copy_sha256*: comment lines for the
+    printer's screen added, every other line unchanged.  Both are whole
+    SHA-256 fingerprints; anything else is not recorded.  Never raises."""
+    source, made = str(source_sha256 or "").lower(), str(copy_sha256 or "").lower()
+    if not (_FULL_SHA256.fullmatch(source) and _FULL_SHA256.fullmatch(made)):
+        return
+    try:
+        entries = _read_json(_FINISHED_FILE, [])
+        entries = [e for e in entries if isinstance(e, dict) and (e.get("source"), e.get("copy")) != (source, made)]
+        entries.append({"source": source, "copy": made, "at": _now_iso()})
+        _write_json(_FINISHED_FILE, entries[-_MAX_FINISHED_ENTRIES:])
+    except Exception:  # noqa: BLE001 — bookkeeping never blocks a print file
+        logger.debug("monitor_twin.note_finished failed", exc_info=True)
+
+
+def finished_from(copy_sha256: str) -> list[str]:
+    """The whole SHA-256 of each file Kiln recorded finishing into the copy
+    whose bytes have *copy_sha256* (:func:`note_finished`), newest first.
+    Only a whole fingerprint matches.  Never raises."""
+    made = str(copy_sha256 or "").lower()
+    if not _FULL_SHA256.fullmatch(made):
+        return []
+    try:
+        entries = _read_json(_FINISHED_FILE, [])
+        return [
+            str(e["source"]) for e in reversed(entries if isinstance(entries, list) else [])
+            if isinstance(e, dict) and e.get("copy") == made and _FULL_SHA256.fullmatch(str(e.get("source") or ""))
+        ]
+    except Exception:  # noqa: BLE001 — an unread record names nothing
+        logger.debug("monitor_twin.finished_from failed", exc_info=True)
+        return []
 
 
 def sliced_entry_for(file_name: str) -> dict[str, Any] | None:

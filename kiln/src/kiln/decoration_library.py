@@ -51,7 +51,7 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
     "text": {"depth_mm": 0.4, "mode": "deboss", "image_style": "auto"},
     "procedural_texture": {"depth_mm": 0.0, "mode": "multicolor", "image_style": "auto"},
     "ai_texture": {"depth_mm": 0.0, "mode": "multicolor", "image_style": "auto"},
-    # A single-color physical relief (no colour split) — the real carve
+    # A single-color physical relief (no color split) — the real carve
     # depth lives in the decoration's own texture_params, so this is only
     # the "nobody's ever printed this one before" fallback; 1.2mm/deboss
     # mirrors apply_geometric_texture's own catalog default for every

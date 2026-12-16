@@ -14,7 +14,7 @@ The rule, for a request above the sliced speed (100%):
   (:func:`kiln.learned_print_time.sent_file_path`) -- for a sliced 3MF the
   plate its start recorded -- and the most plastic per
   second each of its layers commands at the sliced speed (filament length
-  per millimetre of move, times the move's feed, times the filament's
+  per millimeter of move, times the move's feed, times the filament's
   cross-section from the diameter the file states).
 * The melt limit is the lowest of: the printer's own ceiling on its safety
   record (:func:`kiln.safety_profiles.get_profile`, ``max_volumetric_flow``),

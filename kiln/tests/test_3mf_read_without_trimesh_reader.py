@@ -10,7 +10,7 @@ Pinned here:
 * ``load_mesh`` returns the shape trimesh's loader returns for a 3MF (a
   Scene: each object under its name, each build item and component placed;
   one Trimesh with ``force="mesh"``) without ever calling trimesh's reader;
-* a 3MF written in inches is read in millimetres;
+* a 3MF written in inches is read in millimeters;
 * ``process`` reaches the geometry, and a file object reads like a path;
 * in a child interpreter where lxml and networkx cannot be imported, the
   registered tools that read a model answer a two-object 3MF with the same
@@ -135,7 +135,7 @@ def test_a_3mf_comes_back_in_the_shape_trimesh_returns(tmp_path, no_trimesh_3mf_
     assert mesh.volume == pytest.approx(reference.volume) == pytest.approx(14560.0)
 
 
-def test_a_3mf_written_in_inches_is_read_in_millimetres(tmp_path, no_trimesh_3mf_reader):
+def test_a_3mf_written_in_inches_is_read_in_millimeters(tmp_path, no_trimesh_3mf_reader):
     xml, _ = _box(1, 2, 0.5)
     path = _write_3mf(
         tmp_path / "inches.3mf",

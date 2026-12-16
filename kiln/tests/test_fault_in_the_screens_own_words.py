@@ -255,7 +255,7 @@ class TestTheVendorsSentence:
         assert faults[0]["code"] == MEASURED_CODE
         assert "screen_text" not in faults[0]
 
-    def test_a_code_the_vendor_does_not_list_gets_nothing_not_a_neighbour(self) -> None:
+    def test_a_code_the_vendor_does_not_list_gets_nothing_not_a_neighbor(self) -> None:
         from kiln.printers.bambu_hms_text import lookup_screen_text
 
         _seed_vendor_table(device_error={"12008001": VENDOR_SENTENCE})

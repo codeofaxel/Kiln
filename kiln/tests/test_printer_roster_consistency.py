@@ -14,7 +14,7 @@ from pathlib import Path
 DATA_DIR = Path(__file__).parent.parent / "src" / "kiln" / "data"
 
 # Every file keyed by printer id. A new one belongs in this list.  The
-# per-printer filament verdicts are served from Kiln's catalogue, not shipped
+# per-printer filament verdicts are served from Kiln's catalog, not shipped
 # here, so the public compatibility file holds only its default row.
 ROSTER_FILES = {
     "printer_profiles": DATA_DIR / "design_knowledge" / "printer_profiles.json",
@@ -147,7 +147,7 @@ def test_no_family_profile_shadows_a_machine_that_has_its_own_id():
 def test_the_generic_envelope_is_plausible_and_the_roster_carries_none():
     """A profile with no envelope cannot answer the only question it exists
     for.  The bundled file is a roster: the generic row is
-    the one envelope here (every catalogued printer's is its served record,
+    the one envelope here (every cataloged printer's is its served record,
     judged beside it in kiln-pro), and a roster row carries no envelope at
     all -- a number that drifted back in would be a copy of a served value."""
     profiles = json.loads(ROSTER_FILES["printer_profiles"].read_text(encoding="utf-8"))

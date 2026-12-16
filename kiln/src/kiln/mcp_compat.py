@@ -439,7 +439,7 @@ async def ask_user_to_confirm(
     ctx: Any, message: str, *, offer_window: bool = True, offer_fleet: bool = False,
 ):
     """Ask the person whether this print may start — and, where a standing
-    window can be honoured, for how long and where prints may start
+    window can be honored, for how long and where prints may start
     without asking.  Returns a :class:`kiln.print_consent.DialogAnswer`.
 
     The form and the parser are ``kiln.print_consent``'s
@@ -572,7 +572,7 @@ def _call_tool_args(source: Any) -> dict | None:
 
 
 def _adapt_mutator(mutate: Any) -> Any:
-    """Normalise a mutator to the 4-arg calling convention.
+    """Normalize a mutator to the 4-arg calling convention.
 
     Mutators predate the ``arguments`` parameter and are registered by
     other modules (and potentially other packages), so the chain accepts

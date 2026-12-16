@@ -1,4 +1,4 @@
-"""Recognise a MANAGED decoration asset handed to the raw carve tool.
+"""Recognize a MANAGED decoration asset handed to the raw carve tool.
 
 Kiln stores the artwork behind a saved decoration preset content-addressed
 under ``~/.kiln/decoration_assets/`` as ``<prefix>.<sha16><ext>`` (see

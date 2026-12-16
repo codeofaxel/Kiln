@@ -75,7 +75,7 @@ class TestListCachedDesigns:
         assert result["designs"][0]["file_name"] == "spacer.stl"
         assert result["designs"][0]["filament_type"] == "PETG"
 
-    def test_honours_limit(self, registered_tools, cache, tmp_path) -> None:
+    def test_honors_limit(self, registered_tools, cache, tmp_path) -> None:
         for i in range(3):
             cache.add(_write_design(tmp_path, f"part{i}.stl", f"part {i}"), filament_type="PLA")
 

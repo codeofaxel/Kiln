@@ -1,6 +1,6 @@
 """The words Kiln uses for whether a printer model has a camera of its own.
 
-One vocabulary, stated once.  The catalogue answer about a MODEL is one of
+One vocabulary, stated once.  The catalog answer about a MODEL is one of
 these four words; public Kiln's doors read it (:mod:`kiln._pro_camera_bridge`)
 and the service that answers imports the words from here, so the two sides
 cannot spell them differently.
@@ -18,7 +18,7 @@ FITTED = "fitted"
 ADD_ON = "add_on"
 #: No camera, and its maker offers none for it.
 NONE = "none"
-#: Not settled: the catalogue does not know the model, units of it differ,
+#: Not settled: the catalog does not know the model, units of it differ,
 #: or the maker's own pages do not say.
 UNKNOWN = "unknown"
 

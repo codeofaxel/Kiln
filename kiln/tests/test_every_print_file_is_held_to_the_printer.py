@@ -26,7 +26,7 @@ from tests._binary_gcode import write_binary_gcode
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "kiln"
 
-#: A synthetic printer from the test catalogue: 120 x 120 x 120 mm.
+#: A synthetic printer from the test catalog: 120 x 120 x 120 mm.
 SMALL = "kilntest_small"
 
 #: Too tall and too wide for that printer in every orientation, so no turn

@@ -7,7 +7,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: The facts the block stores, in the order the catalogue writes them.
+#: The facts the block stores, in the order the catalog writes them.
 MOTION_FIELDS: tuple[str, ...] = (
     "z_carrier",
     "xy_layout",
@@ -73,7 +73,7 @@ def label_agrees_with_family(label: object, family: str) -> bool:
 
 
 def firmware_label(row: dict[str, Any]) -> str | None:
-    """A catalogue row's coarse firmware label: the one it states, else the one its cited ``motion.firmware_family`` comes to, else ``None``."""
+    """A catalog row's coarse firmware label: the one it states, else the one its cited ``motion.firmware_family`` comes to, else ``None``."""
     stored = row.get("firmware")
     if isinstance(stored, str) and stored:
         return stored
@@ -130,7 +130,7 @@ class MotionSource:
 
 @dataclass(frozen=True)
 class MotionFacts:
-    """One catalogue row's ``motion`` block, validated."""
+    """One catalog row's ``motion`` block, validated."""
 
     printer_id: str
     z_carrier: str | None = None
@@ -354,14 +354,14 @@ KLIPPER_FAMILIES: frozenset[str] = frozenset({"klipper", "klipper_vendor_fork"})
 BED_IN_Y_LAYOUTS: frozenset[str] = frozenset({"i3", "corexz", "cantilever"})
 
 
-def catalogue_ids_where(test: Any) -> frozenset[str]:
-    """Every catalogue id, the generic rows included, whose validated motion block passes *test* (a callable taking :class:`MotionFacts`)."""
+def catalog_ids_where(test: Any) -> frozenset[str]:
+    """Every catalog id, the generic rows included, whose validated motion block passes *test* (a callable taking :class:`MotionFacts`)."""
     try:
         from kiln.printers.bed_fit import _load_printer_intelligence
 
         data = _load_printer_intelligence() or {}
-    except Exception:  # noqa: BLE001 -- no catalogue, no members; callers treat that as "not one"
-        logger.debug("catalogue unavailable for a motion-derived list", exc_info=True)
+    except Exception:  # noqa: BLE001 -- no catalog, no members; callers treat that as "not one"
+        logger.debug("catalog unavailable for a motion-derived list", exc_info=True)
         return frozenset()
     out: set[str] = set()
     for key, row in data.items():
@@ -373,8 +373,8 @@ def catalogue_ids_where(test: Any) -> frozenset[str]:
     return frozenset(out)
 
 
-def catalogue_keys() -> list[str]:
-    """Every printer id the catalogue has a row for, the two generic rows excluded."""
+def catalog_keys() -> list[str]:
+    """Every printer id the catalog has a row for, the two generic rows excluded."""
     from kiln.printers.bed_fit import _load_printer_intelligence
 
     data = _load_printer_intelligence() or {}
@@ -382,7 +382,7 @@ def catalogue_keys() -> list[str]:
 
 
 def motion_facts_for(printer_id: str | None) -> MotionFacts | None:
-    """The validated block for a catalogue key, or ``None`` when unknown."""
+    """The validated block for a catalog key, or ``None`` when unknown."""
     if not printer_id:
         return None
     try:
@@ -396,3 +396,7 @@ def motion_facts_for(printer_id: str | None) -> MotionFacts | None:
     except Exception:  # noqa: BLE001 -- a missing fact is a refusal downstream, never a crash here
         logger.debug("motion facts unavailable for %r", printer_id, exc_info=True)
     return None
+
+
+# Old names, still importable.  spelling-ok: old names
+catalogue_keys = catalog_keys  # spelling-ok: old name

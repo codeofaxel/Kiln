@@ -4,10 +4,10 @@ surface was cut into triangles.
 Two rules, each with the case that keeps it honest:
 
 * A ceiling that close above the part's own material (a hinge pin in its
-  knuckle's bore, a print-in-place part over its neighbour) needs no
+  knuckle's bore, a print-in-place part over its neighbor) needs no
   supports, the same as one that close above the bed: what lies below
   catches any sag, and a support could not fit in the gap.  A pin a
-  millimetre over its sleeve, or over open air, still needs them.
+  millimeter over its sleeve, or over open air, still needs them.
 * A face going down from a sloped edge of an underside holds that edge,
   however the face was cut: the same wall cut two ways gets one answer.
 """
@@ -27,14 +27,14 @@ from kiln.printability import _analyze_downward_regions, analyze_printability  #
 _ALONG_X = trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0])
 
 
-def _rod(radius: float, length: float, x_centre: float, z: float) -> trimesh.Trimesh:
+def _rod(radius: float, length: float, x_center: float, z: float) -> trimesh.Trimesh:
     return trimesh.creation.cylinder(radius=radius, height=length, sections=64).apply_transform(
         _ALONG_X,
-    ).apply_translation([x_centre, 0, z])
+    ).apply_translation([x_center, 0, z])
 
 
-def _box(extents, centre) -> trimesh.Trimesh:
-    return trimesh.creation.box(extents=extents).apply_translation(centre)
+def _box(extents, center) -> trimesh.Trimesh:
+    return trimesh.creation.box(extents=extents).apply_translation(center)
 
 
 def _pin(tmp_path: Path, gap: float | None) -> Path:
@@ -59,7 +59,7 @@ def test_a_pin_close_over_its_sleeve_needs_no_supports(tmp_path: Path):
     assert not report.overhangs.needs_supports
 
 
-def test_a_pin_a_millimetre_over_its_sleeve_still_needs_supports(tmp_path: Path):
+def test_a_pin_a_millimeter_over_its_sleeve_still_needs_supports(tmp_path: Path):
     report = analyze_printability(str(_pin(tmp_path, gap=1.0)), material="PLA")
     assert report.bridging.needs_supports_for_bridges
 

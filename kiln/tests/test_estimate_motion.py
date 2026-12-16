@@ -27,7 +27,6 @@ from kiln.slicer_orca import ini_to_settings
 from kiln.slicer_profiles import (
     get_slicer_profile,
     list_slicer_profiles,
-    resolve_multiextruder_profile,
     resolve_slicer_profile,
 )
 
@@ -119,12 +118,6 @@ class TestTheEstimateCarriesIt:
         _needs_the_a1_record()
         settings = _ini(resolve_slicer_profile("bambu_a1", overrides={"infill_acceleration": "30000"}))
         assert settings["machine_max_acceleration_extruding"] == "30000,30000"
-
-    def test_the_multi_extruder_door(self) -> None:
-        _needs_the_a1_record()
-        settings = _ini(resolve_multiextruder_profile("bambu_a1", 4))
-        accel = f"{_working(settings, start_sequence_motion('bambu_a1')):g}"
-        assert settings["machine_max_acceleration_extruding"] == f"{accel},{accel}"
 
     def test_a_callers_own_limit_is_theirs(self) -> None:
         settings = _ini(

@@ -98,7 +98,7 @@ def test_the_material_record(monkeypatch, caplog):
     from kiln import _pro_material_bridge as bridge
     from kiln import design_intelligence as di
 
-    _stub(monkeypatch, "kiln_pro.material_catalogue", material_record=_raise, catalogue_present=lambda: True)
+    _stub(monkeypatch, "kiln_pro.material_catalogue", material_record=_raise, catalog_present=lambda: True)
     monkeypatch.setattr(bridge, "available", lambda: True)
     bridge.forget()
     di._reset_knowledge_base()
@@ -117,9 +117,9 @@ def test_the_material_record(monkeypatch, caplog):
 
 
 def test_the_printer_record(monkeypatch, caplog):
-    from kiln import _pro_catalogue_bridge as bridge
+    from kiln import _pro_catalog_bridge as bridge
 
-    _stub(monkeypatch, "kiln_pro.device_intelligence.printer_catalogue", printer_record=_raise, catalogue_present=lambda: True)
+    _stub(monkeypatch, "kiln_pro.device_intelligence.printer_catalogue", printer_record=_raise, catalog_present=lambda: True)
     monkeypatch.setattr(bridge, "available", lambda: True)
     bridge.forget()
     try:

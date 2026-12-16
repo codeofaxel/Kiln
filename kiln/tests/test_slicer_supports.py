@@ -6,7 +6,7 @@ cantilevered arm returning a printability block saying ``needs_supports=True``
 support lines, and an estimate of that unsupported file — a support decision
 that lives in one CLI flag reaches no other door.  :mod:`kiln.slicer_supports`
 decides inside ``slice_file`` for every door; these tests pin the rule, the
-statements it honours, the Orca
+statements it honors, the Orca
 crossing and what every result says.  The G-code half -- support lines in
 the emitted file, an estimate that includes them -- is
 ``tests/test_print_artifact_fidelity.py::TestSupportsWhenNeeded``.

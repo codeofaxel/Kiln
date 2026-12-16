@@ -10,7 +10,7 @@ The tests below prove this gate catches a cross-vendor capability table in
 public source, and exonerates the sanctioned overlay-split loaders.
 
 The bundled data files are also read as tables, because a per-printer
-catalogue names its fields after what they hold and the text scan read them
+catalog names its fields after what they hold and the text scan read them
 clean.  ``TestDataTables`` proves each check of that half can fail: a new
 per-printer file, a roster row that grows a limit field, a pending move past
 its date, a ledger row that outlived its subject, a malformed row.
@@ -379,7 +379,7 @@ class TestVerifiedRecords:
         assert gate.judge_data(tmp_path, ledger={}, today=_TODAY)["failures"] == []
 
     def test_a_parameter_schema_is_a_knob_not_a_reading(self, tmp_path: Path) -> None:
-        """A template or library catalogue describes knobs a person turns."""
+        """A template or library catalog describes knobs a person turns."""
         gate = _load_gate()
         rows = {f"t_{i}": {"parameters": {"w": {"default": 1, "min": 0, "max": 2, "unit": "mm"},
                                           "h": {"default": 1, "min": 0, "max": 2, "unit": "mm"},
@@ -712,7 +712,7 @@ def _py_tree(tmp_path: Path, module: str) -> Path:
 
 
 class TestPythonTables:
-    """A mapping in public Python keyed by several catalogued printers from
+    """A mapping in public Python keyed by several cataloged printers from
     more than one maker, with numbers in its rows, is a per-printer table,
     whatever it and its fields are called and whether or not the module
     also loads an overlay."""
@@ -750,7 +750,7 @@ class TestPythonTables:
             'T = {"kt_one": "a", "kt_two": "b", "kt_three": "c"}\n',
             # Two printers only.
             'T = {"kt_one": 1, "kt_two": 2}\n',
-            # Keyed by ecosystem, not by catalogued printer.
+            # Keyed by ecosystem, not by cataloged printer.
             'T = {"bambu": 1, "prusa": 2, "creality": 3, "klipper": 4}\n',
         ],
     )

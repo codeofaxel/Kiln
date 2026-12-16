@@ -1,30 +1,30 @@
-"""The colour a made part is SHOWN in -- and asked to be PRINTED in.
+"""The color a made part is SHOWN in -- and asked to be PRINTED in.
 
-An STL carries no colour, so a part made from code would arrive on the
-stage grey whatever the person asked for ("make it teal", "orange PLA" --
-grey both times, and the agent explains the grey away).  Grey is honest
+An STL carries no color, so a part made from code would arrive on the
+stage gray whatever the person asked for ("make it teal", "orange PLA" --
+gray both times, and the agent explains the gray away).  Gray is honest
 about the PRINT: the part comes out in whatever filament is loaded.  It is
 not honest about the PICTURE, which exists so the person can see what they
-asked for.  So a make door records the colour it was asked for -- the
-caller's word first, else the one colour the OpenSCAD source itself names --
+asked for.  So a make door records the color it was asked for -- the
+caller's word first, else the one color the OpenSCAD source itself names --
 and the preview and the stage show the part in it, while the block on the
 result says plainly that this is how it is shown, not how it prints.
 
-Then the print step keeps the promise.  The colour is written in a note
+Then the print step keeps the promise.  The color is written in a note
 beside the file (``<file>.color.json``, bound to the file's bytes like the
 arrival note), the slicer and the 3MF wrap carry it to the file that reaches
 the printer, and the one AMS resolver every print door goes through
-(``kiln.server._resolve_use_ams``) reads it: a loaded spool of that colour is
+(``kiln.server._resolve_use_ams``) reads it: a loaded spool of that color is
 used and named; none loaded, and the print is HELD with the nearest spool
-named and the two ways on (print that colour, or load the asked one); a
+named and the two ways on (print that color, or load the asked one); a
 printer with no unit Kiln can read prints whatever is loaded and the result
-says the colour was how the part was shown.  The person hears it before the
+says the color was how the part was shown.  The person hears it before the
 print, never after.
 
-One source, not two: a source naming two different colours is a
-multi-colour part, and painting all of it one of them would claim a colour
+One source, not two: a source naming two different colors is a
+multi-color part, and painting all of it one of them would claim a color
 the file never stated, so nothing is picked.  Names resolve through the CSS
-named colours -- the public standard OpenSCAD's ``color("...")`` takes --
+named colors -- the public standard OpenSCAD's ``color("...")`` takes --
 and a kiln-pro resolver with house values for a few names falls back to it.
 """
 
@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 #: is a number the person never said.
 _COLOR_CALL_RE = re.compile(r"""\bcolor\s*\(\s*(["'])([^"']+)\1""")
 
-#: What the colour block says about itself, in every result that carries one.
+#: What the color block says about itself, in every result that carries one.
 SHOWN_NOTE = (
     "How the part is shown on the preview and the stage; it prints in "
     "whatever filament is loaded."
@@ -54,11 +54,11 @@ SHOWN_NOTE = (
 #: What the block says when the word is one no stage can paint.  ``shown``
 #: still carries the word, because it is what was asked; the note says the
 #: picture does not show it and how to ask so that it will.  (Without it a
-#: make asked for in "slate" says ``shown: slate`` beside a grey part.)
+#: make asked for in "slate" says ``shown: slate`` beside a gray part.)
 UNSHOWN_NOTE = (
-    "'{shown}' is not a colour name Kiln knows, so the preview and the stage "
-    "show the part grey; it prints in whatever filament is loaded. Ask with "
-    "a standard colour name or a hex such as #708090 and it is shown in it."
+    "'{shown}' is not a color name Kiln knows, so the preview and the stage "
+    "show the part gray; it prints in whatever filament is loaded. Ask with "
+    "a standard color name or a hex such as #708090 and it is shown in it."
 )
 
 #: Appended to the file's own path: ``part.stl`` -> ``part.stl.color.json``.
@@ -66,14 +66,14 @@ NOTE_SUFFIX = ".color.json"
 SCHEMA_VERSION = 1
 
 _HEX6_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
-#: What a colour word may look like once it is read back from a note.
+#: What a color word may look like once it is read back from a note.
 _SHOWN_RE = re.compile(r"^[A-Za-z0-9# -]+$")
 _HEX3_RE = re.compile(r"^#?([0-9a-fA-F]{3})$")
 
-#: The CSS/SVG named colours (CSS Color Module Level 4), lower-case name to
+#: The CSS/SVG named colors (CSS Color Module Level 4), lower-case name to
 #: ``#rrggbb``.  A public standard, generated from a reference table rather
 #: than typed; it is also the set of names OpenSCAD accepts in ``color()``.
-CSS_NAMED_COLOURS: dict[str, str] = {
+CSS_NAMED_COLORS: dict[str, str] = {
     "aliceblue": "#f0f8ff",
     "antiquewhite": "#faebd7",
     "aqua": "#00ffff",
@@ -130,7 +130,7 @@ CSS_NAMED_COLOURS: dict[str, str] = {
     "gray": "#808080",
     "green": "#008000",
     "greenyellow": "#adff2f",
-    "grey": "#808080",
+    "grey": "#808080",  # spelling-ok: CSS color name
     "honeydew": "#f0fff0",
     "hotpink": "#ff69b4",
     "indianred": "#cd5c5c",
@@ -226,7 +226,7 @@ CSS_NAMED_COLOURS: dict[str, str] = {
 
 
 def hex_for(shown: str | None) -> str | None:
-    """``#rrggbb`` for a colour word or hex, or ``None`` when it is neither."""
+    """``#rrggbb`` for a color word or hex, or ``None`` when it is neither."""
     text = str(shown or "").strip()
     if not text:
         return None
@@ -236,11 +236,11 @@ def hex_for(shown: str | None) -> str | None:
     m = _HEX3_RE.match(text)
     if m:
         return "#" + "".join(c * 2 for c in m.group(1).lower())
-    return CSS_NAMED_COLOURS.get(text.lower().replace(" ", "").replace("-", ""))
+    return CSS_NAMED_COLORS.get(text.lower().replace(" ", "").replace("-", ""))
 
 
 def single_scad_color(scad_code: str | None) -> str | None:
-    """The one colour the source names, or ``None`` (none, or more than one)."""
+    """The one color the source names, or ``None`` (none, or more than one)."""
     if not scad_code:
         return None
     names = {m.group(2).strip().lower() for m in _COLOR_CALL_RE.finditer(scad_code)}
@@ -256,8 +256,8 @@ def single_scad_color(scad_code: str | None) -> str | None:
 
 
 @dataclass(frozen=True)
-class ShownColour:
-    """The colour a file was asked to be shown -- and printed -- in."""
+class ShownColor:
+    """The color a file was asked to be shown -- and printed -- in."""
 
     shown: str
     hex6: str
@@ -284,10 +284,10 @@ def _identity(file_path: str) -> str | None:
     return None if digest.startswith("NO_FILE:") else digest
 
 
-def record(file_path: str, colour: ShownColour) -> str | None:
+def record(file_path: str, color: ShownColor) -> str | None:
     """Write the note for *file_path*.  Returns its path, or ``None`` when
     it could not be written.  Never raises: a make is never lost for the
-    sake of its colour."""
+    sake of its color."""
     try:
         identity = _identity(file_path)
         if identity is None:
@@ -298,7 +298,7 @@ def record(file_path: str, colour: ShownColour) -> str | None:
         # then os.replace.
         if os.path.islink(note):
             return None
-        body = {"schema": SCHEMA_VERSION, "file": identity, "colour": colour.to_dict()}
+        body = {"schema": SCHEMA_VERSION, "file": identity, "colour": color.to_dict()}  # spelling-ok: wire key
         tmp = f"{note}.{os.getpid()}.tmp"
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(tmp, flags, 0o644)
@@ -311,11 +311,11 @@ def record(file_path: str, colour: ShownColour) -> str | None:
                 os.remove(tmp)
         return note
     except Exception:  # noqa: BLE001 -- never costs the make
-        logger.debug("colour note not written for %s", file_path, exc_info=True)
+        logger.debug("color note not written for %s", file_path, exc_info=True)
         return None
 
 
-def read(file_path: str | None) -> ShownColour | None:
+def read(file_path: str | None) -> ShownColor | None:
     """The note for *file_path*, or ``None`` when there is none, it is
     unreadable, or it describes different bytes than the file now holds."""
     if not file_path:
@@ -327,18 +327,18 @@ def read(file_path: str | None) -> ShownColour | None:
             return None
         if body.get("file") != _identity(file_path):
             return None
-        values = body.get("colour") or {}
+        values = body.get("colour") or {}  # spelling-ok: wire key
         hex6 = hex_for(values.get("hex6"))
         if not hex6:
             return None
         # The note is a file anyone could edit, and ``shown`` is repeated in
-        # sentences an agent reads: keep it only when it is a colour word or
-        # hex that means this very colour, else say the hex.
+        # sentences an agent reads: keep it only when it is a color word or
+        # hex that means this very color, else say the hex.
         shown = str(values.get("shown") or "").strip()
         if not (0 < len(shown) <= 32 and _SHOWN_RE.fullmatch(shown) and hex_for(shown) == hex6):
             shown = hex6
         source = str(values.get("source") or "caller")
-        return ShownColour(
+        return ShownColor(
             shown=shown,
             hex6=hex6,
             source=source if source in ("caller", "scad") else "caller",
@@ -349,16 +349,16 @@ def read(file_path: str | None) -> ShownColour | None:
 
 def carry(from_path: str | None, to_path: str | None) -> None:
     """Give *to_path* the note of *from_path*: the sliced file, and the 3MF
-    wrapped around it, are asked for the same colour as the part."""
+    wrapped around it, are asked for the same color as the part."""
     if not from_path or not to_path:
         return
-    colour = read(from_path)
-    if colour is not None:
-        record(to_path, colour)
+    color = read(from_path)
+    if color is not None:
+        record(to_path, color)
 
 
 def forget(file_path: str | None) -> None:
-    """Drop the note beside *file_path* (the person said: any colour)."""
+    """Drop the note beside *file_path* (the person said: any color)."""
     if not file_path:
         return
     with contextlib.suppress(OSError):
@@ -372,12 +372,12 @@ def attach_declared_color(
     scad_code: str | None = None,
     file_path: str | None = None,
 ) -> str | None:
-    """Record the colour the part is to be shown in on ``response`` -- and,
-    when ``file_path`` names the made file and the colour resolves, in the
+    """Record the color the part is to be shown in on ``response`` -- and,
+    when ``file_path`` names the made file and the color resolves, in the
     note beside it, so the print step can keep the promise.
 
-    Returns the colour (the caller's ``color`` if given, else the single
-    colour in ``scad_code``) so the door can hand it to its preview, or
+    Returns the color (the caller's ``color`` if given, else the single
+    color in ``scad_code``) so the door can hand it to its preview, or
     ``None`` when nothing was asked for.  Never raises.
     """
     try:
@@ -394,7 +394,7 @@ def attach_declared_color(
         if hex6:
             block["hex"] = hex6
             if file_path:
-                record(file_path, ShownColour(shown=shown, hex6=hex6, source=source))
+                record(file_path, ShownColor(shown=shown, hex6=hex6, source=source))
         else:
             # A word nothing resolves is still what was asked, so it stays
             # under ``shown``; the note stops claiming a picture in it.
@@ -403,3 +403,8 @@ def attach_declared_color(
         return shown
     except Exception:  # noqa: BLE001 -- a display hint never costs a make
         return None
+
+
+# Old names, still importable.  spelling-ok: old names
+CSS_NAMED_COLOURS = CSS_NAMED_COLORS  # spelling-ok: old name
+ShownColour = ShownColor  # spelling-ok: old name

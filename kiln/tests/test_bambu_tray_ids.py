@@ -35,9 +35,9 @@ def _unit(unit_id: int, *trays: tuple[int, str, str]) -> dict[str, Any]:
     return {
         "unit_id": unit_id,
         "trays": [
-            {"slot": slot, "tray_type": material, "tray_color": colour,
+            {"slot": slot, "tray_type": material, "tray_color": color,
              "remain": 42, "remaining_known": True}
-            for slot, material, colour in trays
+            for slot, material, color in trays
         ],
     }
 
@@ -189,18 +189,18 @@ class TestTheRoutingPlan:
         assert plan.mapping == [5, 0]
         assert plan.summary == "blue → slot B2, red → slot A1"
 
-    def test_an_unread_colour_warning_names_the_unit_too(self):
+    def test_an_unread_color_warning_names_the_unit_too(self):
         from kiln.ams_routing import Filament, loaded_trays, plan_ams_mapping
 
-        unread = _unit(1, (0, "PLA", "000000FF"))  # all-zero = colour not read
+        unread = _unit(1, (0, "PLA", "000000FF"))  # all-zero = color not read
         plan = plan_ams_mapping([Filament(hex6="FF0000", material="PLA")], loaded_trays(_ams("255", unread)))
         assert plan.ok and plan.mapping == [4]
-        assert plan.warnings == ["slot B1's colour was not read; matched on material only"]
+        assert plan.warnings == ["slot B1's color was not read; matched on material only"]
 
-    def test_the_colour_advisor_keys_by_the_same_id(self):
-        from kiln.ams_routing import advise_colours, loaded_trays
+    def test_the_color_advisor_keys_by_the_same_id(self):
+        from kiln.ams_routing import advise_colors, loaded_trays
 
-        out = advise_colours(["111111"], loaded_trays(_ams("255", _A, _HT_B)), printer="p2s")
+        out = advise_colors(["111111"], loaded_trays(_ams("255", _A, _HT_B)), printer="p2s")
         assert out is not None and out.matched[0]["slot"] == 129
         assert out.matched[0]["nearest"] == "black ABS in slot HT-B"
 
@@ -263,7 +263,7 @@ class TestTheReportingDoor:
 
 
 class TestTheServerSelection:
-    def test_the_selection_record_finds_an_ht_colour_and_names_it(self):
+    def test_the_selection_record_finds_an_ht_color_and_names_it(self):
         from kiln.server import _ams_selection_record
 
         rec = _ams_selection_record(129, "ABS", _ams("255", _A, _HT_B))
@@ -389,7 +389,7 @@ class TestTheAdapter:
             with pytest.raises(PrinterError, match="not a tray this printer can load"):
                 adapter._load_filament_impl(plan)
 
-    def test_the_colour_check_keys_an_ht_and_a_second_unit_by_the_printers_ids(self, tmp_path):
+    def test_the_color_check_keys_an_ht_and_a_second_unit_by_the_printers_ids(self, tmp_path):
         threemf = tmp_path / "model.3mf"
         with zipfile.ZipFile(threemf, "w") as zf:
             zf.writestr("Metadata/plate_1.json", json.dumps({"filament_colors": ["#FFFFFF", "#00FF00"]}))
@@ -410,7 +410,7 @@ class TestTheAdapter:
         adapter._last_status["ams"]["ams"] = [_RAW_AMS[2]]
         assert adapter._peek_loaded_ams_trays()[0]["tray_id"] == 129
 
-    def test_the_active_colour_is_read_off_a_second_unit_and_an_ht(self):
+    def test_the_active_color_is_read_off_a_second_unit_and_an_ht(self):
         adapter = _adapter()
         adapter._last_status = {"gcode_state": "IDLE", "ams": {"ams": _RAW_AMS, "tray_now": "5"}}
         assert adapter.active_filament_color() == "#0000FF"

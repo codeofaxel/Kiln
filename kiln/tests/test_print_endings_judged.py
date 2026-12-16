@@ -267,7 +267,7 @@ _ASKS = ("ending_verdict", "is_judged_ending", "judged_ending_sql", "failed_endi
 _NOT_A_JUDGE = {
     "auto_record_hook.py": "records the ending as the printer reports it",
     "cli/main.py": "job status filter choices",
-    "cli/output.py": "job status colours",
+    "cli/output.py": "job status colors",
     "community_sync.py": "the words a shared record may carry; the sender judges first",
     "generation/tripo3d.py": "a model generator's job states",
     "mcp_tasks.py": "task states",

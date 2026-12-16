@@ -20,16 +20,16 @@ import pytest
 from kiln.printer_model_resolver import invalidate_cache
 from tests import _real_exports as rx
 
-#: A printer in the bundled catalogue with a 256 mm bed.
+#: A printer in the bundled catalog with a 256 mm bed.
 ON_RECORD_MODEL = "bambu_a1"
 ON_RECORD_NAME = "bench"
-#: A catalogue model with a 350 mm wide bed, for the named-other-model case.
+#: A catalog model with a 350 mm wide bed, for the named-other-model case.
 BIG_MODEL = "voron_2_4_350"
 TYPED = 350.0
 
 
 def _big_bed() -> tuple[float, float, float]:
-    """The catalogue's own bed for ``BIG_MODEL``."""
+    """The catalog's own bed for ``BIG_MODEL``."""
     from kiln.printers.bed_fit import get_build_volume
 
     bed = get_build_volume(BIG_MODEL)
@@ -181,7 +181,7 @@ def test_a_typed_bed_never_makes_a_part_too_big_for_the_printer_fit(door, printe
 
 
 @pytest.mark.parametrize("door", sorted(DOORS))
-def test_with_no_printer_on_record_a_typed_bed_is_honoured_and_said_as_typed(door, no_printer, big_part):
+def test_with_no_printer_on_record_a_typed_bed_is_honored_and_said_as_typed(door, no_printer, big_part):
     call, fits = DOORS[door]
     reply = call(big_part)
 
@@ -294,14 +294,14 @@ def test_on_kilns_servers_with_no_printer_sent_a_typed_size_is_said_as_typed(tmp
     assert bed.source == "stated"
 
 
-# Centring on the bed.
+# Centering on the bed.
 
 
 def _center(part: str, **bed: float) -> dict:
-    return _call("center_model_on_bed", {"file_path": part, "output_path": part + ".centred.stl", **bed})
+    return _call("center_model_on_bed", {"file_path": part, "output_path": part + ".centered.stl", **bed})
 
 
-def test_centring_uses_the_printer_on_record_not_a_typed_bed(printer_on_record, small_part):
+def test_centering_uses_the_printer_on_record_not_a_typed_bed(printer_on_record, small_part):
     reply = _center(small_part, bed_x_mm=TYPED, bed_y_mm=TYPED)
 
     assert reply["success"] is True, reply
@@ -310,14 +310,14 @@ def test_centring_uses_the_printer_on_record_not_a_typed_bed(printer_on_record, 
     assert used["source"] == "printer" and used["printer"] == ON_RECORD_NAME, used
 
 
-def test_centring_with_no_printer_takes_the_typed_bed_said_as_typed(no_printer, small_part):
+def test_centering_with_no_printer_takes_the_typed_bed_said_as_typed(no_printer, small_part):
     reply = _center(small_part, bed_x_mm=300.0, bed_y_mm=200.0)
 
     assert reply["new_center_mm"] == {"x": 150.0, "y": 100.0}, reply
     assert reply["bed_used"]["source"] == "stated", reply["bed_used"]
 
 
-def test_centring_with_nothing_given_says_nobody_chose_the_plate(no_printer, small_part):
+def test_centering_with_nothing_given_says_nobody_chose_the_plate(no_printer, small_part):
     reply = _center(small_part)
 
     assert reply["new_center_mm"] == {"x": 128.0, "y": 128.0}, reply

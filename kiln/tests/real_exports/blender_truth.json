@@ -1,7 +1,7 @@
 {
  "donut.glb": {
   "all_closed": true,
-  "colour_names": [
+  "color_names": [
    "Dough",
    "Icing",
    "Sprinkle blue",
@@ -93,7 +93,7 @@
  },
  "donut.obj": {
   "all_closed": true,
-  "colour_names": [
+  "color_names": [
    "Dough",
    "Icing",
    "Sprinkle blue",
@@ -185,7 +185,7 @@
  },
  "donut_m.stl": {
   "all_closed": true,
-  "colour_names": [],
+  "color_names": [],
   "colours": 0,
   "export": "File > Export > STL, default settings",
   "made_by": "Blender 5.2.3 LTS",
@@ -272,7 +272,7 @@
  },
  "donut_mm.stl": {
   "all_closed": true,
-  "colour_names": [],
+  "color_names": [],
   "colours": 0,
   "export": "File > Export > STL, Scale 1000",
   "made_by": "Blender 5.2.3 LTS",
@@ -359,7 +359,7 @@
  },
  "donut_parts_mm/Donut.stl": {
   "all_closed": true,
-  "colour_names": [],
+  "color_names": [],
   "colours": 0,
   "export": "File > Export > STL, Scale 1000, Batch",
   "made_by": "Blender 5.2.3 LTS",
@@ -390,7 +390,7 @@
  },
  "donut_parts_mm/Icing.stl": {
   "all_closed": true,
-  "colour_names": [],
+  "color_names": [],
   "colours": 0,
   "export": "File > Export > STL, Scale 1000, Batch",
   "made_by": "Blender 5.2.3 LTS",
@@ -421,7 +421,7 @@
  },
  "donut_parts_mm/Sprinkle.00.stl": {
   "all_closed": true,
-  "colour_names": [],
+  "color_names": [],
   "colours": 0,
   "export": "File > Export > STL, Scale 1000, Batch",
   "made_by": "Blender 5.2.3 LTS",
@@ -452,7 +452,7 @@
  },
  "donut_parts_mm/Sprinkle.01.stl": {
   "all_closed": true,
-  "colour_names": [],
+  "color_names": [],
   "colours": 0,
   "export": "File > Export > STL, Scale 1000, Batch",
   "made_by": "Blender 5.2.3 LTS",
@@ -483,7 +483,7 @@
  },
  "donut_parts_mm/Sprinkle.02.stl": {
   "all_closed": true,
-  "colour_names": [],
+  "color_names": [],
   "colours": 0,
   "export": "File > Export > STL, Scale 1000, Batch",
   "made_by": "Blender 5.2.3 LTS",
@@ -514,7 +514,7 @@
  },
  "donut_parts_mm/Sprinkle.03.stl": {
   "all_closed": true,
-  "colour_names": [],
+  "color_names": [],
   "colours": 0,
   "export": "File > Export > STL, Scale 1000, Batch",
   "made_by": "Blender 5.2.3 LTS",
@@ -545,7 +545,7 @@
  },
  "donut_parts_mm/Sprinkle.04.stl": {
   "all_closed": true,
-  "colour_names": [],
+  "color_names": [],
   "colours": 0,
   "export": "File > Export > STL, Scale 1000, Batch",
   "made_by": "Blender 5.2.3 LTS",
@@ -576,7 +576,7 @@
  },
  "donut_parts_mm/Sprinkle.05.stl": {
   "all_closed": true,
-  "colour_names": [],
+  "color_names": [],
   "colours": 0,
   "export": "File > Export > STL, Scale 1000, Batch",
   "made_by": "Blender 5.2.3 LTS",
@@ -607,9 +607,9 @@
  },
  "knob_below_bed_mm.stl": {
   "all_closed": true,
-  "colour_names": [],
+  "color_names": [],
   "colours": 0,
-  "export": "File > Export > STL, Scale 1000; the object where Blender adds it, centred on the origin",
+  "export": "File > Export > STL, Scale 1000; the object where Blender adds it, centered on the origin",
   "made_by": "Blender 5.2.3 LTS",
   "min_z_mm": -6.0,
   "non_manifold_edges": 0,
@@ -638,7 +638,7 @@
  },
  "knob_on_bed_mm.stl": {
   "all_closed": true,
-  "colour_names": [],
+  "color_names": [],
   "colours": 0,
   "export": "File > Export > STL, Scale 1000; the same knob moved up to rest on the ground plane",
   "made_by": "Blender 5.2.3 LTS",

@@ -238,8 +238,8 @@ class _UtilityToolsPlugin:
                     "current": current,
                     "message": (
                         "Want me to update Kiln for you now? It takes a few "
-                        "seconds, then Kiln restarts itself (after any print "
-                        "it's watching finishes) and I'll pick up right where "
+                        "seconds, then Kiln restarts itself (once no printer "
+                        "is printing) and I'll pick up right where "
                         "we left off. Confirm and I'll run it (`upgrade_kiln` "
                         "with `confirm=true`)."
                     ),
@@ -1278,8 +1278,8 @@ class _UtilityToolsPlugin:
                         "'openscad' field below if it isn't installed.)"
                     ),
                     "providers_are_opt_in": (
-                        "Cloud AI text-to-3D / image-to-3D backends (Gemini, "
-                        "Meshy, Tripo3D, Stability) are OPTIONAL and need the "
+                        "Cloud AI text-to-3D / image-to-3D backends (Meshy, "
+                        "Tripo3D) are OPTIONAL and need the "
                         "USER'S OWN API key. Do NOT suggest them, and do NOT ask "
                         "the user to set a key, unless the user explicitly asks "
                         "or wants an organic / photo-based shape OpenSCAD can't "

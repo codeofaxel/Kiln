@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiln import outside_service_menu
 from kiln import plain_words as _plain_words
 from kiln.assumed_bed import REPLY_KEY, plate_for_door, printer_fields
 from kiln.tool_annotations import creates, destructive, read_only
@@ -60,7 +61,7 @@ def _resolve_tool_build_volume(
 
 class _DesignReasoningToolsPlugin:
     """Structural analysis, design reinforcement, plate arrangement, and
-    template optimisation tools.
+    template optimization tools.
 
     Tools:
         - analyze_structural_risks
@@ -86,7 +87,7 @@ class _DesignReasoningToolsPlugin:
 
     @property
     def description(self) -> str:
-        return "Structural analysis, design reinforcement, plate arrangement, and template optimisation tools"
+        return "Structural analysis, design reinforcement, plate arrangement, and template optimization tools"
 
     def register(self, mcp: Any) -> None:  # noqa: C901, PLR0915
         """Register design reasoning tools with the MCP server."""
@@ -118,7 +119,7 @@ class _DesignReasoningToolsPlugin:
             can reason about *where* problems are, not just *that* they exist.
 
             A file smaller than anything a printer makes (a scene exported
-            in metres) is answered with ``units_question`` and no risk: the
+            in meters) is answered with ``units_question`` and no risk: the
             counts are ``None`` until its size is settled.
 
             :param file_path: Path to the STL file.
@@ -557,6 +558,18 @@ class _DesignReasoningToolsPlugin:
                     "Have the AI write OpenSCAD code, then compile it locally."
                 )
                 confidence = "high"
+            elif not outside_service_menu.key_attached():
+                # No outside 3D service is attached, so none is suggested:
+                # the keyless make is the whole answer.
+                approach = "openscad"
+                approach_reason = (
+                    "Write the OpenSCAD for this shape and compile it locally. "
+                    "Sculpted shapes take more care: build them from blended "
+                    "primitives and check the preview from every side."
+                    if is_organic
+                    else "Write OpenSCAD for the design, then compile it locally."
+                )
+                confidence = "medium" if is_organic else "low"
             elif is_organic:
                 approach = "meshy"
                 approach_reason = (
@@ -631,7 +644,7 @@ class _DesignReasoningToolsPlugin:
                 recommendations["suggested_workflow"] = [
                     "1. Write OpenSCAD code for the design",
                     "2. validate_openscad_code(code) \u2014 check for errors",
-                    "3. generate_model(code, provider='openscad') \u2014 compile",
+                    "3. compile_scad(scad_code) \u2014 compile",
                     "4. analyze_mesh_geometry(file) \u2014 verify printability",
                     "5. optimize_print_orientation(file) \u2014 if needed",
                     "6. estimate_print_time(file) \u2014 check time/filament",
@@ -739,7 +752,7 @@ class _DesignReasoningToolsPlugin:
 
             Returns a list of positioned part specs ready to pass directly to
             ``compose_multicolor_3mf`` — pass the SAME ``printer_id`` to that
-            call: the composer re-centres a group it judges off ITS plate
+            call: the composer re-centers a group it judges off ITS plate
             (256mm by default), so composing a layout packed for a different
             bed without the printer undoes this placement.
 
@@ -749,9 +762,9 @@ class _DesignReasoningToolsPlugin:
             Example -- two coasters, each with a body + QR layer::
 
                 positioned = auto_arrange_parts_on_plate(part_specs=[
-                    {"stl_path": "/tmp/c1_body.stl", "extruder": 1, "group": 0, "material": "PLA Grey"},
+                    {"stl_path": "/tmp/c1_body.stl", "extruder": 1, "group": 0, "material": "PLA Gray"},
                     {"stl_path": "/tmp/c1_qr.stl",   "extruder": 2, "group": 0, "material": "PLA Black"},
-                    {"stl_path": "/tmp/c2_body.stl",  "extruder": 1, "group": 1, "material": "PLA Grey"},
+                    {"stl_path": "/tmp/c2_body.stl",  "extruder": 1, "group": 1, "material": "PLA Gray"},
                     {"stl_path": "/tmp/c2_qr.stl",    "extruder": 2, "group": 1, "material": "PLA Black"},
                 ], plate_width=256, plate_depth=256, gap_mm=5)
                 # -> each part now has "x", "y" set; pass to compose_multicolor_3mf
@@ -790,7 +803,7 @@ class _DesignReasoningToolsPlugin:
             try:
                 from kiln.multicolor_3mf import auto_arrange_parts as _arrange
             except ImportError as exc:
-                return {"success": False, "error": f"Kiln's multi-colour file builder didn't load: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc)}
+                return {"success": False, "error": f"Kiln's multi-color file builder didn't load: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc)}
 
             try:
                 bed, plate_width, plate_depth, plate_printer = plate_for_door(

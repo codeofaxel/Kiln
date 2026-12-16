@@ -1674,7 +1674,7 @@ _singleton_lock = threading.Lock()
 
 
 def get_print_health_monitor() -> PrintHealthMonitor:
-    """Return the lazily-initialised global :class:`PrintHealthMonitor` instance."""
+    """Return the lazily-initialized global :class:`PrintHealthMonitor` instance."""
     global _print_health_monitor
     if _print_health_monitor is None:
         with _singleton_lock:

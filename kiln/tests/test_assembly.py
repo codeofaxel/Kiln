@@ -528,7 +528,7 @@ class TestProLicenseCheckSemantics:
         from kiln import assembly as assembly_mod
 
         def _unreadable(_tier):
-            raise RuntimeError("licence store unreadable")
+            raise RuntimeError("license store unreadable")
 
         monkeypatch.setattr(self._licensing(), "check_tier", _unreadable)
         assert assembly_mod._has_pro_license() is False

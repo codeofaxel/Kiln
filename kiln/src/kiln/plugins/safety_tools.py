@@ -503,7 +503,7 @@ class _SafetyToolsPlugin:
                 )
 
                 # Names only, from the roster this install carries: asking for
-                # every printer's limits here would be one catalogue fetch per
+                # every printer's limits here would be one catalog fetch per
                 # printer, and a bulk door to every ceiling Kiln holds.
                 set_up_here = set(list_local_printer_overrides())
                 profiles = []
@@ -585,7 +585,7 @@ class _SafetyToolsPlugin:
             uploaded, pooled or shared.
 
             An override may only TIGHTEN a curated limit.  A higher number is
-            discarded in favour of Kiln's curated value, so this is the right
+            discarded in favor of Kiln's curated value, so this is the right
             tool for a printer Kiln has never heard of, or for holding your own
             machine BELOW the curated limits.
 

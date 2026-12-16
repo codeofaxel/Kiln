@@ -336,11 +336,11 @@ def cautions(material: Any) -> tuple[str, list[dict[str, str]]] | None:
 
 
 def _label(material: Any) -> str:
-    """The plastic as the bundled catalogue names it, or "this plastic":
+    """The plastic as the bundled catalog names it, or "this plastic":
     what the caller typed is never repeated."""
-    from kiln._pro_substitution_bridge import catalogue_name
+    from kiln._pro_substitution_bridge import catalog_name
 
-    return catalogue_name(material) or "this plastic"
+    return catalog_name(material) or "this plastic"
 
 
 def basic_line(miss: Miss | None, material: Any, *, finishes_named: bool = False) -> str:

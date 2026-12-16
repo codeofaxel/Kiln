@@ -66,7 +66,7 @@ def test_motion_round_trips_through_the_assembly_record():
     assert motion is not None
     assert motion.kind == "hinge"
     assert motion.axis_point_mm == (0.0, 40.0, 12.0)
-    assert motion.axis_direction == (1.0, 0.0, 0.0)  # normalised on the way in
+    assert motion.axis_direction == (1.0, 0.0, 0.0)  # normalized on the way in
     assert (motion.range_min, motion.range_max) == (0.0, 110.0)
     assert motion.range_unit == "deg"
     assert motion.mating == "pin_in_bore"
@@ -107,7 +107,7 @@ def test_a_named_gap_class_is_kept():
     assert _hinge(mating="  ").mating == "pin_in_bore"
 
 
-def test_the_direction_is_normalised_to_unit_length():
+def test_the_direction_is_normalized_to_unit_length():
     motion = _hinge(axis_direction=(3.0, 4.0, 0.0))
     assert motion.axis_direction == pytest.approx((0.6, 0.8, 0.0))
     assert math.isclose(math.hypot(*motion.axis_direction), 1.0)
@@ -275,12 +275,12 @@ def test_no_motion_leaves_the_gap_class_to_the_check(monkeypatch):
     assert seen == [None]
 
 
-@pytest.mark.parametrize("fixed", ["press_fit", "glued"])
+@pytest.mark.parametrize("fixed", ["press_fit", "interference_fit", "glued"])
 def test_a_motion_declared_on_a_fixed_joint_is_an_issue(fixed):
     asm = _two_part_assembly()
     iface = MatingInterface(
         part_a_id="box", part_b_id="lid", joint_type=fixed,
-        clearance_mm=-0.1 if fixed == "press_fit" else 0.1, motion=_hinge(),
+        clearance_mm=0.1 if fixed == "glued" else -0.1, motion=_hinge(),
     )
     result = validate_joint(iface, asm.parts)
     assert result.valid is False

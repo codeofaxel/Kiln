@@ -19,7 +19,7 @@ These tests pin the three things that changed.  The database bug itself
 is fixed elsewhere and is used here only because it is a real,
 reproducible startup crash: every test below would pass just as well
 with a different exception, which is the point — the next startup crash
-inherits this behaviour rather than the silence.
+inherits this behavior rather than the silence.
 """
 
 from __future__ import annotations
@@ -208,7 +208,7 @@ class TestALockedDatabaseNamesItsHolder:
 
         return sqlite3.OperationalError("database is locked")
 
-    def test_it_is_recognised_rather_than_falling_through(
+    def test_it_is_recognized_rather_than_falling_through(
         self, kiln_home, locked_error
     ):
         d = startup_failure.explain(locked_error)

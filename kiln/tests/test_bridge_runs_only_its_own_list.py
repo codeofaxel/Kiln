@@ -4,7 +4,7 @@ The server decides which tools it relays, but this computer does not take its
 word for it: a relayed frame naming a tool outside ``BRIDGE_ARGUMENTS``, or an
 argument its entry does not name, is refused here before any fetch, any
 consent, or any tool runs, and the refusal carries a code the server can
-recognise.  Covers: every tool off the list (the dangerous ones by name, and
+recognize.  Covers: every tool off the list (the dangerous ones by name, and
 every registered one); every argument off a tool's list; the refusal's reply;
 the listed tools still running; the production path from an arriving frame;
 the real tool caller over the real registry; and the list matching the real
@@ -434,7 +434,7 @@ _LOCAL_ONLY_ARGUMENT = (
 _CARRIED_ON_PURPOSE = {
     ("set_printer_model", "replace"): (
         "the web's model picker sends it only after the person has seen the model it replaces; "
-        "the picker names a catalogue model, never a file or a bed"
+        "the picker names a catalog model, never a file or a bed"
     ),
     ("slice_and_print", "keep_record"): (
         "the person's own choice on the web's approve dialog: not to keep this print, or to keep "

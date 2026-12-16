@@ -1,14 +1,10 @@
-"""The thermal-stress check says which reason raised its risk, and its advice
-follows that reason.
+"""The thermal-stress check says what raised its risk, and its advice
+follows.
 
 ``raised_by`` is ``"geometry"`` when the part has a change in cross-section
-that reaches the risk on its own, ``"material"`` when its section holds
-steady and the plastic alone raised it, and ``""`` at low risk.  Advice that
-speaks of a transition or a geometry change is given only for
-``"geometry"``, so a column of one section is never told to chamfer a
-change it does not have.
-
-A plastic's stress factor is stood in for with a number no real setting has.
+that reaches the risk, and ``""`` at low risk.  Advice that speaks of a
+transition or a geometry change is given only then, so a column of one
+section is never told to chamfer a change it does not have.
 """
 
 from __future__ import annotations
@@ -16,8 +12,6 @@ from __future__ import annotations
 import pytest
 
 trimesh = pytest.importorskip("trimesh")
-
-STRESS_FACTOR = 2.37  # stand-in for a warp-prone plastic's factor (the floor: 1.0)
 
 #: Words only advice about a change in section uses.
 _GEOMETRY_WORDS = ("transition", "geometry change", "chamfer", "variation", "abruptly")
@@ -47,12 +41,6 @@ def stepped(tmp_path) -> str:
     return _save(trimesh.util.concatenate([base, fin]), tmp_path, "stepped.stl")
 
 
-@pytest.fixture()
-def warp_prone(monkeypatch) -> None:
-    import kiln.printability as P
-
-    monkeypatch.setattr(P, "_material_stress_factor", lambda _material: STRESS_FACTOR)
-
 
 def _thermal(path: str, material: str):
     from kiln.printability import analyze_printability
@@ -65,16 +53,6 @@ def _thermal(path: str, material: str):
 def _speaks_of_geometry(lines: list[str]) -> list[str]:
     return [line for line in lines if any(word in line.lower() for word in _GEOMETRY_WORDS)]
 
-
-@pytest.mark.usefixtures("warp_prone")
-def test_a_column_of_one_section_in_a_warp_prone_plastic_is_raised_by_the_material(column):
-    thermal = _thermal(column, "abs")
-    assert thermal.risk_level != "low", "control: the plastic alone raises the risk"
-    assert thermal.max_area_change_ratio == pytest.approx(1.0, abs=0.05)
-    assert thermal.raised_by == "material"
-    assert thermal.to_dict()["raised_by"] == "material"
-    assert _speaks_of_geometry(thermal.recommendations) == [], thermal.recommendations
-    assert any("abs" in line.lower() for line in thermal.recommendations), thermal.recommendations
 
 
 def test_a_stepped_part_in_pla_is_raised_by_its_geometry(stepped):

@@ -55,8 +55,8 @@ _VOLUME_TOLERANCE = 1e-6
 #: part is the same either way round.
 # Held as tight as the box check: a solid wrongly refused only loses its
 # CAD, a solid wrongly kept is CAD that does not match the part.
-_SAME_CENTRE_MM = _SAME_BOX_MM
-_SAME_CENTRE_SHARE = 0.0005
+_SAME_CENTER_MM = _SAME_BOX_MM
+_SAME_CENTER_SHARE = 0.0005
 
 _NOT_EVEN = (
     "This change stretched the part differently along different axes, which round holes "
@@ -140,9 +140,9 @@ class Watched:
                     "linear": linear,
                     "scale": scale,
                     "box": [list(after[0]), list(after[1])],
-                    "centre": _balance_point(output_path),
-                    "same_centre_mm": _SAME_CENTRE_MM,
-                    "same_centre_share": _SAME_CENTRE_SHARE,
+                    "center": _balance_point(output_path),
+                    "same_center_mm": _SAME_CENTER_MM,
+                    "same_center_share": _SAME_CENTER_SHARE,
                     "same_box_mm": _SAME_BOX_MM,
                     "volume_tolerance": _VOLUME_TOLERANCE,
                 },
@@ -211,7 +211,7 @@ def _bounds(mesh_path: str) -> tuple[tuple[float, float, float], tuple[float, fl
 
 
 def _balance_point(mesh_path: str) -> list[float] | None:
-    """Where a sealed mesh balances (its centre of mass), or ``None`` for a
+    """Where a sealed mesh balances (its center of mass), or ``None`` for a
     mesh with no inside to weigh; the box check then stands alone."""
     try:
         from kiln.mesh_frame import load_mesh
@@ -288,7 +288,7 @@ def _child(request: dict[str, Any]) -> dict[str, Any]:
         change = sized.Multiplied(change)
     result = BRepBuilderAPI_Transform(solid, change, True).Shape()
 
-    # Placed where the changed mesh is: the two boxes share a centre.
+    # Placed where the changed mesh is: the two boxes share a center.
     low, high = request["box"]
     now = k.box(result)
     shift = [(low[i] + high[i]) / 2.0 - (now[i] + now[i + 3]) / 2.0 for i in range(3)]
@@ -302,17 +302,17 @@ def _child(request: dict[str, Any]) -> dict[str, Any]:
         return {"refused": f"the changed solid sits {max(off):.3f} mm away from the changed mesh"}
     if not BRepCheck_Analyzer(result).IsValid():
         return {"refused": "the changed solid is not a valid solid"}
-    centre = request.get("centre")
-    if centre is not None:
+    center = request.get("center")
+    if center is not None:
         from OCP.BRepGProp import BRepGProp
         from OCP.GProp import GProp_GProps
 
         props = GProp_GProps()
         BRepGProp.VolumeProperties_s(result, props)
-        at = props.CentreOfMass()
-        apart = max(abs(at.X() - centre[0]), abs(at.Y() - centre[1]), abs(at.Z() - centre[2]))
+        at = props.CentreOfMass()  # spelling-ok: OpenCASCADE name
+        apart = max(abs(at.X() - center[0]), abs(at.Y() - center[1]), abs(at.Z() - center[2]))
         longest = max(high[i] - low[i] for i in range(3))
-        if apart > float(request["same_centre_mm"]) + float(request["same_centre_share"]) * longest:
+        if apart > float(request["same_center_mm"]) + float(request["same_center_share"]) * longest:
             return {"refused": f"the changed solid sits a different way round from the changed mesh ({apart:.2f} mm apart at the balance point)"}
     before, after = k.volume(solid), k.volume(result)
     implied = before * scale**3

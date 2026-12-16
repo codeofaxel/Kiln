@@ -6,7 +6,7 @@ one helper every check reads, each figure marked as the plastic's own or the
 general one, with why when a figure is general.  The OpenSCAD prompt says
 "general figures" for what it is: a miss (and why, in the reply), or a
 plastic Kiln has no limits of its own for.  The server is stood in here with
-figures no catalogue plastic has.
+figures no catalog plastic has.
 """
 
 from __future__ import annotations

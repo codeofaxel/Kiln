@@ -348,7 +348,7 @@ class _MeshToolsPlugin:
             mm and, where two overlap, the volume they share (they print
             fused).  It is what a print-in-place part (gears in a ring, a
             pin in its knuckles) is designed against.  Bodies are numbered
-            as the fusion findings number them, and each one's centre, box
+            as the fusion findings number them, and each one's center, box
             and volume say which part it is.
 
             :param file_path: Path to a mesh (.stl, .obj, .glb, .3mf) or a CAD
@@ -1245,7 +1245,7 @@ class _MeshToolsPlugin:
             :param file_path: Path to the STL file.
             :param bed_x_mm: Build plate X dimension, in mm.  Give both, or
                 neither.  With a printer on record for this person the part
-                is centred on that printer's bed whatever is given here; a
+                is centered on that printer's bed whatever is given here; a
                 smaller size is kept.  With no printer and nothing given, a
                 256 mm plate is used and the reply says nobody chose it.
             :param bed_y_mm: Build plate Y dimension, in mm.
@@ -1261,9 +1261,9 @@ class _MeshToolsPlugin:
             if err := _check_auth("generate"):
                 return err
             try:
+                from kiln.assumed_bed import plate_for_door
                 from kiln.cad_follow import watch
                 from kiln.generation.validation import center_on_bed
-                from kiln.assumed_bed import plate_for_door
 
                 watched = watch(file_path)
                 bed, bed_x_mm, bed_y_mm, _plate_printer = plate_for_door(
@@ -1283,7 +1283,7 @@ class _MeshToolsPlugin:
                 response.update(watched.follow(response.get("path") or output_path or file_path))
                 fields = printer_fields(bed)
                 if fields:
-                    # A plate: its two lengths, the bed that was centred on.
+                    # A plate: its two lengths, the bed that was centered on.
                     fields["bed_dims_mm"] = [bed_x_mm, bed_y_mm]
                 response.update(fields)
                 response[REPLY_KEY] = bed.to_dict()
@@ -1462,6 +1462,7 @@ class _MeshToolsPlugin:
             bed_y_mm: float = 256.0,
             printer_id: str = "",
             goal_id: str = "",
+            idea: str = "",
         ) -> dict:
             """Build a functional part by composing geometric primitives with booleans.
 
@@ -1507,6 +1508,10 @@ class _MeshToolsPlugin:
             :param goal_id: The saved goal's id from ``design_session``, so this make
                 is recorded against the goal and checked against it. Empty when
                 there is no goal.
+            :param idea: What the person asked for, in a short sentence of their
+                own words (``"a bracket that holds a shelf to the wall"``).  With
+                no ``goal_id``, Kiln keeps it as what the object is, as
+                ``design_session`` does.  Leave it empty rather than guess.
             :param operations: The part as a tree of operation dicts.  A
                 primitive is ``{"type": "primitive", "shape": ..., "params": {...}}``
                 with optional ``"translate": [x,y,z]`` and ``"rotate": [rx,ry,rz]``;
@@ -2006,14 +2011,19 @@ class _MeshToolsPlugin:
             # Which way up it stands, judged but never rewritten here: this
             # door writes no geometry, so a part that lies wrong is shown as
             # it is and the result says what turn stands it (kiln.arrival_pose).
+            from kiln.arrival import announce
+            from kiln.stage_link import drawn_from_lines
+
+            # A file that arrived from a generator or a marketplace says
+            # where it came from (kiln.arrival).
+            announce(result, file_path)
+            if drawn_from_lines(staged):
+                # A sliced file drawn from its own lines stands the way its
+                # slicer placed it: there is no pose to judge.
+                return result
             from kiln.arrival_pose import stand_up
 
             pose = stand_up(mesh_input, may_turn=False)
-            # A file that arrived from a generator or a marketplace says
-            # where it came from (kiln.arrival).
-            from kiln.arrival import announce
-
-            announce(result, file_path)
             result["pose"] = {k: v for k, v in pose.items() if k not in ("schema", "judged_at")}
             return result
 

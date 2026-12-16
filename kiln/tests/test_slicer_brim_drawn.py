@@ -55,7 +55,7 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(monitor_twin, "_SLICES_FILE", twin / "slices.json")
     monkeypatch.setattr(monitor_twin, "_ACTIVE_FILE", twin / "active.json")
     # The A1's bed, stated where every bed read starts, so the edge cases do
-    # not lean on whichever catalogue record this process holds.
+    # not lean on whichever catalog record this process holds.
     monkeypatch.setitem(bed_fit._BUILD_VOLUME_OVERRIDES, _A1, _A1_BED)
 
 
@@ -148,18 +148,18 @@ class TestTheBrimTypeAsked:
 # ---------------------------------------------------------------------------
 
 
-def _two_colours(tmp_path: Path) -> str:
+def _two_colors(tmp_path: Path) -> str:
     """Two 20 mm cubes side by side mid-plate, one per filament: a
     multicolour plate, which prints with a prime tower beside it."""
     from kiln.multicolor_3mf import ColorPart, compose_multicolor_3mf
 
     parts = []
-    for name, x, colour, extruder in (("red", 118.0, "#FF0000", 1), ("blue", 142.0, "#0000FF", 2)):
+    for name, x, color, extruder in (("red", 118.0, "#FF0000", 1), ("blue", 142.0, "#0000FF", 2)):
         cube = trimesh.creation.box(extents=(20, 20, 10))
         cube.apply_translation((x, 128, 5))
         stl = tmp_path / f"{name}.stl"
         cube.export(str(stl))
-        parts.append(ColorPart(str(stl), extruder=extruder, color=colour, name=name))
+        parts.append(ColorPart(str(stl), extruder=extruder, color=color, name=name))
     composed = compose_multicolor_3mf(parts, output_path=str(tmp_path / "two.3mf"), printer_id=_A1)
     assert composed["success"], composed
     return composed["output_path"]
@@ -168,7 +168,7 @@ def _two_colours(tmp_path: Path) -> str:
 def _brim_line_pitch(gcode: str) -> float:
     """How far apart the file's first-layer lines sit, from the line width
     and first-layer height it states: a line that tall and that wide, laid
-    beside its neighbour."""
+    beside its neighbor."""
     import math
     import re
 
@@ -188,7 +188,7 @@ def test_a_multicolour_plate_draws_its_brim_clear_of_the_prime_tower(tmp_path, a
     same on every side, and never past it.  How wide a line is follows the
     profile's first layer, so the bound is read from the file.
     """
-    gcode = _slice(_two_colours(tmp_path), tmp_path, _ORCA, {"brim_width": f"{asked:g}"})
+    gcode = _slice(_two_colors(tmp_path), tmp_path, _ORCA, {"brim_width": f"{asked:g}"})
     xs, ys, (x0, y0, x1, y1) = _brim(gcode)
     assert xs, "the file draws no brim"
     brim = (min(xs), min(ys), max(xs), max(ys))

@@ -11,12 +11,15 @@ finishes the update without anyone running a command:
   (:func:`kiln.cli.bridge_commands.cycle_running_bridge`).
 
 Never during a print.  While this process is watching a print
-(:func:`kiln.watch_state.printers_watched_here`), its restart waits and
-happens with the first reply after the watching ends.  The bridge waits for
-that too, and also while a print Kiln started on this computer has not been
-seen ending in Kiln's print records (:func:`open_prints`), because the bridge
-may be the one watching it.  A bridge found behind the Kiln on disk is caught
-up when the MCP server starts and on later replies, once nothing is printing.
+(:func:`kiln.watch_state.printers_watched_here`), or any printer it knows is
+in a job, whoever started it (:func:`printers_in_a_job`, the check the
+sibling-server cleanup makes), its restart waits and happens with a reply
+after the printing ends.  A printer that cannot be read holds the restart
+too, and the reply names it.  The bridge waits for all of that, and also
+while a print Kiln started on this computer has not been seen ending in
+Kiln's print records (:func:`open_prints`).  A bridge found behind the Kiln
+on disk is caught up when the MCP server starts and on later replies, once
+nothing is printing.
 
 Nothing restarts on the shared hosted server, which is nobody's install, or
 in a process other than the MCP server an AI app started (the bridge, the
@@ -51,6 +54,8 @@ _OPEN_ESTIMATE_SLACK = 1.5
 _OPEN_GRACE_S = 2 * 3600
 #: How often a reply looks again at a bridge left waiting for a print.
 _BRIDGE_RECHECK_S = 60.0
+#: How often a reply asks the printers again while one of them holds a restart.
+_PRINTERS_RECHECK_S = 60.0
 
 #: How a bridge restart came out (:func:`restart_bridge`).
 NOT_RUNNING = "not_running"
@@ -77,6 +82,8 @@ _failed: str | None = None
 #: When a reply last looked at a bridge left waiting, and whether one is.
 _bridge_waiting = False
 _bridge_checked_at = 0.0
+#: When the printers last held a restart (one in a job, or not readable).
+_printers_held_at = 0.0
 
 
 def mark_serving() -> None:
@@ -97,6 +104,46 @@ def watched_prints() -> list[str]:
     from kiln.watch_state import printers_watched_here
 
     return printers_watched_here()
+
+
+def printers_in_a_job() -> tuple[list[str], list[str]]:
+    """``(in a job, not readable)``: every printer this process knows that is
+    printing, paused or otherwise in a job now, whoever started it, asked one
+    by one (:func:`kiln.serve_siblings.printing_now`), and those it could not
+    read.  A printer list that cannot be read is one entry in the second."""
+    from kiln.serve_siblings import printing_now
+
+    found = printing_now()
+    unread = [str(n) for n in found.get("unknown_names") or []]
+    if found.get("unknown") and not unread:
+        unread = ["Kiln's printers"]
+    return [str(n) for n in found.get("active_names") or []], unread
+
+
+def _holding() -> tuple[list[str], list[str]]:
+    """What holds a restart now: ``(printing, not readable)``, the prints
+    this process watches first."""
+    global _printers_held_at  # noqa: PLW0603
+    watching = watched_prints()
+    printing, unread = printers_in_a_job()
+    if unread or any(p not in watching for p in printing):
+        _printers_held_at = time.monotonic()
+    return watching + [p for p in printing if p not in watching], unread
+
+
+def _waiting_words(version: str, printing: list[str], unread: list[str], who: str) -> str:
+    """The reply's sentence for a restart that waits for the printers."""
+    if printing:
+        return (
+            f"Kiln is updated to {version}. A print is running on {', '.join(printing)}, so "
+            f"{who} will restart after it finishes, the next time Kiln is used; that takes "
+            "a few seconds."
+        )
+    return (
+        f"Kiln is updated to {version}. Kiln could not check that {', '.join(unread)} is not "
+        f"printing, so {who} will restart once it can, the next time Kiln is used. To finish "
+        "sooner, restart Kiln yourself at a moment nothing is printing."
+    )
 
 
 def open_prints(now: float | None = None) -> list[str]:
@@ -160,12 +207,15 @@ def _bridge_behind(installed: str, *, strict: bool) -> bool:
     return is_newer(installed, running)
 
 
-def restart_bridge(installed: str, *, strict: bool) -> str:
+def restart_bridge(
+    installed: str, *, strict: bool, holding: tuple[list[str], list[str]] | None = None,
+) -> str:
     """Restart a running bridge onto *installed* unless something is printing.
 
-    Returns :data:`RESTARTED`, :data:`WAITING` (a print is running or open),
-    :data:`CURRENT`, :data:`NOT_RUNNING` or :data:`FAILED`.  *strict*: see
-    :func:`_bridge_behind`.  Never raises.
+    Returns :data:`RESTARTED`, :data:`WAITING` (a print is running or open,
+    or a printer could not be read), :data:`CURRENT`, :data:`NOT_RUNNING` or
+    :data:`FAILED`.  *strict*: see :func:`_bridge_behind`.  *holding* is what
+    :func:`_holding` just answered, when the caller asked.  Never raises.
     """
     global _bridge_waiting  # noqa: PLW0603
     if _hosted() or not installed:
@@ -182,7 +232,8 @@ def restart_bridge(installed: str, *, strict: bool) -> str:
                 return NOT_RUNNING
             if not _bridge_behind(installed, strict=strict):
                 return CURRENT
-            if watched_prints() or open_prints():
+            printing, unread = holding if holding is not None else _holding()
+            if printing or unread or open_prints():
                 _bridge_waiting = True
                 return WAITING
             from kiln.cli.bridge_commands import cycle_running_bridge
@@ -248,23 +299,19 @@ def after_update(result: dict[str, Any]) -> dict[str, Any]:
         return result
     global _owed  # noqa: PLW0603
     out = dict(result)
-    watching = watched_prints()
-    bridge = restart_bridge(version, strict=False)
-    if watching and _can_restart_self():
+    printing, unread = _holding()
+    bridge = restart_bridge(version, strict=False, holding=(printing, unread))
+    if (printing or unread) and _can_restart_self():
         with _lock:
             _owed = {"version": version}
         who = "Kiln and its bridge on this computer" if bridge == WAITING else "Kiln"
         out.update(
             restart="after_print",
             restart_required=False,
-            message=(
-                f"Kiln is updated to {version}. A print is running on {', '.join(watching)}, so "
-                f"{who} will restart after it finishes, the next time Kiln is used; that takes "
-                "a few seconds."
-            ),
+            message=_waiting_words(version, printing, unread, who),
         )
         return out
-    if not watching and _can_restart_self():
+    if _can_restart_self():
         _restart_self(version)
         along = ", along with its bridge on this computer" if bridge == RESTARTED else ""
         out.update(
@@ -289,17 +336,19 @@ def finish_on_disk(version: str) -> str:
     """Restart this process onto *version*, already on disk.
 
     For a Kiln the servers require that was updated but not restarted.
-    Returns ``"now"`` (scheduled), ``"after_print"`` (owed until the print
-    this process watches ends) or ``""`` when it cannot restart itself.
+    Returns ``"now"`` (scheduled), ``"after_print"`` (owed until no printer
+    is printing and every printer can be read) or ``""`` when it cannot
+    restart itself.
     """
     global _owed  # noqa: PLW0603
     if not version or not _can_restart_self():
         return ""
-    if watched_prints():
+    printing, unread = _holding()
+    if printing or unread:
         with _lock:
             _owed = {"version": version}
         return "after_print"
-    restart_bridge(version, strict=False)
+    restart_bridge(version, strict=False, holding=(printing, unread))
     _restart_self(version)
     return "now"
 
@@ -336,6 +385,11 @@ def _at_reply(inner: Any, ctx: Any, name: str | None) -> None:
         if owed is not None:
             if watched_prints():
                 return
+            if time.monotonic() - _printers_held_at < _PRINTERS_RECHECK_S:
+                return
+            printing, unread = _holding()
+            if printing or unread:
+                return
             version = owed["version"]
             if not _can_restart_self():
                 said = f"Kiln is updated to {version}. {_BY_HAND}"
@@ -343,7 +397,7 @@ def _at_reply(inner: Any, ctx: Any, name: str | None) -> None:
                     with _lock:
                         _owed = None
                 return
-            bridge = restart_bridge(version, strict=False)
+            bridge = restart_bridge(version, strict=False, holding=(printing, unread))
             along = ", along with its bridge on this computer" if bridge == RESTARTED else ""
             said = (
                 f"The print has finished, so Kiln is restarting now to finish updating to "
@@ -393,9 +447,10 @@ def install(mcp: Any) -> bool:
 
 
 def _reset_for_tests() -> None:
-    global _serving, _owed, _failed, _bridge_waiting, _bridge_checked_at  # noqa: PLW0603
+    global _serving, _owed, _failed, _bridge_waiting, _bridge_checked_at, _printers_held_at  # noqa: PLW0603
     _serving = False
     _owed = None
     _failed = None
     _bridge_waiting = False
     _bridge_checked_at = 0.0
+    _printers_held_at = 0.0

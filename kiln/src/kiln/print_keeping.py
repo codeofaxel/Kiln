@@ -3,7 +3,7 @@
 One value per print, one of three:
 
 * ``kept`` -- the print joins the design's history on this computer and,
-  for a signed-in person, on their Kiln account (today's behaviour).
+  for a signed-in person, on their Kiln account (today's behavior).
 * ``local`` -- the person chose "this computer only" for their account.  The
   print's record and what Kiln learns from it stay on this computer; nothing
   about it is sent to the account or to Kiln's servers, and it is never

@@ -159,7 +159,7 @@ def _no_temperature_block(monkeypatch):
     monkeypatch.setattr("kiln.plugins.slicer_tools._material_temp_block", lambda *_a, **_k: None)
 
 
-#: The bed this scenario uses.  A printer's bed is its catalogue
+#: The bed this scenario uses.  A printer's bed is its catalog
 #: record, which public CI does not hold, so the scenario states it where
 #: every bed read starts (bed_fit's own table of stated volumes) rather than
 #: leaning on whichever record this process happens to hold.  The MK4's
@@ -314,7 +314,7 @@ def _plate_3mf(gcode: str, path: Path) -> str:
 
 
 class TestTheCheckBeforeAPrint:
-    """Not loosened by a millimetre: the file is refused with the same code,
+    """Not loosened by a millimeter: the file is refused with the same code,
     and the words name what prints past the edge."""
 
     def test_a_skirt_past_the_edge_is_named_not_rescale_or_split(self, tmp_path: Path) -> None:
@@ -346,7 +346,7 @@ class TestTheCheckBeforeAPrint:
         blocked, code, message, _detail = _fit_verdict(_gcode(tmp_path / "job.gcode"), _MK4)
         assert blocked is True and code == "EXCEEDS_BED" and "the skirt" in message
 
-    def test_the_upload_door_does_not_tell_a_part_that_fits_to_recentre(self, tmp_path: Path, monkeypatch) -> None:
+    def test_the_upload_door_does_not_tell_a_part_that_fits_to_recenter(self, tmp_path: Path, monkeypatch) -> None:
         import kiln.server as srv
 
         gcode = _gcode(tmp_path / "job.gcode")

@@ -105,7 +105,7 @@ def _machine_unhomed_policy(config: dict[str, Any]) -> tuple[str, str] | None:
 
 
 def fill_from_klipper_config(facts: MotionFacts, config: dict[str, Any] | None) -> MotionFacts:
-    """The catalogue row with its null cells settled by this machine's own config."""
+    """The catalog row with its null cells settled by this machine's own config."""
     if not isinstance(config, dict) or not facts.needs_machine_fill():
         return facts
     updates: dict[str, Any] = {}
@@ -182,7 +182,7 @@ def _marlin_z_home_method(report: Any, facts: MotionFacts) -> tuple[str, str] | 
 
 
 def fill_from_marlin_report(facts: MotionFacts, report: Any) -> MotionFacts:
-    """The catalogue row with its null cells settled by this Marlin unit's reports."""
+    """The catalog row with its null cells settled by this Marlin unit's reports."""
     if report is None or not facts.needs_machine_fill():
         return facts
     updates: dict[str, Any] = {}

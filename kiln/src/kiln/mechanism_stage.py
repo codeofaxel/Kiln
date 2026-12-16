@@ -4,7 +4,7 @@ Composing an assembly whose record declares a mechanism asks Kiln's servers to
 play it (:mod:`kiln._pro_mechanism_bridge`); the block that comes back is kept
 beside the composed file as ``<file>.mechanism.json`` so the stage can play
 the whole assembly: every part's transform at each driver pose over one
-period, each slide's stroke and dead centres, and whether any two parts meet
+period, each slide's stroke and dead centers, and whether any two parts meet
 anywhere in the cycle.  Block coordinates are in the composed file's own
 frame; a stage turns a frame's translation and the clash points exactly as it
 turns the file's vertices.  The note names the file's bytes, so a note left
@@ -78,17 +78,21 @@ def block_from_note(raw: bytes, sha256_hex: str) -> dict[str, Any] | None:
         return None
 
 
-def record(file_path: str, block: dict[str, Any]) -> str | None:
+def record(file_path: str, block: dict[str, Any], *, stated: str | None = None) -> str | None:
     """Write the mechanism note beside *file_path*.  Returns its path, or
-    ``None`` when it could not be written.  Never raises: a composed file
-    is never lost for the sake of its note."""
+    ``None`` when it could not be written.  *stated* marks a note written
+    from an assembly record's own statement (:func:`stated_by`).  Never
+    raises: a composed file is never lost for the sake of its note."""
     try:
         identity = _identity(file_path)
         if identity is None or not isinstance(block, dict) or block.get("kind") != KIND:
             return None
         note = note_path_for(file_path)
         with open(note, "w", encoding="utf-8") as fh:
-            json.dump({"schema": SCHEMA_VERSION, "file": identity, "mechanism": block}, fh)
+            body = {"schema": SCHEMA_VERSION, "file": identity, "mechanism": block}
+            if stated:
+                body["stated"] = stated
+            json.dump(body, fh)
         return note
     except Exception:  # noqa: BLE001
         logger.debug("mechanism note not written for %s", file_path, exc_info=True)
@@ -111,6 +115,77 @@ def block_for(file_path: str) -> dict[str, Any] | None:
         block = body.get("mechanism")
         return _as_kept(block) if isinstance(block, dict) and block.get("kind") == KIND else None
     except Exception:  # noqa: BLE001 -- no note reads as no mechanism
+        return None
+
+
+def _bound(file_path: str) -> dict[str, Any] | None:
+    """The body of the note bound to *file_path*'s present bytes, or ``None``."""
+    try:
+        path = note_path_for(file_path)
+        if os.path.getsize(path) > _MAX_NOTE_BYTES:
+            return None
+        with open(path, encoding="utf-8") as fh:
+            body = json.load(fh)
+        if not isinstance(body, dict) or body.get("file") != _identity(file_path):
+            return None
+        return body
+    except Exception:  # noqa: BLE001 -- no note reads as none
+        return None
+
+
+def stated_by(file_path: str) -> tuple[bool, str | None]:
+    """``(there, stated)`` for the note bound to *file_path*'s present bytes:
+    whether there is one, and the mark of the record statement it was written
+    from (``None`` for a note written any other way).  Never raises."""
+    body = _bound(file_path)
+    if body is None:
+        return False, None
+    mark = body.get("stated")
+    return True, (mark if isinstance(mark, str) else None)
+
+
+#: How far two recorded poses may differ and still be the same pose.
+_SAME_POSE = 1e-6
+
+
+def _moved_alike(a: Any, b: Any) -> bool:
+    """Whether two parts of a note are moved as one: both stay, or both move
+    through the same recorded poses.  Two that move with no poses to compare
+    are not shown to differ."""
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return True
+    if bool(a.get("moves")) != bool(b.get("moves")):
+        return False
+    fa, fb = a.get("frames"), b.get("frames")
+    if not isinstance(fa, list) or not isinstance(fb, list):
+        return True
+    if len(fa) != len(fb):
+        return False
+    try:
+        return all(len(pa) == len(pb) and all(abs(float(x) - float(y)) <= _SAME_POSE for x, y in zip(pa, pb, strict=True))
+                   for pa, pb in zip(fa, fb, strict=True))
+    except (TypeError, ValueError):
+        return True
+
+
+def moved_apart(file_path: str, groups: Any) -> tuple[str, str] | None:
+    """Two parts of one of *groups* (sets of part names) that the note bound
+    to *file_path*'s present bytes moves differently: one moves while the
+    other stays, or their recorded poses differ.  ``None`` when there are no
+    such two, and with no note.  Never raises."""
+    try:
+        body = _bound(file_path)
+        block = body.get("mechanism") if body else None
+        parts = block.get("parts") if isinstance(block, dict) else None
+        if not isinstance(parts, dict):
+            return None
+        for group in groups:
+            named = [name for name in sorted(group) if name in parts]
+            for other in named[1:]:
+                if not _moved_alike(parts[named[0]], parts[other]):
+                    return named[0], other
+        return None
+    except Exception:  # noqa: BLE001 -- a note that cannot be read shows nothing
         return None
 
 

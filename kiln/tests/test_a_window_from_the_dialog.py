@@ -272,7 +272,7 @@ class TestTheDialog:
 
             _validate_elicitation_schema(schema)
 
-    def test_where_a_window_cannot_be_honoured_none_is_offered(self, monkeypatch):
+    def test_where_a_window_cannot_be_honored_none_is_offered(self, monkeypatch):
         """The hosted server keeps no windows.  A dialog that offered one
         there would be a choice that silently shrinks to one print."""
         monkeypatch.setenv("KILN_HOSTED_MULTITENANT", "1")
@@ -491,7 +491,7 @@ class TestATypedLength:
         ("2d", "at most 24 hours"),
         ("0m", "longer than nothing"),
     ])
-    def test_a_length_kiln_cannot_honour_is_told_in_the_moment_and_the_yes_stands(self, typed, words, audits):
+    def test_a_length_kiln_cannot_honor_is_told_in_the_moment_and_the_yes_stands(self, typed, words, audits):
         """The person said yes to THIS print unambiguously; the window part
         failed.  The print goes ahead, no window exists, and the result
         line says so with what to type next time — not the next dialog."""
@@ -567,7 +567,7 @@ class TestEveryPrinter:
                 _Host(CHOICE_THIS_PRINT, typed="3h", where=WHERE_EVERY_PRINTER))
         assert consent_windows.covering("workshop").scope == consent_windows.SCOPE_FLEET
 
-    def test_below_the_fleet_tier_every_printer_is_not_on_the_form_and_not_honoured(self, audits):
+    def test_below_the_fleet_tier_every_printer_is_not_on_the_form_and_not_honored(self, audits):
         """A host that sends it anyway is off the form: not a yes to anything."""
         _, granted = _obtain(
             "start_print", {"file_name": "jar.stl", "printer_name": "garage"},
@@ -724,7 +724,7 @@ class TestTheHostedStore:
         monkeypatch.setenv("KILN_HOSTED_MULTITENANT", "1")
         try:
             import kiln.licensing as lic
-        except ImportError:  # a plain install has no licence module, and reads as free already
+        except ImportError:  # a plain install has no license module, and reads as free already
             lic = None
         if lic is not None:
             monkeypatch.setattr(lic, "get_tier", lambda: "free", raising=False)

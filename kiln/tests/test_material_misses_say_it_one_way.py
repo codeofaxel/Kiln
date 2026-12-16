@@ -82,7 +82,7 @@ def test_both_substitution_doors_say_whether_asking_again_may_help_and_how_many_
         assert reply["count"] == len(reply["substitutes"]), reply
 
 
-def test_a_family_member_the_catalogue_spells_two_ways_is_listed_once():
+def test_a_family_member_the_catalog_spells_two_ways_is_listed_once():
     from kiln._pro_substitution_bridge import basic_substitutes
     from kiln.catalog_keys import same_material_spelling
     from kiln.design_intelligence import list_public_material_profiles

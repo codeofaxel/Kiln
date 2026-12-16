@@ -274,7 +274,7 @@ def test_no_session_is_no_host_not_unknown():
 )
 def test_the_host_is_named_the_way_a_person_names_it(client, person):
     """For the words a person reads ("Claude asked from your Mac"): an app
-    they would recognise, or nothing — never a guess."""
+    they would recognize, or nothing — never a guess."""
     from kiln.mcp_compat import client_info
 
     params = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": client}
@@ -398,7 +398,7 @@ def test_a_real_connection_records_the_host_it_names(pipeline, monkeypatch):
     from kiln import server
 
     # This suite may itself run under Claude Code; its marker must not
-    # colour a host that is not asking as Claude Code.
+    # color a host that is not asking as Claude Code.
     for var in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "ANTHROPIC_MODEL"):
         monkeypatch.delenv(var, raising=False)
     tools = server.mcp._tool_manager._tools

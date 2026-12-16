@@ -217,7 +217,9 @@ def check_fusion(
         bodies, solid_of = _pieces(mesh)
     except Exception as exc:  # noqa: BLE001
         return {"checked": False, "reason": f"mesh could not be loaded: {_plain_words.said(exc)}", **_plain_words.detail_field(exc)}
-    return _judge(bodies, solid_of, expect_single_body=expect_single_body, max_pairs=max_pairs)
+    return _scoped_for_a_kit(
+        _judge(bodies, solid_of, expect_single_body=expect_single_body, max_pairs=max_pairs), mesh_path,
+    )
 
 
 def floating_pieces(triangles: Any) -> list[int]:
@@ -237,6 +239,34 @@ def floating_pieces(triangles: Any) -> list[int]:
     return sorted(
         i - 1 for f in report["findings"] if f["relation"] == "floating" for i in f["bodies"]
     )
+
+
+def kit_floating_said(count: int) -> str:
+    """What is said of *count* pieces of a kit, shown put together, standing
+    above the bed: they are pieces printed on their own."""
+    if count == 1:
+        return ("As this file stands, put together, 1 piece floats above the bed: it is a separate piece "
+                "of the kit, printed on its own.")
+    return (f"As this file stands, put together, {count} pieces float above the bed: they are separate "
+            "pieces of the kit, each printed on its own.")
+
+
+def _scoped_for_a_kit(report: dict[str, Any], mesh_path: str) -> dict[str, Any]:
+    """*report*, with each floating finding said as a kit's, when the file's
+    own note says it shows a kit put together
+    (:func:`kiln.assembly_stage.put_together`)."""
+    try:
+        from kiln.assembly_stage import put_together
+
+        if put_together(mesh_path) is None:
+            return report
+    except Exception:  # noqa: BLE001 -- a file with no readable note is one print
+        return report
+    for finding in report.get("findings") or []:
+        if finding.get("relation") == "floating":
+            finding["message"] = kit_floating_said(len(finding.get("bodies") or []) or 1)
+    report["put_together"] = True
+    return report
 
 
 def judge_reading(triangles: Any, reading: Any, *, clearances: bool = False) -> dict[str, Any]:
@@ -1088,7 +1118,7 @@ def attach_fusion_report(
 # of parts and fails on an overlap, so the table states both, per pair.
 
 #: Pairs measured, nearest first by bounding-box distance: every part of a
-#: mechanism sees its neighbours, and a plate of many parts stays bounded.
+#: mechanism sees its neighbors, and a plate of many parts stays bounded.
 _PAIR_TABLE_MAX_PAIRS = 24
 #: A mesh with more pieces than this is not tabled (a lattice of cells is not
 #: a mechanism, and the pairs grow with the square).
@@ -1172,7 +1202,7 @@ def measure_body_pairs(mesh_path: str, *, max_pairs: int = _PAIR_TABLE_MAX_PAIRS
     (``gap_mm``) and, where they overlap, the volume they share
     (``overlap_mm3``; such a pair prints fused, so its gap is 0).  Bodies are
     numbered as :func:`check_fusion` numbers them, so a finding's "bodies 2
-    and 3" is the table's pair ``[2, 3]``, and each body's centre, box and
+    and 3" is the table's pair ``[2, 3]``, and each body's center, box and
     volume say which part it is.  The inner wall of a hollow part is not a
     body here.  Numbers are in the file's units, like the rest of the
     reading.

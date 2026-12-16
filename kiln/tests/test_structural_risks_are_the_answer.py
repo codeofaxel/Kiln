@@ -90,7 +90,7 @@ def knob(tmp_path) -> str:
 
 @pytest.fixture()
 def donut(tmp_path) -> str:
-    """Blender's donut, in millimetres: 8 pieces, one critical risk."""
+    """Blender's donut, in millimeters: 8 pieces, one critical risk."""
     return str(rx.stage("donut_mm.stl", tmp_path / "donut"))
 
 

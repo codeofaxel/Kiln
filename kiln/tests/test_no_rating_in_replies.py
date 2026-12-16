@@ -316,16 +316,16 @@ def test_the_generation_record_carries_no_tally():
     from kiln.original_design import OriginalDesignGeneration, OriginalDesignGenerationAttempt
 
     attempt = OriginalDesignGenerationAttempt(
-        attempt_number=1, prompt_used="a desk part", provider="gemini", status="audited",
+        attempt_number=1, prompt_used="a desk part", provider="meshy", status="audited",
         ready_for_print=True, readiness_score=94, readiness_grade="A",
         audit={"ready_for_print": True, "readiness_reasons": []},
     )
     record = OriginalDesignGeneration(
-        requirements_text="a desk part", provider_requested="auto", provider_used="gemini",
+        requirements_text="a desk part", provider_requested="auto", provider_used="meshy",
         provider_selection_reason="", material=None, printer_model=None, style=None,
         max_attempts=1, attempts_made=1, ready_for_print=True, best_attempt_number=1,
         best_readiness_score=94, best_readiness_grade="A", best_result_path=None,
-        summary="Best of 1 attempt(s), via gemini.", next_actions=[], design_requirements={},
+        summary="Best of 1 attempt(s), via meshy.", next_actions=[], design_requirements={},
         initial_prompt={}, attempts=[attempt],
     )
 

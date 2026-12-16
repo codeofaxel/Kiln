@@ -42,7 +42,7 @@ RTSP_JPEG = b"\xff\xd8\xff\xdb" + b"\x11" * 400 + b"\xff\xd9"
 
 
 def _png() -> bytes:
-    """A real 1x1 grey PNG."""
+    """A real 1x1 gray PNG."""
 
     def chunk(kind: bytes, data: bytes) -> bytes:
         body = kind + data

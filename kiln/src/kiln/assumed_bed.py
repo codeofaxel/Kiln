@@ -56,11 +56,11 @@ def _mm(volume: Sequence[float] | None) -> str:
 
 
 def _display(printer: str | None) -> str:
-    """A model's catalogue name, else the name as given."""
+    """A model's catalog name, else the name as given."""
     try:
-        from kiln.printers.bed_fit import catalogue_printer_id, get_printer_display_name
+        from kiln.printers.bed_fit import catalog_printer_id, get_printer_display_name
 
-        return get_printer_display_name(catalogue_printer_id(printer) or "") or str(printer)
+        return get_printer_display_name(catalog_printer_id(printer) or "") or str(printer)
     except Exception:  # noqa: BLE001
         return str(printer)
 
@@ -494,7 +494,7 @@ def plate_for_door(
 
 
 def printer_fields(bed: AssumedBed) -> dict[str, Any]:
-    """The catalogue fields a door adds when the bed is a printer's own:
+    """The catalog fields a door adds when the bed is a printer's own:
     ``bed_size_source``, ``bed_size_model_id`` and ``bed_dims_mm``; ``{}``
     otherwise."""
     if bed.source not in (PRINTER, NAMED_MODEL) or not bed.printer or bed.volume is None:

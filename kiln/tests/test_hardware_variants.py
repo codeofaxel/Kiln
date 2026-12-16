@@ -42,14 +42,14 @@ def local_store(monkeypatch):
 
 
 # The session fixture's synthetic printer with one curated variant
-# (``tests/fixtures/printer_catalogue_test.json``).  The real rows, and the
-# real variants with their preconditions, are kiln-pro's catalogue and are
-# pinned there (``tests/test_printer_catalogue.py``,
-# ``tests/test_printer_catalogue_numbers.py``); what is tested here is the
+# (``tests/fixtures/printer_catalog_test.json``).  The real rows, and the
+# real variants with their preconditions, are kiln-pro's catalog and are
+# pinned there (``tests/test_printer_catalog.py``,
+# ``tests/test_printer_catalog_numbers.py``); what is tested here is the
 # resolution, which needs a row with a variant in it.
 _PRINTER = "kilntest_variants"
 _VARIANT = "allmetal_kit_reflashed"
-#: A separately catalogued prefix relative of ``_PRINTER`` with no variant.
+#: A separately cataloged prefix relative of ``_PRINTER`` with no variant.
 _SIBLING = "kilntest_variants_se"
 
 
@@ -172,7 +172,7 @@ class TestAnUndeclaredMachineGetsTheConservativeNumber:
             assert got.max_hotend_temp == floor <= sp._cache[_PRINTER].max_hotend_temp
 
         # A relative that IS separately curated keeps its own numbers and is
-        # likewise untouched by the neighbour's declaration.
+        # likewise untouched by the neighbor's declaration.
         sibling = sp.get_profile(_SIBLING)
         assert sibling.id == _SIBLING
         assert sibling.variant is None
@@ -231,7 +231,7 @@ class TestTheOldFilenameStillLoads:
         sp.select_printer_variant(_PRINTER, _VARIANT)
 
         assert sp._LOCAL_OVERRIDE_FILE.exists()
-        # The legacy file is left alone; saving is not a licence to delete.
+        # The legacy file is left alone; saving is not a license to delete.
         assert sp._LEGACY_OVERRIDE_FILE.exists()
         written = json.loads(sp._LOCAL_OVERRIDE_FILE.read_text(encoding="utf-8"))
         assert written[sp._VARIANT_SELECTION_KEY][_PRINTER] == _VARIANT
@@ -282,7 +282,7 @@ class TestNothingCanExceedTheCuratedVariant:
         assert got.max_volumetric_flow == base.max_volumetric_flow
         assert got.max_feedrate == base.max_feedrate
 
-    def test_tightening_below_a_variant_is_still_honoured(self, local_store):
+    def test_tightening_below_a_variant_is_still_honored(self, local_store):
         sp.select_printer_variant(_PRINTER, _VARIANT)
         sp.add_community_profile(_PRINTER, self._override(max_hotend_temp=205.0), confirmed=True)
         assert sp.get_profile(_PRINTER).max_hotend_temp == 205.0

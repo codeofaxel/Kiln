@@ -21,7 +21,7 @@ Pinned here, against the real adapter classes rather than a list:
 Reads of a second machine are gated on purpose: what it holds
 and how it is set show on its own screen, and reading them through Kiln is
 the fleet experience the fleet tier sells.  Only identity (to register it),
-catalogue facts and Kiln's own plumbing stay outside the rule.
+catalog facts and Kiln's own plumbing stay outside the rule.
 """
 
 from __future__ import annotations
@@ -124,7 +124,7 @@ def test_a_command_nobody_named_is_gated_by_default():
 
 
 # ---------------------------------------------------------------------------
-# The behaviour, on the real classes
+# The behavior, on the real classes
 # ---------------------------------------------------------------------------
 
 
@@ -244,7 +244,7 @@ def test_the_refusal_says_what_still_works_for_that_kind_of_command(action, says
 def test_setting_up_a_second_printer_still_reads_its_id_and_its_camera(another_machine_is_driven):
     """Registering is free at every tier, including while Kiln drives another
     machine.  Every setup door reads the new printer's own id (so a printer
-    that moves is recognised) and asks whether its camera answers; both used
+    that moves is recognized) and asks whether its camera answers; both used
     to be refused here, so the id was lost without a word and the camera line
     said the handshake "failed unexpectedly".  The camera check a person asks
     for later is a look at the machine, and stays refused."""

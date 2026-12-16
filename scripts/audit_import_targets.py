@@ -199,10 +199,6 @@ KNOWN_IN_PROCESS: frozenset[tuple[str, str, str]] = frozenset({
     ('kiln/src/kiln/printability.py', '_analysis_runner', 'kiln_pro.bridge.pro_features.run_mesh_analysis'),
     ('kiln/src/kiln/printability.py', '_analyze_printability_here', 'kiln_pro.bridge'),
     ('kiln/src/kiln/printability.py', '_analyze_printability_here', 'kiln_pro.bridge.pro_features.printability_overlay'),
-    ('kiln/src/kiln/printability.py', '_material_physics_from_overlay', 'kiln_pro.bridge'),
-    ('kiln/src/kiln/printability.py', '_material_physics_from_overlay', 'kiln_pro.bridge.pro_features.printability_overlay'),
-    ('kiln/src/kiln/printability.py', '_material_wall_floor', 'kiln_pro.bridge'),
-    ('kiln/src/kiln/printability.py', '_material_wall_floor', 'kiln_pro.bridge.pro_features.printability_overlay'),
     ('kiln/src/kiln/printability.py', '_tell_whoever_runs_this_machine', 'kiln_pro.bridge'),
     ('kiln/src/kiln/printability.py', '_tell_whoever_runs_this_machine', 'kiln_pro.bridge.pro_features.ops_alert'),
     ('kiln/src/kiln/printer_intelligence.py', '_overlay_for_caller', 'kiln_pro.data_overlays'),
@@ -596,7 +592,7 @@ def _judge_import(
                 if in_public and not guarded:
                     return [Finding("needs_private", shown, line, target, name, guarded)]
                 # Guarded, or in a test: the private package may set the name
-                # on the public module at runtime (it does, for the licence
+                # on the public module at runtime (it does, for the license
                 # manager), which no reading of public source can see.
                 unjudged.add(f"{target}.{name}")
         return []

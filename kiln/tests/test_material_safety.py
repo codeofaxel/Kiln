@@ -166,13 +166,13 @@ class TestABasicCheck:
     def test_a_basic_pair_says_only_what_the_nozzle_ranges_show(self, monkeypatch):
         _served(monkeypatch, _SIGNED_OUT)
         pairs = {(p["material_a"], p["material_b"]): p["warning"]
-                 for p in check_material_compatibility(["TPU", "PC", "PLA GREY"])["pairs"]}
+                 for p in check_material_compatibility(["TPU", "PC", "PLA GRAY"])["pairs"]}
         assert pairs[("TPU", "PC")].startswith("These two can't share one nozzle temperature")
-        assert pairs[("TPU", "PLA GREY")].startswith("Kiln's nozzle temperature table has no range for PLA GREY,")
+        assert pairs[("TPU", "PLA GRAY")].startswith("Kiln's nozzle temperature table has no range for PLA GRAY,")
 
     def test_one_material_in_every_slot_is_not_a_precaution(self, monkeypatch):
         """Four slots of PLA: one material shares its own temperature and
-        bonds to itself, so the check is ok; the purge between colours is a
+        bonds to itself, so the check is ok; the purge between colors is a
         slicer's default for a change of filament."""
         _served(monkeypatch, _SIGNED_OUT)
         result = check_material_compatibility(["PLA", "PLA", "PLA", "PLA"])
@@ -182,7 +182,7 @@ class TestABasicCheck:
         assert pair["level"] == "ok" and pair["purge_volume_mm3"] == 280
         assert pair["warning"] == (
             "Both are PLA: one material shares its own nozzle temperature and bonds to itself. "
-            "The purge between its colours was not judged."
+            "The purge between its colors was not judged."
         )
         assert {v for row in result["purge_matrix"] for v in row} == {0.0, 280.0}
 
@@ -201,8 +201,8 @@ class TestABasicCheck:
             "PETG-CF requires a hardened/wear-resistant nozzle (not standard brass)."
         ]
 
-    def test_a_catalogue_id_gets_the_hardened_nozzle_line_like_its_name(self, monkeypatch):
-        """The composer is handed catalogue ids as well as names: ``wood_pla``
+    def test_a_catalog_id_gets_the_hardened_nozzle_line_like_its_name(self, monkeypatch):
+        """The composer is handed catalog ids as well as names: ``wood_pla``
         is warned about exactly as ``WOOD-PLA`` is, signed in or not."""
         served = {"success": True, "names": ["WOOD_PLA", "PLA"],
                   "pairs": [[0, 0, {"known": True, "level": "ok", "warning": None, "mitigations": [],
@@ -258,7 +258,7 @@ class TestABasicCheck:
         assert result["basic"] is True and result["why"] == "signed_out"
         assert "Kiln can't check what hardware this material needs right now because" in result["caution"]
         assert "pair" not in result["caution"]
-        assert ("a slicer's default purge between its colours" in result["caution"]) is (len(materials) > 1)
+        assert ("a slicer's default purge between its colors" in result["caution"]) is (len(materials) > 1)
         assert result["caution"].endswith("Sign in and compose again (a free account is enough).")
 
 
@@ -272,7 +272,7 @@ class TestTheFlushMatrix:
         ]
 
     def test_without_an_answer_different_materials_get_the_conservative_purge(self, monkeypatch):
-        """Two materials get the conservative purge; two colours of one
+        """Two materials get the conservative purge; two colors of one
         material get a slicer's default for a change of filament."""
         _served(monkeypatch, _SIGNED_OUT)
         assert build_bambu_flush_matrix(["PLA", "PETG", "PLA"], n_slots=3) == "0 800 280 800 0 800 280 800 0"
@@ -302,7 +302,7 @@ def test_the_pair_and_process_tables_are_not_in_this_package():
 class TestAbrasiveFilament:
     """Filled-filament detection and the free nozzle-wear floor.
 
-    Coverage: the name rule's hits for filled grades, colourway names that
+    Coverage: the name rule's hits for filled grades, colorway names that
     must not trip it, and the floor's honesty about what it cannot establish.
     """
 
@@ -324,10 +324,10 @@ class TestAbrasiveFilament:
             "Metal Filled PLA",
             "PLA Carbon Fiber",
             "Glass Fiber Nylon",
-            "glass-fibre PA",
-            "Carbon Fibre PETG",
+            "glass-fibre PA",  # spelling-ok: typed name
+            "Carbon Fibre PETG",  # spelling-ok: typed name
             "CPE Carbon",          # a maker's carbon-filled grade, named for its filler alone
-            "Carbon Black PLA-CF",  # a black carbon-fibre grade is still carbon fibre
+            "Carbon Black PLA-CF",  # a black carbon-fiber grade is still carbon fiber
             "Glass-filled PETG",
             "Bronze-fill PLA",
             "timber-fill PLA",
@@ -338,7 +338,7 @@ class TestAbrasiveFilament:
             "Glow-in-the-dark PETG",
             "Magnetic PLA",
             "PLA filled with bamboo",
-            "wood_pla",            # catalogue ids: an underscore is a word break
+            "wood_pla",            # catalog ids: an underscore is a word break
             "carbon_fiber_petg",
             "glow_pla",
             "pla_metal",
@@ -354,11 +354,11 @@ class TestAbrasiveFilament:
             "PLA", "PETG", "ABS", "ASA", "TPU", "TPE", "PVA", "HIPS",
             "PA", "PC", "PLA+", "PLA-HF", "NYLON",
             "Polycarbonate",   # contains "carbon" — must not read as filled
-            "Copper PLA",      # a colourway, not a filler
+            "Copper PLA",      # a colorway, not a filler
             "Bronze PETG",
             "Sea Glass PLA",
             "Redwood PLA",
-            "Timber Brown PLA",          # a colourway named for wood, not a filler
+            "Timber Brown PLA",          # a colorway named for wood, not a filler
             "Hemp Beige PETG",
             "PLA Basic Refill",          # a refill spool, not a filler
             "PETG Refill",

@@ -247,7 +247,7 @@ class _GcodeValidationToolsPlugin:
                 all_events = _srv._get_event_bus().recent_events(limit=200)
                 job_events = [e.to_dict() for e in all_events if e.data.get("job_id") == target_job.id]
 
-                # Analyse quality indicators
+                # Analyze quality indicators
                 issues: list[str] = []
                 metrics: dict[str, Any] = {}
                 recommendations: list[str] = []

@@ -79,11 +79,11 @@ def _outer_wall_chord_depth(body, z: float) -> tuple[int, float]:
     pytest.importorskip("scipy", reason="trimesh needs scipy to cut a section; Kiln does not install it")
     section = body.section(plane_origin=[0, 0, z], plane_normal=[0, 0, 1])
     planar, to_3d = section.to_2D()
-    centre = body.bounds.mean(axis=0)[:2]
+    center = body.bounds.mean(axis=0)[:2]
     best = None
     for loop in planar.discrete:
         xyz = np.column_stack([loop, np.zeros(len(loop))])
-        xy = (to_3d[:3, :3] @ xyz.T).T[:, :2] + to_3d[:2, 3] - centre
+        xy = (to_3d[:3, :3] @ xyz.T).T[:, :2] + to_3d[:2, 3] - center
         corners = _loop_facets(xy)
         radius = np.linalg.norm(corners, axis=1)
         if best is None or radius.mean() > best[0].mean():
@@ -102,8 +102,8 @@ def _thread_crest_chord_depth(body, pitch: float) -> float:
     the turns.  The widest step between stations is the longest chord.
     """
     v = body.vertices
-    centre = body.bounds.mean(axis=0)[:2]
-    r = np.linalg.norm(v[:, :2] - centre, axis=1)
+    center = body.bounds.mean(axis=0)[:2]
+    r = np.linalg.norm(v[:, :2] - center, axis=1)
     crest = v[r > r.max() - 0.02]
     crest_r = float(r.max())
     turn = np.sort((crest[:, 2] - crest[:, 2].min()) / pitch * 360.0)
@@ -461,8 +461,8 @@ class TestAgentSource:
 
 @patch("kiln.server._check_auth", return_value=None)
 class TestAgentDoors:
-    """compile_scad, the save doors, rebuild, the composer, Gemini and
-    validate: every door that takes or keeps an agent's source."""
+    """compile_scad, the save doors, rebuild, the composer, the OpenSCAD
+    provider and validate: every door that takes or keeps an agent's source."""
 
     def test_compile_scad_cuts_an_unstated_curve_by_its_size(self, _auth):
         _openscad_or_skip()
@@ -544,17 +544,15 @@ class TestAgentDoors:
         assert _ring(round_part["path"]) == cr.fragments(22.5)
         assert _ring(hex_part["path"]) == 6
 
-    def test_gemini_output_compiles_under_the_rule(self, _auth, tmp_path):
+    def test_the_openscad_provider_compiles_under_the_rule(self, _auth, tmp_path):
         _openscad_or_skip()
         from kiln import curve_resolution as cr
-        from kiln.generation.gemini import GeminiDeepThinkProvider
-        from kiln.generation.openscad import _find_openscad
+        from kiln.generation.openscad import OpenSCADProvider
 
-        provider = GeminiDeepThinkProvider(api_key="test", openscad_path=_find_openscad())
-        out = str(tmp_path / "g.stl")
-        job = provider._compile_scad("cylinder(d = 45, h = 2);", out, "job", "a cup", "stl")
+        provider = OpenSCADProvider()
+        job = provider.generate("cylinder(d = 45, h = 2);", output_dir=str(tmp_path))
         assert job.status.value == "succeeded"
-        assert _ring(out) == cr.fragments(22.5)
+        assert _ring(provider.download_result(job.id).local_path) == cr.fragments(22.5)
 
     def test_validate_checks_the_file_compile_would_build(self, _auth):
         _openscad_or_skip()
@@ -568,11 +566,9 @@ class TestAgentDoors:
 
     def test_every_prompt_kiln_hands_a_model_carries_the_one_advice_line(self, _auth):
         from kiln.curve_resolution import AGENT_ADVICE
-        from kiln.generation.gemini import _SYSTEM_PROMPT
         from kiln.generation_feedback import build_parametric_generation_prompt
         from kiln.skill_manifest import SkillManifest
 
-        assert AGENT_ADVICE in _SYSTEM_PROMPT
         assert AGENT_ADVICE in json.dumps(build_parametric_generation_prompt("a cup").to_dict())
         assert AGENT_ADVICE in SkillManifest().workflows["create_custom_object_free"]
 

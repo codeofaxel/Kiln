@@ -293,24 +293,19 @@ def _looks_like_openscad_code(text: str) -> bool:
 
 
 def _instantiate_generation_provider(provider_name: str) -> Any:
+    from kiln.generation.retired import refuse_retired
+
+    refuse_retired(provider_name)
     normalized = provider_name.strip().lower()
 
     if normalized == "meshy":
         from kiln.generation.meshy import MeshyProvider
 
         return MeshyProvider()
-    if normalized == "gemini":
-        from kiln.generation.gemini import GeminiDeepThinkProvider
-
-        return GeminiDeepThinkProvider()
     if normalized == "tripo3d":
         from kiln.generation.tripo3d import Tripo3DProvider
 
         return Tripo3DProvider()
-    if normalized == "stability":
-        from kiln.generation.stability import StabilityProvider
-
-        return StabilityProvider()
 
     from kiln.generation.base import GenerationError
 
@@ -320,19 +315,35 @@ def _instantiate_generation_provider(provider_name: str) -> Any:
     )
 
 
+#: The cloud services ``auto`` tries, in order, each with the reason it gives
+#: when it is the one picked.  Each needs the person's own key.
+_CLOUD_CANDIDATES: tuple[tuple[str, str], ...] = (
+    (
+        "meshy",
+        "Meshy selected as the best available cloud text-to-3D fallback.",
+    ),
+    (
+        "tripo3d",
+        "Tripo3D selected as the next available text-to-3D backend.",
+    ),
+)
+
+
 def _resolve_original_design_provider(
     provider_name: str,
     requirements_text: str,
 ) -> tuple[str, Any, str]:
+    from kiln.front_door import KEYLESS_MAKE_LINE
     from kiln.generation.base import GenerationAuthError, GenerationError
+    from kiln.generation.retired import retired_key_note
 
     normalized = (provider_name or "auto").strip().lower()
 
     if normalized == "openscad":
+        cloud = _plain_words.listed([name for name, _reason in _CLOUD_CANDIDATES])
         raise GenerationError(
             "OpenSCAD only builds code it's given; it doesn't design from a description. "
-            "Use `provider='gemini'` to design from words, or `generate_model` with "
-            "your own OpenSCAD code.",
+            f"{KEYLESS_MAKE_LINE} Or name a cloud service the person has their own key for: {cloud}.",
             code="INVALID_PROVIDER_INPUT",
         )
 
@@ -351,41 +362,25 @@ def _resolve_original_design_provider(
             code="INVALID_INPUT",
         )
 
-    candidates = [
-        (
-            "gemini",
-            "Gemini is preferred for original printable designs because it reasons "
-            "into OpenSCAD and produces deterministic STL output.",
-        ),
-        (
-            "meshy",
-            "Meshy selected as the best available cloud text-to-3D fallback.",
-        ),
-        (
-            "tripo3d",
-            "Tripo3D selected as the next available text-to-3D backend.",
-        ),
-        (
-            "stability",
-            "Stability selected as the next available text-to-3D backend.",
-        ),
-    ]
-
+    # A retired service's key still set here is said beside whatever happens.
+    note = retired_key_note()
     errors: list[str] = []
-    for candidate, reason in candidates:
+    for candidate, reason in _CLOUD_CANDIDATES:
         try:
-            return candidate, _instantiate_generation_provider(candidate), reason
+            provider = _instantiate_generation_provider(candidate)
         except (GenerationAuthError, GenerationError) as exc:
             errors.append(f"{candidate}: {_plain_words.said(exc)}")
+            continue
+        return candidate, provider, f"{reason} {note}".strip()
 
     raise GenerationError(
         "No cloud generation backend is configured — and you don't need one. "
         "Default path for a custom object: write the OpenSCAD yourself and "
         "compile it locally with `compile_scad` — free, no API key, no signup. "
-        "Only reach for cloud text-to-3D (Gemini/Meshy/Tripo3D/Stability, each "
+        "Only reach for cloud text-to-3D (Meshy/Tripo3D, each "
         "needs the user's OWN API key) if the user explicitly asks, or wants an "
         "organic / photo-based shape OpenSCAD can't easily reach. Do NOT ask the "
-        f"user to set an API key. (Provider details: {' | '.join(errors)})",
+        f"user to set an API key. (Provider details: {' | '.join(errors)}) {note}".strip(),
         code="NO_PROVIDER",
     )
 
@@ -1281,7 +1276,7 @@ def generate_original_design(
         )
     if not best_attempt.ready_for_print and not next_actions:
         next_actions.append(
-            "Refine the prompt, switch to Gemini for better CAD reasoning, and retry."
+            "Refine the prompt and retry."
         )
     next_actions = _dedupe_strings(next_actions)
 

@@ -67,7 +67,7 @@ jobs:
       # Resolve what a user ACTUALLY receives from `pip install kiln3d`.
       #
       # Two wrong sources were tried before this one.  Scanning dist/
-      # yields nothing: syft catalogues installed packages by reading
+      # yields nothing: syft catalogs installed packages by reading
       # .dist-info directories, and a built wheel is an unopened archive,
       # so every published SBOM listed zero dependencies.  Scanning
       # requirements-lock.txt fixes that but overshoots — the lock is a
@@ -155,7 +155,7 @@ jobs:
       - name: Upload SBOMs as release assets
         if: github.event_name == 'release' || github.event.inputs.ref != ''
         # softprops/action-gh-release v3.0.2
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
         with:
           tag_name: ${{ github.event.release.tag_name || github.event.inputs.ref }}
           files: |

@@ -13,7 +13,7 @@ overhang figure and with the plastic's own figure as a signed-in install is
 served it, and counts the support the G-code lays inside each bore.  It
 skips without a slicer: public CI has none.
 
-The same door, asked for a P1S with the part off its bed, centres the part
+The same door, asked for a P1S with the part off its bed, centers the part
 and says where it stands: the bed-fit block judges the copy that is sliced,
 and the G-code it describes prints on the bed.
 """
@@ -99,9 +99,9 @@ def test_the_faces_in_the_joints_are_kept_clear_and_none_needs_support(tmp_path)
     assert (normals[:, 2] < 0).all(), "a face in a joint does not face down"
     assert (faces[:, :, 2].max(axis=1) > 0.0).all(), "a face resting on the plate was read as in a joint"
     # Every one lies inside a bore: the relief, the waist, nothing of the bar.
-    centres = faces.mean(axis=1)
-    reach = np.min([np.hypot(centres[:, 0] - x, centres[:, 1] - y) for x, y in axes], axis=0)
-    assert (reach < _IN_A_BORE_MM + 0.5).all() and (centres[:, 2] < 5.0).all()
+    centers = faces.mean(axis=1)
+    reach = np.min([np.hypot(centers[:, 0] - x, centers[:, 1] - y) for x, y in axes], axis=0)
+    assert (reach < _IN_A_BORE_MM + 0.5).all() and (centers[:, 2] < 5.0).all()
     # Both sides of each joint: the pin's relief and the bore's.
     assert (reach < 3.6).any() and (reach > 3.9).any()
     judged = judge_supports(str(stl), material="PLA", nozzle_diameter=0.4, layer_height=0.2)
@@ -141,7 +141,7 @@ def _decided(tmp_path) -> SliceSupports:
     stl, _axes = _two_pins(tmp_path / "pins.stl")
     decision = decide_supports(str(stl), material="PLA", nozzle_diameter=0.4, layer_height=0.2)
     painted = (decision.kept_off_painted or 0) + len(decision.in_joints)
-    return placed_for_reading(str(stl), _with(decision, kept_off_painted=painted), bed_centre=(100.0, 100.0))
+    return placed_for_reading(str(stl), _with(decision, kept_off_painted=painted), bed_center=(100.0, 100.0))
 
 
 def _with(decision: SliceSupports, **changes) -> SliceSupports:
@@ -219,10 +219,10 @@ def _over_an_eye_under_the_bar(decision: SliceSupports, *, rise: float) -> tuple
     over the eye's top, as placed: where a support that leans over the
     eye on its way to the plate passes."""
     x0, y0, x1, y1 = decision.placed_box
-    centre_x, centre_y = (x0 + x1) / 2, (y0 + y1) / 2
-    # The first eye's axis is _HALF_SPAN to the left of the part's centre;
+    center_x, center_y = (x0 + x1) / 2, (y0 + y1) / 2
+    # The first eye's axis is _HALF_SPAN to the left of the part's center;
     # 6.5 mm out from it, toward the bar and off its middle line.
-    return centre_x - _HALF_SPAN + 4.6, centre_y - 4.6, _EYE_TOP + rise
+    return center_x - _HALF_SPAN + 4.6, center_y - 4.6, _EYE_TOP + rise
 
 
 @pytest.mark.parametrize(("rise", "plate_only", "said"), [
@@ -270,7 +270,7 @@ def test_supports_from_the_plate_keep_their_foot_clear_of_the_part(tmp_path):
 
 def test_a_stated_plate_only_off_drops_the_foot_clearance(tmp_path):
     """Supports allowed on the part keep the slicer's own gap under them:
-    a millimetre would leave each one hanging over the face it stands on."""
+    a millimeter would leave each one hanging over the face it stands on."""
     from kiln.slicer_orca import ini_to_settings
     from kiln.slicer_profiles import profile_with_overrides
     from kiln.slicer_supports import ensure_profile_supports
@@ -327,7 +327,7 @@ _LABEL = re.compile(r";\s*(?:TYPE|FEATURE)\s*:\s*(.+)")
 
 def _extrusion(gcode: str) -> tuple[np.ndarray, np.ndarray]:
     """Every support extrusion and every wall extrusion in the file,
-    sampled every fifth of a millimetre: rows of (x, y, z)."""
+    sampled every fifth of a millimeter: rows of (x, y, z)."""
     support: list[tuple[float, float, float]] = []
     walls: list[tuple[float, float, float]] = []
     x = y = z = last_e = 0.0
@@ -469,9 +469,9 @@ def test_no_support_rests_on_one_part_under_another(tmp_path, slice_model, slice
 
 
 @pytest.mark.skipif("PrusaSlicer" not in _SLICERS, reason="needs PrusaSlicer")
-def test_a_centred_part_is_judged_where_it_is_sliced(tmp_path, slice_model):
+def test_a_centered_part_is_judged_where_it_is_sliced(tmp_path, slice_model):
     """A P1S's bed has its corner at the origin, so the pins drawn about the
-    origin stand off it; Kiln centres them, and every word of the bed-fit
+    origin stand off it; Kiln centers them, and every word of the bed-fit
     block is about the copy it sliced."""
     from kiln.printers.bed_fit import printer_bed_volume
 
