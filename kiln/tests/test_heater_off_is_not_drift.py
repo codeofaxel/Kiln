@@ -812,8 +812,8 @@ NO_SWITCH = (
 )
 
 
-def _hotter(name: str, was: int, actual: int) -> str:
-    return f"The {name} heater is switched off but has heated up: it was {was} °C, now {actual} °C."
+def _hotter(name: str, was: int, actual: int, ago: str = "under a minute ago") -> str:
+    return f"The {name} heater is switched off but has heated up: it was {was} °C {ago}, now {actual} °C."
 
 
 def _beds(metrics_of: list[PrinterHealthReport]) -> list[HealthMetric]:
@@ -846,7 +846,19 @@ class TestOffAndGettingHotter:
         assert [m.severity for m in beds] == [OK, WARNING, CRITICAL, CRITICAL]
         assert beds[1].heater_state == "off"
         assert beds[1].detail == _hotter("bed", 24, 31)
-        assert beds[3].detail == f"{_hotter('bed', 24, 52)} {NO_SWITCH} {PROBLEM}"
+        assert beds[3].detail == f"{_hotter('bed', 24, 52, 'about 2 minutes ago')} {NO_SWITCH} {PROBLEM}"
+
+    def test_the_message_says_how_long_ago_the_rise_began(self) -> None:
+        said = {seconds: phm._how_long_ago(seconds) for seconds in (5.0, 59.0, 60.0, 89.0, 90.0, 600.0)}
+
+        assert said == {
+            5.0: "under a minute ago",
+            59.0: "under a minute ago",
+            60.0: "about a minute ago",
+            89.0: "about a minute ago",
+            90.0: "about 2 minutes ago",
+            600.0: "about 10 minutes ago",
+        }
 
     def test_a_small_rise_warns_and_pauses_nothing(self, bench: _Bench, pauses: list[str]) -> None:
         readings = [(100.0, 0.0), (100.0, 0.0), (107.0, 0.0)]
@@ -920,7 +932,7 @@ class TestOffAndGettingHotter:
         )
 
         assert [m.severity for m in beds[1:-1]] == [CRITICAL] * (len(beds) - 2)
-        assert beds[-2].detail == f"{_hotter('bed', 25, 40)} {NO_SWITCH} {PROBLEM}"
+        assert beds[-2].detail == f"{_hotter('bed', 25, 40, 'about 18 minutes ago')} {NO_SWITCH} {PROBLEM}"
         assert (beds[-1].severity, beds[-1].heater_state) == (OK, "off")
 
     def test_a_heater_cooling_after_a_print_is_plain_off(self, bench: _Bench) -> None:

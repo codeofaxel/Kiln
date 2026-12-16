@@ -330,6 +330,14 @@ class _EmergencyTracker:
 OFF_HEATER_STATES: frozenset[str] = frozenset({"off", "heating_while_off"})
 
 
+def _how_long_ago(seconds: float) -> str:
+    """How long ago a reading was taken, in words, to the nearest minute."""
+    if seconds < 60:
+        return "under a minute ago"
+    minutes = int(seconds / 60 + 0.5)
+    return "about a minute ago" if minutes == 1 else f"about {minutes} minutes ago"
+
+
 @dataclass
 class _HeaterMemory:
     """What the monitor remembers of one heater between checks."""
@@ -354,24 +362,26 @@ class _HeaterMemory:
     off_seen: deque[tuple[float, float]] = field(default_factory=deque)
     off_coast_until: float | None = None
     off_rose_from: float | None = None
+    off_rose_at: float | None = None
 
-    def warmed_while_off(self, actual: float, now: float, *, threshold: float) -> tuple[float, float]:
-        """Take in an off reading; how far the heater has risen while off, and the reading it rose from."""
+    def warmed_while_off(self, actual: float, now: float, *, threshold: float) -> tuple[float, float, float]:
+        """Take in an off reading; how far the heater has risen while off, the reading it rose from, and when."""
         if not self.off_seen and self.last_target is not None and not self.settled:
             self.off_coast_until = now + DEFAULT_NO_RISE_TIMEOUT_S
         self.off_seen.append((now, actual))
         while self.off_seen[0][0] < now - DEFAULT_NO_RISE_TIMEOUT_S:
             self.off_seen.popleft()
-        low = min(reading for _, reading in self.off_seen)
-        if self.off_rose_from is not None:
-            low = min(low, self.off_rose_from)
+        # The latest of the lowest readings: the rise is timed from when it began.
+        low_at, low = min(self.off_seen, key=lambda seen: (seen[1], -seen[0]))
+        if self.off_rose_from is not None and self.off_rose_at is not None and self.off_rose_from <= low:
+            low_at, low = self.off_rose_at, self.off_rose_from
         coasting = self.off_coast_until is not None and now < self.off_coast_until
-        return actual - low - (threshold * 2 if coasting else 0.0), low
+        return actual - low - (threshold * 2 if coasting else 0.0), low, low_at
 
     def switched_on(self) -> None:
         """Forget the off readings: the heater has a setting again."""
         self.off_seen.clear()
-        self.off_coast_until = self.off_rose_from = None
+        self.off_coast_until = self.off_rose_from = self.off_rose_at = None
 
     def switched_off(self, *, job_running: bool) -> float | None:
         """Take in an off reading; the setting a running job had asked for, if any."""
@@ -668,16 +678,16 @@ class PrintHealthMonitor:
             verdict = mem.watch.evaluate(actual, target, now)
 
             if verdict.phase == "off":
-                risen, low = mem.warmed_while_off(actual, now, threshold=threshold)
+                risen, low, low_at = mem.warmed_while_off(actual, now, threshold=threshold)
                 was = mem.switched_off(job_running=job_running)
                 # A heater no warmer than what is around it is being warmed by it.
                 if risen <= threshold or any(actual <= reading + threshold for reading in around or ()):
-                    mem.off_rose_from = None
+                    mem.off_rose_from = mem.off_rose_at = None
                 else:
-                    mem.off_rose_from = low
+                    mem.off_rose_from, mem.off_rose_at = low, low_at
                     said = (
                         f"The {name} heater is switched off but has heated up: "
-                        f"it was {low:.0f} °C, now {actual:.0f} °C."
+                        f"it was {low:.0f} °C {_how_long_ago(now - low_at)}, now {actual:.0f} °C."
                     )
                     if risen <= threshold * 2:
                         return metric("off", warning, said, risen=risen)
