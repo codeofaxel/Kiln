@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-16T06:05:53.644936+00:00",
+  "generated": "2026-12-16T17:50:42.038278+00:00",
   "tool_count": 421,
   "categories": {
     "product_generators": {
@@ -10338,7 +10338,13 @@
           "share_id": {
             "title": "Share Id",
             "type": "string",
-            "description": "The share's id: from ``list_design_shares`` (the owner), or the ``shared_with_me.share_id`` on the design (the person it is shared with)."
+            "description": "The share's id: from ``list_design_shares`` (the owner), or one of ``shared_with_me.shares`` on the design (the person it is shared with)."
+          },
+          "undo": {
+            "default": false,
+            "title": "Undo",
+            "type": "boolean",
+            "description": "``true`` to take back a share the way its Undo says (the ``undo`` on a share's answer, or on its row in ``list_design_shares``): it removes the share when the person could not open the design before, or puts them back to viewing when the share raised them.  It never gives anyone more access, and is refused (``NOTHING_TO_UNDO``) once the Undo is no longer offered.  The owner's own shares only."
           }
         },
         "required": [
@@ -10737,16 +10743,34 @@
             "description": "The person: ``@username``, an email address (with or without a Kiln account), or a Kiln account id. Leave empty when making a link."
           },
           "role": {
-            "default": "viewer",
+            "default": "",
             "title": "Role",
             "type": "string",
-            "description": "``\"viewer\"`` (default) or ``\"contributor\"``."
+            "description": "``\"viewer\"`` or ``\"contributor\"``.  Leave it out unless the person said which: a new person gets ``\"viewer\"`` (a teammate, the role the person picked for their team), and someone who already has the design keeps the role they have."
           },
           "link": {
             "default": false,
             "title": "Link",
             "type": "boolean",
             "description": "``true`` to make a read-only link instead of naming a person."
+          },
+          "ask_id": {
+            "default": "",
+            "title": "Ask Id",
+            "type": "string",
+            "description": "The ``ask_id`` of an earlier ``APPROVAL_REQUIRED`` answer: call again with the same arguments and it to hear whether the person said yes."
+          },
+          "check_only": {
+            "default": false,
+            "title": "Check Only",
+            "type": "boolean",
+            "description": "``true`` to share nothing and answer ``who``: who Kiln found (their username, or the email address as typed), how many of the person's designs they can already open, and a ``warning`` when the name looks like someone else the person has shared with."
+          },
+          "share_id": {
+            "default": "",
+            "title": "Share Id",
+            "type": "string",
+            "description": "One of the person's own shares, from ``list_design_shares``: set its ``role``, or bring it back if it was just removed.  Instead of ``with_person`` or ``link``."
           }
         },
         "required": [

@@ -1096,6 +1096,8 @@ def quick_print(
                 "print_start": verdict.state,
                 "print": verdict.to_dict(),
             }
+            if getattr(print_result, "code", ""):
+                step_data["code"] = str(print_result.code)
             # Beside the AMS selection, at the step's top level, so the
             # one-shot doors can hoist it the same way: what the machine
             # is about to do is as much part of "it started" as which
@@ -1188,8 +1190,11 @@ def reslice_and_print(
     swap_spools: bool = False,
     identity: dict[str, str] | None = None,
     in_place_of: str | None = None,
+    started_by: str = "pipeline",
 ) -> PipelineResult:
     """Reslice a model with parameter overrides, then upload and print.
+
+    ``started_by`` is the name the start is cleared under.
 
     ``identity`` (``version_id`` / ``design_id`` / ``branch_id``) names the
     kept design the model is, so the print's record lands on that version's
@@ -1587,7 +1592,7 @@ def reslice_and_print(
             # the file actually being started, because a pause before this
             # step resumes in a later call whose context has nothing.
             grant_from_record(
-                ctx.get("signoff"), tool="pipeline", file_name=remote_name, printer_name=printer_name,
+                ctx.get("signoff"), tool=started_by, file_name=remote_name, printer_name=printer_name,
             )
             if isinstance(ctx.get("keep_record"), bool):
                 start_kwargs["keep_record"] = ctx["keep_record"]
