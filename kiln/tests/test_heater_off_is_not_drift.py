@@ -848,6 +848,42 @@ class TestOffAndGettingHotter:
         assert beds[1].detail == _hotter("bed", 24, 31)
         assert beds[3].detail == f"{_hotter('bed', 24, 52, 'about 2 minutes ago')} {NO_SWITCH} {PROBLEM}"
 
+    def test_a_heater_alarm_is_announced_once_until_it_clears(
+        self, bench: _Bench, pauses: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        published: list[Any] = []
+        bus = MagicMock()
+        bus.publish.side_effect = published.append
+        monkeypatch.setattr("kiln.server._get_event_bus", lambda: bus)
+        hot = [(200.0, 0.0), (214.0, 0.0), (240.0, 0.0)]
+        cool = [(196.0, 0.0), (190.0, 0.0)]
+        readings = [(210.0, 210.0), (205.0, 0.0), *hot, *cool, (212.0, 0.0), (230.0, 0.0)]
+        session = bench.loop([_reading(a, t) for a, t in readings], policy=_loop_policy(len(readings)))
+        hotends = [_metric(r) for r in session.health_reports]
+
+        assert [m.severity is CRITICAL for m in hotends] == [False, False, False, True, True, False, False, True, True]
+        heater = [e.data for e in published if e.data.get("alert_type") == "heater"]
+        assert [(d["heater"], d["reading_c"], d["pause_asked"]) for d in heater] == [
+            ("hotend", 214.0, True),
+            ("hotend", 212.0, True),
+        ]
+        assert heater[0]["printer_name"] == PRINTER
+        assert heater[0]["heater_state"] == "heating_while_off"
+        assert heater[0]["message"] == hotends[3].detail
+        assert {e.type.value for e in published} == {"printer.error"}
+
+    def test_a_heater_warning_announces_nothing(
+        self, bench: _Bench, pauses: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        published: list[Any] = []
+        bus = MagicMock()
+        bus.publish.side_effect = published.append
+        monkeypatch.setattr("kiln.server._get_event_bus", lambda: bus)
+        readings = [(100.0, 0.0), (100.0, 0.0), (107.0, 0.0)]
+        bench.loop([_reading(a, t, state=PrinterStatus.IDLE) for a, t in readings], policy=_loop_policy(3))
+
+        assert published == []
+
     def test_the_message_says_how_long_ago_the_rise_began(self) -> None:
         said = {seconds: phm._how_long_ago(seconds) for seconds in (5.0, 59.0, 60.0, 89.0, 90.0, 600.0)}
 

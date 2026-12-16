@@ -320,6 +320,8 @@ class _EmergencyTracker:
     consecutive_thermal_critical: int = 0
     pause_attempted: bool = False
     cancel_attempted: bool = False
+    # The heaters whose alarm has been announced and has not cleared since.
+    heaters_said: set[str] = field(default_factory=set)
 
 
 # ---------------------------------------------------------------------------
@@ -1199,6 +1201,8 @@ class PrintHealthMonitor:
                         )
                         pause_fired_this_tick = True
 
+                self._announce_heater_alarms(session, report, pause_asked=pause_fired_this_tick)
+
                 self._maybe_record_predictive_signals(session)
 
                 self._maybe_detect_failure(session, report)
@@ -1597,8 +1601,39 @@ class PrintHealthMonitor:
 
         return alert_data
 
+    def _announce_heater_alarms(
+        self, session: MonitorSession, report: PrinterHealthReport, *, pause_asked: bool
+    ) -> None:
+        """Publish one event for each heater that turns critical, once until it clears."""
+        tracker = self._emergency_state.get(session.session_id)
+        if tracker is None:
+            return
+        critical = {
+            m.metric_name: m
+            for m in report.metrics
+            if m.metric_name in self._FIRE_CLASS_METRICS and m.severity == HealthSeverity.CRITICAL
+        }
+        for name, m in critical.items():
+            if name in tracker.heaters_said:
+                continue
+            self._publish_stall_event(
+                {
+                    "alert_type": "heater",
+                    "printer_name": session.printer_name,
+                    "session_id": session.session_id,
+                    "heater": name.removesuffix("_temperature"),
+                    "tool": m.tool,
+                    "heater_state": m.heater_state,
+                    "reading_c": m.current_value,
+                    "setting_c": m.expected_value,
+                    "pause_asked": pause_asked,
+                    "message": m.detail or f"The {name.removesuffix('_temperature')} heater needs a look.",
+                }
+            )
+        tracker.heaters_said = set(critical)
+
     def _publish_stall_event(self, alert_data: dict[str, Any]) -> None:
-        """Best-effort publish of a stall detection event."""
+        """Best-effort publish of a monitor alert event."""
         try:
             import kiln.server as _srv
             from kiln.events import Event, EventType
@@ -1609,9 +1644,11 @@ class PrintHealthMonitor:
                 source="print_health_monitor",
             )
             _srv._get_event_bus().publish(event)
-            logger.info("Stall event published for printer=%s", alert_data.get("printer_name"))
+            logger.info(
+                "%s event published for printer=%s", alert_data.get("alert_type"), alert_data.get("printer_name")
+            )
         except Exception as exc:
-            logger.debug("Failed to publish stall event: %s", exc)  # event delivery is best-effort
+            logger.debug("Failed to publish monitor alert event: %s", exc)  # event delivery is best-effort
 
     # -- history management ------------------------------------------------
 
