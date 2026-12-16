@@ -44,6 +44,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import time
 
 _logger = logging.getLogger(__name__)
 
@@ -68,6 +69,11 @@ _SURFACE_RE = re.compile(r"^[a-z][a-z0-9_]{1,15}$")
 _ENV_VAR = "KILN_SURFACE"
 
 _surface: str | None = None
+
+#: When this process came in through its door, on the monotonic clock.
+#: Every entry point imports this module to declare itself, so this is the
+#: process's start for anything that asks how long it has been running.
+process_started = time.monotonic()
 
 
 def set_surface(surface: str) -> None:

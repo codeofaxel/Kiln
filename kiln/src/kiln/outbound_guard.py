@@ -253,8 +253,10 @@ LISTING_LINK_KEY = "listing_url"
 #: list, and nowhere otherwise.  ``reported_model`` is the catalog model a
 #: printer names itself, sent beside its serial number's one-way code;
 #: ``upgrade`` is an upgrade from Kiln's list of those a printer's maker
-#: sells.  Neither can carry a serial number, an address or free text.
-_LISTED_VALUE_KEYS = ("reported_model", "upgrade")
+#: sells; ``agent_app`` is the connected AI app as its word in
+#: ``kiln.agent_host.APPS``.  None can carry a serial number, an address or
+#: free text.
+_LISTED_VALUE_KEYS = ("reported_model", "upgrade", "agent_app")
 
 
 def _listed_value(key: str, value: Any) -> str | None:
@@ -266,6 +268,10 @@ def _listed_value(key: str, value: Any) -> str | None:
             from kiln.motion_facts import catalog_keys
 
             return value if value in catalog_keys() else None
+        if key == "agent_app":
+            from kiln.agent_host import APPS
+
+            return value if value in APPS else None
         from kiln.printer_model_check import maker_upgrades
 
         return value if value in maker_upgrades() else None

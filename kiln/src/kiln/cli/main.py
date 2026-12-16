@@ -8523,12 +8523,17 @@ def ingest_service_start_cmd(config_path: str | None, json_mode: bool) -> None:
             stamp = time.strftime("%Y-%m-%d %H:%M:%S")
             log_file.write(f"\n[{stamp}] starting ingest service\n")
             log_file.flush()
+            # The service goes on to serve whoever drops a file later, so it
+            # is no app's own work, whatever shell started it.
+            from kiln.agent_host import APP_ENV, NO_APP
+
             proc = run_program.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=log_file,
                 stderr=log_file,
                 start_new_session=True,
+                env={**os.environ, APP_ENV: NO_APP},
             )
     except Exception as exc:
         click.echo(
