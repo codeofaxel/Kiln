@@ -1,6 +1,6 @@
 # Kiln Privacy Policy
 
-*Last updated: 2026-12-15 · Version 2.64*
+*Last updated: 2026-12-15 · Version 2.65*
 
 > **Plain-English summary** — Kiln is operated by **Hadron Labs Inc.**, a
 > Delaware C corporation headquartered in California. Most of Kiln runs
@@ -309,7 +309,7 @@ Every piece of data above maps to one of these narrow purposes:
    the pending invite (their email + your org + the role you
    granted) so we can authenticate them when they accept; we
    enforce permissions on every cloud endpoint so only people in
-   your org can see your org's designs. When you share a design with one person, we show them your username and the design's name, and email them a link to it. They see only that design, and only while you keep sharing it.
+   your org can see your org's designs. When you share a design with one person, we show them your username and the design's name, and email them a link to it. They see only that design, and only while you keep sharing it. When someone you share a design with saves a version, makes a branch, undoes a change or resolves a comment on it, your design's history records that they did it. If they delete their account, their name is taken off your history; the versions and the history stay yours.
 4. **Billing** — processing subscription payments, handling
    upgrades/downgrades, issuing refunds, mailing invoices.
 5. **Rate limits + paywall enforcement** — the `usage_heartbeats`
