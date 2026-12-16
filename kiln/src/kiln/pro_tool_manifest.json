@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-16T08:11:07.787982+00:00",
+  "generated": "2026-12-16T17:50:42.038278+00:00",
   "tool_count": 421,
   "categories": {
     "product_generators": {
@@ -10743,10 +10743,10 @@
             "description": "The person: ``@username``, an email address (with or without a Kiln account), or a Kiln account id. Leave empty when making a link."
           },
           "role": {
-            "default": "viewer",
+            "default": "",
             "title": "Role",
             "type": "string",
-            "description": "``\"viewer\"`` (default) or ``\"contributor\"``."
+            "description": "``\"viewer\"`` or ``\"contributor\"``.  Leave it out unless the person said which: a new person gets ``\"viewer\"`` (a teammate, the role the person picked for their team), and someone who already has the design keeps the role they have."
           },
           "link": {
             "default": false,
