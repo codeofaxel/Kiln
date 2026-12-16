@@ -920,6 +920,7 @@ class JobScheduler:
                 copies=int(fill.get("copies") or 1),
                 spacing_mm=float(fill.get("spacing_mm") or 10.0),
                 signoff=(job.metadata or {}).get("preview_signoff"),
+                started_by="scheduler",
                 still_wanted=lambda: self._cancelled_sentence(job.id),
                 **({"keep_record": (job.metadata or {}).get("keep_record")}
                    if isinstance((job.metadata or {}).get("keep_record"), bool) else {}),

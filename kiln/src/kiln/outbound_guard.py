@@ -654,6 +654,8 @@ SENDERS: dict[str, tuple[str, str]] = {
         "and kiln/after_print_question.py's ask, at a print's start, for what that print "
         "will owe the person once it comes out: the version id and the plastic word, "
         "scrubbed, and nothing else; "
+        "and kiln/before_a_print.py's ask, before a print starts, whether to show the "
+        "person something first: the version id, scrubbed, and nothing else; "
         "and kiln/_pro_printer_checkin_bridge.py's check-in on one printer after a "
         "print ends there, built field by field and scrubbed: the machine as "
         "machine_code(), the name the person gave the printer (cut to 40 characters, and "

@@ -21447,6 +21447,8 @@ def run_quick_print(
                     resp["ams_selection"] = _step.data["ams_selection"]
                 if "ams_warnings" in _step.data:
                     resp["ams_warnings"] = _step.data["ams_warnings"]
+                if _step.data.get("code") and not result.success:
+                    resp["code"] = _step.data["code"]
                 if "options" in _step.data and not result.success:
                     # A spool that is not loaded: its code and the choices.
                     resp["code"] = _step.data.get("code")
@@ -21638,6 +21640,8 @@ def run_reslice_and_print(
                     resp["ams_selection"] = _step.data["ams_selection"]
                 if "ams_warnings" in _step.data:
                     resp["ams_warnings"] = _step.data["ams_warnings"]
+                if _step.data.get("code") and not result.success:
+                    resp["code"] = _step.data["code"]
                 if "options" in _step.data and not result.success:
                     # A spool that is not loaded: its code and the choices.
                     resp["code"] = _step.data.get("code")
