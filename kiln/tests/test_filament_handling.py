@@ -970,6 +970,14 @@ class TestBambuFaultReadings:
         assert "front of the toolhead" in cover and "came off" in cover
         assert "filament" not in (spaghetti + cover).lower()
 
+    def test_the_nozzle_check_code_names_the_build_plate_too(self):
+        """On most of Bambu's models 0300-8014 means plastic around the nozzle
+        or a build plate that is not seated, by Bambu's own list."""
+        from kiln.printers.bambu import describe_bambu_filament_fault_public
+
+        text, _ = describe_bambu_filament_fault_public("0300-8014", kind="print_error")
+        assert "nozzle" in text and "build plate" in text
+
     def test_the_first_half_of_an_hms_code_is_not_read_as_a_screen_code(self):
         """Every screen code Bambu lists has 4, 8 or C as its fifth digit.
         0300-1900, 0300-1A00, 0300-1800 and 0300-0900 begin HMS codes

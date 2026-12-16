@@ -248,11 +248,12 @@ _NOZZLE_CLUMP_SCHEDULE = (
 )
 
 _NOZZLE_CLUMP_MESSAGE = (
-    "Nozzle clumping / blob detection paused the print (HMS 0300-xxxx). "
+    "Nozzle clumping detection paused the print (screen code 0300-8014). "
     "On the A1 / A1 mini the printer taps the nozzle just off the bed to feel "
     "for a melted blob (" + _NOZZLE_CLUMP_SCHEDULE + ").  This is often a false "
     "positive on thin or flat first-layer geometry (grips, cases, bezels) or an "
-    "unseated build plate.  FIX: clear any gunk on the nozzle tip and resume, or "
+    "unseated build plate.  FIX: clear any plastic off the nozzle tip, seat the "
+    "build plate, and start the print again, or "
     "retry with nozzle_clog_detect=False to skip the probe.  "
     "CLI: " + kiln_command("print <file> --no-nozzle-check") + ".  "
     "MCP: start_print(file, nozzle_clog_detect=False)."
@@ -545,8 +546,9 @@ _BAMBU_PRINT_ERROR_FAULTS: dict[str, str] = {
     "03008005": "The cover on the front of the toolhead came off and the printer paused",
     # The nozzle-clumping family of fault codes
     "03008014": (
-        "The A1's nozzle-clumping probe tapped the nozzle and thinks it found "
-        "a blob; often a false positive on thin or flat first-layer shapes"
+        "The printer's nozzle check thinks plastic has built up around the "
+        "nozzle, or that the build plate is not seated, and paused; on the A1 "
+        "series thin or flat first layers can set it off when nothing is wrong"
     ),
     "0500C010": (
         "The printer's microSD card failed a read or write, so the file "
