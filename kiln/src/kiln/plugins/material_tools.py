@@ -443,6 +443,8 @@ class _MaterialToolsPlugin:
                         if actual is not None:
                             temp_parts.append(f"{label}: {actual:.0f} °C (no target set)")
                         continue
+                    if heater.tool is not None:
+                        label = f"{label} T{heater.tool}"
                     if heater.heater_state in OFF_HEATER_STATES:
                         temp_parts.append(f"{label}: {heater.current_value:.0f} °C (off)")
                     else:

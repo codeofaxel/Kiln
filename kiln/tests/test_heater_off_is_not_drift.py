@@ -66,10 +66,12 @@ def _reading(
     bed_target: float | None = None,
     *,
     state: PrinterStatus = PrinterStatus.PRINTING,
+    tool_number: int | None = None,
 ) -> PrinterState:
     return PrinterState(
         connected=True,
         state=state,
+        active_tool=tool_number,
         tool_temp_actual=tool,
         tool_temp_target=tool_target,
         bed_temp_actual=bed,
@@ -1060,6 +1062,86 @@ class TestMemory:
 
         assert next_day.severity is OK
         assert next_day.heater_state == "heating"
+
+
+# ---------------------------------------------------------------------------
+# Which nozzle a reading belongs to
+# ---------------------------------------------------------------------------
+
+
+class TestWhichNozzle:
+    def test_a_change_of_tool_is_not_one_heater_falling(self, bench: _Bench, pauses: list[str]) -> None:
+        readings = [
+            _reading(220.0, 220.0, tool_number=0),
+            _reading(180.0, 220.0, tool_number=1),
+            _reading(200.0, 220.0, tool_number=1),
+            _reading(219.0, 220.0, tool_number=1),
+        ]
+        session = bench.loop(readings, policy=_loop_policy(4))
+        hotends = [_metric(r) for r in session.health_reports]
+
+        assert [m.severity for m in hotends] == [OK] * 4
+        assert _states(hotends) == ["at_target", "heating", "heating", "at_target"]
+        assert [m.tool for m in hotends] == [0, 1, 1, 1]
+        assert hotends[1].detail == _cannot_tell("T1 hotend", 180, 220)
+        assert pauses == []
+
+    def test_a_tool_that_comes_back_is_judged_afresh(self, bench: _Bench) -> None:
+        hotends = bench.walk(
+            [
+                _reading(220.0, 220.0, tool_number=0),
+                _reading(220.0, 220.0, tool_number=1),
+                _reading(175.0, 220.0, tool_number=0),
+                _reading(205.0, 220.0, tool_number=0),
+            ]
+        )
+
+        assert [m.severity for m in hotends] == [OK] * 4
+        assert _states(hotends) == ["at_target", "at_target", "heating", "heating"]
+
+    def test_a_tool_that_never_warms_after_a_change_is_still_caught(self, bench: _Bench) -> None:
+        bench.check(_reading(220.0, 220.0, tool_number=0), at=0.0)
+        first = _metric(bench.check(_reading(150.0, 220.0, tool_number=1), at=30.0))
+        late = _metric(bench.check(_reading(150.0, 220.0, tool_number=1), at=30.0 + DEFAULT_NO_RISE_TIMEOUT_S))
+
+        assert (first.severity, late.severity) == (OK, CRITICAL)
+        assert late.heater_state == "not_heating"
+        assert late.detail == f"The T1 hotend has stopped getting warmer at 150 °C and is set to 220 °C. {PROBLEM}"
+
+    def test_one_tool_that_falls_is_still_named_and_critical(self, bench: _Bench) -> None:
+        hotends = bench.walk([_reading(220.0, 220.0, tool_number=1), _reading(180.0, 220.0, tool_number=1)])
+
+        assert [m.severity for m in hotends] == [OK, CRITICAL]
+        assert hotends[1].detail == (
+            f"The T1 hotend has fallen 40 °C below its setting of 220 °C after reaching it. {PROBLEM}"
+        )
+
+    def test_a_printer_that_names_no_tool_reads_as_before(self, bench: _Bench) -> None:
+        hotend = bench.walk([_reading(220.0, 220.0), _reading(180.0, 220.0)])[1]
+
+        assert hotend.tool is None
+        assert hotend.detail == f"The hotend has fallen 40 °C below its setting of 220 °C after reaching it. {PROBLEM}"
+
+    def test_the_bed_keeps_its_memory_through_a_change_of_tool(self, bench: _Bench) -> None:
+        first = bench.check(_reading(220.0, 220.0, 60.0, 60.0, tool_number=0), at=0.0)
+        second = bench.check(_reading(180.0, 220.0, 45.0, 60.0, tool_number=1), at=30.0)
+
+        assert _metric(first, "bed_temperature").tool is None
+        assert _metric(second, "bed_temperature").severity is CRITICAL
+
+    def test_the_reading_says_which_tool_only_when_the_printer_does(self) -> None:
+        assert _reading(220.0, 220.0, tool_number=1).to_dict()["active_tool"] == 1
+        assert "active_tool" not in _reading(220.0, 220.0).to_dict()
+
+    def test_the_one_shot_check_names_the_tool(self, check_print_health: Any) -> None:
+        out = _one_shot(check_print_health, _reading(220.0, 220.0, 60.0, 60.0, tool_number=1), completion=40.0)
+
+        assert "Tool T1: 220/220 °C" in out["checks"]["temperature"]["detail"]
+
+    def test_the_monitor_line_names_the_tool(self, bench: _Bench) -> None:
+        output = TestEveryDoor._monitor_output(bench.check(_reading(220.0, 220.0, tool_number=1)))
+
+        assert "Hotend T1: 220.0°C → 220°C" in output, output
 
 
 # ---------------------------------------------------------------------------

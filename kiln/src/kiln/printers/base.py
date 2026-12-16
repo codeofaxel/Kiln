@@ -752,6 +752,12 @@ class NozzleClumpingDetection:
         return self.enabled is not None
 
 
+def active_tool_of(state: Any) -> int | None:
+    """The tool a reading's tool temperatures belong to, counted from 0, or ``None`` when it does not say."""
+    number = getattr(state, "active_tool", None)
+    return number if isinstance(number, int) and not isinstance(number, bool) else None
+
+
 @dataclass
 class PrinterState:
     """Snapshot of the printer's current state and temperatures."""
@@ -764,6 +770,8 @@ class PrinterState:
     bed_temp_target: float | None = None
     chamber_temp_actual: float | None = None
     chamber_temp_target: float | None = None
+    # The tool the tool temperatures were read from, counted from 0, on a printer with more than one.
+    active_tool: int | None = None
     # Extended monitoring fields (populated by adapters that support them).
     cooling_fan_speed: int | None = None
     aux_fan_speed: int | None = None
@@ -898,7 +906,7 @@ class PrinterState:
             "state_age_seconds", "last_job_result", "last_known_state",
             "state_stale_after_seconds", "cause", "remedy",
             "temperature_note", "fault_note", "fault_remedy", "faults",
-            "chamber_sensor", "chamber_note",
+            "chamber_sensor", "chamber_note", "active_tool",
         )
         for key in _EXTENDED:
             if data.get(key) is None:

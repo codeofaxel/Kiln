@@ -921,6 +921,17 @@ def _int_or_none(value: Any) -> int | None:
         return None
 
 
+def _active_nozzle(status: dict[str, Any]) -> int | None:
+    """Which nozzle is active on a printer that reports more than one, counted from 0; ``None`` on any other."""
+    device = status.get("device")
+    extruder = device.get("extruder") if isinstance(device, dict) else None
+    state = _int_or_none(extruder.get("state")) if isinstance(extruder, dict) else None
+    if state is None:
+        return None
+    count, active = state & 0xF, (state >> 4) & 0xF
+    return active if count > 1 and active < count else None
+
+
 def _feeding_ref(status: dict[str, Any]) -> tuple[_TrayRef | None, str]:
     """``(what feeds the nozzle, which field said so)`` from a raw status."""
     device = status.get("device")
@@ -2865,6 +2876,7 @@ class BambuAdapter(PrinterAdapter):
             state=mapped,
             state_stale_after_seconds=round(budget, 1),
             last_job_result=job_result,
+            active_tool=_active_nozzle(status),
             tool_temp_actual=status.get("nozzle_temper"),
             tool_temp_target=status.get("nozzle_target_temper"),
             bed_temp_actual=status.get("bed_temper"),

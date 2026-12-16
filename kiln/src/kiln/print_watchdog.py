@@ -544,6 +544,8 @@ class PrintWatchdog:
             no_rise_timeout_s=self._no_rise_timeout_s,
             warmup_timeout_s=float(warmup_timeout_s),
         )
+        # The tool the hotend readings were last read from, on a printer that says which.
+        self._tool_number: int | None = None
 
     # ------------------------------------------------------------------
     # Public lifecycle
@@ -946,6 +948,13 @@ class PrintWatchdog:
         # immediately; a warning is recorded and passed on without stopping
         # anything, which it can only do because reporting and stopping are
         # separate acts.
+        # Another tool's readings say nothing about this one: it is judged from its own start.
+        tool_number = _getattr(state, "active_tool")
+        if not isinstance(tool_number, int) or isinstance(tool_number, bool):
+            tool_number = None
+        if tool_number != self._tool_number:
+            self._tool_number = tool_number
+            self._tool.reset()
         for watch, actual_key, target_key in (
             (self._tool, "tool_temp_actual", "tool_temp_target"),
             (self._bed, "bed_temp_actual", "bed_temp_target"),

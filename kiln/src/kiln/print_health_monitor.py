@@ -134,6 +134,8 @@ class HealthMetric:
     detail: str | None = None
     # A heater's state: off, heating_while_off, heating, cooling, at_target, drifted or not_heating.
     heater_state: str | None = None
+    # The tool a hotend reading belongs to, counted from 0, when the printer says which.
+    tool: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serialisable dictionary."""
@@ -335,6 +337,7 @@ class _HeaterMemory:
     watch: Any
     seen_at: float
     last_actual: float
+    tool: int | None = None
     last_target: float | None = None
     settled: bool = False
     # The setting a running job last asked for.
@@ -442,6 +445,7 @@ def _heater_metric(
     detail: str | None,
     *,
     risen: float = 0.0,
+    tool: int | None = None,
 ) -> HealthMetric:
     """One heater's health metric: its reading, its state and what a person reads about it."""
     if severity is HealthSeverity.CRITICAL:
@@ -457,6 +461,7 @@ def _heater_metric(
         unit="°C",
         detail=detail,
         heater_state=state,
+        tool=tool,
     )
 
 
@@ -607,24 +612,25 @@ class PrintHealthMonitor:
         self, printer_name: str, state: Any, *, policy: MonitorPolicy | None = None
     ) -> list[HealthMetric]:
         """The hotend and bed readings in *state*, each judged by the shared heater rule."""
-        from kiln.printers.base import PrinterStatus
+        from kiln.printers.base import PrinterStatus, active_tool_of
 
         threshold = (policy or MonitorPolicy.from_env()).temp_drift_threshold
         job_running = getattr(state, "state", None) is PrinterStatus.PRINTING
         now = self._clock()
         metrics: list[HealthMetric] = []
         chamber = getattr(state, "chamber_temp_actual", None)
+        tool = active_tool_of(state)
         # What can warm a heater that is off: the bed and the chamber under a hotend, the chamber around a bed.
-        for key, actual, target, around in (
-            ("hotend", state.tool_temp_actual, state.tool_temp_target, (state.bed_temp_actual, chamber)),
-            ("bed", state.bed_temp_actual, state.bed_temp_target, (chamber,)),
+        for key, actual, target, around, which in (
+            ("hotend", state.tool_temp_actual, state.tool_temp_target, (state.bed_temp_actual, chamber), tool),
+            ("bed", state.bed_temp_actual, state.bed_temp_target, (chamber,), None),
         ):
             if actual is not None and target is not None:
                 metrics.append(
                     self._judge_heater(
                         printer_name, key, actual, target,
                         threshold=threshold, job_running=job_running, now=now,
-                        around=[reading for reading in around if reading is not None],
+                        around=[reading for reading in around if reading is not None], tool=which,
                     )
                 )
         return metrics
@@ -640,19 +646,24 @@ class PrintHealthMonitor:
         job_running: bool,
         now: float,
         around: list[float] | None = None,
+        tool: int | None = None,
     ) -> HealthMetric:
         """One heater's metric: its reading against what this monitor remembers of it."""
         ok, warning, critical = HealthSeverity.OK, HealthSeverity.WARNING, HealthSeverity.CRITICAL
+        name = key if tool is None else f"T{tool} {key}"
 
-        def metric(state: str, severity: HealthSeverity, said: str | None = None) -> HealthMetric:
-            return _heater_metric(key, actual, target, state, severity, said)
+        def metric(state: str, severity: HealthSeverity, said: str | None = None, *, risen: float = 0.0) -> HealthMetric:
+            return _heater_metric(key, actual, target, state, severity, said, risen=risen, tool=tool)
 
         with self._lock:
             mem = self._heaters.get((printer_name, key))
-            first_look = mem is None or now - mem.seen_at > DEFAULT_WARMUP_TIMEOUT_S
+            # A reading too old, or one from another tool, says nothing about this heater now.
+            first_look = mem is None or now - mem.seen_at > DEFAULT_WARMUP_TIMEOUT_S or mem.tool != tool
             if mem is None or first_look:
                 watch = new_heater_watch(prefix=key, label=key.capitalize(), drop_c=threshold * 2)
-                mem = self._heaters[(printer_name, key)] = _HeaterMemory(watch=watch, seen_at=now, last_actual=actual)
+                mem = self._heaters[(printer_name, key)] = _HeaterMemory(
+                    watch=watch, seen_at=now, last_actual=actual, tool=tool
+                )
             mem.seen_at = now
             verdict = mem.watch.evaluate(actual, target, now)
 
@@ -665,22 +676,22 @@ class PrintHealthMonitor:
                 else:
                     mem.off_rose_from = low
                     said = (
-                        f"The {key} heater is switched off but has heated up: "
+                        f"The {name} heater is switched off but has heated up: "
                         f"it was {low:.0f} °C, now {actual:.0f} °C."
                     )
                     if risen <= threshold * 2:
-                        return _heater_metric(key, actual, target, "off", warning, said, risen=risen)
-                    return _heater_metric(
-                        key, actual, target, "heating_while_off", critical,
+                        return metric("off", warning, said, risen=risen)
+                    return metric(
+                        "heating_while_off", critical,
                         f"{said} Kiln cannot switch off a heater that heats while it is off, and neither "
                         "can a pause. If you did not expect this, turn the printer off at its power switch.",
                         risen=risen,
                     )
                 if was is None:
-                    return metric("off", ok, f"The {key} heater is off. It reads {actual:.0f} °C.")
+                    return metric("off", ok, f"The {name} heater is off. It reads {actual:.0f} °C.")
                 return metric(
                     "off", warning,
-                    f"The {key} heater was switched off while the printer still says it is printing "
+                    f"The {name} heater was switched off while the printer still says it is printing "
                     f"(it was set to {was:.0f} °C). That is normal at the very end of a print or for a "
                     "tool that is finished. If this print still needs it, check the printer.",
                 )
@@ -706,38 +717,38 @@ class PrintHealthMonitor:
             minutes = fault.context.get("warming_seconds", DEFAULT_WARMUP_TIMEOUT_S) / 60
             return metric(
                 "not_heating", critical,
-                f"The {key} has been heating for {minutes:.0f} minutes and is still {gap:.0f} °C "
+                f"The {name} has been heating for {minutes:.0f} minutes and is still {gap:.0f} °C "
                 f"below its setting of {target:.0f} °C.",
             )
         if fault is not None:
             return metric(
                 "not_heating", critical,
-                f"The {key} has stopped getting warmer at {actual:.0f} °C and is set to {target:.0f} °C.",
+                f"The {name} has stopped getting warmer at {actual:.0f} °C and is set to {target:.0f} °C.",
             )
         if lost > threshold:
             return metric(
                 "not_heating", critical if lost > threshold * 2 else warning,
-                f"The {key} is getting colder instead of warmer: it was {peak:.0f} °C, now {actual:.0f} °C, "
+                f"The {name} is getting colder instead of warmer: it was {peak:.0f} °C, now {actual:.0f} °C, "
                 f"and is set to {target:.0f} °C.",
             )
         if climbing and not seen_warming:
             return metric(
                 "heating", ok,
-                f"Kiln has just started watching the {key} and cannot tell yet whether it is warming up. "
+                f"Kiln has just started watching the {name} and cannot tell yet whether it is warming up. "
                 f"It reads {actual:.0f} °C and is set to {target:.0f} °C.",
             )
         if climbing:
-            return metric("heating", ok, f"The {key} is heating up: {reading}.")
+            return metric("heating", ok, f"The {name} is heating up: {reading}.")
         if cooling:
-            return metric("cooling", ok, f"The {key} is cooling to its new setting: {reading}.")
+            return metric("cooling", ok, f"The {name} is cooling to its new setting: {reading}.")
         if gap <= threshold:
             return metric("at_target", ok)
         side = "below" if below else "above"
         if gap <= threshold * 2 or not arrived:
-            said = f"The {key} is {gap:.0f} °C {side} its setting of {target:.0f} °C."
+            said = f"The {name} is {gap:.0f} °C {side} its setting of {target:.0f} °C."
         else:
             moved = "fallen" if below else "risen"
-            said = f"The {key} has {moved} {gap:.0f} °C {side} its setting of {target:.0f} °C after reaching it."
+            said = f"The {name} has {moved} {gap:.0f} °C {side} its setting of {target:.0f} °C after reaching it."
         return metric("drifted", critical if gap > threshold * 2 else warning, said)
 
     # -- public API: session-based monitoring ------------------------------

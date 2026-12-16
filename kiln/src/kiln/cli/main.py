@@ -6491,6 +6491,8 @@ def monitor(ctx: click.Context, interval: float,
                         heater = metrics.get(metric_name)
                         if heater is not None:
                             setting = "(off)" if heater.heater_state in OFF_HEATER_STATES else f"→ {heater.expected_value:.0f}°C"
+                            if heater.tool is not None:
+                                heater_label = f"{heater_label} T{heater.tool}"
                             parts.append(f"{heater_label}: {heater.current_value:.1f}°C {setting}")
 
                     progress = metrics.get("print_progress")

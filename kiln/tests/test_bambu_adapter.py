@@ -336,6 +336,30 @@ class TestStateMap:
 class TestBambuAdapterGetState:
     """Tests for the get_state method."""
 
+    @pytest.mark.parametrize(
+        ("extruder", "tool"),
+        [
+            pytest.param({"state": 0x02, "info": [{"id": 0}, {"id": 1}]}, 0, id="two nozzles, the first active"),
+            pytest.param({"state": 0x12, "info": [{"id": 0}, {"id": 1}]}, 1, id="two nozzles, the second active"),
+            pytest.param({"state": 0x01, "info": [{"id": 0}]}, None, id="one nozzle"),
+            pytest.param({"info": [{"id": 0}, {"id": 1}]}, None, id="no state word"),
+            pytest.param({"state": 0x32, "info": [{"id": 0}, {"id": 1}]}, None, id="an active nozzle it does not have"),
+            pytest.param(None, None, id="no extruder block"),
+        ],
+    )
+    def test_the_reading_says_which_nozzle_is_active(
+        self, adapter_with_mqtt: BambuAdapter, extruder: dict[str, Any] | None, tool: int | None
+    ) -> None:
+        status: dict[str, Any] = {"gcode_state": "running", "nozzle_temper": 219.5, "nozzle_target_temper": 220.0}
+        if extruder is not None:
+            status["device"] = {"extruder": extruder}
+        adapter_with_mqtt._last_status = status
+
+        state = adapter_with_mqtt.get_state()
+
+        assert state.active_tool == tool
+        assert (state.tool_temp_actual, state.tool_temp_target) == (219.5, 220.0)
+
     def test_idle_state(self, adapter_with_mqtt: BambuAdapter) -> None:
         adapter_with_mqtt._last_status = {
             "gcode_state": "idle",
