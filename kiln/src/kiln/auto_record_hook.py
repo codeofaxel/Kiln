@@ -344,9 +344,6 @@ def _failure_mode_from_code(print_error_code: int) -> str:
         return "adhesion"
     if family == 0x05:
         return "mechanical"
-    # The extruder overload code reads as mechanical.
-    if f"{code:08X}".startswith("03000900"):
-        return "mechanical"
     return "other"
 
 

@@ -240,8 +240,6 @@ _KNOWN_PRINT_ERRORS: dict[int, str] = {
 
 _NOZZLE_CLUMP_ERROR_PREFIXES: tuple[str, ...] = (
     "03008014",   # Nozzle clumping detection by probing (A1 series)
-    "03001A00",   # Nozzle wrapped in filament / plate placement
-    "03001800",   # Nozzle clumping calibration failure
 )
 
 _NOZZLE_CLUMP_SCHEDULE = (
@@ -351,25 +349,17 @@ def _is_nozzle_clump_error(error_code: int) -> bool:
     return any(hex_code.startswith(prefix) for prefix in _NOZZLE_CLUMP_ERROR_PREFIXES)
 
 
-_FLOW_ANOMALY_ERROR_PREFIXES: tuple[str, ...] = (
-    "03008003",   # Filament feeding abnormal (P1/X1) — extruder can't pull
-    "03008005",   # Filament broken at extruder
-    "03001900",
-    "05000B00",
-    "05000900",   # Extrusion failure (P1 series) — broad bucket
-    "03000900",   # Extruder motor overload / clog / filament stuck (P2S servo);
-                  # a closed-loop servo faults here where a stepper skips
-)
+# Screen codes that mean the extruder is not moving filament as it should.
+# A code joins only when Bambu's own sentence for it says so: 0300-8003 is the
+# camera seeing a failed print and 0300-8005 is the toolhead's front cover
+# coming off, and neither is a flow fault.
+_FLOW_ANOMALY_ERROR_PREFIXES: tuple[str, ...] = ()
 
 # Severity mapping for flow-anomaly codes
-_FLOW_ANOMALY_SEVERITY: dict[str, str] = {
-    "03008003": "medium",
-    "03008005": "high",
-    "03001900": "medium",
-    "05000B00": "high",
-    "05000900": "low",
-    "03000900": "high",
-}
+_FLOW_ANOMALY_SEVERITY: dict[str, str] = {}
+
+# Of the flow-anomaly codes, the ones that mean the filament is jammed
+_FLOW_ANOMALY_JAM_PREFIXES: frozenset[str] = frozenset()
 
 
 def _classify_flow_anomaly(error_code: int) -> tuple[str, str] | None:
@@ -380,7 +370,7 @@ def _classify_flow_anomaly(error_code: int) -> tuple[str, str] | None:
     for prefix in _FLOW_ANOMALY_ERROR_PREFIXES:
         if hex_code.startswith(prefix):
             event_type = (
-                "filament_jam" if prefix in ("03008005", "05000B00", "03000900")
+                "filament_jam" if prefix in _FLOW_ANOMALY_JAM_PREFIXES
                 else "under_extrusion"
             )
             severity = _FLOW_ANOMALY_SEVERITY.get(prefix, "medium")
@@ -547,24 +537,16 @@ _BAMBU_PRINT_ERROR_FAULTS: dict[str, str] = {
     "12008003": "The AMS could not pull the filament back out of the extruder",
     "12008014": "The AMS could not find where the filament is in the path",
     "12008016": "The extruder is not extruding normally",
-    "03008003": "Filament feeding is abnormal -- the extruder cannot pull filament",
-    "03008005": "The filament broke at the extruder",
-    "05000B00": "The AMS reports the filament stuck or jammed",
-    "03000900": "The extruder motor is overloaded -- a clog or stuck filament",
-    "05000900": "The printer reports an extrusion failure",
+    "03008003": (
+        "The printer's camera saw what looks like a failed print (loose "
+        "strands where the part should be) and paused the job; look at the "
+        "part before you resume"
+    ),
+    "03008005": "The cover on the front of the toolhead came off and the printer paused",
     # The nozzle-clumping family of fault codes
     "03008014": (
         "The A1's nozzle-clumping probe tapped the nozzle and thinks it found "
         "a blob; often a false positive on thin or flat first-layer shapes"
-    ),
-    "03001A00": "The nozzle looks wrapped or clogged with filament",
-    "03001800": (
-        "The nozzle-clumping probe could not calibrate its baseline, usually "
-        "residue on the tip or an obstructed probing spot"
-    ),
-    "03001900": (
-        "The filament may be tangled at the extruder feed -- Kiln could not "
-        "confirm this reading against a primary source, so treat it as a hint"
     ),
     "0500C010": (
         "The printer's microSD card failed a read or write, so the file "
@@ -575,13 +557,6 @@ _BAMBU_PRINT_ERROR_FAULTS: dict[str, str] = {
 
 # Prefixes that name a module in BOTH namespaces
 _HMS_NAMESPACE_COLLISIONS: dict[str, str] = {
-    "03001A00": "HMS 0300-1A00 is nozzle-covered / nozzle-clogged detection",
-    "03001800": "HMS 0300-1800 is the extruder eddy current sensor",
-    "03000900": "HMS 0300-0900 is the extrusion motor",
-    "03001900": (
-        "HMS 0300-1900 is the A1 mini's Y-axis eddy current sensor -- "
-        "unrelated to filament, and the reading above disagrees with it"
-    ),
     "03004000": (
         "HMS 0300-4000 is serial-port / G-code data transmission between "
         "the toolhead and the mainboard -- unrelated to homing"
@@ -649,16 +624,17 @@ def describe_bambu_filament_fault_public(
         reading = _BAMBU_PRINT_ERROR_FAULTS.get(prefix)
         if reading:
             return f"{reading}.", None
-        # These two say what the code MEANS and stop
+        # These two say what kind of code it is and where its meaning is shown
         family = _BAMBU_PRINT_ERROR_FAMILIES.get(prefix[:4])
         if family:
             return (
-                f"This is {family}, and Bambu publishes no page for it.",
+                f"This is {family}; the printer's screen shows Bambu's own "
+                "sentence for it.",
                 None,
             )
         return (
-            "Kiln has no reading for this code, and Bambu publishes none "
-            "either.",
+            "Kiln has no reading for this code; the printer's screen shows "
+            "Bambu's own sentence for it.",
             None,
         )
 

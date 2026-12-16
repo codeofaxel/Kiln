@@ -801,12 +801,12 @@ class TestBambuPurge:
         bambu._last_status["nozzle_temper"] = 210.0
         counter = itertools.count(0.0, 0.5)
         monkeypatch.setattr(time, "monotonic", lambda: next(counter))
-        monkeypatch.setattr(time, "sleep", lambda s: bambu._last_status.__setitem__("print_error", 0x03008003))
+        monkeypatch.setattr(time, "sleep", lambda s: bambu._last_status.__setitem__("print_error", 0x12008016))
         result = bambu.purge_filament(temperature=210)
         assert result.success is False
         assert result.extrusion_verified is False
-        assert result.error_code == "0300_8003"
-        assert "cannot pull filament" in result.error_hint
+        assert result.error_code == "1200_8016"
+        assert "not extruding normally" in result.error_hint
         assert result.details["code_kind"] == "print_error"
 
     def test_no_tray_and_no_material_is_refused(self, bambu):
@@ -867,7 +867,7 @@ class TestBambuFaultReadings:
                        "hmscode/0700_7000_0002_0006")
 
     def test_a_print_error_never_gets_an_hms_link(self):
-        """/hmscode/1200_8007 is a 404 — Bambu documents no print_error pages."""
+        """/hmscode/1200_8007 is a 404: a print_error has no page of its own."""
         from kiln.printers.bambu import describe_bambu_filament_fault
 
         text, url = describe_bambu_filament_fault("1200-8007", kind="print_error")
@@ -950,29 +950,42 @@ class TestBambuFaultReadings:
             _HMS_NAMESPACE_COLLISIONS,
         )
 
-        assert set(_HMS_NAMESPACE_COLLISIONS) == {
-            "03001900", "03001A00", "03001800", "03000900", "03004000",
-        }
+        assert set(_HMS_NAMESPACE_COLLISIONS) == {"03004000"}
         # A collision is still a print_error entry — that is the point.
         for prefix in _HMS_NAMESPACE_COLLISIONS:
             assert prefix in _BAMBU_PRINT_ERROR_FAULTS
-        for only_print_error in ("03008003", "03008005", "05000900", "05000B00"):
+        for only_print_error in ("03008003", "03008005"):
             assert only_print_error in _BAMBU_PRINT_ERROR_FAULTS
             assert only_print_error not in _HMS_NAMESPACE_COLLISIONS
 
-    def test_the_contradictory_collision_is_flagged_as_a_hint(self):
-        """0300-1900 means something unrelated in HMS, and Kiln's own
-        print_error reading for it is unconfirmed. Neither may sound certain."""
+    def test_the_camera_and_cover_codes_say_what_bambu_says_they_are(self):
+        """0300-8003 is the AI print monitoring seeing a failed print and
+        0300-8005 is the toolhead's front cover coming off, by Bambu's own
+        list of screen codes; neither is a filament fault."""
+        from kiln.printers.bambu import describe_bambu_filament_fault_public
+
+        spaghetti, _ = describe_bambu_filament_fault_public("0300-8003", kind="print_error")
+        cover, _ = describe_bambu_filament_fault_public("0300-8005", kind="print_error")
+        assert "camera" in spaghetti and "failed print" in spaghetti
+        assert "front of the toolhead" in cover and "came off" in cover
+        assert "filament" not in (spaghetti + cover).lower()
+
+    def test_the_first_half_of_an_hms_code_is_not_read_as_a_screen_code(self):
+        """Every screen code Bambu lists has 4, 8 or C as its fifth digit.
+        0300-1900, 0300-1A00, 0300-1800 and 0300-0900 begin HMS codes
+        (0300-1900 is the A1 mini's Y-axis sensor), so none of them is given
+        a screen-code reading of its own."""
         from kiln.printers.bambu import (
             _BAMBU_PRINT_ERROR_FAULTS,
-            _HMS_NAMESPACE_COLLISIONS,
-            describe_bambu_filament_fault,
+            describe_bambu_filament_fault_public,
         )
 
-        assert "Y-axis" in _HMS_NAMESPACE_COLLISIONS["03001900"]
-        assert "could not confirm" in _BAMBU_PRINT_ERROR_FAULTS["03001900"]
-        text, url = describe_bambu_filament_fault("03001900", kind="print_error")
-        assert "hint" in text and url is None
+        for half in ("03001900", "03001A00", "03001800", "03000900", "05000900", "05000B00"):
+            assert half not in _BAMBU_PRINT_ERROR_FAULTS, half
+        for prefix in _BAMBU_PRINT_ERROR_FAULTS:
+            assert prefix[4] in "48C", prefix
+        text, url = describe_bambu_filament_fault_public("0300-1900", kind="print_error")
+        assert "filament" not in text.lower() and url is None
 
     def test_garbage_is_not_mistaken_for_a_code(self):
         from kiln.printers.bambu import describe_bambu_filament_fault
@@ -1382,7 +1395,7 @@ class TestOtherDoors:
         )
 
     def test_troubleshoot_printer_offers_no_page_for_a_print_error(self):
-        """1200-8007 is a print_error; Bambu publishes no page for it."""
+        """1200-8007 is a print_error, which has no page of its own."""
         import kiln.server as srv
 
         out = srv.troubleshoot_printer("bambu_a1", hms_code="1200-8007")
