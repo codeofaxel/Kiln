@@ -1571,9 +1571,11 @@ class PrintHealthMonitor:
             if m.metric_name == "hotend_temperature":
                 telemetry["hotend_temp"] = m.current_value
                 telemetry["hotend_target"] = m.expected_value
+                telemetry["hotend_state"] = m.heater_state
             elif m.metric_name == "bed_temperature":
                 telemetry["bed_temp"] = m.current_value
                 telemetry["bed_target"] = m.expected_value
+                telemetry["bed_state"] = m.heater_state
             elif m.metric_name == "connection_status":
                 telemetry["connected"] = m.current_value >= 0.5
             elif m.metric_name == "filament_sensor":

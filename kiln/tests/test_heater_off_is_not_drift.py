@@ -689,6 +689,65 @@ class TestLoweredSetting:
         assert _states(lowered) == ["cooling"] * (len(lowered) - 1) + ["at_target"]
 
 
+def _runaways(session: MonitorSession) -> list[dict[str, Any]]:
+    return [i for i in session.issues if i["issue_type"] == "detect_failure_thermal_runaway"]
+
+
+class TestLoweredSettingAndTheFailureDetector:
+    @pytest.mark.parametrize(
+        "readings",
+        [
+            pytest.param([(230.0, 230.0), (228.0, 210.0), (222.0, 210.0), (214.0, 210.0), (210.0, 210.0)], id="230 to 210"),
+            pytest.param([(220.0, 220.0), (210.0, 170.0), (190.0, 170.0), (174.0, 170.0)], id="220 to a 170 standby"),
+        ],
+    )
+    def test_a_healthy_lowered_hotend_setting_pauses_nothing(
+        self, bench: _Bench, pauses: list[str], readings: list[tuple[float, float]]
+    ) -> None:
+        session = bench.loop([_reading(a, t) for a, t in readings], policy=_loop_policy(len(readings)))
+
+        assert [_metric(r).severity for r in session.health_reports] == [OK] * len(readings)
+        assert _runaways(session) == []
+        assert pauses == []
+
+    def test_a_healthy_lowered_bed_setting_pauses_nothing(self, bench: _Bench, pauses: list[str]) -> None:
+        readings = [(100.0, 100.0), (97.0, 60.0), (80.0, 60.0), (63.0, 60.0)]
+        session = bench.loop(
+            [_reading(210.0, 210.0, a, t) for a, t in readings], policy=_loop_policy(len(readings))
+        )
+
+        assert _runaways(session) == []
+        assert pauses == []
+
+    def test_a_heater_that_climbs_after_a_lowered_setting_is_still_a_runaway(
+        self, bench: _Bench, pauses: list[str]
+    ) -> None:
+        readings = [(230.0, 230.0), (229.0, 210.0), (236.0, 210.0)]
+        session = bench.loop([_reading(a, t) for a, t in readings], policy=_loop_policy(3))
+
+        assert len(_runaways(session)) == 1
+        assert PRINTER in pauses
+
+    def test_a_first_look_far_above_the_setting_is_still_a_runaway(
+        self, bench: _Bench, pauses: list[str]
+    ) -> None:
+        session = bench.loop([_reading(240.0, 210.0)], policy=_loop_policy(1))
+
+        assert len(_runaways(session)) == 1
+        assert PRINTER in pauses
+
+    def test_a_cooling_heater_past_the_absolute_limit_is_still_a_runaway(self) -> None:
+        from kiln.print_recovery import PrintRecovery
+
+        report = PrintRecovery().detect_failure(
+            printer_name=PRINTER,
+            telemetry={"hotend_temp": 305.0, "hotend_target": 280.0, "hotend_state": "cooling"},
+        )
+
+        assert report is not None
+        assert report.failure_type.value == "thermal_runaway"
+
+
 # ---------------------------------------------------------------------------
 # Switched off: a cancelled print, or a heater turned off mid-print
 # ---------------------------------------------------------------------------
