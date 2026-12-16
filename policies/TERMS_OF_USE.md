@@ -1,6 +1,6 @@
 # Kiln Terms of Use
 
-*Last updated: 2026-11-30 · Version 3.12*
+*Last updated: 2026-12-15 · Version 3.13*
 
 > **Plain-English summary** — These terms govern your use of Kiln,
 > operated by Hadron Labs Inc. Kiln has two sides:
@@ -696,6 +696,13 @@ You agree **not to** use Kiln to:
     through normal use of the service, for your own designs and
     parts, is expressly permitted; building your own copy of our
     curated data is not.
+19. Post, share, or send content that harasses, threatens, or
+    demeans another person; that promotes hatred or violence
+    against people for who they are; that is pornographic or
+    sexually explicit images or text, or sexual content aimed at a
+    person; or that is spam or meant to deceive. This covers
+    designs, names, descriptions, comments, pull requests, profile
+    words, and pictures.
 
 We may suspend or terminate your account for violations of this
 §10 without prior notice where we believe an immediate response
@@ -808,6 +815,10 @@ Designs you make public are yours. You confirm you have the right
 to share them, and you grant Kiln a license to display them on
 kiln3d.com. We remove designs on a valid takedown request.
 
+Designs for working firearms or firearm parts may not be made
+public or shared by an open link. Making them for yourself stays
+subject to your local law (§8, §10).
+
 When you make a design public, anyone can view it on kiln3d.com.
 For the parts you choose to share (its file, its settings), they
 can also download it and make their own copy in their Kiln
@@ -850,6 +861,15 @@ owned by Hadron Labs Inc. or its licensors and is protected by
 intellectual-property laws. Except for the limited rights granted
 in §4 and the rights granted to you under AGPL-3.0 for the
 open-source components, no rights in Kiln are transferred to you.
+
+### 11.8 Reporting, blocking, and removal
+
+Anyone can report a design, comment, or account, and any signed-in
+person can block an account. We review reports and may remove
+content, take down a design, or suspend an account that breaks
+these Terms (§10, §14). We do not tell a reported or blocked
+account who reported or blocked it. To respond to a removal, write
+to support@kiln3d.com.
 
 ## 12. Third-party services and content
 
@@ -1374,6 +1394,11 @@ or given notice of.
 changes. For an account created before 30 November 2026, version
 3.11 takes effect on 30 December 2026, and version 3.10 applies to
 that account until then.
+
+**Version 3.13.** Version 3.13 (15 December 2026) spells out the
+rules on abusive content (§10, item 19), says that designs for
+working firearms are not published (§11.5), and describes how
+reporting, blocking, and removal work (§11.8).
 
 **Enterprise term-lock.** For Enterprise customers under a signed
 Order Form, the Terms in effect at the start of the current term
