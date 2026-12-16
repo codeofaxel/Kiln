@@ -15,6 +15,7 @@ from queue import Empty, Queue
 from typing import Any, TextIO
 
 from kiln.auto_record_hook import note_cancel_requested
+from kiln.print_watchdog import DEFAULT_WARMUP_TIMEOUT_S, REACHED_MARGIN_C, new_heater_watch
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,8 @@ class HealthMetric:
     severity: HealthSeverity = HealthSeverity.OK
     unit: str = ""
     detail: str | None = None
+    # A heater's state: off, heating, cooling, at_target, drifted or not_heating.
+    heater_state: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serialisable dictionary."""
@@ -311,6 +314,46 @@ class _EmergencyTracker:
 
 
 # ---------------------------------------------------------------------------
+# Heater memory between checks
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _HeaterMemory:
+    """What the monitor remembers of one heater between checks."""
+
+    watch: Any
+    last_target: float | None = None
+    settled: bool = False
+    cool_ref: float | None = None
+    on_target: float | None = None
+    seen_at: float = 0.0
+
+
+def _heater_trouble(first: str) -> str:
+    """*first*, then the likely cause a person can check."""
+    return f"{first} The heater or its temperature sensor may have a problem."
+
+
+def _heater_metric(
+    key: str, actual: float, target: float, state: str, severity: HealthSeverity, detail: str | None
+) -> HealthMetric:
+    """One heater's health metric: its reading, its state and what a person reads about it."""
+    return HealthMetric(
+        metric_name=f"{key}_temperature",
+        current_value=actual,
+        expected_value=target,
+        deviation=0.0 if state == "off" else round(abs(actual - target), 2),
+        is_warning=severity is not HealthSeverity.OK,
+        timestamp=time.time(),
+        severity=severity,
+        unit="°C",
+        detail=detail,
+        heater_state=state,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Background monitor thread state
 # ---------------------------------------------------------------------------
 
@@ -342,6 +385,8 @@ class PrintHealthMonitor:
         self._emergency_state: dict[str, _EmergencyTracker] = {}
         self._background_monitors: dict[str, _BackgroundMonitor] = {}
         self._health_history: dict[str, list[PrinterHealthReport]] = {}
+        self._heaters: dict[tuple[str, str], _HeaterMemory] = {}
+        self._clock: Callable[[], float] = time.monotonic
         self._lock = threading.Lock()
 
     # -- public API: one-shot health check ---------------------------------
@@ -362,69 +407,7 @@ class PrintHealthMonitor:
         with internal_read():
             state = adapter.get_state()
 
-        # --- Hotend temperature stability ---
-        if state.tool_temp_actual is not None and state.tool_temp_target is not None:
-            hotend_deviation = abs(state.tool_temp_actual - state.tool_temp_target)
-            hotend_warning = hotend_deviation > policy.temp_drift_threshold
-            hotend_severity = HealthSeverity.OK
-            hotend_detail = None
-            if hotend_deviation > policy.temp_drift_threshold * 2:
-                hotend_severity = HealthSeverity.CRITICAL
-                hotend_detail = (
-                    f"Hotend temperature drifted {hotend_deviation:.1f}°C "
-                    f"from target {state.tool_temp_target:.0f}°C — possible "
-                    "heater or thermistor issue"
-                )
-            elif hotend_warning:
-                hotend_severity = HealthSeverity.WARNING
-                hotend_detail = (
-                    f"Hotend temperature drifted {hotend_deviation:.1f}°C from target {state.tool_temp_target:.0f}°C"
-                )
-
-            metrics.append(
-                HealthMetric(
-                    metric_name="hotend_temperature",
-                    current_value=state.tool_temp_actual,
-                    expected_value=state.tool_temp_target,
-                    deviation=round(hotend_deviation, 2),
-                    is_warning=hotend_warning,
-                    timestamp=now,
-                    severity=hotend_severity,
-                    unit="°C",
-                    detail=hotend_detail,
-                )
-            )
-
-        # --- Bed temperature stability ---
-        if state.bed_temp_actual is not None and state.bed_temp_target is not None:
-            bed_deviation = abs(state.bed_temp_actual - state.bed_temp_target)
-            bed_warning = bed_deviation > policy.temp_drift_threshold
-            bed_severity = HealthSeverity.OK
-            bed_detail = None
-            if bed_deviation > policy.temp_drift_threshold * 2:
-                bed_severity = HealthSeverity.CRITICAL
-                bed_detail = (
-                    f"Bed temperature drifted {bed_deviation:.1f}°C "
-                    f"from target {state.bed_temp_target:.0f}°C — possible "
-                    "heater fault or thermal runaway risk"
-                )
-            elif bed_warning:
-                bed_severity = HealthSeverity.WARNING
-                bed_detail = f"Bed temperature drifted {bed_deviation:.1f}°C from target {state.bed_temp_target:.0f}°C"
-
-            metrics.append(
-                HealthMetric(
-                    metric_name="bed_temperature",
-                    current_value=state.bed_temp_actual,
-                    expected_value=state.bed_temp_target,
-                    deviation=round(bed_deviation, 2),
-                    is_warning=bed_warning,
-                    timestamp=now,
-                    severity=bed_severity,
-                    unit="°C",
-                    detail=bed_detail,
-                )
-            )
+        metrics.extend(self.judge_heaters(printer_name, state, policy=policy))
 
         # --- Print progress (layer completion rate) ---
         try:
@@ -489,10 +472,8 @@ class PrintHealthMonitor:
                 overall = HealthSeverity.WARNING
 
         # --- Determine print phase ---
-        is_heating = (
-            state.tool_temp_target is not None
-            and state.tool_temp_actual is not None
-            and state.tool_temp_actual < state.tool_temp_target - 10
+        is_heating = any(
+            m.metric_name == "hotend_temperature" and m.heater_state == "heating" for m in metrics
         )
         completion_for_phase: float | None = None
         try:
@@ -515,6 +496,118 @@ class PrintHealthMonitor:
 
         return report
 
+    def judge_heaters(
+        self, printer_name: str, state: Any, *, policy: MonitorPolicy | None = None
+    ) -> list[HealthMetric]:
+        """The hotend and bed readings in *state*, each judged by the shared heater rule."""
+        from kiln.printers.base import PrinterStatus
+
+        threshold = (policy or MonitorPolicy.from_env()).temp_drift_threshold
+        job_running = getattr(state, "state", None) is PrinterStatus.PRINTING
+        now = self._clock()
+        metrics: list[HealthMetric] = []
+        for key, actual, target in (
+            ("hotend", state.tool_temp_actual, state.tool_temp_target),
+            ("bed", state.bed_temp_actual, state.bed_temp_target),
+        ):
+            if actual is not None and target is not None:
+                metrics.append(
+                    self._judge_heater(
+                        printer_name, key, actual, target,
+                        threshold=threshold, job_running=job_running, now=now,
+                    )
+                )
+        return metrics
+
+    def _judge_heater(
+        self,
+        printer_name: str,
+        key: str,
+        actual: float,
+        target: float,
+        *,
+        threshold: float,
+        job_running: bool,
+        now: float,
+    ) -> HealthMetric:
+        """One heater's metric: its reading against what this monitor remembers of it."""
+        ok, warning, critical = HealthSeverity.OK, HealthSeverity.WARNING, HealthSeverity.CRITICAL
+        with self._lock:
+            mem = self._heaters.get((printer_name, key))
+            if mem is None or now - mem.seen_at > DEFAULT_WARMUP_TIMEOUT_S:
+                mem = _HeaterMemory(watch=new_heater_watch(prefix=key, label=key.capitalize(), drop_c=threshold * 2))
+                self._heaters[(printer_name, key)] = mem
+            mem.seen_at = now
+            verdict = mem.watch.evaluate(actual, target, now)
+
+            if verdict.phase == "off":
+                was = mem.on_target if job_running else None
+                if not job_running:
+                    mem.watch.reset()
+                    mem.on_target = None
+                mem.last_target = None
+                mem.settled = False
+                if was is None:
+                    return _heater_metric(
+                        key, actual, target, "off", ok, f"The {key} heater is off. It reads {actual:.0f} °C."
+                    )
+                return _heater_metric(
+                    key, actual, target, "off", warning,
+                    f"The {key} heater was switched off while the printer still says it is printing "
+                    f"(it was set to {was:.0f} °C). That is normal at the very end of a print or for a "
+                    "tool that is finished. If this print still needs it, check the printer.",
+                )
+
+            if job_running:
+                mem.on_target = target
+            if target != mem.last_target:
+                mem.last_target = target
+                mem.settled = False
+                mem.cool_ref = actual
+            gap = abs(actual - target)
+            if gap <= threshold:
+                mem.settled = True
+            cool_ref = actual if mem.cool_ref is None else min(mem.cool_ref, actual)
+            mem.cool_ref = cool_ref
+            settled = mem.settled
+
+        rule = verdict.red.rule if verdict.red is not None else ""
+        if rule.endswith("_warmup_timeout"):
+            minutes = verdict.red.context.get("warming_seconds", DEFAULT_WARMUP_TIMEOUT_S) / 60
+            return _heater_metric(key, actual, target, "not_heating", critical, _heater_trouble(
+                f"The {key} has been heating for {minutes:.0f} minutes and is still {gap:.0f} °C "
+                f"below its setting of {target:.0f} °C."
+            ))
+        if rule.endswith("_not_heating"):
+            return _heater_metric(key, actual, target, "not_heating", critical, _heater_trouble(
+                f"The {key} has stopped getting warmer at {actual:.0f} °C and is set to {target:.0f} °C."
+            ))
+        # Still warming, or in the last degrees before a setting it has not reached.
+        if verdict.phase == "warming" or (not settled and actual < target and gap <= REACHED_MARGIN_C):
+            return _heater_metric(
+                key, actual, target, "heating", ok,
+                f"The {key} is heating up: {actual:.0f} °C now, set to {target:.0f} °C.",
+            )
+        if not settled and actual > target and actual <= cool_ref + threshold:
+            return _heater_metric(
+                key, actual, target, "cooling", ok,
+                f"The {key} is cooling to its new setting: {actual:.0f} °C now, set to {target:.0f} °C.",
+            )
+        side = "below" if actual < target else "above"
+        if gap > threshold * 2:
+            if settled:
+                moved = "fallen" if actual < target else "risen"
+                said = f"The {key} has {moved} {gap:.0f} °C {side} its setting of {target:.0f} °C after reaching it."
+            else:
+                said = f"The {key} is {gap:.0f} °C {side} its setting of {target:.0f} °C."
+            return _heater_metric(key, actual, target, "drifted", critical, _heater_trouble(said))
+        if gap > threshold:
+            return _heater_metric(
+                key, actual, target, "drifted", warning,
+                f"The {key} is {gap:.0f} °C {side} its setting of {target:.0f} °C.",
+            )
+        return _heater_metric(key, actual, target, "at_target", ok, None)
+
     # -- public API: session-based monitoring ------------------------------
 
     def start_monitoring(
@@ -532,6 +625,9 @@ class PrintHealthMonitor:
         with self._lock:
             if printer_name in self._background_monitors:
                 raise ValueError(f"Printer {printer_name!r} already has an active monitoring session")
+            # A new session judges this printer's heaters afresh.
+            for heater in [k for k in self._heaters if k[0] == printer_name]:
+                del self._heaters[heater]
 
             session_id = str(uuid.uuid4())
             resolved_policy = policy or MonitorPolicy.from_env()

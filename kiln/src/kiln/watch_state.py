@@ -113,8 +113,9 @@ def _watcher_words() -> dict[str, dict[str, Any]]:
             "started_by": "start_printer_health_monitoring",
             "checks": {
                 "thermal_drift": (
-                    f"the hotend or bed drifting more than {health.temp_drift_threshold:.0f} °C "
-                    f"from its target ({health.temp_drift_threshold * 2:.0f} °C is critical)"
+                    f"the hotend or bed moving more than {health.temp_drift_threshold:.0f} °C away from "
+                    f"its setting after reaching it ({health.temp_drift_threshold * 2:.0f} °C is critical), "
+                    "or not warming up"
                 ),
                 "progress_stall": f"no progress for {health.stall_timeout} s",
                 "filament_sensor": "the printer's own filament sensor, when it reports one",
