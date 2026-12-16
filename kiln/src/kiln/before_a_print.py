@@ -9,8 +9,8 @@ nothing.  Nothing about this is kept on this computer.
 * Only the version id is sent, scrubbed (:mod:`kiln.outbound_guard`).
 * Every miss (offline, signed out, no answer, refused) says nothing and the
   print starts as it would have.  The wait is short and bounded.
-* A start made on a yes given earlier and stored (a queued job, a pipeline
-  step) is never asked about: nobody may be there to read it.
+* A start nobody asked for in the call making it (the queue's own, a
+  standing yes) is never asked about: nobody may be there to read it.
 * Never asked from Kiln's shared servers, with the switch at ``0``, or by a
   person who keeps their print records on this computer only.
 
@@ -40,15 +40,15 @@ AGAIN = (
     "Show the person this before anything else and let them choose. "
     "To print it as it is, start the same print again."
 )
-#: The doors that start a print on a yes given earlier and stored.
-_STORED_YES_DOORS = frozenset({"scheduler", "pipeline"})
+#: The name the queue starts a print under.
+_QUEUE = "scheduler"
 
 
 def held_start(file_name: str, kwargs: dict[str, Any]) -> dict[str, Any] | None:
     """A refusal carrying what Kiln's servers ask to show before this start,
     in the pre-print gate's shape, or ``None`` to let it start."""
     try:
-        if not _asks() or _on_a_stored_yes():
+        if not _asks() or _nobody_asked():
             return None
         version_id = kwargs.get("version_id")
         if not isinstance(version_id, str) or not version_id.strip():
@@ -78,11 +78,11 @@ def _said(version_id: str) -> str | None:
     return text if 0 < len(text) <= SAY_MAX else None
 
 
-def _on_a_stored_yes() -> bool:
+def _nobody_asked() -> bool:
     from kiln import print_signoff
 
     cleared = print_signoff.current()
-    return cleared is not None and cleared.tool in _STORED_YES_DOORS
+    return cleared is not None and (cleared.tool == _QUEUE or cleared.source not in print_signoff.PERSON_NOW_SOURCES)
 
 
 def _asks() -> bool:
