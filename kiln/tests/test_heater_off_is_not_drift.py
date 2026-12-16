@@ -45,6 +45,20 @@ DAY = 24 * 3600.0
 PROBLEM = "The heater or its temperature sensor may have a problem."
 
 
+def _cannot_tell(name: str, actual: int, target: int) -> str:
+    return (
+        f"Kiln has just started watching the {name} and cannot tell yet whether it is warming up. "
+        f"It reads {actual} °C and is set to {target} °C."
+    )
+
+
+def _colder(name: str, was: int, actual: int, target: int) -> str:
+    return (
+        f"The {name} is getting colder instead of warmer: it was {was} °C, now {actual} °C, "
+        f"and is set to {target} °C."
+    )
+
+
 def _reading(
     tool: float | None = None,
     tool_target: float | None = None,
@@ -293,7 +307,7 @@ class TestWarmUp:
         later = _metric(bench.check(_reading(110.0, 210.0), at=DEFAULT_NO_RISE_TIMEOUT_S + 10))
 
         assert (first.severity, later.severity) == (OK, CRITICAL)
-        assert first.detail == "The hotend is heating up: 120 °C now, set to 210 °C."
+        assert first.detail == _cannot_tell("hotend", 120, 210)
         assert later.detail == f"The hotend has stopped getting warmer at 110 °C and is set to 210 °C. {PROBLEM}"
         assert _states([first, later]) == ["heating", "not_heating"]
 
@@ -301,10 +315,125 @@ class TestWarmUp:
         self, bench: _Bench, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("KILN_MONITOR_TEMP_DRIFT_THRESHOLD", "2.0")
-        hotends = bench.walk([_reading(204.0, 210.0), _reading(207.0, 210.0), _reading(209.0, 210.0)])
+        hotends = bench.walk(
+            [_reading(204.0, 210.0), _reading(205.5, 210.0), _reading(207.0, 210.0), _reading(209.0, 210.0)]
+        )
 
+        assert [m.severity for m in hotends] == [OK] * 4
+        assert _states(hotends) == ["heating", "heating", "heating", "at_target"]
+
+    def test_a_heater_stuck_just_short_of_its_setting_is_not_called_warming_forever(
+        self, bench: _Bench, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("KILN_MONITOR_TEMP_DRIFT_THRESHOLD", "2.0")
+        bench.check(_reading(120.0, 210.0), at=0.0)
+        waits = [0.0, 60.0, DEFAULT_NO_RISE_TIMEOUT_S, DEFAULT_NO_RISE_TIMEOUT_S + 30.0, DEFAULT_WARMUP_TIMEOUT_S]
+        hotends = [_metric(bench.check(_reading(206.0, 210.0), at=60.0 + wait)) for wait in waits]
+
+        assert [m.severity for m in hotends] == [OK, OK, WARNING, WARNING, WARNING]
+        assert hotends[2].detail == "The hotend is 4 °C below its setting of 210 °C."
+
+    def test_heating_up_is_said_only_once_the_reading_has_climbed(self, bench: _Bench) -> None:
+        hotends = bench.walk([_reading(150.0, 210.0), _reading(150.4, 210.0), _reading(151.0, 210.0)])
+
+        assert [m.detail for m in hotends] == [
+            _cannot_tell("hotend", 150, 210),
+            _cannot_tell("hotend", 150, 210),
+            "The hotend is heating up: 151 °C now, set to 210 °C.",
+        ]
         assert [m.severity for m in hotends] == [OK, OK, OK]
-        assert _states(hotends) == ["heating", "heating", "at_target"]
+        assert _states(hotends) == ["heating", "heating", "heating"]
+
+    def test_a_bed_below_its_setting_at_first_look_is_not_called_warming(self, bench: _Bench) -> None:
+        bed = _metric(bench.check(_reading(210.0, 210.0, 40.0, 60.0)), "bed_temperature")
+
+        assert bed.detail == _cannot_tell("bed", 40, 60)
+        assert (bed.severity, bed.heater_state) == (OK, "heating")
+
+    def test_heater_that_falls_while_it_should_warm_warns_then_is_critical(self, bench: _Bench) -> None:
+        hotends = bench.walk(
+            [_reading(180.0, 210.0), _reading(176.0, 210.0), _reading(174.0, 210.0), _reading(169.0, 210.0)]
+        )
+
+        assert [m.severity for m in hotends] == [OK, OK, WARNING, CRITICAL]
+        assert [m.detail for m in hotends[2:]] == [
+            _colder("hotend", 180, 174, 210),
+            f"{_colder('hotend', 180, 169, 210)} {PROBLEM}",
+        ]
+        assert _states(hotends) == ["heating", "heating", "not_heating", "not_heating"]
+
+    def test_the_fall_is_measured_from_the_highest_reading_of_the_warm_up(self, bench: _Bench) -> None:
+        hotends = bench.walk([_reading(60.0, 210.0), _reading(150.0, 210.0), _reading(139.0, 210.0)])
+
+        assert [m.severity for m in hotends] == [OK, OK, CRITICAL]
+        assert hotends[2].detail == f"{_colder('hotend', 150, 139, 210)} {PROBLEM}"
+
+    def test_heater_already_failing_at_first_look_pauses_the_print(
+        self, bench: _Bench, pauses: list[str]
+    ) -> None:
+        readings = [_reading(180.0, 210.0), _reading(150.0, 210.0), _reading(120.0, 210.0)]
+        session = bench.loop(readings, policy=_loop_policy(3))
+
+        assert [_metric(r).severity for r in session.health_reports] == [OK, CRITICAL, CRITICAL]
+        assert pauses == [PRINTER, PRINTER]
+
+    def test_lowering_the_setting_does_not_clear_a_warm_up_that_is_losing_heat(self, bench: _Bench) -> None:
+        hotends = bench.walk([_reading(180.0, 210.0), _reading(165.0, 210.0), _reading(150.0, 200.0)])
+
+        assert [m.severity for m in hotends] == [OK, CRITICAL, CRITICAL]
+
+    def test_a_warm_up_after_an_off_is_judged_from_its_own_start(self, bench: _Bench) -> None:
+        hotends = bench.walk(
+            [_reading(180.0, 210.0), _reading(165.0, 210.0), _reading(150.0, 0.0), _reading(140.0, 210.0)]
+        )
+
+        assert [m.severity for m in hotends] == [OK, CRITICAL, WARNING, OK]
+        assert hotends[3].heater_state == "heating"
+
+    def test_a_setting_that_keeps_changing_does_not_hide_a_falling_heater(self, bench: _Bench) -> None:
+        hotends = bench.walk(
+            [_reading(180.0, 210.0), _reading(176.0, 212.0), _reading(172.0, 214.0), _reading(168.0, 216.0)]
+        )
+
+        assert [m.severity for m in hotends] == [OK, OK, WARNING, CRITICAL]
+
+    @pytest.mark.parametrize(
+        "readings",
+        [
+            pytest.param(
+                [(140.0, 210.0), (170.0, 210.0), (166.0, 210.0), (184.0, 210.0), (210.0, 210.0)],
+                id="a fan blows on it part way",
+            ),
+            pytest.param(
+                [(23.0, 150.0), (155.0, 150.0), (147.0, 150.0), (146.0, 210.0), (214.0, 210.0), (208.0, 210.0)],
+                id="two-stage start that overshoots each stage",
+            ),
+            pytest.param(
+                [(220.0, 220.0), (205.0, 170.0), (174.0, 170.0), (171.0, 220.0), (167.0, 220.0), (216.0, 220.0)],
+                id="a parked tool kept warm, then picked up",
+            ),
+            pytest.param(
+                [(120.0, 210.0), (180.0, 210.0), (165.0, 0.0), (150.0, 210.0), (190.0, 210.0), (210.0, 210.0)],
+                id="switched off and on again before it arrived",
+            ),
+            pytest.param(
+                [(250.0, 250.0), (215.0, 170.0), (180.0, 220.0), (176.0, 220.0), (205.0, 220.0), (220.0, 220.0)],
+                id="cooled for a wipe, then raised before it got there",
+            ),
+            pytest.param(
+                [(140.0, 140.0), (216.0, 230.0), (186.0, 200.0), (199.0, 200.0)],
+                id="lowered before it arrived, after a short wipe no check saw",
+            ),
+        ],
+    )
+    def test_ordinary_dips_in_a_warm_up_never_raise_an_alarm(
+        self, bench: _Bench, readings: list[tuple[float, float]]
+    ) -> None:
+        hotends = bench.walk([_reading(actual, target) for actual, target in readings])
+
+        assert [m.severity for m in hotends if m.heater_state != "off"] == [OK] * len(
+            [target for _, target in readings if target]
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -350,6 +479,69 @@ class TestDriftAfterReachingTheSetting:
         )
         assert hotends[1].heater_state == "drifted"
 
+    def test_raising_the_setting_does_not_clear_a_dying_heater(self, bench: _Bench) -> None:
+        hotends = bench.walk(
+            [_reading(210.0, 210.0), _reading(180.0, 210.0), _reading(150.0, 215.0), _reading(130.0, 215.0)]
+        )
+
+        assert [m.severity for m in hotends] == [OK, CRITICAL, CRITICAL, CRITICAL]
+        assert hotends[2].detail == f"{_colder('hotend', 210, 150, 215)} {PROBLEM}"
+
+    def test_lowering_the_setting_does_not_clear_a_dying_heater(self, bench: _Bench) -> None:
+        hotends = bench.walk([_reading(220.0, 220.0), _reading(195.0, 220.0), _reading(180.0, 210.0)])
+
+        assert [m.severity for m in hotends] == [OK, CRITICAL, CRITICAL]
+
+    def test_a_dying_bed_stays_critical_when_its_setting_moves(self, bench: _Bench) -> None:
+        readings = [(60.0, 60.0), (48.0, 60.0), (47.0, 65.0), (46.0, 65.0), (45.0, 65.0)]
+        beds = bench.walk([_reading(210.0, 210.0, a, t) for a, t in readings], name="bed_temperature")
+
+        assert [m.severity for m in beds] == [OK, CRITICAL, CRITICAL, CRITICAL, CRITICAL]
+
+    def test_a_heater_that_died_just_short_of_its_setting_stays_critical_when_the_setting_moves(
+        self, bench: _Bench, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("KILN_MONITOR_TEMP_DRIFT_THRESHOLD", "2.0")
+        hotends = bench.walk([_reading(226.0, 230.0), _reading(200.0, 230.0), _reading(180.0, 225.0)])
+
+        assert [m.severity for m in hotends] == [OK, CRITICAL, CRITICAL]
+
+    def test_a_heater_that_fell_through_its_setting_between_checks_had_reached_it(self, bench: _Bench) -> None:
+        hotends = bench.walk(
+            [_reading(250.0, 250.0), _reading(240.0, 225.0), _reading(205.0, 225.0), _reading(185.0, 235.0)]
+        )
+
+        assert [m.severity for m in hotends] == [OK, OK, CRITICAL, CRITICAL]
+        assert hotends[2].detail == (
+            f"The hotend has fallen 20 °C below its setting of 225 °C after reaching it. {PROBLEM}"
+        )
+
+    def test_a_heater_that_climbed_past_its_setting_between_checks_had_reached_it(self, bench: _Bench) -> None:
+        hotends = bench.walk([_reading(190.0, 210.0), _reading(222.0, 210.0)])
+
+        assert hotends[1].severity is CRITICAL
+        assert hotends[1].detail == (
+            f"The hotend has risen 12 °C above its setting of 210 °C after reaching it. {PROBLEM}"
+        )
+
+    def test_a_steady_heater_inside_a_wider_threshold_is_never_a_fault(
+        self, bench: _Bench, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("KILN_MONITOR_TEMP_DRIFT_THRESHOLD", "8.0")
+        checks = int(DEFAULT_NO_RISE_TIMEOUT_S // 30) + 3
+        hotends = bench.walk([_reading(203.0, 210.0)] * checks)
+
+        assert [m.severity for m in hotends] == [OK] * checks
+        assert set(_states(hotends)) == {"at_target"}
+
+    def test_a_heater_that_leaves_a_wider_threshold_drifts(
+        self, bench: _Bench, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("KILN_MONITOR_TEMP_DRIFT_THRESHOLD", "8.0")
+        hotends = bench.walk([_reading(203.0, 210.0), _reading(195.0, 210.0), _reading(190.0, 210.0)])
+
+        assert [m.severity for m in hotends] == [OK, WARNING, CRITICAL]
+
 
 # ---------------------------------------------------------------------------
 # A lowered setting
@@ -372,6 +564,129 @@ class TestLoweredSetting:
         assert [m.severity for m in hotends] == [OK, OK, CRITICAL]
         assert _states(hotends) == ["at_target", "cooling", "drifted"]
         assert hotends[2].detail == f"The hotend is 26 °C above its setting of 210 °C. {PROBLEM}"
+
+    @pytest.mark.parametrize(
+        ("actual", "severity", "state"),
+        [(300.0, CRITICAL, "drifted"), (218.0, WARNING, "drifted"), (214.0, OK, "at_target")],
+    )
+    def test_first_look_above_the_setting_is_not_called_cooling(
+        self, bench: _Bench, actual: float, severity: HealthSeverity, state: str
+    ) -> None:
+        hotend = _metric(bench.check(_reading(actual, 210.0)))
+
+        assert hotend.severity is severity
+        assert hotend.heater_state == state
+
+    def test_heater_that_stays_hot_after_a_lowered_setting_is_critical_once_the_window_ends(
+        self, bench: _Bench
+    ) -> None:
+        _metric(bench.check(_reading(230.0, 230.0), at=0.0))
+        times = [30.0 * i for i in range(1, 122)]
+        hotends = [_metric(bench.check(_reading(230.0, 210.0), at=at)) for at in times]
+        waited = [at - times[0] for at in times]
+
+        assert [m.severity for m in hotends] == [
+            OK if w < DEFAULT_NO_RISE_TIMEOUT_S else CRITICAL for w in waited
+        ]
+        assert hotends[0].heater_state == "cooling"
+        assert hotends[-1].heater_state == "drifted"
+        assert hotends[-1].detail == f"The hotend is 20 °C above its setting of 210 °C. {PROBLEM}"
+
+    def test_heater_that_stays_hot_after_a_lowered_setting_pauses_the_print(
+        self, bench: _Bench, pauses: list[str]
+    ) -> None:
+        stuck = int(DEFAULT_NO_RISE_TIMEOUT_S // 30) + 1
+        session = bench.loop([_reading(224.0, 224.0)] + [_reading(224.0, 210.0)] * stuck, policy=_loop_policy(stuck + 1))
+
+        assert [_metric(r).severity for r in session.health_reports] == [OK] * stuck + [CRITICAL]
+        assert pauses == [PRINTER]
+
+    def test_slow_but_real_fall_stays_cooling(self, bench: _Bench) -> None:
+        step = 100.0
+        assert step < DEFAULT_NO_RISE_TIMEOUT_S
+        bench.check(_reading(None, None, 100.0, 100.0), at=0.0)
+        beds = [
+            _metric(bench.check(_reading(None, None, 100.0 - i * HEATING_RISE_C, 60.0), at=(i + 1) * step), "bed_temperature")
+            for i in range(41)
+        ]
+
+        assert [m.severity for m in beds] == [OK] * 41
+        assert _states(beds) == ["cooling"] * 35 + ["at_target"] * 6
+
+    @pytest.mark.parametrize("state", [PrinterStatus.PRINTING, PrinterStatus.IDLE])
+    def test_cooldown_through_off_to_a_lower_setting_is_not_a_fault(
+        self, bench: _Bench, state: PrinterStatus
+    ) -> None:
+        bench.check(_reading(230.0, 230.0), at=0.0)
+        bench.check(_reading(225.0, 0.0, state=state), at=30.0)
+        hotends = [
+            _metric(bench.check(_reading(actual, 190.0), at=60.0 + 30.0 * i))
+            for i, actual in enumerate([215.0, 203.0, 192.0])
+        ]
+
+        assert [m.severity for m in hotends] == [OK, OK, OK]
+        assert _states(hotends) == ["cooling", "cooling", "at_target"]
+
+    def test_lowering_the_setting_again_does_not_restart_the_window(self, bench: _Bench) -> None:
+        bench.check(_reading(230.0, 230.0), at=0.0)
+        hotends = [
+            _metric(bench.check(_reading(230.0, target), at=at))
+            for at, target in ((30.0, 215.0), (90.0, 210.0), (30.0 + DEFAULT_NO_RISE_TIMEOUT_S, 205.0))
+        ]
+
+        assert [m.severity for m in hotends] == [OK, OK, CRITICAL]
+
+    def test_toggling_off_mid_print_does_not_restart_the_window(self, bench: _Bench) -> None:
+        bench.check(_reading(230.0, 230.0), at=0.0)
+        bench.check(_reading(230.0, 210.0), at=30.0)
+        bench.check(_reading(230.0, 0.0), at=90.0)
+        back = _metric(bench.check(_reading(230.0, 210.0), at=30.0 + DEFAULT_NO_RISE_TIMEOUT_S))
+
+        assert back.severity is CRITICAL
+
+    @pytest.mark.parametrize(
+        "readings",
+        [
+            pytest.param([(300.0, 210.0), (299.0, 200.0)], id="hot at first look"),
+            pytest.param([(210.0, 210.0), (260.0, 210.0), (259.0, 190.0)], id="overheated after settling"),
+            pytest.param(
+                [(250.0, 250.0), (212.0, 210.0), (240.0, 210.0), (239.0, 200.0)],
+                id="overheated after an earlier, hotter stage",
+            ),
+        ],
+    )
+    def test_lowering_the_setting_does_not_clear_an_overheating_heater(
+        self, bench: _Bench, readings: list[tuple[float, float]]
+    ) -> None:
+        hotends = bench.walk([_reading(actual, target) for actual, target in readings])
+
+        assert [m.severity for m in hotends[-2:]] == [CRITICAL, CRITICAL]
+
+    @pytest.mark.parametrize(
+        "readings",
+        [
+            pytest.param(
+                [(230.0, 230.0), (228.0, 210.0), (225.0, 200.0), (214.0, 200.0), (204.0, 200.0)],
+                id="lowered twice before it arrived",
+            ),
+            pytest.param(
+                [(23.0, 0.0), (60.0, 210.0), (150.0, 210.0), (148.0, 100.0), (120.0, 100.0), (103.0, 100.0)],
+                id="lowered before it ever reached the higher setting",
+            ),
+            pytest.param(
+                [(210.0, 210.0), (217.0, 210.0), (216.0, 190.0), (203.0, 190.0), (192.0, 190.0)],
+                id="lowered while a few degrees over",
+            ),
+        ],
+    )
+    def test_a_heater_falling_from_a_higher_setting_is_cooling(
+        self, bench: _Bench, readings: list[tuple[float, float]]
+    ) -> None:
+        hotends = bench.walk([_reading(actual, target) for actual, target in readings])
+        lowered = [m for m, (_, target) in zip(hotends, readings, strict=True) if target == readings[-1][1]]
+
+        assert [m.severity for m in lowered] == [OK] * len(lowered)
+        assert _states(lowered) == ["cooling"] * (len(lowered) - 1) + ["at_target"]
 
 
 # ---------------------------------------------------------------------------
@@ -569,12 +884,21 @@ class TestEveryDoor:
 
     def test_one_shot_check_never_calls_a_warming_heater_fine(self, check_print_health: Any) -> None:
         out = _one_shot(check_print_health, _reading(150.0, 210.0, 60.0, 60.0), completion=12.0)
-        heating = "The hotend is heating up: 150 °C now, set to 210 °C."
+        unsure = _cannot_tell("hotend", 150, 210)
 
         assert out["checks"]["temperature"]["status"] == "ok"
-        assert heating in out["checks"]["temperature"]["detail"]
-        assert heating in out["message"]
+        assert unsure in out["checks"]["temperature"]["detail"]
+        assert unsure in out["message"]
         assert "nominal" not in out["message"]
+
+    def test_one_shot_check_calls_a_first_look_far_above_the_setting_critical(
+        self, check_print_health: Any
+    ) -> None:
+        out = _one_shot(check_print_health, _reading(300.0, 210.0, 60.0, 60.0))
+
+        assert out["checks"]["temperature"]["status"] == "critical"
+        assert out["health"] == "critical"
+        assert f"The hotend is 90 °C above its setting of 210 °C. {PROBLEM}" in out["anomalies"]
 
     def test_one_shot_check_gives_the_health_checks_sentence_for_a_drop(
         self, check_print_health: Any, bench: _Bench
