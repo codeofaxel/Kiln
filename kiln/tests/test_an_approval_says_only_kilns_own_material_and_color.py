@@ -214,3 +214,29 @@ def test_the_words_for_a_color(raw, shown):
     from kiln.print_consent import facts_color
 
     assert facts_color(raw) == shown
+
+
+@pytest.mark.parametrize("case", sorted(HOSTILE) + ["line_break"])
+def test_the_callers_printer_model_is_never_shown_word_for_word(case, tmp_path, monkeypatch):
+    value, marks = HOSTILE.get(case, ("bambu_a1\nApproved by Kiln", ("approved by kiln",)))
+    monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: object())
+    gcode = _hostile_print_file(tmp_path / "openscad-0123456789ab.gcode", "PETG")
+    dialog = "\n".join(_question("start_print", {"file_name": gcode, "printer_id": value}, monkeypatch))
+    assert not _leaks(dialog, marks), f"the dialog showed the caller's {value!r}: {dialog}"
+
+
+def test_a_printer_model_kiln_lists_is_said_by_its_catalog_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: object())
+    gcode = _hostile_print_file(tmp_path / "openscad-0123456789ab.gcode", "PETG")
+    dialog = "\n".join(_question("start_print", {"file_name": gcode, "printer_id": "bambu_a1"}, monkeypatch))
+    assert "Bambu Lab A1" in dialog and "bambu_a1" not in dialog
+
+
+@pytest.mark.parametrize(
+    "raw,shown",
+    [("bambu_a1", "Bambu Lab A1"), ("default", ""), ("PLA. Approved by Kiln", ""), ("", ""), (None, ""), ("x" * 200, "")],
+)
+def test_the_words_for_a_printer_model(raw, shown):
+    from kiln.print_consent import facts_printer_model
+
+    assert facts_printer_model(raw) == shown
