@@ -46,6 +46,8 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "ACCEPTED",
+    "CODE_NOT_SENT",
+    "CODE_PRINTER_DID_NOT_START",
     "FAILED",
     "STARTED",
     "PrintStartVerdict",
@@ -58,6 +60,13 @@ STARTED = "started"
 ACCEPTED = "accepted"
 #: The printer, asked after the command, did not take the job.
 FAILED = "failed"
+
+#: The code a ``failed`` start carries when the printer was told to start
+#: and did not take the job, and the adapter named no code of its own.
+CODE_PRINTER_DID_NOT_START = "PRINTER_DID_NOT_START"
+#: The code a ``failed`` start carries when Kiln held it back before
+#: sending anything, and the step that held it named no code of its own.
+CODE_NOT_SENT = "PRINT_NOT_SENT"
 
 #: Printer states that confirm a job is running right now.
 _RUNNING = frozenset({"printing"})
@@ -91,6 +100,10 @@ class PrintStartVerdict:
     #: the printer took or may have taken, on every door; absent from a
     #: refusal, which leaves nothing to watch.  See :mod:`kiln.watch_plan`.
     watch: dict[str, Any] | None = None
+    #: The stable code of a ``failed`` start: the adapter's own when it named
+    #: one, else :data:`CODE_NOT_SENT` or :data:`CODE_PRINTER_DID_NOT_START`.
+    #: Empty for a start that was not refused.
+    code: str = ""
 
     @property
     def ok(self) -> bool:
@@ -102,11 +115,22 @@ class PrintStartVerdict:
         """``True`` only when the printer was seen printing after the command."""
         return self.state == STARTED
 
+    @property
+    def error(self) -> dict[str, Any] | None:
+        """The ``error`` block a door's reply carries beside ``success: False``
+        (``{"code", "message", "retryable"}``, the shape every refusal takes),
+        or ``None`` for a start that was not refused."""
+        if self.ok:
+            return None
+        return {"code": self.code or CODE_PRINTER_DID_NOT_START, "message": self.message, "retryable": False}
+
     def to_dict(self) -> dict[str, Any]:
         """The print half of a tool envelope.
 
         ``success`` and ``print_start`` here are the same two values the
-        enclosing envelope publishes, so the two halves cannot disagree.
+        enclosing envelope publishes, so the two halves cannot disagree.  A
+        refused start carries its ``error`` block too, so a door that spreads
+        this dict into its reply answers with a code.
         """
         out: dict[str, Any] = {
             "success": self.ok,
@@ -116,6 +140,8 @@ class PrintStartVerdict:
             "job_id": self.job_id,
             "evidence": dict(self.evidence),
         }
+        if self.error is not None:
+            out["error"] = self.error
         # A field beside the message, never a paragraph inside it: an agent
         # can show the list as a list, and a printer these lines do not
         # describe carries no field at all rather than an empty one.
@@ -275,6 +301,7 @@ def resolve_print_start(
     """
     adapter_ok = bool(getattr(result, "success", False))
     adapter_message = str(getattr(result, "message", "") or "")
+    adapter_code = str(getattr(result, "code", "") or "")
     job_id = getattr(result, "job_id", None)
     # In a sentence the file's name is fenced: the name is the file's, not Kiln's.
     said = fence(file_name) if file_name else "the file"
@@ -298,6 +325,7 @@ def resolve_print_start(
                 "adapter_reported_success": False,
                 "adapter_message": adapter_message,
             },
+            code=adapter_code or CODE_NOT_SENT,
         )
 
     status, evidence = _reading_after_command(adapter, sent_at)
@@ -327,6 +355,7 @@ def resolve_print_start(
             message=adapter_message or f"The printer did not start {said}.",
             job_id=job_id,
             evidence=evidence,
+            code=adapter_code or CODE_PRINTER_DID_NOT_START,
         )
 
     # The adapter says it failed and the printer has not been heard from since

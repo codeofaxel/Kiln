@@ -4654,13 +4654,12 @@ class _SlicerToolsPlugin:
                     "message": outer_message,
                     **print_keeping.reply_fields(print_result),
                 }
-                gate_code = str(getattr(print_result, "code", "") or "")
-                if not verdict.ok and gate_code and getattr(print_result, "refused_before_send", False):
-                    # The start gate's own code and sentence, where every
-                    # reader of a refusal looks for them: the web's print
-                    # page showed one generic sentence for every held start
-                    # because neither reached it.
-                    resp["error"] = {"code": gate_code, "message": verdict.message}
+                if verdict.error is not None:
+                    # A start that did not happen carries its code and its
+                    # sentence where every reader of a refusal looks for
+                    # them: held by Kiln before sending, or not taken by the
+                    # printer.
+                    resp["error"] = verdict.error
                 # Top-level beside the message, as start_print carries it:
                 # this door composes its own message, so the reader would
                 # otherwise have to open the nested print block to learn

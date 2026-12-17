@@ -17287,6 +17287,8 @@ def download_and_upload(
         if auto_printed:
             resp["print"] = print_data
             resp["print_start"] = print_verdict.state
+            if print_verdict.error is not None:
+                resp["error"] = print_verdict.error
             resp["safety_notice"] = (
                 "WARNING: Auto-print for marketplace models is enabled "
                 "(KILN_AUTO_PRINT_MARKETPLACE=true). Community models "
