@@ -4627,7 +4627,7 @@ class _SlicerToolsPlugin:
                 base_name = os.path.basename(input_path)
                 verdict = resolve_print_start(
                     adapter, print_result, sent_at=sent_at, file_name=base_name,
-                    vendor_start_block=quiet_plan is None,
+                    vendor_start_block=quiet_plan is None, print_file=upload_path,
                 )
                 if verdict.confirmed:
                     outer_message = f"Sliced, uploaded, and started printing {base_name}."

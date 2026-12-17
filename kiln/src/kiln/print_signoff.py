@@ -513,10 +513,9 @@ def watch_for_a_start() -> Any:
 
 def stop_watching(token: Any) -> None:
     """End the call :func:`watch_for_a_start` began.  Never raises."""
-    try:
+    # Ended in another context: nothing to put back.
+    with contextlib.suppress(Exception):
         _start_marks.reset(token)
-    except Exception:  # noqa: BLE001 -- ended in another context: nothing to put back
-        pass
 
 
 def _mark(name: str) -> None:

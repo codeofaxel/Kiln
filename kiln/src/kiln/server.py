@@ -11369,6 +11369,7 @@ def start_print(
         out = resolve_print_start(
             adapter, result, sent_at=sent_at, file_name=file_name,
             vendor_start_block=not (is_resume_3mf or is_quiet_file),
+            print_file=_local_copy_of(file_name),
         ).to_dict()
         # Say which machine took the job.  With more than one printer on the
         # bench, "started" on its own does not tell the caller where to look.
