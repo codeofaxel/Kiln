@@ -221,9 +221,7 @@ def run_filament_op(
         return _srv._error_dict(str(exc), code=MISMATCH_CODE, extra={"outcome": "failed"})
     except (PrinterError, RuntimeError) as exc:
         # The gate refused (or the transport did) before anything moved.
-        return _srv._error_dict(
-            f"Kiln couldn't {action} {what}: {exc}", extra={"outcome": "failed"}
-        )
+        return _srv._printer_failure(exc, f"{action} {what}", printer_name=printer_name, extra={"outcome": "failed"})
     except Exception as exc:
         _logger.exception("Unexpected error in %s", tool_name)
         return _srv._error_dict(f"Unexpected error in {tool_name}: {exc}", code="INTERNAL_ERROR")

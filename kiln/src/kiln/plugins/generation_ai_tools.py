@@ -1252,8 +1252,11 @@ class _GenerationAIToolsPlugin:
             except PrinterNotFoundError:
                 return _srv._error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
             except (PrinterError, RuntimeError) as exc:
-                return _srv._error_dict(
-                    f"Kiln couldn't generate and print: {_plain_words.said(exc)}. Check printer connection and slicer availability."
+                return _srv._printer_failure(
+                    exc,
+                    "generate and print",
+                    printer_name=printer_name,
+                    otherwise="Check printer connection and slicer availability.",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in generate_and_print")

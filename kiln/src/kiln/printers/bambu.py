@@ -45,6 +45,7 @@ from kiln.printers.bambu_hms_text import (
     lookup_screen_text,
 )
 from kiln.printers.base import (
+    CODE_DID_NOT_ANSWER,
     DEFAULT_PURGE_LENGTH_MM,
     FILAMENT_FEED_RATE_MM_MIN,
     NOT_A_PICTURE,
@@ -231,8 +232,7 @@ _KNOWN_PRINT_ERRORS: dict[int, str] = {
         "This happens when the printer is restarted — the access code becomes stale. "
         f"FIX: Find the access code {_ACCESS_CODE_WHERE}, turn LAN Only Mode "
         "OFF then ON, then toggle Developer Mode OFF and ON. "
-        "Copy the NEW access code and update your Kiln config "
-        "(kiln config set access_code <new_code>). "
+        "Copy the NEW access code and save it in Kiln. "
         "The old access code will NOT work even if it looks the same — "
         "you must regenerate it."
     ),
@@ -1842,7 +1842,8 @@ class BambuAdapter(PrinterAdapter):
                 raise PrinterError(
                     f"MQTT reconnection to {self._host} is in backoff cooldown "
                     f"(attempt #{self._backoff.attempt_count}, "
-                    f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)"
+                    f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)",
+                    code=CODE_DID_NOT_ANSWER,
                 )
 
             # Tear down stale client that lost its connection.
@@ -1893,7 +1894,8 @@ class BambuAdapter(PrinterAdapter):
                         "on and on this network, and that LAN Only Mode is "
                         f"on -- the switch is {_ACCESS_CODE_WHERE}.  A refused "
                         "login is reported separately, not as this."
-                        + self._untried_model_note()
+                        + self._untried_model_note(),
+                        code=CODE_DID_NOT_ANSWER,
                     )
 
                 # Certificate policy check (pin/explicit fingerprint) after TLS handshake.

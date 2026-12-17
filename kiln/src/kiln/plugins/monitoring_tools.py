@@ -1144,8 +1144,11 @@ class _MonitoringToolsPlugin:
                     f"Printer {printer_name!r} not found.", code="NOT_FOUND"
                 )
             except (PrinterError, RuntimeError) as exc:
-                return _srv._error_dict(
-                    f"Kiln couldn't run the vision monitoring: {_plain_words.said(exc)}. Check that the printer is online and has a webcam."
+                return _srv._printer_failure(
+                    exc,
+                    "run the vision monitoring",
+                    printer_name=printer_name,
+                    otherwise="Check that the printer is online and has a webcam.",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in monitor_print_vision")
@@ -1317,8 +1320,8 @@ class _MonitoringToolsPlugin:
                     f"Printer {printer_name!r} not found.", code="NOT_FOUND"
                 )
             except (PrinterError, RuntimeError) as exc:
-                return _srv._error_dict(
-                    f"Kiln couldn't start the print watcher: {_plain_words.said(exc)}. Check that the printer is online."
+                return _srv._printer_failure(
+                    exc, "start the print watcher", printer_name=printer_name, otherwise="Check that the printer is online."
                 )
             except HostedUnavailableError as exc:
                 # The frames-store refusal, verbatim — not an "unexpected
@@ -1703,8 +1706,11 @@ class _MonitoringToolsPlugin:
                     f"Printer {printer_name!r} not found.", code="NOT_FOUND"
                 )
             except (PrinterError, RuntimeError) as exc:
-                return _srv._error_dict(
-                    f"Kiln couldn't start the monitored print: {_plain_words.said(exc)}. Check that the printer is online and idle."
+                return _srv._printer_failure(
+                    exc,
+                    "start the monitored print",
+                    printer_name=printer_name,
+                    otherwise="Check that the printer is online and idle.",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in start_monitored_print")

@@ -174,10 +174,7 @@ class _MaterialToolsPlugin:
             try:
                 ams = adapter.get_ams_status()
             except PrinterError as exc:
-                return _srv._error_dict(
-                    f"Kiln couldn't read the AMS status: {_plain_words.said(exc)}.",
-                    code="PRINTER_ERROR",
-                )
+                return _srv._printer_failure(exc, "read the AMS status", printer_name=printer_name, code="PRINTER_ERROR")
             except Exception as exc:
                 _logger.exception("Unexpected error querying AMS status")
                 return _srv._error_dict(
@@ -485,7 +482,7 @@ class _MaterialToolsPlugin:
                 if refusal_in_flight(exc) is not None:
                     # Kiln declined to read this printer: that is not a
                     # health finding about it, and "critical" would say it is.
-                    return _srv._error_dict(_plain_words.sentence(exc))
+                    return _srv._printer_failure(exc, "check the print's health", printer_name=printer_name)
                 checks["printer_connected"] = {
                     "status": "critical",
                     "detail": f"Failed to read printer state: {exc}",

@@ -323,8 +323,8 @@ class _GcodeValidationToolsPlugin:
             except PrinterNotFoundError:
                 return _srv._error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
             except (PrinterError, RuntimeError) as exc:
-                return _srv._error_dict(
-                    f"Kiln couldn't validate the print quality: {_plain_words.said(exc)}. Check that the printer is online."
+                return _srv._printer_failure(
+                    exc, "validate the print quality", printer_name=printer_name, otherwise="Check that the printer is online."
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in validate_print_quality")
