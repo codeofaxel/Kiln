@@ -188,6 +188,9 @@ def _install(target: str) -> None:
             _state = WAITING
         elif status == "managed":
             _state = NOT_HERE
+        elif status == "already_latest":
+            # Nothing newer is published yet: nothing to say, nothing to do.
+            _state = DONE
         else:
             _state = FAILED
             _failed_at = time.monotonic()

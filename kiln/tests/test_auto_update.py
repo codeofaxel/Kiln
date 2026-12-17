@@ -66,6 +66,8 @@ class _Installer:
                 "ok": True, "status": "updated", "current": kiln.__version__, "installed": TARGET,
                 "restart_required": True, "message": f"Updated Kiln {kiln.__version__} → {TARGET}.",
             }
+        if self.status == "already_latest":
+            return {"ok": True, "status": "already_latest", "current": kiln.__version__}
         return {"ok": False, "status": "failed", "current": kiln.__version__, "command": "uv tool upgrade kiln3d"}
 
 
@@ -139,6 +141,16 @@ def _reply() -> dict | None:
     return result.structuredContent.get(auto_update.RESULT_KEY)
 
 
+def _reply_then_install(installer: "_Installer") -> dict | None:
+    """One reply that starts the install, with the installer held until the
+    reply is out, so the reply and the install's end never race."""
+    installer.hold.clear()
+    said = _reply()
+    installer.hold.set()
+    _installed()
+    return said
+
+
 def _installed(timeout: float = 10.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -196,8 +208,7 @@ def test_a_running_print_holds_the_update_until_it_ends(installer, restarts, cyc
 
     fire_print_ended_hooks("garage")
     auto_update._checked_at = 0.0  # a minute later
-    _reply()
-    _installed()
+    _reply_then_install(installer)
     after = _reply()
 
     assert installer.runs == 1
@@ -263,8 +274,7 @@ def test_an_update_that_fails_says_the_line_that_does_it_by_hand_once(installer,
     _servers_require()
     installer.status = "failed"
 
-    _reply()
-    _installed()
+    _reply_then_install(installer)
     said = _reply()
 
     assert said and said["command"] == "uv tool upgrade kiln3d"
@@ -344,3 +354,12 @@ def test_the_bridge_looks_on_its_own_and_restarts_the_way_the_command_does(insta
     assert installer.runs == 1
     assert [argv for argv, _ in ran] == [[sys.executable, "-m", "kiln", "bridge", "restart"]]
     assert ran[0][1].get("start_new_session") is True, "the restart would end with the bridge it stops"
+
+
+def test_when_nothing_newer_is_published_yet_nothing_is_said(installer, restarts):
+    _servers_require()
+    installer.status = "already_latest"
+
+    _reply_then_install(installer)
+
+    assert _reply() is None and installer.runs == 1 and restarts == []
