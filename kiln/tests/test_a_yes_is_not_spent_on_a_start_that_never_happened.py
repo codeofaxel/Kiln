@@ -39,6 +39,7 @@ class TestAPartMovedOntoTheBed:
 
         self.shown: list = []
         monkeypatch.setattr(screen_code, "_show_hook", lambda issued: self.shown.append(issued) or True)
+        monkeypatch.setattr(screen_code, "screen_available", lambda: True)
         monkeypatch.setattr(screen_code, "MIN_READ_S", 0.0)
         monkeypatch.setenv("KILN_SCREEN_CODE", "1")
         monkeypatch.setattr(server, "_terms_gate_blocks", lambda *_a, **_k: False)
@@ -161,6 +162,7 @@ class TestAYesIsHandedBackOnlyWhenNothingWasStarted:
 
         monkeypatch.setenv("KILN_SCREEN_CODE", "1")
         monkeypatch.setattr(screen_code, "_show_hook", lambda issued: True)
+        monkeypatch.setattr(screen_code, "screen_available", lambda: True)
         monkeypatch.setattr(screen_code, "MIN_READ_S", 0.0)
         monkeypatch.setattr(server, "_audit", lambda *a, **k: None)
         screen_code._reset_for_tests()

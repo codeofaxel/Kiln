@@ -92,6 +92,7 @@ def banners(monkeypatch):
     shown: list = []
     monkeypatch.setenv("KILN_SCREEN_CODE", "1")
     monkeypatch.setattr(screen_code, "_show_hook", lambda issued: shown.append(issued) or True)
+    monkeypatch.setattr(screen_code, "screen_available", lambda: True)
     screen_code._reset_for_tests()
     yield shown
     screen_code._reset_for_tests()
