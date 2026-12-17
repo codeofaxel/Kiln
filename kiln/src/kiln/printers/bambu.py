@@ -47,10 +47,13 @@ from kiln.printers.bambu_hms_text import (
 from kiln.printers.base import (
     DEFAULT_PURGE_LENGTH_MM,
     FILAMENT_FEED_RATE_MM_MIN,
+    FILAMENT_LOADING,
+    FILAMENT_UNLOADING,
     NOT_A_PICTURE,
     STALE_STATE_WARN_AGE,
     CameraHandshake,
     CameraStreamError,
+    FilamentActivity,
     FilamentHandlingUnsupported,
     FilamentOpPlan,
     FilamentOpResult,
@@ -956,6 +959,61 @@ def _feeding_ref(status: dict[str, Any]) -> tuple[_TrayRef | None, str]:
     if status.get("tray_now") is not None:
         return _read_tray_id(status.get("tray_now")), "tray_now"
     return None, ""
+
+
+def _filament_activity(
+    status: dict[str, Any],
+    *,
+    evidence_age: float | None,
+    stale_after: float,
+) -> FilamentActivity | None:
+    """Filament being loaded or unloaded with no job running, from the feeder's own fields.
+
+    Reads ``ams.tray_tar`` (the slot the printer was told to feed),
+    ``ams.tray_now`` (the slot it reports feeding) and
+    ``nozzle_target_temper``.  ``None`` unless the job state is idle, the
+    nozzle heater has a setting, the two tray fields disagree, and the
+    feeder reading is no older than *stale_after*.  A printer reporting its
+    nozzles through ``device.extruder`` gets ``None``: those fields are not
+    read here.
+    """
+    raw_state = str(status.get("gcode_state") or "").lower()
+    if _STATE_MAP.get(raw_state) is not PrinterStatus.IDLE:
+        return None
+    device = status.get("device")
+    if isinstance(device, dict) and isinstance(device.get("extruder"), dict):
+        return None
+    ams = status.get("ams")
+    if not isinstance(ams, dict):
+        return None
+    raw_target, raw_current = ams.get("tray_tar"), ams.get("tray_now")
+    target, current = _read_tray_id(raw_target), _read_tray_id(raw_current)
+    if target is None or current is None or target.tray_id == current.tray_id:
+        return None
+    heater = status.get("nozzle_target_temper")
+    if not isinstance(heater, (int, float)) or isinstance(heater, bool) or heater <= 0:
+        return None
+    if evidence_age is not None and evidence_age > stale_after:
+        return None
+    if target.none:
+        kind, slot = FILAMENT_UNLOADING, current.name or None
+    else:
+        kind, slot = FILAMENT_LOADING, target.name or None
+    evidence: dict[str, Any] = {
+        "tray_tar": str(raw_target),
+        "tray_now": str(raw_current),
+        "nozzle_target_c": heater,
+    }
+    actual = status.get("nozzle_temper")
+    if isinstance(actual, (int, float)) and not isinstance(actual, bool):
+        evidence["nozzle_c"] = actual
+    return FilamentActivity(
+        kind=kind,
+        slot=slot,
+        source="ams.tray_tar/tray_now",
+        evidence=evidence,
+        age_seconds=round(evidence_age, 1) if evidence_age is not None else None,
+    )
 
 
 def _tray_now_of(status: dict[str, Any]) -> str | None:
@@ -2792,6 +2850,13 @@ class BambuAdapter(PrinterAdapter):
     # PrinterAdapter -- state queries
     # ------------------------------------------------------------------
 
+    def _field_age_locked(self, field_name: str) -> float | None:
+        """Seconds since a push last carried *field_name*, or ``None`` if none has."""
+        seen = self._field_seen_at.get(field_name)
+        if not seen:
+            return None
+        return max(0.0, time.monotonic() - seen)
+
     def _gcode_state_age_locked(self) -> float | None:
         """Seconds since a push last carried ``gcode_state``, or ``None``."""
         if not self._gcode_state_time:
@@ -2804,8 +2869,13 @@ class BambuAdapter(PrinterAdapter):
         *,
         age: float | None = None,
         stale_after: float | None = None,
+        feeder_age: float | None = None,
     ) -> PrinterState:
-        """Convert a cached status dict into a :class:`PrinterState`."""
+        """Convert a cached status dict into a :class:`PrinterState`.
+
+        *feeder_age* is the age of the newest ``ams`` section; it dates the
+        filament activity read from that section.
+        """
         gcode_state = status.get("gcode_state", "unknown")
         if not isinstance(gcode_state, str):
             gcode_state = "unknown"
@@ -2900,6 +2970,9 @@ class BambuAdapter(PrinterAdapter):
             fault_remedy=fault_remedy,
             faults=faults,
             state_age_seconds=round(age, 1) if age is not None else None,
+            filament_activity=_filament_activity(
+                status, evidence_age=feeder_age, stale_after=budget
+            ),
         )
 
     def read_nozzle_setting(self) -> NozzleSetting | None:
@@ -3005,6 +3078,7 @@ class BambuAdapter(PrinterAdapter):
                         dict(self._last_status),
                         age=self._gcode_state_age_locked(),
                         stale_after=self._cadence.stale_after_seconds(),
+                        feeder_age=self._field_age_locked("ams"),
                     )
             logger.debug(
                 "In backoff cooldown with no recent cached state; diagnosing"
@@ -3019,8 +3093,9 @@ class BambuAdapter(PrinterAdapter):
         with self._state_lock:
             state_age = self._gcode_state_age_locked()
             stale_after = self._cadence.stale_after_seconds()
+            feeder_age = self._field_age_locked("ams")
         return self._build_state_from_cache(
-            status, age=state_age, stale_after=stale_after
+            status, age=state_age, stale_after=stale_after, feeder_age=feeder_age
         )
 
     def _unreachable(self, message: str) -> PrinterState:
@@ -4851,6 +4926,14 @@ class BambuAdapter(PrinterAdapter):
         ref, source = _feeding_ref(status)
         result["feeding"] = _feeding_record(ref, source)
         result["feeding_source"] = source
+        with self._state_lock:
+            feeder_age = self._field_age_locked("ams")
+            stale_after = self._cadence.stale_after_seconds()
+        activity = _filament_activity(
+            status, evidence_age=feeder_age, stale_after=stale_after
+        )
+        if activity is not None:
+            result["filament_activity"] = activity.to_dict()
 
         if not isinstance(ams_data, list):
             return result
