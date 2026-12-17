@@ -174,6 +174,32 @@ class TestTheServedDoor:
         body = sent[-1].decode()
         assert _leaks(body) == [] and "bambu_a1" in body
 
+    def test_a_file_kilns_servers_handed_back_keeps_its_token_on_an_ask_nobody_made(self, wire):
+        from kiln._pro_watch_plan_bridge import WIRE_TOOL
+
+        server, sent = wire
+        server._pro_api_call(
+            WIRE_TOOL, _asked_by_user=False, known={"schema": 1},
+            file_tokens={"file_path": {"token": "ft-minted-by-kiln", "name": "/Users/jane/Desktop/tag.gcode"}},
+        )
+        body = json.loads(sent[-1])
+        assert body["file_tokens"]["file_path"]["token"] == "ft-minted-by-kiln"
+        assert "/Users/jane" not in json.dumps(body) and "tag.gcode" in json.dumps(body)
+
+    def test_nothing_else_keeps_a_token_on_an_ask_nobody_made(self, wire):
+        from kiln._pro_watch_plan_bridge import WIRE_TOOL
+
+        server, sent = wire
+        server._pro_api_call(
+            WIRE_TOOL, _asked_by_user=False,
+            known={"token": "secret-1", "printer": {"token": "secret-2", "host": "10.0.0.5"}},
+            file_tokens={"file_path": {"token": {"nested": "secret-3"}, "name": "tag.gcode"},
+                         "other": "secret-4", "third": {"token": "ft-ok", "password": "secret-5"}},
+        )
+        body = sent[-1].decode()
+        for secret in ("secret-1", "secret-2", "secret-3", "secret-4", "secret-5", "10.0.0.5"):
+            assert secret not in body, secret
+
     def test_the_persons_own_words_go_as_given_and_the_installs_reads_do_not(self, wire):
         server, sent = wire
         server._pro_api_call(
