@@ -740,6 +740,10 @@ def _isolate_print_watchers():
                     with contextlib.suppress(Exception):
                         monitor.stop_monitoring(getattr(session, "printer_name", ""))
                 sessions.clear()
+            # What the monitor remembers of each heater is process-wide too.
+            heaters = getattr(monitor, "_heaters", None)
+            if isinstance(heaters, dict):
+                heaters.clear()
 
 
 @pytest.fixture(autouse=True)

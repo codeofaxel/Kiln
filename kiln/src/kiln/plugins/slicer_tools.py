@@ -332,15 +332,20 @@ def _auto_center_off_bed(
             effective_printer_id, fit["suggested_translate"],
             centered_path,
         )
+        # The same part, only moved onto the bed: a yes and a preview for
+        # the design cover this copy, and the bed is checked on the copy.
+        from kiln.print_signoff import COPY_MOVED, note_copy
+
+        note_copy(input_path, centered_path, how=COPY_MOVED)
+        _carry_part_notes(input_path, centered_path)
         fit["auto_centered"] = True
         fit["centered_input_path"] = centered_path
-        fit["approval_carries"] = False
+        fit["approval_carries"] = True
         _dx, _dy = (list(fit["suggested_translate"]) + [0.0, 0.0])[:2]
         fit["approval_note"] = (
-            f"moved {math.hypot(float(_dx), float(_dy)):.0f} mm to fit "
-            "the bed, so a yes given on the design mesh does not carry; "
-            "the stage on this result shows the plate as it will print "
-            "— approve from here"
+            f"moved {math.hypot(float(_dx), float(_dy)):.0f} mm onto the bed; it is the same part, so a yes "
+            "given for the design carries to this file, and the stage on this result shows the plate as it "
+            "will print"
         )
         # The verdict is of the copy that is sliced, measured as a
         # turned copy is, never of where the design stood.
@@ -355,6 +360,19 @@ def _auto_center_off_bed(
             f"(auto-center also failed: {_plain_words.said(exc)})"
         )
         return input_path, fit, fit
+
+
+def _carry_part_notes(part_path: str, copy_path: str) -> None:
+    """A moved copy is the same part: the color it was asked for, where it
+    came from and what the person calls it go with it, so the slice and the
+    stage of the copy say what they say of the part.  Never raises."""
+    try:
+        from kiln import arrival, declared_color
+
+        declared_color.carry(part_path, copy_path)
+        arrival.carry(part_path, copy_path)
+    except Exception:  # noqa: BLE001 -- a copy is sliced without its notes
+        _logger.debug("notes not carried to %s", copy_path, exc_info=True)
 
 
 def _write_translated_copy(input_path: str, translate: list[float], dst: str) -> None:
@@ -757,6 +775,7 @@ def _place_copy(input_path: str, bbox: dict[str, float], target_min: list[float]
     from kiln.print_signoff import COPY_MOVED, note_copy
 
     note_copy(input_path, dst, how=COPY_MOVED)
+    _carry_part_notes(input_path, dst)
     return dst, None
 
 
@@ -4608,7 +4627,7 @@ class _SlicerToolsPlugin:
                 base_name = os.path.basename(input_path)
                 verdict = resolve_print_start(
                     adapter, print_result, sent_at=sent_at, file_name=base_name,
-                    vendor_start_block=quiet_plan is None,
+                    vendor_start_block=quiet_plan is None, print_file=upload_path,
                 )
                 if verdict.confirmed:
                     outer_message = f"Sliced, uploaded, and started printing {base_name}."

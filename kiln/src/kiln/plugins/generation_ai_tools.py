@@ -1151,7 +1151,7 @@ class _GenerationAIToolsPlugin:
                     _srv._note_print_started(adapter, print_result)
                     print_verdict = resolve_print_start(
                         adapter, print_result, sent_at=sent_at,
-                        file_name=file_name, vendor_start_block=quiet_plan is None,
+                        file_name=file_name, vendor_start_block=quiet_plan is None, print_file=upload_path,
                     )
                     print_data = print_verdict.to_dict()
                     auto_printed = True

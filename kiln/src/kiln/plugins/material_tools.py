@@ -357,7 +357,8 @@ class _MaterialToolsPlugin:
             Checks performed:
 
             * **Printer connectivity** — is the printer online?
-            * **Temperature** — are hot-end and bed within 15 °C of target?
+            * **Temperature** — is each heater off, warming up, at its setting,
+              or moving away from it after reaching it?
             * **Print progress** — current completion, layer count, ETA.
             * **Error state** — any active firmware error codes.
 
@@ -379,6 +380,7 @@ class _MaterialToolsPlugin:
 
             checks: dict[str, dict[str, str]] = {}
             anomalies: list[str] = []
+            heater_notes: list[str] = []
 
             # ------------------------------------------------------------------
             # 1. Resolve adapter
@@ -421,38 +423,47 @@ class _MaterialToolsPlugin:
                         "detail": f"Connected — state: {state.state.value}.",
                     }
 
-                # Temperature check
-                tool_actual = state.tool_temp_actual
-                tool_target = state.tool_temp_target
-                bed_actual = state.bed_temp_actual
-                bed_target = state.bed_temp_target
+                # Temperature check: the shared heater rule every health door reads
+                from kiln.print_health_monitor import OFF_HEATER_STATES, HealthSeverity, get_print_health_monitor
 
+                heaters = {
+                    m.metric_name: m
+                    for m in get_print_health_monitor().judge_heaters(
+                        _srv._resolve_effective_printer_name(printer_name), state
+                    )
+                }
                 temp_parts: list[str] = []
                 temp_status = "ok"
-
-                if tool_actual is not None and tool_target is not None:
-                    temp_parts.append(f"Tool: {tool_actual:.0f}/{tool_target:.0f} °C")
-                    if abs(tool_actual - tool_target) > 15:
+                for label, actual, metric_name in (
+                    ("Tool", state.tool_temp_actual, "hotend_temperature"),
+                    ("Bed", state.bed_temp_actual, "bed_temperature"),
+                ):
+                    heater = heaters.get(metric_name)
+                    if heater is None:
+                        if actual is not None:
+                            temp_parts.append(f"{label}: {actual:.0f} °C (no target set)")
+                        continue
+                    if heater.tool is not None:
+                        label = f"{label} T{heater.tool}"
+                    if heater.heater_state in OFF_HEATER_STATES:
+                        temp_parts.append(f"{label}: {heater.current_value:.0f} °C (off)")
+                    else:
+                        temp_parts.append(f"{label}: {heater.current_value:.0f}/{heater.expected_value:.0f} °C")
+                    if heater.severity is HealthSeverity.CRITICAL:
+                        temp_status = "critical"
+                    elif heater.severity is HealthSeverity.WARNING and temp_status == "ok":
                         temp_status = "warning"
-                        anomalies.append(
-                            f"Tool temperature drift: {tool_actual:.0f} °C vs target {tool_target:.0f} °C."
-                        )
-                elif tool_actual is not None:
-                    temp_parts.append(f"Tool: {tool_actual:.0f} °C (no target set)")
+                    if heater.severity is not HealthSeverity.OK and heater.detail:
+                        anomalies.append(heater.detail)
+                    elif heater.heater_state != "at_target" and heater.detail:
+                        heater_notes.append(heater.detail)
 
-                if bed_actual is not None and bed_target is not None:
-                    temp_parts.append(f"Bed: {bed_actual:.0f}/{bed_target:.0f} °C")
-                    if abs(bed_actual - bed_target) > 15:
-                        temp_status = "warning"
-                        anomalies.append(
-                            f"Bed temperature drift: {bed_actual:.0f} °C vs target {bed_target:.0f} °C."
-                        )
-                elif bed_actual is not None:
-                    temp_parts.append(f"Bed: {bed_actual:.0f} °C (no target set)")
-
+                temp_detail = ", ".join(temp_parts) if temp_parts else "No temperature data available."
+                if heater_notes:
+                    temp_detail = f"{temp_detail}. {' '.join(heater_notes)}"
                 checks["temperature"] = {
                     "status": temp_status,
-                    "detail": ", ".join(temp_parts) if temp_parts else "No temperature data available.",
+                    "detail": temp_detail,
                 }
 
                 # Error state check
@@ -578,7 +589,11 @@ class _MaterialToolsPlugin:
             # Build summary message.
             if health == "healthy":
                 job_progress = job_dict.get("completion") if job_dict else None
-                if job_progress is not None:
+                if heater_notes:
+                    # A heater not at its setting is said as it is, never as nominal.
+                    done = f" {job_progress:.1f}% complete." if job_progress is not None else ""
+                    message = f"No warnings.{done} {' '.join(heater_notes)}"
+                elif job_progress is not None:
                     message = f"Print is healthy: {job_progress:.1f}% complete, temperatures nominal."
                 else:
                     message = "Print is healthy: all checks passed."

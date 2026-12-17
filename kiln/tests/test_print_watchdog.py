@@ -47,6 +47,7 @@ class FakeState:
     chamber_fan_speed: int | None = None
     print_error: int | None = 0
     hms_code: str | None = None
+    active_tool: int | None = None
 
 
 @dataclass
@@ -208,6 +209,37 @@ class TestToolTempDrop:
         assert wd.anomaly_triggered is True
         assert len(anomalies) == 1
         assert anomalies[0].rule == "tool_drop"
+
+    def test_a_change_of_tool_is_not_a_drop(self):
+        wd, adapter, clock, _ = _make_watchdog()
+        adapter.state.active_tool = 0
+        adapter.state.tool_temp_target = 220.0
+        adapter.state.tool_temp_actual = 220.0
+        assert wd.step() is None
+        # The printer changes to a tool still warming up from standby.
+        adapter.state.active_tool = 1
+        adapter.state.tool_temp_actual = 220.0 - (DEFAULT_TOOL_DROP_C + 5.0)
+
+        assert wd.step() is None
+        assert adapter.emergency_stops == 0
+        # The tool that took over is judged from its own start: it has to warm.
+        clock.advance(DEFAULT_NO_RISE_TIMEOUT_S)
+        flag = wd.step()
+        assert flag is not None and flag.rule == "tool_not_heating"
+        assert adapter.emergency_stops == 1
+
+    def test_the_same_tool_dropping_is_still_a_drop(self):
+        wd, adapter, _, _ = _make_watchdog()
+        adapter.state.active_tool = 1
+        adapter.state.tool_temp_target = 220.0
+        adapter.state.tool_temp_actual = 220.0
+        assert wd.step() is None
+        adapter.state.tool_temp_actual = 220.0 - (DEFAULT_TOOL_DROP_C + 5.0)
+
+        flag = wd.step()
+
+        assert flag is not None and flag.rule == "tool_drop"
+        assert adapter.emergency_stops == 1
 
     def test_does_not_trigger_inside_pid_wobble(self):
         wd, adapter, _, _ = _make_watchdog()

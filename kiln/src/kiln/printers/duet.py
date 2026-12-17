@@ -601,27 +601,55 @@ class DuetAdapter(PrinterAdapter):
         bed_idx = self._first_index(heat, "bedHeaters", len(heaters))
         chamber_idx = self._first_index(heat, "chamberHeaters", len(heaters))
 
-        tool_idx: int | None = None
-        for index in range(len(heaters)):
-            if index not in (bed_idx, chamber_idx):
-                tool_idx = index
-                break
+        tool_heaters = [index for index in range(len(heaters)) if index not in (bed_idx, chamber_idx)]
+        tool_idx = tool_heaters[0] if tool_heaters else None
+        active_tool: int | None = None
+        if len(tool_heaters) > 1:
+            selected = self._selected_tool_heater(tool_heaters)
+            if selected is not None:
+                active_tool, tool_idx = selected
 
         def _heater(index: int | None, field: str) -> float | None:
             if index is None or not isinstance(heaters[index], dict):
                 return None
             return _as_float(heaters[index].get(field))
 
+        def _setting(index: int | None) -> float | None:
+            """The temperature the heater is held at: none when off, its standby one in standby."""
+            if index is None or not isinstance(heaters[index], dict):
+                return None
+            held = heaters[index].get("state")
+            if held == "off":
+                return 0.0
+            return _heater(index, "standby" if held == "standby" else "active")
+
         return PrinterState(
             connected=True,
             state=state,
+            active_tool=active_tool,
             tool_temp_actual=_heater(tool_idx, "current"),
-            tool_temp_target=_heater(tool_idx, "active"),
+            tool_temp_target=_setting(tool_idx),
             bed_temp_actual=_heater(bed_idx, "current"),
-            bed_temp_target=_heater(bed_idx, "active"),
+            bed_temp_target=_setting(bed_idx),
             chamber_temp_actual=_heater(chamber_idx, "current"),
-            chamber_temp_target=_heater(chamber_idx, "active"),
+            chamber_temp_target=_setting(chamber_idx),
         )
+
+    def _selected_tool_heater(self, tool_heaters: list[int]) -> tuple[int, int] | None:
+        """``(tool number, heater index)`` of the selected tool, or ``None`` when the board names none that can be read."""
+        try:
+            number = self._model("state.currentTool")
+            tools = self._model("tools") if isinstance(number, int) and number >= 0 else None
+        except PrinterError:
+            return None
+        if not isinstance(tools, list) or isinstance(number, bool):
+            return None
+        for tool in tools:
+            if isinstance(tool, dict) and tool.get("number") == number:
+                own = tool.get("heaters")
+                if isinstance(own, list) and own and own[0] in tool_heaters:
+                    return number, own[0]
+        return None
 
     @staticmethod
     def _first_index(heat: Any, key: str, heater_count: int) -> int | None:

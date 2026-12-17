@@ -216,6 +216,8 @@ class _Verdict:
     #: exactly that long: heating blocks the G-code stream, so no layer can
     #: finish, but once the ceiling ends the grace the stall rule resumes.
     warming: bool = False
+    #: Where the heater stands this poll: "off", "unknown", "warming" or "holding".
+    phase: str = "unknown"
 
 
 class _HeaterWatch:
@@ -279,7 +281,7 @@ class _HeaterWatch:
 
     def evaluate(self, actual: Any, target: Any, now: float) -> _Verdict:
         if target is None:
-            return _Verdict()
+            return _Verdict(phase="unknown")
 
         if target < MIN_ACTIVE_TARGET_C:
             # Heater switched off, as filament-change macros do with M104 S0.
@@ -288,11 +290,11 @@ class _HeaterWatch:
             # is never reported and the ceiling never arrives.
             self._reached = False
             self._target_prev = None
-            return _Verdict()
+            return _Verdict(phase="off")
 
         if actual is None:
             # A missing reading neither arms nor disarms anything.
-            return _Verdict()
+            return _Verdict(phase="unknown")
 
         if self._target_prev != target:
             # New setpoint: the heater has to climb to it again.  The clock
@@ -321,11 +323,12 @@ class _HeaterWatch:
                     actual=float(actual),
                     target=float(target),
                     drop_c=float(drop),
-                )
+                ),
+                phase="holding",
             )
 
         if self._reached or self._grace_expired:
-            return _Verdict()
+            return _Verdict(phase="holding")
 
         # --- still warming -------------------------------------------
         if self._warming_since is None:
@@ -348,7 +351,8 @@ class _HeaterWatch:
                     actual=float(actual),
                     target=float(target),
                     no_rise_seconds=float(now - ref_at),
-                )
+                ),
+                phase="warming",
             )
 
         if warmed_for >= self._warmup_timeout_s:
@@ -368,10 +372,11 @@ class _HeaterWatch:
                         actual=float(actual),
                         target=float(target),
                         warming_seconds=float(warmed_for),
-                    )
+                    ),
+                    phase="warming",
                 )
             # Close enough that the ordinary drop rule can take it from here.
-            return _Verdict()
+            return _Verdict(phase="warming")
 
         warning = None
         if not self._warned and warmed_for >= self._warmup_timeout_s * WARMUP_WARN_FRACTION:
@@ -386,7 +391,18 @@ class _HeaterWatch:
                 target=float(target),
                 warming_seconds=float(warmed_for),
             )
-        return _Verdict(warning=warning, warming=True)
+        return _Verdict(warning=warning, warming=True, phase="warming")
+
+
+def new_heater_watch(*, prefix: str, label: str, drop_c: float) -> _HeaterWatch:
+    """A heater watch with the default no-rise and warm-up limits."""
+    return _HeaterWatch(
+        prefix=prefix,
+        label=label,
+        drop_c=drop_c,
+        no_rise_timeout_s=DEFAULT_NO_RISE_TIMEOUT_S,
+        warmup_timeout_s=DEFAULT_WARMUP_TIMEOUT_S,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -528,6 +544,8 @@ class PrintWatchdog:
             no_rise_timeout_s=self._no_rise_timeout_s,
             warmup_timeout_s=float(warmup_timeout_s),
         )
+        # The tool the hotend readings were last read from, on a printer that says which.
+        self._tool_number: int | None = None
 
     # ------------------------------------------------------------------
     # Public lifecycle
@@ -930,6 +948,13 @@ class PrintWatchdog:
         # immediately; a warning is recorded and passed on without stopping
         # anything, which it can only do because reporting and stopping are
         # separate acts.
+        # Another tool's readings say nothing about this one: it is judged from its own start.
+        tool_number = _getattr(state, "active_tool")
+        if not isinstance(tool_number, int) or isinstance(tool_number, bool):
+            tool_number = None
+        if tool_number != self._tool_number:
+            self._tool_number = tool_number
+            self._tool.reset()
         for watch, actual_key, target_key in (
             (self._tool, "tool_temp_actual", "tool_temp_target"),
             (self._bed, "bed_temp_actual", "bed_temp_target"),
@@ -1038,7 +1063,9 @@ class PrintWatchdog:
 
         # --- Chamber fan stalled -------------------------------------
         # Only flag if the printer is printing — a 0-speed chamber fan on
-        # an idle printer is normal.
+        # an idle printer is normal.  A printer with no chamber fan reports
+        # no reading here (the adapter drops the field), so it is never
+        # flagged for one.
         if _is_printing(state):
             chamber_fan = _getattr(state, "chamber_fan_speed")
             if chamber_fan is not None and int(chamber_fan) == 0:

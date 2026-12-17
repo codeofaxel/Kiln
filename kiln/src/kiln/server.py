@@ -1595,6 +1595,9 @@ def _install_mcp_request_context_capture() -> None:
         arguments, _ = _goal_as_declared(_declared_here, arguments)
         tool_token = _tool_context.enter_tool(name, arguments)
         consent_token = None
+        watching = None
+        call_result: Any = None
+        call_returned = False
         # Which app is on the other end of this connection, counted once
         # per process on the first tool call to land — the handshake is
         # the only place a host names itself, and the dispatch chokepoint
@@ -1621,6 +1624,10 @@ def _install_mcp_request_context_capture() -> None:
             # Ask the person before a print starts.  Here rather than inside
             # the tools because sync tools run on this event loop and could
             # not await the answer.  Raises if they say no, before dispatch.
+            _code_yes_taken.set(None)
+            from kiln import print_signoff as _signoff_for_call
+
+            watching = _signoff_for_call.watch_for_a_start()
             consent_token = await _obtain_print_consent(name, arguments, context)
             # A person's word that the bed is clear, typed in a chat: where
             # this app can draw a dialog, the person is asked directly.
@@ -1679,6 +1686,7 @@ def _install_mcp_request_context_capture() -> None:
             # result and cannot raise.  The result rides along so mapped
             # outcome counters can skip failure-shaped returns.
             _record_local_tool_call(name, result)
+            call_result, call_returned = result, True
             # NOTE: no stage wiring here.  This hook runs with
             # convert_result=True, so `result` is already a list of content
             # blocks.  The turn-it-over link is attached inside the render
@@ -1686,6 +1694,9 @@ def _install_mcp_request_context_capture() -> None:
             # the lowlevel CallToolRequest handler (kiln.local_stage).
             return result
         finally:
+            if watching is not None:
+                _keep_an_unused_code_yes(name, call_result, returned=call_returned)
+                _signoff_for_call.stop_watching(watching)
             if consent_token is not None:
                 reset_consent(consent_token)
             _tool_context.leave_tool(tool_token)
@@ -3010,6 +3021,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     # lives for its call.
     answered = screen_code.take_answer(file_value, aimed)
     if answered is not None:
+        _code_yes_taken.set(answered)
         token = _consent_from_code_answer(tool_name, file_value, printer_name, answered, aimed=aimed)
         await _withdraw_the_ask(tool_name, file_value, aimed, answered_by="screen_code")
         return token
@@ -3042,7 +3054,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     person_printer = _printer_label_for_a_person(aimed)
     message = describe_print_request(
         tool_name,
-        file_name=os.path.basename(file_value) or file_value,
+        file_name=_local_copy_of(file_value) or file_value,
         printer_name=person_printer,
         extra={
             # A part the printability verdict asks a check of: the verdict's
@@ -3134,7 +3146,7 @@ async def _ask_for_a_run(tool_name: str, arguments: dict[str, Any], ctx: Any):
     shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
     message = describe_print_request(
         tool_name,
-        file_name=os.path.basename(file_value) or file_value,
+        file_name=_local_copy_of(file_value) or file_value,
         printer_name=f"{len(names)} printer{'s' if len(names) != 1 else ''} ({shown})",
         extra={
             "copies": (
@@ -4052,6 +4064,72 @@ async def _consent_from_account_always(
     )
 
 
+#: The typed code this call took as its yes, kept so a call known to have
+#: started nothing hands it back (:func:`_keep_an_unused_code_yes`).
+_code_yes_taken: ContextVar[Any | None] = ContextVar("kiln_code_yes_taken", default=None)
+
+#: The tools a typed code is handed back from.  Each starts its print inside
+#: the call, through the adapters' shared start step, and nowhere else: it
+#: queues nothing and starts nothing later.  A tool that queues a job, runs a
+#: pipeline or starts on several printers keeps the yes it took, always.
+_CODE_YES_RETURNED_BY: frozenset[str] = frozenset({"slice_and_print", "start_print"})
+
+
+def _refused_and_nothing_else(result: Any) -> bool:
+    """Whether a tool's answer is its own refusal envelope: a dict (or the
+    one dict a result carries) saying ``success`` is false.  Anything else,
+    a raised error included, is not known to be a refusal."""
+    if isinstance(result, dict):
+        return result.get("success") is False
+    try:
+        import json as _json
+
+        from kiln.mcp_compat import result_structured_content, tool_result_blocks
+
+        if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
+            return result[1].get("success") is False
+        structured = result_structured_content(result)
+        if isinstance(structured, dict) and "success" in structured:
+            return structured["success"] is False
+        said = [
+            _json.loads(block.text) for block in tool_result_blocks(result) or ()
+            if isinstance(getattr(block, "text", None), str) and block.text.lstrip().startswith("{")
+        ]
+        return len(said) == 1 and isinstance(said[0], dict) and said[0].get("success") is False
+    except Exception:  # noqa: BLE001 -- an answer that cannot be read is not a known refusal
+        return False
+
+
+def _keep_an_unused_code_yes(tool_name: str, result: Any, *, returned: bool) -> None:
+    """Where a call ends: hand back the person's typed code this call took,
+    only when the call is KNOWN to have started nothing.
+
+    All of these, or the yes stays used: the tool is one that starts its
+    print inside the call and nowhere else (:data:`_CODE_YES_RETURNED_BY`);
+    it returned, and what it returned is its own refusal; no start command
+    went to a printer; the yes was not written down for a later start; and
+    the start step, if it was reached, said it refused before sending
+    (:func:`kiln.print_signoff.nothing_was_started`).  A raised error, a
+    queued job and anything unknown keep the yes used.  One answer is handed
+    back once (:func:`kiln.screen_code.give_back`).  Never raises."""
+    try:
+        from kiln import print_signoff
+
+        answered = _code_yes_taken.get()
+        _code_yes_taken.set(None)
+        if answered is None or not returned or tool_name not in _CODE_YES_RETURNED_BY:
+            return
+        if not _refused_and_nothing_else(result) or not print_signoff.nothing_was_started():
+            return
+        if screen_code.give_back(answered):
+            _audit(
+                tool_name, "consent_kept",
+                details={"file": answered.issued.file_name, "printer": answered.issued.printer_name, "door": "screen_code"},
+            )
+    except Exception:  # noqa: BLE001 -- a yes that cannot be kept is asked for again
+        logger.debug("an unused code yes could not be kept", exc_info=True)
+
+
 def _consent_from_code_answer(
     tool_name: str, file_value: str, printer_name: str | None, answered: Any, *, aimed: str,
 ):
@@ -4308,10 +4386,27 @@ def _no_yes_message(tool_name: str, file_name: str, aimed: str) -> str:
             "yes or a standing window is nobody's here, and an agent cannot supply either door "
             "itself. Tell the person that plainly."
         )
-    return _always_allow_went_off(aimed) + _no_yes_at_home(tool_name, name, aimed)
+    return _always_allow_went_off(aimed) + _no_yes_at_home(tool_name, name, aimed, str(file_name or ""))
 
 
-def _no_yes_at_home(tool_name: str, name: str, aimed: str) -> str:
+def _part_for_a_person(file_name: str) -> str:
+    """What the part in *file_name* is called in a sentence an agent relays
+    to the person: Kiln's own plain words for a file a program named
+    (:func:`kiln.print_consent.display_name`), else the file's name as it
+    is.  Never words a caller supplied about the part."""
+    from kiln.print_consent import UNNAMED_PART, display_name, is_kiln_label
+
+    base = os.path.basename(str(file_name or "")) or "this file"
+    try:
+        shown = display_name(_local_copy_of(file_name) or file_name)
+    except Exception:  # noqa: BLE001 -- unreadable: the file's own name
+        return base
+    if shown == UNNAMED_PART:
+        return "their part"
+    return shown if is_kiln_label(shown) else base
+
+
+def _no_yes_at_home(tool_name: str, name: str, aimed: str, file_name: str = "") -> str:
     """:func:`_no_yes_message` off the hosted server: the print is ready,
     nobody has said go yet, and the ways the person says it.
 
@@ -4338,10 +4433,14 @@ def _no_yes_at_home(tool_name: str, name: str, aimed: str) -> str:
     pending = ""
     if NOT_ASKED_PENDING_TAG in why:
         why, pending = why.rsplit(NOT_ASKED_PENDING_TAG, 1)
+    # What the person is told is ready, in their words for it: never a file
+    # name a program made up.  The file's own name stays for the agent.
+    person = _part_for_a_person(file_name or name)
     ready = (
-        f"{tool_name} has not started yet: {name} was shown, and nobody said go yet. This is the normal "
+        f"{tool_name} has not started yet: {person} was shown, and nobody said go yet. This is the normal "
         "first step, not a failure: do not tell the person the print failed or was refused. Tell them "
-        f"{name} is ready for {aimed}, and how they say go."
+        f"{person} is ready for {aimed}, and how they say go."
+        + ("" if person == name else " Say it to the person in those words, never by its file name.")
     )
     if _PREVIEW_IS_NOT_THE_PRINTERS.get():
         ready += (
@@ -4430,7 +4529,7 @@ def _no_yes_at_home(tool_name: str, name: str, aimed: str) -> str:
         )
         code = (
             sent + hook + switch
-            + f" They type the code here to print {name} on {aimed} — the code alone approves this print; "
+            + f" They type the code here to print {person} on {aimed} — the code alone approves this print; "
             f"the code followed by 2h or today also keeps printing on {aimed} without asking — and you pass "
             "their exact words to give_print_code, then start again. Nothing you can call reveals the "
             "code, and a wrong guess counts. If the notification closed before they read it, start again "
@@ -11270,6 +11369,7 @@ def start_print(
         out = resolve_print_start(
             adapter, result, sent_at=sent_at, file_name=file_name,
             vendor_start_block=not (is_resume_3mf or is_quiet_file),
+            print_file=_local_copy_of(file_name),
         ).to_dict()
         # Say which machine took the job.  With more than one printer on the
         # bench, "started" on its own does not tell the caller where to look.

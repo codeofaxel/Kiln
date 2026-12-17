@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-16T08:11:07.787982+00:00",
+  "generated": "2026-12-17T06:38:01.716528+00:00",
   "tool_count": 421,
   "categories": {
     "product_generators": {
@@ -4067,7 +4067,7 @@
             "default": false,
             "title": "Separate Parts",
             "type": "boolean",
-            "description": "For ``generate``: set true only when the person's thing is several parts that print apart (a box and its lid) and the code draws one of them above the others.  Kiln then lays each part out flat on the plate and says so. Left false, a piece drawn in the air is refused."
+            "description": "For ``generate``: set true only when the person's thing is several parts that print apart (a box and its lid). Draw each part as its own shape, above where it goes or seated in its place.  Kiln then lays each part out flat on the plate, checks that the parts go together, and says so.  Parts drawn inside one joined shape, or sunk into one another, come out as one piece, and the reply says so. Left false, a piece drawn in the air is refused."
           }
         },
         "required": [
@@ -10667,6 +10667,19 @@
             "title": "Versions",
             "type": "string",
             "description": "Which versions the public sees: ``\"this\"``, ``\"v3\"``, ``\"from v2\"``, ``\"all\"``, or ``\"add v4\"``.  Leave empty to keep the design's saved choice."
+          },
+          "adults_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adults Only",
+            "description": "``true`` marks the design adults only: it stays out of browse, search and other apps, and only signed-in people who turned on adults-only designs are shown it.  Happens at once. For an adult product, never for explicit images or text (those are not allowed at all).  Taking the label off is the person's own step on kiln3d.com (``ADULTS_ONLY_OFF_ON_THE_WEB``); a label Kiln set after a report stays on.  Leave it out to keep the label as it is."
           }
         },
         "required": [
@@ -10743,10 +10756,10 @@
             "description": "The person: ``@username``, an email address (with or without a Kiln account), or a Kiln account id. Leave empty when making a link."
           },
           "role": {
-            "default": "viewer",
+            "default": "",
             "title": "Role",
             "type": "string",
-            "description": "``\"viewer\"`` (default) or ``\"contributor\"``."
+            "description": "``\"viewer\"`` or ``\"contributor\"``.  Leave it out unless the person said which: a new person gets ``\"viewer\"`` (a teammate, the role the person picked for their team), and someone who already has the design keeps the role they have."
           },
           "link": {
             "default": false,
@@ -13713,9 +13726,9 @@
     },
     {
       "name": "tolerance_stack_analysis",
-      "description": "Chain-walking tolerance stack analysis on a multi-part assembly.\n\nNeeds Kiln Pro.",
-      "tier": "pro",
-      "access": "pro",
+      "description": "Chain-walking tolerance stack analysis on a multi-part assembly.\n\nNeeds Kiln Business.",
+      "tier": "business",
+      "access": "business",
       "category": "engineering",
       "parameters": {
         "properties": {
@@ -19782,7 +19795,7 @@
           "image_path": {
             "title": "Image Path",
             "type": "string",
-            "description": "The photo (PNG/JPG/HEIC)."
+            "description": "The photo (JPG, PNG, WebP or TIFF; an iPhone's HEIC where this computer can open one).  A picture with a see-through background is carved by its own outline."
           },
           "style": {
             "default": "auto",
@@ -19839,6 +19852,12 @@
             "title": "Mask Shape",
             "type": "string",
             "description": "``auto``/``circle``/``rectangle``/ ``rounded_rectangle``/``none`` -- the pool's outline."
+          },
+          "words": {
+            "default": "",
+            "title": "Words",
+            "type": "string",
+            "description": "What the person said about the photo, as they said it: \"just the dog\", \"my dad\", \"keep all of it\"."
           }
         },
         "required": [
@@ -20539,10 +20558,17 @@
             "description": "Override the derived diameter in mm (0 = derive from the contact patch).  Values outside the printable pin range are clamped and the result says so."
           },
           "clearance_mm": {
-            "default": 0.2,
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "title": "Clearance Mm",
-            "type": "number",
-            "description": "Radial socket clearance (default 0.2)."
+            "description": "Radial socket clearance in mm.  Leave it out and Kiln sizes it so the pins go in by hand in the plastic the parts print in, on the printer they print on when Kiln knows it; ``pin_gap_note`` in the reply says what it was sized for.  A value given is cut as given."
           },
           "scale": {
             "default": 1.0,
@@ -20567,6 +20593,12 @@
             "title": "Design Id",
             "type": "string",
             "description": "Optional design to track this under \u2014 both modified parts are registered as versions so the original and the jointed variants share history."
+          },
+          "printer_id": {
+            "default": "",
+            "title": "Printer Id",
+            "type": "string",
+            "description": "The printer the parts print on.  Leave it out and Kiln uses the one printer it knows of, and says so."
           }
         },
         "required": [
@@ -24708,7 +24740,7 @@
     },
     {
       "name": "separate_overlapping_parts",
-      "description": "Separate parts that share material, so they print as a kit. Opens Kiln's interactive inline 3D stage on the result (orbit/zoom panel in MCP Apps hosts; hosted sessions add a browser stage link).\n\nNeeds Kiln Pro.",
+      "description": "Separate parts that share material, so they print as a kit; or open a fit that is too tight, so parts meant to come apart do. Opens Kiln's interactive inline 3D stage on the result (orbit/zoom panel in MCP Apps hosts; hosted sessions add a browser stage link).\n\nNeeds Kiln Pro.",
       "tier": "pro",
       "access": "pro",
       "category": "print_intelligence",
@@ -24790,7 +24822,32 @@
             "default": "",
             "title": "Design Id",
             "type": "string",
-            "description": "Optional design to track this under \u2014 every cut part is registered as a version on a \"separated\" branch."
+            "description": "Optional design to track this under \u2014 every cut part is registered as a version on a \"separated\" branch (\"fit-opened\" for an opened fit)."
+          },
+          "comes_apart": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Comes Apart",
+            "description": "``true`` when the person said the parts are meant to come apart: room is left between them (OPENING A FIT).  Leave out to have them merely touch."
+          },
+          "material": {
+            "default": "",
+            "title": "Material",
+            "type": "string",
+            "description": "The plastic they print in, for an opened fit. Left out: what the design's own record says, else PLA, and ``plastic`` in the reply says so."
+          },
+          "printer_id": {
+            "default": "",
+            "title": "Printer Id",
+            "type": "string",
+            "description": "The printer an opened fit is for (default: the one Kiln knows of)."
           }
         },
         "required": [
@@ -25329,6 +25386,19 @@
             "default": null,
             "title": "Joint",
             "description": "A hinge to turn \u2014 ``\"find\"``, or ``moving`` / ``axis`` / ``pivot_mm`` / optional ``range_deg`` (see MOTION).  Leave out for the one-pose fit check."
+          },
+          "comes_apart": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Comes Apart",
+            "description": "Whether the person said the parts are meant to come apart (a lid that lifts off, a drawer that opens): ``true`` or ``false``.  Leave it out when they have not said.  Parts drawn already together are then read for room, and a part with too little is put to you as a question in ``parts_fit``: ask the person, then call again with their answer."
           }
         },
         "title": "verify_mesh_fitArguments",

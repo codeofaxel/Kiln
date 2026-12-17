@@ -44,6 +44,7 @@ refused without counting, and the banner shown again.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -150,6 +151,10 @@ class Issued:
     #: For a print: what the print itself is, as every door says it
     #: (:func:`kiln.print_consent.what_the_print_is`), by row name.
     rows: dict[str, str] = field(default_factory=dict)
+    #: For a print: what the person calls the part
+    #: (:func:`kiln.print_consent.display_name`, read while the whole path
+    #: was in hand), so the banner never shows a file name a program made up.
+    named: str = ""
 
     def live(self, now: float | None = None) -> bool:
         return (now if now is not None else time.time()) < self.expires_at
@@ -166,6 +171,8 @@ class Answered:
     typed_duration: str
     #: The parsed answer (a ``kiln.print_consent.DialogAnswer``).
     answer: Any
+    #: Whether :func:`give_back` has already handed this answer back.
+    given_back: bool = False
 
 
 _lock = threading.Lock()
@@ -258,11 +265,19 @@ def banner_text(issued: Issued) -> tuple[str, str, str]:
     )
     return (
         f"Kiln print code {issued.code}",
-        f"{display_name(issued.file_name)} on {printer}",
+        f"{_sentence_start(issued.named or display_name(issued.file_name))} on {printer}",
         (f"{about} " if about else "")
         + "Type the code in your chat to print it. "
         "Add 2h or today to keep printing without asking.",
     )
+
+
+def _sentence_start(text: str) -> str:
+    """A file's own name is shown as it is written; only Kiln's plain words
+    for a part with no name start the line with a capital."""
+    from kiln.print_consent import is_kiln_label
+
+    return text[:1].upper() + text[1:] if is_kiln_label(text) else text
 
 
 def _one_line(text: str) -> str:
@@ -629,7 +644,14 @@ def issue(
             _cooldown_until[pkey] = now + COOLDOWN_S
             _issued_times[pkey] = times
             return {"outcome": COOLDOWN, "seconds_left": int(COOLDOWN_S)}
+        named = ""
+        if tool not in ACTION_TOOLS and tool not in (LIMITS_TOOL, MODEL_TOOL):
+            with contextlib.suppress(Exception):
+                from kiln.print_consent import display_name
+
+                named = display_name(file_name)
         issued = Issued(
+            named=named,
             code=_new_code(), tool=tool, file_name=os.path.basename(file_name) or file_name,
             file_sha256=file_sha256 or "", printer_name=str(printer_name or ""), host=host,
             issued_at=now, issued_mono=time.monotonic(), expires_at=now + CODE_TTL_S, shown_at=now,
@@ -748,6 +770,30 @@ def take_answer(file_name: str, printer_name: str | None, *, tool: str | None = 
         if _door(record.issued.tool) != _door(tool):
             return None
         return _answered.pop(key)
+
+
+def give_back(record: Answered | None) -> bool:
+    """Put back an answer :func:`take_answer` handed to a call that sent
+    nothing to the printer, so the person's yes still covers the next start
+    of that same print on that same printer.  It keeps the time it was
+    typed, so it runs out when it would have, and one answer is handed back
+    once.  False when it has run out, was handed back before, or another
+    answer for the same print is already waiting.  The caller decides that
+    nothing was sent; this only keeps the answer."""
+    if record is None:
+        return False
+    now = time.time()
+    with _lock:
+        _prune(now)
+        if record.given_back or now - record.answered_at >= CODE_TTL_S:
+            return False
+        key = _key(record.issued.file_name, record.issued.printer_name)
+        if key in _answered or key in _live:
+            return False
+        record.given_back = True
+        _answered[key] = record
+    logger.info("screen code answer kept for %s: nothing was sent to the printer", record.issued.file_name)
+    return True
 
 
 def status() -> dict[str, Any]:

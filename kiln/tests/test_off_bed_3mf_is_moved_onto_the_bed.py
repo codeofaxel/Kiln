@@ -57,7 +57,7 @@ def test_an_origin_centered_3mf_is_sliced_from_a_copy_on_the_bed(tmp_path: Path)
     assert refusal is None, fit
     assert sliced != src and sliced.endswith(".3mf")
     assert fit["auto_centered"] is True
-    assert fit["approval_carries"] is False
+    assert fit["approval_carries"] is True
     box = bed_fit.compute_mesh_bbox(sliced)
     # Centered on the bed, standing on the plate, the same size as before.
     assert (box["x_min"] + box["x_max"]) / 2 == pytest.approx(_BED[0] / 2, abs=0.01)

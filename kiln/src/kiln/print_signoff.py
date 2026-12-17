@@ -495,6 +495,63 @@ def clear() -> None:
     _current.set(None)
 
 
+#: What the call now being served did about starting a print: whether the
+#: start step was reached, whether it refused before sending anything,
+#: whether a start command went to a printer, and whether the call's yes was
+#: written down for a later start (a queued job, a paused pipeline).  One
+#: dict the tool wrapper puts in place before the tool runs, so a mark made
+#: anywhere under the call (another thread included) is read back where the
+#: call ends.
+_start_marks: ContextVar[dict[str, bool] | None] = ContextVar("kiln_start_marks", default=None)
+
+
+def watch_for_a_start() -> Any:
+    """Begin a call: nothing is known about a start yet.  Returns what
+    :func:`stop_watching` takes when the call ends."""
+    return _start_marks.set({})
+
+
+def stop_watching(token: Any) -> None:
+    """End the call :func:`watch_for_a_start` began.  Never raises."""
+    # Ended in another context: nothing to put back.
+    with contextlib.suppress(Exception):
+        _start_marks.reset(token)
+
+
+def _mark(name: str) -> None:
+    marks = _start_marks.get()
+    if marks is not None:
+        marks[name] = True
+
+
+def note_start_step_entered() -> None:
+    """The start step every adapter shares has been reached."""
+    _mark("entered")
+
+
+def note_refused_before_send() -> None:
+    """The start step answered that it refused and sent the printer nothing."""
+    _mark("refused")
+
+
+def note_start_sent() -> None:
+    """The start step is about to hand a start command to the printer."""
+    _mark("sent")
+
+
+def nothing_was_started() -> bool:
+    """Whether this call is KNOWN to have started nothing and to have left
+    no yes behind for a later start: no start command went out, the yes was
+    not written down for a queued job, and the start step, if it was
+    reached at all, said it refused before sending.  Anything unknown (a
+    call nobody is watching, a start step that ended some other way) is
+    ``False``."""
+    marks = _start_marks.get()
+    if marks is None or marks.get("sent") or marks.get("stored"):
+        return False
+    return bool(marks.get("refused")) or not marks.get("entered")
+
+
 def take(file_name: str, printer_name: str | None) -> Clearance | None:
     """The clearance covering this start, consumed.  ``None`` otherwise."""
     clearance = _current.get()
@@ -508,6 +565,8 @@ def record_for(clearance: Clearance | None) -> dict[str, Any] | None:
     """A clearance as data, for a job record or a paused pipeline to carry."""
     if clearance is None:
         return None
+    # The yes now lives on for a later start: this call has used it.
+    _mark("stored")
     return {
         "tool": clearance.tool,
         "file_name": clearance.file_name,
@@ -877,3 +936,4 @@ def _reset_for_tests() -> None:
     _current.set(None)
     _not_regranted.set(None)
     _copies.set(())
+    _start_marks.set(None)
