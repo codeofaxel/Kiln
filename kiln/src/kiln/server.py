@@ -23846,12 +23846,14 @@ def _start() -> None:
     # nudge can surface in the instructions + get_started/kiln_health this
     # session.  Daemon thread; warms ~/.kiln/update_check.json and exits.
     try:
-        from kiln.version_check import kick_background_check, kick_required_check
+        from kiln.version_check import kick_background_check
 
         kick_background_check()
-        # And whether Kiln's servers still accept this version, so the
-        # session's first result can say an update is required, first.
-        kick_required_check()
+        # And whether Kiln's servers still accept this version: a Kiln they
+        # no longer accept updates itself, unless something is printing.
+        from kiln import auto_update
+
+        auto_update.kick()
     except Exception:  # noqa: BLE001 -- never block startup on the nudge
         pass
     # A bridge on this computer still on an older Kiln than the one on disk
@@ -24194,6 +24196,15 @@ def _start() -> None:
     # in the agent's context while it is composing a reply.  Installed
     # here, after the stage, so both lowlevel wrappers compose in a
     # deterministic order.
+    # A Kiln its servers no longer accept updates itself and says so on the
+    # reply; installed before the offer below, which then leaves it alone.
+    try:
+        from kiln import auto_update
+
+        auto_update.install(mcp)
+    except Exception:
+        logger.debug("auto-update not installed", exc_info=True)
+
     try:
         from kiln import update_nudge
 

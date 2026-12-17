@@ -2530,6 +2530,49 @@ def _start_stranded_cooldown_watch() -> threading.Event:
         return threading.Event()
 
 
+#: How long after its start the bridge first asks whether its Kiln is still
+#: accepted, so a bridge that has just started is connected before it looks.
+_SELF_UPDATE_FIRST_S = 90.0
+
+
+def _restart_from_outside() -> None:
+    """Start this bridge again on the Kiln now on disk, the way
+    ``kiln bridge restart`` does, from a process of its own: the restart
+    ends this one."""
+    import subprocess
+    import sys
+
+    subprocess.Popen(  # noqa: S603 — this Python, Kiln's own command
+        [sys.executable, "-m", "kiln", "bridge", "restart"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def _self_update_loop(stop: threading.Event) -> None:
+    from kiln import auto_update
+
+    wait = _SELF_UPDATE_FIRST_S
+    while not stop.wait(wait):
+        wait = auto_update.BRIDGE_TICK_S
+        if auto_update.bridge_tick(restart=_restart_from_outside) == auto_update.DONE:
+            return
+
+
+def _start_self_update_watch() -> threading.Event:
+    """A bridge whose Kiln the servers no longer accept updates itself and
+    starts again, once nothing is printing (:mod:`kiln.auto_update`).  A web
+    customer's bridge has no chat to say it in, so it looks on its own."""
+    stop = threading.Event()
+    try:
+        threading.Thread(target=_self_update_loop, args=(stop,), name="kiln-bridge-self-update", daemon=True).start()
+    except Exception:  # noqa: BLE001 — the bridge runs without it
+        logger.debug("bridge self-update watch not started", exc_info=True)
+    return stop
+
+
 def run_bridge() -> None:
     """Blocking entry point: ``python -m kiln.bridge_client``.
 
@@ -2539,6 +2582,7 @@ def run_bridge() -> None:
     """
     logging.basicConfig(level=logging.INFO)
     client = BridgeClient()
+    _start_self_update_watch()
     try:
         asyncio.run(client.run())
     finally:
