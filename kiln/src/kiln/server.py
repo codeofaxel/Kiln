@@ -1907,13 +1907,18 @@ def _get_adapter() -> PrinterAdapter:
     elif printer_type == "prusalink":
         _adapter = PrusaLinkAdapter(host=host, api_key=api_key or None)
     elif printer_type == "usb":
-        port = os.environ.get("KILN_PRINTER_PORT", "")
+        active_name, active_entry = _active_config_printer()
+        # A USB port answers one reader at a time, so the printer this
+        # process already opened under its saved name is the one to use.
+        if active_name:
+            with contextlib.suppress(Exception):
+                return _get_registry().get(active_name)
+        port, baudrate = _usb_port_and_baudrate(active_entry, host)
         if not port:
             raise RuntimeError(
-                "KILN_PRINTER_PORT environment variable is not set.  "
-                "Set it to the serial port path (e.g. /dev/ttyUSB0, /dev/ttyACM0, COM3)."
+                "No USB port is saved for this printer.  Add the printer again with its port "
+                "(for example /dev/ttyUSB0, /dev/cu.usbserial-1410 or COM3)."
             )
-        baudrate = parse_int_env("KILN_PRINTER_BAUDRATE", DEFAULT_SERIAL_BAUDRATE)
         _adapter = SerialPrinterAdapter(port=port, baudrate=baudrate)
     else:
         raise RuntimeError(
@@ -2526,6 +2531,36 @@ def _resolve_effective_printer_name(printer_name: str | None = None) -> str:
     return "default"
 
 
+def _active_config_printer() -> tuple[str, dict[str, Any]]:
+    """``(name, entry)`` of the saved printer an unnamed call is about: the
+    active one, else the one saved as ``default``.  ``("", {})`` when none is
+    saved or the file cannot be read."""
+    try:
+        from kiln.cli.config import _read_config_file, get_config_path
+
+        cfg = _read_config_file(get_config_path()) or {}
+        printers = cfg.get("printers") or {}
+        for name in (cfg.get("active_printer") or "default", "default"):
+            entry = printers.get(name)
+            if isinstance(entry, dict) and entry.get("host"):
+                return str(name), entry
+    except Exception as exc:  # noqa: BLE001 — the saved file is best-effort
+        logger.debug("Could not read the active saved printer: %s", exc)
+    return "", {}
+
+
+def _usb_port_and_baudrate(entry: dict[str, Any], host: str) -> tuple[str, int]:
+    """Where a USB printer is plugged in and how fast it talks, for every
+    door that opens one: the saved entry's own ``port``, else the port saved
+    as its ``host`` (what adding a printer writes); with nothing saved, the
+    ``KILN_PRINTER_PORT`` setting, else *host*.  The saved ``baudrate``, else
+    ``KILN_PRINTER_BAUDRATE``, else the default."""
+    saved = str(entry.get("port") or (host if entry else "") or "")
+    port = saved or os.environ.get("KILN_PRINTER_PORT", "") or str(host or "")
+    baudrate = int(entry.get("baudrate") or parse_int_env("KILN_PRINTER_BAUDRATE", DEFAULT_SERIAL_BAUDRATE))
+    return port, baudrate
+
+
 def _read_config_printers() -> dict[str, dict[str, Any]]:
     """Return ``{name: entry}`` for every printer in ``~/.kiln/config.yaml``.
 
@@ -2610,10 +2645,9 @@ def _build_adapter_from_config_entry(name: str, entry: dict[str, Any]) -> Printe
         # register_printer() persists a serial printer's port path as
         # `host`, so accept that too rather than demanding a `port` key
         # the tool that wrote the entry never emits.
-        port = str(entry.get("port") or host or os.environ.get("KILN_PRINTER_PORT", ""))
+        port, baudrate = _usb_port_and_baudrate(entry, host)
         if not port:
             raise RuntimeError(f"Config entry {name!r} (serial) is missing 'port'.")
-        baudrate = int(entry.get("baudrate") or parse_int_env("KILN_PRINTER_BAUDRATE", DEFAULT_SERIAL_BAUDRATE))
         adapter = SerialPrinterAdapter(port=port, baudrate=baudrate)
     else:
         raise RuntimeError(
