@@ -2077,9 +2077,8 @@ class TestBambuAdapterRichMonitoring:
     def test_a_printer_with_no_chamber_fan_reports_none_and_is_never_flagged_for_one(
         self, adapter_with_mqtt: BambuAdapter, model: str,
     ) -> None:
-        """An open-frame printer's report carries the chamber fan field at 0
-        for the whole print.  That is no reading of a fan, so the state says
-        nothing and the print watchdog raises no flag about it."""
+        """A printer model with no chamber fan has no chamber fan reading in
+        its state, and the print watchdog raises no flag about one."""
         from kiln.print_watchdog import PrintWatchdog
 
         adapter_with_mqtt._printer_model = model

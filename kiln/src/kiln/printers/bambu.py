@@ -818,7 +818,7 @@ _ROOT_STORAGE = ""
 #: Families that keep jobs in the SD-card layout; on these a missing folder never makes the top folder storage.
 _SD_CARD_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p", "p1s", "x1c", "x1e"})
 
-#: Open-frame families: no chamber, so no chamber fan.  Their reports still carry the field, always 0.
+#: Open-frame families: no chamber, so no chamber fan; the adapter drops that field for them.
 _NO_CHAMBER_FAN_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p"})
 
 #: The storage marker for a job Kiln put into the printer's internal storage through its file port.

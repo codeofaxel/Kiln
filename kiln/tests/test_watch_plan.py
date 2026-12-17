@@ -152,8 +152,8 @@ def _sliced(tmp_path, said: str = "9m 12s"):
 
 
 def test_the_plan_is_told_how_long_the_sliced_file_says_the_print_takes(tmp_path):
-    """A nine-minute print is watched to its end.  With no length handed to
-    the plan, every print read as a long one and was handed off."""
+    """A nine-minute print is watched to its end: the plan is handed the
+    length the sliced file states."""
     a = _Adapter(result=PrintResult(success=True, message="started"), status=PrinterStatus.PRINTING)
     out = resolve_print_start(
         a, a._result, sent_at=time.monotonic(), file_name="tag.stl", print_file=_sliced(tmp_path),

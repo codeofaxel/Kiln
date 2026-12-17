@@ -227,12 +227,10 @@ def _stated_length_s(local: str | None) -> float | None:
 def _watch_plan(adapter: Any, file_name: str, print_file: str | None = None) -> dict[str, Any] | None:
     """The watch plan this start carries, or ``None`` if none could be built.
 
-    The plan comes from :mod:`kiln.watch_plan`, on every install.  It is
-    told how long the sliced file itself says the print takes, when that
-    file is on this computer.  No length is read off the printer: its
-    reading this soon after the command can still be the last print's.
-    Optional, never a reason for a start to fail: the print is already
-    running.
+    The plan comes from :mod:`kiln.watch_plan`, on every install.  Its
+    length is the time the sliced file itself states, when that file is on
+    this computer; no length is read off the printer.  Optional, never a
+    reason for a start to fail: the print is already running.
     """
     try:
         from kiln.mcp_tasks import host_runs_tasks
