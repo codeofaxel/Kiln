@@ -6420,6 +6420,16 @@ def monitor(ctx: click.Context, interval: float,
         adapter = _get_adapter_from_ctx(ctx)
         printer_name = ctx.obj.get("printer") or "default"
 
+        # The health monitor resolves the printer by name through the
+        # registry, so the adapter resolved above must be registered.
+        from kiln.registry import get_printer_registry
+
+        _registry = get_printer_registry()
+        try:
+            _registry.get(printer_name)
+        except KeyError:
+            _registry.register(printer_name, adapter)
+
         # Build the policy directly from the CLI flags.  Wall-clock
         # timeout becomes the session timeout; check_count is set high
         # so a long print isn't capped by the default 5-tick limit; the
