@@ -27071,6 +27071,17 @@ def printer_trend_analysis(
         return _error_dict(f"Kiln couldn't analyze the printer trends: {_plain_words.said(exc)}.", code="TREND_ANALYSIS_ERROR")
 
 
+def _safety_profile_max_chamber() -> float | None:
+    """The highest chamber temperature the configured model's safety profile
+    allows, or ``None`` when no profile says."""
+    try:
+        from kiln.safety_profiles import get_profile
+
+        return get_profile(os.environ.get("KILN_PRINTER_MODEL", "default")).max_chamber_temp
+    except Exception:  # noqa: BLE001 -- no profile: that check is skipped
+        return None
+
+
 @mcp.tool(annotations=read_only("Check ambient conditions"))
 def check_ambient_conditions(
     *,
@@ -27097,16 +27108,7 @@ def check_ambient_conditions(
         state = adapter.get_state()
         chamber_temp = state.chamber_temp_actual
 
-        # Get max chamber temp from safety profile if available
-        max_chamber = None
-        try:
-            from kiln.safety_profiles import get_profile
-
-            printer_model = os.environ.get("KILN_PRINTER_MODEL", "default")
-            profile = get_profile(printer_model)
-            max_chamber = profile.max_chamber_temp
-        except Exception:
-            pass  # No profile available — skip that check
+        max_chamber = _safety_profile_max_chamber()
 
         from kiln.ambient_safety import check_ambient_safety
 
