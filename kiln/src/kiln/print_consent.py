@@ -1340,6 +1340,21 @@ def facts_material(raw: Any) -> str:
     return raw if _MATERIAL_TOKEN.fullmatch(raw) else ""
 
 
+def facts_printer_model(raw: Any) -> str:
+    """A printer model as an approval shows it: the name Kiln's catalog gives
+    a model id it lists (``bambu_a1`` is ``Bambu Lab A1``).  ``""`` for an id
+    the catalog does not list: the caller's own word is never shown."""
+    if not isinstance(raw, str) or not raw.strip() or len(raw) > 64 or raw.strip().lower() == "default":
+        return ""
+    try:
+        from kiln.printers.bed_fit import get_printer_display_name
+
+        name = get_printer_display_name(raw.strip())
+    except Exception:  # noqa: BLE001 -- an unreadable catalog shows nothing
+        return ""
+    return name if isinstance(name, str) and name.strip() else ""
+
+
 def facts_color(hex_value: Any) -> str:
     """A filament's color as an approval shows it: the word Kiln's own color
     table gives a color code (``FF8000`` is ``orange``).  ``""`` for a value

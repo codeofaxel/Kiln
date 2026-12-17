@@ -3063,7 +3063,13 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     # and one the owner said to print anyway, are asked about every time too
     # (kiln.experimental_print).
     from kiln import experimental_print
-    from kiln.print_consent import facts_material, print_rows_of, row_label, what_the_print_states
+    from kiln.print_consent import (
+        facts_material,
+        facts_printer_model,
+        print_rows_of,
+        row_label,
+        what_the_print_states,
+    )
 
     states = await asyncio.to_thread(
         functools.partial(
@@ -3130,7 +3136,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
             # said only as a filament type and only when the print's own
             # facts name no filament (:func:`_slice_facts`).
             "material": None if facts.filaments else facts_material(arguments.get("material")),
-            "printer model": arguments.get("printer_id"),
+            "printer model": facts_printer_model(arguments.get("printer_id")) or None,
             # A plate of several colors Kiln sliced in one, for want of the
             # printer's maker's slicer: said as the fact it is.
             "colours": about.get("colours"),  # spelling-ok: wire key
