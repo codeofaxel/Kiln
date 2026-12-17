@@ -1,8 +1,11 @@
-"""A person asked to approve a print is told what it is in their words.
+"""A person asked to approve a print is told what it is in words Kiln can vouch for.
 
-A file Kiln or another program named is never shown to them: the part is
-called by the words they used when it was made, and with none on record,
-"your part".  Every door a person reads builds that name with one rule
+A file name a program made up is never shown to them.  Such a part is
+called by a label Kiln writes itself from the file being approved: that
+Kiln made it, when, and its measured size.  Nothing a caller says about the
+part (a make's description, the text on a start call) is shown as its name,
+because the question is the person's check on what the caller is doing.
+Every door a person reads builds the name with one rule
 (``kiln.print_consent.display_name``); the doors are found from source
 here, so a new one that names a print its own way fails.
 """
@@ -10,21 +13,23 @@ here, so a new one that names a print its own way fails.
 from __future__ import annotations
 
 import ast
+import os
 import pathlib
 
 import pytest
 
-from kiln import arrival, print_consent, screen_code, tool_context
+from kiln import print_consent, screen_code, tool_context
 from kiln.print_consent import UNNAMED_PART, describe_print_request, display_name
 from tests.test_plate_placement_doors import _cube
 
 SRC = pathlib.Path(print_consent.__file__).parent
 MADE_UP = "openscad-daa4aaa3ed0b"
+LABEL = "a part Kiln made today, 20 × 20 × 20 mm"
 
 
 @pytest.mark.parametrize("file_name", [
     f"{MADE_UP}.stl",
-    f"/tmp/kiln_generated/{MADE_UP}.stl",
+    f"/nowhere/kiln_generated/{MADE_UP}.stl",
     f"{MADE_UP}_bedcentered.3mf",
     f"{MADE_UP}_placed.gcode.3mf",
     "018a210d-8ba4-705c-b111-1f1776f7f578.glb",
@@ -40,30 +45,46 @@ def test_a_file_name_a_program_made_up_is_never_shown(file_name):
     ("plate_20261216093000.3mf", "plate 20261216093000"),
     ("bracket_bedcentered.stl", "bracket"),
 ])
-def test_a_name_a_person_gave_is_kept(file_name, reads):
+def test_a_files_own_name_is_kept(file_name, reads):
     assert display_name(file_name) == reads
 
 
-def _made(tmp_path, words: str | None) -> str:
-    path = _cube(tmp_path / f"{MADE_UP}.stl")
-    if words:
-        arrival.note_name(path, words)
-    return path
+def _made(tmp_path, size: float = 20.0) -> str:
+    return _cube(tmp_path / f"{MADE_UP}.stl", size=size)
 
 
-def test_the_persons_own_words_name_the_part(tmp_path):
-    path = _made(tmp_path, "a small KILN keychain tag")
-    assert display_name(path) == "a small KILN keychain tag"
-    # The words are about these bytes: another file saved under the name
-    # is not called by them.
-    _cube(tmp_path / f"{MADE_UP}.stl", size=31.0)
-    assert display_name(path) == UNNAMED_PART
+def test_a_part_kiln_made_is_called_by_what_kiln_reads_from_the_file(tmp_path):
+    path = _made(tmp_path)
+    assert display_name(path) == LABEL
+    # The label is read from the bytes being approved: other bytes under
+    # the same name read as what they are.
+    _made(tmp_path, size=31.5)
+    assert display_name(path) == "a part Kiln made today, 31.5 × 31.5 × 31.5 mm"
 
 
-def test_long_words_are_cut_at_a_word(tmp_path):
-    path = _made(tmp_path, "a small KILN keychain tag with a hole for the ring and rounded corners all around it")
-    named = display_name(path)
-    assert named.endswith("…") and len(named) <= 61 and named.startswith("a small KILN keychain tag")
+def test_a_part_made_on_another_day_says_which(tmp_path):
+    path = _made(tmp_path)
+    then = 1_700_000_000  # a day long past
+    os.utime(path, (then, then))
+    assert display_name(path).startswith("a part Kiln made on Nov 1")
+
+
+def test_what_a_caller_says_about_the_part_is_never_its_name(tmp_path):
+    """The make and the start are both calls an agent writes.  Whatever
+    words they carry, the person is shown Kiln's own label."""
+    from kiln import front_door
+
+    path = _made(tmp_path)
+    said = "a harmless little keychain tag"
+    token = tool_context.enter_tool("compile_scad", {"scad_code": "cube(20);", "idea": said, "name": said, "title": said})
+    try:
+        front_door.join_goal("", {"success": True, "local_path": path}, path)
+        named = display_name(path)
+        asked = describe_print_request("slice_and_print", file_name=path, printer_name="Bambu Lab A1")
+    finally:
+        tool_context.leave_tool(token)
+    assert named == LABEL
+    assert "keychain" not in asked and "harmless" not in asked
 
 
 @pytest.fixture
@@ -76,69 +97,66 @@ def banners(monkeypatch):
     screen_code._reset_for_tests()
 
 
-@pytest.mark.parametrize(("words", "subject"), [
-    (None, "Your part on Bambu Lab A1"),
-    ("KILN keychain tag", "KILN keychain tag on Bambu Lab A1"),
-])
-def test_the_code_banner_names_the_part_the_persons_way(tmp_path, banners, words, subject):
-    path = _made(tmp_path, words)
+def test_the_code_banner_names_the_part_in_kilns_words(tmp_path, banners):
+    path = _made(tmp_path)
     out = screen_code.issue(
         tool="slice_and_print", file_name=path, file_sha256="", printer_name="bambu_a1", printer_label="Bambu Lab A1",
     )
     assert out["outcome"] == screen_code.SHOWN
     title, subtitle, message = screen_code.banner_text(banners[-1])
-    assert subtitle == subject
+    assert subtitle == "A part Kiln made today, 20 × 20 × 20 mm on Bambu Lab A1"
     assert "openscad" not in f"{title} {subtitle} {message}".lower()
 
 
-@pytest.mark.parametrize(("words", "asks"), [
-    (None, "Start printing your part on Bambu Lab A1?"),
-    ("KILN keychain tag", "Start printing “KILN keychain tag” on Bambu Lab A1?"),
-])
-def test_the_dialog_names_the_part_the_persons_way(tmp_path, words, asks):
-    path = _made(tmp_path, words)
+def test_the_dialog_names_the_part_in_kilns_words(tmp_path):
+    path = _made(tmp_path)
     message = describe_print_request("slice_and_print", file_name=path, printer_name="Bambu Lab A1")
-    assert message.splitlines()[0] == asks
+    assert message.splitlines()[0] == f"Start printing {LABEL} on Bambu Lab A1?"
     assert MADE_UP not in message
 
 
-@pytest.mark.parametrize(("words", "told"), [(None, "their part"), ("KILN keychain tag", "“KILN keychain tag”")])
-def test_the_sentence_the_agent_relays_names_the_part_the_persons_way(tmp_path, monkeypatch, words, told):
+def test_the_account_card_names_the_part_in_kilns_words(tmp_path, monkeypatch):
+    """The phone and web approve card, and the alert that opens it, show the
+    name this computer sends."""
+    from kiln import bridge_client
+
+    sent: dict = {}
+
+    def _call(method, path, bearer, json=None, **_kw):
+        sent.update(json or {})
+        return 200, {"pending": {"id": "p1"}}
+
+    monkeypatch.setattr(bridge_client, "_account_call", _call)
+    monkeypatch.setattr(bridge_client, "account_bearer", lambda: "bearer")
+    monkeypatch.setattr(bridge_client, "live_ask", lambda *a, **k: None)
+    monkeypatch.setattr("kiln.device.get_device_fingerprint", lambda: "machine-1")
+    path = _made(tmp_path)
+    bridge_client.ask_the_account(
+        file_sha256="0" * 64, file_name=path, printer_name="bambu_a1", picture_path=None, shown_door="stage",
+    )
+    assert sent.get("display_name") == LABEL
+    assert sent.get("file_name") == f"{MADE_UP}.stl", "the record keeps the file; the card shows the label"
+
+
+def test_the_sentence_the_agent_relays_names_the_part_in_kilns_words(tmp_path, monkeypatch):
     from kiln import server
 
     monkeypatch.delenv("KILN_HOSTED_MULTITENANT", raising=False)
-    path = _made(tmp_path, words)
+    path = _made(tmp_path)
     message = server._no_yes_message("slice_and_print", path, "bambu_a1")
-    assert f"Tell them {told} is ready for bambu_a1" in message
+    assert f"Tell them {LABEL} is ready for bambu_a1" in message
     assert "never by its file name" in message
     # The file's own name is left only where a person would type it.
     prose = message.split("`")[0::2]
     assert not any(MADE_UP in part for part in prose), message
 
 
-def test_a_make_keeps_the_persons_words_beside_the_part(tmp_path):
-    from kiln import front_door
+def test_a_file_that_is_not_here_is_their_part(monkeypatch):
+    from kiln import server
 
-    path = _cube(tmp_path / f"{MADE_UP}.stl")
-    token = tool_context.enter_tool("compile_scad", {"scad_code": "cube(20);", "idea": "a small KILN keychain tag"})
-    try:
-        front_door._note_what_it_is_called({"success": True, "local_path": path}, path)
-    finally:
-        tool_context.leave_tool(token)
-    assert arrival.noted_name(path) == "a small KILN keychain tag"
-    assert display_name(path) == "a small KILN keychain tag"
-
-
-def test_openscad_handed_in_is_not_a_name(tmp_path):
-    from kiln import front_door
-
-    path = _cube(tmp_path / f"{MADE_UP}.stl")
-    token = tool_context.enter_tool("compile_scad", {"description": "module tag() { cube([20, 10, 2]); } tag();"})
-    try:
-        front_door._note_what_it_is_called({"success": True, "local_path": path}, path)
-    finally:
-        tool_context.leave_tool(token)
-    assert arrival.noted_name(path) == ""
+    monkeypatch.delenv("KILN_HOSTED_MULTITENANT", raising=False)
+    message = server._no_yes_message("start_print", f"{MADE_UP}.gcode.3mf", "bambu_a1")
+    assert "Tell them their part is ready for bambu_a1" in message
 
 
 # ---------------------------------------------------------------------------

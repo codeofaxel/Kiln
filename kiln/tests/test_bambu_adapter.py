@@ -2073,6 +2073,28 @@ class TestBambuAdapterRichMonitoring:
         assert state.chamber_fan_speed == 0
         assert state.heatbreak_fan_speed == 200
 
+    @pytest.mark.parametrize("model", ["bambu_a1", "bambu_a1_mini", "bambu_p1p"])
+    def test_a_printer_with_no_chamber_fan_reports_none_and_is_never_flagged_for_one(
+        self, adapter_with_mqtt: BambuAdapter, model: str,
+    ) -> None:
+        """An open-frame printer's report carries the chamber fan field at 0
+        for the whole print.  That is no reading of a fan, so the state says
+        nothing and the print watchdog raises no flag about it."""
+        from kiln.print_watchdog import PrintWatchdog
+
+        adapter_with_mqtt._printer_model = model
+        adapter_with_mqtt._last_status = {"gcode_state": "RUNNING", "big_fan1_speed": 128, "big_fan2_speed": "0"}
+        state = adapter_with_mqtt.get_state()
+        assert state.aux_fan_speed == 128
+        assert state.chamber_fan_speed is None
+        flags = PrintWatchdog(adapter=adapter_with_mqtt)._evaluate_yellow_flags(state, None)
+        assert "chamber_fan_stalled" not in [f.rule for f in flags]
+
+    def test_a_printer_with_a_chamber_fan_keeps_its_reading(self, adapter_with_mqtt: BambuAdapter) -> None:
+        adapter_with_mqtt._printer_model = "bambu_p1s"
+        adapter_with_mqtt._last_status = {"gcode_state": "RUNNING", "big_fan2_speed": "0"}
+        assert adapter_with_mqtt.get_state().chamber_fan_speed is not None
+
     def test_state_includes_speed_profile(self, adapter_with_mqtt: BambuAdapter) -> None:
         adapter_with_mqtt._last_status = {
             "gcode_state": "running",

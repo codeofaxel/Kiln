@@ -937,22 +937,62 @@ _NUMBERED_BY_A_PROGRAM = re.compile(
 _KILN_COPY_TAILS = ("_bedcentered", "_placed")
 
 
+def is_kiln_label(named: str) -> bool:
+    """Whether *named* is plain words Kiln wrote for a part with no name of
+    its own (so a door writes it into a sentence without quotes)."""
+    return named == UNNAMED_PART or named.startswith("a part Kiln made")
+
+
 def _named_by_a_program(stem: str) -> bool:
     return stem.lower().startswith("openscad-") or bool(_NUMBERED_BY_A_PROGRAM.search(stem))
 
 
-def _name_on_record(file_name: str) -> str:
-    """The person's own words for the part in *file_name*, when it is a
-    file on this computer with a note beside it; else ``""``."""
-    try:
-        path = str(file_name or "").strip()
-        if not path or not os.path.isfile(path):
-            return ""
-        from kiln.arrival import noted_name
+#: A model past this size is not opened to measure it for a label.
+_MEASURE_MAX_BYTES = 64 * 1024 * 1024
 
-        return noted_name(path)
-    except Exception:  # noqa: BLE001 -- no record is no name
+
+def _size_words(path: str) -> str:
+    """``45 × 22 × 2.5 mm`` for the model at *path*, measured from the file,
+    or ``""`` when it is not a model Kiln can measure."""
+    try:
+        if os.path.getsize(path) > _MEASURE_MAX_BYTES:
+            return ""
+        from kiln.printers.bed_fit import compute_mesh_bbox
+
+        box = compute_mesh_bbox(path) or {}
+        sides = [float(box[f"{a}_max"]) - float(box[f"{a}_min"]) for a in "xyz"]
+        if not all(0 < s < 100_000 for s in sides):
+            return ""
+        return " × ".join(f"{s:.1f}".rstrip("0").rstrip(".") for s in sides) + " mm"
+    except Exception:  # noqa: BLE001 -- a file nobody can measure gets no size
         return ""
+
+
+def _when_words(path: str) -> str:
+    try:
+        made = time.localtime(os.path.getmtime(path))
+        now = time.localtime()
+        if (made.tm_year, made.tm_yday) == (now.tm_year, now.tm_yday):
+            return " today"
+        return time.strftime(" on %b %-d", made) if os.name != "nt" else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _kiln_made_label(file_name: str) -> str:
+    """What a file with a name a program made up is called: plain words
+    Kiln writes itself, with the facts it reads from the very file being
+    approved (when it was made, how big it is).  Nothing here comes from
+    what a caller said about the part: the question is the person's check
+    on what is about to print, so it says only what Kiln can vouch for."""
+    path = str(file_name or "").strip()
+    try:
+        if path and os.path.isfile(path):
+            size = _size_words(path)
+            return f"a part Kiln made{_when_words(path)}" + (f", {size}" if size else "")
+    except Exception:  # noqa: BLE001
+        pass
+    return UNNAMED_PART
 
 
 def display_name(file_name: str) -> str:
@@ -970,11 +1010,14 @@ def display_name(file_name: str) -> str:
     result written for the agent keeps the exact file name, because the
     agent has to hand that name back.
 
-    A part the person named in their own words (the note beside its file)
-    is called that.  A file name a program made up is never shown: with no
-    words on record the part is :data:`UNNAMED_PART`.
+    A file name a program made up is never shown.  Such a part is called
+    by a label Kiln writes itself from the file being approved
+    (:func:`_kiln_made_label`: when it was made and its measured size), or
+    :data:`UNNAMED_PART` when there is no file here to read.  Words a
+    caller supplies about the part (a make's description, a start call's
+    text) are never shown as its name: the person is being asked to check
+    what the caller is doing.
     """
-    said = _name_on_record(file_name)
     base = os.path.basename(str(file_name or "").strip())
     stem = base
     for suffix in _PRINT_FILE_SUFFIXES:
@@ -984,11 +1027,11 @@ def display_name(file_name: str) -> str:
     for tail in _KILN_COPY_TAILS:
         if stem.lower().endswith(tail) and len(stem) > len(tail):
             stem = stem[: -len(tail)]
-    if not said and _named_by_a_program(stem):
-        return UNNAMED_PART
+    if _named_by_a_program(stem):
+        return _kiln_made_label(file_name)
     kept = "".join(
         " " if ch == "_" or unicodedata.category(ch) == "Cc" else ch
-        for ch in (said or stem)
+        for ch in stem
         if ch not in _DIRECTION_CONTROLS
     )
     return " ".join(kept.split()) or base
@@ -1139,7 +1182,7 @@ def describe_print_request(
     """
     where = f" on {printer_name}" if printer_name else " on the default printer"
     named = display_name(file_name)
-    if named == UNNAMED_PART:
+    if is_kiln_label(named):
         lines = [f"Start printing {named}{where}?"]
     else:
         lines = [f"Start printing “{named}”{where}?" if named else f"Start printing this file{where}?"]

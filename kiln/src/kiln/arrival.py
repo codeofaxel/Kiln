@@ -146,7 +146,7 @@ def record(file_path: str, arrival: Arrival) -> str | None:
         note = note_path_for(file_path)
         body = {"schema": SCHEMA_VERSION, "file": identity, "arrival": arrival.to_dict()}
         held = _body(file_path)
-        for kept in ("pose", "goal", "said") if held else ():
+        for kept in ("pose", "goal") if held else ():
             if isinstance(held.get(kept), dict):
                 body[kept] = held[kept]
         # A note cut short by a crash fails to parse, and reads as no note.
@@ -261,57 +261,6 @@ def noted_goal(file_path: str) -> str:
     goal = body.get("goal") if body else None
     named = goal.get("brief_id") if isinstance(goal, dict) else None
     return named if isinstance(named, str) else ""
-
-
-#: How much of the person's own words for a part is kept as its name.
-_NAME_CHARS = 60
-
-
-def note_name(file_path: str, words: str) -> None:
-    """Keep, in the note beside *file_path*, the words the person used for
-    this part, so every question about printing it names it their way and
-    never by the file Kiln wrote.  Like :func:`note_goal` for a file Kiln
-    made here: a note holding the words alone, bound to the file's bytes.
-    Never raises."""
-    try:
-        said = " ".join(str(words or "").split())
-        if not said:
-            return
-        if len(said) > _NAME_CHARS:
-            said = (said[:_NAME_CHARS].rsplit(" ", 1)[0] or said[:_NAME_CHARS]).rstrip(" ,.;:") + "…"
-        body = _body(file_path)
-        if not body:
-            identity = _identity(file_path)
-            body = {"schema": SCHEMA_VERSION, "file": identity} if identity else None
-        if not body:
-            return
-        body["said"] = {"name": said}
-        with open(note_path_for(file_path), "w", encoding="utf-8") as fh:
-            json.dump(body, fh, indent=2)
-    except Exception:  # noqa: BLE001 -- a part stands without its note
-        logger.debug("name not noted for %s", file_path, exc_info=True)
-
-
-def noted_name(file_path: str) -> str:
-    """What a person calls the part in *file_path*, or ``""``: the words
-    :func:`note_name` kept, else the title of the listing a download came
-    from.  Never raises."""
-    try:
-        body = _body(file_path)
-        if not body:
-            return ""
-        said = body.get("said")
-        named = said.get("name") if isinstance(said, dict) else None
-        if isinstance(named, str) and named.strip():
-            return named.strip()
-        listing = body.get("arrival")
-        if isinstance(listing, dict) and listing.get("kind") == DOWNLOADED:
-            title = listing.get("name")
-            if isinstance(title, str) and title.strip():
-                return _quote(title)
-    except Exception:  # noqa: BLE001 -- an unreadable note names nothing
-        logger.debug("name not read for %s", file_path, exc_info=True)
-    return ""
 
 
 @dataclass(frozen=True)

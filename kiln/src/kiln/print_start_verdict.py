@@ -243,6 +243,12 @@ def resolve_print_start(
     if not adapter_ok and getattr(result, "refused_before_send", False) is True:
         # Kiln refused before any command went out.  Nothing was sent, so
         # the printer has nothing to confirm or refute and is not asked.
+        try:
+            from kiln.print_signoff import note_refused_before_send
+
+            note_refused_before_send()
+        except Exception:  # noqa: BLE001 -- a mark never changes the verdict
+            logger.debug("refusal not marked", exc_info=True)
         return PrintStartVerdict(
             state=FAILED,
             message=adapter_message or f"Kiln did not start {said}, and sent the printer nothing.",

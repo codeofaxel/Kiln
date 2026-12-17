@@ -2548,7 +2548,9 @@ class PrinterAdapter(ABC):
         ``True`` kept, absent the account's choice.
         """
         from kiln import print_keeping
+        from kiln.print_signoff import note_start_step_entered
 
+        note_start_step_entered()
         keep_record = print_keeping.requested(kwargs.pop("keep_record", None))
         # A printer stopped with the emergency stop starts nothing until the
         # stop is cleared, whoever asks and through whichever door.
@@ -2692,13 +2694,11 @@ class PrinterAdapter(ABC):
             except Exception:  # noqa: BLE001 — the plate is help for routing, never a reason to refuse
                 impl_kwargs = kwargs
             # From here the printer is told to start: a person's yes for this
-            # print is used, whatever the printer answers.
-            try:
-                from kiln.print_signoff import note_start_sent
+            # print is used, whatever the printer answers.  A mark that cannot
+            # be made is a start that is not made.
+            from kiln.print_signoff import note_start_sent
 
-                note_start_sent()
-            except Exception:  # noqa: BLE001 -- bookkeeping never stops a start
-                pass
+            note_start_sent()
             result = self._start_print_impl(file_name, **impl_kwargs)
         finally:
             _discard_copies(kept)

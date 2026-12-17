@@ -1063,7 +1063,9 @@ class PrintWatchdog:
 
         # --- Chamber fan stalled -------------------------------------
         # Only flag if the printer is printing — a 0-speed chamber fan on
-        # an idle printer is normal.
+        # an idle printer is normal.  A printer with no chamber fan reports
+        # no reading here (the adapter drops the field), so it is never
+        # flagged for one.
         if _is_printing(state):
             chamber_fan = _getattr(state, "chamber_fan_speed")
             if chamber_fan is not None and int(chamber_fan) == 0:

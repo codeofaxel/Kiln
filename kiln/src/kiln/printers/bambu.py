@@ -818,6 +818,9 @@ _ROOT_STORAGE = ""
 #: Families that keep jobs in the SD-card layout; on these a missing folder never makes the top folder storage.
 _SD_CARD_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p", "p1s", "x1c", "x1e"})
 
+#: Open-frame families: no chamber, so no chamber fan.  Their reports still carry the field, always 0.
+_NO_CHAMBER_FAN_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p"})
+
 #: The storage marker for a job Kiln put into the printer's internal storage through its file port.
 _INTERNAL_STORAGE = "internal"
 
@@ -2885,7 +2888,7 @@ class BambuAdapter(PrinterAdapter):
             chamber_sensor=chamber_sensor,
             cooling_fan_speed=status.get("cooling_fan_speed"),
             aux_fan_speed=status.get("big_fan1_speed"),
-            chamber_fan_speed=status.get("big_fan2_speed"),
+            chamber_fan_speed=None if self._has_no_chamber_fan() else status.get("big_fan2_speed"),
             heatbreak_fan_speed=status.get("heatbreak_fan_speed"),
             wifi_signal=status.get("wifi_signal"),
             nozzle_diameter=status.get("nozzle_diameter"),
@@ -3338,6 +3341,21 @@ class BambuAdapter(PrinterAdapter):
         serial_family, mqtt_family, _ = self._identity_families()
         declared = self._printer_model.removeprefix("bambu_")
         return any(family in _SD_CARD_FAMILIES for family in (declared, serial_family, mqtt_family) if family)
+
+    def _has_no_chamber_fan(self) -> bool:
+        """Whether the declared model, the serial or the firmware names an open-frame family (:data:`_NO_CHAMBER_FAN_FAMILIES`).
+
+        Read without the state lock: the state is built while that lock is held.
+        """
+        try:
+            declared = str(getattr(self, "_printer_model", "") or "").removeprefix("bambu_")
+            named = {declared, _BAMBU_MODEL_FAMILIES.get(str(getattr(self, "_serial", "") or "")[:3].upper())}
+            for mod in tuple(getattr(self, "_fw_modules", None) or ()):
+                if isinstance(mod, dict) and not _is_accessory_module(mod.get("name", "")):
+                    named.add(_BAMBU_MODEL_FAMILIES.get(str(mod.get("product_name") or "").strip()))
+            return any(family in _NO_CHAMBER_FAN_FAMILIES for family in named if family)
+        except Exception:  # noqa: BLE001 -- a model nobody can name keeps its reading
+            return False
 
     def _stick_state(self) -> int | None:
         """The storage-stick state the printer last reported (:func:`storage_stick_state`)."""

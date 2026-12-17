@@ -171,6 +171,8 @@ class Answered:
     typed_duration: str
     #: The parsed answer (a ``kiln.print_consent.DialogAnswer``).
     answer: Any
+    #: Whether :func:`give_back` has already handed this answer back.
+    given_back: bool = False
 
 
 _lock = threading.Lock()
@@ -271,11 +273,11 @@ def banner_text(issued: Issued) -> tuple[str, str, str]:
 
 
 def _sentence_start(text: str) -> str:
-    """A person's name for a part is shown as they wrote it; only the plain
-    words for an unnamed part start the line with a capital."""
-    from kiln.print_consent import UNNAMED_PART
+    """A file's own name is shown as it is written; only Kiln's plain words
+    for a part with no name start the line with a capital."""
+    from kiln.print_consent import is_kiln_label
 
-    return text[:1].upper() + text[1:] if text == UNNAMED_PART else text
+    return text[:1].upper() + text[1:] if is_kiln_label(text) else text
 
 
 def _one_line(text: str) -> str:
@@ -774,18 +776,21 @@ def give_back(record: Answered | None) -> bool:
     """Put back an answer :func:`take_answer` handed to a call that sent
     nothing to the printer, so the person's yes still covers the next start
     of that same print on that same printer.  It keeps the time it was
-    typed, so it runs out when it would have.  False when it has run out or
-    another answer for the same print is already waiting."""
+    typed, so it runs out when it would have, and one answer is handed back
+    once.  False when it has run out, was handed back before, or another
+    answer for the same print is already waiting.  The caller decides that
+    nothing was sent; this only keeps the answer."""
     if record is None:
         return False
     now = time.time()
     with _lock:
         _prune(now)
-        if now - record.answered_at >= CODE_TTL_S:
+        if record.given_back or now - record.answered_at >= CODE_TTL_S:
             return False
         key = _key(record.issued.file_name, record.issued.printer_name)
         if key in _answered or key in _live:
             return False
+        record.given_back = True
         _answered[key] = record
     logger.info("screen code answer kept for %s: nothing was sent to the printer", record.issued.file_name)
     return True

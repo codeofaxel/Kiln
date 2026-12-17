@@ -1596,6 +1596,8 @@ def _install_mcp_request_context_capture() -> None:
         tool_token = _tool_context.enter_tool(name, arguments)
         consent_token = None
         watching = None
+        call_result: Any = None
+        call_returned = False
         # Which app is on the other end of this connection, counted once
         # per process on the first tool call to land — the handshake is
         # the only place a host names itself, and the dispatch chokepoint
@@ -1684,6 +1686,7 @@ def _install_mcp_request_context_capture() -> None:
             # result and cannot raise.  The result rides along so mapped
             # outcome counters can skip failure-shaped returns.
             _record_local_tool_call(name, result)
+            call_result, call_returned = result, True
             # NOTE: no stage wiring here.  This hook runs with
             # convert_result=True, so `result` is already a list of content
             # blocks.  The turn-it-over link is attached inside the render
@@ -1692,7 +1695,7 @@ def _install_mcp_request_context_capture() -> None:
             return result
         finally:
             if watching is not None:
-                _keep_an_unused_code_yes(name)
+                _keep_an_unused_code_yes(name, call_result, returned=call_returned)
                 _signoff_for_call.stop_watching(watching)
             if consent_token is not None:
                 reset_consent(consent_token)
@@ -4061,21 +4064,62 @@ async def _consent_from_account_always(
     )
 
 
-#: The typed code this call took as its yes, kept so a call that sends
-#: nothing to the printer hands it back (:func:`_keep_an_unused_code_yes`).
+#: The typed code this call took as its yes, kept so a call known to have
+#: started nothing hands it back (:func:`_keep_an_unused_code_yes`).
 _code_yes_taken: ContextVar[Any | None] = ContextVar("kiln_code_yes_taken", default=None)
 
+#: The tools a typed code is handed back from.  Each starts its print inside
+#: the call, through the adapters' shared start step, and nowhere else: it
+#: queues nothing and starts nothing later.  A tool that queues a job, runs a
+#: pipeline or starts on several printers keeps the yes it took, always.
+_CODE_YES_RETURNED_BY: frozenset[str] = frozenset({"slice_and_print", "start_print"})
 
-def _keep_an_unused_code_yes(tool_name: str) -> None:
-    """Where a call ends: a person's typed code this call took, when the
-    call sent no start to a printer, still covers the next start of that
-    same print on that same printer.  Never raises."""
+
+def _refused_and_nothing_else(result: Any) -> bool:
+    """Whether a tool's answer is its own refusal envelope: a dict (or the
+    one dict a result carries) saying ``success`` is false.  Anything else,
+    a raised error included, is not known to be a refusal."""
+    if isinstance(result, dict):
+        return result.get("success") is False
+    try:
+        import json as _json
+
+        from kiln.mcp_compat import result_structured_content, tool_result_blocks
+
+        if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
+            return result[1].get("success") is False
+        structured = result_structured_content(result)
+        if isinstance(structured, dict) and "success" in structured:
+            return structured["success"] is False
+        said = [
+            _json.loads(block.text) for block in tool_result_blocks(result) or ()
+            if isinstance(getattr(block, "text", None), str) and block.text.lstrip().startswith("{")
+        ]
+        return len(said) == 1 and isinstance(said[0], dict) and said[0].get("success") is False
+    except Exception:  # noqa: BLE001 -- an answer that cannot be read is not a known refusal
+        return False
+
+
+def _keep_an_unused_code_yes(tool_name: str, result: Any, *, returned: bool) -> None:
+    """Where a call ends: hand back the person's typed code this call took,
+    only when the call is KNOWN to have started nothing.
+
+    All of these, or the yes stays used: the tool is one that starts its
+    print inside the call and nowhere else (:data:`_CODE_YES_RETURNED_BY`);
+    it returned, and what it returned is its own refusal; no start command
+    went to a printer; the yes was not written down for a later start; and
+    the start step, if it was reached, said it refused before sending
+    (:func:`kiln.print_signoff.nothing_was_started`).  A raised error, a
+    queued job and anything unknown keep the yes used.  One answer is handed
+    back once (:func:`kiln.screen_code.give_back`).  Never raises."""
     try:
         from kiln import print_signoff
 
         answered = _code_yes_taken.get()
         _code_yes_taken.set(None)
-        if answered is None or print_signoff.start_was_sent():
+        if answered is None or not returned or tool_name not in _CODE_YES_RETURNED_BY:
+            return
+        if not _refused_and_nothing_else(result) or not print_signoff.nothing_was_started():
             return
         if screen_code.give_back(answered):
             _audit(
@@ -4346,22 +4390,20 @@ def _no_yes_message(tool_name: str, file_name: str, aimed: str) -> str:
 
 
 def _part_for_a_person(file_name: str) -> str:
-    """What the person calls the part in *file_name*, for a sentence an
-    agent relays to them: their own words for it in quotes, plain words for
-    a file a program named, else the file's name as it is."""
-    from kiln.print_consent import UNNAMED_PART, display_name
+    """What the part in *file_name* is called in a sentence an agent relays
+    to the person: Kiln's own plain words for a file a program named
+    (:func:`kiln.print_consent.display_name`), else the file's name as it
+    is.  Never words a caller supplied about the part."""
+    from kiln.print_consent import UNNAMED_PART, display_name, is_kiln_label
 
     base = os.path.basename(str(file_name or "")) or "this file"
     try:
-        local = _local_copy_of(file_name) or file_name
-        shown = display_name(local)
+        shown = display_name(_local_copy_of(file_name) or file_name)
     except Exception:  # noqa: BLE001 -- unreadable: the file's own name
         return base
     if shown == UNNAMED_PART:
         return "their part"
-    if shown and shown != display_name(base):
-        return f"“{shown}”"
-    return base
+    return shown if is_kiln_label(shown) else base
 
 
 def _no_yes_at_home(tool_name: str, name: str, aimed: str, file_name: str = "") -> str:
