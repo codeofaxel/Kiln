@@ -220,6 +220,7 @@ def test_the_plan_is_carried_in_the_starts_own_shape(wire, tmp_path):
     how = out["how"]
     assert floor["wait_with"] in how and "Watch to the end" in how and "`between`" in how
     assert "tell the person how it ended" in how and wp.STOP_PHRASE in how
+    assert "show the live monitor once, now (monitor_print)" in how and "Hold to notes throughout" in how
 
 
 def test_nothing_else_in_an_answer_is_carried(wire, tmp_path):

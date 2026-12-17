@@ -375,7 +375,8 @@ def _how(wait_with: Any, wait_s: int, background: bool, stop_phrase: Any) -> str
         "changes. Between checkpoints say nothing and wait again."
     )
     return (
-        f"Say say_once once, then upgrade_hint once when there is one. Then {waiting} Watch to the end. Look at "
+        f"Say say_once once, then upgrade_hint once when there is one, and show the live monitor once, now "
+        f"(monitor_print). Then {waiting} Watch to the end. Hold to notes throughout. Look at "
         "each checkpoint: at its at_s, or, when it is approximate or names no time, when the printer's reading "
         "reaches its layer; after a stop go by the layer. Check what the checkpoint lists, and when camera is "
         "false say what camera_note says instead of judging the picture. After the listed checkpoints follow "
