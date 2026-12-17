@@ -18664,6 +18664,12 @@ def await_print_completion(
     timeout), final printer state, elapsed time, completion percentage
     history, and (when ``goal_id`` resolves) a ``design_goal`` block.
 
+    A print that pauses comes back at once rather than at the timeout:
+    ``outcome: "needs_person"`` with a ``fault`` block when the printer
+    paused on a fault it reports, and ``outcome: "paused"`` when a pause
+    with no fault begins during the wait.  Neither is an ending.  Tell the
+    person right away, then call again to keep waiting.
+
     A print carrying a hardware plan (pauses written in for nuts, magnets or
     bearings) also returns early with ``outcome: "hardware_stop"`` and a
     ``hardware`` block: when a stop is a few minutes away, when the printer
@@ -18677,6 +18683,7 @@ def await_print_completion(
     start = time.time()
     progress_log: list[dict] = []
     last_pct: float | None = None
+    seen_running = False
     # B10 + D3: resolve once at entry — the brief context is stable for
     # the lifetime of this poll loop.  We attach the same dict to every
     # terminal-state response so the agent always sees the goal
@@ -18864,6 +18871,45 @@ def await_print_completion(
                     "elapsed_seconds": round(elapsed, 1),
                     "progress_log": progress_log[-20:],
                 }
+
+            # A paused print is waiting for a person, so the wait answers on
+            # the reading that shows it.  A pause on a fault answers every
+            # time.  A pause with no fault answers when it begins during this
+            # wait; a wait opened on a print already paused waits for what
+            # comes next.  Neither is an ending: the print can be resumed.
+            paused_now = state.confirmed_state == PrinterStatus.PAUSED
+            if paused_now:
+                from kiln.printers.base import fault_banner, outcome_printer_name
+
+                banner = fault_banner(state, printer_name=outcome_printer_name(adapter))
+                if banner and banner.get("needs_person"):
+                    return {
+                        "success": True,
+                        "outcome": "needs_person",
+                        "fault": banner,
+                        "message": banner["note"],
+                        "state": PrinterStatus.PAUSED.value,
+                        "completion": pct,
+                        "elapsed_seconds": round(elapsed, 1),
+                        "progress_log": progress_log[-20:],
+                    }
+                if seen_running:
+                    at = "" if pct is None else f" at {pct:.0f}%"
+                    return {
+                        "success": True,
+                        "outcome": "paused",
+                        "message": (
+                            f"The print paused{at} and is waiting. Tell the "
+                            "person now. It keeps its place until someone "
+                            "resumes or cancels it."
+                        ),
+                        "state": PrinterStatus.PAUSED.value,
+                        "completion": pct,
+                        "elapsed_seconds": round(elapsed, 1),
+                        "progress_log": progress_log[-20:],
+                    }
+            elif state.confirmed_state == PrinterStatus.PRINTING:
+                seen_running = True
 
             # ``confirmed_state``: it looks through a FAULT headline, so a
             # fault raised while the machine kept working still matches here,
