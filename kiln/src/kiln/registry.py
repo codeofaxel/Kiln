@@ -613,7 +613,7 @@ class PrinterRegistry:
 
         def _query(name: str, adapter: PrinterAdapter) -> dict:
             state = adapter.get_state()
-            return {
+            row = {
                 "name": name,
                 "backend": adapter.name,
                 "model": _model_for(adapter),
@@ -642,6 +642,10 @@ class PrinterRegistry:
                 "nozzle_type": state.nozzle_type,
                 "nozzle_diameter": state.nozzle_diameter,
             }
+            activity = getattr(state, "filament_activity", None)
+            if activity is not None:
+                row["filament_activity"] = activity.to_dict()
+            return row
 
         def _error(name: str, adapter: PrinterAdapter, exc: Exception) -> dict:
             logger.warning("Failed to query printer %r: %s", name, exc)

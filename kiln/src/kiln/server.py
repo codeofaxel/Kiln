@@ -8257,6 +8257,9 @@ _LITE_PRINTER_KEYS = (
     # it at lite cadence; it is one short string that is absent (and costs
     # nothing) on adapters that don't report an ending.
     "last_job_result",
+    # Filament being loaded or unloaded while the job state is idle, with
+    # the fields it was read from.  Absent when there is none.
+    "filament_activity",
 )
 
 
