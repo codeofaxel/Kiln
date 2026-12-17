@@ -672,15 +672,9 @@ FILAMENT_UNLOADING = "unloading"
 class FilamentActivity:
     """Filament the machine is loading or unloading while no print job runs.
 
-    Built only from fields the machine itself reports: the slot it was told
-    to feed (``target``), the slot it reports feeding the nozzle now
-    (``current``), and the nozzle heater setting.  ``loading`` means the
-    target names a spool the current reading does not yet name; ``unloading``
-    means the target is "no spool" while a spool is still reported feeding.
-    It carries no progress figure and never says the filament reached the
-    nozzle: the reading ends when the machine's own current-slot reading
-    matches its target.  ``age_seconds`` is the age of the feeder reading it
-    was built from.
+    Built only from what the machine reports: the slot it was told to feed,
+    the slot it reports feeding now, and the nozzle heater setting.  It has
+    no progress figure and ends when the two slot readings agree.
     """
 
     kind: str

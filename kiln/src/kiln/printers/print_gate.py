@@ -1748,8 +1748,11 @@ _PRINTER_REFUSES = "no screen preview"
 def unfinished_note() -> str:
     """The sentences a start carries about its file, or ``""``: that its size
     was not checked against the printer, when it could not be read; what it
-    lacked for the printer's screen (a preview picture, the filament it uses)."""
-    return " ".join(note for note in (_SIZE_UNCHECKED.get(), _UNFINISHED.get()) if note)
+    lacked for the printer's screen (a preview picture, the filament it uses);
+    that it waited for the printer to finish moving filament."""
+    from kiln.filament_hold import waited_note
+
+    return " ".join(note for note in (waited_note(), _SIZE_UNCHECKED.get(), _UNFINISHED.get()) if note)
 
 
 #: Set for a call whose person chose to print a file of several colors in
@@ -2062,6 +2065,11 @@ def run_adapter_gate(
 
     if fleet_blocked := _concurrent_fleet_verdict(adapter):
         return fleet_blocked
+
+    from kiln.filament_hold import hold_for_filament
+
+    if (moving := hold_for_filament(adapter, printer_name=_registered_name(adapter))) is not None:
+        return moving
 
     printer_id = _resolve_printer_model(adapter)
     job = _resolve_local_job(file_name, kwargs)

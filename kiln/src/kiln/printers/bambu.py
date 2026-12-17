@@ -1000,15 +1000,11 @@ def _filament_activity(
     evidence_age: float | None,
     stale_after: float,
 ) -> FilamentActivity | None:
-    """Filament being loaded or unloaded with no job running, from the feeder's own fields.
+    """Filament being loaded or unloaded with no job running, or ``None``.
 
-    Reads ``ams.tray_tar`` (the slot the printer was told to feed),
-    ``ams.tray_now`` (the slot it reports feeding) and
-    ``nozzle_target_temper``.  ``None`` unless the job state is idle, the
-    nozzle heater has a setting, the two tray fields disagree, and the
-    feeder reading is no older than *stale_after*.  A printer reporting its
-    nozzles through ``device.extruder`` gets ``None``: those fields are not
-    read here.
+    Reported only for an idle job, a nozzle heater with a setting, target
+    and current slots that disagree, and a feeder reading no older than
+    *stale_after*.  Nozzles reported through ``device.extruder`` are not read.
     """
     raw_state = str(status.get("gcode_state") or "").lower()
     if _STATE_MAP.get(raw_state) is not PrinterStatus.IDLE:
