@@ -495,6 +495,41 @@ def clear() -> None:
     _current.set(None)
 
 
+#: Whether the call now being served sent a start command to a printer.  A
+#: one-item list the tool wrapper puts in place before the tool runs, so a
+#: mark made anywhere under the call (another thread included) is read back
+#: where the call ends.
+_start_sent: ContextVar[list[bool] | None] = ContextVar("kiln_start_sent", default=None)
+
+
+def watch_for_a_start() -> Any:
+    """Begin a call: nothing has been sent to a printer yet.  Returns what
+    :func:`stop_watching` takes when the call ends."""
+    return _start_sent.set([False])
+
+
+def stop_watching(token: Any) -> None:
+    """End the call :func:`watch_for_a_start` began.  Never raises."""
+    try:
+        _start_sent.reset(token)
+    except Exception:  # noqa: BLE001 -- ended in another context: nothing to put back
+        pass
+
+
+def note_start_sent() -> None:
+    """The start step is about to hand a start command to the printer."""
+    mark = _start_sent.get()
+    if mark is not None:
+        mark[0] = True
+
+
+def start_was_sent() -> bool:
+    """Whether this call reached the point of sending a start command.  A
+    call nobody is watching reads as sent, so nothing rests on a guess."""
+    mark = _start_sent.get()
+    return True if mark is None else bool(mark[0])
+
+
 def take(file_name: str, printer_name: str | None) -> Clearance | None:
     """The clearance covering this start, consumed.  ``None`` otherwise."""
     clearance = _current.get()
@@ -877,3 +912,4 @@ def _reset_for_tests() -> None:
     _current.set(None)
     _not_regranted.set(None)
     _copies.set(())
+    _start_sent.set(None)

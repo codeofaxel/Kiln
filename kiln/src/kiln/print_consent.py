@@ -82,6 +82,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 import unicodedata
 from contextvars import ContextVar
@@ -923,6 +924,37 @@ _DIRECTION_CONTROLS = frozenset(
 )
 
 
+#: What a part is called when nobody has named it and its file's name is
+#: one a program made up.
+UNNAMED_PART = "your part"
+
+#: A name no person typed: a long run of letters and digits a program
+#: numbered a file with.
+_NUMBERED_BY_A_PROGRAM = re.compile(
+    r"(?<![0-9a-z])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{12,}(?![0-9a-z])", re.IGNORECASE,
+)
+#: What Kiln adds to a file's name when it writes a moved copy of it.
+_KILN_COPY_TAILS = ("_bedcentered", "_placed")
+
+
+def _named_by_a_program(stem: str) -> bool:
+    return stem.lower().startswith("openscad-") or bool(_NUMBERED_BY_A_PROGRAM.search(stem))
+
+
+def _name_on_record(file_name: str) -> str:
+    """The person's own words for the part in *file_name*, when it is a
+    file on this computer with a note beside it; else ``""``."""
+    try:
+        path = str(file_name or "").strip()
+        if not path or not os.path.isfile(path):
+            return ""
+        from kiln.arrival import noted_name
+
+        return noted_name(path)
+    except Exception:  # noqa: BLE001 -- no record is no name
+        return ""
+
+
 def display_name(file_name: str) -> str:
     """How a person names a print file: ``consent_test_cube.gcode.3mf`` is
     ``consent test cube``.
@@ -937,16 +969,26 @@ def display_name(file_name: str) -> str:
     dialog, the code's banner, and the ask the account shows as a card.  A
     result written for the agent keeps the exact file name, because the
     agent has to hand that name back.
+
+    A part the person named in their own words (the note beside its file)
+    is called that.  A file name a program made up is never shown: with no
+    words on record the part is :data:`UNNAMED_PART`.
     """
+    said = _name_on_record(file_name)
     base = os.path.basename(str(file_name or "").strip())
     stem = base
     for suffix in _PRINT_FILE_SUFFIXES:
         if stem.lower().endswith(suffix) and len(stem) > len(suffix):
             stem = stem[: -len(suffix)]
             break
+    for tail in _KILN_COPY_TAILS:
+        if stem.lower().endswith(tail) and len(stem) > len(tail):
+            stem = stem[: -len(tail)]
+    if not said and _named_by_a_program(stem):
+        return UNNAMED_PART
     kept = "".join(
         " " if ch == "_" or unicodedata.category(ch) == "Cc" else ch
-        for ch in stem
+        for ch in (said or stem)
         if ch not in _DIRECTION_CONTROLS
     )
     return " ".join(kept.split()) or base
@@ -1097,7 +1139,10 @@ def describe_print_request(
     """
     where = f" on {printer_name}" if printer_name else " on the default printer"
     named = display_name(file_name)
-    lines = [f"Start printing “{named}”{where}?" if named else f"Start printing this file{where}?"]
+    if named == UNNAMED_PART:
+        lines = [f"Start printing {named}{where}?"]
+    else:
+        lines = [f"Start printing “{named}”{where}?" if named else f"Start printing this file{where}?"]
     for key, value in (extra or {}).items():
         if value in (None, "", []):
             continue

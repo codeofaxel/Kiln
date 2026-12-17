@@ -740,8 +740,43 @@ def join_goal(brief_id: str, result: Any, mesh_path: str | None = None) -> Any:
     envelope = _envelope_of(result)
     if envelope is None:
         return result
+    _note_what_it_is_called(envelope, mesh_path)
     _speak(brief_id, envelope, mesh_path)
     return result
+
+
+#: The make's arguments a person names their part with, best first.
+_NAMING_ARGUMENTS = ("name", "title", "idea", "prompt", "description")
+
+
+def _note_what_it_is_called(envelope: dict[str, Any], mesh_path: str | None) -> None:
+    """Keep the person's own words for a part Kiln just made beside its
+    file (:func:`kiln.arrival.note_name`), so a later question about
+    printing it names it their way.  Only inside a make tool's own call,
+    and only words: OpenSCAD handed in as an argument is not a name.  Never
+    raises."""
+    try:
+        if not _was_made(envelope):
+            return
+        from kiln._pro_goal_bridge import _mesh_of
+        from kiln.make_words import _is_source
+        from kiln.tool_context import current_tool_arguments, current_tool_name
+
+        if current_tool_name() not in MAKE_DOOR_TOOLS:
+            return
+        mesh = _mesh_of(envelope, mesh_path)
+        if not mesh:
+            return
+        arguments = current_tool_arguments() or {}
+        for key in _NAMING_ARGUMENTS:
+            value = arguments.get(key)
+            if isinstance(value, str) and value.strip() and len(value) <= 4000 and not _is_source(value):
+                from kiln import arrival
+
+                arrival.note_name(mesh, value)
+                return
+    except Exception:  # noqa: BLE001 -- a make is never lost for its name
+        logger.debug("front door: the part's name was not noted", exc_info=True)
 
 
 def _speak(brief_id: str, result: dict[str, Any], mesh_path: str | None) -> None:

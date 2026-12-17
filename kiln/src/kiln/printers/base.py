@@ -2691,6 +2691,14 @@ class PrinterAdapter(ABC):
                 impl_kwargs = with_judged_plate(file_name, kwargs, kept)
             except Exception:  # noqa: BLE001 — the plate is help for routing, never a reason to refuse
                 impl_kwargs = kwargs
+            # From here the printer is told to start: a person's yes for this
+            # print is used, whatever the printer answers.
+            try:
+                from kiln.print_signoff import note_start_sent
+
+                note_start_sent()
+            except Exception:  # noqa: BLE001 -- bookkeeping never stops a start
+                pass
             result = self._start_print_impl(file_name, **impl_kwargs)
         finally:
             _discard_copies(kept)

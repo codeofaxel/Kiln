@@ -839,6 +839,9 @@ class _SafetyToolsPlugin:
                     "approved": {
                         "file": issued.file_name, "printer": issued.printer_name or "default",
                         "choice": rec.choice, "typed_duration": rec.typed_duration,
+                        # What to call it when telling the person; the file
+                        # name is for the call that starts the print.
+                        **({"say_to_the_person": issued.named} if issued.named else {}),
                     },
                     "next": (
                         "Call add_safety_profile again with the same limits; this yes covers them."
