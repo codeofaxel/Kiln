@@ -1050,6 +1050,12 @@ CAUSE_CONNECTION_LIMIT = "connection_limit"
 CAUSE_SILENT = "reachable_but_silent"
 CAUSE_WAITING_FOR_USER = "waiting_for_user"
 
+#: The code a :class:`PrinterError` names when Kiln got no answer it could
+#: use from a printer that is set up (:mod:`kiln.printer_reach`).
+CODE_DID_NOT_ANSWER = "PRINTER_DID_NOT_ANSWER"
+#: The code for a printer that answered and turned down Kiln's access code.
+CODE_REFUSED_ACCESS = "PRINTER_REFUSED_ACCESS"
+
 
 def probe_tcp(host: str, port: int, timeout: float = 2.0) -> bool | None:
     """Can this machine open a TCP socket to *host*:*port*?"""
@@ -1114,8 +1120,7 @@ def diagnose_read_failure(
                 f"it {need_where('bambu', 'access_code')}, turn LAN Only "
                 "Mode off and on, then Developer Mode off and on, and copy "
                 "the NEW code — a restarted printer issues a fresh one even "
-                "though it looks the same. Then run "
-                "`kiln config set access_code <new code>`."
+                "though it looks the same. Then save the new code in Kiln."
             ),
         )
 

@@ -153,10 +153,13 @@ def _limits_read_off_the_printer(printer_model: str, printer_name: str) -> dict:
     try:
         proposal = adapter.read_machine_limits()
     except PrinterError as exc:
-        return _srv._error_dict(
-            f"Kiln couldn't ask {adapter.name} for its settings ({_plain_words.said(exc)}). Try again when it is "
-            "reachable, " + or_say_profile,
-            code="PRINTER_UNREACHABLE", retryable=True,
+        return _srv._printer_failure(
+            exc,
+            f"ask {adapter.name} for its settings",
+            printer_name=printer_name or None,
+            otherwise="Try again when it is reachable, " + or_say_profile,
+            code="PRINTER_UNREACHABLE",
+            retryable=True,
         )
     if proposal is None:
         return _srv._error_dict(

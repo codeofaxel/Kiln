@@ -4763,8 +4763,11 @@ class _SlicerToolsPlugin:
             except PrinterNotFoundError:
                 return _srv._error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
             except (PrinterError, RuntimeError, FileNotFoundError) as exc:
-                return _srv._error_dict(
-                    f"Kiln couldn't slice and print: {_plain_words.said(exc)}. Check the input file and printer connection."
+                return _srv._printer_failure(
+                    exc,
+                    "slice and print",
+                    printer_name=printer_name,
+                    otherwise="Check the input file and printer connection.",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in slice_and_print")
