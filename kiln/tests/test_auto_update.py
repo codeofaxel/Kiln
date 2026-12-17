@@ -363,3 +363,18 @@ def test_when_nothing_newer_is_published_yet_nothing_is_said(installer, restarts
     _reply_then_install(installer)
 
     assert _reply() is None and installer.runs == 1 and restarts == []
+
+
+def test_the_new_kiln_on_disk_restarts_once_not_twice(installer, restarts, cycles, bridge, monkeypatch):
+    """Once the installer has run, the Kiln on disk is the required one and
+    only the running one is old; the offer's own restart for that case
+    leaves this update's restart alone."""
+    _servers_require()
+    _reply_then_install(installer)
+    monkeypatch.setattr(version_check, "installed_version", lambda: TARGET)
+
+    said = _reply()
+
+    assert said and said["restarting"] is True and said["automatic"] is True
+    assert len(restarts) == 1 and len(cycles) == 1, "the restart was scheduled twice"
+    assert _reply() is None and len(restarts) == 1

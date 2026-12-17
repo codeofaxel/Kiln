@@ -134,6 +134,9 @@ def _required() -> dict[str, Any] | None:
 def owns(required: dict[str, Any] | None) -> bool:
     """Whether this module is handling *required*, so no other notice asks
     the person about it."""
+    with _lock:
+        if _state in (WAITING, INSTALLING, INSTALLED, DONE):
+            return True  # this process's own update, the restart included
     if not required or required.get("restart_only"):
         return False
     return updates_itself_here()
