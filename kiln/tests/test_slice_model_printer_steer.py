@@ -168,10 +168,9 @@ def _on_bed(*_a, **_k):
             "bbox": None, "build_volume": None, "suggested_translate": None}
 
 
-def test_an_auto_centered_slice_says_the_design_yes_does_not_carry(tmp_path, monkeypatch):
-    """The gate slices a moved COPY and the ledger records the copy, so a
-    yes given on the design mesh silently never reached the print file.
-    Silent is the bug; the result now says so, and by how much."""
+def test_an_auto_centered_slice_says_the_design_yes_carries(tmp_path, monkeypatch):
+    """The gate slices a moved COPY.  It is the same part, so the yes given
+    on the design covers it, and the result says so and by how much."""
     from pathlib import Path
 
     from kiln.plugins import slicer_tools
@@ -193,9 +192,10 @@ def test_an_auto_centered_slice_says_the_design_yes_does_not_carry(tmp_path, mon
     assert err is None
     assert info["auto_centered"] is True and effective != str(stl)
     assert info["ok"] is True and info["error_code"] is None and info["error_message"] is None
-    assert info["approval_carries"] is False
+    # Only moved onto the bed: the same part, so the yes for the design carries.
+    assert info["approval_carries"] is True
     assert "13 mm" in info["approval_note"]
-    assert "design" in info["approval_note"]
+    assert "design" in info["approval_note"] and "carries" in info["approval_note"]
 
 
 def test_a_3mf_slice_carries_the_yes_too(tmp_path, monkeypatch):

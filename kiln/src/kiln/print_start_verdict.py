@@ -35,6 +35,7 @@ strength of a reading the adapter itself did not confirm.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -191,18 +192,54 @@ def _what_you_will_see(adapter: Any) -> tuple[str, ...] | None:
     return tuple(lines) if lines else None
 
 
-def _watch_plan(adapter: Any, file_name: str) -> dict[str, Any] | None:
+def _local_print_file(file_name: str, print_file: str | None) -> str | None:
+    """The sliced file on this computer behind a start: the one the door
+    named, the name itself when it is a file here, else the file Kiln
+    sliced under that name.  ``None`` when there is none.  Never raises."""
+    try:
+        for candidate in (print_file, file_name):
+            if isinstance(candidate, str) and candidate and os.path.isfile(candidate):
+                return candidate
+        from kiln.monitor_twin import printed_files_for
+
+        files = printed_files_for(os.path.basename(str(file_name or ""))) or {}
+        for candidate in (*(files.get("models") or ()), files.get("gcode")):
+            if isinstance(candidate, str) and os.path.isfile(candidate):
+                return candidate
+    except Exception:  # noqa: BLE001 -- no file is no file
+        logger.debug("print file not found for the watch plan", exc_info=True)
+    return None
+
+
+def _stated_length_s(local: str | None) -> float | None:
+    """How long the sliced file itself says the print takes, or ``None``."""
+    if not local:
+        return None
+    try:
+        from kiln.slicer_estimate import read_estimate
+
+        seconds = (read_estimate(local) or {}).get("seconds")
+        return float(seconds) if isinstance(seconds, (int, float)) and seconds > 0 else None
+    except Exception:  # noqa: BLE001 -- a file that states no time states none
+        return None
+
+
+def _watch_plan(adapter: Any, file_name: str, print_file: str | None = None) -> dict[str, Any] | None:
     """The watch plan this start carries, or ``None`` if none could be built.
 
-    The plan comes from :mod:`kiln.watch_plan`, on every install.
-    Optional, never a reason for a start to fail: the print is already
-    running.
+    The plan comes from :mod:`kiln.watch_plan`, on every install.  Its
+    length is the time the sliced file itself states, when that file is on
+    this computer; no length is read off the printer.  Optional, never a
+    reason for a start to fail: the print is already running.
     """
     try:
         from kiln.mcp_tasks import host_runs_tasks
         from kiln.watch_plan import build_watch_plan
 
-        return build_watch_plan(background=host_runs_tasks())
+        return build_watch_plan(
+            background=host_runs_tasks(),
+            estimated_s=_stated_length_s(_local_print_file(file_name, print_file)),
+        )
     except Exception:  # noqa: BLE001 -- a plan nobody could build is no plan
         logger.debug("watch plan unavailable", exc_info=True)
         return None
@@ -215,6 +252,7 @@ def resolve_print_start(
     sent_at: float,
     file_name: str = "",
     vendor_start_block: bool = True,
+    print_file: str | None = None,
 ) -> PrintStartVerdict:
     """Turn an adapter's ``PrintResult`` into the one verdict every door publishes.
 
@@ -232,17 +270,24 @@ def resolve_print_start(
             starts a resume-mode 3MF (whose preamble is Kiln's own resume
             moves, not the vendor's start routine) passes ``False``
             so the verdict does not describe moves that file will not make.
+        print_file: The sliced file on this computer that was sent, when the
+            door has it; the watch plan is told the length it states.
     """
     adapter_ok = bool(getattr(result, "success", False))
     adapter_message = str(getattr(result, "message", "") or "")
     job_id = getattr(result, "job_id", None)
-    name = file_name or "the file"
     # In a sentence the file's name is fenced: the name is the file's, not Kiln's.
     said = fence(file_name) if file_name else "the file"
 
     if not adapter_ok and getattr(result, "refused_before_send", False) is True:
         # Kiln refused before any command went out.  Nothing was sent, so
         # the printer has nothing to confirm or refute and is not asked.
+        try:
+            from kiln.print_signoff import note_refused_before_send
+
+            note_refused_before_send()
+        except Exception:  # noqa: BLE001 -- a mark never changes the verdict
+            logger.debug("refusal not marked", exc_info=True)
         return PrintStartVerdict(
             state=FAILED,
             message=adapter_message or f"Kiln did not start {said}, and sent the printer nothing.",
@@ -273,7 +318,7 @@ def resolve_print_start(
             # next -- the moment to say what that looks like.  Nothing is
             # attached to a refusal below: no start, nothing to watch.
             what_you_will_see=_what_you_will_see(adapter) if vendor_start_block else None,
-            watch=_watch_plan(adapter, name),
+            watch=_watch_plan(adapter, file_name, print_file),
         )
 
     if status in _REFUTES_START:
@@ -308,5 +353,5 @@ def resolve_print_start(
         # is running now and the reader is watching it -- exactly when the
         # list earns its place.
         what_you_will_see=_what_you_will_see(adapter) if vendor_start_block else None,
-        watch=_watch_plan(adapter, name),
+        watch=_watch_plan(adapter, file_name, print_file),
     )

@@ -14,6 +14,7 @@ from unittest import mock
 
 import pytest  # noqa: F401 — used implicitly by pytest fixture system
 
+from kiln.print_health_monitor import MonitorPolicy
 from kiln.printers.base import JobProgress, PrinterError, PrinterState, PrinterStatus
 
 
@@ -368,28 +369,32 @@ class TestCheckPrintHealth:
         assert result["checks"]["error_state"]["status"] == "ok"
         assert result["checks"]["printer_connected"]["status"] == "ok"
 
-    def test_tool_temperature_drift_over_15(self, material_tools_fns):
-        """Tool temp 30°C below target → health='warning'."""
+    def test_tool_temperature_drop_after_reaching_its_setting(self, material_tools_fns):
+        """Tool falls 30°C after reaching its 210°C setting → health='critical'."""
         adapter = mock.MagicMock()
+        adapter.get_job.return_value = _make_job()
+        adapter.get_state.return_value = _make_state()
+        self._run(material_tools_fns, adapter)
         adapter.get_state.return_value = _make_state(
             tool_actual=180.0, tool_target=210.0
         )
-        adapter.get_job.return_value = _make_job()
         result = self._run(material_tools_fns, adapter)
-        assert result["health"] == "warning"
-        assert result["checks"]["temperature"]["status"] == "warning"
-        assert any("Tool" in a for a in result["anomalies"])
+        assert result["health"] == "critical"
+        assert result["checks"]["temperature"]["status"] == "critical"
+        assert any("hotend" in a for a in result["anomalies"])
 
-    def test_bed_temperature_drift_over_15(self, material_tools_fns):
-        """Bed temp 20°C below target → health='warning'."""
+    def test_bed_temperature_drop_after_reaching_its_setting(self, material_tools_fns):
+        """Bed falls 20°C after reaching its 60°C setting → health='critical'."""
         adapter = mock.MagicMock()
+        adapter.get_job.return_value = _make_job()
+        adapter.get_state.return_value = _make_state()
+        self._run(material_tools_fns, adapter)
         adapter.get_state.return_value = _make_state(
             bed_actual=40.0, bed_target=60.0
         )
-        adapter.get_job.return_value = _make_job()
         result = self._run(material_tools_fns, adapter)
-        assert result["health"] == "warning"
-        assert any("Bed" in a for a in result["anomalies"])
+        assert result["health"] == "critical"
+        assert any("bed" in a for a in result["anomalies"])
 
     def test_printer_error_state_nonzero(self, material_tools_fns):
         """Non-zero print_error → health='critical'."""
@@ -477,13 +482,16 @@ class TestCheckPrintHealth:
         result = self._run(material_tools_fns, adapter)
         assert result["health"] == "critical"
 
-    def test_temp_within_15_degrees_is_ok(self, material_tools_fns):
-        """Temp drift exactly at boundary (14°C) → no warning."""
+    def test_temp_within_the_drift_threshold_is_ok(self, material_tools_fns):
+        """A gap exactly at the drift threshold after reaching the setting → no warning."""
         adapter = mock.MagicMock()
-        adapter.get_state.return_value = _make_state(
-            tool_actual=196.0, tool_target=210.0  # delta = 14
-        )
         adapter.get_job.return_value = _make_job()
+        adapter.get_state.return_value = _make_state()
+        self._run(material_tools_fns, adapter)
+        threshold = MonitorPolicy.from_env().temp_drift_threshold
+        adapter.get_state.return_value = _make_state(
+            tool_actual=210.0 - threshold, tool_target=210.0
+        )
         result = self._run(material_tools_fns, adapter)
         assert result["checks"]["temperature"]["status"] == "ok"
 
