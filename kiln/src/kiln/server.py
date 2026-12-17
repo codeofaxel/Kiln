@@ -2885,25 +2885,25 @@ def _consent_filament_line(
         return None
 
 
-def _slice_facts(
-    tool_name: str, file_value: str, printer_name: str | None, arguments: dict[str, Any] | None = None,
-) -> Any:
+def _slice_facts(tool_name: str, file_value: str, printer_name: str | None) -> Any:
     """Kiln's own facts about the print an approval is for
-    (:class:`kiln.print_consent.SliceFacts`): the time and filament its
+    (:class:`kiln.print_consent.SliceFacts`, made by
+    :func:`kiln.print_consent.slice_facts_from`): the time and filament its
     file's slicer states (:func:`_figures_for_ask`); each filament in the
     order the file lists it (a model's asked color when the file lists
     none), with the loaded slot the start's own plan feeds it from, against
     the printer as it is now, and in that slot's color; each filament no
     loaded slot holds; and the stops a one-spool print makes for the person
-    to change filament.  A model not sliced yet states no time or filament.
-    A fact that cannot be read is left out.  Never raises."""
-    from kiln.print_consent import SliceFacts
+    to change filament.  Only the print file, the printer and Kiln's own
+    records are read: nothing the caller passed.  A model not sliced yet
+    states no time or filament.  A fact that cannot be read is left out.
+    Never raises."""
+    from kiln.print_consent import SliceFacts, slice_facts_from
 
     try:
         from kiln.ams_routing import (
             UNREAD_MATERIAL,
             Filament,
-            _color_name,
             loaded_trays,
             plan_ams_mapping,
             read_file_filaments,
@@ -2914,36 +2914,34 @@ def _slice_facts(
         wanted = list(read_file_filaments(local).filaments) if local else []
         asked = _asked_color(local) if not wanted else None
         if asked is not None and getattr(asked, "hex6", None):
-            material = (arguments or {}).get("material")
-            wanted = [Filament(hex6=asked.hex6, material=material if isinstance(material, str) and material else None)]
+            wanted = [Filament(hex6=asked.hex6)]
         trays: list[Any] = []
         with contextlib.suppress(Exception):
             adapter = _resolve_adapter(printer_name)
             if hasattr(adapter, "get_ams_status"):
                 trays = loaded_trays(adapter.get_ams_status())
-        filaments: list[tuple[str, str, str]] = []
-        missing: list[str] = []
+        filaments: list[tuple[Any, Any, Any]] = []
+        missing: list[tuple[Any, Any]] = []
         plan = plan_ams_mapping(wanted, trays) if wanted and trays else None
         by_id = {t.tray_id: t for t in trays}
         for i, want in enumerate(wanted):
             match = plan.matches[i] if plan is not None and i < len(plan.matches) else None
             tray = by_id.get(match["slot"]) if match and match.get("slot") is not None else None
             if plan is not None and tray is None:
-                missing.append(want.label)
+                missing.append((want.hex6, want.material))
             if tray is None:
-                filaments.append((_color_name(want.hex6) if want.hex6 else "", want.material or "", ""))
+                filaments.append((want.hex6, want.material, ""))
                 continue
-            material = tray.material if tray.material != UNREAD_MATERIAL else (want.material or "")
-            color = _color_name(tray.hex6) if tray.hex6 else (_color_name(want.hex6) if want.hex6 else "")
-            filaments.append((color, material, tray.where))
+            material = tray.material if tray.material != UNREAD_MATERIAL else want.material
+            filaments.append((tray.hex6 or want.hex6, material, tray.where))
         if not filaments and figures.get("material"):
             # A file that names its plastic and no filament list.
-            filaments.append(("", str(figures["material"]), ""))
+            filaments.append((None, figures["material"], ""))
         from kiln.print_lineage import swap_stops_of
 
-        return SliceFacts(
+        return slice_facts_from(
             seconds=figures.get("print_time_s"), grams=figures.get("filament_g"),
-            filaments=tuple(filaments), missing=tuple(missing), swaps=swap_stops_of(_sha256_if_local(file_value)),
+            filaments=filaments, missing=missing, swaps=swap_stops_of(_sha256_if_local(file_value)),
         )
     except Exception:  # noqa: BLE001 -- the approval opens without the facts
         logger.debug("consent: the print's facts were not read", exc_info=True)
@@ -3065,7 +3063,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     # and one the owner said to print anyway, are asked about every time too
     # (kiln.experimental_print).
     from kiln import experimental_print
-    from kiln.print_consent import print_rows_of, row_label, what_the_print_states
+    from kiln.print_consent import facts_material, print_rows_of, row_label, what_the_print_states
 
     states = await asyncio.to_thread(
         functools.partial(
@@ -3096,7 +3094,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
         return from_account
     # What the print takes and what it prints in, said at every door that
     # asks from here.
-    facts = await asyncio.to_thread(_slice_facts, tool_name, file_value, printer_name, arguments)
+    facts = await asyncio.to_thread(_slice_facts, tool_name, file_value, printer_name)
     try:
         can_ask = bool(host_can_ask_the_user(mcp, ctx))
     except Exception as exc:  # noqa: BLE001 — cannot ask is not approved
@@ -3128,7 +3126,10 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
             # A part the printability verdict asks a check of: the verdict's
             # sentence, word for word.  It still prints on this yes.
             row_label("check"): about.get("check"),
-            "material": arguments.get("material"),
+            # The material a model not sliced yet is asked to be sliced in,
+            # said only as a filament type and only when the print's own
+            # facts name no filament (:func:`_slice_facts`).
+            "material": None if facts.filaments else facts_material(arguments.get("material")),
             "printer model": arguments.get("printer_id"),
             # A plate of several colors Kiln sliced in one, for want of the
             # printer's maker's slicer: said as the fact it is.

@@ -1306,6 +1306,109 @@ class SliceFacts:
     swaps: int | None = None
 
 
+#: The longest filament type a print's facts show as it is written.
+_MATERIAL_CHARS = 12
+#: A filament type as slicers and printers write one (``PLA``, ``PETG-CF``,
+#: ``PA6+GF``): capital letters and digits, joined by ``+`` or ``-``.
+_MATERIAL_TOKEN = re.compile(r"[A-Z][A-Z0-9]*(?:[+-][A-Z0-9]+)*")
+#: The characters a material may hold before it is looked up at all.
+_MATERIAL_CHARACTERS = re.compile(r"[A-Za-z0-9+-]+")
+#: A slot as Kiln names one (``slot A1``, ``slot 3``).
+_SLOT_WORDS = re.compile(r"slot [A-Z0-9]{1,4}")
+
+
+def facts_material(raw: Any) -> str:
+    """A filament's material as an approval shows it: the name Kiln's
+    material table gives it (``pla`` is ``PLA``), else the type exactly as
+    written when it is a short filament type (``PETG-CF``).  ``""`` for
+    anything else: a sentence, words an approval never says, a mark that
+    cannot be seen, a line break, a quotation mark, a long run.  A value that
+    fails is not shown at all, never a cleaned-up version of it."""
+    if not isinstance(raw, str) or len(raw) > _MATERIAL_CHARS or not _MATERIAL_CHARACTERS.fullmatch(raw):
+        return ""
+    if _NOT_A_NAME.search(raw):
+        return ""
+    known = ""
+    try:
+        from kiln.materials import normalize_material_type
+
+        known = normalize_material_type(raw) or ""
+    except Exception:  # noqa: BLE001 -- judged by its shape alone
+        known = ""
+    if known and _MATERIAL_TOKEN.fullmatch(known):
+        return known
+    return raw if _MATERIAL_TOKEN.fullmatch(raw) else ""
+
+
+def facts_color(hex_value: Any) -> str:
+    """A filament's color as an approval shows it: the word Kiln's own color
+    table gives a color code (``FF8000`` is ``orange``).  ``""`` for a value
+    that is not a color code: a color's name written in a file is never
+    shown."""
+    try:
+        from kiln.ams_routing import COLOR_WORDS, _color_name
+        from kiln.color_distance import normalize_hex
+
+        hex6 = normalize_hex(hex_value)
+        word = _color_name(hex6) if hex6 else ""
+    except Exception:  # noqa: BLE001 -- no color is said
+        return ""
+    return word if word in COLOR_WORDS else ""
+
+
+def facts_slot(raw: Any) -> str:
+    """A slot as an approval shows it (``slot A1``), or ``""``."""
+    return raw if isinstance(raw, str) and _SLOT_WORDS.fullmatch(raw) else ""
+
+
+def _figure(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if 0 < value < float("inf") else None
+
+
+def slice_facts_from(
+    *,
+    seconds: Any = None,
+    grams: Any = None,
+    filaments: Any = (),
+    missing: Any = (),
+    swaps: Any = None,
+) -> SliceFacts:
+    """The one way an approval's :class:`SliceFacts` are made.
+
+    *filaments* are ``(color code, material, slot)`` and *missing*
+    ``(color code, material)`` as read from the print file and the printer;
+    each part is said through :func:`facts_color`, :func:`facts_material`
+    and :func:`facts_slot`, so a word that is not Kiln's own is left out.
+    *seconds* and *grams* are kept only as positive numbers, *swaps* only as
+    a whole number from 1.  Never raises."""
+    said: list[tuple[str, str, str]] = []
+    for item in filaments or ():
+        try:
+            hex6, material, slot = item
+        except (TypeError, ValueError):
+            continue
+        said.append((facts_color(hex6), facts_material(material), facts_slot(slot)))
+    needed: list[str] = []
+    for item in missing or ():
+        try:
+            hex6, material = item
+        except (TypeError, ValueError):
+            continue
+        needed.append(_filament_words(facts_color(hex6), facts_material(material), "", with_slot=False))
+    seconds_kept = _figure(seconds)
+    grams_kept = _figure(grams)
+    stops = swaps if isinstance(swaps, int) and not isinstance(swaps, bool) and swaps >= 1 else None
+    return SliceFacts(
+        seconds=int(seconds_kept) if seconds_kept else None,
+        grams=float(grams_kept) if grams_kept else None,
+        filaments=tuple(said),
+        missing=tuple(needed),
+        swaps=stops,
+    )
+
+
 #: How many filaments are named one by one before they are counted instead.
 FILAMENTS_NAMED_MAX = 3
 
@@ -1330,7 +1433,7 @@ def _weight_words(grams: float) -> str:
 
 
 def _filament_words(color: str, material: str, slot: str, *, with_slot: bool) -> str:
-    said = " ".join(w for w in (color, material) if w) or "filament"
+    said = " ".join(w for w in (color, material or "filament") if w)
     return f"{said} from {slot}" if with_slot and slot else said
 
 
@@ -1340,7 +1443,7 @@ def _colors_only(filaments: tuple[tuple[str, str, str], ...]) -> str:
     materials = {material for _color, material, _slot in filaments}
     if len(materials) == 1 and all(color for color, _m, _s in filaments):
         material = next(iter(materials))
-        return _listed([color for color, _m, _s in filaments]) + (f" {material}" if material else "")
+        return _listed([color for color, _m, _s in filaments]) + f" {material or 'filament'}"
     return _listed([_filament_words(c, m, "", with_slot=False) for c, m, _s in filaments])
 
 

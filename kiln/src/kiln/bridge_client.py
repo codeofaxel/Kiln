@@ -1777,7 +1777,14 @@ class AskCard:
             and 0 < grams <= _CARD_FILAMENT_MAX_G
         ):
             out["filament_g"] = round(float(grams), 2)
-        material = _card_text(self.material)
+        # The material said as every approval says one: filament types
+        # (``PLA + PETG`` for several), else nothing
+        # (:func:`kiln.print_consent.facts_material`).
+        from kiln.print_consent import facts_material
+
+        parts = self.material.split(" + ") if isinstance(self.material, str) else []
+        kept = [facts_material(part) for part in parts]
+        material = " + ".join(kept) if kept and all(kept) else ""
         if material and len(material) <= _CARD_MATERIAL_MAX:
             out["material"] = material
         if self.printer_state in _CARD_PRINTER_STATES:

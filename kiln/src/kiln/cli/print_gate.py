@@ -137,7 +137,7 @@ def confirm_print_at_terminal(
     # The part is named by the rule every approval names it by, with what
     # the print takes and prints in.
     asked = start_question(display_name(file_path), where)
-    facts = _slice_facts(tool, file_path, printer_name, {"material": material or ""})
+    facts = _slice_facts(tool, file_path, printer_name)
     missing = missing_words(facts)
     if missing:
         click.echo(missing)
