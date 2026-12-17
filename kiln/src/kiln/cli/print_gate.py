@@ -123,8 +123,11 @@ def confirm_print_at_terminal(
     name = os.path.basename(file_path) or file_path
     where = f" on {printer_name}" if printer_name else ""
     # What the print itself is, as the approval dialog says it.
-    from kiln.print_consent import row_label, what_the_print_is
+    from kiln.print_consent import display_name, row_label, start_question, what_the_print_is
     from kiln.server import _approval_judged_for
+
+    # The part is named by the rule every approval names it by.
+    asked = start_question(display_name(file_path), where)
 
     judged = _approval_judged_for({"material": material or ""}, printer_name)
     for row, said in what_the_print_is(name, file_path, **judged).items():
@@ -145,7 +148,7 @@ def confirm_print_at_terminal(
     viewer_url: str | None = None
     if preview_token:
         click.echo(f"A preview token for {name} is on record; the print it was issued for is what starts.")
-        question = f"Start printing {name}{where}?"
+        question = asked
     else:
         images, viewer_url = render_for_terminal(file_path)
         if images or viewer_url:
@@ -158,13 +161,13 @@ def confirm_print_at_terminal(
                 click.launch(viewer_url or images[0])
             except Exception as exc:  # noqa: BLE001 — the path is printed either way
                 logger.debug("could not open preview: %s", exc)
-            question = f"You have seen the preview. Start printing {name}{where}?"
+            question = f"You have seen the preview. {asked}"
         else:
             click.echo(
                 f"No preview could be rendered for {name} — Kiln is describing this "
                 "job, not showing it. Approve only if you know what this file is."
             )
-            question = f"Start printing {name}{where}?"
+            question = asked
 
     if not click.confirm(question, default=False):
         _audit(tool, "consent_refused", {"file": file_path, "action": "decline"})

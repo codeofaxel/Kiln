@@ -4391,10 +4391,11 @@ def _no_yes_message(tool_name: str, file_name: str, aimed: str) -> str:
 
 def _part_for_a_person(file_name: str) -> str:
     """What the part in *file_name* is called in a sentence an agent relays
-    to the person: Kiln's own plain words for a file a program named
+    to the person: the saved version Kiln's own records say it is, Kiln's
+    own plain words for a file a program named
     (:func:`kiln.print_consent.display_name`), else the file's name as it
     is.  Never words a caller supplied about the part."""
-    from kiln.print_consent import UNNAMED_PART, display_name, is_kiln_label
+    from kiln.print_consent import UNNAMED_PART, display_name, is_kiln_label, is_saved_version_name
 
     base = os.path.basename(str(file_name or "")) or "this file"
     try:
@@ -4403,7 +4404,7 @@ def _part_for_a_person(file_name: str) -> str:
         return base
     if shown == UNNAMED_PART:
         return "their part"
-    return shown if is_kiln_label(shown) else base
+    return shown if is_kiln_label(shown) or is_saved_version_name(shown) else base
 
 
 def _no_yes_at_home(tool_name: str, name: str, aimed: str, file_name: str = "") -> str:

@@ -995,7 +995,133 @@ def _kiln_made_label(file_name: str) -> str:
     return UNNAMED_PART
 
 
-def display_name(file_name: str) -> str:
+class SavedVersionName(str):
+    """A saved design's name and version, as :func:`display_name` reads them
+    from Kiln's own records of the bytes being approved."""
+
+
+def is_saved_version_name(named: str) -> bool:
+    """Whether *named* is a saved design's name and version from Kiln's own
+    records (so a door writes it into a sentence as it is, without quotes)."""
+    return isinstance(named, SavedVersionName)
+
+
+#: The most of a saved design's name an approval shows; its version number
+#: is always shown whole after it.
+_SAVED_NAME_CHARS = 60
+#: The largest file read to find which saved version it is.
+_NAME_BY_BYTES_MAX = 1024 * 1024 * 1024
+_FULL_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def saved_version_words(name: Any, number: Any = None) -> str:
+    """``KILN tag v3``: a saved design's *name* and version *number* as every
+    door shows them.  The name is put on one line, anything that cannot be
+    seen is dropped, and a long name is cut on a word with an ellipsis; the
+    number follows whole.  A *number* that is not a whole number from 1 is
+    left out.  ``""`` for an empty name or one a program made up."""
+    if not isinstance(name, str):
+        return ""
+    kept = "".join(
+        " " if unicodedata.category(ch) == "Cc" else ch for ch in name if ch not in _DIRECTION_CONTROLS
+    )
+    shown = " ".join(kept.split())
+    if not shown or _named_by_a_program(shown):
+        return ""
+    if len(shown) > _SAVED_NAME_CHARS:
+        cut = shown[: _SAVED_NAME_CHARS - 1].rstrip()
+        head = cut.rpartition(" ")[0]
+        shown = (head if len(head) >= _SAVED_NAME_CHARS // 2 else cut).rstrip(" ,.;:") + "…"
+    if isinstance(number, int) and not isinstance(number, bool) and number >= 1:
+        return f"{shown} v{number}"
+    return shown
+
+
+def _sha256_of_file(path: str) -> str:
+    import hashlib
+
+    if os.path.getsize(path) > _NAME_BY_BYTES_MAX:
+        return ""
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _saved_version_name(file_name: str, file_sha256: str = "") -> str:
+    """The saved design's name and version the bytes being approved are, read
+    from Kiln's own records of exactly those bytes; ``""`` when no record
+    holds them as one design.
+
+    The bytes are *file_sha256* (the content hash of the file the approval
+    is bound to), else the file at *file_name* on this computer.  They are
+    the model a saved version keeps, a copy Kiln made during this call that
+    only moved or converted such a model, or a print file this computer
+    sliced from one (:func:`kiln.print_lineage.models_of_sliced_file`),
+    whether as sliced or with comment lines Kiln added for the printer's
+    screen (:func:`kiln.monitor_twin.finished_from`).  One saved version
+    names the design and its number; several versions of one design name
+    the design alone (:func:`_words_on_record`).  Never raises."""
+    try:
+        from kiln.history_vault import _kiln_home
+        from kiln.runtime_env import is_hosted_multitenant
+
+        if is_hosted_multitenant() or not (_kiln_home() / "history_vault.db").is_file():
+            return ""
+        from kiln.auto_record_hook import _identity_of_mesh_shas
+        from kiln.monitor_twin import finished_from
+        from kiln.print_lineage import models_of_sliced_file
+
+        own = str(file_sha256 or "").strip().lower()
+        own = own if _FULL_SHA256.match(own) else ""
+        path = str(file_name or "").strip()
+        part = ""
+        if path and os.path.isfile(path):
+            own = own or _sha256_of_file(path)
+            from kiln.print_signoff import approved_part
+
+            copied_from = approved_part(path)
+            if copied_from and os.path.realpath(copied_from) != os.path.realpath(path) and os.path.isfile(copied_from):
+                part = _sha256_of_file(copied_from)
+        shas = [h for h in (own, part, *finished_from(own)) if h]
+        for sha in list(shas):
+            shas.extend(models_of_sliced_file(sha))
+        found = _identity_of_mesh_shas(shas)
+        return _words_on_record(found) if found.get("design_id") else ""
+    except Exception:  # noqa: BLE001 -- records that cannot be read name nothing
+        logger.debug("saved version not read for %s", file_name, exc_info=True)
+        return ""
+
+
+def _words_on_record(found: dict[str, Any]) -> str:
+    """What Kiln's design history calls the version or design *found* names
+    (``{"design_id", "version_id"?}``), with the version's number when
+    *found* names one.  A design is called by the name its newest version
+    holds (:meth:`kiln.history_vault.HistoryVault.current_recipe`), else the
+    version's own, else its id; a piece of a split of it, by the piece's
+    own name first."""
+    from kiln.design_recipe import is_a_piece
+    from kiln.history_vault import HistoryVault
+
+    vault = HistoryVault()
+    try:
+        design_id = str(found["design_id"])
+        own = (vault.version(found["version_id"]) or {}).get("recipe") if found.get("version_id") else None
+        own = own if isinstance(own, dict) else {}
+        current = vault.current_recipe(design_id) or {}
+    finally:
+        vault.close()
+    number = own.get("version") if found.get("version_id") else None
+    names = (own.get("name"), current.get("name")) if is_a_piece(own) else (current.get("name"), own.get("name"))
+    for name in (*names, design_id):
+        words = saved_version_words(name, number)
+        if words:
+            return SavedVersionName(words)
+    return ""
+
+
+def display_name(file_name: str, *, file_sha256: str = "") -> str:
     """How a person names a print file: ``consent_test_cube.gcode.3mf`` is
     ``consent test cube``.
 
@@ -1006,18 +1132,26 @@ def display_name(file_name: str) -> str:
     is shown as its base name.
 
     The one rule for every consent door a PERSON reads: the approval
-    dialog, the code's banner, and the ask the account shows as a card.  A
-    result written for the agent keeps the exact file name, because the
-    agent has to hand that name back.
+    dialog, the terminal's question, the code's banner, and the ask the
+    account shows as a card.  A result written for the agent keeps the exact
+    file name, because the agent has to hand that name back.
+
+    Bytes Kiln's own records hold as a saved version are called by that
+    version: ``KILN tag v3`` (a :class:`SavedVersionName`,
+    :func:`_saved_version_name`).  *file_sha256* is the content hash of the
+    file the approval is bound to, when the door already read it.
 
     A file name a program made up is never shown.  Such a part is called
     by a label Kiln writes itself from the file being approved
     (:func:`_kiln_made_label`: when it was made and its measured size), or
     :data:`UNNAMED_PART` when there is no file here to read.  Words a
     caller supplies about the part (a make's description, a start call's
-    text) are never shown as its name: the person is being asked to check
-    what the caller is doing.
+    text, a design or version it names) are never shown as its name: the
+    person is being asked to check what the caller is doing.
     """
+    saved = _saved_version_name(file_name, file_sha256)
+    if saved:
+        return saved
     base = os.path.basename(str(file_name or "").strip())
     stem = base
     for suffix in _PRINT_FILE_SUFFIXES:
@@ -1150,6 +1284,16 @@ def what_the_print_is(
     )
 
 
+def start_question(named: str, where: str = "") -> str:
+    """``Start printing KILN tag v3 on Bambu Lab A1?``: the question for the
+    part *named* (:func:`display_name`) on the printer *where* names
+    (`` on <printer>``, or ``""``).  A saved version's name and Kiln's own
+    words for a part are written as they are; a file's own name is quoted."""
+    if is_saved_version_name(named) or is_kiln_label(named):
+        return f"Start printing {named}{where}?"
+    return f"Start printing “{named}”{where}?" if named else f"Start printing this file{where}?"
+
+
 def describe_print_request(
     tool: str,
     *,
@@ -1159,6 +1303,7 @@ def describe_print_request(
     window_printer: str | None = None,
     fleet_offered: bool = False,
     terminal_available: bool = True,
+    file_sha256: str = "",
 ) -> str:
     """The question a person is actually asked, in their words.
 
@@ -1168,10 +1313,11 @@ def describe_print_request(
     is explicit that Kiln is describing the job rather than showing it —
     the alternative is a dialog that implies a preview it cannot render.
 
-    The file is named the way a person names it (:func:`display_name`).
-    *printer_name* and *window_printer* are shown as given, so a caller
-    that knows the person's name for the machine passes that, never Kiln's
-    ``default`` alias.
+    The file is named the way a person names it (:func:`display_name`,
+    with *file_sha256* when the door has read the file's bytes), in the
+    words of :func:`start_question`.  *printer_name* and *window_printer*
+    are shown as given, so a caller that knows the person's name for the
+    machine passes that, never Kiln's ``default`` alias.
 
     *window_printer* is the one machine a "for a while" answer would
     cover.  When given, the question says so and says how the window is
@@ -1181,11 +1327,7 @@ def describe_print_request(
     say so.
     """
     where = f" on {printer_name}" if printer_name else " on the default printer"
-    named = display_name(file_name)
-    if is_kiln_label(named):
-        lines = [f"Start printing {named}{where}?"]
-    else:
-        lines = [f"Start printing “{named}”{where}?" if named else f"Start printing this file{where}?"]
+    lines = [start_question(display_name(file_name, file_sha256=file_sha256), where)]
     for key, value in (extra or {}).items():
         if value in (None, "", []):
             continue

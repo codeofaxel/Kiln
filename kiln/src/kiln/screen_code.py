@@ -649,7 +649,7 @@ def issue(
             with contextlib.suppress(Exception):
                 from kiln.print_consent import display_name
 
-                named = display_name(file_name)
+                named = display_name(file_name, file_sha256=file_sha256)
         issued = Issued(
             named=named,
             code=_new_code(), tool=tool, file_name=os.path.basename(file_name) or file_name,

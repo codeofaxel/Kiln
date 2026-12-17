@@ -2158,7 +2158,7 @@ def ask_the_account(
         "observe_nonce": nonce,
     }
     extra: dict[str, Any] = {}
-    shown = _fits(_card_text(display_name(str(file_name or ""))), _CARD_TEXT_MAX)
+    shown = _fits(_card_text(display_name(str(file_name or ""), file_sha256=str(file_sha256))), _CARD_TEXT_MAX)
     if shown:
         extra["display_name"] = shown
     where = asked_from()
