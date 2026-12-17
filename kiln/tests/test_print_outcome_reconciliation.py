@@ -445,7 +445,9 @@ class TestAdapterGenericWiring:
                 self._label = label
 
             def get_state(self):
-                return PrinterState(connected=True, state=self._status)
+                return PrinterState(
+                    connected=True, state=self._status, print_error=getattr(self, "_fault", None),
+                )
 
             def get_job(self):
                 return JobProgress(file_name=self._label, completion=None)
@@ -464,7 +466,9 @@ class TestAdapterGenericWiring:
         _PollAdapter.__abstractmethods__ = frozenset()
         return _PollAdapter()
 
-    def test_watched_printing_to_idle_resolves_success(self, tmp_kiln_env):
+    def test_watched_printing_to_idle_names_no_ending(self, tmp_kiln_env):
+        """A printer that goes from printing to a bare idle names no ending:
+        the row is unknown, never a success."""
         from kiln.persistence import get_db
         from kiln.printers.base import PrinterStatus
 
@@ -477,8 +481,26 @@ class TestAdapterGenericWiring:
 
         rows = get_db().list_print_outcomes(printer_name="poll-printer", include_all=True)
         assert len(rows) == 1
-        assert rows[0]["outcome"] == "success"
-        assert rows[0]["determined_by"] == "observed"
+        assert rows[0]["outcome"] == "unknown"
+        assert rows[0]["determined_by"] == "inferred"
+
+    def test_a_fault_code_showing_at_a_bare_idle_resolves_failed(self, tmp_kiln_env):
+        """The polled path hands the hook the fault code the state carries:
+        an idle that names no ending, with a fault showing, is a failure."""
+        from kiln.persistence import get_db
+        from kiln.printers.base import PrinterStatus
+
+        hook.open_pending_outcome("poll-printer", "benchy.gcode")
+        adapter = self._adapter()
+        adapter._status = PrinterStatus.PRINTING
+        adapter.get_state()
+        adapter._status, adapter._fault = PrinterStatus.IDLE, 0x07008011
+        adapter.get_state()
+
+        rows = get_db().list_print_outcomes(printer_name="poll-printer", include_all=True)
+        assert len(rows) == 1
+        assert (rows[0]["outcome"], rows[0]["failure_mode"]) == ("failed", "filament_runout")
+        assert rows[0]["print_error"] == 0x07008011
 
     def test_printing_to_error_resolves_failed(self, tmp_kiln_env):
         from kiln.persistence import get_db
@@ -523,7 +545,9 @@ class TestAdapterGenericWiring:
         rows = get_db().list_unresolved_outcomes(printer_name="poll-printer")
         assert len(rows) == 1 and rows[0]["outcome"] == "unknown"
 
-    def test_unnamed_ending_stays_pending_never_guessed(self, tmp_kiln_env):
+    def test_unnamed_ending_is_unknown_never_guessed(self, tmp_kiln_env):
+        """A printer that leaves its print naming no job and no ending: the
+        open row is settled as unknown, still unresolved, never a success."""
         from kiln.persistence import get_db
         from kiln.printers.base import PrinterStatus
 
@@ -535,7 +559,7 @@ class TestAdapterGenericWiring:
         adapter.get_state()
 
         rows = get_db().list_unresolved_outcomes(printer_name="poll-printer")
-        assert len(rows) == 1 and rows[0]["outcome"] == "pending"
+        assert len(rows) == 1 and rows[0]["outcome"] == "unknown"
 
 
 # ---------------------------------------------------------------------------

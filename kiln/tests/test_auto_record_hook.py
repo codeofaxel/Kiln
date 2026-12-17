@@ -122,18 +122,54 @@ def test_fires_cancelled_when_cancel_intent_registered(mock_record):
     assert kwargs["outcome"] == "cancelled"
 
 
-def test_idle_without_cancel_intent_records_success(mock_record):
-    """A printing→idle transition with no cancel intent is recorded as a success."""
+def test_idle_without_cancel_intent_is_unknown_never_success(mock_record, tmp_path, monkeypatch):
+    """A printing→idle transition names no ending: with no cancel intent, no
+    fault and no reading that shows the job done, it is recorded as unknown."""
+    import kiln.persistence as persistence
+
+    monkeypatch.setenv("KILN_DB_PATH", str(tmp_path / "kiln.db"))
+    monkeypatch.setattr(persistence, "_db", None)
     result = hook.fire_terminal_state_hook(
         prev_state="running",
         new_state="idle",
         print_error_code=0,
         printer_name="bambu-a1",
-        job_id="job-natural-finish",
+        job_id="job-bare-idle",
     )
-    assert result is not None
+    assert result is not None and result["outcome"] == "unknown"
+    assert mock_record.call_count == 0
+    row = persistence.get_db().get_print_outcome("job-bare-idle")
+    assert (row["outcome"], row["determined_by"]) == ("unknown", "inferred")
+    persistence._db = None
+
+
+def test_idle_with_the_job_at_all_of_it_is_a_reasoned_success(mock_record):
+    """An idle that names no ending, with the printer's reading at 100%, is a
+    success Kiln reasoned: recorded as inferred, not observed."""
+    from kiln.printers.base import JobProgress
+
+    hook.fire_terminal_state_hook(
+        prev_state="running",
+        new_state="idle",
+        print_error_code=0,
+        printer_name="bambu-a1",
+        job_id="job-read-as-done",
+        job=JobProgress(completion=100.0),
+    )
     kwargs = mock_record.call_args.kwargs
-    assert kwargs["outcome"] == "success"
+    assert (kwargs["outcome"], kwargs["determined_by"]) == ("success", "inferred")
+
+
+def test_idle_with_a_fault_showing_is_a_failure(mock_record):
+    hook.fire_terminal_state_hook(
+        prev_state="running",
+        new_state="idle",
+        print_error_code=0x07008011,
+        printer_name="bambu-a1",
+        job_id="job-fault-at-idle",
+    )
+    kwargs = mock_record.call_args.kwargs
+    assert (kwargs["outcome"], kwargs["failure_mode"]) == ("failed", "filament_runout")
 
 
 def test_no_fire_when_prev_not_active(mock_record):
@@ -184,8 +220,8 @@ def test_idempotent_per_job(mock_record):
 
 def test_cancel_intent_is_single_consumer(mock_record):
     """First terminal-idle transition after register_cancel_intent
-    claims the intent; subsequent idle transitions on the same printer
-    are treated as natural finish until a new intent is registered."""
+    claims the intent; a later idle on the same printer is not a cancel
+    (it names no ending, so it is unknown) until a new intent is registered."""
     hook.register_cancel_intent("bambu-a1")
     hook.fire_terminal_state_hook(
         prev_state="running",
@@ -194,7 +230,7 @@ def test_cancel_intent_is_single_consumer(mock_record):
         printer_name="bambu-a1",
         job_id="job-a",
     )
-    hook.fire_terminal_state_hook(
+    later = hook.fire_terminal_state_hook(
         prev_state="running",
         new_state="idle",
         print_error_code=0,
@@ -202,7 +238,8 @@ def test_cancel_intent_is_single_consumer(mock_record):
         job_id="job-b",
     )
     outcomes = [c.kwargs["outcome"] for c in mock_record.call_args_list]
-    assert outcomes == ["cancelled", "success"]
+    assert outcomes == ["cancelled"]
+    assert later is None or later["outcome"] == "unknown"
 
 
 def test_observe_state_tracks_previous():

@@ -295,6 +295,7 @@ from kiln.printers import (
 from kiln.printers import engagement as _engagement
 from kiln.printers.base import (
     CameraStreamError,
+    JobResult,
     PrinterEngagementError,
     PrintResult,
     apply_declared_model,
@@ -4020,6 +4021,7 @@ async def _consent_from_account(
             tool=tool_name, file_name=file_value, printer_name=printer_name, source=source,
             identity=identity, window_id=answer.id if window else "",
             expires_at=answer.expires_at if window else None, file_sha256=file_sha256,
+            start_event_id=started if isinstance(started, str) else "",
         )
     )
 
@@ -4070,6 +4072,7 @@ async def _consent_from_account_always(
         return None
     if unvouched(look):
         return None
+    started_event = ""
     if look.verdict != LOOK_NEEDED:
         try:
             started = await asyncio.to_thread(
@@ -4081,6 +4084,7 @@ async def _consent_from_account_always(
         if not started:
             logger.debug("consent: the account's always allow %s was not accepted for this start", answer.id)
             return None
+        started_event = started if isinstance(started, str) else ""
     bridge_client.forget_ask(file_sha256, aimed)
     _audit(
         tool_name, "consent_granted",
@@ -4094,6 +4098,7 @@ async def _consent_from_account_always(
         PrintConsent(
             tool=tool_name, file_name=file_value, printer_name=printer_name, source=SOURCE_ALWAYS,
             identity=entry.set_by, window_id=entry.id, granted_at=entry.set_at, file_sha256=file_sha256,
+            start_event_id=started_event,
         )
     )
 
@@ -18555,8 +18560,17 @@ def await_print_completion(
             lookup.  Best-effort: missing kiln-pro silently skips.
 
     Returns a dict with ``outcome`` (completed / failed / cancelled /
-    timeout), final printer state, elapsed time, completion percentage
-    history, and (when ``goal_id`` resolves) a ``design_goal`` block.
+    unknown / timeout), final printer state, elapsed time, completion
+    percentage history, and (when ``goal_id`` resolves) a ``design_goal``
+    block.
+
+    ``completed``, ``failed`` and ``cancelled`` are said only when the
+    printer named that ending, went idle showing a fault, or went idle with
+    the job at 100%.  A printer
+    that simply went idle, or that Kiln lost contact with, answers
+    ``unknown`` with a ``message`` to show the person as written: Kiln does
+    not know how the print ended, and they are the one who can say.  Never
+    report ``unknown`` as a finished print.
 
     A print carrying a hardware plan (pauses written in for nuts, magnets or
     bearings) also returns early with ``outcome: "hardware_stop"`` and a
@@ -18764,6 +18778,18 @@ def await_print_completion(
             # and it is as strict about staleness as the bare state word was:
             # an expired reading is not evidence that anything ended.
             if state.confirmed_state == PrinterStatus.IDLE:
+                ended_as = _ending_the_printer_named(state, job_progress)
+                if ended_as != "completed":
+                    named: dict = {
+                        "success": True,
+                        "outcome": ended_as,
+                        "state": state.state.value,
+                        "elapsed_seconds": round(elapsed, 1),
+                        "progress_log": progress_log[-20:],
+                    }
+                    if ended_as == "unknown":
+                        named["message"] = _ENDING_NOT_NAMED_MESSAGE
+                    return _attach_goal(named)
                 # Print hours are NOT recorded here.  The ``adapter.get_state()``
                 # above already fed the terminal transition through the
                 # adapter-generic lifecycle wrap, which banks the duration
@@ -18797,9 +18823,9 @@ def await_print_completion(
             if state.state == PrinterStatus.OFFLINE:
                 return _attach_goal({
                     "success": True,
-                    "outcome": "failed",
+                    "outcome": "unknown",
                     "state": state.state.value,
-                    "error": "Printer went offline during print.",
+                    "message": _PRINTER_UNREACHABLE_MESSAGE,
                     "elapsed_seconds": round(elapsed, 1),
                     "progress_log": progress_log[-20:],
                 })
@@ -18825,6 +18851,35 @@ def await_print_completion(
 
         if (stopped := _pause(elapsed)) is not None:
             return stopped
+
+
+#: What a wait answers when the printer went idle and named no ending.
+_ENDING_NOT_NAMED_MESSAGE = (
+    "The printer is idle, and it did not say whether the print finished. "
+    "Kiln does not know how this print ended. Look at the part, then tell Kiln how it went."
+)
+#: What a wait answers when the printer stopped answering.
+_PRINTER_UNREACHABLE_MESSAGE = (
+    "Kiln lost contact with the printer, so it does not know how this print ended. "
+    "The print may still be running. Check the printer, then ask Kiln for its status again."
+)
+
+
+def _ending_the_printer_named(state: Any, job: Any) -> str:
+    """How an idle printer's print ended, on evidence only: the ending the
+    printer named for the job (``completed`` / ``cancelled`` / ``failed``),
+    ``failed`` for a fault code it still shows, ``completed`` for a job it
+    shows at 100%, else ``unknown``."""
+    named = getattr(job, "ended_as", None) or getattr(state, "last_job_result", None)
+    if isinstance(named, JobResult):
+        return named.value
+    fault = getattr(state, "print_error", None)
+    if isinstance(fault, int) and not isinstance(fault, bool) and fault:
+        return JobResult.FAILED.value
+    percent = getattr(job, "completion", None)
+    if isinstance(percent, (int, float)) and not isinstance(percent, bool) and percent >= 100:
+        return "completed"
+    return "unknown"
 
 
 @mcp.tool(annotations=read_only("Compare print options"))

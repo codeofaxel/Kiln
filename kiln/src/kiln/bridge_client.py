@@ -490,6 +490,7 @@ def _consent_from_authority(block: Any, *, file_name: str, printer_name: Any):
         SOURCE_HOSTED_APPROVAL,
         SOURCE_HOSTED_DELEGATION,
         PrintConsent,
+        as_start_event_id,
     )
 
     if not isinstance(block, dict):
@@ -542,6 +543,9 @@ def _consent_from_authority(block: Any, *, file_name: str, printer_name: Any):
         # their approval of this one print; an agent printing under it, or
         # under a delegation, never carries it.
         unchecked_bed=kind == "approval" and said_go_by == grantor and block.get("unchecked_bed") is True,
+        # The record the servers made for this start; the print's row keeps
+        # it so the ending names the start it ends.
+        start_event_id=as_start_event_id(block.get("event_id")),
     )
 
 
@@ -2419,11 +2423,13 @@ def revoke_on_account(grant_id: str, *, reason: str = "") -> bool:
     return 200 <= status < 300 or read_refusal(data).code in ("delegation_revoked", "delegation_unknown")
 
 
-def record_start(*, authority_id: str, kind: str, file_sha256: str, printer_name: str) -> bool:
+def record_start(*, authority_id: str, kind: str, file_sha256: str, printer_name: str) -> bool | str:
     """``POST /api/print-authority/record-start`` with ``authority_id``,
     ``kind``, ``file_sha256`` and ``printer_name``: this machine is starting
-    the print that answer covers.  True only when the server said so (a 2xx
-    carrying ``event``).  Never raises."""
+    the print that answer covers.  Truthy only when the server said so (a 2xx
+    carrying ``event``): the id of the start record it made when the answer
+    names a well-formed one (:func:`kiln.print_consent.as_start_event_id`),
+    else ``True``.  ``False`` otherwise.  Never raises."""
     if not authority_id:
         return False
     bearer = account_bearer()
@@ -2442,7 +2448,9 @@ def record_start(*, authority_id: str, kind: str, file_sha256: str, printer_name
     if not (200 <= status < 300) or not isinstance(data.get("event"), dict):
         logger.debug("account: record-start answered %s (%s)", status, read_refusal(data).code)
         return False
-    return True
+    from kiln.print_consent import as_start_event_id
+
+    return as_start_event_id(data["event"].get("id")) or True
 
 
 def confirm_on_screen(challenge_id: str) -> tuple[bool, str, str]:

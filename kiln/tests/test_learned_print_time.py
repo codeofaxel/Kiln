@@ -478,7 +478,7 @@ def test_an_ending_the_printer_did_not_call_a_finish_teaches_no_length(kiln_env)
     adapter.get_state()
 
     row = _row()
-    assert row["outcome"] == "success"  # the outcome guess is the hook's, unchanged
+    assert row["outcome"] == "unknown"  # an idle with no finish word names no ending
     assert row["print_seconds"] is None
 
 
