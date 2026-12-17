@@ -75,11 +75,13 @@ def _color_name(hex6: str | None) -> str:
             return "black"
         return "gray"
     if r >= g and r >= b:
-        if g > 140 and b < 100:
-            return "yellow" if g > 190 else "orange"
-        if b > 140 and g < 100:
-            return "magenta"
-        return "red"
+        if b > g:
+            return "magenta" if b > 140 and g < 100 else "red"
+        # The hue between red (0°) and yellow (60°).
+        hue = 60.0 * (g - b) / (hi - lo)
+        if hue < 15:
+            return "red"
+        return "orange" if hue < 45 else "yellow"
     if g >= r and g >= b:
         return "cyan" if b > 160 and r < 100 else "green"
     return "purple" if r > 120 else "blue"

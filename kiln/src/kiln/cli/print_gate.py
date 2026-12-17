@@ -123,11 +123,24 @@ def confirm_print_at_terminal(
     name = os.path.basename(file_path) or file_path
     where = f" on {printer_name}" if printer_name else ""
     # What the print itself is, as the approval dialog says it.
-    from kiln.print_consent import display_name, row_label, start_question, what_the_print_is
-    from kiln.server import _approval_judged_for
+    from kiln.print_consent import (
+        display_name,
+        missing_words,
+        row_label,
+        slice_facts_words,
+        slots_words,
+        start_question,
+        what_the_print_is,
+    )
+    from kiln.server import _approval_judged_for, _slice_facts
 
-    # The part is named by the rule every approval names it by.
+    # The part is named by the rule every approval names it by, with what
+    # the print takes and prints in.
     asked = start_question(display_name(file_path), where)
+    facts = _slice_facts(tool, file_path, printer_name, {"material": material or ""})
+    missing = missing_words(facts)
+    if missing:
+        click.echo(missing)
 
     judged = _approval_judged_for({"material": material or ""}, printer_name)
     for row, said in what_the_print_is(name, file_path, **judged).items():
@@ -168,6 +181,11 @@ def confirm_print_at_terminal(
                 "job, not showing it. Approve only if you know what this file is."
             )
             question = asked
+    said = slice_facts_words(facts, slots=True)
+    if said:
+        click.echo(said)
+    if slots_words(facts):
+        click.echo(f"Slots: {slots_words(facts)}")
 
     if not click.confirm(question, default=False):
         _audit(tool, "consent_refused", {"file": file_path, "action": "decline"})

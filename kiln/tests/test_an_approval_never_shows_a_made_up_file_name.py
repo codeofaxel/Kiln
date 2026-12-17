@@ -2,7 +2,7 @@
 
 A file name a program made up is never shown to them.  Such a part is
 called by a label Kiln writes itself from the file being approved: that
-Kiln made it, when, and its measured size.  Nothing a caller says about the
+Kiln made it, and when.  No approval states the part's size.  Nothing a caller says about the
 part (a make's description, the text on a start call) is shown as its name,
 because the question is the person's check on what the caller is doing.
 Every door a person reads builds the name with one rule
@@ -24,7 +24,7 @@ from tests.test_plate_placement_doors import _cube
 
 SRC = pathlib.Path(print_consent.__file__).parent
 MADE_UP = "openscad-daa4aaa3ed0b"
-LABEL = "a part Kiln made today, 20 × 20 × 20 mm"
+LABEL = "a part Kiln made today"
 
 
 @pytest.mark.parametrize("file_name", [
@@ -56,10 +56,9 @@ def _made(tmp_path, size: float = 20.0) -> str:
 def test_a_part_kiln_made_is_called_by_what_kiln_reads_from_the_file(tmp_path):
     path = _made(tmp_path)
     assert display_name(path) == LABEL
-    # The label is read from the bytes being approved: other bytes under
-    # the same name read as what they are.
+    # No size is said, whatever the bytes measure.
     _made(tmp_path, size=31.5)
-    assert display_name(path) == "a part Kiln made today, 31.5 × 31.5 × 31.5 mm"
+    assert display_name(path) == LABEL
 
 
 def test_a_part_made_on_another_day_says_which(tmp_path):
@@ -104,7 +103,7 @@ def test_the_code_banner_names_the_part_in_kilns_words(tmp_path, banners):
     )
     assert out["outcome"] == screen_code.SHOWN
     title, subtitle, message = screen_code.banner_text(banners[-1])
-    assert subtitle == "A part Kiln made today, 20 × 20 × 20 mm on Bambu Lab A1"
+    assert subtitle == "A part Kiln made today on Bambu Lab A1"
     assert "openscad" not in f"{title} {subtitle} {message}".lower()
 
 

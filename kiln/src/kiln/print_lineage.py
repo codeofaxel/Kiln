@@ -26,8 +26,9 @@ Contract
   stamp in the file, else the file's content hash, else its name; a file
   Kiln did not slice that is on this disk is answered ``no_model`` with what
   the file states; a file Kiln cannot see is answered ``unknown``.
-* :func:`models_of_sliced_file` answers which model a print file was sliced
-  from by the file's exact content alone, never by its stamp or its name.
+* :func:`models_of_sliced_file` and :func:`swap_stops_of` answer which model
+  a print file was sliced from and how often it stops for a filament change,
+  by the file's exact content alone, never by its stamp or its name.
 
 Safety invariants
 -----------------
@@ -401,21 +402,29 @@ def _part_copied(model_path: str) -> str | None:
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
+def _sliced_records(file_sha256: str | None) -> list[dict[str, Any]]:
+    """The records of a print file sliced on this computer whose bytes are
+    exactly *file_sha256* (the G-code, or the package it was wrapped into),
+    newest first; ``[]`` on Kiln's shared servers."""
+    sha = str(file_sha256 or "").strip().lower()
+    if not _SHA256.match(sha) or _hosted():
+        return []
+    with _lock:
+        data = _load()
+    return [
+        record for record in reversed(data["records"])
+        if any(isinstance(f, dict) and f.get("sha256") == sha for f in record.get("files", []))
+    ]
+
+
 def models_of_sliced_file(file_sha256: str | None) -> list[str]:
     """The content hashes of the model a print file was sliced from on this
     computer, for a file whose bytes are exactly *file_sha256*: the part a
     moved or converted copy was made from first, then the model the slicer
     read.  ``[]`` for a file this computer keeps no record of slicing, and
     on Kiln's shared servers.  Never raises."""
-    sha = str(file_sha256 or "").strip().lower()
-    if not _SHA256.match(sha) or _hosted():
-        return []
     try:
-        with _lock:
-            data = _load()
-        for record in reversed(data["records"]):
-            if not any(isinstance(f, dict) and f.get("sha256") == sha for f in record.get("files", [])):
-                continue
+        for record in _sliced_records(file_sha256):
             model = record.get("model") if isinstance(record.get("model"), dict) else {}
             found = [h for h in (model.get("part_sha256"), model.get("sha256")) if isinstance(h, str) and _SHA256.match(h)]
             if found:
@@ -423,6 +432,21 @@ def models_of_sliced_file(file_sha256: str | None) -> list[str]:
     except Exception:  # noqa: BLE001 -- an unreadable record names no model
         logger.debug("slice records not read", exc_info=True)
     return []
+
+
+def swap_stops_of(file_sha256: str | None) -> int | None:
+    """How many times the print file whose bytes are exactly *file_sha256*
+    stops for the person to change the filament, as the record of its slice
+    on this computer keeps the stops it was sliced with; ``None`` for a file
+    sliced with no stops or not sliced here.  Never raises."""
+    try:
+        for record in _sliced_records(file_sha256):
+            swaps = record.get("color_swaps") if isinstance(record.get("color_swaps"), dict) else {}
+            stops = swaps.get("stops") if swaps.get("asked") is True else None
+            return len(stops) if isinstance(stops, list) and stops else None
+    except Exception:  # noqa: BLE001 -- an unreadable record states no stops
+        logger.debug("slice records not read", exc_info=True)
+    return None
 
 
 def note_sliced_with(output_path: str | None, sliced_with: dict[str, Any] | None) -> bool:
