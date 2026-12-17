@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-16T20:46:17.607841+00:00",
+  "generated": "2026-12-17T06:38:01.716528+00:00",
   "tool_count": 421,
   "categories": {
     "product_generators": {
@@ -19795,7 +19795,7 @@
           "image_path": {
             "title": "Image Path",
             "type": "string",
-            "description": "The photo (PNG/JPG/HEIC)."
+            "description": "The photo (JPG, PNG, WebP or TIFF; an iPhone's HEIC where this computer can open one).  A picture with a see-through background is carved by its own outline."
           },
           "style": {
             "default": "auto",
@@ -19852,6 +19852,12 @@
             "title": "Mask Shape",
             "type": "string",
             "description": "``auto``/``circle``/``rectangle``/ ``rounded_rectangle``/``none`` -- the pool's outline."
+          },
+          "words": {
+            "default": "",
+            "title": "Words",
+            "type": "string",
+            "description": "What the person said about the photo, as they said it: \"just the dog\", \"my dad\", \"keep all of it\"."
           }
         },
         "required": [
