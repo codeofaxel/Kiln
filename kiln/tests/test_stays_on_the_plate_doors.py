@@ -1,0 +1,213 @@
+"""One answer to "does this part stay put on the plate", at every door.
+
+Kiln's servers answer the question; every door in this package hands their
+answer on.  These tests hold three things:
+
+* a door says the answer's own sentence, whichever door it is;
+* a part that was not checked (offline, signed out, no answer, refused) is
+  told so with the fix, and is never called stable, passed or fine;
+* a file that cannot be judged is never a pass.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import struct
+
+import pytest
+
+import kiln._pro_stands_bridge as bridge
+from tests._stands_answers import FLAT, HOLDS, LIKELY, MAY, MISSES, servers_say
+
+
+def _box_stl(tmp_path, x: float, y: float, z: float, name: str = "part.stl") -> str:
+    """A closed box standing on the plate, as a binary STL."""
+    v = [(0, 0, 0), (x, 0, 0), (x, y, 0), (0, y, 0), (0, 0, z), (x, 0, z), (x, y, z), (0, y, z)]
+    faces = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
+             (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+    data = b"\0" * 80 + struct.pack("<I", len(faces))
+    for a, b, c in faces:
+        data += struct.pack("<12fH", 0, 0, 0, *v[a], *v[b], *v[c], 0)
+    path = tmp_path / name
+    path.write_bytes(data)
+    return str(path)
+
+
+#: Words that would tell a person an unchecked part is fine.
+_ALL_CLEAR = ("looks stable", "is stable", "stays put on the plate while it prints:", "all checks passed", "ready for printing")
+
+
+def _says_fine(text: str) -> bool:
+    low = text.lower()
+    return any(words in low for words in _ALL_CLEAR)
+
+
+# -- the courier ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("answer", [HOLDS, MAY, LIKELY])
+def test_the_courier_hands_the_answer_on_as_given(tmp_path, monkeypatch, answer):
+    asked = servers_say(monkeypatch, answer)
+    got = bridge.on_the_plate(_box_stl(tmp_path, 10, 10, 80), material="PLA", printer="mine")
+    assert got.checked is True
+    assert got.stays is answer["stays_on_plate"] and got.level == answer["level"]
+    assert got.said == answer["verdict"]
+    assert asked[0]["where"] == "on_the_plate" and asked[0]["materials"] == "PLA" and asked[0]["printers"] == ["mine"]
+
+
+@pytest.mark.parametrize("cause", sorted(MISSES))
+def test_no_answer_is_not_checked_with_the_reason_and_never_a_pass(tmp_path, monkeypatch, cause):
+    servers_say(monkeypatch, MISSES[cause])
+    got = bridge.on_the_plate(_box_stl(tmp_path, 20, 20, 5))
+    assert got.checked is False and got.stays is None and got.level == ""
+    assert got.cause == cause
+    assert "has not checked it, and that is not a pass" in got.said
+    assert not _says_fine(got.said)
+
+
+def test_offline_says_offline_and_the_fix(tmp_path, monkeypatch):
+    servers_say(monkeypatch, MISSES["offline"])
+    said = bridge.on_the_plate(_box_stl(tmp_path, 20, 20, 5)).said
+    assert "this computer is offline" in said and "reconnect to the internet" in said.lower()
+
+
+def test_a_file_that_cannot_be_judged_is_never_a_pass(tmp_path, monkeypatch):
+    servers_say(monkeypatch, FLAT)
+    got = bridge.on_the_plate(_box_stl(tmp_path, 20, 20, 5))
+    assert got.refused is True and got.checked is False and got.stays is None
+    assert got.said == FLAT["error"]
+
+
+@pytest.mark.parametrize("reply", [
+    {"success": True, "stands": True, "verdict": "It stands."},
+    {"success": True, "where": "on_the_plate", "stays_on_plate": True, "level": "likely_knocked_over", "verdict": "x"},
+    {"success": True, "where": "on_the_plate", "stays_on_plate": True, "level": "holds", "verdict": ""},
+    "not a reply",
+])
+def test_an_answer_to_another_question_is_not_taken_as_this_one(tmp_path, monkeypatch, reply):
+    """A reply that is not this check's, or that contradicts itself, is not
+    read as "stays put"."""
+    servers_say(monkeypatch, reply)
+    got = bridge.on_the_plate(_box_stl(tmp_path, 20, 20, 5))
+    assert got.checked is False and got.stays is None
+
+
+def test_a_file_that_is_not_there_is_not_asked_about(tmp_path, monkeypatch):
+    asked = servers_say(monkeypatch, HOLDS)
+    got = bridge.on_the_plate(str(tmp_path / "nothing.stl"))
+    assert got.checked is False and asked == []
+
+
+# -- every door ------------------------------------------------------------------
+
+
+def _through_orientation(path: str) -> tuple[bool | None, str]:
+    from kiln.auto_orient import check_stability
+
+    result = check_stability(path)
+    return result.stable, result.recommendation
+
+
+def _through_the_tool(path: str) -> tuple[bool | None, str]:
+    from kiln.server import check_orientation
+
+    reply = asyncio.run(check_orientation(path))
+    return reply.get("stable"), str(reply.get("recommendation") or reply.get("error") or "")
+
+
+def _through_the_pipeline_step(path: str) -> tuple[bool | None, str]:
+    from kiln.pipelines import _run_stability_check
+
+    step = _run_stability_check(path, {})
+    return (step.data or {}).get("stable"), step.message
+
+
+def _through_the_design_check(path: str) -> tuple[bool | None, str]:
+    from kiln.design_validator import _check_stability
+
+    check = _check_stability(path)
+    return (True if check.passed else (None if check.actual_value == "not checked" else False)), check.fix_suggestion
+
+
+def _through_the_prediction(path: str) -> tuple[bool | None, str]:
+    from kiln.generation.validation import predict_print_failures
+
+    out = predict_print_failures(path)
+    said = [f["detail"] for f in out["failures"] if f["type"] == "knocked_over"]
+    if said:
+        return False, said[0]
+    if out["not_checked"]:
+        return None, out["not_checked"][0]["message"]
+    return True, ""
+
+
+DOORS = {
+    "check_stability": _through_orientation,
+    "check_orientation tool": _through_the_tool,
+    "print pipeline step": _through_the_pipeline_step,
+    "design check": _through_the_design_check,
+    "print-failure prediction": _through_the_prediction,
+}
+
+
+@pytest.mark.parametrize("door", sorted(DOORS))
+@pytest.mark.parametrize("answer", [MAY, LIKELY])
+def test_every_door_says_the_same_sentence_for_a_part_at_risk(tmp_path, monkeypatch, door, answer):
+    servers_say(monkeypatch, answer)
+    stays, said = DOORS[door](_box_stl(tmp_path, 10, 10, 80))
+    assert stays is False
+    assert answer["verdict"] in said
+
+
+@pytest.mark.parametrize("door", sorted(DOORS))
+def test_every_door_passes_a_part_only_when_the_answer_says_it_stays(tmp_path, monkeypatch, door):
+    servers_say(monkeypatch, HOLDS)
+    stays, _said = DOORS[door](_box_stl(tmp_path, 20, 20, 5))
+    assert stays is True
+
+
+@pytest.mark.parametrize("door", sorted(DOORS))
+@pytest.mark.parametrize("cause", sorted(MISSES))
+def test_no_door_calls_an_unchecked_part_fine(tmp_path, monkeypatch, door, cause):
+    """Offline, signed out, unanswered or refused: every door says the part
+    was not checked and why, whatever its shape."""
+    servers_say(monkeypatch, MISSES[cause])
+    for size in ((20, 20, 5), (10, 10, 80)):
+        stays, said = DOORS[door](_box_stl(tmp_path, *size))
+        assert stays is None, (door, size)
+        assert "has not checked it, and that is not a pass" in said
+        assert not _says_fine(said)
+
+
+def test_the_design_report_never_says_all_passed_for_an_unchecked_part(tmp_path, monkeypatch):
+    from kiln.design_validator import validate_design
+
+    servers_say(monkeypatch, MISSES["offline"])
+    report = validate_design(_box_stl(tmp_path, 20, 20, 10), "a simple block")
+    assert "Not checked: stability." in report.summary
+    assert not _says_fine(report.summary)
+
+
+def test_a_step_on_the_way_to_a_print_waits_briefly(tmp_path, monkeypatch):
+    from kiln.pipelines import _run_stability_check
+
+    asked = servers_say(monkeypatch, HOLDS)
+    _run_stability_check(_box_stl(tmp_path, 20, 20, 5), {})
+    assert asked[0]["brief"] is True
+
+
+def test_a_part_at_risk_is_offered_another_way_up(tmp_path, monkeypatch):
+    from kiln.auto_orient import check_stability
+
+    servers_say(monkeypatch, LIKELY)
+    result = check_stability(_box_stl(tmp_path, 10, 10, 80))
+    assert result.suggested_rotation is not None
+    assert "Another way up to try" in result.recommendation
+
+
+def test_a_flat_file_is_refused_at_the_orientation_door(tmp_path, monkeypatch):
+    from kiln.auto_orient import check_stability
+
+    servers_say(monkeypatch, FLAT)
+    with pytest.raises(ValueError, match="flat"):
+        check_stability(_box_stl(tmp_path, 20, 20, 5))

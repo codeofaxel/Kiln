@@ -1014,7 +1014,7 @@ class TestStabilityCheckPipeline:
 
     Covers:
         - Pipeline includes a stability_check step
-        - Unstable model sets stability_warning in context
+        - A model at risk carries the answer's sentence in the step
         - Stability check failure does not block the pipeline
         - Non-STL files skip the stability check
         - Stable model produces no warning
@@ -1027,8 +1027,8 @@ class TestStabilityCheckPipeline:
     ) -> None:
         mock_result = MagicMock()
         mock_result.stable = True
-        mock_result.risk_level = "low"
-        mock_result.height_to_base_ratio = 0.5
+        mock_result.checked = True
+        mock_result.level = "holds"
         mock_result.recommendation = "Orientation looks stable."
         mock_stability.return_value = mock_result
 
@@ -1044,8 +1044,8 @@ class TestStabilityCheckPipeline:
     ) -> None:
         mock_result = MagicMock()
         mock_result.stable = True
-        mock_result.risk_level = "low"
-        mock_result.height_to_base_ratio = 0.5
+        mock_result.checked = True
+        mock_result.level = "holds"
         mock_result.recommendation = "Looks stable."
         mock_stability.return_value = mock_result
 
@@ -1061,9 +1061,9 @@ class TestStabilityCheckPipeline:
     ) -> None:
         mock_result = MagicMock()
         mock_result.stable = False
-        mock_result.risk_level = "high"
-        mock_result.height_to_base_ratio = 5.0
-        mock_result.recommendation = "High wobble risk. Reorienting recommended."
+        mock_result.checked = True
+        mock_result.level = "likely_knocked_over"
+        mock_result.recommendation = "Expect it to get knocked over before it finishes."
         mock_stability.return_value = mock_result
 
         result = quick_print(model_path="/tmp/tall_tower.stl", skip_validation=True)
@@ -1073,10 +1073,10 @@ class TestStabilityCheckPipeline:
         # Step still succeeds (informational only)
         assert step.success is True
         # Warning should be in the message
-        assert "risk" in step.message.lower() or "wobble" in step.message.lower()
-        # Step data should include risk info
+        assert "knocked over" in step.message.lower()
+        # Step data carries the answer
         assert step.data["stable"] is False
-        assert step.data["risk_level"] == "high"
+        assert step.data["level"] == "likely_knocked_over"
 
     @patch("kiln.auto_orient.check_stability", create=True, side_effect=RuntimeError("mesh parse failed"))
     @patch("kiln.slicer.slice_file", side_effect=Exception("slice error"))
@@ -1088,7 +1088,9 @@ class TestStabilityCheckPipeline:
         assert len(stability_steps) == 1
         # Stability check should succeed even on internal error (it's non-fatal)
         assert stability_steps[0].success is True
-        assert "skipped" in stability_steps[0].message.lower()
+        # A check that could not run is said as not checked, never as stable
+        assert "did not check" in stability_steps[0].message.lower()
+        assert stability_steps[0].data["stable"] is None
         # Pipeline continues — slice step should also be present
         slice_steps = [s for s in result.steps if s.name == "slice"]
         assert len(slice_steps) == 1
@@ -1124,9 +1126,9 @@ class TestStabilityCheckPipeline:
     ) -> None:
         mock_result = MagicMock()
         mock_result.stable = True
-        mock_result.risk_level = "low"
-        mock_result.height_to_base_ratio = 0.3
-        mock_result.recommendation = "Model is stable."
+        mock_result.checked = True
+        mock_result.level = "holds"
+        mock_result.recommendation = "It stays put on the plate while it prints."
         mock_stability.return_value = mock_result
 
         result = quick_print(model_path="/tmp/flat_part.stl", skip_validation=True)
@@ -1134,9 +1136,9 @@ class TestStabilityCheckPipeline:
         assert len(stability_steps) == 1
         step = stability_steps[0]
         assert step.success is True
-        assert "stable" in step.message.lower()
+        assert "stays put" in step.message.lower()
         assert step.data["stable"] is True
-        assert step.data["risk_level"] == "low"
+        assert step.data["level"] == "holds"
 
 
 # ===================================================================

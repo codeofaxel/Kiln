@@ -657,7 +657,7 @@ _PRINTABILITY_CONSTRAINTS: dict[str, str] = {
 _STRUCTURAL_CONSTRAINTS: dict[str, str] = {
     "weak_base": "wide flat base for bed adhesion",
     "fragile": "minimum 3mm thickness on structural elements",
-    "top_heavy": "low center of gravity, stable base",
+    "knocked_over": "a wider base for its height",
     "thin_neck": "no thin connection points, minimum 4mm diameter",
 }
 
