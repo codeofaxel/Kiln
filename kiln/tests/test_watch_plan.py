@@ -178,7 +178,8 @@ def test_a_start_with_no_file_here_is_a_print_of_unknown_length():
 
 
 def test_the_printer_is_not_asked_how_long_the_print_is():
-    """Its reading this soon after the command can be the last print's."""
+    """The plan takes the print's length from the sliced file only; the
+    printer is never asked for it."""
 
     class _Asked(_Adapter):
         def get_job(self):  # pragma: no cover -- the test is that this is never reached
