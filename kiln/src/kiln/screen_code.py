@@ -155,6 +155,12 @@ class Issued:
     #: (:func:`kiln.print_consent.display_name`, read while the whole path
     #: was in hand), so the banner never shows a file name a program made up.
     named: str = ""
+    #: For a print: a filament it needs that no loaded slot holds
+    #: (:func:`kiln.print_consent.missing_words`), said first, and what it
+    #: takes and prints in, without the slots
+    #: (:func:`kiln.print_consent.slice_facts_words`), said after its rows.
+    missing: str = ""
+    facts: str = ""
 
     def live(self, now: float | None = None) -> bool:
         return (now if now is not None else time.time()) < self.expires_at
@@ -266,7 +272,7 @@ def banner_text(issued: Issued) -> tuple[str, str, str]:
     return (
         f"Kiln print code {issued.code}",
         f"{_sentence_start(issued.named or display_name(issued.file_name))} on {printer}",
-        (f"{about} " if about else "")
+        "".join(f"{said} " for said in (issued.missing, about, issued.facts) if said)
         + "Type the code in your chat to print it. "
         "Add 2h or today to keep printing without asking.",
     )
@@ -600,7 +606,7 @@ def _prune(now: float) -> None:
 def issue(
     *, tool: str, file_name: str, file_sha256: str, printer_name: str | None, host: str = "",
     printer_label: str = "", subject: str = "", ticket: str = "", detail: str = "", whole: bool = False,
-    rows: Mapping[str, str] | None = None,
+    rows: Mapping[str, str] | None = None, local_path: str = "", slice_facts: Any = None,
 ) -> dict[str, Any]:
     """Show a code for this print, or say why not.  The result NEVER
     carries the code.  Outcomes: ``shown`` (``again`` when it was already
@@ -612,7 +618,9 @@ def issue(
     banner never change under a live code: the caller names a changed
     question differently (*file_name*), which is a new code.  *rows* is
     what a print itself is (:func:`kiln.print_consent.what_the_print_is`),
-    said on its banner."""
+    said on its banner.  *local_path* is this computer's copy of the file,
+    which the part is named from; *slice_facts* what the print takes and
+    prints in (:class:`kiln.print_consent.SliceFacts`)."""
     if not screen_available():
         return {"outcome": UNAVAILABLE, "reason": "no_screen"}
     if tool in ACTION_TOOLS and not subject_fits(subject, detail, whole=whole):
@@ -644,12 +652,14 @@ def issue(
             _cooldown_until[pkey] = now + COOLDOWN_S
             _issued_times[pkey] = times
             return {"outcome": COOLDOWN, "seconds_left": int(COOLDOWN_S)}
-        named = ""
+        named = missing = facts = ""
         if tool not in ACTION_TOOLS and tool not in (LIMITS_TOOL, MODEL_TOOL):
             with contextlib.suppress(Exception):
-                from kiln.print_consent import display_name
+                from kiln.print_consent import display_name, missing_words, slice_facts_words
 
-                named = display_name(file_name)
+                named = display_name(local_path or file_name, file_sha256=file_sha256)
+                missing = missing_words(slice_facts)
+                facts = slice_facts_words(slice_facts, slots=False)
         issued = Issued(
             named=named,
             code=_new_code(), tool=tool, file_name=os.path.basename(file_name) or file_name,
@@ -658,6 +668,7 @@ def issue(
             printer_label=str(printer_label or ""), subject=str(subject or ""), ticket=str(ticket or ""),
             detail=str(detail or ""),
             rows={str(k): str(v) for k, v in (rows or {}).items() if isinstance(v, str) and v.strip()},
+            missing=missing, facts=facts,
         )
         if not _show(issued):
             return {"outcome": UNAVAILABLE, "reason": "banner_failed"}

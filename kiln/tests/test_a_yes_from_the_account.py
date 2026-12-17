@@ -1619,7 +1619,8 @@ def test_every_door_a_person_reads_says_print_anyway(signed_in, tmp_path, monkey
     }}
     assert "print_anyway" not in card and "experimental" not in card
     _title, _subtitle, message = screen_code.banner_text(shown[0])
-    assert message.startswith(f"Print anyway: {row} Type the code")
+    # The owner's word comes first; what the print takes follows it.
+    assert message.startswith(f"Print anyway: {row} ") and message.index("Type the code") > len(row)
     assert f"  Print anyway: {row}" in asked[0]
 
 

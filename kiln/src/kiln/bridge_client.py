@@ -1777,7 +1777,14 @@ class AskCard:
             and 0 < grams <= _CARD_FILAMENT_MAX_G
         ):
             out["filament_g"] = round(float(grams), 2)
-        material = _card_text(self.material)
+        # The material said as every approval says one: filament types
+        # (``PLA + PETG`` for several), else nothing
+        # (:func:`kiln.print_consent.facts_material`).
+        from kiln.print_consent import facts_material
+
+        parts = self.material.split(" + ") if isinstance(self.material, str) else []
+        kept = [facts_material(part) for part in parts]
+        material = " + ".join(kept) if kept and all(kept) else ""
         if material and len(material) <= _CARD_MATERIAL_MAX:
             out["material"] = material
         if self.printer_state in _CARD_PRINTER_STATES:
@@ -2098,7 +2105,7 @@ def _observe_in_background(api: str, bearer: str, nonce: str) -> None:
 
 def ask_the_account(
     *, file_sha256: str, file_name: str, printer_name: str, picture_path: str | None, shown_door: str,
-    card: AskCard | None = None,
+    card: AskCard | None = None, local_path: str = "",
 ) -> AccountAsk | None:
     """``POST /api/print-authority/pending``: ask the signed-in account
     about this print, once while an ask is live.
@@ -2108,7 +2115,8 @@ def ask_the_account(
     ``shown_door``, ``picture_png_b64`` (``""`` when there is none),
     ``machine_fingerprint`` (this install's heartbeat device) and
     ``observe_nonce``; and, for the person's card, ``display_name`` (the
-    file as a person names it, :func:`kiln.print_consent.display_name`),
+    file as a person names it, :func:`kiln.print_consent.display_name`, read
+    from *local_path*, this computer's copy of the file, when there is one),
     ``asked_from`` (:func:`asked_from`) and whichever of *card*'s fields
     hold a value (:meth:`AskCard.fields`) — a field with nothing honest to
     say is left out.  Reads ``pending.id``, ``pending.expires_at`` and
@@ -2158,7 +2166,9 @@ def ask_the_account(
         "observe_nonce": nonce,
     }
     extra: dict[str, Any] = {}
-    shown = _fits(_card_text(display_name(str(file_name or ""))), _CARD_TEXT_MAX)
+    shown = _fits(
+        _card_text(display_name(str(local_path or file_name or ""), file_sha256=str(file_sha256))), _CARD_TEXT_MAX,
+    )
     if shown:
         extra["display_name"] = shown
     where = asked_from()

@@ -2884,6 +2884,69 @@ def _consent_filament_line(
         return None
 
 
+def _slice_facts(tool_name: str, file_value: str, printer_name: str | None) -> Any:
+    """Kiln's own facts about the print an approval is for
+    (:class:`kiln.print_consent.SliceFacts`, made by
+    :func:`kiln.print_consent.slice_facts_from`): the time and filament its
+    file's slicer states (:func:`_figures_for_ask`); each filament in the
+    order the file lists it (a model's asked color when the file lists
+    none), with the loaded slot the start's own plan feeds it from, against
+    the printer as it is now, and in that slot's color; each filament no
+    loaded slot holds; and the stops a one-spool print makes for the person
+    to change filament.  Only the print file, the printer and Kiln's own
+    records are read: nothing the caller passed.  A model not sliced yet
+    states no time or filament.  A fact that cannot be read is left out.
+    Never raises."""
+    from kiln.print_consent import SliceFacts, slice_facts_from
+
+    try:
+        from kiln.ams_routing import (
+            UNREAD_MATERIAL,
+            Filament,
+            loaded_trays,
+            plan_ams_mapping,
+            read_file_filaments,
+        )
+
+        local = _local_copy_of(file_value)
+        figures = _figures_for_ask(local)
+        wanted = list(read_file_filaments(local).filaments) if local else []
+        asked = _asked_color(local) if not wanted else None
+        if asked is not None and getattr(asked, "hex6", None):
+            wanted = [Filament(hex6=asked.hex6)]
+        trays: list[Any] = []
+        with contextlib.suppress(Exception):
+            adapter = _resolve_adapter(printer_name)
+            if hasattr(adapter, "get_ams_status"):
+                trays = loaded_trays(adapter.get_ams_status())
+        filaments: list[tuple[Any, Any, Any]] = []
+        missing: list[tuple[Any, Any]] = []
+        plan = plan_ams_mapping(wanted, trays) if wanted and trays else None
+        by_id = {t.tray_id: t for t in trays}
+        for i, want in enumerate(wanted):
+            match = plan.matches[i] if plan is not None and i < len(plan.matches) else None
+            tray = by_id.get(match["slot"]) if match and match.get("slot") is not None else None
+            if plan is not None and tray is None:
+                missing.append((want.hex6, want.material))
+            if tray is None:
+                filaments.append((want.hex6, want.material, ""))
+                continue
+            material = tray.material if tray.material != UNREAD_MATERIAL else want.material
+            filaments.append((tray.hex6 or want.hex6, material, tray.where))
+        if not filaments and figures.get("material"):
+            # A file that names its plastic and no filament list.
+            filaments.append((None, figures["material"], ""))
+        from kiln.print_lineage import swap_stops_of
+
+        return slice_facts_from(
+            seconds=figures.get("print_time_s"), grams=figures.get("filament_g"),
+            filaments=filaments, missing=missing, swaps=swap_stops_of(_sha256_if_local(file_value)),
+        )
+    except Exception:  # noqa: BLE001 -- the approval opens without the facts
+        logger.debug("consent: the print's facts were not read", exc_info=True)
+        return SliceFacts()
+
+
 def _approval_judged_for(arguments: dict[str, Any], printer_name: str | None) -> dict[str, str]:
     """The printer model and plastic a print's approval judges its part for:
     the ones the print door judges it for (the named model, else the model
@@ -2999,7 +3062,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     # and one the owner said to print anyway, are asked about every time too
     # (kiln.experimental_print).
     from kiln import experimental_print
-    from kiln.print_consent import print_rows_of, row_label, what_the_print_states
+    from kiln.print_consent import facts_material, print_rows_of, row_label, what_the_print_states
 
     states = await asyncio.to_thread(
         functools.partial(
@@ -3028,6 +3091,9 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     from_account = await _consent_from_account(tool_name, file_value, printer_name, aimed, own_yes=own_yes)
     if from_account is not None:
         return from_account
+    # What the print takes and what it prints in, said at every door that
+    # asks from here.
+    facts = await asyncio.to_thread(_slice_facts, tool_name, file_value, printer_name)
     try:
         can_ask = bool(host_can_ask_the_user(mcp, ctx))
     except Exception as exc:  # noqa: BLE001 — cannot ask is not approved
@@ -3044,7 +3110,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     if not can_ask:
         return await _offer_screen_code(
             tool_name, file_value, aimed, ctx, hook_path=hook_path, fallback=NOT_ASKED_HOST_CANNOT, states=states,
-            on_plate=recovery.check_line() if recovery is not None else None,
+            on_plate=recovery.check_line() if recovery is not None else None, facts=facts,
         )
 
     offer_window, offer_fleet = dialog_offers()
@@ -3059,9 +3125,11 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
             # A part the printability verdict asks a check of: the verdict's
             # sentence, word for word.  It still prints on this yes.
             row_label("check"): about.get("check"),
-            "material": arguments.get("material"),
+            # The material a model not sliced yet is asked to be sliced in,
+            # said only as a filament type and only when the print's own
+            # facts name no filament (:func:`_slice_facts`).
+            "material": None if facts.filaments else facts_material(arguments.get("material")),
             "printer model": arguments.get("printer_id"),
-            "filament slots": _consent_filament_line(tool_name, file_value, printer_name, arguments),
             # A plate of several colors Kiln sliced in one, for want of the
             # printer's maker's slicer: said as the fact it is.
             "colours": about.get("colours"),  # spelling-ok: wire key
@@ -3084,6 +3152,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
         window_printer=person_printer if offer_window else None,
         fleet_offered=offer_fleet,
         terminal_available=not _hosted_now(),
+        slice_facts=facts,
     )
     answer = await ask_user_to_confirm(ctx, message, offer_window=offer_window, offer_fleet=offer_fleet)
     if answer.accepted:
@@ -3106,7 +3175,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     _audit(tool_name, "consent_dialog_unavailable", details={"file": file_value, "detail": answer.detail})
     return await _offer_screen_code(
         tool_name, file_value, aimed, ctx, hook_path=None, fallback=f"unavailable:{answer.detail}", states=states,
-        on_plate=recovery.check_line() if recovery is not None else None,
+        on_plate=recovery.check_line() if recovery is not None else None, facts=facts,
     )
 
 
@@ -3392,7 +3461,7 @@ def _sha256_if_local(file_value: str) -> str:
 
 async def _offer_screen_code(
     tool_name: str, file_value: str, aimed: str, ctx: Any, *, hook_path: str | None, fallback: str,
-    states: dict[str, Any] | None = None, on_plate: str | None = None,
+    states: dict[str, Any] | None = None, on_plate: str | None = None, facts: Any = None,
 ):
     """The screen door: show a code for this print on this machine's
     screen and record that nobody has answered yet, so the refusal can
@@ -3408,7 +3477,10 @@ async def _offer_screen_code(
     (:func:`kiln.print_consent.what_the_print_states`), said on the banner
     and sent for the account's card, whose server says them the same way.
     *on_plate* is what a person checks before they say yes to a recovery
-    onto the part still on the plate, said on the banner beside them."""
+    onto the part still on the plate, said on the banner beside them.
+    *facts* are what the print takes and prints in
+    (:class:`kiln.print_consent.SliceFacts`), said on the banner without
+    the slots."""
     if _hosted_now():
         return note_not_asked(fallback)
     from kiln.print_consent import print_rows_of
@@ -3419,6 +3491,7 @@ async def _offer_screen_code(
     shown = screen_code.issue(
         tool=tool_name, file_name=file_value, file_sha256=file_sha256,
         printer_name=aimed, host=_host_label(ctx), printer_label=printer_label, rows=rows,
+        local_path=_local_copy_of(file_value) or "", slice_facts=facts,
     )
     outcome = shown.get("outcome")
     if outcome == screen_code.SHOWN:
@@ -3719,7 +3792,7 @@ def _post_the_ask(
     if not account:
         return bridge_client.ask_the_account(
             file_sha256=file_sha256, file_name=file_value, printer_name=aimed,
-            picture_path=None, shown_door="",
+            picture_path=None, shown_door="", local_path=_local_copy_of(file_value) or "",
         ), ""
     started = time.monotonic()
     local = _local_copy_of(file_value)
@@ -3742,7 +3815,7 @@ def _post_the_ask(
         )
         ask = bridge_client.ask_the_account(
             file_sha256=file_sha256, file_name=file_value, printer_name=aimed,
-            picture_path=picture, shown_door=door, card=card,
+            picture_path=picture, shown_door=door, card=card, local_path=local or "",
         )
     finally:
         if scratch:
@@ -4390,10 +4463,11 @@ def _no_yes_message(tool_name: str, file_name: str, aimed: str) -> str:
 
 def _part_for_a_person(file_name: str) -> str:
     """What the part in *file_name* is called in a sentence an agent relays
-    to the person: Kiln's own plain words for a file a program named
+    to the person: the saved version Kiln's own records say it is, Kiln's
+    own plain words for a file a program named
     (:func:`kiln.print_consent.display_name`), else the file's name as it
     is.  Never words a caller supplied about the part."""
-    from kiln.print_consent import UNNAMED_PART, display_name, is_kiln_label
+    from kiln.print_consent import UNNAMED_PART, display_name, is_kiln_label, is_saved_version_name
 
     base = os.path.basename(str(file_name or "")) or "this file"
     try:
@@ -4402,7 +4476,7 @@ def _part_for_a_person(file_name: str) -> str:
         return base
     if shown == UNNAMED_PART:
         return "their part"
-    return shown if is_kiln_label(shown) else base
+    return shown if is_kiln_label(shown) or is_saved_version_name(shown) else base
 
 
 def _no_yes_at_home(tool_name: str, name: str, aimed: str, file_name: str = "") -> str:
