@@ -227,22 +227,32 @@ def _stated_length_s(local: str | None) -> float | None:
 def _watch_plan(adapter: Any, file_name: str, print_file: str | None = None) -> dict[str, Any] | None:
     """The watch plan this start carries, or ``None`` if none could be built.
 
-    The plan comes from :mod:`kiln.watch_plan`, on every install.  Its
-    length is the time the sliced file itself states, when that file is on
-    this computer; no length is read off the printer.  Optional, never a
-    reason for a start to fail: the print is already running.
+    Kiln's servers are asked for it (:mod:`kiln._pro_watch_plan_bridge`);
+    when they do not answer, the plan is the one :mod:`kiln.watch_plan`
+    builds on every install.  Its length is the time the sliced file itself
+    states, when that file is on this computer; no length is read off the
+    printer.  Optional, never a reason for a start to fail: the print is
+    already running.
     """
     try:
         from kiln.mcp_tasks import host_runs_tasks
         from kiln.watch_plan import build_watch_plan
 
-        return build_watch_plan(
-            background=host_runs_tasks(),
-            estimated_s=_stated_length_s(_local_print_file(file_name, print_file)),
-        )
+        local = _local_print_file(file_name, print_file)
+        length = _stated_length_s(local)
+        floor = build_watch_plan(background=host_runs_tasks(), estimated_s=length)
     except Exception:  # noqa: BLE001 -- a plan nobody could build is no plan
         logger.debug("watch plan unavailable", exc_info=True)
         return None
+    # Kiln's servers are asked when to look at this print; the plan built
+    # here stands whenever they do not answer (kiln._pro_watch_plan_bridge).
+    try:
+        from kiln._pro_watch_plan_bridge import watch_plan_for
+
+        return watch_plan_for(adapter, floor=floor, local_file=local, estimated_s=length)
+    except Exception:  # noqa: BLE001 -- the plan built here stands
+        logger.debug("watch plan not asked for", exc_info=True)
+        return floor
 
 
 def resolve_print_start(
