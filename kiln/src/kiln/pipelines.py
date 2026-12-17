@@ -1096,8 +1096,8 @@ def quick_print(
                 "print_start": verdict.state,
                 "print": verdict.to_dict(),
             }
-            if getattr(print_result, "code", ""):
-                step_data["code"] = str(print_result.code)
+            if code := (verdict.code or str(getattr(print_result, "code", "") or "")):
+                step_data["code"] = code
             # Beside the AMS selection, at the step's top level, so the
             # one-shot doors can hoist it the same way: what the machine
             # is about to do is as much part of "it started" as which
@@ -1617,9 +1617,10 @@ def reslice_and_print(
                 "print_start": verdict.state,
                 "print": verdict.to_dict(),
             }
-            if getattr(print_result, "code", ""):
-                # The start gate's code (a refusal before anything was sent).
-                step_data["code"] = str(print_result.code)
+            if code := (verdict.code or str(getattr(print_result, "code", "") or "")):
+                # The start's code: the gate's, before anything was sent, or
+                # the one a start the printer did not take carries.
+                step_data["code"] = code
             # Beside the AMS selection, at the step's top level, so the
             # one-shot doors can hoist it the same way: what the machine
             # is about to do is as much part of "it started" as which

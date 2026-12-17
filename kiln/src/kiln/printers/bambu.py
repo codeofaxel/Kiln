@@ -631,6 +631,39 @@ def read_bambu_fault(code: str, *, kind: str = "hms", wait: bool = True) -> Bamb
     return BambuFaultReading(reading=reading, remedy=remedy, url=url, decoded=decoded, safety_alert=alert)
 
 
+#: What a person is told to do when the printer turned a start down.
+_START_TURNED_DOWN_NEXT = "Look at the printer's screen, clear the message there, then start the print again."
+
+
+def _start_failure_sentence(error_code: int | None) -> str:
+    """What a person is told when the printer, told to start a print,
+    reported a failure instead: that the print was sent and not started,
+    the printer's error as its screen shows it with Kiln's reading of it,
+    and what to do next.  Never raises."""
+    lead = "Kiln sent the print to the printer, and the printer didn't start it"
+    if error_code is None:
+        return f"{lead}. {_START_TURNED_DOWN_NEXT}"
+    known = _KNOWN_PRINT_ERRORS.get(error_code)
+    if known:
+        return f"{lead}. {known}"
+    if _is_nozzle_clump_error(error_code):
+        return f"{lead}. {_NOZZLE_CLUMP_MESSAGE}"
+    shown = format_error_code(error_code) or str(error_code)
+    try:
+        fault = read_bambu_fault(shown, kind="print_error", wait=False)
+        reading = fault.reading.strip()
+        remedy = (fault.remedy or "").strip()
+    except Exception:  # noqa: BLE001 -- the code alone is still said
+        logger.debug("start failure reading unavailable", exc_info=True)
+        reading, remedy = "", ""
+    said = f"{lead}: it reported error {shown}."
+    if reading:
+        said += f" {reading if reading.endswith('.') else reading + '.'}"
+    if remedy:
+        said += f" {remedy if remedy.endswith('.') else remedy + '.'}"
+    return f"{said} {_START_TURNED_DOWN_NEXT}"
+
+
 def describe_bambu_filament_fault(
     code: str, *, kind: str = "hms"
 ) -> tuple[str, str | None]:
@@ -4215,26 +4248,7 @@ class BambuAdapter(PrinterAdapter):
             )
             if result_state == "failed":
                 self._restore_nozzle_detection_now("the print never started")
-                err_detail = ""
-                if error_code is not None:
-                    known = _KNOWN_PRINT_ERRORS.get(error_code)
-                    if known:
-                        err_detail = f" {known}"
-                    elif _is_nozzle_clump_error(error_code):
-                        err_detail = f" {_NOZZLE_CLUMP_MESSAGE}"
-                    else:
-                        err_detail = (
-                            f" Printer reported error code {error_code} "
-                            f"(hex {error_code:08X}). Check the Bambu Wiki "
-                            f"or printer LCD for details."
-                        )
-                return PrintResult(
-                    success=False,
-                    message=(
-                        f"Print command sent for {basename} but printer "
-                        f"reported a failure.{err_detail}"
-                    ),
-                )
+                return PrintResult(success=False, message=_start_failure_sentence(error_code))
             if result_state == "timeout":
                 with self._state_lock:
                     current_state = str(self._last_status.get("gcode_state", "unknown")).lower()

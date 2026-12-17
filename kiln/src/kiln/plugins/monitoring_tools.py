@@ -1632,6 +1632,7 @@ class _MonitoringToolsPlugin:
                         "success": False,
                         "print_start": verdict.state,
                         "print_result": verdict.to_dict(),
+                        "error": verdict.error,
                         "monitor_status": "not_started",
                         "message": (
                             f"The printer did not start {fence(file_name)}. {verdict.message} "
