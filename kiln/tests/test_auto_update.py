@@ -373,20 +373,23 @@ def test_only_files_an_installer_put_down_are_an_installed_package(tmp_path, mon
 
 
 def test_the_bridge_looks_on_its_own_and_restarts_the_way_the_command_does(installer, monkeypatch):
-    from kiln import bridge_client
+    from kiln import bridge_client, run_program
 
     _servers_require()
     ran: list = []
-    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: ran.append((argv, kw)))
+    around: list = []
+    monkeypatch.setattr(run_program, "Popen", lambda argv, **kw: ran.append((argv, kw)))
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: around.append(argv))
     monkeypatch.setattr(bridge_client, "_SELF_UPDATE_FIRST_S", 0.01)
 
     stop = bridge_client._start_self_update_watch()
     deadline = time.monotonic() + 10
-    while not ran and time.monotonic() < deadline:
+    while not (ran or around) and time.monotonic() < deadline:
         time.sleep(0.01)
     stop.set()
 
     assert installer.runs == 1
+    assert around == [], "the restart was started without kiln.run_program"
     assert [argv for argv, _ in ran] == [[sys.executable, "-m", "kiln", "bridge", "restart"]]
     assert ran[0][1].get("start_new_session") is True, "the restart would end with the bridge it stops"
 
