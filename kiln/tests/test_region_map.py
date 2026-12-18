@@ -96,6 +96,12 @@ def _count_of(img, rgb: tuple[int, int, int]) -> int:  # noqa: ANN001
     return sum(n for n, c in _colors_of(img) if c == rgb)
 
 
+def _count_near(img, rgb: tuple[int, int, int], within: int = 40) -> int:  # noqa: ANN001
+    """Pixels within *within* of *rgb* on every channel: a mark drawn with
+    smooth edges holds few pixels of exactly its color."""
+    return sum(n for n, c in _colors_of(img) if all(abs(a - b) <= within for a, b in zip(c, rgb, strict=True)))
+
+
 def _legacy_id_palette(count: int) -> list[tuple[int, int, int]]:
     """The palette shape a region map gets when nobody thinks about it.
 
@@ -456,7 +462,7 @@ class TestBrandRail:
         with Image.open(out).convert("RGB") as img:
             rail = img.crop((0, 0, img.width, _HEADER_H))
             sheet = img.crop((0, _HEADER_H, img.width, img.height))
-            assert _count_of(rail, _EMBER) > 20, "no Kiln mark in the header"
+            assert _count_near(rail, _EMBER) > 20, "no Kiln mark in the header"
             assert _count_of(sheet, _EMBER) == 0, (
                 "brand orange below the rail would read as a filament color"
             )
@@ -476,6 +482,47 @@ class TestBrandRail:
         assert ("K", "I", "L", "N") in runs, drawn[:12]
         assert "bracket_v3.stl" in drawn
         assert "kiln3d.com" in drawn
+
+    def test_the_rail_is_kilns_warm_black(
+        self, banded: tuple[list[tuple], list[int]], tmp_path: Path
+    ) -> None:
+        from PIL import Image
+
+        tris, regions = banded
+        out = str(tmp_path / "map.png")
+        render_region_map(tris, regions, output_path=out, width=700, height=560)
+        with Image.open(out).convert("RGB") as img:
+            assert img.getpixel((4, 4)) == (11, 9, 8)
+
+    def test_the_mark_is_drawn_smooth(
+        self, banded: tuple[list[tuple], list[int]], tmp_path: Path
+    ) -> None:
+        """A mark traced in hard pixels holds three colors (the rail, the
+        shell, the ember); one drawn smooth blends between them."""
+        from PIL import Image
+
+        tris, regions = banded
+        out = str(tmp_path / "map.png")
+        render_region_map(tris, regions, output_path=out, width=700, height=560)
+        with Image.open(out).convert("RGB") as img:
+            mark = img.crop((14, 16, 50, 52))
+            assert len(set(mark.getdata())) > 12
+
+    def test_bold_text_is_drawn_in_a_bold_face(self) -> None:
+        """The wordmark and the title ask for bold; on a Mac the shared bold
+        list opens the regular face, so bold text came out regular."""
+        from PIL import Image, ImageDraw
+
+        from kiln import _fonts
+
+        def ink(bold: bool) -> int:
+            canvas = Image.new("L", (200, 40), 0)
+            ImageDraw.Draw(canvas).text((4, 4), "KILN MAP", fill=255, font=_fonts.load_font(19, bold=bold))
+            return sum(1 for value in canvas.getdata() if value > 128)
+
+        if not isinstance(_fonts.load_font(19, bold=True), type(_fonts.load_font(19))):
+            pytest.skip("host has no real face")
+        assert ink(True) > ink(False) * 1.15
 
 
 class TestCallouts:

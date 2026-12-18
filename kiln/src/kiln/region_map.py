@@ -87,15 +87,16 @@ _DEFAULT_TITLE = "REGION MAP"
 _PAPER = (240, 240, 236)
 _INK = (26, 29, 34)
 
-#: The brand rail.  These are the inline stage's own values (its ``#brand``
-#: rule: rgba(22,27,34) on a #30363D hairline, #E6EDF3 text, #6E7681 for
-#: the quiet line) so a region map and the 3D panel it was cut from share
-#: one header.  Copied by value because a PNG cannot import a stylesheet;
-#: if the stage rail changes, this changes with it.
-_HEADER_BG = (22, 27, 34)
-_HEADER_FG = (230, 237, 243)
-_HEADER_SUB = (139, 148, 158)
-_HEADER_RULE = (48, 54, 61)
+#: The brand rail, in Kiln's warm blacks: the page (#0B0908), its hairline
+#: (#2E2A27), its text (#F4F2EF) and its quiet line (#97918A), the values
+#: the web app and the inline stage's ``#brand`` rail draw with, so a region
+#: map and the 3D panel it was cut from share one header.  Copied by value
+#: because a PNG cannot import a stylesheet; if the rail changes, this
+#: changes with it.
+_HEADER_BG = (11, 9, 8)
+_HEADER_FG = (244, 242, 239)
+_HEADER_SUB = (151, 145, 138)
+_HEADER_RULE = (46, 42, 39)
 #: Brand orange — the ember line in the mark and the I in the wordmark.
 #: The signature, not the chrome: nothing else on the sheet is this color.
 _EMBER = (255, 107, 43)
@@ -106,6 +107,16 @@ _RULE = (196, 199, 192)
 _LEGEND_BG = (232, 233, 228)
 
 _HEADER_H = 66
+
+#: The mark as the rail draws it: a 26 px glyph whose shell is stroked at
+#: the logo's own small-size weight (1.26 units of its 32-unit box), with a
+#: 17 px bold wordmark tracked 0.15 em, 10 px after it.  The mark is drawn
+#: this many times larger and scaled down, so its edges are smooth.
+_MARK_PX = 26
+_MARK_STROKE_UNITS = 1.26
+_MARK_SUPERSAMPLE = 8
+_WORDMARK_PX = 17
+_WORDMARK_GAP = 10
 _FOOTER_H = 38
 _LEGEND_W = 244
 
@@ -354,7 +365,7 @@ def render_region_map(
         field=(0, _HEADER_H, map_w, _HEADER_H + map_h),
     )
     _draw_header(
-        draw, width, title=title, subject=subject, region_count=total_regions
+        canvas, draw, width, title=title, subject=subject, region_count=total_regions
     )
     _draw_legend(
         draw,
@@ -384,53 +395,70 @@ def render_region_map(
 # ---------------------------------------------------------------------------
 
 
-def _draw_brand(draw: Any, x: int, y: int) -> int:
-    """Kiln's mark and wordmark, as the inline stage draws them.
+def _draw_mark(canvas: Any, x: int, y: int) -> None:
+    """Kiln's mark (``KilnLogo.tsx``: the kiln shell as one path, the ember
+    line in brand orange) in a :data:`_MARK_PX` box at ``(x, y)``, drawn
+    large on the rail's own color and scaled down, so its edges are smooth
+    and blend into the rail rather than into black."""
+    from PIL import Image, ImageDraw
 
-    The mark is the stage's own SVG (``KilnLogo.tsx``: the kiln shell as
-    one mitered path, the ember line in brand orange) traced here in
-    pixels; the wordmark is K·I·LN with the I in ember and the stage's
-    0.15 em tracking.  ``(x, y)`` is the top-left of a 24 px glyph box.
-    Returns the x just past the wordmark.
-    """
-    scale = 24 / 32
-    px = lambda u: x + u * scale  # noqa: E731
-    py = lambda v: y + v * scale  # noqa: E731
-    draw.polygon(
-        [(px(3.72), py(17.94)), (px(3.26), py(19.46)),
-         (px(28.74), py(19.46)), (px(28.28), py(17.94))],
+    box = _MARK_PX * _MARK_SUPERSAMPLE
+    unit = box / 32
+    layer = Image.new("RGB", (box, box), _HEADER_BG)
+    pen = ImageDraw.Draw(layer)
+    pen.polygon(
+        [(3.72 * unit, 17.94 * unit), (3.26 * unit, 19.46 * unit),
+         (28.74 * unit, 19.46 * unit), (28.28 * unit, 17.94 * unit)],
         fill=_EMBER,
     )
     shell = [(12.76, 7), (7, 7), (1.6, 25), (30.4, 25), (25, 7), (19.24, 7)]
-    draw.line([(px(u), py(v)) for u, v in shell], fill=_HEADER_FG, width=2)
+    pen.line(
+        [(u * unit, v * unit) for u, v in shell],
+        fill=_HEADER_FG,
+        width=max(1, round(_MARK_STROKE_UNITS * unit)),
+        joint="curve",
+    )
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    glyph = layer.resize((_MARK_PX, _MARK_PX), resample)
+    canvas.paste(glyph, (x, y))
 
-    font = _fonts.load_font(16, bold=True)
-    tracking = 16 * 0.15
-    cx = x + 34.0
+
+def _draw_brand(canvas: Any, draw: Any, x: int, middle: int) -> int:
+    """Kiln's mark and wordmark, as the inline stage's rail draws them,
+    centered on the line at *middle*.  The wordmark is K·I·LN with the I in
+    ember.  Returns the x just past the wordmark."""
+    _draw_mark(canvas, x, middle - _MARK_PX // 2)
+    font = _fonts.load_font(_WORDMARK_PX, bold=True)
+    tracking = _WORDMARK_PX * 0.15
+    # Capitals sit centered when the baseline is half a cap height below.
+    baseline = middle + round(_WORDMARK_PX * 0.36)
+    cx = x + _MARK_PX + _WORDMARK_GAP
     for ch, color in (("K", _HEADER_FG), ("I", _EMBER), ("L", _HEADER_FG),
                       ("N", _HEADER_FG)):
-        draw.text((cx, y + 4), ch, fill=color, font=font)
+        draw.text((cx, baseline), ch, fill=color, font=font, anchor="ls")
         cx += draw.textlength(ch, font=font) + tracking
     return int(cx - tracking)
 
 
 def _draw_header(
-    draw: Any, width: int, *, title: str, subject: str, region_count: int
+    canvas: Any, draw: Any, width: int, *, title: str, subject: str, region_count: int
 ) -> None:
     """The brand rail: who made this, what it is, and what its colors are not."""
     draw.rectangle([0, 0, width, _HEADER_H - 1], fill=_HEADER_BG)
     draw.line([(0, _HEADER_H - 1), (width, _HEADER_H - 1)], fill=_HEADER_RULE, width=1)
 
-    end = _draw_brand(draw, 18, 21)
+    end = _draw_brand(canvas, draw, 18, _HEADER_H // 2)
     divider = end + 18
     draw.line([(divider, 16), (divider, _HEADER_H - 16)], fill=_HEADER_RULE, width=1)
 
     tx = divider + 18
     title_font = _fonts.load_font(19, bold=True)
-    draw.text((tx, 12), title.upper(), fill=_HEADER_FG, font=title_font)
+    # The title and the file name share one baseline.
+    title_baseline = 30
+    draw.text((tx, title_baseline), title.upper(), fill=_HEADER_FG, font=title_font, anchor="ls")
     if subject:
         sx = tx + draw.textlength(title.upper(), font=title_font) + 12
-        draw.text((sx, 16), subject, fill=_HEADER_SUB, font=_fonts.load_font(13))
+        draw.text((sx, title_baseline), subject, fill=_HEADER_SUB, font=_fonts.load_font(13), anchor="ls")
     draw.text((tx, 40), REGION_MAP_DISCLAIMER, fill=_HEADER_SUB, font=_fonts.load_font(13))
 
     right_font = _fonts.load_font(13)
