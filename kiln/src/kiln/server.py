@@ -20408,6 +20408,7 @@ def predict_print_failure(
     max_overhang_deg: float = 55.0,
     printer_id: str | None = None,
     nozzle_mm: float | None = None,
+    material: str = "",
 ) -> dict:
     """Predict common 3D printing failure modes from mesh geometry.
 
@@ -20430,6 +20431,8 @@ def predict_print_failure(
     :param nozzle_mm: The nozzle fitted, when you know it.  Left out, the
         nozzle on record for the printer, then the printer's own setting,
         then its stock size.
+    :param material: The filament it will print in, when known, for
+        whether it stays put on the plate.
     :returns: Dict with verdict, risk score, failure list, the wall floor
         used and the nozzle it was judged for.
     """
@@ -20444,6 +20447,8 @@ def predict_print_failure(
             max_bridge_mm=max_bridge_mm,
             max_overhang_deg=max_overhang_deg,
             nozzle_mm=nozzle.diameter_mm,
+            material=material or "",
+            printer=printer_id or "",
         )
         return {
             "success": True,

@@ -1179,7 +1179,10 @@ def _joined(count: int, pairs: list[Any]) -> list[Any]:
     return [np.asarray(g) for g in groups.values()]
 
 
-def _check_base_adequacy(file_path: str, bbox: dict[str, float]) -> list[StructuralRisk]:
+def _check_base_adequacy(
+    file_path: str, bbox: dict[str, float], *, material: str = "", printer: str = "",
+    layer_height_mm: float | None = None,
+) -> list[StructuralRisk]:
     """Whether what the part stands on keeps it on the plate while it
     prints, as Kiln's servers answered it
     (:func:`kiln._pro_stands_bridge.on_the_plate`).
@@ -1193,7 +1196,9 @@ def _check_base_adequacy(file_path: str, bbox: dict[str, float]) -> list[Structu
     """
     from kiln._pro_stands_bridge import LIKELY, on_the_plate
 
-    answer = on_the_plate(file_path)
+    answer = on_the_plate(
+        file_path, material=material or "", printer=printer or "", layer_height_mm=layer_height_mm,
+    )
     width = bbox["max_x"] - bbox["min_x"]
     depth = bbox["max_y"] - bbox["min_y"]
     z_min, z_range = bbox["min_z"], bbox["max_z"] - bbox["min_z"]
@@ -1590,6 +1595,9 @@ def analyze_structural_risks(
     *,
     min_cross_section_mm2: float | None = None,
     sharp_angle_threshold_deg: float | None = None,
+    material: str = "",
+    printer: str = "",
+    layer_height_mm: float | None = None,
 ) -> list[StructuralRisk]:
     """Analyze an STL for structural risks.
 
@@ -1618,6 +1626,10 @@ def analyze_structural_risks(
         stricter public default (5.0 mm²).
     :param sharp_angle_threshold_deg: Same semantics; public default
         65.0°.
+    :param material: The filament it will print in, when known, for
+        whether it stays put on the plate.
+    :param printer: The printer it will print on, when known, for the same.
+    :param layer_height_mm: The layer height it will print at, when known.
     :returns: List of :class:`StructuralRisk` findings; empty for a file
         whose size puts its units in question, where no risk is judged
         (:func:`generate_improvement_plan` carries the question).
@@ -1677,7 +1689,9 @@ def analyze_structural_risks(
     risks.extend(_find_cantilevers(triangles))
     risks.extend(_find_weak_layer_adhesion_zones(triangles, bbox))
     # Asked of Kiln's servers, the same for every caller: no dial moves it.
-    risks.extend(_check_base_adequacy(file_path, bbox))
+    risks.extend(_check_base_adequacy(
+        file_path, bbox, material=material, printer=printer, layer_height_mm=layer_height_mm,
+    ))
 
     # Sort by severity: critical first, then warning, then info
     severity_order = {"critical": 0, "warning": 1, "info": 2}
@@ -1690,6 +1704,8 @@ def recommend_reinforcements(
     file_path: str,
     *,
     min_cross_section_mm2: float | None = None,
+    material: str = "",
+    printer: str = "",
 ) -> list[ReinforcementRecommendation]:
     """Analyze an STL and recommend specific reinforcements.
 
@@ -1697,6 +1713,8 @@ def recommend_reinforcements(
     :param min_cross_section_mm2: Minimum safe cross-section area; ``None``
         defers to ``analyze_structural_risks`` (overlay-resolved or
         stricter public default).
+    :param material: The filament it will print in, when known.
+    :param printer: The printer it will print on, when known.
     :returns: List of :class:`ReinforcementRecommendation`; empty for a
         file whose size puts its units in question.
     """
@@ -1706,7 +1724,7 @@ def recommend_reinforcements(
 
     bbox = part.bbox
     risks = analyze_structural_risks(
-        file_path, min_cross_section_mm2=min_cross_section_mm2
+        file_path, min_cross_section_mm2=min_cross_section_mm2, material=material, printer=printer,
     )
     return _generate_reinforcements(risks, bbox)
 
@@ -1976,6 +1994,9 @@ def generate_improvement_plan(
     *,
     min_cross_section_mm2: float | None = None,
     sharp_angle_threshold_deg: float | None = None,
+    material: str = "",
+    printer: str = "",
+    layer_height_mm: float | None = None,
 ) -> DesignImprovementPlan:
     """Generate a complete structural improvement plan for a design.
 
@@ -1985,6 +2006,10 @@ def generate_improvement_plan(
     :param file_path: Path to STL file.
     :param min_cross_section_mm2: Minimum safe cross-section area.
     :param sharp_angle_threshold_deg: Angle threshold for sharp edge detection.
+    :param material: The filament it will print in, when known, for
+        whether it stays put on the plate.
+    :param printer: The printer it will print on, when known, for the same.
+    :param layer_height_mm: The layer height it will print at, when known.
     :returns: :class:`DesignImprovementPlan`.  For a file whose size puts
         its units in question, the plan is that question and nothing else:
         no risk, count, score or reinforcement.
@@ -2005,6 +2030,9 @@ def generate_improvement_plan(
         file_path,
         min_cross_section_mm2=min_cross_section_mm2,
         sharp_angle_threshold_deg=sharp_angle_threshold_deg,
+        material=material,
+        printer=printer,
+        layer_height_mm=layer_height_mm,
     )
     reinforcements = _generate_reinforcements(risks, bbox)
     load = _analyze_load_bearing(triangles, bbox)
@@ -2219,6 +2247,9 @@ def apply_reinforcements(
         mesh_path,
         min_cross_section_mm2=min_cross_section_mm2,
         sharp_angle_threshold_deg=sharp_angle_threshold_deg,
+        material=material or "",
+        printer=printer_id or "",
+        layer_height_mm=layer_height_mm,
     )
 
     if plan.units_question:
@@ -2325,6 +2356,7 @@ def apply_reinforcements(
         made = generate_improvement_plan(
             made_path, min_cross_section_mm2=min_cross_section_mm2,
             sharp_angle_threshold_deg=sharp_angle_threshold_deg,
+            material=material or "", printer=printer_id or "", layer_height_mm=layer_height_mm,
         )
         before, (solids, sealed) = measured
         shape = _part_shape(made_path)
@@ -2429,6 +2461,9 @@ def apply_reinforcements(
         output_path,
         min_cross_section_mm2=min_cross_section_mm2,
         sharp_angle_threshold_deg=sharp_angle_threshold_deg,
+        material=material or "",
+        printer=printer_id or "",
+        layer_height_mm=layer_height_mm,
     )
 
     # Clean up temp dir
@@ -2719,6 +2754,7 @@ def infer_print_settings(
         file_path,
         min_cross_section_mm2=min_cross_section_mm2,
         sharp_angle_threshold_deg=sharp_angle_threshold_deg,
+        material=material,
     )
 
     # Material-specific defaults: the named plastic's own row, a grade
@@ -3869,7 +3905,7 @@ def design_to_gcode(
 
     # Step 3: Structural risk analysis
     try:
-        risks = analyze_structural_risks(str(stl_path))
+        risks = analyze_structural_risks(str(stl_path), material=material, printer=printer_model)
         result.structural_risks = len(risks)
         result.steps_completed.append("structural_analysis")
     except Exception as exc:

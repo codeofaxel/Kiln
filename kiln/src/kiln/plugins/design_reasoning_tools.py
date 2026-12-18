@@ -103,6 +103,8 @@ class _DesignReasoningToolsPlugin:
             file_path: str,
             min_cross_section_mm2: float | None = None,
             sharp_angle_threshold_deg: float | None = None,
+            material: str = "",
+            printer_id: str = "",
         ) -> dict:
             """Analyze an STL mesh for structural weak points.
 
@@ -129,6 +131,10 @@ class _DesignReasoningToolsPlugin:
                 across an edge, in degrees, for an inside corner to count as
                 sharp.  Leave unset for Kiln's own threshold, the same for
                 every caller.
+            :param material: The filament it will print in, when known, for
+                whether it stays put on the plate.
+            :param printer_id: The printer it will print on, when known, for
+                the same.
             :returns: Dict with ``risks`` list, each containing location, severity, and description.
             """
             try:
@@ -140,6 +146,8 @@ class _DesignReasoningToolsPlugin:
                     file_path,
                     min_cross_section_mm2=min_cross_section_mm2,
                     sharp_angle_threshold_deg=sharp_angle_threshold_deg,
+                    material=material or "",
+                    printer=printer_id or "",
                 )
                 from kiln.design_reasoning import SHAPE_ONLY_NOTE, describe_structural_risks
 
@@ -168,6 +176,8 @@ class _DesignReasoningToolsPlugin:
         def recommend_design_reinforcements(
             file_path: str,
             min_cross_section_mm2: float | None = None,
+            material: str = "",
+            printer_id: str = "",
         ) -> dict:
             """Recommend specific reinforcements for an STL mesh.
 
@@ -188,12 +198,19 @@ class _DesignReasoningToolsPlugin:
             :param file_path: Path to the STL file.
             :param min_cross_section_mm2: Minimum safe cross-section area.
                 Leave unset for Kiln's own threshold.
+            :param material: The filament it will print in, when known, for
+                whether it stays put on the plate.
+            :param printer_id: The printer it will print on, when known, for
+                the same.
             :returns: Dict with ``reinforcements`` list.
             """
             try:
                 from kiln.design_reasoning import generate_improvement_plan as _plan
 
-                plan = _plan(file_path, min_cross_section_mm2=min_cross_section_mm2)
+                plan = _plan(
+                    file_path, min_cross_section_mm2=min_cross_section_mm2,
+                    material=material or "", printer=printer_id or "",
+                )
                 from kiln.design_reasoning import SHAPE_ONLY_NOTE
 
                 return {
@@ -258,6 +275,8 @@ class _DesignReasoningToolsPlugin:
             file_path: str,
             min_cross_section_mm2: float | None = None,
             sharp_angle_threshold_deg: float | None = None,
+            material: str = "",
+            printer_id: str = "",
         ) -> dict:
             """Generate a complete structural improvement plan for a design.
 
@@ -284,6 +303,10 @@ class _DesignReasoningToolsPlugin:
                 across an edge, in degrees, for an inside corner to count as
                 sharp.  Leave unset for Kiln's own threshold, the same for
                 every caller.
+            :param material: The filament it will print in, when known, for
+                whether it stays put on the plate.
+            :param printer_id: The printer it will print on, when known, for
+                the same.
             :returns: Complete improvement plan as dict.
             """
             try:
@@ -293,6 +316,8 @@ class _DesignReasoningToolsPlugin:
                     file_path,
                     min_cross_section_mm2=min_cross_section_mm2,
                     sharp_angle_threshold_deg=sharp_angle_threshold_deg,
+                    material=material or "",
+                    printer=printer_id or "",
                 )
                 return {
                     "success": True,

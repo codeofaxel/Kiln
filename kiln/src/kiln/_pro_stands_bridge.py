@@ -133,17 +133,21 @@ def on_the_plate(
 ) -> OnThePlate:
     """Ask whether the part at *model_path* stays put while it prints.
 
-    *material* and *printer* are sent when known.  *brief* is for a step on
-    the way to a print: a shorter wait, and no second wait while the servers
-    are not answering.  Never raises.
+    *material* and *printer* are sent when known.  A printer is sent with
+    its model when this computer knows it; with none named, the printer Kiln
+    would choose for a check (the only one it knows of, for one) is sent,
+    and the answer names it.  *brief* is for a step on the way to a print: a
+    shorter wait, and no second wait while the servers are not answering.
+    Never raises.
     """
     if not model_path or not os.path.isfile(str(model_path)):
         return OnThePlate(checked=False, cause="refused", said=_NO_FILE)
     kwargs: dict[str, Any] = {FILE_PARAM: [str(model_path)], "where": WHERE}
     if material and material.strip():
         kwargs["materials"] = material.strip()
-    if printer and printer.strip():
-        kwargs["printers"] = [printer.strip()]
+    named = _the_printer(printer)
+    if named is not None:
+        kwargs["printers"] = [named]
     if layer_height_mm and layer_height_mm > 0:
         kwargs["layer_height_mm"] = float(layer_height_mm)
     local = _local(kwargs)
@@ -193,7 +197,9 @@ def _asked_key(kwargs: dict[str, Any]) -> tuple | None:
         plan = ""
     return (
         os.path.abspath(path), stat.st_mtime_ns, stat.st_size, signed_in, plan,
-        kwargs.get("materials", ""), tuple(kwargs.get("printers") or ()), kwargs.get("layer_height_mm", 0.0),
+        kwargs.get("materials", ""),
+        tuple(tuple(sorted(p.items())) if isinstance(p, dict) else p for p in kwargs.get("printers") or ()),
+        kwargs.get("layer_height_mm", 0.0),
     )
 
 
@@ -293,6 +299,26 @@ def _read(answer: Any) -> OnThePlate:
         return OnThePlate(checked=False, said=str(answer["error"]).strip(), refused=True, cause="refused")
     miss = served_answer.classify_answer(answer)
     return _not_checked(miss or Miss("unanswered", detail="an answer to another question"))
+
+
+def _the_printer(printer: str) -> dict[str, str] | None:
+    """The printer to ask about, with its model when this computer knows
+    it; ``None`` when there is none to name.  Never raises."""
+    name = (printer or "").strip()
+    try:
+        if not name:
+            from kiln.which_printer import which_printer
+
+            name = (which_printer(None).printer or "").strip()
+        if not name:
+            return None
+        from kiln.printer_model_resolver import resolve_printer_model_for
+
+        model = (resolve_printer_model_for(name) or "").strip()
+    except Exception:  # noqa: BLE001 -- the printer is a detail; the question still goes
+        logger.debug("on the plate: the printer was not read", exc_info=True)
+        return {"printer": name} if name else None
+    return {"printer": name, "model": model} if model else {"printer": name}
 
 
 #: How to get the exact check, by why it could not be had.

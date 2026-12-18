@@ -480,7 +480,9 @@ def validate_design(
     # Stays put on the plate while it prints
     checks.append(
         _check_stability(
-            file_path, material=material_name or "", printer=printer_model or "", layer_height_mm=layer_height,
+            # The plastic's id, never its display name, which no table holds.
+            file_path, material=resolved_material_id or material or "", printer=printer_model or "",
+            layer_height_mm=layer_height,
         )
     )
 

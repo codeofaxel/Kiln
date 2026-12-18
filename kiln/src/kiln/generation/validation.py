@@ -3333,6 +3333,8 @@ def predict_print_failures(
     max_bridge_mm: float = 15.0,
     max_overhang_deg: float = 55.0,
     nozzle_mm: float | None = None,
+    material: str = "",
+    printer: str = "",
 ) -> dict[str, Any]:
     """Predict common 3D printing failure modes from mesh geometry.
 
@@ -3355,6 +3357,9 @@ def predict_print_failures(
         nozzle_mm: The nozzle the part will be printed with.  Left out,
             :data:`kiln.assumed_nozzle.DEFAULT_MM`; the tool door resolves
             the fitted one and passes it.
+        material: The filament it will print in, when known, for whether it
+            stays put on the plate.
+        printer: The printer it will print on, when known, for the same.
 
     Returns:
         Dict with failure predictions and risk scores, the wall floor that
@@ -3509,7 +3514,7 @@ def predict_print_failures(
     not_checked: list[dict[str, str]] = []
     from kiln._pro_stands_bridge import LIKELY, on_the_plate
 
-    stands = on_the_plate(file_path)
+    stands = on_the_plate(file_path, material=material or "", printer=printer or "")
     if stands.at_risk or stands.refused:
         severe = stands.refused or stands.level == LIKELY
         failures.append({

@@ -52,7 +52,7 @@ def test_the_courier_hands_the_answer_on_as_given(tmp_path, monkeypatch, answer)
     assert got.checked is True
     assert got.stays is answer["stays_on_plate"] and got.level == answer["level"]
     assert got.said == answer["verdict"]
-    assert asked[0]["where"] == "on_the_plate" and asked[0]["materials"] == "PLA" and asked[0]["printers"] == ["mine"]
+    assert asked[0]["where"] == "on_the_plate" and asked[0]["materials"] == "PLA" and asked[0]["printers"] == [{"printer": "mine"}]
 
 
 @pytest.mark.parametrize("cause", sorted(MISSES))
@@ -503,3 +503,82 @@ def test_an_answer_from_the_servers_is_never_replaced_by_the_rough_look(tmp_path
     servers_say(monkeypatch, FLAT, rough_look=True)
     flat = bridge.on_the_plate(_box_stl(tmp_path, 10, 10, 80, "flat.stl"))
     assert flat.refused and not flat.rough
+
+
+# --- every door hands on the plastic and the printer it holds ---------------------
+
+
+def test_a_named_printer_goes_with_its_model_and_a_lone_printer_is_named(tmp_path, monkeypatch):
+    """The answer can be tuned to a printer only if the servers know which
+    machine it is: a named printer goes with the model this computer has on
+    record, and with none named, the one printer Kiln knows of is sent."""
+    import kiln.printer_model_resolver as resolver
+    import kiln.which_printer as which
+
+    asked = servers_say(monkeypatch, HOLDS)
+    monkeypatch.setattr(resolver, "resolve_printer_model_for", lambda name: "bambu_a1" if name == "garage" else None)
+    monkeypatch.setattr(which, "which_printer", lambda named=None, **kw: which.PrinterChoice("garage", which.ONLY, ("garage",)))
+    path = _box_stl(tmp_path, 10, 10, 80)
+    bridge.on_the_plate(path, printer="garage")
+    bridge.on_the_plate(path, printer="unknown one")
+    bridge.on_the_plate(path)
+    assert asked[0]["printers"] == [{"printer": "garage", "model": "bambu_a1"}]
+    assert asked[1]["printers"] == [{"printer": "unknown one"}]
+    assert len(asked) == 2, "the lone printer is the same ask as naming it, and its answer was kept"
+
+
+def test_no_printer_known_sends_none(tmp_path, monkeypatch):
+    import kiln.which_printer as which
+
+    asked = servers_say(monkeypatch, HOLDS)
+    monkeypatch.setattr(which, "which_printer", lambda named=None, **kw: which.PrinterChoice(None, which.NONE))
+    bridge.on_the_plate(_box_stl(tmp_path, 10, 10, 80))
+    assert "printers" not in asked[0]
+
+
+@pytest.mark.parametrize("door", ["structural", "reinforcements", "plan", "settings", "prediction", "prediction_tool", "structural_tool"])
+def test_every_door_hands_on_the_plastic_and_printer_it_holds(tmp_path, monkeypatch, door):
+    """A door that holds the plastic or the printer passes it on, so a plan
+    that tunes the answer gets it at this door too."""
+    from kiln import design_reasoning as dr
+    from kiln.generation.validation import predict_print_failures
+
+    asked = servers_say(monkeypatch, HOLDS)
+    path = _box_stl(tmp_path, 10, 10, 80)
+    if door == "structural":
+        dr.analyze_structural_risks(path, material="ABS", printer="garage")
+    elif door == "reinforcements":
+        dr.recommend_reinforcements(path, material="ABS", printer="garage")
+    elif door == "plan":
+        dr.generate_improvement_plan(path, material="ABS", printer="garage")
+    elif door == "settings":
+        dr.infer_print_settings(path, material="ABS")
+    elif door == "prediction":
+        predict_print_failures(path, material="ABS", printer="garage")
+    else:
+        from kiln.server import mcp
+
+        name, args = {
+            "prediction_tool": ("predict_print_failure", {"file_path": path, "material": "ABS", "printer_id": "garage"}),
+            "structural_tool": ("analyze_structural_risks", {"file_path": path, "material": "ABS", "printer_id": "garage"}),
+        }[door]
+        asyncio.run(mcp.call_tool(name, args))
+    assert asked, "the door did not ask"
+    assert asked[0]["materials"] == "ABS"
+    if door != "settings":
+        assert asked[0]["printers"][0]["printer"] == "garage"
+
+
+def test_the_layer_height_a_door_holds_goes_with_the_question(tmp_path, monkeypatch):
+    from kiln import design_reasoning as dr
+    from kiln.original_design import audit_original_design
+
+    asked = servers_say(monkeypatch, HOLDS)
+    path = _box_stl(tmp_path, 10, 10, 80)
+    dr.generate_improvement_plan(path, layer_height_mm=0.12)
+    assert asked[-1]["layer_height_mm"] == 0.12
+    audit_original_design(path, "a post", material="PETG", printer_model="bambu_a1", layer_height=0.28)
+    named = [a for a in asked if a.get("layer_height_mm") == 0.28 and a.get("printers")]
+    assert named and all(a["printers"][0]["printer"] == "bambu_a1" for a in named)
+    # Each asks with the plastic's id, never a display name no table holds.
+    assert {a["materials"].lower() for a in named} == {"petg"}

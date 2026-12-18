@@ -1320,7 +1320,7 @@ class _GenerationAIToolsPlugin:
                 from kiln.design_reasoning import generate_improvement_plan, structural_risk_counts
                 from kiln.design_reasoning import infer_print_settings as _infer_settings
 
-                plan = generate_improvement_plan(stl_path)
+                plan = generate_improvement_plan(stl_path, material=material or "", printer=printer_id or "")
 
                 # Step 3: Optional auto-reinforcement
                 reinforcement_result = None
