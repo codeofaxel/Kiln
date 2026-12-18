@@ -136,6 +136,44 @@ def test_a_stream_the_printer_keeps_rejecting_stops_and_leaves_the_card_closed(
     assert "T:25.00" in adapter._send_command("M105")
 
 
+@pytest.mark.parametrize(
+    "hazard",
+    ["G1 X10 Y10 M29", "G1 X5M29", "N5 G28", "M110 N0", "m28 other.gco"],
+    ids=["m29_mid_line", "m29_inside_a_word", "own_line_number", "numbering_reset", "m28"],
+)
+def test_a_file_that_would_end_the_card_write_is_refused_before_anything_is_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uploads: list[tuple[str, str]], hazard: str,
+) -> None:
+    printer = MarlinStandIn()
+    adapter = _printer(monkeypatch, printer)
+    path = tmp_path / "hazard.gcode"
+    path.write_text(_FILE + hazard + "\nG1 X20 Y20\nM104 S0\n")
+
+    with pytest.raises(PrinterError) as refused:
+        adapter.upload_file(str(path))
+
+    assert refused.value.code == "CARD_FILE_HAS_WRITE_COMMAND"
+    assert "nothing was sent" in str(refused.value).lower()
+    assert not any(line.startswith(("M28", "N")) for line in printer.received)
+    assert _file_lines_ran(printer) == []
+    assert uploads == []
+
+
+def test_a_card_write_that_ends_early_stops_the_stream_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uploads: list[tuple[str, str]],
+) -> None:
+    printer = MarlinStandIn(stops_saving_after=2)
+    adapter = _printer(monkeypatch, printer)
+
+    with pytest.raises(PrinterError) as refused:
+        adapter.upload_file(_gcode(tmp_path))
+
+    assert refused.value.code == "CARD_WRITE_INTERRUPTED"
+    assert _file_lines_ran(printer) == []  # not one file line ran live after the write ended
+    assert "CUBE20.GCO" not in printer.files
+    assert uploads == []
+
+
 def test_an_empty_file_on_the_card_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uploads: list[tuple[str, str]],
 ) -> None:

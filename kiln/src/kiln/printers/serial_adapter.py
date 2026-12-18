@@ -93,10 +93,12 @@ _MAX_SILENT_LINES: int = 3
 
 _RESEND_RE = re.compile(r"^(?:resend|rs)\s*:?\s*N?(?P<line>\d+)", re.IGNORECASE)
 _FILE_OPENED_RE = re.compile(r"file opened:\s*(?P<name>\S+)\s+size:\s*(?P<size>\d+)", re.IGNORECASE)
-#: The command word of a G-code line (``M29`` from ``m29 foo``).
-_COMMAND_WORD_RE = re.compile(r"^\s*(?P<word>[GMT]\d+)", re.IGNORECASE)
-#: Commands that would end or restart the card write from inside the file.
-_CARD_WRITE_WORDS = frozenset({"M28", "M29"})
+#: What a file line may not carry while it is written to the card: Marlin
+#: ends the write at ``M29`` anywhere in a line (even inside a word), and a
+#: line number or ``M110`` in the file would take over Kiln's numbering.
+_CARD_WRITE_HAZARD_RE = re.compile(r"M(?:2[89]|110)(?!\d)|^N\d", re.IGNORECASE)
+#: Marlin's answer when a card write has ended.
+_WRITE_ENDED_MARK = "done saving"
 
 
 def card_file_name(file_name: str) -> str:
@@ -133,12 +135,11 @@ def _card_commands(path: str) -> list[str]:
             text = raw.split(";", 1)[0].strip()
             if not text:
                 continue
-            word = _COMMAND_WORD_RE.match(text)
-            if word and word.group("word").upper() in _CARD_WRITE_WORDS:
+            if _CARD_WRITE_HAZARD_RE.search(text):
                 raise PrinterError(
-                    "This file contains a command that starts or ends saving to the printer's card, so the "
-                    "printer would stop saving partway. Nothing was sent. Remove that line, or slice the "
-                    "file again, then upload it.",
+                    "This file contains a command that would stop or take over saving to the printer's card, "
+                    "so the rest of the file could run on the printer as it arrived. Nothing was sent. Remove "
+                    "that line, or slice the file again, then upload it.",
                     code="CARD_FILE_HAS_WRITE_COMMAND",
                     detail=f"line: {text[:80]}",
                 )
@@ -876,6 +877,11 @@ class SerialPrinterAdapter(PrinterAdapter):
                         detail=f"at line {number} of {len(commands)}: {' | '.join(lines)[:300]}",
                     )
                 continue  # the same line again; a printer that had it asks for the next
+            if any(_WRITE_ENDED_MARK in text.lower() for text in lines):
+                raise PrinterError(
+                    "The printer stopped saving before the end of the file.",
+                    detail=f"at line {number} of {len(commands)}: {' | '.join(lines)[:300]}",
+                )
             if any(text.lower().startswith("error") for text in lines):
                 raise PrinterError(
                     "The printer reported an error while saving.",

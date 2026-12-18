@@ -9,9 +9,15 @@ command (recorded in ``ran``).  Replace ``serial.Serial`` with
 
 from __future__ import annotations
 
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
+
+
+def _is_m29(command: str) -> bool:
+    """Marlin's own test: ``M29`` anywhere in the line, not followed by a digit."""
+    return re.search(r"M29(?!\d)", command) is not None
 
 
 def _checksum(text: str) -> int:
@@ -35,6 +41,8 @@ class MarlinStandIn:
     stores_nothing: bool = False
     #: An ``M28`` that is never answered.
     silent_m28: bool = False
+    #: The card write ends on its own after this many file lines.
+    stops_saving_after: int | None = None
 
     files: dict[str, bytes] = field(default_factory=dict)
     ran: list[str] = field(default_factory=list)
@@ -104,7 +112,7 @@ class MarlinStandIn:
             self.last_line = number
         else:
             command = line
-            if self.saving is not None and command.upper() != "M29":
+            if self.saving is not None and not _is_m29(command):
                 self._ask_again("No Checksum with line number")
                 return
         self._command(command.strip())
@@ -114,12 +122,16 @@ class MarlinStandIn:
         word = word.upper()
         name = rest.strip().upper()
         if self.saving is not None:
-            if word == "M29":
+            if _is_m29(command):
                 self.saving = None
                 self._say("Done saving file.", "ok")
                 return
             if not self.stores_nothing:
                 self.files[self.saving] += (command + "\r\n").encode("utf-8")
+            if self.stops_saving_after is not None and self.files[self.saving].count(b"\n") >= self.stops_saving_after:
+                self.saving = None
+                self._say("Done saving file.", "ok")
+                return
             self._say("ok")
             return
         if word == "M110":
