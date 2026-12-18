@@ -159,6 +159,14 @@ def _card_commands(path: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+
+def _card_command(word: str, card_name: str) -> str:
+    """A G-code command naming a file on the printer's card (``M23``, ``M28``,
+    ``M30``): the name as the card holds it, never quoted, because the
+    firmware reads it literally."""
+    return word + " " + card_name
+
+
 class SerialPrinterAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by a USB serial connection."""
 
@@ -821,7 +829,7 @@ class SerialPrinterAdapter(PrinterAdapter):
         with contextlib.suppress(Exception):
             self._serial.reset_input_buffer()
         self._exchange_locked("M110 N0", self._timeout)
-        lines, answered = self._exchange_locked(f"M28 {filename}", self._timeout)
+        lines, answered = self._exchange_locked(_card_command("M28", filename), self._timeout)
         reply = "\n".join(lines)
         if "writing to file" in reply.lower():
             return
@@ -832,7 +840,7 @@ class SerialPrinterAdapter(PrinterAdapter):
                 self._exchange_locked("M29", self._timeout)
         if "open failed" in reply.lower():
             message = (
-                f"The printer could not create {filename} on its card, so Kiln sent none of the file and "
+                f"The printer could not create {fence(filename)} on its card, so Kiln sent none of the file and "
                 "nothing was printed. The printer still takes commands. Check that the card is not full or "
                 "locked, then try the upload again."
             )
@@ -851,7 +859,7 @@ class SerialPrinterAdapter(PrinterAdapter):
                 "printer and shows on its screen, then try the upload again."
             )
             code = "CARD_NOT_WRITING"
-        raise PrinterError(message, code=code, detail=f"M28 {filename}: {reply[:300]}")
+        raise PrinterError(message, code=code, detail=_card_command("M28", filename) + ": " + reply[:300])
 
     def _stream_to_card_locked(self, commands: list[str]) -> None:
         """Send *commands* numbered and checksummed, one at a time, honoring
@@ -914,7 +922,7 @@ class SerialPrinterAdapter(PrinterAdapter):
     def _abandon_card_file_locked(self, filename: str) -> bool:
         """After a failed write: close the file, remove it and reset the
         numbering.  Whether the printer answered every step."""
-        steps = ("M29", f"M30 {filename}", "M110 N0")
+        steps = ("M29", _card_command("M30", filename), "M110 N0")
         answered_all = True
         for step in steps:
             try:
@@ -946,7 +954,7 @@ class SerialPrinterAdapter(PrinterAdapter):
             reason = "the card holds a different amount than Kiln sent"
         if stored is not None:
             with contextlib.suppress(PrinterError):
-                self._exchange_locked(f"M30 {filename}", self._timeout)
+                self._exchange_locked(_card_command("M30", filename), self._timeout)
         raise PrinterError(
             f"The upload of {filename} did not arrive on the printer's card: {reason}. Nothing was printed. "
             "Try the upload again; if it fails again, check the card in the printer.",
@@ -963,7 +971,7 @@ class SerialPrinterAdapter(PrinterAdapter):
 
     def delete_file(self, file_path: str) -> bool:
         """Delete a G-code file from the SD card."""
-        self._send_command(f"M30 {file_path}")
+        self._send_command(_card_command("M30", file_path))
         return True
 
     # Prints start from the SD card and Marlin cannot send a stored file
@@ -981,7 +989,7 @@ class SerialPrinterAdapter(PrinterAdapter):
         file opened with a size above zero; a file that did not open, or an
         empty one, is refused and nothing starts.
         """
-        reply = self._send_command(f"M23 {file_name}")
+        reply = self._send_command(_card_command("M23", file_name))
         opened = _FILE_OPENED_RE.search(reply)
         if opened is None or "open failed" in reply.lower():
             return CodedPrintResult(
