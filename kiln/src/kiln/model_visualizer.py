@@ -955,6 +955,9 @@ def visualize_model(
                 color=color,
                 deadline=deadline,
                 require_colors=colored_mesh is not None,
+                face_colors=(
+                    [t.color for t in colored_mesh.triangles] if mark_highlighted else None
+                ),
             )
             if stage_views:
                 stage_renderer = "stage_paint"
