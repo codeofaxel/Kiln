@@ -1307,8 +1307,6 @@ class FilamentOpPlan:
     #: Adapter-specific extras forwarded verbatim (e.g. ``wait_seconds``).
     options: dict[str, Any] = field(default_factory=dict)
     printer_paused: bool = False
-    #: Said on the result when the temperature given was not checked against the material's range.
-    range_note: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -3256,9 +3254,6 @@ class PrinterAdapter(ABC):
         self, plan: FilamentOpPlan, result: FilamentOpResult
     ) -> FilamentOpResult:
         """Add what the caller has to know but the backend cannot say."""
-        if plan.range_note:
-            result.message = f"{result.message} {plan.range_note}".strip()
-            result.details["material_range_checked"] = False
         if plan.printer_paused:
             result.details["printer_paused"] = True
             result.message = (
@@ -3426,14 +3421,14 @@ class PrinterAdapter(ABC):
 
         window = self._filament_material_window(material, slot)
         temps = self._material_temps_missing(material) if window is None else None
-        range_note = ""
         if temperature is None:
             if window is not None:
                 lo, hi, _src = window
                 temperature = round((lo + hi) / 2.0)
                 temperature_source = f"midpoint of {window[2]}"
             elif temps is not None:
-                raise PrinterError(self._temps_missing_said(temps, material, action, what))
+                checkable = self._maker_filament_window(material, temps.material_id) is not None
+                raise PrinterError(self._temps_missing_said(temps, material, action, what, checkable=checkable))
             else:
                 raise PrinterError(
                     f"Kiln can't {action} {what}: no temperature. Pass "
@@ -3449,7 +3444,7 @@ class PrinterAdapter(ABC):
             if temps is not None:
                 window = self._maker_filament_window(material, temps.material_id)
                 if window is None:
-                    range_note = self._range_unchecked_said(temps, material)
+                    raise PrinterError(self._range_unchecked_said(temps, material, action, what))
 
         # Per-printer ceiling (safety profile tightens the adapter fallback).
         self._validate_temp(temperature, self._MAX_HOTEND_C, "Hotend")
@@ -3481,7 +3476,6 @@ class PrinterAdapter(ABC):
             material_window=window,
             options=dict(options or {}),
             printer_paused=paused,
-            range_note=range_note,
         )
 
     def _filament_material_window(
@@ -3518,29 +3512,35 @@ class PrinterAdapter(ABC):
         temps = self._filament_change_temps(material) or material_temperatures(material)
         return temps if temps.missing else None
 
-    def _temps_missing_said(self, temps: Any, material: str, action: str, what: str) -> str:
-        """The refusal when no temperature was given and the material's are not in hand."""
+    def _temps_missing_said(
+        self, temps: Any, material: str, action: str, what: str, *, checkable: bool = False
+    ) -> str:
+        """The refusal when no temperature was given and the material's are
+        not in hand.  *checkable* says a temperature the person gives could be
+        checked against a range here, so giving one is offered only then."""
         from kiln._pro_material_properties_bridge import temperatures_missing_sentence
 
+        said: dict[str, str] = {"safe_remedy": "give the temperature yourself (`temperature`)"} if checkable else {}
         return temperatures_missing_sentence(
             temps,
             name=material,
             on_the_line=f"To {action} {what}, Kiln heats the nozzle to {material}'s printing temperature",
             wont="won't heat the nozzle to a guess, and nothing was sent",
-            safe_remedy="give the temperature yourself (`temperature`)",
             then=f"{action} again",
+            **said,
         )
 
-    def _range_unchecked_said(self, temps: Any, material: str) -> str:
-        """The note when a given temperature was checked only against the printer's limits."""
+    def _range_unchecked_said(self, temps: Any, material: str, action: str, what: str) -> str:
+        """The refusal when a temperature was given for a named material and
+        no range for that material is in hand to check it against."""
         from kiln._pro_material_properties_bridge import temperatures_missing_sentence
 
         return temperatures_missing_sentence(
             temps,
             name=material,
-            on_the_line=f"Kiln checks a temperature you give against {material}'s own range",
-            wont="checked it only against this printer's limit and the cold-extrusion floor",
-            then="Kiln checks it next time",
+            on_the_line=f"To {action} {what}, Kiln checks the temperature you give against {material}'s own range",
+            wont="won't heat the nozzle to a temperature it could not check, and nothing was sent",
+            then=f"{action} again",
         )
 
     def _maker_filament_window(self, material: str, material_id: str) -> tuple[float, float, str] | None:

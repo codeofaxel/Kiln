@@ -558,9 +558,11 @@ def _material_settings(
     that is the caller's own file is only compared.  Raises
     :class:`kiln.slicer_material.MaterialRefused` when the printer cannot
     melt the material at all, and when its printing temperatures are not in
-    hand and *slicer* keeps no preset of its own for it.
+    hand, the printer profile's own do not stand for it
+    (:func:`kiln.slicer_material.profile_tuning_stands`), and *slicer* keeps
+    no preset of its own for it.
     """
-    from kiln.slicer_material import PROFILE, PROFILE_MATERIAL, with_slicer_preset
+    from kiln.slicer_material import PROFILE, PROFILE_MATERIAL, profile_tuning_stands, with_slicer_preset
     from kiln.slicer_profiles import ProfileOrigin, profile_origin
 
     if filament.source == SOURCE_PROFILE:
@@ -592,7 +594,7 @@ def _material_settings(
         raise MaterialRefused(needs.refusal)
     if not origin.kiln:
         return {}, compare_material_needs(settings, needs)
-    if needs.missing:
+    if needs.missing and not profile_tuning_stands(settings, needs):
         from kiln.slicer_profiles import roster_display_name
 
         printer_id = origin.standing_in_for or origin.printer_id

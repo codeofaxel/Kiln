@@ -2202,6 +2202,14 @@ SYNTHETIC_TEMPERATURES: dict = {
     "generic_printer_fan_pct": 77,
 }
 
+#: Made-up ranges for the material Kiln's printer profiles are tuned for
+#: (:data:`kiln.slicer_material.PROFILE_MATERIAL`), laid over
+#: :data:`SYNTHETIC_TEMPERATURES`: they hold the temperatures of every printer
+#: profile the tests slice with, so those profiles stand for it.  The bed range
+#: starts where the shared one does, so a plate of it and another material is
+#: still one bed can hold.
+_PROFILE_MATERIAL_TEMPERATURES: dict = {"bed_temp_range_c": [33, 60]}
+
 #: Figures a test named for one material (``material_records``), laid over
 #: :data:`SYNTHETIC_TEMPERATURES` for that material only.
 _TEMPERATURE_OVERRIDES: dict = {}
@@ -2213,8 +2221,13 @@ def synthetic_temperature_record(material_id: str) -> dict:
     named for it."""
     import json
 
+    from kiln.slicer_material import PROFILE_MATERIAL
+
+    key = (material_id or "").strip().lower()
     thermal = json.loads(json.dumps(SYNTHETIC_TEMPERATURES))
-    thermal.update(json.loads(json.dumps(_TEMPERATURE_OVERRIDES.get((material_id or "").strip().lower(), {}))))
+    if key == PROFILE_MATERIAL:
+        thermal.update(json.loads(json.dumps(_PROFILE_MATERIAL_TEMPERATURES)))
+    thermal.update(json.loads(json.dumps(_TEMPERATURE_OVERRIDES.get(key, {}))))
     return {"thermal": {k: v for k, v in thermal.items() if v is not None}, "chemical": {}, "bonding": {}}
 
 

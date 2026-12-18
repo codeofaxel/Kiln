@@ -357,23 +357,35 @@ class TestTheFilamentDoors:
     def test_in_hand_a_material_alone_heats_to_its_window(self):
         stub = _Stub()
         stub.purge_filament(material="PLA")
-        assert stub.plans[0].material_window is not None and stub.plans[0].range_note == ""
+        assert stub.plans[0].material_window is not None
 
     @pytest.mark.parametrize("door", ["load_filament", "unload_filament", "purge_filament"])
     def test_not_in_hand_no_temperature_given_heats_nothing(self, absent, door):
         stub = _Stub()
         with pytest.raises(PrinterError, match="won't heat the nozzle to a guess") as caught:
             getattr(stub, door)(material="PLA")
-        assert _SIGNED_OUT in str(caught.value) and "`temperature`" in str(caught.value)
+        assert _SIGNED_OUT in str(caught.value)
         assert stub.plans == [] and stub.temps == []
 
-    def test_not_in_hand_a_given_temperature_runs_and_says_its_range_was_not_checked(self, absent, monkeypatch):
+    def test_giving_a_temperature_is_offered_only_where_it_can_be_checked(self, absent, monkeypatch):
+        monkeypatch.setattr(_Stub, "_maker_filament_window", lambda self, material, material_id: None)
+        with pytest.raises(PrinterError) as uncheckable:
+            _Stub().purge_filament(material="PLA")
+        assert "`temperature`" not in str(uncheckable.value)
+        monkeypatch.setattr(
+            _Stub, "_maker_filament_window", lambda self, material, material_id: (111.0, 122.0, "a slicer's own preset")
+        )
+        with pytest.raises(PrinterError) as checkable:
+            _Stub().purge_filament(material="PLA")
+        assert "`temperature`" in str(checkable.value)
+
+    def test_not_in_hand_a_given_temperature_with_no_range_to_check_it_heats_nothing(self, absent, monkeypatch):
         monkeypatch.setattr(_Stub, "_maker_filament_window", lambda self, material, material_id: None)
         stub = _Stub()
-        result = stub.purge_filament(material="PLA", temperature=215)
-        assert result.success is True and stub.plans[0].material_window is None
-        assert "checked it only against this printer's limit" in result.message
-        assert result.details["material_range_checked"] is False
+        with pytest.raises(PrinterError, match="could not check") as caught:
+            stub.purge_filament(material="PLA", temperature=215)
+        assert _SIGNED_OUT in str(caught.value)
+        assert stub.plans == [] and stub.temps == []
 
     def test_not_in_hand_a_given_temperature_meets_the_slicers_own_window(self, absent, monkeypatch):
         monkeypatch.setattr(
@@ -384,12 +396,12 @@ class TestTheFilamentDoors:
             stub.purge_filament(material="PLA", temperature=215)
         assert stub.plans == []
 
-    def test_not_in_hand_the_ceiling_and_the_cold_floor_still_hold(self, absent):
+    def test_with_no_material_named_the_ceiling_and_the_cold_floor_still_hold(self, absent):
         stub = _Stub()
         with pytest.raises(PrinterError, match="cold-extrusion floor"):
-            stub.purge_filament(material="PLA", temperature=100)
+            stub.purge_filament(temperature=100)
         with pytest.raises(PrinterError, match="safety limit"):
-            stub.purge_filament(material="PLA", temperature=999)
+            stub.purge_filament(temperature=999)
 
 
 # ---------------------------------------------------------------------------

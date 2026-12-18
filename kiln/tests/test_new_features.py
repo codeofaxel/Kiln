@@ -253,14 +253,28 @@ class TestHistoryCommand:
 
 
 class TestPreflightMaterial:
-    """Tests for kiln preflight --material."""
+    """Tests for kiln preflight --material.  Each target is read from the
+    material's record as the tests serve it (made up), never typed."""
+
+    @staticmethod
+    def _window(material: str) -> tuple[float, float, float, float]:
+        from kiln._pro_material_properties_bridge import listed_temperatures
+
+        temps = listed_temperatures(material, "filament_change_nozzle", "filament_change_bed")
+        assert temps.in_hand, "the premise: the material's record is in hand"
+        return (*temps.filament_change_nozzle, *temps.filament_change_bed)
+
+    def _targets(self, material: str) -> tuple[float, float]:
+        tool_lo, tool_hi, bed_lo, bed_hi = self._window(material)
+        return (tool_lo + tool_hi) / 2, (bed_lo + bed_hi) / 2
 
     def test_material_pla_temps_ok(self):
+        tool, bed = self._targets("PLA")
         adapter = _mock_adapter(
             state=PrinterState(
                 connected=True, state=PrinterStatus.IDLE,
-                tool_temp_actual=22.0, tool_temp_target=200.0,
-                bed_temp_actual=22.0, bed_temp_target=60.0,
+                tool_temp_actual=22.0, tool_temp_target=tool,
+                bed_temp_actual=22.0, bed_temp_target=bed,
             )
         )
         result = _run_cli(["preflight", "--material", "PLA", "--json"], adapter=adapter)
@@ -269,11 +283,13 @@ class TestPreflightMaterial:
         assert data["data"]["ready"] is True
 
     def test_material_pla_tool_too_hot(self):
+        _, bed = self._targets("PLA")
+        tool = self._window("PLA")[1] + 11
         adapter = _mock_adapter(
             state=PrinterState(
                 connected=True, state=PrinterStatus.IDLE,
-                tool_temp_actual=22.0, tool_temp_target=250.0,
-                bed_temp_actual=22.0, bed_temp_target=60.0,
+                tool_temp_actual=22.0, tool_temp_target=tool,
+                bed_temp_actual=22.0, bed_temp_target=bed,
             )
         )
         result = _run_cli(["preflight", "--material", "PLA", "--json"], adapter=adapter)
@@ -284,13 +300,15 @@ class TestPreflightMaterial:
         mat_check = [c for c in data["data"]["checks"] if c["name"] == "material_match"]
         assert len(mat_check) == 1
         assert mat_check[0]["passed"] is False
+        assert mat_check[0]["message"].startswith("Tool target")
 
     def test_material_petg_ok(self):
+        tool, bed = self._targets("PETG")
         adapter = _mock_adapter(
             state=PrinterState(
                 connected=True, state=PrinterStatus.IDLE,
-                tool_temp_actual=22.0, tool_temp_target=240.0,
-                bed_temp_actual=22.0, bed_temp_target=80.0,
+                tool_temp_actual=22.0, tool_temp_target=tool,
+                bed_temp_actual=22.0, bed_temp_target=bed,
             )
         )
         result = _run_cli(["preflight", "--material", "PETG", "--json"], adapter=adapter)

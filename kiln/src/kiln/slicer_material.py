@@ -28,7 +28,8 @@ Three rules keep it honest:
   concept (:data:`CONCEPT_KEYS`) owns the concept, and the response names it
   as kept.
 * A printer profile's own numbers stand for the material it was tuned for
-  (:data:`PROFILE_MATERIAL`) wherever they sit inside that material's range.
+  (:data:`PROFILE_MATERIAL`) wherever they sit inside that material's range;
+  with the range not in hand they stand unchecked, and the slice says so.
 * A profile that is the caller's own file is never edited, only compared,
   and the response says where it differs from what the material needs.
 """
@@ -620,7 +621,8 @@ def _no_preset_sentence(needs: MaterialNeeds, slicer_said: str) -> str:
 
 
 def _within(settings: Mapping[str, str], needs: MaterialNeeds) -> bool:
-    """True when the profile states both temperatures and they sit inside the material's ranges.
+    """True when the profile states both temperatures and they sit inside the
+    material's ranges, each range that is in hand.
 
     A profile that states none (an overrides-only file, a bare slice) has
     no tuning to keep: the slicer's own defaults would answer, and those
@@ -632,6 +634,30 @@ def _within(settings: Mapping[str, str], needs: MaterialNeeds) -> bool:
         return False
     lo_hi = ((nozzle, needs.nozzle_range), (bed, needs.bed_range))
     return all(span is None or span[0] <= v <= span[1] for v, span in lo_hi)
+
+
+def profile_tuning_stands(settings: Mapping[str, str], needs: MaterialNeeds) -> bool:
+    """Whether the printer profile's own temperatures stand for *needs*.
+
+    They do when the material is the one Kiln's printer profiles are tuned
+    for (:data:`PROFILE_MATERIAL`) and not a product, and the profile states
+    both temperatures inside the material's ranges.  A range that is not in
+    hand is not checked, and the slice says so
+    (:func:`apply_material_needs`): a slice that names no material prints at
+    the printer profile's own temperatures whether or not the material's
+    record is in hand.
+    """
+    return needs.material_id == PROFILE_MATERIAL and not needs.product and _within(settings, needs)
+
+
+def _unchecked_tuning_said(needs: MaterialNeeds) -> str:
+    """What a slice says when the profile's own temperatures stood for the
+    material while that material's ranges were not in hand, or ``""``."""
+    said = _missing_sentence(
+        needs,
+        wont=f"kept the printer profile's own temperatures without checking them against {needs.label}'s range",
+    )
+    return " ".join(part for part in (said, _unchecked_after(needs, said)) if part)
 
 
 def apply_material_needs(
@@ -653,10 +679,7 @@ def apply_material_needs(
 
     if not needs.needs and not needs.missing:
         return unknown_material_report(needs.label)
-    native = (
-        needs.material_id == PROFILE_MATERIAL and not needs.product and needs.nozzle_range is not None
-        and _within(settings, needs)
-    )
+    native = profile_tuning_stands(settings, needs)
     if native:
         # The profile's tuning stands where it speaks; where it is silent the
         # material's figure is written.
@@ -666,7 +689,10 @@ def apply_material_needs(
             f"which are tuned for {needs.label}."
         )
         if not silent:
-            return MaterialReport(material=needs.label, outcome=PROFILE, note=own)
+            said = _unchecked_tuning_said(needs)
+            return MaterialReport(
+                material=needs.label, outcome=PROFILE, note=" ".join(part for part in (own, said) if part), said=said,
+            )
         needs = replace(needs, needs=silent)
 
     floor = start_floor(settings)
@@ -699,8 +725,12 @@ def apply_material_needs(
     if native:
         rest = note.removeprefix(f"Set for {needs.label}: ")
         note = f"{own[:-1]}; where it leaves the rest to the slicer, {rest}" if applied else own
-    unset = _missing_sentence(needs, wont="set no temperature for it in this profile")
-    said = " ".join(part for part in (needs.preset_note, unset, _unchecked_after(needs, needs.preset_note or unset)) if part)
+        said = _unchecked_tuning_said(needs)
+    else:
+        unset = _missing_sentence(needs, wont="set no temperature for it in this profile")
+        said = " ".join(
+            part for part in (needs.preset_note, unset, _unchecked_after(needs, needs.preset_note or unset)) if part
+        )
     return MaterialReport(
         material=needs.label,
         outcome=PROFILE if native else APPLIED,
@@ -804,7 +834,8 @@ def preview_material_values(
     profile under the caller's *overrides*, with the material written in by
     the very function the slice uses.  Empty when there is nothing to
     preview (no printer profile, no material Kiln knows, one it refuses, or
-    one whose printing temperatures are not in hand).
+    one whose printing temperatures are not in hand and that the profile's
+    own temperatures do not stand for).
     """
     if not printer_id or not material:
         return {}
@@ -816,7 +847,9 @@ def preview_material_values(
         return {}
     settings.update(overrides or {})
     needs = material_needs(material, printer_id=printer_id)
-    if needs is None or needs.refusal is not None or needs.missing:
+    if needs is None or needs.refusal is not None:
+        return {}
+    if needs.missing and not profile_tuning_stands(settings, needs):
         return {}
     apply_material_needs(settings, needs, stated=frozenset(overrides or ()))
     return {k: settings[k] for k in CONCEPT_KEYS["nozzle"] + CONCEPT_KEYS["bed"] if k in settings}
