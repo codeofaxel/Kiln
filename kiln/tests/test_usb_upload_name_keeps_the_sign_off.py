@@ -2,8 +2,8 @@
 person cleared starts by that name, and nothing uncleared does.
 
 The real :class:`SerialPrinterAdapter` (its upload naming and its start),
-with the port replaced by a stand-in that accepts every line.  Nothing is
-sent to a printer.
+with the port replaced by a stand-in that answers as Marlin does
+(``tests/_marlin_stand_in.py``).  Nothing is sent to a printer.
 """
 
 from __future__ import annotations
@@ -12,42 +12,33 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("serial", reason="the USB adapter needs pyserial")
+serial = pytest.importorskip("serial", reason="the USB adapter needs pyserial")
 
 from kiln import monitor_twin, print_signoff  # noqa: E402
 from kiln.print_consent import SOURCE_HOSTED_APPROVAL  # noqa: E402
 from kiln.printers.serial_adapter import SerialPrinterAdapter  # noqa: E402
 
-
-class _Port:
-    is_open = True
-
-    def write(self, data: bytes) -> int:
-        return len(data)
-
-    def flush(self) -> None:
-        pass
+from ._marlin_stand_in import MarlinStandIn, port_factory  # noqa: E402
 
 
 class _StandInUSB(SerialPrinterAdapter):
-    def __init__(self) -> None:
-        self.sent: list[str] = []
-        super().__init__(port="/dev/stand-in", printer_name="usb")
+    """The real adapter on a stand-in port; ``sent`` is every line it wrote."""
 
-    def connect(self) -> None:
-        self._serial = _Port()
-        self._connected = True
+    def __init__(self, printer: MarlinStandIn) -> None:
+        self.printer = printer
+        super().__init__(port="/dev/stand-in", timeout=0.3, printer_name="usb")
 
-    def _ensure_connected(self) -> None:
-        self.connect()
+    @property
+    def sent(self) -> list[str]:
+        return self.printer.received
 
-    def _send_command(self, command: str, *args, **kwargs):  # noqa: ANN002, ANN003
-        self.sent.append(command)
-        return "ok"
 
-    def _send_command_locked(self, command: str, *args, **kwargs):  # noqa: ANN002, ANN003
-        self.sent.append(command)
-        return "ok"
+@pytest.fixture
+def card(monkeypatch: pytest.MonkeyPatch) -> MarlinStandIn:
+    """One printer card for the whole test: a second session sees what the first stored."""
+    printer = MarlinStandIn()
+    monkeypatch.setattr(serial, "Serial", port_factory(printer))
+    return printer
 
 
 @pytest.fixture(autouse=True)
@@ -57,8 +48,8 @@ def _fresh_signoff():
     print_signoff._reset_for_tests()
 
 
-def _usb_printer() -> _StandInUSB:
-    adapter = _StandInUSB()
+def _usb_printer(printer: MarlinStandIn) -> _StandInUSB:
+    adapter = _StandInUSB(printer)
     print_signoff.require_signoff(adapter)
     adapter._kiln_registered_name = "usb"
     return adapter
@@ -77,9 +68,9 @@ def _starts(adapter: _StandInUSB) -> list[str]:
 
 
 @pytest.mark.parametrize("stem", ["model", "model_bedcentered"])
-def test_a_cleared_print_starts_by_its_sd_card_name(tmp_path: Path, stem: str) -> None:
+def test_a_cleared_print_starts_by_its_sd_card_name(tmp_path: Path, stem: str, card: MarlinStandIn) -> None:
     model, gcode = _sliced(tmp_path, stem)
-    adapter = _usb_printer()
+    adapter = _usb_printer(card)
     upload = adapter.upload_file(gcode)
     assert upload.file_name != Path(gcode).name  # the card renames it
     print_signoff.grant("slice_and_print", model, "usb", source=SOURCE_HOSTED_APPROVAL, door="stage")
@@ -96,12 +87,12 @@ def test_a_cleared_print_starts_by_its_sd_card_name(tmp_path: Path, stem: str) -
     ids=["nobody_cleared_it", "a_different_part", "another_printer"],
 )
 def test_nothing_uncleared_starts_by_that_name(
-    tmp_path: Path, cleared_part: str | None, cleared_printer: str | None,
+    tmp_path: Path, cleared_part: str | None, cleared_printer: str | None, card: MarlinStandIn,
 ) -> None:
     model, gcode = _sliced(tmp_path, "model")
     other = tmp_path / "other.stl"
     other.write_text("solid o\nendsolid o\n")
-    adapter = _usb_printer()
+    adapter = _usb_printer(card)
     upload = adapter.upload_file(gcode)
     if cleared_part is not None:
         part = model if cleared_part == "model" else str(other)
@@ -114,13 +105,14 @@ def test_nothing_uncleared_starts_by_that_name(
     assert _starts(adapter) == []
 
 
-def test_two_long_names_that_shorten_alike_never_share_one_approval(tmp_path: Path) -> None:
+def test_two_long_names_that_shorten_alike_never_share_one_approval(tmp_path: Path, card: MarlinStandIn) -> None:
     # Sliced in this order, so the part that is cleared is the newer slice:
-    # a join by the card name alone would find it first.
+    # a join by the card name alone would find it first.  The second upload
+    # comes from a new session, which cannot know the first one's names.
     _, other_gcode = _sliced(tmp_path, "longnamebravo")
     model, gcode = _sliced(tmp_path, "longnamealpha")
-    adapter = _usb_printer()
-    first = adapter.upload_file(gcode)
+    first = _usb_printer(card).upload_file(gcode)
+    adapter = _usb_printer(card)
     second = adapter.upload_file(other_gcode)
     assert first.file_name == second.file_name == "LONGNAME.GCO"  # the card keeps the second
     print_signoff.grant("slice_and_print", model, "usb", source=SOURCE_HOSTED_APPROVAL, door="stage")
@@ -132,12 +124,14 @@ def test_two_long_names_that_shorten_alike_never_share_one_approval(tmp_path: Pa
     assert _starts(adapter) == []
 
 
-def test_a_file_kiln_did_not_slice_takes_the_card_name_from_an_older_slice(tmp_path: Path) -> None:
+def test_a_file_kiln_did_not_slice_takes_the_card_name_from_an_older_slice(
+    tmp_path: Path, card: MarlinStandIn,
+) -> None:
     model, gcode = _sliced(tmp_path, "longnamealpha")
     unsliced = tmp_path / "longnamecharlie.gcode"
     unsliced.write_text("G28\nM84\n")
-    adapter = _usb_printer()
-    adapter.upload_file(gcode)
+    _usb_printer(card).upload_file(gcode)
+    adapter = _usb_printer(card)
     replaced = adapter.upload_file(str(unsliced))
     print_signoff.grant("slice_and_print", model, "usb", source=SOURCE_HOSTED_APPROVAL, door="stage")
 
