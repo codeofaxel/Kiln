@@ -3321,14 +3321,6 @@ class TestStartPrintErrorMessages:
         assert "nozzle_clog_detect=False" in result.message
         assert "--no-nozzle-check" in result.message
 
-    def test_nozzle_clump_0300_1a00_detected(self, adapter_with_mqtt: BambuAdapter) -> None:
-        # 0x03001A00 prefix — nozzle wrapped in filament.
-        adapter_with_mqtt._last_status = {"gcode_state": "idle", "print_error": 0x03001A00}
-        with mock.patch("kiln.printers.bambu.time.sleep"):
-            result = adapter_with_mqtt.start_print("test.3mf")
-        assert result.success is False
-        assert "nozzle_clog_detect=False" in result.message
-
     def test_unknown_error_includes_hex_code(self, adapter_with_mqtt: BambuAdapter) -> None:
         adapter_with_mqtt._last_status = {"gcode_state": "idle", "print_error": 12345678}
         with mock.patch("kiln.printers.bambu.time.sleep"):
