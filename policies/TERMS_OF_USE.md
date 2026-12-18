@@ -1,6 +1,6 @@
 # Kiln Terms of Use
 
-*Last updated: 2026-12-15 · Version 3.13*
+*Last updated: 2026-12-18 · Version 3.14*
 
 > **Plain-English summary** — These terms govern your use of Kiln,
 > operated by Hadron Labs Inc. Kiln has two sides:
@@ -304,6 +304,12 @@ customer.
 - **Monthly and annual subscriptions:** non-refundable except
   where required by law. Cancel to stop future charges; you keep
   access through the period you have paid for (§5.3).
+- **Courtesy refunds keep the processing fee.** When we refund a
+  subscription payment that the law does not require us to refund,
+  we return the amount you paid minus the card processing fee our
+  payment processor charged for it, which it does not give back to
+  us. Where the law gives you a right to a full refund, you get the
+  full amount.
 - **SLA service credits.** Where you have a written SLA, refunds and
   service credits for SLA-eligible incidents (for example,
   uptime-commitment misses) are governed by that SLA. Outside of
@@ -1399,6 +1405,10 @@ that account until then.
 rules on abusive content (§10, item 19), says that designs for
 working firearms are not published (§11.5), and describes how
 reporting, blocking, and removal work (§11.8).
+
+**Version 3.14.** Version 3.14 (18 December 2026) says that a refund
+we give as a courtesy returns the payment minus the card processing
+fee, and that a refund the law requires is always in full (§5.6).
 
 **Enterprise term-lock.** For Enterprise customers under a signed
 Order Form, the Terms in effect at the start of the current term
