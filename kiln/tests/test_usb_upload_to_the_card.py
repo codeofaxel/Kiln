@@ -138,8 +138,8 @@ def test_a_stream_the_printer_keeps_rejecting_stops_and_leaves_the_card_closed(
 
 @pytest.mark.parametrize(
     "hazard",
-    ["G1 X10 Y10 M29", "G1 X5M29", "N5 G28", "M110 N0", "m28 other.gco"],
-    ids=["m29_mid_line", "m29_inside_a_word", "own_line_number", "numbering_reset", "m28"],
+    ["G1 X10 Y10 M29", "G1 X5M29", "N5 G28", "M110 N0", "m28 other.gco", "M1100"],
+    ids=["m29_mid_line", "m29_inside_a_word", "own_line_number", "numbering_reset", "m28", "m110_then_a_digit"],
 )
 def test_a_file_that_would_end_the_card_write_is_refused_before_anything_is_sent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uploads: list[tuple[str, str]], hazard: str,
@@ -156,6 +156,28 @@ def test_a_file_that_would_end_the_card_write_is_refused_before_anything_is_sent
     assert "nothing was sent" in str(refused.value).lower()
     assert not any(line.startswith(("M28", "N")) for line in printer.received)
     assert _file_lines_ran(printer) == []
+    assert uploads == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["G1 X10 M29\u0661", "M117 Caf\u00e9 print"],
+    ids=["non_ascii_digit_after_m29", "non_ascii_text"],
+)
+def test_a_file_line_with_a_non_ascii_character_is_refused_before_anything_is_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uploads: list[tuple[str, str]], line: str,
+) -> None:
+    printer = MarlinStandIn()
+    adapter = _printer(monkeypatch, printer)
+    path = tmp_path / "accents.gcode"
+    path.write_text(_FILE + line + "\nG1 X20 Y20\n", encoding="utf-8")
+
+    with pytest.raises(PrinterError) as refused:
+        adapter.upload_file(str(path))
+
+    assert refused.value.code in {"CARD_FILE_NOT_PLAIN_TEXT", "CARD_FILE_HAS_WRITE_COMMAND"}
+    assert "nothing was sent" in str(refused.value).lower()
+    assert not any(sent.startswith(("M28", "N")) for sent in printer.received)
     assert uploads == []
 
 

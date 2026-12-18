@@ -96,7 +96,7 @@ _FILE_OPENED_RE = re.compile(r"file opened:\s*(?P<name>\S+)\s+size:\s*(?P<size>\
 #: What a file line may not carry while it is written to the card: Marlin
 #: ends the write at ``M29`` anywhere in a line (even inside a word), and a
 #: line number or ``M110`` in the file would take over Kiln's numbering.
-_CARD_WRITE_HAZARD_RE = re.compile(r"M(?:2[89]|110)(?!\d)|^N\d", re.IGNORECASE)
+_CARD_WRITE_HAZARD_RE = re.compile(r"M2[89](?![0-9])|M110|^N", re.IGNORECASE | re.ASCII)
 #: Marlin's answer when a card write has ended.
 _WRITE_ENDED_MARK = "done saving"
 
@@ -135,6 +135,14 @@ def _card_commands(path: str) -> list[str]:
             text = raw.split(";", 1)[0].strip()
             if not text:
                 continue
+            if not text.isascii():
+                raise PrinterError(
+                    "This file has a line with characters a printer reads differently from Kiln, so Kiln "
+                    "cannot be sure how the printer would save it. Nothing was sent. Remove the special "
+                    "characters (often in a message shown on the printer's screen), then upload it.",
+                    code="CARD_FILE_NOT_PLAIN_TEXT",
+                    detail=f"line: {text[:80]!r}",
+                )
             if _CARD_WRITE_HAZARD_RE.search(text):
                 raise PrinterError(
                     "This file contains a command that would stop or take over saving to the printer's card, "
