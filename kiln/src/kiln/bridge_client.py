@@ -490,6 +490,7 @@ def _consent_from_authority(block: Any, *, file_name: str, printer_name: Any):
         SOURCE_HOSTED_APPROVAL,
         SOURCE_HOSTED_DELEGATION,
         PrintConsent,
+        as_start_event_id,
     )
 
     if not isinstance(block, dict):
@@ -542,6 +543,9 @@ def _consent_from_authority(block: Any, *, file_name: str, printer_name: Any):
         # their approval of this one print; an agent printing under it, or
         # under a delegation, never carries it.
         unchecked_bed=kind == "approval" and said_go_by == grantor and block.get("unchecked_bed") is True,
+        # The record the servers made for this start; the print's row keeps
+        # it so the ending names the start it ends.
+        start_event_id=as_start_event_id(block.get("event_id")),
     )
 
 
@@ -2419,11 +2423,13 @@ def revoke_on_account(grant_id: str, *, reason: str = "") -> bool:
     return 200 <= status < 300 or read_refusal(data).code in ("delegation_revoked", "delegation_unknown")
 
 
-def record_start(*, authority_id: str, kind: str, file_sha256: str, printer_name: str) -> bool:
+def record_start(*, authority_id: str, kind: str, file_sha256: str, printer_name: str) -> bool | str:
     """``POST /api/print-authority/record-start`` with ``authority_id``,
     ``kind``, ``file_sha256`` and ``printer_name``: this machine is starting
-    the print that answer covers.  True only when the server said so (a 2xx
-    carrying ``event``).  Never raises."""
+    the print that answer covers.  Truthy only when the server said so (a 2xx
+    carrying ``event``): the id of the start record it made when the answer
+    names a well-formed one (:func:`kiln.print_consent.as_start_event_id`),
+    else ``True``.  ``False`` otherwise.  Never raises."""
     if not authority_id:
         return False
     bearer = account_bearer()
@@ -2442,7 +2448,9 @@ def record_start(*, authority_id: str, kind: str, file_sha256: str, printer_name
     if not (200 <= status < 300) or not isinstance(data.get("event"), dict):
         logger.debug("account: record-start answered %s (%s)", status, read_refusal(data).code)
         return False
-    return True
+    from kiln.print_consent import as_start_event_id
+
+    return as_start_event_id(data["event"].get("id")) or True
 
 
 def confirm_on_screen(challenge_id: str) -> tuple[bool, str, str]:
@@ -2530,6 +2538,49 @@ def _start_stranded_cooldown_watch() -> threading.Event:
         return threading.Event()
 
 
+#: How long after its start the bridge first asks whether its Kiln is still
+#: accepted, so a bridge that has just started is connected before it looks.
+_SELF_UPDATE_FIRST_S = 90.0
+
+
+def _restart_from_outside() -> None:
+    """Start this bridge again on the Kiln now on disk, the way
+    ``kiln bridge restart`` does, from a process of its own: the restart
+    ends this one."""
+    import subprocess
+    import sys
+
+    subprocess.Popen(  # noqa: S603 — this Python, Kiln's own command
+        [sys.executable, "-m", "kiln", "bridge", "restart"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def _self_update_loop(stop: threading.Event) -> None:
+    from kiln import auto_update
+
+    wait = _SELF_UPDATE_FIRST_S
+    while not stop.wait(wait):
+        wait = auto_update.BRIDGE_TICK_S
+        if auto_update.bridge_tick(restart=_restart_from_outside) == auto_update.DONE:
+            return
+
+
+def _start_self_update_watch() -> threading.Event:
+    """A bridge whose Kiln the servers no longer accept updates itself and
+    starts again, once nothing is printing (:mod:`kiln.auto_update`).  A web
+    customer's bridge has no chat to say it in, so it looks on its own."""
+    stop = threading.Event()
+    try:
+        threading.Thread(target=_self_update_loop, args=(stop,), name="kiln-bridge-self-update", daemon=True).start()
+    except Exception:  # noqa: BLE001 — the bridge runs without it
+        logger.debug("bridge self-update watch not started", exc_info=True)
+    return stop
+
+
 def run_bridge() -> None:
     """Blocking entry point: ``python -m kiln.bridge_client``.
 
@@ -2539,6 +2590,7 @@ def run_bridge() -> None:
     """
     logging.basicConfig(level=logging.INFO)
     client = BridgeClient()
+    _start_self_update_watch()
     try:
         asyncio.run(client.run())
     finally:

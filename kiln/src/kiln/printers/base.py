@@ -5131,6 +5131,8 @@ def _feed_outcome_lifecycle(
         ending_is_a_finish,
         fire_terminal_state_hook,
         is_terminal_transition,
+        no_reading,
+        note_plastic_for_settled,
         observe_state,
         reconcile_pending_outcomes,
     )
@@ -5139,7 +5141,12 @@ def _feed_outcome_lifecycle(
     read_gap_seconds = note_status_read(adapter)
 
     name = outcome_printer_name(adapter)
-    if not getattr(adapter, "_base_outcomes_reconciled", False):
+    fault_code = _fault_code_of(state)
+    if no_reading(value):
+        # The printer could not be reached or read.  Whatever is still open
+        # is settled by the next reading that can say something.
+        adapter._base_outcomes_reconciled = False  # type: ignore[attr-defined]
+    elif not getattr(adapter, "_base_outcomes_reconciled", False):
         adapter._base_outcomes_reconciled = True  # type: ignore[attr-defined]
         from kiln.persistence import get_db
 
@@ -5160,6 +5167,7 @@ def _feed_outcome_lifecycle(
             reconcile_pending_outcomes(
                 printer_name=name,
                 gcode_state=value,
+                print_error_code=fault_code,
                 current_job_label=_current_job_label(adapter),
                 legacy_printer_name=family or None,
             )
@@ -5190,10 +5198,11 @@ def _feed_outcome_lifecycle(
             fire_terminal_state_hook(
                 prev_state=prev,
                 new_state=value,
-                print_error_code=0,
+                print_error_code=fault_code,
                 printer_name=name,
                 job_id=label,
                 file_name=label,
+                job=job,
             )
             if not banked:
                 _record_progress_at_end(**progress, settled=True)
@@ -5209,8 +5218,28 @@ def _feed_outcome_lifecycle(
                 printer_name=name,
                 finished=ending_is_a_finish(value),
             )
+        else:
+            # The printer names no job any more.  What is still open on it is
+            # settled as far as this reading can say, never further.
+            settled = reconcile_pending_outcomes(
+                printer_name=name,
+                gcode_state=value,
+                print_error_code=fault_code,
+                legacy_printer_name=(getattr(adapter, "name", "") or None),
+                watched=True,
+            )
+            if len(settled) == 1:
+                note_plastic_for_settled(name, settled[0], prev, job)
         # Stop the elapsed clock: the job it was measuring is over
         forget_job_start(adapter)
+
+
+def _fault_code_of(state: Any) -> int:
+    """The fault code *state* carries, or 0 when it carries none."""
+    code = getattr(state, "print_error", None)
+    if isinstance(code, bool) or not isinstance(code, int):
+        return 0
+    return code
 
 
 # ---------------------------------------------------------------------------
