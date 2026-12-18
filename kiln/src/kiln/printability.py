@@ -6866,7 +6866,7 @@ def _estimate_adhesion_force(
 
     # Asked and not answered: the part is not called secure on a question
     # nobody answered.  A level already worse stands as it is.
-    if risk_level == "secure" and stands is not None and not stands.checked:
+    if risk_level == "secure" and stands is not None and not stands.checked and not getattr(stands, "quiet", False):
         risk_level = NOT_CHECKED_LEVEL
 
     score_deduction = int(cfg.get("score_deductions", {}).get(risk_level, 0))
@@ -6928,7 +6928,8 @@ def _estimate_adhesion_force(
         # may still say it could come off for another reason.
         on_the_plate_said=(
             (getattr(stands, "reason", "") or getattr(stands, "said", ""))
-            if stands is not None and getattr(stands, "stays", None) is not True else ""
+            if stands is not None and getattr(stands, "stays", None) is not True
+            and not getattr(stands, "quiet", False) else ""
         ),
         on_the_plate_checked=bool(stands is not None and stands.checked),
     )

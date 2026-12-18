@@ -247,6 +247,12 @@ def _check_stability(
             check_name="stability", passed=True, severity="info",
             actual_value=answer.level, required_value=wanted, fix_suggestion="",
         )
+    if answer.quiet:
+        # No exact answer, and a rough look at its size flagged nothing.
+        return DesignValidationCheck(
+            check_name="stability", passed=True, severity="info",
+            actual_value="nothing flagged by a rough look", required_value=wanted, fix_suggestion="",
+        )
     if answer.checked:
         # Likely to get knocked over holds the design back, as it does in
         # the printability report and the structural analysis; "may" warns.

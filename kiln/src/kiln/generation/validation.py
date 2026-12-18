@@ -3525,7 +3525,7 @@ def predict_print_failures(
         # A part likely to get knocked over is a high risk on that alone,
         # and one that may be is never a low one.
         risk_score += 50 if severe else 25
-    elif not stands.checked:
+    elif not stands.checked and not stands.quiet:
         not_checked.append({"check": "stays_on_plate", "message": stands.said})
 
     # 5. Very small features

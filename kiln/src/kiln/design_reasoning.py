@@ -1211,7 +1211,7 @@ def _check_base_adequacy(file_path: str, bbox: dict[str, float]) -> list[Structu
                 metric_threshold=float(answer.base_across_mm or 0.0),
             )
         ]
-    if not answer.checked:
+    if not answer.checked and not answer.quiet:
         return [
             StructuralRisk(
                 risk_type=NOT_CHECKED,

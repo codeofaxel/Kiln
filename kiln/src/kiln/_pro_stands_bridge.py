@@ -15,8 +15,12 @@ An ask comes back as one :class:`OnThePlate`:
 * ``refused``: Kiln's servers read the file and it cannot be judged (a flat
   file, an empty one).  Their sentence is said as written.  Never a pass;
 * not checked: this computer is offline, Kiln is signed out, the servers did
-  not answer, or they said no.  The sentence says which, and the fix.  A part
-  that was not checked is never called stable.
+  not answer, or they said no.  A rough look at the part's outer size
+  (:mod:`kiln.stays_put_rough`) stands in: a tall, thin part is answered
+  "may get knocked over" and told how to get the exact check; any other
+  part is left unflagged (``quiet``), with nothing said about it in a
+  report and never called stable.  A file the rough look cannot read is
+  said as not checked, with why and the fix.
 
 With kiln-pro on this computer the same answer is made here, by the same
 function that answers the wire.  Never raises.
@@ -84,6 +88,15 @@ class OnThePlate:
     cause: str = ""
     #: What the next plan adds, when the servers said so.
     upgrade: dict[str, Any] | None = None
+    #: The servers gave no answer and this is a rough look at the part's
+    #: outer size instead.
+    rough: bool = False
+
+    @property
+    def quiet(self) -> bool:
+        """No answer came, and a rough look found nothing to flag: a report
+        says nothing about it, and nothing calls the part stable."""
+        return self.rough and not self.checked and not self.refused
 
     @property
     def at_risk(self) -> bool:
@@ -101,6 +114,8 @@ class OnThePlate:
             out["refused"] = True
         if self.tuned_to:
             out["tuned_to"] = self.tuned_to
+        if self.rough:
+            out["rough"] = True
         if self.cause:
             out["why_not_checked"] = self.cause
         if self.upgrade:
@@ -133,13 +148,13 @@ def on_the_plate(
         kwargs["layer_height_mm"] = float(layer_height_mm)
     local = _local(kwargs)
     if local is not _NOT_HERE:
-        return _read(local)
+        return _rough_instead(str(model_path), _read(local))
     key = _asked_key(kwargs)
     kept = _answers.get(key) if key is not None else None
     if kept is not None:
         return kept
-    got = _read(_served(kwargs, brief=brief))
-    if key is not None and got.checked:
+    got = _rough_instead(str(model_path), _read(_served(kwargs, brief=brief)))
+    if key is not None and got.checked and not got.rough:
         if len(_answers) >= _KEPT_ANSWERS:
             _answers.pop(next(iter(_answers)))
         _answers[key] = got
@@ -278,6 +293,40 @@ def _read(answer: Any) -> OnThePlate:
         return OnThePlate(checked=False, said=str(answer["error"]).strip(), refused=True, cause="refused")
     miss = served_answer.classify_answer(answer)
     return _not_checked(miss or Miss("unanswered", detail="an answer to another question"))
+
+
+#: How to get the exact check, by why it could not be had.
+_EXACT_CHECK = {
+    "signed_out": "Sign in to Kiln (free) for the exact check.",
+    "offline": "The exact check runs on Kiln's servers when this computer is online.",
+}
+_EXACT_CHECK_LATER = "Kiln's servers gave no exact answer just now; try again in a minute for the exact check."
+_ROUGH_TALL = "It is tall and thin, so it may get knocked over while it prints"
+
+
+def _rough_instead(model_path: str, got: OnThePlate) -> OnThePlate:
+    """*got*, or a rough look at the part when *got* is no answer at all.
+
+    An answer, and a file the servers read and could not judge, are handed
+    on as they are.
+    """
+    if got.checked or got.refused or not got.cause:
+        return got
+    from kiln.stays_put_rough import looks_tall_and_thin
+
+    tall = looks_tall_and_thin(model_path)
+    if tall is None:
+        return got
+    exact = "This is a rough look at its shape. " + _EXACT_CHECK.get(got.cause, _EXACT_CHECK_LATER)
+    if tall:
+        return OnThePlate(
+            checked=True, stays=False, level=MAY, rough=True, cause=got.cause, reason=_ROUGH_TALL,
+            said=f"{_ROUGH_TALL}. Print it with a brim, or turn it to lie on a longer side. {exact}",
+        )
+    return OnThePlate(
+        checked=False, rough=True, cause=got.cause,
+        said=f"Nothing about its outer size says tall and thin. {exact}",
+    )
 
 
 def _not_checked(miss: Miss) -> OnThePlate:

@@ -44,10 +44,19 @@ MISSES = {
 }
 
 
-def servers_say(monkeypatch: Any, answer: Any) -> list[dict[str, Any]]:
+def servers_say(monkeypatch: Any, answer: Any, *, rough_look: bool = False) -> list[dict[str, Any]]:
     """Make this install a plain one whose ask of Kiln's servers comes back
     as *answer* (a reply, a :class:`Miss`, or a function of what was asked
-    that returns either).  Returns the asks made."""
+    that returns either).  Returns the asks made.
+
+    With no answer, a rough look at the part's size stands in.  It is left
+    out here unless *rough_look* is set, so a test of a miss sees the miss
+    itself: the part not checked.
+    """
+    if not rough_look:
+        import kiln.stays_put_rough as rough
+
+        monkeypatch.setattr(rough, "looks_tall_and_thin", lambda path: None)
     asked: list[dict[str, Any]] = []
 
     def served(kwargs: dict[str, Any], *, brief: bool) -> Any:

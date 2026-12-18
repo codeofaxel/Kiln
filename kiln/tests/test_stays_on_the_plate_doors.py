@@ -413,3 +413,93 @@ def test_a_checked_part_that_holds_still_reads_ready(tmp_path, monkeypatch):
     assert verdict(report)[0] == "ready" and report.adhesion_force.risk_level == "secure"
     assert validate_design(path, "a simple block").overall_pass is True
     assert predict_print_failures(path)["verdict"] == "likely_success"
+
+
+# --- with no answer, a rough look at the part's outer size stands in -------------
+
+
+def test_the_rough_look_says_tall_and_thin_or_nothing(tmp_path):
+    """It never calls a part stable: its only answers are "tall and thin",
+    nothing to flag, and no look at all."""
+    from kiln.stays_put_rough import looks_tall_and_thin
+
+    assert looks_tall_and_thin(_box_stl(tmp_path, 10, 10, 80, "post.stl")) is True
+    assert looks_tall_and_thin(_box_stl(tmp_path, 90, 90, 4, "coaster.stl")) is False
+    assert looks_tall_and_thin(_box_stl(tmp_path, 40, 10, 49, "slab.stl")) is False
+    assert looks_tall_and_thin(str(tmp_path / "missing.stl")) is None
+    notes = tmp_path / "notes.stl"
+    notes.write_text("not a model")
+    assert looks_tall_and_thin(str(notes)) is None
+
+
+@pytest.mark.parametrize("cause", sorted(MISSES))
+def test_a_coaster_nobody_could_check_is_ready_and_told_nothing(tmp_path, monkeypatch, cause):
+    """Offline or signed out, a low wide part reads as it would with no
+    question asked: ready, with no sentence about staying put and no nag.
+    Nothing calls it stable, and the answer is never kept."""
+    from kiln.design_reasoning import NOT_CHECKED, analyze_structural_risks
+    from kiln.design_validator import validate_design
+    from kiln.generation.validation import predict_print_failures
+    from kiln.printability import analyze_printability, verdict
+
+    asked = servers_say(monkeypatch, MISSES[cause], rough_look=True)
+    path = _box_stl(tmp_path, 90, 90, 4)
+
+    answer = bridge.on_the_plate(path)
+    assert answer.quiet and answer.checked is False and answer.stays is None and answer.level == ""
+    assert "rough look" in answer.said and "stays put" not in answer.said and "stable" not in answer.said
+
+    report = analyze_printability(path, material="pla")
+    assert verdict(report) == ("ready", "Ready to print.")
+    assert report.adhesion_force.on_the_plate_checked is False
+    assert report.adhesion_force.on_the_plate_said == ""
+    assert validate_design(path, "a coaster").overall_pass is True
+    out = predict_print_failures(path)
+    assert out["verdict"] == "likely_success" and out["not_checked"] == []
+    assert not [r for r in analyze_structural_risks(path) if r.risk_type == NOT_CHECKED]
+
+    before = len(asked)
+    bridge.on_the_plate(path)
+    assert len(asked) == before + 1, "a rough look is never kept as the answer"
+
+
+@pytest.mark.parametrize(("cause", "how"), [
+    ("signed_out", "Sign in to Kiln (free) for the exact check."),
+    ("offline", "The exact check runs on Kiln's servers when this computer is online."),
+    ("unanswered", "try again in a minute for the exact check."),
+])
+def test_a_tall_thin_part_nobody_could_check_is_warned_with_no_account(tmp_path, monkeypatch, cause, how):
+    """The rough warning needs no account: tall and thin "may" get knocked
+    over, with a brim and the way to the exact check.  Never "likely"."""
+    from kiln.design_validator import validate_design
+    from kiln.printability import analyze_printability, recommend_adhesion, verdict
+
+    servers_say(monkeypatch, MISSES[cause], rough_look=True)
+    path = _box_stl(tmp_path, 10, 10, 80)
+
+    answer = bridge.on_the_plate(path)
+    assert (answer.level, answer.stays, answer.rough) == (MAY["level"], False, True)
+    assert answer.said.startswith("It is tall and thin, so it may get knocked over while it prints.")
+    assert answer.said.endswith(how) and answer.to_dict()["why_not_checked"] == cause
+
+    report = analyze_printability(path, material="pla")
+    word, said = verdict(report)
+    # As with the servers' own "may": the verdict stands and carries the warning.
+    assert word == "ready" and "tall and thin, so it may get knocked over" in said and "brim" in said
+    assert recommend_adhesion(report.bed_adhesion, material="PLA", adhesion_force=report.adhesion_force).brim_width_mm > 0
+    stability = next(c for c in validate_design(path, "a post").checks if c.check_name == "stability")
+    assert stability.passed is False and stability.severity == "warning"
+
+
+def test_an_answer_from_the_servers_is_never_replaced_by_the_rough_look(tmp_path, monkeypatch):
+    """Signed in and answered, the servers' answer stands: a tall thin part
+    they say holds is not warned, and a low one they call at risk is."""
+    servers_say(monkeypatch, HOLDS, rough_look=True)
+    held = bridge.on_the_plate(_box_stl(tmp_path, 10, 10, 80, "post.stl"))
+    assert held.checked and held.stays and not held.rough
+    servers_say(monkeypatch, LIKELY, rough_look=True)
+    low = bridge.on_the_plate(_box_stl(tmp_path, 90, 90, 4, "coaster.stl"))
+    assert low.level == LIKELY["level"] and not low.rough
+    servers_say(monkeypatch, FLAT, rough_look=True)
+    flat = bridge.on_the_plate(_box_stl(tmp_path, 10, 10, 80, "flat.stl"))
+    assert flat.refused and not flat.rough
