@@ -126,8 +126,8 @@ def ams_filament_drying(
     >= 45, or the printer silently ignores the command.  A start is
     checked against the unit's own ceiling (AMS 2 Pro 65 C, AMS HT 85 C)
     before it is sent; when Kiln cannot run that check, nothing is sent and
-    the answer says why.  A printer that takes the command and does not dry
-    is refused with ``UNSUPPORTED_PRINTER`` and told to use its own screen.
+    the answer says why.  A printer Kiln cannot start the dryer on is
+    refused with ``UNSUPPORTED_PRINTER`` and told to use its own screen.
     After a start is sent, Kiln reads the unit for up to about 20 seconds:
     ``drying`` is true when it reports a cycle running, a start it reports
     as not running answers ``DRYING_NOT_STARTED`` with what to do, and
