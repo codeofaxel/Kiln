@@ -11,8 +11,10 @@ Documents folder.  Nowhere else, and only model files.
 
 What leaves this computer for a match: its file name, size, when it was last
 changed, a picture, and a handle that means something only here and stops
-working after a few minutes.  Never a folder, never the file itself until it
-is picked.  A search that finds nothing answers the same way whatever the
+working after a few minutes.  Never a folder.  The file itself leaves only
+after the person has approved printing that exact file on that printer, on
+their phone or in the Kiln Monitor; this computer asks their account itself
+and takes nobody else's word for the answer.  A search that finds nothing answers the same way whatever the
 reason, so the answer says nothing about what else is on this computer.
 """
 
@@ -63,6 +65,11 @@ FOLDER_NOT_OFFERED_CODE = "FOLDER_NOT_OFFERED"
 TOO_MANY_SEARCHES_CODE = "TOO_MANY_SEARCHES"
 PICK_NOT_FOUND_CODE = "PICK_NOT_FOUND"
 NOT_SENT_CODE = "MODEL_NOT_SENT"
+PRINTER_NAME_NEEDED_CODE = "PRINTER_NAME_NEEDED"
+APPROVAL_NEEDED_CODE = "APPROVAL_NEEDED"
+APPROVAL_NOT_READ_CODE = "APPROVAL_NOT_READ"
+#: How long past an ask's own life its pick keeps working.
+_ASK_MARGIN_S = 120.0
 
 _FILLER = frozenset({
     "a", "again", "an", "another", "file", "model", "my", "our", "print", "reprint", "that", "the", "this",
@@ -328,8 +335,34 @@ def find(name: str, folder: str = "") -> dict[str, Any]:
     }
 
 
-def hand_over(pick: str) -> dict[str, Any]:
-    """Send the one file *pick* names to the person's own Kiln account."""
+def _ask_for_approval(f: _Found, sha: str, printer: str) -> Any:
+    """Put the print of *f* on *printer* to the person, on their account,
+    with a picture of it.  The account's answer to the ask, or ``None``."""
+    from kiln import bridge_client
+
+    scratch = tempfile.mkdtemp(prefix="kiln-found-ask-")
+    try:
+        picture_path = None
+        if f.size <= PICTURE_MAX_BYTES and _painting.acquire(blocking=False):
+            try:
+                png = _picture(f.path, scratch)
+            finally:
+                _painting.release()
+            if png:
+                picture_path = os.path.join(scratch, "picture.png")
+                Path(picture_path).write_bytes(png)
+        return bridge_client.ask_the_account(
+            file_sha256=sha, file_name=f.name, printer_name=printer,
+            picture_path=picture_path, shown_door="", local_path=f.path,
+        )
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def hand_over(pick: str, printer_name: str = "") -> dict[str, Any]:
+    """Send the one file *pick* names to the person's own Kiln account, once
+    they have approved printing it on *printer_name*.  Until then nothing is
+    sent: they are asked on their account, and the answer says so."""
     with _lock:
         held = _handles.get(str(pick or ""))
     gone = _refusal(
@@ -345,13 +378,51 @@ def hand_over(pick: str) -> dict[str, Any]:
         return gone
     if stat.st_size != f.size or stat.st_mtime != f.changed or not _allowed_now(f.path):
         return gone
-    from kiln import served_makes
+    from kiln import bridge_client, served_makes
 
     if f.size > served_makes.MAX_MODEL_BYTES:
         return _refusal(
             NOT_SENT_CODE,
             f"{f.name} is over {served_makes.MAX_MODEL_BYTES // (1024 * 1024)} MB, more than Kiln's servers take.",
         )
+    printer = str(printer_name or "").strip()
+    if not printer:
+        return _refusal(
+            PRINTER_NAME_NEEDED_CODE,
+            "Say which printer this is for: an approval is for one named printer. The file has not left this computer.",
+        )
+    sha = bridge_client._sha256_of(f.path)
+    said = bridge_client.read_the_account(file_sha256=sha, printer_name=printer)
+    if said is None:
+        return _refusal(
+            APPROVAL_NOT_READ_CODE,
+            "Kiln on this computer couldn't check with your Kiln account whether you approved this print, "
+            "so the file has not left this computer. Check that Kiln is signed in here, then try again.",
+        )
+    if not said.allowed:
+        ask = _ask_for_approval(f, sha, printer)
+        if ask is None or ask.refused or not ask.id:
+            return _refusal(
+                APPROVAL_NOT_READ_CODE,
+                "Kiln on this computer couldn't ask your Kiln account for a go-ahead just now, "
+                "so the file has not left this computer. Try again in a moment.",
+            )
+        # The pick lasts as long as the ask does.
+        with _lock:
+            if str(pick) in _handles:
+                until = max(held[1], (ask.expires_at or time.time() + bridge_client.ASK_LIFETIME_S) + _ASK_MARGIN_S)
+                _handles[str(pick)] = (f, until)
+        answer = _refusal(
+            APPROVAL_NEEDED_CODE,
+            f"You have been asked to approve printing {f.name} on {printer}, on your phone or in the Kiln "
+            "Monitor. The file stays on this computer until you approve.",
+        )
+        answer.update({
+            "name": f.name,
+            "printer_name": printer,
+            "pending": {"id": ask.id, "expires_at": ask.expires_at, "alert_devices": ask.alert_devices},
+        })
+        return answer
     local = Path(f.path)
     send = local
     scratch = None
@@ -362,19 +433,19 @@ def hand_over(pick: str) -> dict[str, Any]:
         shutil.copyfile(local, send)
     missed: list[Any] = []
     try:
-        token, said = served_makes._upload(
+        token, why_not = served_makes._upload(
             "/api/view/mesh", send, {"source": "1"}, "artifact_token", on_miss=missed.append,
         )
     finally:
         if scratch:
             shutil.rmtree(scratch, ignore_errors=True)
     if not token:
-        answer = _refusal(NOT_SENT_CODE, f"Kiln couldn't send {f.name} to your account: {said}")
+        answer = _refusal(NOT_SENT_CODE, f"Kiln couldn't send {f.name} to your account: {why_not}")
         why = getattr(missed[-1], "cause", "") if missed else ""
         if why:
             answer["why"] = why
         return answer
-    return {"success": True, "artifact_token": token, "name": f.name, "size_bytes": f.size}
+    return {"success": True, "artifact_token": token, "name": f.name, "size_bytes": f.size, "printer_name": printer}
 
 
 def _reset_for_tests() -> None:
@@ -384,6 +455,8 @@ def _reset_for_tests() -> None:
 
 
 __all__ = [
+    "APPROVAL_NEEDED_CODE",
+    "APPROVAL_NOT_READ_CODE",
     "FOLDER_NOT_OFFERED_CODE",
     "HANDLE_LIFE_S",
     "MODEL_TYPES",
@@ -393,6 +466,7 @@ __all__ = [
     "NOTHING_FOUND_CODE",
     "NOT_SENT_CODE",
     "PICK_NOT_FOUND_CODE",
+    "PRINTER_NAME_NEEDED_CODE",
     "TOO_MANY_SEARCHES_CODE",
     "find",
     "hand_over",

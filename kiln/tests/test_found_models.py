@@ -4,6 +4,7 @@ or an AI app: where it may look, what its answer carries, and what it refuses.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import pytest
 from kiln import bridge_client, found_models
 
 STL = b"solid s\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid s\n"
+SHA = hashlib.sha256(STL).hexdigest()
 
 
 @pytest.fixture
@@ -154,28 +156,97 @@ class TestSendingThePickedOne:
         monkeypatch.setattr(served_makes, "_upload", upload)
         return calls
 
-    def test_the_picked_file_is_sent_to_the_account(self, home, sent):
+    @pytest.fixture
+    def account(self, monkeypatch):
+        """The person's Kiln account, as this computer reads it: what they
+        approved, and the asks put to them."""
+
+        class Account:
+            approved: set = set()
+            asks: list = []
+            reachable = True
+
+        acct = Account()
+        acct.approved, acct.asks, acct.ask_life_s = set(), [], 600
+
+        def read(*, file_sha256, printer_name):
+            if not acct.reachable:
+                return None
+            return bridge_client.AccountAnswer(allowed=(file_sha256, printer_name) in acct.approved)
+
+        def ask(*, file_sha256, file_name, printer_name, picture_path, shown_door, card=None, local_path=""):
+            acct.asks.append({"sha": file_sha256, "name": file_name, "printer": printer_name})
+            return bridge_client.AccountAsk(
+                id="ask-1", expires_at=found_models.time.time() + acct.ask_life_s, alert_devices=1,
+            )
+
+        monkeypatch.setattr(bridge_client, "read_the_account", read)
+        monkeypatch.setattr(bridge_client, "ask_the_account", ask)
+        return acct
+
+    def test_nothing_is_sent_until_the_person_has_approved_this_file_on_this_printer(self, home, sent, account):
         _put(home, "Downloads/phone stand.stl")
         pick = found_models.find("phone stand", "downloads")["matches"][0]["pick"]
-        answer = found_models.hand_over(pick)
-        assert answer == {"success": True, "artifact_token": "tok_" + "a" * 20, "name": "phone stand.stl", "size_bytes": len(STL)}
+        answer = found_models.hand_over(pick, "Workshop")
+        assert answer["code"] == found_models.APPROVAL_NEEDED_CODE and sent == []
+        assert "stays on this computer until you approve" in answer["message"]
+        assert answer["pending"]["id"] == "ask-1" and answer["printer_name"] == "Workshop"
+        # They were asked about exactly this file on exactly this printer.
+        assert account.asks == [{"sha": SHA, "name": "phone stand.stl", "printer": "Workshop"}]
+
+        # An approval of other bytes, or for another printer, sends nothing.
+        account.approved = {("0" * 64, "Workshop"), (SHA, "Garage")}
+        assert found_models.hand_over(pick, "Workshop")["code"] == found_models.APPROVAL_NEEDED_CODE and sent == []
+
+        # Their yes for this file on this printer does, with the same pick.
+        account.approved = {(SHA, "Workshop")}
+        answer = found_models.hand_over(pick, "Workshop")
+        assert answer == {"success": True, "artifact_token": "tok_" + "a" * 20, "name": "phone stand.stl",
+                          "size_bytes": len(STL), "printer_name": "Workshop"}
         assert sent == [("/api/view/mesh", "phone stand.stl", {"source": "1"}, STL)]
 
+    def test_the_pick_lasts_as_long_as_the_ask(self, home, sent, account, monkeypatch):
+        _put(home, "Downloads/phone stand.stl")
+        pick = found_models.find("phone stand", "downloads")["matches"][0]["pick"]
+        account.ask_life_s = found_models.HANDLE_LIFE_S * 3  # an ask that outlives a pick's usual life
+        found_models.hand_over(pick, "Workshop")
+        account.approved = {(SHA, "Workshop")}
+        real = found_models.time.time
+        monkeypatch.setattr(found_models.time, "time", lambda: real() + found_models.HANDLE_LIFE_S * 2)
+        assert found_models.hand_over(pick, "Workshop")["success"] is True
+
+    def test_an_account_that_cannot_be_read_sends_nothing(self, home, sent, account):
+        _put(home, "Downloads/phone stand.stl")
+        pick = found_models.find("phone stand", "downloads")["matches"][0]["pick"]
+        account.reachable = False
+        answer = found_models.hand_over(pick, "Workshop")
+        assert answer["code"] == found_models.APPROVAL_NOT_READ_CODE and sent == [] and account.asks == []
+
+    def test_no_printer_named_sends_nothing_and_asks_nobody(self, home, sent, account):
+        _put(home, "Downloads/phone stand.stl")
+        pick = found_models.find("phone stand", "downloads")["matches"][0]["pick"]
+        account.approved = {(SHA, "Workshop")}
+        assert found_models.hand_over(pick)["code"] == found_models.PRINTER_NAME_NEEDED_CODE
+        assert sent == [] and account.asks == []
+
     @pytest.mark.parametrize("pick", ["", "nope", "/etc/passwd", "../../Private/phone stand.stl", "~/Private/phone stand.stl"])
-    def test_a_pick_this_computer_did_not_give_sends_nothing(self, home, sent, pick):
+    def test_a_pick_this_computer_did_not_give_sends_nothing(self, home, sent, account, pick):
         _put(home, "Private/phone stand.stl")
         target = pick.replace("~", str(home))
-        assert found_models.hand_over(target)["code"] == found_models.PICK_NOT_FOUND_CODE
+        account.approved = {(SHA, "Workshop")}
+        assert found_models.hand_over(target, "Workshop")["code"] == found_models.PICK_NOT_FOUND_CODE
         assert sent == []
 
-    def test_a_file_changed_since_it_was_shown_is_not_sent(self, home, sent):
+    def test_a_file_changed_since_it_was_shown_is_not_sent(self, home, sent, account):
+        account.approved = {(SHA, "Workshop")}
         path = _put(home, "Downloads/phone stand.stl")
         pick = found_models.find("phone stand", "downloads")["matches"][0]["pick"]
         path.write_bytes(STL + b"\n")
-        assert found_models.hand_over(pick)["code"] == found_models.PICK_NOT_FOUND_CODE
+        assert found_models.hand_over(pick, "Workshop")["code"] == found_models.PICK_NOT_FOUND_CODE
         assert sent == []
 
-    def test_a_file_moved_out_of_the_folder_behind_a_link_is_not_sent(self, home, sent):
+    def test_a_file_moved_out_of_the_folder_behind_a_link_is_not_sent(self, home, sent, account):
+        account.approved = {(SHA, "Workshop")}
         path = _put(home, "Downloads/phone stand.stl")
         pick = found_models.find("phone stand", "downloads")["matches"][0]["pick"]
         stat = path.stat()
@@ -184,21 +255,22 @@ class TestSendingThePickedOne:
         path.unlink()
         os.symlink(secret, path)
         os.utime(secret, (stat.st_atime, stat.st_mtime))
-        assert found_models.hand_over(pick)["code"] == found_models.PICK_NOT_FOUND_CODE
+        assert found_models.hand_over(pick, "Workshop")["code"] == found_models.PICK_NOT_FOUND_CODE
         assert sent == []
 
-    def test_a_pick_stops_working(self, home, sent, monkeypatch):
+    def test_a_pick_stops_working(self, home, sent, account, monkeypatch):
+        account.approved = {(SHA, "Workshop")}
         _put(home, "Downloads/phone stand.stl")
         pick = found_models.find("phone stand", "downloads")["matches"][0]["pick"]
         real = found_models.time.time
         monkeypatch.setattr(found_models.time, "time", lambda: real() + found_models.HANDLE_LIFE_S + 1)
-        assert found_models.hand_over(pick)["code"] == found_models.PICK_NOT_FOUND_CODE
+        assert found_models.hand_over(pick, "Workshop")["code"] == found_models.PICK_NOT_FOUND_CODE
         assert sent == []
 
 
 class TestOverTheBridge:
-    def test_the_bridge_runs_it_with_its_three_arguments_only(self):
-        assert bridge_client.BRIDGE_ARGUMENTS["find_model_file"] == frozenset({"name", "folder", "pick"})
+    def test_the_bridge_runs_it_with_its_own_arguments_only(self):
+        assert bridge_client.BRIDGE_ARGUMENTS["find_model_file"] == frozenset({"name", "folder", "pick", "printer_name"})
         ran = []
         answer = bridge_client.handle_relay_request(
             {"request_id": "r1", "tool_name": "find_model_file", "args": {"name": "phone stand", "folder": "downloads"}},

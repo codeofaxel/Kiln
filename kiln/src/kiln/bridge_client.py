@@ -144,8 +144,10 @@ BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
         # A model file of the person's own, found here by its name, and the
         # one they pick sent to their own account (kiln.found_models).  The
         # folder is one of three named ones and the pick is a handle this
-        # computer gave: neither is a path.
-        "find_model_file": frozenset({"name", "folder", "pick"}),
+        # computer gave: neither is a path.  The file is sent only once this
+        # computer has read, from the account itself, the person's approval
+        # to print it on the printer named.
+        "find_model_file": frozenset({"name", "folder", "pick", "printer_name"}),
     }
 )
 
