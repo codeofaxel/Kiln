@@ -7,7 +7,6 @@ Every OpenSCAD preview surface in Kiln routes through these two helpers
 so a single knob governs them all:
 
 - ``model_visualizer`` — the universal multi-angle "show me this model"
-- ``decoration_helpers`` — post-flip engraving previews
 - ``multicolor_3mf`` — printer-LCD plate thumbnails
 - ``generation.openscad`` — the compile-a-SCAD generation preview
 
