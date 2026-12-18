@@ -45,12 +45,8 @@ from __future__ import annotations
 import logging
 import math
 import os
-import subprocess
 import tempfile
 from typing import Any
-
-from kiln.openscad_runner import run_openscad
-from kiln.preview_render import downscale_png, effective_supersample
 
 # Public surface — what callers (kiln-pro plugins, REST API, agents)
 # import.  Anything not listed here is internal helper and may move
@@ -69,123 +65,6 @@ __all__ = [
 ]
 
 _logger = logging.getLogger(__name__)
-
-
-def _resolve_openscad_binary() -> str | None:
-    """The OpenSCAD every make uses (:func:`kiln.openscad_setup.find_openscad`).
-
-    Looks only: this preview is a supplement, so it never sets OpenSCAD up.
-
-    :returns: Absolute path to the OpenSCAD binary, or ``None`` when
-        none will run (caller should skip rendering rather than fail).
-    """
-    from kiln.openscad_setup import OpenSCADNotFound, find_openscad
-
-    try:
-        return find_openscad().path
-    except OpenSCADNotFound:
-        return None
-
-
-def _render_post_flip_preview(
-    decorated_stl: str,
-    flip_axis: str,
-    output_dir: str,
-    *,
-    filename: str = "flip_preview.png",
-) -> str | None:
-    """Render a PNG showing what the user sees AFTER physically flipping
-    the decorated object along its natural flip axis.
-
-    This is the required verification preview for bottom-face
-    engravings, shown in the post-flip orientation.  Rendered through
-    OpenSCAD with Kiln's preview colors and a 3/4 camera, saved to
-    *output_dir* under *filename*.
-
-    :param decorated_stl: Path to the decorated STL (engine output).
-    :param flip_axis: ``"x"`` for an X-axis physical flip (natural
-        for wide-shallow objects) or ``"y"`` for Y-axis (natural for
-        tall-narrow objects).  Any other value renders the
-        unflipped 3/4 view as a defensive fallback.
-    :param output_dir: Directory to write the PNG into.  Created if
-        missing.
-    :param filename: Override the default ``flip_preview.png``
-        filename (e.g. when emitting per-line previews).
-    :returns: Absolute path to the PNG on success, or ``None`` when
-        OpenSCAD is unavailable / rendering fails.  Engine code path
-        treats ``None`` as "skip the preview but don't fail the
-        emboss" — the engraving STL is the load-bearing artifact;
-        the preview is the human-readable supplement.
-    """
-    if not os.path.isfile(decorated_stl):
-        _logger.debug(
-            "post-flip preview: decorated STL missing at %s; skipping",
-            decorated_stl,
-        )
-        return None
-
-    openscad = _resolve_openscad_binary()
-    if openscad is None:
-        _logger.debug(
-            "post-flip preview: no OpenSCAD binary found; skipping render "
-            "(caller proceeds without preview)"
-        )
-        return None
-
-    os.makedirs(output_dir, exist_ok=True)
-    png_path = os.path.join(output_dir, filename)
-    scad_path = os.path.join(output_dir, filename.replace(".png", ".scad"))
-
-    # Pre-rotate the imported STL by the user's natural physical flip, so the
-    # bottom face fills the canonical 3/4 view.
-    if flip_axis == "x":
-        flip_clause = "rotate([180, 0, 0])"
-    elif flip_axis == "y":
-        flip_clause = "rotate([0, 180, 0])"
-    else:
-        flip_clause = ""
-
-    escaped_stl = decorated_stl.replace("\\", "\\\\").replace('"', '\\"')
-    scad_body = f'color("#AAAAAA") {flip_clause} import("{escaped_stl}");\n'
-    with open(scad_path, "w", encoding="utf-8") as fh:
-        fh.write(scad_body)
-
-    # ``--autocenter --viewall`` frames the rotated STL whatever its bounding
-    # box.  Supersampled through the one knob every OpenSCAD preview shares.
-    ss = effective_supersample()
-    cmd = [
-        openscad,
-        "--preview",
-        "-o", png_path,
-        f"--imgsize={800 * ss},{600 * ss}",
-        "--colorscheme=DeepOcean",
-        "--autocenter",
-        "--viewall",
-        "--camera=0,0,0,55,0,25,200",
-        scad_path,
-    ]
-
-    try:
-        result = run_openscad(cmd, timeout=60, output_path=png_path)
-    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
-        _logger.debug("post-flip preview: render subprocess failed: %s", exc)
-        return None
-
-    if result.returncode != 0 or not os.path.isfile(png_path):
-        stderr_tail = (result.stderr or "").strip()[:200]
-        _logger.debug(
-            "post-flip preview: OpenSCAD exit=%d stderr=%s",
-            result.returncode, stderr_tail,
-        )
-        return None
-    if os.path.getsize(png_path) == 0:
-        _logger.debug("post-flip preview: empty PNG produced; treating as failed")
-        return None
-
-    if ss > 1:
-        downscale_png(png_path, 800, 600)
-
-    return png_path
 
 
 # FDM legibility floor: the smallest font size the helper accepts for a
@@ -962,7 +841,6 @@ def emboss_text_on_face(
     font_size_mm: float = 0.0,
     output_dir: str | None = None,
     output_stl: str | None = None,
-    emit_post_flip_preview: bool = True,
     collect_warnings: list[str] | None = None,
     face: dict[str, Any] | None = None,
 ) -> str:
@@ -1154,21 +1032,6 @@ def emboss_text_on_face(
             f"{compile_result.get('error', 'unknown error')}"
         )
 
-    # 5. Post-flip preview for bottom-face engravings, saved beside the STL.
-    # Best-effort: a render failure does not block the emboss.  Multi-line
-    # callers suppress it here and render once against the final STL.
-    is_bottom_face = face.get("normal", [0, 0, 1])[2] < -0.9
-    if emit_post_flip_preview and is_bottom_face and output_dir:
-        flip_decision = select_bottom_face_flip(
-            face_width_mm=face.get("width_mm", 0.0),
-            face_height_mm=face.get("height_mm", 0.0),
-        )
-        _render_post_flip_preview(
-            decorated_stl=output_stl,
-            flip_axis=flip_decision["flip_axis"],
-            output_dir=output_dir,
-        )
-
     return output_stl
 
 
@@ -1305,34 +1168,8 @@ def emboss_text_lines_on_face(
             output_stl=(
                 os.path.join(output_dir, f"line_{i}.stl") if output_dir else None
             ),
-            # Per-line preview off; one render below against the final STL.
-            emit_post_flip_preview=False,
             collect_warnings=collect_warnings,
             **kwargs,
         )
-
-    # Post-flip preview for bottom-face engravings, once against the final
-    # STL, so it shows the whole multi-line layout.
-    if face_name == "bottom" or (
-        face_name is None
-        and current != body_stl
-        and output_dir
-    ):
-        # Resolve the actual face dict if we auto-detected, so the
-        # aspect-ratio decision uses the real face's geometry.
-        from kiln.surface_intelligence import resolve_decoratable_face
-
-        resolved_face = resolve_decoratable_face(body_stl, face_name, auto="largest")
-        is_bottom_face = resolved_face.get("normal", [0, 0, 1])[2] < -0.9
-        if is_bottom_face and output_dir:
-            flip_decision = select_bottom_face_flip(
-                face_width_mm=resolved_face.get("width_mm", 0.0),
-                face_height_mm=resolved_face.get("height_mm", 0.0),
-            )
-            _render_post_flip_preview(
-                decorated_stl=current,
-                flip_axis=flip_decision["flip_axis"],
-                output_dir=output_dir,
-            )
 
     return current

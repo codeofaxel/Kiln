@@ -47,7 +47,13 @@ _CAMERA_ANGLES: dict[str, dict[str, Any]] = {
     for label, description in _VIEWS
 }
 
-_DEFAULT_RENDER_DIR = "/tmp/kiln_colored_renders"
+def _render_dir() -> str:
+    """Where a picture nobody named a place for is saved: a folder in this
+    request's own output folder (:func:`kiln.output_paths.kiln_output_dir`),
+    never one every caller shares."""
+    from kiln.output_paths import kiln_output_dir
+
+    return kiln_output_dir("kiln_colored_renders")
 
 
 # ---------------------------------------------------------------------------
@@ -341,7 +347,8 @@ def render_colored_mesh(
     anti-aliasing.
 
     :param triangles: List of ColoredTriangle from threemf_parser.
-    :param output_path: Where to write the PNG. Defaults to a temp file.
+    :param output_path: Where to write the PNG. Defaults to a new file of
+        its own in this request's output folder.
     :param width: Output image width in pixels.
     :param height: Output image height in pixels.
     :param elevation: Camera elevation in degrees (0 = horizon, 90 = top-down).
@@ -381,11 +388,7 @@ def render_colored_mesh(
 
     # Resolve output path
     if output_path is None:
-        os.makedirs(_DEFAULT_RENDER_DIR, mode=0o700, exist_ok=True)
-        fd, output_path = tempfile.mkstemp(
-            suffix=".png",
-            dir=_DEFAULT_RENDER_DIR,
-        )
+        fd, output_path = tempfile.mkstemp(suffix=".png", dir=_render_dir())
         os.close(fd)
 
     # Internal render size (supersampled)
@@ -771,7 +774,8 @@ def render_colored_mesh_multi_angle(
     isometric, front, right, top, bottom, back.
 
     :param triangles: List of ColoredTriangle from threemf_parser.
-    :param output_dir: Directory for output PNGs. Defaults to temp dir.
+    :param output_dir: Directory for output PNGs. Defaults to a new folder
+        of its own for this call, so two calls never write the same file.
     :param width: Output image width in pixels.
     :param height: Output image height in pixels.
     :param angles: List of angle names to render. Defaults to all presets.
@@ -795,7 +799,7 @@ def render_colored_mesh_multi_angle(
         )
 
     if output_dir is None:
-        output_dir = _DEFAULT_RENDER_DIR
+        output_dir = tempfile.mkdtemp(prefix="views_", dir=_render_dir())
     os.makedirs(output_dir, mode=0o700, exist_ok=True)
 
     # --- Adaptive background: detect mesh luminance once, apply to all

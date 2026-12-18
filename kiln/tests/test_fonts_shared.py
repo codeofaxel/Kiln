@@ -45,6 +45,7 @@ def no_faces(monkeypatch: pytest.MonkeyPatch) -> None:
     """A host with no installed font the resolver knows about."""
     monkeypatch.setattr(_fonts, "_CANDIDATES_REGULAR", ())
     monkeypatch.setattr(_fonts, "_CANDIDATES_BOLD", ())
+    monkeypatch.setattr(_fonts, "_CANDIDATES_TRUE_BOLD", ())
 
 
 @pytest.fixture()
@@ -337,6 +338,7 @@ def test_region_map_chrome_reads_the_shared_list(
     lettered = header_band("with-faces.png")
     monkeypatch.setattr(_fonts, "_CANDIDATES_REGULAR", ())
     monkeypatch.setattr(_fonts, "_CANDIDATES_BOLD", ())
+    monkeypatch.setattr(_fonts, "_CANDIDATES_TRUE_BOLD", ())
     fallback = header_band("no-faces.png")
 
     assert not np.array_equal(lettered, fallback), (
@@ -356,3 +358,32 @@ def test_region_map_still_renders_with_no_face(tmp_path, no_faces) -> None:
 
     assert result.path == str(out)
     assert out.stat().st_size > 0
+
+
+def test_text_asking_for_bold_gets_a_face_that_calls_itself_bold() -> None:
+    """load_font(bold=True) opens a real bold face where the host has one."""
+    if _fonts._true_bold(19) is None:
+        pytest.skip("host has no bold face")
+    name = _fonts.load_font(19, bold=True).getname()
+    assert "bold" in str(name[1]).lower(), name
+
+
+def test_the_calibrated_stamp_keeps_its_bold_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """find_font(bold=True), which the plate stamp is calibrated on, still
+    reads the older bold list first: a real bold elsewhere does not move it."""
+    first = _first_openable(_fonts._CANDIDATES_BOLD)
+    if first is None:
+        pytest.skip("host has no font from the bold list")
+    from PIL import ImageFont
+
+    expected = ImageFont.truetype(first, 19).getname()
+    assert _fonts.find_font(19, bold=True).getname() == expected
+
+
+def test_a_collection_face_that_is_not_bold_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An index that opens a regular face is not taken for bold."""
+    regular = _first_openable(_fonts._CANDIDATES_REGULAR)
+    if regular is None:
+        pytest.skip("host has no font from the regular list")
+    monkeypatch.setattr(_fonts, "_CANDIDATES_TRUE_BOLD", ((regular, 0),))
+    assert _fonts._true_bold(19) is None

@@ -40,7 +40,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from kiln import _fonts
 
@@ -1430,6 +1430,7 @@ def try_paint_stage_views(
     letterbox: bool = True,
     deadline: float | None = None,
     require_colors: bool = False,
+    face_colors: Any = None,
 ) -> list[dict] | None:
     """Paint every requested view in the stage look, or ``None``.
 
@@ -1444,6 +1445,12 @@ def try_paint_stage_views(
     *color* the caller asked for yields to them.  ``require_colors=True``
     declines when the payload carries none, for a caller that knows the
     part is painted.
+
+    ``face_colors`` is one sRGB ``(r, g, b)`` per triangle of the file, in
+    the file's order, for a caller that colors a part the file itself does
+    not (a mark drawn in a darker tone).  They are painted as the part's
+    own colors are; a list that does not match the part's triangles is not
+    used.
 
     ``plate=False`` omits the print bed (grid, ember cross, stamp, and the
     contact shadow baked into its texture) so the part floats on the bare
@@ -1491,10 +1498,13 @@ def try_paint_stage_views(
         # The stage decodes a part's own colors from sRGB bytes to linear
         # before three shades with them (the document's stageVertexColors),
         # on a white base.  The same decode here.
-        vertex_albedo = None
-        if colors is not None:
-            vertex_albedo = _srgb_to_linear(colors[:, :3].astype(_np.float64) / 255.0)
-        elif require_colors:
+        given = None
+        if colors is None and face_colors is not None:
+            given = _np.asarray(face_colors, dtype=_np.uint8).reshape(-1, 3)
+            if len(given) != len(f):
+                logger.debug("stage paint: %d face colors for %d triangles — not used", len(given), len(f))
+                given = None
+        if colors is None and given is None and require_colors:
             logger.debug("stage paint: %s carries no colors to paint — declining", file_path)
             return None
 
@@ -1504,6 +1514,15 @@ def try_paint_stage_views(
         if corner_normals is None:
             logger.debug("stage paint: %s is past the crease budget", file_path)
             return None
+        if given is not None:
+            # A color per triangle: each triangle gets corners of its own, in
+            # the same order, so the shading normals above still line up.
+            v = v[f].reshape(-1, 3)
+            f = _np.arange(len(v), dtype=_np.int64).reshape(-1, 3)
+            colors = _np.repeat(given, 3, axis=0)
+        vertex_albedo = None
+        if colors is not None:
+            vertex_albedo = _srgb_to_linear(colors[:, :3].astype(_np.float64) / 255.0)
 
         c, radius, lo, hi = _bounding_sphere(v)
         v = v - c  # center the bounding sphere at the orbit target
