@@ -4,7 +4,8 @@
 with its temperatures, bed and melt-rate limit, not only ``filament_type``
 and the density.  These tests check what the profile handed to the slicer
 says, what the response says and, where a slicer is installed, what the
-G-code does.  The resolver lives in :mod:`kiln.slicer_material`.
+G-code does.  The resolver lives in :mod:`kiln.slicer_material`.  A
+material's temperatures are its record's; every figure here is made up.
 """
 
 from __future__ import annotations
@@ -19,7 +20,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from kiln.design_intelligence import get_brand_filament_profile, get_material_profile
+from kiln._pro_material_properties_bridge import material_temperatures
+from kiln.design_intelligence import get_brand_filament_profile
 from kiln.slicer import MaterialNotPrintableError, SliceResult, SlicerInfo, slice_file
 from kiln.slicer_filament import ensure_profile_filament
 from kiln.slicer_material import (
@@ -106,11 +108,11 @@ class TestTheResolver:
         assert values["bed_temperature"] == values["first_layer_bed_temperature"] == str(tuned.bed)
         assert values["max_fan_speed"] == str(tuned.fan)
 
-    def test_without_a_printer_the_middle_of_the_materials_range(self):
-        thermal = get_material_profile("petg").thermal
+    def test_without_a_printer_the_middle_of_the_materials_range(self, material_records):
+        material_records("petg", print_temp_range_c=[222, 244], bed_temp_range_c=[66, 88])
         values = material_needs("PETG").values()
-        assert values["temperature"] == _middle(thermal["print_temp_range_c"])
-        assert values["bed_temperature"] == _middle(thermal["bed_temp_range_c"])
+        assert values["temperature"] == _middle([222, 244])
+        assert values["bed_temperature"] == _middle([66, 88])
 
     def test_a_product_uses_its_own_figures(self):
         product = get_brand_filament_profile("prusament_tpu_95a")
@@ -146,8 +148,9 @@ class TestTheResolver:
         assert needs.values()["bed_temperature"] == "60"
         assert all(n.held for n in needs.needs if n.concept in ("nozzle", "bed"))
 
-    def test_a_printer_that_cannot_melt_it_refuses(self):
-        # A synthetic all-metal printer rated to 250 C: below PEI's melt.
+    def test_a_printer_that_cannot_melt_it_refuses(self, material_records):
+        # A synthetic all-metal printer rated to 250 C: below PEI's made-up melt.
+        material_records("pei_1010", print_temp_range_c=[333, 444])
         needs = material_needs("pei_1010", printer_id="kilntest_small")
         assert needs.refusal is not None
         assert needs.refusal["code"] == "MATERIAL_EXCEEDS_HOTEND"
@@ -178,8 +181,11 @@ class TestTheSliceIsSetForTheMaterial:
         assert "TPU" in settings["note"]
         assert {c["setting"] for c in settings["changed"]} >= {"temperature", "bed_temperature"}
 
-    def test_the_profiles_own_material_keeps_the_profiles_tuning(self, tmp_path):
+    def test_the_profiles_own_material_keeps_the_profiles_tuning(self, tmp_path, material_records):
         bundled = get_slicer_profile("bambu_a1").settings
+        # Made up: a PLA range the profile's own temperatures sit inside.
+        nozzle, bed = int(float(bundled["temperature"])), int(float(bundled["bed_temperature"]))
+        material_records("pla", print_temp_range_c=[nozzle - 11, nozzle + 11], bed_temp_range_c=[bed - 11, bed + 11])
         for material in ("PLA", None):
             seen: dict[str, Any] = {}
             result = _run_prusa(_cube(tmp_path / "c.stl"), seen, profile=resolve_slicer_profile("bambu_a1"), material=material)
@@ -229,12 +235,14 @@ class TestTheSliceIsSetForTheMaterial:
         assert f"M109 S{ini['first_layer_temperature']}" in ini["start_gcode"]
         assert f"M190 S{ini['first_layer_bed_temperature']}" in ini["start_gcode"]
 
-    def test_every_default_slice_suits_the_material_it_says_it_is(self, tmp_path):
+    def test_every_default_slice_suits_the_material_it_says_it_is(self, tmp_path, material_records):
         """A slice that names no material says it is PLA, so its temperatures
         are PLA's, whatever the printer profile defaults to."""
-        thermal = get_material_profile(PROFILE_MATERIAL).thermal
-        lo, hi = thermal["print_temp_range_c"]
-        bed_lo, bed_hi = thermal["bed_temp_range_c"]
+        # Made up: wide enough for the synthetic printer rows' own PLA settings.
+        material_records(PROFILE_MATERIAL, print_temp_range_c=[111, 222], bed_temp_range_c=[33, 66])
+        temps = material_temperatures(PROFILE_MATERIAL)
+        lo, hi = temps.nozzle_range
+        bed_lo, bed_hi = temps.bed_range
         wrong: list[str] = []
         for pid in list_slicer_profiles():
             path, filament = ensure_profile_filament(resolve_slicer_profile(pid))
@@ -244,17 +252,18 @@ class TestTheSliceIsSetForTheMaterial:
                 wrong.append(f"{pid}: {nozzle:g}/{bed:g}")
         assert not wrong, wrong
 
-    def test_a_bare_slice_gets_the_materials_temperatures(self, tmp_path):
+    def test_a_bare_slice_gets_the_materials_temperatures(self, tmp_path, material_records):
         """No profile at all must not leave the slicer's own defaults: 200 °C
         and an unheated bed, whatever the material."""
+        material_records("petg", print_temp_range_c=[222, 244], bed_temp_range_c=[66, 88])
         seen: dict[str, Any] = {}
         _run_prusa(_cube(tmp_path / "c.stl"), seen, material="PETG")
-        thermal = get_material_profile("petg").thermal
         ini = _handed(seen)
-        assert ini["temperature"] == _middle(thermal["print_temp_range_c"])
-        assert ini["bed_temperature"] == _middle(thermal["bed_temp_range_c"])
+        assert ini["temperature"] == _middle([222, 244])
+        assert ini["bed_temperature"] == _middle([66, 88])
 
-    def test_a_material_the_printer_cannot_melt_is_refused_before_the_slicer_runs(self, tmp_path):
+    def test_a_material_the_printer_cannot_melt_is_refused_before_the_slicer_runs(self, tmp_path, material_records):
+        material_records("pei_1010", print_temp_range_c=[333, 444])
         seen: dict[str, Any] = {}
         with pytest.raises(MaterialNotPrintableError) as exc:
             _run_prusa(_cube(tmp_path / "c.stl"), seen, profile=resolve_slicer_profile("bambu_a1"), material="pei_1010")

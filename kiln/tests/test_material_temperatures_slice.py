@@ -1,7 +1,7 @@
 """A slice with no printing temperatures in hand prints at the slicer's own preset.
 
 When a material's printing temperatures are not in hand (here: no kiln-pro,
-nothing in the catalog, nothing kept, Kiln signed out) and the printer's own
+nothing kept, Kiln signed out) and the printer's own
 settings for it are not either, a slice made with Kiln's profile takes them
 from the installed slicer's own preset for that filament, read off this
 computer, and says so in its message.  When the slicer keeps no such preset,
@@ -33,7 +33,6 @@ _PRINTER = "bambu_a1"
 @pytest.fixture
 def absent(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "kiln_pro", None)
-    monkeypatch.setattr(bridge, "_catalog_stand_in", lambda profile: (None, None))
     monkeypatch.setattr(bridge, "KEEP_DIR", tmp_path / "material_properties")
     monkeypatch.setattr(
         bridge, "_served", lambda key, *, asked_by_user: (None, Miss("signed_out", "KILN_ACCOUNT_NOT_PAIRED")),
@@ -112,6 +111,30 @@ class TestTheSlicersOwnPreset:
         assert heat["nozzle"][0] == int(values["first_layer_temperature"])
         assert heat["bed"][0] == int(values["first_layer_bed_temperature"])
         assert "preset instead" not in result.message
+
+
+@pytest.mark.skipif(not _INSTALLED, reason="no slicer installed")
+@pytest.mark.parametrize("slicer_id", _INSTALLED)
+@pytest.mark.parametrize("material", ["PETG", "ABS", "TPU"])
+def test_another_plastic_never_prints_at_the_generic_profiles_figures(absent, tmp_path, slicer_id, material):
+    """With nothing in hand, a plastic other than the one the generic profile
+    is tuned for prints at its own preset, never at the profile's figures."""
+    from kiln.slicer import slice_file
+    from kiln.slicer_profiles import get_slicer_profile, resolve_slicer_profile
+
+    if _preset(slicer_id, material) is None:
+        pytest.skip(f"the slicer keeps no {material} preset for this printer")
+    tuned = get_slicer_profile("default").settings
+    tuned_nozzle = {int(tuned[k]) for k in ("temperature", "first_layer_temperature")}
+    tuned_bed = {int(tuned[k]) for k in ("bed_temperature", "first_layer_bed_temperature")}
+    result = slice_file(
+        _cube(tmp_path / "c.stl"), profile=resolve_slicer_profile(_PRINTER), material=material,
+        slicer_path=_SLICERS[slicer_id], output_dir=str(tmp_path / "out"),
+    )
+    heat = _heat(Path(result.output_path).read_text(errors="replace"))
+    assert heat["nozzle"] and heat["bed"]
+    assert not (set(heat["nozzle"]) <= tuned_nozzle and set(heat["bed"]) <= tuned_bed)
+    assert "preset instead" in result.message
 
 
 @pytest.mark.skipif("prusaslicer" not in _INSTALLED, reason="PrusaSlicer not installed")

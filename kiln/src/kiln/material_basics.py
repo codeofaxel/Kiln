@@ -1,6 +1,7 @@
 """What a material pick says when it has no pick: the plastics a printer can
-melt, read from the nozzle temperature table Kiln ships with, and one line
-saying why there is no pick and what fixes it.
+melt, judged by each plastic's own filament-change temperatures already in
+hand from its record, and one line saying why there is no pick and what fixes
+it.
 
 A door with no answer from Kiln's servers names these instead of picking
 one: a list a person can choose from, with no ranking and no judgement
@@ -15,7 +16,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from kiln.gcode import _MATERIAL_TEMPS
+from kiln.gcode import FILAMENT_CHANGE_MATERIALS
 
 logger = logging.getLogger(__name__)
 
@@ -32,24 +33,33 @@ __all__ = [
 
 
 def plastics_printer_can_melt(max_hotend_temp_c: float | None = None) -> list[str]:
-    """The plastics in the nozzle temperature table whose lowest printing
-    temperature the hotend reaches, in the table's order.
+    """The plastics in :data:`kiln.gcode.FILAMENT_CHANGE_MATERIALS` whose
+    lowest filament-change temperature the hotend reaches, in that order.
 
     With no hotend ceiling, or one that is not a number (too large to be
-    one included), or when the plastics' printing temperatures are not in
-    hand (:func:`hotend_narrowing_made`), every plastic in the table.
+    one included), or when the plastics' temperatures are not already in
+    hand (:func:`hotend_narrowing_made`), every plastic listed.  The list
+    asks for no plastic's record.
     """
-    names = list(_MATERIAL_TEMPS)
+    names = list(FILAMENT_CHANGE_MATERIALS)
     if not hotend_narrowing_made(max_hotend_temp_c):
         return names
     ceiling = float(max_hotend_temp_c)  # type: ignore[arg-type]
-    return [name for name in names if _MATERIAL_TEMPS[name][0] <= ceiling]
+    return [name for name in names if _lowest(name) <= ceiling]
+
+
+def _lowest(name: str) -> float:
+    """*name*'s lowest filament-change temperature (in hand: see :func:`hotend_narrowing_made`)."""
+    from kiln._pro_material_properties_bridge import kept_temperatures
+
+    return kept_temperatures(name, "filament_change_nozzle").filament_change_nozzle[0]  # type: ignore[index]
 
 
 def hotend_narrowing_made(max_hotend_temp_c: float | None) -> bool:
     """Whether :func:`plastics_printer_can_melt` narrows its list to the
-    hotend: a ceiling that is a number, and every plastic's printing
-    temperatures in hand (:func:`kiln._pro_material_properties_bridge.material_temperatures`)."""
+    hotend: a ceiling that is a number, and every plastic's filament-change
+    temperatures already in hand
+    (:func:`kiln._pro_material_properties_bridge.kept_temperatures`)."""
     if max_hotend_temp_c is None:
         return False
     try:
@@ -58,16 +68,16 @@ def hotend_narrowing_made(max_hotend_temp_c: float | None) -> bool:
         return False
     if ceiling != ceiling:  # NaN
         return False
-    from kiln._pro_material_properties_bridge import material_temperatures
+    from kiln._pro_material_properties_bridge import kept_temperatures
 
-    return not any(material_temperatures(name).missing for name in _MATERIAL_TEMPS)
+    return all(kept_temperatures(name, "filament_change_nozzle").in_hand for name in FILAMENT_CHANGE_MATERIALS)
 
 
 @dataclass(frozen=True)
 class BasicList:
     """What a basic answer lists, and the line it says about the list.
 
-    ``plastics`` are unranked, in the nozzle table's order.  ``rules_line``
+    ``plastics`` are unranked, in :data:`kiln.gcode.FILAMENT_CHANGE_MATERIALS`'s order.  ``rules_line``
     names the plastics Kiln's public rules for this part left out (and any
     still listed that they allow only with conditions), or is ``""`` when
     they left none out."""
@@ -162,11 +172,12 @@ def requirement_floor(use_text: Any, names: list[str]) -> tuple[list[str], str]:
 
 
 def _plastic_name(key: str) -> str:
-    """How a rule's material key is said: as the nozzle temperature table
-    spells it when the table has it, else the key written as a name."""
+    """How a rule's material key is said: as
+    :data:`kiln.gcode.FILAMENT_CHANGE_MATERIALS` spells it when it lists it,
+    else the key written as a name."""
     from kiln.catalog_keys import resolve_material_key
 
-    for name in _MATERIAL_TEMPS:
+    for name in FILAMENT_CHANGE_MATERIALS:
         if resolve_material_key(name, [key]) is not None:
             return name
     return key.upper().replace("_", "-")

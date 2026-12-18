@@ -442,8 +442,8 @@ def _normalize(material: str) -> str:
 # the hardware each needs is Kiln's check (kiln-pro, https://kiln3d.com),
 # asked through :mod:`kiln._pro_material_pairing_bridge`.  Every install keeps two
 # things so the composer still works with no answer from Kiln's servers: the
-# pairs that must never share a print, refused as always, and what the nozzle
-# temperature table alone shows about any other pair.
+# pairs that must never share a print, refused as always, and what the
+# materials' own filament-change temperatures alone show about any other pair.
 
 #: Pairs that must never share one print, refused with or without an answer
 #: from Kiln's servers.  Each value is the check's own entry for that pair.
@@ -451,8 +451,8 @@ _REFUSED_PAIRS: dict[frozenset, dict[str, Any]] = {
     frozenset({"PLA", "ABS"}): {
         "level": "incompatible",
         "purge_volume_mm3": 0,
-        "warning": "INCOMPATIBLE: PLA (200 °C) and ABS (230 °C+) have a ~30 °C temperature gap. "
-                   "Printing both at the same temp will either under-extrude ABS or "
+        "warning": "INCOMPATIBLE: ABS needs far more heat than PLA survives, so the two can't share "
+                   "one nozzle temperature. Printing both at the same temp will either under-extrude ABS or "
                    "thermally degrade PLA. High clog and print failure risk.",
         "mitigations": [
             "Do not pair PLA and ABS in the same print.",
@@ -462,8 +462,8 @@ _REFUSED_PAIRS: dict[frozenset, dict[str, Any]] = {
     frozenset({"PLA", "ASA"}): {
         "level": "incompatible",
         "purge_volume_mm3": 0,
-        "warning": "INCOMPATIBLE: PLA (200 °C) and ASA (240–260 °C) have a ~50 °C temperature gap. "
-                   "Extreme clog risk. Do not attempt.",
+        "warning": "INCOMPATIBLE: ASA needs far more heat than PLA survives, so the two can't share "
+                   "one nozzle temperature. Extreme clog risk. Do not attempt.",
         "mitigations": [
             "Do not pair PLA and ASA.",
         ],
@@ -471,8 +471,8 @@ _REFUSED_PAIRS: dict[frozenset, dict[str, Any]] = {
     frozenset({"PLA", "NYLON"}): {
         "level": "incompatible",
         "purge_volume_mm3": 0,
-        "warning": "INCOMPATIBLE: PLA (200 °C) and Nylon (250–270 °C) are thermally incompatible. "
-                   "Nylon will not extrude properly at PLA temps.",
+        "warning": "INCOMPATIBLE: Nylon needs far more heat than PLA survives, so the two are thermally "
+                   "incompatible. Nylon will not extrude properly at PLA temps.",
         "mitigations": [
             "Do not pair PLA and Nylon in the same print.",
         ],
@@ -480,15 +480,15 @@ _REFUSED_PAIRS: dict[frozenset, dict[str, Any]] = {
     frozenset({"PLA", "PC"}): {
         "level": "incompatible",
         "purge_volume_mm3": 0,
-        "warning": "INCOMPATIBLE: PC requires 260–300 °C. PLA degrades above 230 °C. "
-                   "Cannot share a temperature setting.",
+        "warning": "INCOMPATIBLE: PC needs far more heat than PLA survives: PLA degrades long before PC "
+                   "flows. Cannot share a temperature setting.",
         "mitigations": ["Do not pair PLA and PC."],
     },
     frozenset({"ABS", "TPU"}): {
         "level": "incompatible",
         "purge_volume_mm3": 0,
-        "warning": "INCOMPATIBLE: ABS (230 °C) and TPU (220 °C) temps overlap but "
-                   "ABS requires enclosure / high bed temp that will deform TPU sections.",
+        "warning": "INCOMPATIBLE: ABS and TPU can share a nozzle temperature, but ABS needs an "
+                   "enclosure and a hot bed that will deform TPU sections.",
         "mitigations": ["Do not pair ABS and TPU."],
     },
 }
@@ -503,26 +503,39 @@ _COLOR_CHANGE_PURGE_MM3 = 280
 
 
 def nozzle_range(material: str) -> tuple[str, float, float] | None:
-    """``(name, nozzle_min, nozzle_max)`` from the nozzle table every install
-    carries (:data:`kiln.gcode._MATERIAL_TEMPS`), for a spelling of one of its
-    materials (:func:`kiln.catalog_keys.same_material_spelling`); never a
-    family, so a filled, blended or brand-named material has no range here."""
+    """``(name, nozzle_min, nozzle_max)``: the filament-change temperatures
+    of one of :data:`kiln.gcode.FILAMENT_CHANGE_MATERIALS`, for a spelling of
+    it (:func:`kiln.catalog_keys.same_material_spelling`), from its record;
+    never a family, so a filled, blended or brand-named material has no
+    range here, and none while the record is not in hand."""
+    from kiln._pro_material_properties_bridge import listed_temperatures
     from kiln.catalog_keys import same_material_spelling
-    from kiln.gcode import _MATERIAL_TEMPS
+    from kiln.gcode import FILAMENT_CHANGE_MATERIALS
 
-    for name, (low, high, _bed_low, _bed_high) in _MATERIAL_TEMPS.items():
+    for name in FILAMENT_CHANGE_MATERIALS:
         if same_material_spelling(material, name):
-            return None if _temperatures_missing(name) else (name, low, high)
+            temps = listed_temperatures(name, "filament_change_nozzle")
+            if temps.missing or temps.filament_change_nozzle is None:
+                return None
+            low, high = temps.filament_change_nozzle
+            return name, low, high
     return None
 
 
 def _temperatures_missing(material: str) -> str:
-    """Why *material*'s printing temperatures are not in hand, as a clause,
-    or ``""`` when they are (:func:`kiln._pro_material_properties_bridge.material_temperatures`)."""
-    from kiln._pro_material_properties_bridge import material_temperatures
+    """Why *material*'s temperatures are not in hand, as a clause, or ``""``
+    when they are (:func:`kiln._pro_material_properties_bridge.material_temperatures`,
+    or :func:`~kiln._pro_material_properties_bridge.listed_temperatures` for
+    one of :data:`kiln.gcode.FILAMENT_CHANGE_MATERIALS`)."""
+    from kiln._pro_material_properties_bridge import listed_temperatures, material_temperatures
+    from kiln.catalog_keys import same_material_spelling
+    from kiln.gcode import FILAMENT_CHANGE_MATERIALS
     from kiln.served_answer import clause, free_account_note
 
-    temps = material_temperatures(material)
+    listed = next((n for n in FILAMENT_CHANGE_MATERIALS if same_material_spelling(material, n)), None)
+    temps = (
+        listed_temperatures(listed, "filament_change_nozzle") if listed else material_temperatures(material)
+    )
     if not temps.missing or temps.miss is None:
         return ""
     return clause(

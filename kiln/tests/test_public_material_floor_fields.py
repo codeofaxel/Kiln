@@ -1,9 +1,11 @@
 """The public materials file carries only the fields its ledger names.
 
-``scripts/public_data_allowed.yaml`` names the materials file's fields leaf
-by leaf (``thermal.print_temp_range_c``); every field a material row carries
-must be one of them, so a field added to the file fails here until someone
-decides it belongs in the public floor.
+``scripts/public_material_tables.yaml`` names the materials file's fields
+leaf by leaf (``thermal.warping_tendency``) on the file's keep row; every
+field a material row carries must be one of them, so a field added to the
+file fails here until someone decides it belongs in the public floor.  No
+temperature is one of them: a material's temperatures are its record's,
+served.
 """
 from __future__ import annotations
 
@@ -15,7 +17,8 @@ import yaml
 
 _ROOT = Path(__file__).resolve().parents[2]
 MATERIALS = _ROOT / "kiln" / "src" / "kiln" / "data" / "design_knowledge" / "materials.json"
-LEDGER = _ROOT / "scripts" / "public_data_allowed.yaml"
+LEDGER = _ROOT / "scripts" / "public_material_tables.yaml"
+KEEP_ROW = "data/design_knowledge/materials.json::(top)"
 
 #: The roster block: profile ids, each with a brand and a product name.
 ROSTER_FIELD = "brand_profiles"
@@ -27,7 +30,7 @@ def allowed() -> set[str]:
     if not LEDGER.is_file():
         pytest.skip("the data ledger is not in this checkout")
     ledger = yaml.safe_load(LEDGER.read_text(encoding="utf-8"))
-    return set(ledger["files"]["design_knowledge/materials.json"]["fields"])
+    return set(ledger["keep"][KEEP_ROW]["fields"])
 
 
 def _leaves(row: dict, allowed: set[str]) -> set[str]:
@@ -63,3 +66,12 @@ def test_the_brand_roster_carries_names_only():
             continue
         for profile, names in (row.get(ROSTER_FIELD) or {}).items():
             assert set(names) <= ROSTER_LEAVES, f"{key}.{ROSTER_FIELD}.{profile} carries {sorted(names)}"
+
+
+def test_the_ledger_names_no_temperature(allowed: set[str]):
+    """The floor states no per-material temperature; the record carries them."""
+    from kiln._pro_material_properties_bridge import BED_FIELD, FIGURE_FIELDS, NOZZLE_FIELD
+
+    served = {NOZZLE_FIELD, BED_FIELD, *FIGURE_FIELDS.values()}
+    named = {leaf.split(".", 1)[-1] for leaf in allowed}
+    assert not served & named, f"the public floor names a served temperature: {sorted(served & named)}"

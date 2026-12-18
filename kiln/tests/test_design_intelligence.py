@@ -384,7 +384,6 @@ class TestPerCallerEntitlement:
         # Thermal ceilings, food-contact status and process limits specifically.
         pla = get_material_profile("pla")
         assert pla is not None
-        assert pla.thermal["print_temp_range_c"] == public["pla"]["thermal"]["print_temp_range_c"]
         assert pla.thermal["warping_tendency"] == public["pla"]["thermal"]["warping_tendency"]
         assert pla.chemical["food_safe"] == "conditional"
         from kiln.material_limits import limits_for
@@ -432,7 +431,7 @@ class TestPerCallerEntitlement:
         import json
 
         public_pla = json.loads((di._DATA_DIR / "materials.json").read_text(encoding="utf-8"))["pla"]
-        assert profile.thermal["print_temp_range_c"] == public_pla["thermal"]["print_temp_range_c"]
+        assert profile.thermal == public_pla["thermal"]
         assert "pla" in {p.material_id for p in list_material_profiles()}
         assert unestablished_caution("materials", "Nobody checked.").startswith(
             "Nobody checked."
@@ -456,7 +455,8 @@ class TestMaterialProfiles:
     def test_get_petg(self):
         p = get_material_profile("petg")
         assert p is not None
-        assert p.thermal["print_temp_range_c"] == [220, 250]
+        # Its printing temperatures are its record's, never the catalog's.
+        assert "print_temp_range_c" not in p.thermal and "bed_temp_range_c" not in p.thermal
 
     @requires_engineering_overlay
     def test_get_nylon(self):

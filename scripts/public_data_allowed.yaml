@@ -111,28 +111,6 @@ files:
   # ---- Tables of verified records (the second shape, judged from 2026-10-16):
   # no maker in a key, no sentence in a row, and still the year's work.
 
-  design_knowledge/materials.json:
-    classification: safety_floor
-    fields: [display_name, category,
-             thermal.print_temp_range_c, thermal.bed_temp_range_c,
-             thermal.requires_heated_chamber, thermal.warping_tendency,
-             slicing.max_volumetric_speed_mm3s,
-             chemical.food_safe, chemical.ventilation_required,
-             chemical.handling_warning, chemical.flame_rating_note,
-             brand_profiles]
-    why: >-
-      Each material's floor, named leaf by leaf so a new field fails: print
-      and bed ranges, whether it needs a heated chamber, warping, the
-      volumetric ceiling, and the food, ventilation, fume and flame words,
-      because every slice and pre-print check, the food-contact refusal and
-      a signed-out lookup read them offline.  A material's fuller record is
-      served one material at a time (kiln._pro_material_properties_bridge);
-      a plastic's design limits are the general figures in
-      kiln/generic_limits.py or served per query (kiln.material_limits).
-      brand_profiles is a roster (brand and product name per profile id); a
-      brand's own tune is the family's catalog record in kiln-pro, served
-      one material at a time through kiln._pro_material_bridge.
-
   design_knowledge/material_troubleshooting.json:
     classification: safety_floor
     fields: [storage_requirements]

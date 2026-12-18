@@ -25,8 +25,6 @@ class TestMaterialProfile:
         assert mp.density_g_per_cm3 == 1.24
         assert mp.cost_per_kg_usd == 25.0
         assert mp.filament_diameter_mm == 1.75
-        assert mp.tool_temp_default == 200.0
-        assert mp.bed_temp_default == 60.0
 
     def test_creation_custom_values(self):
         mp = MaterialProfile(
@@ -34,12 +32,13 @@ class TestMaterialProfile:
             density_g_per_cm3=1.5,
             cost_per_kg_usd=50.0,
             filament_diameter_mm=2.85,
-            tool_temp_default=300.0,
-            bed_temp_default=120.0,
         )
         assert mp.filament_diameter_mm == 2.85
-        assert mp.tool_temp_default == 300.0
-        assert mp.bed_temp_default == 120.0
+
+    def test_a_profile_carries_no_temperature(self):
+        mp = MaterialProfile(name="PLA", density_g_per_cm3=1.24, cost_per_kg_usd=25.0)
+        assert not [name for name in mp.to_dict() if "temp" in name]
+        assert not [name for row in BUILTIN_MATERIALS.values() for name in row.to_dict() if "temp" in name]
 
     def test_to_dict(self):
         mp = MaterialProfile(name="PLA", density_g_per_cm3=1.24, cost_per_kg_usd=25.0)
@@ -49,8 +48,7 @@ class TestMaterialProfile:
         assert d["density_g_per_cm3"] == 1.24
         assert d["cost_per_kg_usd"] == 25.0
         assert d["filament_diameter_mm"] == 1.75
-        assert "tool_temp_default" in d
-        assert "bed_temp_default" in d
+        assert set(d) == {"name", "density_g_per_cm3", "cost_per_kg_usd", "filament_diameter_mm"}
 
 
 # -----------------------------------------------------------------------

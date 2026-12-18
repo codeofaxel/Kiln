@@ -3488,17 +3488,26 @@ class PrinterAdapter(ABC):
         self, material: str | None, slot: int | None
     ) -> tuple[float, float, str] | None:
         """``(nozzle_min, nozzle_max, source)`` for the filament in play."""
-        if not material or self._material_temps_missing(material) is not None:
+        temps = self._filament_change_temps(material)
+        if temps is None or temps.missing or temps.filament_change_nozzle is None:
             return None
-        try:
-            from kiln.gcode import _MATERIAL_TEMPS
-        except ImportError:  # pragma: no cover
+        lo, hi = temps.filament_change_nozzle
+        return float(lo), float(hi), "Kiln's material table"
+
+    def _filament_change_temps(self, material: str | None) -> Any:
+        """The record's filament-change temperatures for *material*, when it
+        is one of :data:`kiln.gcode.FILAMENT_CHANGE_MATERIALS` by name, else ``None``."""
+        if not material:
             return None
+        from kiln.gcode import FILAMENT_CHANGE_MATERIALS
+
         key = material.strip().upper()
-        for name, (lo, hi, _b_lo, _b_hi) in _MATERIAL_TEMPS.items():
-            if name.upper() == key:
-                return float(lo), float(hi), "Kiln's material table"
-        return None
+        name = next((n for n in FILAMENT_CHANGE_MATERIALS if n.upper() == key), None)
+        if name is None:
+            return None
+        from kiln._pro_material_properties_bridge import listed_temperatures
+
+        return listed_temperatures(name, "filament_change_nozzle")
 
     def _material_temps_missing(self, material: str | None) -> Any:
         """The material's temperatures when Kiln knows it and they are not in hand, else ``None``."""
@@ -3506,7 +3515,7 @@ class PrinterAdapter(ABC):
             return None
         from kiln._pro_material_properties_bridge import material_temperatures
 
-        temps = material_temperatures(material)
+        temps = self._filament_change_temps(material) or material_temperatures(material)
         return temps if temps.missing else None
 
     def _temps_missing_said(self, temps: Any, material: str, action: str, what: str) -> str:

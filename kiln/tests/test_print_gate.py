@@ -1,7 +1,7 @@
 """Tests for the pre-print impossibility gate (kiln.printers.print_gate).
 
-These exercise the REAL bed_fit validators and design_intelligence temp data
-(no mocks) so a regression in the deterministic block/soft-pass behavior is
+These exercise the REAL bed_fit validators and each material's record (made
+up here) so a regression in the deterministic block/soft-pass behavior is
 caught.  Geometry is built with trimesh boxes — fast, no slicer/OpenSCAD.
 """
 from __future__ import annotations
@@ -41,6 +41,12 @@ def _clear_overrides():
     pg._oversize_grants.clear()
     yield
     pg._oversize_grants.clear()
+
+
+@pytest.fixture(autouse=True)
+def _a_hot_material(material_records):
+    """Polycarbonate's made-up range sits above every synthetic hotend here."""
+    material_records("polycarbonate", print_temp_range_c=[333, 444])
 
 
 class TestFitVerdict:
@@ -90,7 +96,7 @@ class TestNeverFalseBlocks:
 
 class TestTempCeiling:
     def test_too_hot_material_blocked(self, small):
-        # polycarbonate needs >=270C; the synthetic lined row's hotend maxes at 260C
+        # polycarbonate's made-up range starts above the synthetic lined row's hotend
         r = G(small, "kilntest_ptfe", material_id="polycarbonate")
         assert r["blocked"] is True
         assert r["code"] == "MATERIAL_EXCEEDS_HOTEND"
@@ -217,13 +223,13 @@ class TestSwarmFixes:
         blocked = pg.run_adapter_gate(a, small, {"material": "POLYCARBONATE "})
         assert blocked is not None and blocked["code"] == "MATERIAL_EXCEEDS_HOTEND"
 
-    def test_temp_verdict_handles_zero_and_equality(self, monkeypatch):
+    def test_temp_verdict_handles_zero_and_equality(self, monkeypatch, material_records):
         # Two regressions in one: (a) a [0, X] range must NOT be dropped by a
         # falsy check, and (b) min == max must PASS (printer can just reach it),
         # never false-block.
         class _Mat:
-            def __init__(self, lo, hi):
-                self.thermal = {"print_temp_range_c": [lo, hi]}
+            material_id = "x"
+            thermal: dict = {}
 
         class _Printer:
             def __init__(self, mx):
@@ -233,15 +239,16 @@ class TestSwarmFixes:
 
         # min == max -> reachable -> NOT blocked (strict ">")
         monkeypatch.setattr(di, "get_printer_design_profile", lambda pid: _Printer(260))
-        monkeypatch.setattr(di, "get_material_profile", lambda mid: _Mat(260, 310))
+        monkeypatch.setattr(di, "get_material_profile", lambda mid: _Mat())
+        material_records("x", print_temp_range_c=[260, 310])
         assert pg._temp_verdict("kilntest_ptfe", "x")[0] is False  # 260 > 260 is False
 
         # strictly above -> blocked
-        monkeypatch.setattr(di, "get_material_profile", lambda mid: _Mat(270, 310))
+        material_records("x", print_temp_range_c=[270, 310])
         assert pg._temp_verdict("kilntest_ptfe", "x")[0] is True
 
         # zero min survives extraction (and 0 < 260 -> not blocked)
-        monkeypatch.setattr(di, "get_material_profile", lambda mid: _Mat(0, 300))
+        material_records("x", print_temp_range_c=[0, 300])
         assert pg._temp_verdict("kilntest_ptfe", "x")[0] is False
 
 

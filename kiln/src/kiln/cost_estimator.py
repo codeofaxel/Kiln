@@ -41,8 +41,6 @@ class MaterialProfile:
     density_g_per_cm3: float
     cost_per_kg_usd: float
     filament_diameter_mm: float = 1.75
-    tool_temp_default: float = 200.0
-    bed_temp_default: float = 60.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -54,99 +52,71 @@ BUILTIN_MATERIALS: dict[str, MaterialProfile] = {
         name="PLA",
         density_g_per_cm3=1.24,
         cost_per_kg_usd=25.0,
-        tool_temp_default=210.0,
-        bed_temp_default=60.0,
     ),
     "PETG": MaterialProfile(
         name="PETG",
         density_g_per_cm3=1.27,
         cost_per_kg_usd=30.0,
-        tool_temp_default=240.0,
-        bed_temp_default=80.0,
     ),
     "ABS": MaterialProfile(
         name="ABS",
         density_g_per_cm3=1.04,
         cost_per_kg_usd=22.0,
-        tool_temp_default=245.0,
-        bed_temp_default=100.0,
     ),
     "TPU": MaterialProfile(
         name="TPU",
         density_g_per_cm3=1.21,
         cost_per_kg_usd=35.0,
-        tool_temp_default=230.0,
-        bed_temp_default=50.0,
     ),
     "ASA": MaterialProfile(
         name="ASA",
         density_g_per_cm3=1.07,
         cost_per_kg_usd=28.0,
-        tool_temp_default=250.0,
-        bed_temp_default=100.0,
     ),
     "NYLON": MaterialProfile(
         name="NYLON",
         density_g_per_cm3=1.14,
         cost_per_kg_usd=40.0,
-        tool_temp_default=260.0,
-        bed_temp_default=70.0,
     ),
     "PC": MaterialProfile(
         name="PC",
         density_g_per_cm3=1.20,
         cost_per_kg_usd=45.0,
-        tool_temp_default=270.0,
-        bed_temp_default=110.0,
     ),
     "PLA+": MaterialProfile(
         name="PLA+",
         density_g_per_cm3=1.24,
         cost_per_kg_usd=28.0,
-        tool_temp_default=215.0,
-        bed_temp_default=60.0,
     ),
     "CF-PLA": MaterialProfile(
         name="CF-PLA",
         density_g_per_cm3=1.30,
         cost_per_kg_usd=45.0,
-        tool_temp_default=220.0,
-        bed_temp_default=60.0,
     ),
     "SILK-PLA": MaterialProfile(
         name="SILK-PLA",
         density_g_per_cm3=1.24,
         cost_per_kg_usd=30.0,
-        tool_temp_default=215.0,
-        bed_temp_default=60.0,
     ),
     "HIPS": MaterialProfile(
         name="HIPS",
         density_g_per_cm3=1.04,
         cost_per_kg_usd=22.0,
-        tool_temp_default=240.0,
-        bed_temp_default=100.0,
     ),
     "PVA": MaterialProfile(
         name="PVA",
         density_g_per_cm3=1.23,
         cost_per_kg_usd=60.0,
-        tool_temp_default=200.0,
-        bed_temp_default=45.0,
     ),
     "PP": MaterialProfile(
         name="PP",
         density_g_per_cm3=0.90,
         cost_per_kg_usd=35.0,
-        tool_temp_default=240.0,
-        bed_temp_default=85.0,
     ),
     "PEEK": MaterialProfile(
         name="PEEK",
         density_g_per_cm3=1.30,
         cost_per_kg_usd=300.0,
-        tool_temp_default=400.0,
-        bed_temp_default=120.0,
     ),
 }
 

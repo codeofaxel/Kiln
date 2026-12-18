@@ -53,8 +53,9 @@ def _forget() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _plain_install(monkeypatch):
-    """No kiln-pro on this machine, whatever the test runner has on its path."""
+def _plain_install(monkeypatch, real_material_properties_door):
+    """No kiln-pro on this machine, whatever the test runner has on its path,
+    and the record asked through the served door the test stands in."""
     monkeypatch.setitem(sys.modules, "kiln_pro", None)
     _forget()
     yield

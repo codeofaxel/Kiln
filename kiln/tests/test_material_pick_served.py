@@ -77,6 +77,11 @@ def _plan(monkeypatch, plan: str) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _record_asked_through_the_served_door(real_material_properties_door):
+    """The picked material's record is asked through the door these tests stand in."""
+
+
 #: The picked material's fuller record, asked once per pick: answered
 #: "signed out" unless a test names the wire.
 _PROPERTIES_WIRE = "material_properties"
@@ -100,6 +105,24 @@ def _servers(monkeypatch, replies: dict[str, Any]) -> list[tuple[str, dict]]:
     monkeypatch.setattr(srv, "_pro_api_call", served)
     properties.forget()
     return asked
+
+
+def _pick_asks(asked: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    """The pick's own asks, without the one record ask a pick makes for the
+    material it picked."""
+    return [(tool, kwargs) for tool, kwargs in asked if tool != _PROPERTIES_WIRE]
+
+
+def _made_up_records(hot: str = "polycarbonate"):
+    """The record door's answer: made-up filament-change temperatures, *hot*'s
+    above a 200 C hotend and every other plastic's below it."""
+
+    def answer(material: str = "", **_kw):
+        low = 222.0 if material == hot else 111.0
+        record = {"thermal": {"filament_change_nozzle_range_c": [low, 288.0]}, "chemical": {}, "bonding": {}}
+        return {"success": True, "material": material, "record": record}
+
+    return answer
 
 
 def _door():
@@ -298,12 +321,14 @@ class TestAMissPicksNothing:
     @pytest.mark.usefixtures("free_caller")
     def test_signed_out_says_sign_in_and_kiln_picks(self):
         """No sign-in on this install: the real served door refuses before any
-        network call, and the reply is the basic list."""
+        network call, and the reply is the basic list.  The plastics' own
+        temperatures are not in hand either, so the list is not narrowed to the
+        hotend and says so."""
         out = _door()("kids toy", max_hotend_temp_c=230)
         assert out["basic"] is True and out["success"] is True and out["why"] == "signed_out"
         assert out["message"] == (
             "Kiln did not pick a plastic for this part. Kiln can't pick one right now because "
-            "Kiln is signed out, so it lists the plastics this printer can melt instead. Sign in "
+            "Kiln is signed out, so it lists common plastics instead. Sign in "
             "and Kiln picks the plastic for this part (a free account is enough)."
         )
         # A toy for kids: the public rule for impact-resistant parts leaves out PLA.
@@ -350,8 +375,13 @@ class TestAMissPicksNothing:
         assert out["plastics"] == plastics_printer_can_melt(None)
 
     def test_the_plastics_are_the_ones_the_hotend_melts(self, monkeypatch):
+        from kiln._pro_material_properties_bridge import listed_temperatures
+        from kiln.gcode import FILAMENT_CHANGE_MATERIALS
+
         _plan(monkeypatch, "free")
-        _servers(monkeypatch, {bridge.FLOOR_WIRE_TOOL: _offline})
+        _servers(monkeypatch, {bridge.FLOOR_WIRE_TOOL: _offline, _PROPERTIES_WIRE: _made_up_records()})
+        for name in FILAMENT_CHANGE_MATERIALS:  # each looked up once, one material at a time
+            listed_temperatures(name, "filament_change_nozzle")
         low = _door()("cable clip", max_hotend_temp_c=200)["plastics"]
         assert low == plastics_printer_can_melt(200) and "PC" not in low and "PLA" in low
 
@@ -361,7 +391,7 @@ class TestAMissPicksNothing:
         for _ in range(3):
             out = _door()("cable clip")
             assert out["basic"] is True and out["why"] == "unanswered"
-        assert len(asked) == 1
+        assert len(_pick_asks(asked)) == 1
 
     def test_a_miss_said_again_says_when_kiln_asks_again(self, monkeypatch):
         """While the servers are left alone, the miss is said in the past
@@ -376,7 +406,7 @@ class TestAMissPicksNothing:
         assert "Kiln's material pick didn't answer when last asked, so" in again["message"]
         assert again["message"].endswith("Wait about 5 minutes and ask again for Kiln's pick for this part.")
         assert 290 <= again["retry_after_s"] <= 300 and again["retryable"] is True
-        assert len(asked) == 1
+        assert len(_pick_asks(asked)) == 1
         monkeypatch.setattr(bridge, "_service_down_until", 0.0)
         _servers(monkeypatch, {bridge.FLOOR_WIRE_TOOL: _ok(_FLOOR_PICK)})
         assert _door()("cable clip")["material"]["material_id"] == "petg"
@@ -396,7 +426,7 @@ class TestAMissPicksNothing:
         _plan(monkeypatch, "pro")
         asked = _servers(monkeypatch, {bridge.WIRE_TOOL: _offline, bridge.FLOOR_WIRE_TOOL: _ok(_FLOOR_PICK)})
         out = _door()("cable clip")
-        assert out["basic"] is True and [tool for tool, _ in asked] == [bridge.WIRE_TOOL]
+        assert out["basic"] is True and [tool for tool, _ in _pick_asks(asked)] == [bridge.WIRE_TOOL]
 
     def test_a_call_the_servers_already_missed_is_not_asked_again(self, monkeypatch):
         """The tool ran here because Kiln's servers missed the call already
@@ -408,7 +438,7 @@ class TestAMissPicksNothing:
         asked = _servers(monkeypatch, {bridge.FLOOR_WIRE_TOOL: _ok(_FLOOR_PICK)})
         with served_public.here_after(Miss("offline", code="SERVER_UNREACHABLE")):
             out = _door()("cable clip")
-        assert asked == [] and out["basic"] is True and out["why"] == "offline"
+        assert _pick_asks(asked) == [] and out["basic"] is True and out["why"] == "offline"
 
     def test_a_pick_this_computer_cannot_read_is_a_miss(self, monkeypatch):
         _plan(monkeypatch, "free")
@@ -659,7 +689,7 @@ class TestOneAskPerPart:
         _plan(monkeypatch, plan)
         asked = _servers(monkeypatch, {bridge.WIRE_TOOL: _ok(_KILN_PRO_PICK), bridge.FLOOR_WIRE_TOOL: _ok(_FLOOR_PICK)})
         out = _door()("shelf " * 400, max_hotend_temp_c=250)
-        assert asked == [] and out["basic"] is True and out["why"] == "refused"
+        assert _pick_asks(asked) == [] and out["basic"] is True and out["why"] == "refused"
         assert out["message"].endswith("Describe the part in 2,000 characters or fewer.")
         assert "requirements" not in out["message"] and "_" not in out["message"]
         assert len("x" * bridge.MAX_REQUIREMENTS_CHARS) == 2000

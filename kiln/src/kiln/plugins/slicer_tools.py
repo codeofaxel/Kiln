@@ -437,8 +437,9 @@ def _apply_bed_fit_gate(
         return input_path, None, {"gate": "skipped_no_printer"}
 
     # Material temperature ceiling — independent of fit.  Refuse a material the
-    # printer's hotend physically cannot reach (e.g. PC's 270C floor on a 260C
-    # Ender).  Authoritative here because the material is resolved at slice time.
+    # printer's hotend physically cannot reach (a plastic whose lowest printing
+    # temperature is above the hotend's rating).  Authoritative here because
+    # the material is resolved at slice time.
     temp_block = _material_temp_block(effective_printer_id, material_id, input_path)
     if temp_block is not None:
         return input_path, temp_block, temp_block

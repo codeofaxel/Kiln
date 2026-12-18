@@ -400,21 +400,23 @@ class TestSharedGate:
             stub.purge_filament()
         assert stub.plans == []
 
-    def test_material_alone_picks_the_middle_of_its_window(self):
+    def test_material_alone_picks_the_middle_of_its_window(self, material_records):
+        material_records("pla", filament_change_nozzle_range_c=[181.0, 221.0])
         stub = _Stub()
         result = stub.purge_filament(material="PLA")
         assert result.success is True
         plan = stub.plans[0]
-        assert plan.temperature == 200  # PLA 180–220 in Kiln's table
-        assert plan.material_window[:2] == (180.0, 220.0)
+        assert plan.temperature == 201  # the middle of PLA's made-up 181–221
+        assert plan.material_window[:2] == (181.0, 221.0)
         assert "material table" in plan.temperature_source
 
-    def test_temperature_outside_the_material_window_is_refused(self):
+    def test_temperature_outside_the_material_window_is_refused(self, material_records):
         # A printer whose ceiling is above 250 C, so the refusal is the
         # material window's and not the generic floor's (240 C).
+        material_records("pla", filament_change_nozzle_range_c=[181.0, 221.0])
         stub = _Stub()
         stub.set_safety_profile("kilntest_open")
-        with pytest.raises(PrinterError, match="outside the 180–220°C window"):
+        with pytest.raises(PrinterError, match="outside the 181–221°C window"):
             stub.purge_filament(material="PLA", temperature=250)
 
     def test_unknown_material_with_a_temperature_still_runs(self):
@@ -455,8 +457,8 @@ class TestSharedGate:
         assert plan.length_mm == 60.0  # the generic default feed
 
     def test_plan_and_result_serialize(self):
-        plan = FilamentOpPlan(action="purge", temperature=200.0, temperature_source="caller", material_window=(180.0, 220.0, "t"))
-        assert plan.to_dict()["material_window"] == [180.0, 220.0, "t"]
+        plan = FilamentOpPlan(action="purge", temperature=200.0, temperature_source="caller", material_window=(111.0, 222.0, "t"))
+        assert plan.to_dict()["material_window"] == [111.0, 222.0, "t"]
         result = FilamentOpResult(success=False, action="purge", message="m", extrusion_verified=None)
         assert result.to_dict()["extrusion_verified"] is None
 

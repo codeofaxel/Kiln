@@ -108,8 +108,6 @@ class TestMaterialSchema:
 
     THERMAL_KEYS = {
         "heat_deflection_c",
-        "print_temp_range_c",
-        "bed_temp_range_c",
         "warping_tendency",
     }
 
@@ -182,39 +180,6 @@ class TestMaterialSchema:
 
 class TestMaterialValueRanges:
     """Catch obviously wrong values that would produce bad print advice."""
-
-    # Upper bounds cover the high-performance polymers (PEI, PEEK, PEKK,
-    # PPSU, PPS), which genuinely print at 360-450 C onto beds as hot as
-    # 220 C.  The earlier 400 C / 130 C ceilings encoded an implicit
-    # "commodity + engineering polymers only" assumption and would have
-    # rejected honest, datasheet-sourced values.  They are still real
-    # guards: nothing printable exists above ~500 C (PEEK melts at 343 C
-    # and degrades well before 500), so a typo'd 4000 still fails.
-    def test_print_temp_range_valid(self, materials):
-        for mat_id, mat in materials.items():
-            low, high = mat["thermal"]["print_temp_range_c"]
-            assert 150 <= low <= 450, (
-                f"{mat_id} print_temp low {low}C out of range [150, 450]"
-            )
-            assert 170 <= high <= 500, (
-                f"{mat_id} print_temp high {high}C out of range [170, 500]"
-            )
-            assert low < high, (
-                f"{mat_id} print_temp_range_c low >= high: [{low}, {high}]"
-            )
-
-    def test_bed_temp_range_valid(self, materials):
-        for mat_id, mat in materials.items():
-            low, high = mat["thermal"]["bed_temp_range_c"]
-            assert 0 <= low <= 230, (
-                f"{mat_id} bed_temp low {low}C out of range [0, 230]"
-            )
-            assert 0 <= high <= 230, (
-                f"{mat_id} bed_temp high {high}C out of range [0, 230]"
-            )
-            assert low < high, (
-                f"{mat_id} bed_temp_range_c low >= high: [{low}, {high}]"
-            )
 
     def test_tensile_strength_plausible(self, materials):
         for mat_id, mat in materials.items():

@@ -523,26 +523,18 @@ class MaterialTracker:
 # Canonical material names
 # ---------------------------------------------------------------------------
 
-#: Canonical material -> (nozzle_c, first_layer_nozzle_c, bed_c, first_layer_bed_c).
-#: These names are the vocabulary :func:`normalize_material_type` maps onto.
-MATERIAL_TEMPS: dict[str, tuple[int, int, int, int]] = {
-    "PLA": (200, 210, 60, 60),
-    "PETG": (240, 245, 80, 80),
-    "ABS": (250, 255, 100, 100),
-    "TPU": (225, 230, 50, 50),
-    "ASA": (250, 255, 100, 100),
-    "NYLON": (260, 265, 70, 70),
-    "PC": (280, 285, 110, 110),
-}
+#: The canonical material names: the vocabulary :func:`normalize_material_type`
+#: maps onto.  Names only.
+MATERIAL_TYPES: tuple[str, ...] = ("PLA", "PETG", "ABS", "TPU", "ASA", "NYLON", "PC")
 
 
 def normalize_material_type(raw: str | None) -> str | None:
     """Return the canonical name for *raw*, or ``None`` if unrecognized.
 
-    A name already in :data:`MATERIAL_TEMPS` is returned as it is; a short
+    A name already in :data:`MATERIAL_TYPES` is returned as it is; a short
     name ("PA", "PA6") is written out through the one shared spelling map
     (:data:`kiln.catalog_keys._MATERIAL_ABBREVIATIONS`) and kept only when
-    the written-out name is in :data:`MATERIAL_TEMPS`.
+    the written-out name is in :data:`MATERIAL_TYPES`.
 
     ``None`` means "not a material Kiln has defaults for" — callers treat
     that as unknown rather than substituting a guess.
@@ -550,10 +542,10 @@ def normalize_material_type(raw: str | None) -> str | None:
     if not raw:
         return None
     value = raw.strip().upper()
-    if value in MATERIAL_TEMPS:
+    if value in MATERIAL_TYPES:
         return value
     spelled = _MATERIAL_ABBREVIATIONS.get(value.lower(), "").upper()
-    return spelled if spelled in MATERIAL_TEMPS else None
+    return spelled if spelled in MATERIAL_TYPES else None
 
 
 # Old names, still importable.  spelling-ok: old names

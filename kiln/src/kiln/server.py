@@ -260,9 +260,11 @@ from kiln.printer_backends import (
     setup_summary,
 )
 from kiln.printer_intelligence import (
+    GENERIC_ROW_MATERIALS,
     diagnose_issue,
     extract_codes,
     extract_load_step,
+    generic_material_settings,
     get_material_settings,
     get_printer_intel,
     intel_to_dict,
@@ -12615,9 +12617,9 @@ def set_temperature(
 
     At least one of ``tool_temp`` or ``bed_temp`` must be provided.
 
-    Common PLA temperatures: tool 200-210C, bed 60C.
-    Common PETG temperatures: tool 230-250C, bed 80-85C.
-    Common ABS temperatures: tool 240-260C, bed 100-110C.
+    For a material's temperatures, ask Kiln: ``get_material_recommendation``
+    gives its settings on a printer, ``get_material_properties`` its
+    printing range.
 
     Branch on ``outcome`` — one field, three values, the same shape
     ``start_print`` uses for ``print_start``:
@@ -14043,23 +14045,25 @@ def preflight_check(
                     from kiln.design_intelligence import compat_floor_reason
                     from kiln.printer_intelligence import get_printer_intel
 
-                    mat_settings = get_material_settings(_pf_model, expected_material)
-                    # The generic row stands in when this printer's own record is not in hand.
+                    # The generic row stands in when this printer's own record is not
+                    # in hand; it is checked by the names it lists, never by figures.
                     generic = get_printer_intel(_pf_model).id == "default"
+                    mat_settings = None if generic else get_material_settings(_pf_model, expected_material)
+                    listed = generic and expected_material.upper() in GENERIC_ROW_MATERIALS
                     floor = compat_floor_reason(_pf_model) if generic else None
                     why_generic = floor["line"] if floor else "Kiln has no record of this printer model."
-                    if mat_settings is None and generic:
+                    if generic and not listed:
                         msg = (
                             f"Kiln could not check {expected_material.upper()} against printer model "
                             f"'{_pf_model}': {why_generic}"
                         )
-                    elif mat_settings is None:
+                    elif mat_settings is None and not generic:
                         msg = (
                             f"Material {expected_material.upper()} is not validated "
                             f"for printer model '{_pf_model}'. "
                             f"This material may damage the printer."
                         )
-                    if mat_settings is None:
+                    if mat_settings is None and not listed:
                         # Strict mode = blocking; non-strict = warning only
                         checks.append(
                             {
@@ -17640,35 +17644,33 @@ def printer_snapshot(
 
 @mcp.tool(annotations=read_only("List materials"))
 def list_materials() -> dict:
-    """List built-in filament material profiles (density, cost, temps).
+    """List built-in filament material profiles (density, cost, and a
+    material's usual temperatures once Kiln has looked that material up).
 
     Returns Kiln's bundled material database — NOT what is physically loaded.
     For loaded material, use ``get_material`` (software tracker) or
-    ``get_active_material`` (live AMS hardware query).
+    ``get_active_material`` (live AMS hardware query).  For one material's
+    temperatures, use ``resolve_filament_profile``.
     """
-    from kiln._pro_material_properties_bridge import material_temperatures, temperatures_missing_sentence
+    from kiln._pro_material_properties_bridge import kept_temperatures
 
     materials = _get_cost_estimator().materials
     rows: list[dict[str, Any]] = []
-    withheld: list[str] = []
-    first_miss = None
+    not_shown = False
     for m in materials.values():
         row = m.to_dict()
-        # A row's temperatures are listed only while the material's own are in hand.
-        temps = material_temperatures(m.name)
-        if temps.missing:
-            row["tool_temp_default"] = row["bed_temp_default"] = None
-            withheld.append(m.name)
-            first_miss = first_miss or temps
+        # A row's usual temperatures are its material's record's, shown only
+        # when that record is already in hand: a list never asks for many.
+        temps = kept_temperatures(m.name, "typical_nozzle", "typical_bed")
+        row["tool_temp_default"] = temps.typical_nozzle if temps.in_hand else None
+        row["bed_temp_default"] = temps.typical_bed if temps.in_hand else None
+        not_shown = not_shown or not temps.in_hand
         rows.append(row)
     out: dict[str, Any] = {"success": True, "materials": rows}
-    if first_miss is not None:
-        out["temperatures_note"] = temperatures_missing_sentence(
-            first_miss,
-            name=withheld[0] if len(withheld) == 1 else "these materials",
-            on_the_line="This list shows each material's temperatures from Kiln's figures",
-            wont=f"lists no temperatures for {' and '.join(withheld)}",
-            then="list again",
+    if not_shown:
+        out["temperatures_note"] = (
+            "Kiln gives a material's temperatures one material at a time, so this list shows them only "
+            "for materials it has already looked up. Ask `resolve_filament_profile` for the one you print."
         )
     return out
 
@@ -19392,10 +19394,9 @@ def troubleshooting() -> str:
         "4. Use `send_gcode` with 'M999' to reset the printer from error state\n"
         "5. Use `preflight_check` to run a full readiness diagnosis\n"
         "6. Check `recent_events` for error history\n\n"
-        "For temperature issues:\n"
-        "- PLA: hotend 200-210C, bed 60C\n"
-        "- PETG: hotend 230-250C, bed 80-85C\n"
-        "- ABS: hotend 240-260C, bed 100-110C"
+        "For temperature issues, ask Kiln for the material's settings: "
+        "`get_material_recommendation` for a material on this printer, "
+        "`get_material_properties` for its printing range."
     )
 
 
@@ -21074,7 +21075,25 @@ def get_material_recommendation(
         mp = get_material_settings(printer_id, material)
         if mp is None:
             intel = get_printer_intel(printer_id)
-            available = list(intel.materials.keys())
+            generic = intel.id == "default"
+            _settings, temps = generic_material_settings(material) if generic else (None, None)
+            if temps is not None and temps.missing:
+                from kiln._pro_material_properties_bridge import temperatures_missing_sentence
+                from kiln.served_answer import fields
+
+                return _error_dict(
+                    temperatures_missing_sentence(
+                        temps,
+                        name=material.upper(),
+                        on_the_line=f"{intel.display_name}'s settings for {material.upper()} are Kiln's settings for a printer it does not know",
+                        wont="gives no settings",
+                        then="ask again",
+                    ),
+                    code="MATERIAL_TEMPERATURES_NOT_IN_HAND",
+                    extra=fields(temps.miss),
+                )
+            # Names only: the generic row's plastics, never their settings.
+            available = list(GENERIC_ROW_MATERIALS) if generic else list(intel.materials.keys())
             return _error_dict(
                 f"No settings for '{material}' on {intel.display_name}. Available: {', '.join(available)}",
                 code="NOT_FOUND",

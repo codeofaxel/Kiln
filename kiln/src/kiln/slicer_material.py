@@ -837,8 +837,8 @@ _PHRASES: dict[str, str] = {
 def _applied_sentence(needs: MaterialNeeds, applied: list[Need], kept: list[tuple[str, str]]) -> str:
     """One sentence: each setting once, each reason once.
 
-    ``Set for TPU: nozzle 225 °C, bed 50 °C and part fan at most 50% (Kiln's
-    settings for TPU on the Bambu Lab A1); at most 3.6 mm³/s of plastic,
+    ``Set for TPU: nozzle N °C, bed B °C and part fan at most F% (Kiln's
+    settings for TPU on the Bambu Lab A1); at most M mm³/s of plastic,
     which every feature slows to (TPU's melt rate).``
     """
     by_reason: dict[str, list[str]] = {}

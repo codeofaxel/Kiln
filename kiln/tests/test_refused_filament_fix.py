@@ -1,7 +1,7 @@
 """A print refused for a filament the printer cannot melt says what to do next.
 
-A refusal that says only no and why ("PEEK needs at least 380°C at the
-nozzle") leaves a customer's install (one without kiln-pro) with nothing
+A refusal that says only no and why ("PEEK needs a hotter nozzle than this
+printer's") leaves a customer's install (one without kiln-pro) with nothing
 else at any plan.  So, on every plan, the refusal lists the filaments the
 printer runs on its stock hotend (``runs_here``, from the public
 compatibility table,
@@ -14,7 +14,7 @@ a paying caller whose answer did not come back is told why, never pitched.
 
 The plan is read the way a plain install reads it (``kiln.account_plan``).
 The servers are a stand-in that records what was asked, so nothing reaches
-the network.
+the network.  Every material's temperatures are made up.
 """
 
 from __future__ import annotations
@@ -33,11 +33,17 @@ _ENRICHMENT = {
     "material_swap": {
         "available": True,
         "blocked_material": REFUSED,
-        "candidates": [{"material_id": "polycarbonate", "why": "Polycarbonate (PC) melts at 270C."}],
+        "candidates": [{"material_id": "polycarbonate", "why": "Polycarbonate (PC) melts at 333C."}],
         "goal": {"goal_id": "b1", "needs": ["high-temperature use"]},
     },
     "headline": "This printer can't melt that material — here's what to print it in instead.",
 }
+
+
+@pytest.fixture(autouse=True)
+def _refused_runs_too_hot(material_records):
+    """The refused filament's made-up range sits above every hotend here."""
+    material_records(REFUSED, print_temp_range_c=[999, 1000])
 
 
 @pytest.fixture

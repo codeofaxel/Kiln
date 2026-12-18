@@ -207,10 +207,12 @@ class TestEachPrinterGoesAsItsModel:
         monkeypatch.setattr(di, "get_printer_design_profile", profile)
 
     def test_a_hotend_that_cannot_melt_the_material_carries_the_start_gates_sentence(
-        self, plain_install, tmp_path, ceilings
+        self, plain_install, tmp_path, ceilings, material_records
     ):
         from kiln.printers.print_gate import _temp_verdict
 
+        # Made up: above the A1's rated hotend here, under the H2S's.
+        material_records("pekk", print_temp_range_c=[333, 344])
         door, sent = plain_install(self._fleet(), PLAN)
         door(_cube(tmp_path / "cube.stl"), material="PEKK")
         rows = {c["printer_id"]: c for c in sent[0]["candidates"]}

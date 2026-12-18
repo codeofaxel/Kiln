@@ -108,8 +108,9 @@ PROSE_EXCLUDED_KEYS: frozenset[str] = frozenset(
 #: rectangle are served per printer from Kiln's catalog when the printer
 #: is set up (:mod:`kiln._pro_catalog_bridge`), so a named row carries
 #: only what every install needs with no record at all.  The generic
-#: ``default`` row is the one bundled row that carries the full field set,
-#: as the floor; the sweep that pins this constant exempts it by name.
+#: ``default`` row is the one bundled row that carries the full field set
+#: but the per-material settings (each material's own record's), as the
+#: floor; the sweep that pins this constant exempts it by name.
 #:
 #: Read it, do not copy it: a retyped copy in a test or a gate keeps naming
 #: the old keys when the rows widen, and the gate whose job is to notice a

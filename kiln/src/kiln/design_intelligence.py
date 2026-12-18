@@ -1714,6 +1714,36 @@ def _temperatures_withheld(material: str, name: str) -> str:
     )
 
 
+def _usual_temperatures(key: str, row: Any) -> tuple[float, float] | str:
+    """``(nozzle, bed)``: the usual printing temperatures of the cost table's
+    *row* for the material *key* names (a grade's row is its plastic's), from
+    that row's material record
+    (:func:`kiln._pro_material_properties_bridge.listed_temperatures`); else
+    the sentence saying why this answer gives none.  *row* ``None`` (the
+    cost table has no row for *key*), or a row with no record, has none:
+    another material's are never given."""
+    from kiln._pro_material_properties_bridge import (
+        listed_temperatures,
+        material_temperatures,
+        temperatures_missing_sentence,
+    )
+
+    temps = listed_temperatures(row.name, "typical_nozzle", "typical_bed") if row is not None else None
+    if temps is None or not temps.known:
+        return f"Kiln has no usual printing temperatures for {key}, so this answer gives none" + (
+            "; `get_material_properties` gives its printing range." if material_temperatures(key).known else "."
+        )
+    if temps.missing:
+        return temperatures_missing_sentence(
+            temps,
+            name=row.name,
+            on_the_line=f"The temperatures in this answer are Kiln's figures for {row.name}",
+            wont="gives no temperatures here",
+            then="ask again",
+        )
+    return temps.typical_nozzle, temps.typical_bed  # type: ignore[return-value]
+
+
 def _brand_figures(parent_material: str, record: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
     """The family's brand figures from *record*, keyed by profile id."""
     brands = (record or {}).get("brands") if isinstance(record, dict) else None
@@ -1863,7 +1893,9 @@ def resolve_filament(
 
     Accepts either:
     - A parent material ID (e.g. ``"PLA"``, ``"tpu"``, ``"PETG"``) → returns
-      generic parent properties from ``cost_estimator.BUILTIN_MATERIALS``.
+      generic parent properties: density and price from
+      ``cost_estimator.BUILTIN_MATERIALS``, and the usual temperatures from
+      the material's record, or none, said, when they are not in hand.
     - A brand profile ID (e.g. ``"bambu_pla_basic"``, ``"prusament_tpu_95a"``)
       → returns brand-specific properties with higher accuracy.
 
@@ -1895,12 +1927,10 @@ def resolve_filament(
             warnings = _check_filament_printer_compat(brand, printer_id)
 
         # A brand whose own figures are not in hand (below Kiln Pro, signed
-        # out, offline) prints at its FAMILY's own range -- the floor public
-        # materials.json carries for every family, never the cost table's
-        # generic default, which is PLA's for a family it lacks (a
-        # high-temperature brand would come out at 210C that way) -- and
-        # the warning says so: a brand name must never read as a tune it
-        # did not get.
+        # out, offline) prints at its FAMILY's own range, read from the
+        # family's record, never another material's -- and the warning says
+        # so: a brand name must never read as a tune it did not get.  With
+        # the family's range not in hand either, it carries no temperatures.
         withheld = ""
         if not brand.has_figures():
             why = brand_figures_unanswered(brand.parent_material)
@@ -1912,7 +1942,7 @@ def resolve_filament(
             warnings.append(
                 f"{brand.brand} {brand.product_name}'s own temperatures are not in hand"
                 + (f" because {why}" if why else "")
-                + (f"; the {family_name} range is used." if not withheld else ".")
+                + (f"; the {family_name} range is used." if family is not None else ".")
             )
             if withheld:
                 warnings.append(withheld)
@@ -1925,13 +1955,8 @@ def resolve_filament(
             bed_range = list(brand.bed_temp_range_c) if brand.bed_temp_range_c else [bed_opt - 10, bed_opt + 10]
         elif family is not None:
             nozzle_range, nozzle_opt, bed_range, bed_opt = family
-        elif withheld:
-            nozzle_opt = nozzle_range = bed_opt = bed_range = None
         else:
-            nozzle_opt = int(parent_row.tool_temp_default)
-            nozzle_range = [nozzle_opt - 20, nozzle_opt + 20]
-            bed_opt = int(parent_row.bed_temp_default)
-            bed_range = [bed_opt - 10, bed_opt + 10]
+            nozzle_opt = nozzle_range = bed_opt = bed_range = None
 
         return ResolvedFilament(
             material_id=brand.parent_material,
@@ -1956,10 +1981,15 @@ def resolve_filament(
         )
 
     # --- Fall back to parent material, through the one lookup every
-    # estimate uses (spellings, aliases, families), PLA when it has none ---
-    parent = resolve_material(key) or BUILTIN_MATERIALS[DEFAULT_MATERIAL]
-    withheld = _temperatures_withheld(key, parent.name if resolve_material(key) else key)
-    heat = withheld == ""
+    # estimate uses (spellings, aliases, families), PLA's density and price
+    # when it has none; the temperatures are only ever the material's own ---
+    own = resolve_material(key)
+    parent = own or BUILTIN_MATERIALS[DEFAULT_MATERIAL]
+    withheld = _temperatures_withheld(key, parent.name if own else key)
+    usual = None if withheld else _usual_temperatures(key, own)
+    if isinstance(usual, str):
+        withheld, usual = usual, None
+    heat = usual is not None
 
     return ResolvedFilament(
         material_id=key,
@@ -1969,10 +1999,10 @@ def resolve_filament(
         density_g_per_cm3=parent.density_g_per_cm3,
         cost_per_kg_usd=parent.cost_per_kg_usd,
         filament_diameter_mm=parent.filament_diameter_mm,
-        nozzle_temp_optimal_c=int(parent.tool_temp_default) if heat else None,
-        nozzle_temp_range_c=[int(parent.tool_temp_default) - 20, int(parent.tool_temp_default) + 20] if heat else None,
-        bed_temp_optimal_c=int(parent.bed_temp_default) if heat else None,
-        bed_temp_range_c=[int(parent.bed_temp_default) - 10, int(parent.bed_temp_default) + 10] if heat else None,
+        nozzle_temp_optimal_c=int(usual[0]) if heat else None,
+        nozzle_temp_range_c=[int(usual[0]) - 20, int(usual[0]) + 20] if heat else None,
+        bed_temp_optimal_c=int(usual[1]) if heat else None,
+        bed_temp_range_c=[int(usual[1]) - 10, int(usual[1]) + 10] if heat else None,
         max_volumetric_speed_mm3s=None,
         max_print_speed_mms=None,
         drying_temp_c=None,

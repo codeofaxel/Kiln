@@ -3408,9 +3408,9 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
     Optionally validates a local G-code file with --file.
     Use --material to verify temperatures match the filament type.
     """
-    # The material ranges the live-printer G-code checks read, so the two
-    # never disagree: (tool_min, tool_max, bed_min, bed_max).
-    from kiln.gcode import material_temp_range
+    # The filament-change temperatures the live-printer filament doors read,
+    # so the two never disagree.
+    from kiln.gcode import filament_change_material
     from kiln.printers.base import PrinterStatus
 
     try:
@@ -3476,10 +3476,21 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
         # Material check (optional).  Unchecked reads ``passed: None``: it
         # is not a pass, and it does not make the printer "not ready".
         if material:
-            from kiln._pro_material_properties_bridge import material_temperatures, temperatures_missing_sentence
+            from kiln._pro_material_properties_bridge import (
+                listed_temperatures,
+                material_temperatures,
+                temperatures_missing_sentence,
+            )
 
-            temps = material_temperatures(material)
-            mat_range = None if temps.missing else material_temp_range(material)
+            listed = filament_change_material(material)
+            temps = (
+                listed_temperatures(listed, "filament_change_nozzle", "filament_change_bed")
+                if listed
+                else material_temperatures(material)
+            )
+            mat_range = None
+            if listed and not temps.missing:
+                mat_range = (*temps.filament_change_nozzle, *temps.filament_change_bed)
             if temps.missing:
                 checks.append(
                     {

@@ -163,8 +163,10 @@ class TestABasicCheck:
         assert all(p["mitigations"] == [] for p in result["pairs"])
         assert result["purge_matrix"] == [[0.0, 800.0, 800.0], [800.0, 0.0, 800.0], [800.0, 800.0, 0.0]]
 
-    def test_a_basic_pair_says_only_what_the_nozzle_ranges_show(self, monkeypatch):
+    def test_a_basic_pair_says_only_what_the_nozzle_ranges_show(self, monkeypatch, material_records):
         _served(monkeypatch, _SIGNED_OUT)
+        material_records("tpu", filament_change_nozzle_range_c=[177.0, 199.0])
+        material_records("polycarbonate", filament_change_nozzle_range_c=[222.0, 288.0])
         pairs = {(p["material_a"], p["material_b"]): p["warning"]
                  for p in check_material_compatibility(["TPU", "PC", "PLA GRAY"])["pairs"]}
         assert pairs[("TPU", "PC")].startswith("These two can't share one nozzle temperature")

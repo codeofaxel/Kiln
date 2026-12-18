@@ -1,8 +1,8 @@
 """Each door says it when a material's printing temperatures are not in hand.
 
 With the figures in hand each door answers as it always has.  With them not
-in hand (here: no kiln-pro, nothing in the catalog, nothing kept, and Kiln
-signed out), no door passes, defaults or heats on a guess:
+in hand (here: no kiln-pro, nothing kept, and Kiln signed out), no door
+passes, defaults or heats on a guess:
 
 * the melt check (start, slice, route) says it was not made, and refuses nothing;
 * a slice with no figures sets none of its own and says so;
@@ -43,7 +43,6 @@ _SIGNED_OUT = "because Kiln is signed out"
 @pytest.fixture
 def absent(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "kiln_pro", None)
-    monkeypatch.setattr(bridge, "_catalog_stand_in", lambda profile: (None, None))
     monkeypatch.setattr(bridge, "KEEP_DIR", tmp_path / "material_properties")
     monkeypatch.setattr(
         bridge, "_served", lambda key, *, asked_by_user: (None, Miss("signed_out", "KILN_ACCOUNT_NOT_PAIRED")),
@@ -85,8 +84,10 @@ def small(tmp_path):
 
 
 class TestTheMeltCheck:
-    def test_in_hand_the_check_refuses_and_says_nothing_more(self):
+    def test_in_hand_the_check_refuses_and_says_nothing_more(self, material_records):
         from kiln.printers import print_gate as pg
+
+        material_records("polycarbonate", print_temp_range_c=[999, 1000])
 
         assert pg._temp_verdict("kilntest_ptfe", "polycarbonate")[0] is True
         assert pg.material_temp_unchecked("kilntest_ptfe", "polycarbonate") == ""
@@ -266,7 +267,7 @@ class TestTheAnswers:
 
         result = list_materials()
         petg = next(row for row in result["materials"] if row["name"] == "PETG")
-        assert petg["tool_temp_default"] is None and _SIGNED_OUT in result["temperatures_note"]
+        assert petg["tool_temp_default"] is None and "one material at a time" in result["temperatures_note"]
 
     def test_the_melt_list_is_not_narrowed_and_says_common_plastics(self, absent):
         from kiln.material_basics import basic_pick_line, hotend_narrowing_made, plastics_printer_can_melt
@@ -412,9 +413,9 @@ class TestThePlateOfSeveralMaterials:
         with patch("kiln.server._check_auth", return_value=None):
             return multi_material_print(objects_json=json.dumps(objects), auto_ams=False)
 
-    def test_in_hand_figures_that_do_not_overlap_are_refused(self, tmp_path, monkeypatch):
-        figures = {"pla": ((111, 122), (33, 44)), "polycarbonate": ((333, 344), (33, 44))}
-        monkeypatch.setattr(bridge, "_catalog_stand_in", lambda profile: figures[profile.material_id])
+    def test_in_hand_figures_that_do_not_overlap_are_refused(self, tmp_path, material_records):
+        material_records("pla", print_temp_range_c=[111, 122], bed_temp_range_c=[33, 44])
+        material_records("polycarbonate", print_temp_range_c=[333, 344], bed_temp_range_c=[33, 44])
         result = self._plate(tmp_path, ["pla", "polycarbonate"])
         assert result["success"] is False and result["error"]["code"] == "MATERIAL_INCOMPATIBLE"
 

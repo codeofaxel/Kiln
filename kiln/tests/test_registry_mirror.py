@@ -139,8 +139,8 @@ def test_the_generic_rows_agree_on_the_ceiling_they_both_state() -> None:
     """The one bundled row each file keeps whole is the floor every printer
     with no record is held to, and the two files must not describe two
     different generic machines: hotend, bed and build volume identical.
-    (The registry agrees with the safety floor, and its generic recipes stay
-    under its own ceilings.)
+    (The registry agrees with the safety floor; its settings for each plastic
+    are each plastic's own record's, never a copy here.)
     """
     safety, registry = _load(_SAFETY)["default"], _load(_REGISTRY)["default"]
     assert float(safety["max_hotend_temp"]) == float(registry["max_hotend_temp"]), (
@@ -149,9 +149,7 @@ def test_the_generic_rows_agree_on_the_ceiling_they_both_state() -> None:
     assert float(safety["max_bed_temp"]) == float(registry["max_bed_temp"]), (
         "the generic bed ceiling is written twice and the copies disagree"
     )
-    for material, recipe in registry["materials"].items():
-        assert float(recipe["hotend"]) <= float(registry["max_hotend_temp"]), material
-        assert float(recipe["bed"]) <= float(registry["max_bed_temp"]), material
+    assert "materials" not in registry
     assert [float(v) for v in safety["build_volume"]] == [
         float(v) for v in registry["build_volume_mm"]
     ]

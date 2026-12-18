@@ -422,10 +422,15 @@ class TestGetMaterialSettings:
         mat = get_material_settings("kilntest_ptfe", "PA-CF")
         assert mat is None
 
-    def test_default_pla(self) -> None:
+    def test_default_pla_is_its_records(self, material_records) -> None:
+        material_records("pla", generic_printer_nozzle_c=161, generic_printer_bed_c=37, generic_printer_fan_pct=71)
         mat = get_material_settings("default", "PLA")
         assert mat is not None
-        assert mat.hotend == 210
+        assert (mat.hotend, mat.bed, mat.fan) == (161, 37, 71)
+
+    def test_default_lists_only_its_own_names(self) -> None:
+        assert get_material_settings("default", "ABS") is None
+        assert get_material_settings("default", "pla basic") is None
 
 
 # ===================================================================
@@ -588,8 +593,10 @@ class TestPrinterIntelligenceJSON:
         # and bed_fit answers no bed for "default" by name.
         assert set(default) >= PUBLIC_PROFILE_FIELDS - {"rated_build_volume_mm"}
         assert "rated_build_volume_mm" not in default
-        for field in ("max_hotend_temp", "max_bed_temp", "build_volume_mm", "materials", "hotend_type"):
+        for field in ("max_hotend_temp", "max_bed_temp", "build_volume_mm", "hotend_type"):
             assert field in default, field
+        # Its settings for each plastic are that plastic's own record's.
+        assert "materials" not in default
 
     def test_private_hardware_shape_and_schema_ids_are_absent(self) -> None:
         raw_text = _DATA_FILE.read_text(encoding="utf-8")
@@ -618,6 +625,8 @@ class TestPrinterIntelligenceJSON:
     def test_rows_with_a_spec_sheet_have_materials_dict(self) -> None:
         raw = json.loads(_DATA_FILE.read_text(encoding="utf-8"))
         for key, data in _full_rows(raw).items():
+            if key == "default":
+                continue
             assert "materials" in data, f"Profile '{key}' missing 'materials'"
             assert isinstance(data["materials"], dict)
 

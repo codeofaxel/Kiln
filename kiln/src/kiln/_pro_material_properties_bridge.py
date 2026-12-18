@@ -1,8 +1,9 @@
 """Public-Kiln -> Kiln's servers: one material's fuller record.
 
 The public catalog (``data/design_knowledge/materials.json``) is each
-material's floor: print and bed ranges, warping, the volumetric ceiling, and
-the food, fume, ventilation and flame words.  The rest of a material's record is kiln-pro's
+material's floor: whether it needs a heated chamber, warping, the volumetric
+ceiling, and the food, fume, ventilation and flame words.  The rest of a
+material's record, its printing temperatures included, is kiln-pro's
 (https://kiln3d.com), free with a free account, asked one material at a time
 in one of three places, in order:
 
@@ -23,17 +24,19 @@ asking).  A miss (offline, signed out, no answer, refused) comes back as a
 the floor and says, in :func:`missing_sentence`, that the fuller record was
 not in hand and why.
 
-A material's printing temperatures (its nozzle and bed ranges) are read by
-every door through :func:`material_temperatures`, the one reader: the
-figures when they are in hand, else the miss that says why.  Nothing here
-raises.
+A material's temperatures (its nozzle and bed ranges, and the record's other
+heat figures) are read by every door through :func:`material_temperatures`
+and :func:`listed_temperatures`, the one reader: the figures when they are in
+hand, else the miss that says why.  No temperature is read from anywhere
+else, and none is ever another material's.  Nothing here raises.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +65,37 @@ MAX_MATERIAL_CHARS = 64
 #: The record's nozzle and bed ranges, in degrees C, in its ``thermal`` block.
 NOZZLE_FIELD = "print_temp_range_c"
 BED_FIELD = "bed_temp_range_c"
+#: The record's other figures in its ``thermal`` block, by the
+#: :class:`MaterialTemperatures` attribute each is read into.  Degrees C,
+#: except the fan, a percentage.
+FIGURE_FIELDS: dict[str, str] = {
+    "filament_change_nozzle": "filament_change_nozzle_range_c",
+    "filament_change_bed": "filament_change_bed_range_c",
+    "chamber_air": "chamber_air_range_c",
+    "typical_nozzle": "typical_nozzle_c",
+    "typical_bed": "typical_bed_c",
+    "generic_printer_nozzle": "generic_printer_nozzle_c",
+    "generic_printer_bed": "generic_printer_bed_c",
+    "generic_printer_fan": "generic_printer_fan_pct",
+}
+#: The record's thermal fields a material block shown in a reply carries (a
+#: lookup, a comparison, a pick): its printing ranges and its heat limits.
+#: The record's other figures (:data:`FIGURE_FIELDS`) are read only by the
+#: doors that use them, and a field not named here is never shown.
+SHOWN_THERMAL_FIELDS: frozenset[str] = frozenset(
+    {NOZZLE_FIELD, BED_FIELD, "glass_transition_c", "max_service_temp_c", "chamber_temp_range_c"}
+)
+#: Each figure in a person's words, for the sentence said when it is not in hand.
+_FIGURE_WORDS: dict[str, str] = {
+    "filament_change_nozzle": "filament-change temperatures",
+    "filament_change_bed": "filament-change temperatures",
+    "chamber_air": "chamber temperatures",
+    "typical_nozzle": "usual printing temperatures",
+    "typical_bed": "usual printing temperatures",
+    "generic_printer_nozzle": "settings for a printer Kiln does not know",
+    "generic_printer_bed": "settings for a printer Kiln does not know",
+    "generic_printer_fan": "settings for a printer Kiln does not know",
+}
 #: How long a kept record is read without asking again.  Older, it is asked
 #: for again, and a miss then leaves it unread.
 KEPT_FOR_S: float = 7 * 24 * 3600.0
@@ -227,12 +261,16 @@ def _read(answer: Any) -> tuple[dict[str, dict[str, Any]] | None, Miss | None]:
 
 
 def merged(floor: dict[str, Any], record: dict[str, dict[str, Any]] | None) -> dict[str, Any]:
-    """*floor* (a material's public blocks) with *record*'s blocks added.
+    """*floor* (a material's public blocks) with *record*'s blocks added: the
+    one place a record joins a block a reply shows.
 
     A value the floor states is kept as the floor states it; the record only
-    adds what the floor leaves out."""
+    adds what the floor leaves out, and of its thermal block only
+    :data:`SHOWN_THERMAL_FIELDS`."""
     out = {key: (dict(value) if isinstance(value, dict) else value) for key, value in floor.items()}
     for block, values in (record or {}).items():
+        if block == "thermal":
+            values = {name: value for name, value in values.items() if name in SHOWN_THERMAL_FIELDS}
         current = out.get(block)
         base = dict(current) if isinstance(current, dict) else {}
         out[block] = {**values, **base}
@@ -282,12 +320,14 @@ def missing_sentence(
 
 @dataclass(frozen=True)
 class MaterialTemperatures:
-    """A catalog material's nozzle and bed ranges in degrees C, or why they
-    are not in hand.
+    """A material's temperatures in degrees C, or why they are not in hand.
 
-    ``known`` is whether Kiln's catalog has the material at all; an unknown
-    material carries no ranges and no miss.  For a known material,
-    ``miss`` says why the ranges are not in hand (one of the four served
+    ``nozzle_range`` and ``bed_range`` are its printing ranges; the other
+    figures are the record's (:data:`FIGURE_FIELDS`), each ``None`` where
+    the record states none.  ``known`` is whether Kiln knows the material
+    at all; an unknown material carries no figures and no miss.  ``needs``
+    names the figures the answer was read for (``()``: the printing
+    ranges); ``miss`` says why they are not in hand (one of the four served
     causes), and is ``None`` when they are.
     """
 
@@ -296,15 +336,29 @@ class MaterialTemperatures:
     bed_range: tuple[int, int] | None
     miss: Miss | None = None
     known: bool = True
+    filament_change_nozzle: tuple[float, float] | None = None
+    filament_change_bed: tuple[float, float] | None = None
+    #: ``(lowest, highest)`` chamber air the material prints in; either end
+    #: ``None`` where the material has no limit that way.
+    chamber_air: tuple[float | None, float | None] | None = None
+    typical_nozzle: float | None = None
+    typical_bed: float | None = None
+    generic_printer_nozzle: int | None = None
+    generic_printer_bed: int | None = None
+    #: A percentage of the part fan's full speed.
+    generic_printer_fan: int | None = None
+    needs: tuple[str, ...] = ()
 
     @property
     def in_hand(self) -> bool:
-        """Whether the nozzle range is in hand."""
-        return self.nozzle_range is not None
+        """Whether the figures this answer was read for are in hand."""
+        if not self.needs:
+            return self.nozzle_range is not None
+        return all(getattr(self, name) is not None for name in self.needs)
 
     @property
     def missing(self) -> bool:
-        """Whether Kiln knows the material and its temperatures are not in hand."""
+        """Whether Kiln knows the material and its figures are not in hand."""
         return self.known and self.miss is not None and not self.in_hand
 
 
@@ -315,6 +369,36 @@ def _span(pair: Any) -> tuple[int, int] | None:
         except (TypeError, ValueError):
             return None
     return None
+
+
+def _number(value: Any) -> float | None:
+    """*value* as a finite number, or ``None``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _figure(name: str, value: Any) -> Any:
+    """The record's *value* for the figure *name*, in the attribute's shape,
+    or ``None`` when it is absent or not the shape the figure takes."""
+    if name == "chamber_air":
+        if not isinstance(value, (list, tuple)) or len(value) != 2:
+            return None
+        ends = [None if end is None else _number(end) for end in value]
+        if any(end is None and raw is not None for end, raw in zip(ends, value, strict=True)) or ends == [None, None]:
+            return None
+        if ends[0] is not None and ends[1] is not None and ends[0] > ends[1]:
+            return None
+        return ends[0], ends[1]
+    if name.startswith("filament_change"):
+        if not isinstance(value, (list, tuple)) or len(value) != 2:
+            return None
+        low, high = _number(value[0]), _number(value[1])
+        return (low, high) if low is not None and high is not None and low <= high else None
+    found = _number(value)
+    if found is None:
+        return None
+    return int(found) if name.startswith("generic_printer") else found
 
 
 def _public_profile(word: str) -> Any:
@@ -331,22 +415,33 @@ def _public_profile(word: str) -> Any:
         return None
 
 
-def _catalog_stand_in(profile: Any) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
-    """The nozzle and bed ranges the bundled catalog states for *profile*,
-    read as the record in hand.  ``(None, None)`` when it states none."""
-    thermal = getattr(profile, "thermal", None)
-    if not isinstance(thermal, dict):
-        return None, None
-    return _span(thermal.get("print_temp_range_c")), _span(thermal.get("bed_temp_range_c"))
+def _from_record(
+    material_id: str, record: dict[str, dict[str, Any]] | None, miss: Miss | None, needs: tuple[str, ...] = ()
+) -> MaterialTemperatures:
+    """The answer *record* (or *miss*) gives for *material_id*, read for *needs*."""
+    thermal = (record or {}).get("thermal") or {}
+    found = MaterialTemperatures(
+        material_id,
+        _span(thermal.get(NOZZLE_FIELD)),
+        _span(thermal.get(BED_FIELD)),
+        needs=needs,
+        **{name: _figure(name, thermal.get(field)) for name, field in FIGURE_FIELDS.items()},
+    )
+    if found.in_hand:
+        return found
+    words = " and ".join(dict.fromkeys(_FIGURE_WORDS[name] for name in needs)) or "printing temperatures"
+    lacking = Miss("unanswered", detail=f"the material's record carries no {words}")
+    return replace(found, miss=(miss or lacking) if record is None else lacking)
 
 
 def material_temperatures(
     material: Any, *, asked_by_user: bool = False, profile: Any = None
 ) -> MaterialTemperatures:
-    """*material*'s printing temperatures (a catalog id or any spelling the
-    catalog resolves), or why they are not in hand.  A caller that already
-    holds the material's profile hands it in as *profile*; otherwise the
-    material is looked up in the public catalog alone.  Never raises."""
+    """*material*'s temperatures (a catalog id or any spelling the catalog
+    resolves), or why they are not in hand.  A caller that already holds the
+    material's catalog profile hands it in as *profile*, which names the
+    material; otherwise it is looked up in the public catalog alone.  The
+    figures come from the material's record only.  Never raises."""
     word = str(material or "").strip()
     if not word:
         return MaterialTemperatures("", None, None, known=False)
@@ -355,18 +450,40 @@ def material_temperatures(
     if profile is None:
         return MaterialTemperatures(word.lower(), None, None, known=False)
     material_id = str(getattr(profile, "material_id", "") or word).lower()
-    nozzle, bed = _catalog_stand_in(profile)
-    if nozzle is not None:
-        return MaterialTemperatures(material_id, nozzle, bed)
     record, miss = ask(material_id, asked_by_user=asked_by_user)
-    thermal = (record or {}).get("thermal") or {}
-    nozzle, bed = _span(thermal.get(NOZZLE_FIELD)), _span(thermal.get(BED_FIELD))
-    if nozzle is not None:
-        return MaterialTemperatures(material_id, nozzle, bed)
-    return MaterialTemperatures(
-        material_id, None, bed,
-        miss=miss or Miss("unanswered", detail="the material's record carries no printing temperatures"),
-    )
+    return _from_record(material_id, record, miss)
+
+
+def listed_temperatures(name: Any, *needs: str, asked_by_user: bool = False) -> MaterialTemperatures:
+    """The figures *needs* (attribute names of :class:`MaterialTemperatures`)
+    for *name*, a material one of Kiln's own lists names, or why they are not
+    in hand.
+
+    The record is read under the catalog's id for *name*; a name the catalog
+    does not place has no record, is not asked about, and reads as not
+    known.  A record that does not carry a figure the list needs is a miss
+    with the reason, never a pass.  Never raises."""
+    word = str(name or "").strip()
+    profile = _public_profile(word) if word else None
+    if profile is None:
+        return MaterialTemperatures(word.lower(), None, None, known=False)
+    material_id = str(getattr(profile, "material_id", "") or word).lower()
+    record, miss = ask(material_id, asked_by_user=asked_by_user)
+    return _from_record(material_id, record, miss, tuple(needs))
+
+
+def kept_temperatures(name: Any, *needs: str) -> MaterialTemperatures:
+    """:func:`listed_temperatures`'s answer from a record already in hand for
+    the process (:func:`kept`), asking nothing: for a door that lists many
+    materials, which never asks for many at once.  Not in hand, and no miss,
+    when nothing is kept."""
+    word = str(name or "").strip()
+    profile = _public_profile(word) if word else None
+    if profile is None:
+        return MaterialTemperatures(word.lower(), None, None, known=False)
+    material_id = str(getattr(profile, "material_id", "") or word).lower()
+    found = _from_record(material_id, kept(material_id), None, tuple(needs))
+    return found if found.in_hand else replace(found, miss=None)
 
 
 def _possessive(name: str) -> str:
@@ -408,11 +525,13 @@ def forget() -> None:
 __all__ = [
     "BED_FIELD",
     "BLOCKS",
+    "FIGURE_FIELDS",
     "KEEP_DIR",
     "KEPT_FOR_S",
     "LOCAL_MODULE",
     "MAX_MATERIAL_CHARS",
     "NOZZLE_FIELD",
+    "SHOWN_THERMAL_FIELDS",
     "SIGN_IN_NAME",
     "WIRE_TOOL",
     "MaterialTemperatures",
@@ -420,6 +539,8 @@ __all__ = [
     "available",
     "forget",
     "kept",
+    "kept_temperatures",
+    "listed_temperatures",
     "material_temperatures",
     "merged",
     "missing_sentence",
