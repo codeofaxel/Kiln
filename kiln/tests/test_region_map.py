@@ -175,9 +175,9 @@ class TestBurnedInChrome:
             # Text below it, in the same bar.
             band = [img.getpixel((x, 20))[:3] for x in range(10, 300)]
             assert len(set(band)) > 1, "the header bar is blank — no title drawn"
-            # And a footer strip that is neither paper nor the header.
+            # And a footer strip on the same bar as the header, not on paper.
             foot = img.getpixel((5, img.height - 5))[:3]
-            assert foot != _HEADER_BG
+            assert foot == _HEADER_BG
             assert foot != img.getpixel((img.width // 3, _HEADER_H + 5))[:3]
 
     def test_disclaimer_text_is_drawn_at_both_ends(

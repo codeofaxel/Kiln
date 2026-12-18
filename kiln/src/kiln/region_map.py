@@ -101,8 +101,8 @@ _HEADER_RULE = (46, 42, 39)
 #: The signature, not the chrome: nothing else on the sheet is this color.
 _EMBER = (255, 107, 43)
 _BRAND_URL = "kiln3d.com"
-_FOOTER_BG = (222, 223, 218)
-_FOOTER_FG = (74, 80, 88)
+#: The legend's heading ink, on the legend panel.
+_LEGEND_FG = (74, 80, 88)
 _RULE = (196, 199, 192)
 _LEGEND_BG = (232, 233, 228)
 
@@ -471,20 +471,21 @@ def _draw_header(
 
 
 def _draw_footer(draw: Any, width: int, height: int, *, note: str) -> None:
-    """The same correction again, at the other end of the image."""
+    """The same correction again, at the other end of the image, on a bar
+    that matches the top one: its surface, its hairline, its quiet line."""
     top = height - _FOOTER_H
-    draw.rectangle([0, top, width, height], fill=_FOOTER_BG)
-    draw.line([(0, top), (width, top)], fill=_RULE, width=1)
+    draw.rectangle([0, top, width, height], fill=_HEADER_BG)
+    draw.line([(0, top), (width, top)], fill=_HEADER_RULE, width=1)
     text = _FOOTER_DISCLAIMER
     if note:
         text = f"{text}  {note}"
     font = _fonts.load_font(12)
-    draw.text((18, top + 12), text, fill=_FOOTER_FG, font=font)
+    draw.text((18, top + 12), text, fill=_HEADER_SUB, font=font)
     made = f"Made with Kiln \u00b7 {_BRAND_URL}"
     mw = draw.textlength(made, font=font)
     # Never over the disclaimer: on a narrow sheet the brand line yields.
     if 18 + draw.textlength(text, font=font) + 24 + mw < width:
-        draw.text((width - 18 - mw, top + 12), made, fill=_FOOTER_FG, font=font)
+        draw.text((width - 18 - mw, top + 12), made, fill=_HEADER_SUB, font=font)
 
 
 def _spread_callouts(
@@ -605,7 +606,7 @@ def _draw_legend(
 
     pad = 16
     draw.text(
-        (x0 + pad, y0 + 14), "REGIONS", fill=_FOOTER_FG, font=_fonts.load_font(12, bold=True)
+        (x0 + pad, y0 + 14), "REGIONS", fill=_LEGEND_FG, font=_fonts.load_font(12, bold=True)
     )
     draw.text(
         (x0 + pad, y0 + 32),
