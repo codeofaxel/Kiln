@@ -225,6 +225,17 @@ class TestTheVoice:
             assert "PLA" in getattr(finishing, which)(miss, "pla")
         assert len(seen) == 2 * len(_misses())
 
+    def test_the_fetch_line(self):
+        from kiln import _pro_fetch_bridge as fetch
+
+        seen = set()
+        for miss in _misses():
+            text = fetch.miss_sentence(miss, printer="voron")
+            _lint(text, where=f"fetch/{miss.cause}")
+            assert "voron" in text and "copied nothing" in text
+            seen.add(text)
+        assert len(seen) == len(_misses())
+
     def test_the_blade_line(self, monkeypatch):
         from kiln import _pro_cutter_bridge as cutter
 
