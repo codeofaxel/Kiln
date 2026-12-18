@@ -14,12 +14,9 @@ that saves nothing (a check of where a caller-named path may point, the
 terminal on a person's own computer) is listed with its reason.
 
 A folder can also be shared by being written out: ``"/tmp/kiln_x"`` names
-one place for every caller without calling ``gettempdir()`` at all, and the
-census did not see it.  (The colored painter saved every multi-angle
-picture as ``/tmp/kiln_colored_renders/colored_<angle>.png``, so a second
-preview wrote over the first caller's pictures.)  The second census fails on
-a temp-folder path written into the code, outside a docstring, unless it is
-listed with why it saves nothing there.
+one place for every caller without calling ``gettempdir()`` at all.  The
+second census fails on a temp-folder path written into the code, outside a
+docstring, unless it is listed with why it saves nothing there.
 """
 
 from __future__ import annotations
@@ -222,9 +219,8 @@ def _triangles(color=(200, 80, 40)):
 
 
 def test_two_pictures_nobody_named_a_place_for_never_share_a_file():
-    """The incident: the painter saved every multi-angle picture under one
-    name, so a second call wrote over the first caller's pictures and the
-    first caller opened someone else's part."""
+    """Each multi-angle preview saves its pictures under names of its own, so
+    a second call never writes over or hands back a first caller's pictures."""
     from kiln.colored_renderer import render_colored_mesh_multi_angle
 
     first = render_colored_mesh_multi_angle(_triangles(), angles=["isometric"], width=64, height=48)[0]["path"]

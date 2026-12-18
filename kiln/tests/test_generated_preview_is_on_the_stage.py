@@ -1,10 +1,8 @@
 """The generated-model preview is the main preview path, like every other.
 
-It drew its five angles with its own painter, which saved every picture
-under one fixed name, so a second preview wrote over the first caller's
-pictures.  It now asks the main preview path (the stage first, then that
-path's own fallbacks, each call in a folder of its own) and keeps its reply
-shape and angle names.
+It goes through the main preview path (the stage first, then that path's
+own fallbacks), saves each call's pictures in a folder of its own, and keeps
+its reply shape and angle names.
 """
 
 from __future__ import annotations
@@ -91,7 +89,7 @@ def test_with_a_stage_every_angle_is_the_stages(preview, stage, tmp_path):
 
 
 def test_two_previews_never_share_a_picture(preview, stage, tmp_path):
-    """The incident: a second preview wrote over the first caller's files."""
+    """The first caller's files are unchanged by a second preview."""
     first = preview(_part(tmp_path, "slab", (60, 40, 12)))
     kept = {view["angle"]: Path(view["path"]).read_bytes() for view in first["previews"]}
 
@@ -103,7 +101,8 @@ def test_two_previews_never_share_a_picture(preview, stage, tmp_path):
 
 @needs_openscad
 def test_with_no_stage_two_previews_never_share_a_picture_either(preview, no_stage, tmp_path):
-    """Where the incident lived: the fallback a machine with no stage page gets."""
+    """On a machine with no stage page, the fallback path also keeps each
+    preview's pictures apart."""
     first = preview(_part(tmp_path, "slab", (60, 40, 12)))
     kept = {view["angle"]: Path(view["path"]).read_bytes() for view in first["previews"]}
 

@@ -510,8 +510,8 @@ class TestBrandRail:
             assert len(set(mark.getdata())) > 12
 
     def test_bold_text_is_drawn_in_a_bold_face(self) -> None:
-        """The wordmark and the title ask for bold; on a Mac the shared bold
-        list opens the regular face, so bold text came out regular."""
+        """The wordmark and the title ask for bold, and bold text draws in a
+        bold face on every host that has one."""
         from PIL import Image, ImageDraw
 
         from kiln import _fonts

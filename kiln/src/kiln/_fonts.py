@@ -62,15 +62,8 @@ _CANDIDATES_REGULAR: tuple[str, ...] = (
     "Arial",
 )
 
-#: Bold-weight candidates for :func:`find_font`, in the order the three
-#: original lists used.
-#:
-#: Only the Linux and Windows entries are genuinely bold.  Both macOS
-#: ``.ttc`` files open on their Regular face through this call — measured,
-#: not assumed: HelveticaNeue.ttc reports style "Regular" and draws
-#: slightly *lighter* than Helvetica.ttc.  The order is preserved rather
-#: than corrected so the calibrated stage output (the plate stamp, which
-#: calls :func:`find_font`) does not move.  Text that asks
+#: Bold-weight candidates for :func:`find_font`, in their original order;
+#: only the Linux and Windows entries are genuinely bold.  Text that asks
 #: :func:`load_font` for bold gets a real bold face instead
 #: (:data:`_CANDIDATES_TRUE_BOLD`).
 _CANDIDATES_BOLD: tuple[str, ...] = (
