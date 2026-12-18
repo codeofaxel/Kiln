@@ -214,27 +214,6 @@ class _GenerationToolsPlugin:
                     code="INTERNAL_ERROR",
                 )
 
-        def _stage_previews(file_path: str, *, right_label: str) -> list[dict]:
-            """The five preview angles of *file_path* drawn on the stage, or
-            an empty list when the stage drew none of them."""
-            try:
-                from kiln.model_visualizer import visualize_model
-
-                result = visualize_model(
-                    file_path,
-                    angles=["isometric", "front", "right", "top", "bottom"],
-                    share_link=False,
-                )
-            except Exception:  # noqa: BLE001 -- the older pictures are drawn instead
-                _logger.debug("stage previews not drawn for %s", file_path, exc_info=True)
-                return []
-            if not result.get("success") or not str(result.get("renderer") or "").startswith("stage"):
-                return []
-            return [
-                {"angle": right_label if view["angle"] == "right" else view["angle"], "path": view["path"]}
-                for view in result.get("views", []) if view.get("path")
-            ]
-
         @mcp.tool(annotations=read_only("Preview a generated model"))
         def preview_generated_model(file_path: str) -> dict:
             """Specialized post-generation verification renderer. For general-purpose
@@ -275,100 +254,53 @@ class _GenerationToolsPlugin:
                     code="FILE_NOT_FOUND",
                 )
 
-            ext = os.path.splitext(file_path)[1].lower()
-
-            # The stage first, like every other preview; the pictures below
-            # are drawn only when it has none to give.
-            staged = _stage_previews(file_path, right_label="right" if ext == ".3mf" else "right_side")
-            if staged:
-                return {
-                    "success": True,
-                    "previews": staged,
-                    "message": (
-                        f"Rendered {len(staged)} preview angles (iso, front, side, top, bottom). "
-                        "View ALL angles to evaluate the model before printing. "
-                        "Check the BOTTOM view to verify flat bed adhesion surface. "
-                        "Check for: thin walls, floating geometry, missing features, "
-                        "incorrect proportions, and overhangs needing supports. "
-                        "Use `recommend_material` for material guidance and "
-                        "`analyze_printability` for printability."
-                    ),
-                }
-
-            # ---- Colored 3MF fast path ----
-            if ext == ".3mf":
-                try:
-                    from kiln.colored_renderer import render_colored_mesh_multi_angle
-                    from kiln.threemf_parser import parse_colored_3mf
-
-                    mesh = parse_colored_3mf(file_path)
-                    if mesh.colors_found:
-                        _logger.debug(
-                            "3MF has per-face colors (%d unique) — using colored renderer",
-                            mesh.color_count,
-                        )
-                        views = render_colored_mesh_multi_angle(
-                            mesh.triangles,
-                            angles=["isometric", "front", "right", "top", "bottom"],
-                        )
-                        return {
-                            "success": True,
-                            "previews": [
-                                {"angle": v["angle"], "path": v["path"]}
-                                for v in views if v.get("path")
-                            ],
-                            "message": (
-                                f"Rendered {len([v for v in views if v.get('path')])} "
-                                "colored preview angles (iso, front, side, top, bottom). "
-                                "View ALL angles to evaluate the model before printing. "
-                                "Check the BOTTOM view to verify flat bed adhesion surface. "
-                                "Check for: thin walls, floating geometry, missing features, "
-                                "incorrect proportions, and overhangs needing supports. "
-                                "Use `recommend_material` for material guidance and "
-                                "`analyze_printability` for printability."
-                            ),
-                        }
-                    # No per-face colors — fall through to the
-                    # uniform-color render path
-                    _logger.debug("3MF has no per-face colors — using uniform-color render path")
-                except ImportError:
-                    _logger.debug("Colored renderer not available — using uniform-color render path")
-                except Exception:  # noqa: BLE001
-                    _logger.debug(
-                        "Colored 3MF parse/render failed — using uniform-color render path",
-                        exc_info=True,
-                    )
-
+            # The main preview path: the stage first, then its own fallbacks,
+            # every call in a folder of its own.  The reply keeps its shape
+            # and its angle names (a colored 3MF has always said "right").
+            right = "right" if os.path.splitext(file_path)[1].lower() == ".3mf" else "right_side"
             try:
-                from kiln.stl_preview import render_views
+                from kiln.model_visualizer import host_window_deadline, visualize_model
 
-                paths = render_views(file_path)
-
-                return {
-                    "success": True,
-                    "previews": [
-                        {"angle": "isometric", "path": paths[0]},
-                        {"angle": "front", "path": paths[1]},
-                        {"angle": "right_side", "path": paths[2]},
-                        {"angle": "top", "path": paths[3]},
-                        {"angle": "bottom", "path": paths[4]},
-                    ],
-                    "message": (
-                        "Rendered 5 preview angles (iso, front, side, top, bottom). "
-                        "View ALL angles to evaluate the model before printing. "
-                        "Check the BOTTOM view to verify flat bed adhesion surface. "
-                        "Check for: thin walls, floating geometry, missing features, "
-                        "incorrect proportions, and overhangs needing supports. "
-                        "Use `recommend_material` for material guidance and "
-                        "`analyze_printability` for printability."
-                    ),
-                }
+                result = visualize_model(
+                    file_path,
+                    angles=["isometric", "front", "right", "top", "bottom"],
+                    share_link=False,
+                    deadline=host_window_deadline(),
+                )
             except Exception as exc:
                 _logger.exception("Failed to render preview")
                 return _srv._error_dict(
                     f"Kiln couldn't render the preview: {_plain_words.said(exc)}.",
                     code="RENDER_ERROR",
                 )
+            if not result.get("success"):
+                return result
+            views = result.get("views") or []
+            drawn = [view for view in views if view.get("path")]
+            missing = [view["angle"] for view in views if not view.get("path")]
+            message = (
+                f"Rendered {len(drawn)} preview angles (iso, front, side, top, bottom). "
+                "View ALL angles to evaluate the model before printing. "
+                "Check the BOTTOM view to verify flat bed adhesion surface. "
+                "Check for: thin walls, floating geometry, missing features, "
+                "incorrect proportions, and overhangs needing supports. "
+                "Use `recommend_material` for material guidance and "
+                "`analyze_printability` for printability."
+            )
+            if missing:
+                message += f" Not drawn: {', '.join(missing)}."
+            reply: dict[str, Any] = {
+                "success": True,
+                "previews": [
+                    {"angle": right if view["angle"] == "right" else view["angle"], "path": view["path"]}
+                    for view in drawn
+                ],
+                "message": message,
+            }
+            for note in ("openscad_set_up", "mark_highlight"):
+                if result.get(note):
+                    reply[note] = result[note]
+            return reply
 
         @mcp.tool(annotations=creates("Validate and prepare a mesh"))
         def validate_and_prepare_mesh(
