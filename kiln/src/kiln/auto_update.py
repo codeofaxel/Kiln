@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
 import threading
 import time
 from pathlib import Path
@@ -427,11 +426,6 @@ def bridge_tick(*, restart: Any = None) -> str:
     except Exception:  # noqa: BLE001 — the bridge keeps running
         logger.debug("bridge auto-update skipped", exc_info=True)
         return _state
-
-
-def restart_this_process() -> None:
-    """Start this program again from the Kiln now on disk, in place."""
-    os.execv(sys.executable, [sys.executable, *sys.argv])  # noqa: S606 — its own argv
 
 
 def _reset_for_tests() -> None:
