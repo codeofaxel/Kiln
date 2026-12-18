@@ -359,9 +359,6 @@ def _is_nozzle_clump_error(error_code: int) -> bool:
 
 
 # Screen codes that mean the extruder is not moving filament as it should.
-# A code joins only when Bambu's own sentence for it says so: 0300-8003 is the
-# camera seeing a failed print and 0300-8005 is the toolhead's front cover
-# coming off, and neither is a flow fault.
 _FLOW_ANOMALY_ERROR_PREFIXES: tuple[str, ...] = ()
 
 # Severity mapping for flow-anomaly codes

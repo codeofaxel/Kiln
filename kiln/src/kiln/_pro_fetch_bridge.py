@@ -78,7 +78,7 @@ def ask(
     if batch is not None:
         kwargs["batch"] = int(batch)
     try:
-        answer = _pro_api_call(WIRE_TOOL, _timeout=TIMEOUT_S, **kwargs)
+        answer = _pro_api_call(WIRE_TOOL, _timeout=TIMEOUT_S, _asked_by_user=True, **kwargs)
     except Exception as exc:  # noqa: BLE001 -- the network is a miss to word, never a traceback
         logger.debug("%s not served", WIRE_TOOL, exc_info=True)
         return None, _no_answer(served_answer.classify_transport_error(exc))

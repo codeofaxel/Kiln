@@ -52,7 +52,7 @@ def test_a_part_nobody_checked_is_told_so_after_the_summary(tall_post, monkeypat
     assert plan.get("success"), plan
     assert [(r["risk_type"], r["severity"]) for r in plan["risks"]] == [("base_not_checked", "info")]
     said = plan["summary"]
-    assert said.startswith("No structural risks found."), said
+    assert said.startswith("No structural risks found in what was checked."), said
     assert "borderline" not in said, said
     assert "has not checked it, and that is not a pass" in said, said
     assert plan["reinforcements"] == []
@@ -65,7 +65,7 @@ def test_the_risk_door_says_the_same_sentence(tall_post, monkeypatch):
     servers_say(monkeypatch, MISSES["offline"])
     reply = _call("analyze_structural_risks", file_path=tall_post)
     assert reply["warning_count"] == 0, reply
-    assert reply["summary"].startswith("No structural risks found."), reply
+    assert reply["summary"].startswith("No structural risks found in what was checked."), reply
     assert "has not checked it, and that is not a pass" in reply["summary"], reply
 
 

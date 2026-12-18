@@ -454,6 +454,7 @@ def test_the_code_banner_names_the_saved_version(tmp_path, monkeypatch):
     shown: list = []
     monkeypatch.setenv("KILN_SCREEN_CODE", "1")
     monkeypatch.setattr(screen_code, "_show_hook", lambda issued: shown.append(issued) or True)
+    monkeypatch.setattr(screen_code, "screen_available", lambda: True)
     monkeypatch.setattr(server, "host_can_ask_the_user", lambda *_a: False)
     monkeypatch.setattr(server, "_printer_label_for_a_person", lambda aimed: PRINTER)
 
@@ -475,6 +476,7 @@ def test_the_code_banner_names_the_bytes_it_was_shown_for(tmp_path, monkeypatch)
     shown: list = []
     monkeypatch.setenv("KILN_SCREEN_CODE", "1")
     monkeypatch.setattr(screen_code, "_show_hook", lambda issued: shown.append(issued) or True)
+    monkeypatch.setattr(screen_code, "screen_available", lambda: True)
     v3 = _saved_tag(tmp_path)
     gcode = _sliced(v3, tmp_path / "openscad-daa4aaa3ed0b.gcode")
     out = screen_code.issue(
@@ -609,6 +611,7 @@ def _banner(tool: str, arguments: dict, monkeypatch) -> tuple[str, str, str]:
     shown: list = []
     monkeypatch.setenv("KILN_SCREEN_CODE", "1")
     monkeypatch.setattr(screen_code, "_show_hook", lambda issued: shown.append(issued) or True)
+    monkeypatch.setattr(screen_code, "screen_available", lambda: True)
     monkeypatch.setattr(server, "host_can_ask_the_user", lambda *_a: False)
     monkeypatch.setattr(server, "_printer_label_for_a_person", lambda aimed: PRINTER)
 

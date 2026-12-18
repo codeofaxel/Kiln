@@ -252,10 +252,12 @@ def _served(kwargs: dict[str, Any], *, brief: bool) -> Any:
         kwargs, refusal = served_makes.send_inputs(WIRE_TOOL, kwargs, {"files": {FILE_PARAM: "many"}})
         if refusal is not None:
             return served_answer.classify_answer(refusal) or Miss("unanswered")
+        # A door asked directly is the person's ask; a step on the way to a print is not.
+        asked_by_user = not brief
         answer = _srv._pro_api_call(
             WIRE_TOOL,
             _timeout=BRIEF_TIMEOUT_S if brief else TIMEOUT_S,
-            _asked_by_user=not brief,
+            _asked_by_user=asked_by_user,
             _feature="Kiln's check that a part stays put while it prints",
             **kwargs,
         )
@@ -295,8 +297,9 @@ def _read(answer: Any) -> OnThePlate:
                 upgrade=upgrade if isinstance(upgrade, dict) else None,
             )
         return _not_checked(Miss("unanswered", detail="an answer that does not say"))
-    if mine and answer.get("success") is False and str(answer.get("error") or "").strip():
-        return OnThePlate(checked=False, said=str(answer["error"]).strip(), refused=True, cause="refused")
+    refusal = served_answer.read_refusal(answer)
+    if mine and answer.get("success") is False and refusal.said:
+        return OnThePlate(checked=False, said=refusal.said, refused=True, cause="refused")
     miss = served_answer.classify_answer(answer)
     return _not_checked(miss or Miss("unanswered", detail="an answer to another question"))
 
