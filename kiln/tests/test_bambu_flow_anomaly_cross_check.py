@@ -54,7 +54,7 @@ class TestFlowAnomalyPrefixSet:
             assert all(c in "0123456789ABCDEFabcdef" for c in prefix)
 
     def test_every_prefix_is_shaped_like_a_screen_code(self):
-        # A code whose fifth digit is not 4, 8 or C is not read as a screen code.
+        # A code outside the screen-code range is not read as a screen code.
         for prefix in _FLOW_ANOMALY_ERROR_PREFIXES:
             assert prefix[4].upper() in "48C", prefix
 

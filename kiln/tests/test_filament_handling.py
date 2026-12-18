@@ -1405,7 +1405,7 @@ class TestOtherDoors:
         )
 
     def test_troubleshoot_printer_offers_no_page_for_a_print_error(self):
-        """1200-8007 is a print_error and is described without a help link."""
+        """A print_error code from the fixture is described without a help link."""
         import kiln.server as srv
 
         out = srv.troubleshoot_printer("bambu_a1", hms_code="1200-8007")
