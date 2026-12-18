@@ -2317,6 +2317,10 @@ class PrinterAdapter(ABC):
 
     head_position: str = ""
 
+    #: Whether ``get_state`` can carry a ``filament_activity`` reading.  A
+    #: start reads the printer before it begins only on an adapter that can.
+    reports_filament_activity: ClassVar[bool] = False
+
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
     def __init_subclass__(cls, **kwargs):

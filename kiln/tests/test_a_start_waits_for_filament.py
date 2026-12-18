@@ -53,6 +53,8 @@ class _Clock:
 class _Printer(PrinterAdapter):
     """Reports *readings* in order, then repeats the last one."""
 
+    reports_filament_activity = True
+
     def __init__(self, *readings: FilamentActivity | None) -> None:
         self.serial = "SERIAL-A"
         self.host = ""
@@ -271,3 +273,18 @@ class TestWhatIsNeverHeld:
         monkeypatch.setattr(filament_hold, "_activity_of", lambda adapter: 1 / 0)
 
         assert printer.start_print(FILE).success
+
+
+class TestAPrinterThatNeverReportsIt:
+    def test_the_start_does_not_read_it_first(self, clock: _Clock) -> None:
+        """Most printers say nothing about filament they are moving; asking
+        them for a reading before every start only adds a round trip."""
+        printer = _Printer(_moving())
+        printer.reports_filament_activity = False
+        reads = []
+        real = printer.get_state
+        printer.get_state = lambda: reads.append(1) or real()  # type: ignore[method-assign]
+        _a_person_asks()
+
+        assert filament_hold.hold_for_filament(printer, printer_name=NAME) is None
+        assert reads == []

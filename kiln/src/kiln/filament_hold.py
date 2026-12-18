@@ -12,8 +12,9 @@ printer waits for the reading to clear, then goes ahead.
 * A person who starts again after the same reading has stood for
   :data:`STUCK_S` is taken at their word: the print starts.  A start nobody
   asked for in the call making it never is.
-* A printer that reports no such reading, a status that cannot be read, and
-  any error here let the print start as it would have.
+* An adapter that never reports such a reading is not read here at all.  A
+  status that cannot be read, and any error here, let the print start as it
+  would have.
 
 Stop, pause, cancel and status never come through here.
 """
@@ -85,6 +86,8 @@ def hold_for_filament(adapter: Any, *, printer_name: str = "") -> dict[str, Any]
     """Wait while *adapter* reports filament moving; a refusal in the
     pre-print gate's shape when it still does, else ``None``."""
     _WAITED.set("")
+    if not getattr(adapter, "reports_filament_activity", False):
+        return None
     try:
         activity = _activity_of(adapter)
         if activity is None:

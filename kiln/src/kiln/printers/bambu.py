@@ -1525,6 +1525,7 @@ class BambuAdapter(PrinterAdapter):
 
     _DURATION_SEMANTICS: ClassVar[str] = "stopwatch"
     _MODEL_REPORT_HOLDS_MOVES: ClassVar[bool] = True
+    reports_filament_activity: ClassVar[bool] = True
 
     @property
     def camera_fitted_at_factory(self) -> bool | None:
