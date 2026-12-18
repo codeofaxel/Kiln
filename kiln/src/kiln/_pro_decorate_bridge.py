@@ -15,7 +15,8 @@ A mark raised or cut in that has colors of its own gets its print file there
 (:func:`finish_in_colors`).
 A drawing (an SVG file) is read there too, on every plan: the call is
 sent whole (:func:`drawing_on_servers`), and a miss carves the drawing as
-this computer reads it.
+this computer reads it.  So are words that would come out too small to
+read on their face (:func:`words_sized_here`), on every plan.
 When a call names no style, the servers pick one for the part
 (:func:`style_for`), on every plan, and say which colors the mark prints in
 for how the part will really be printed, from what the person's own printers
@@ -79,6 +80,7 @@ __all__ = [
     "sketch_face",
     "style_for",
     "this_printers_two_color",
+    "words_sized_here",
 ]
 
 
@@ -368,6 +370,17 @@ def own_font_loan(font_id: str, words: str) -> tuple[dict[str, Any] | None, Any]
     except ImportError:
         return None
     return loan_for_carve(font_id, words)
+
+
+def words_sized_here() -> bool:
+    """Whether words too small to read are sized to their face on this
+    install (Kiln's servers).  Elsewhere such a call is sent there whole
+    (:func:`on_servers`)."""
+    try:
+        from kiln_pro.decoration.one_door import placed as _here  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def plan_includes_recess() -> bool:
