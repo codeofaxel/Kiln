@@ -3954,7 +3954,7 @@ class TestCheckOrientation:
         mock_result = MagicMock()
         mock_result.to_dict.return_value = {
             **self._HOLDS, "stable": False, "level": "likely_knocked_over",
-            "recommendation": "Expect it to get knocked over before it finishes.",
+            "recommendation": "It is likely to get knocked over before it finishes.",
             "suggested_rotation": {"x": 90, "y": 0, "z": 0},
         }
         with patch("kiln.auto_orient.check_stability", create=True, return_value=mock_result):

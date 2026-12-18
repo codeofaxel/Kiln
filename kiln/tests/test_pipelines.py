@@ -1063,7 +1063,7 @@ class TestStabilityCheckPipeline:
         mock_result.stable = False
         mock_result.checked = True
         mock_result.level = "likely_knocked_over"
-        mock_result.recommendation = "Expect it to get knocked over before it finishes."
+        mock_result.recommendation = "It is likely to get knocked over before it finishes."
         mock_stability.return_value = mock_result
 
         result = quick_print(model_path="/tmp/tall_tower.stl", skip_validation=True)

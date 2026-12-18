@@ -24,7 +24,7 @@ MAY: dict[str, Any] = {
 LIKELY: dict[str, Any] = {
     "success": True, "where": "on_the_plate", "stays_on_plate": False, "level": "likely_knocked_over",
     "verdict": (
-        "It is tall for what it stands on: expect it to get knocked over before it finishes. "
+        "It is tall for what it stands on and is likely to get knocked over before it finishes. "
         "Print it with a wide brim, or turn it to lie on a longer side."
     ),
     "reason": "It is tall for what it stands on and is likely to get knocked over before it finishes",
