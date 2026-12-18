@@ -9,10 +9,12 @@ answer came.  Nothing here decides which files matter.
 
 What goes up is the printer's catalog model, its kind of connection, the
 purpose in the person's words, and, for ``pick``, what the look found: names,
-sizes and a few short readings (``printer_reading``, which the served door
-passes through :func:`kiln.outbound_guard.scrub`).  The names and sizes of
-files the person handed over go through the same scrub here.  A file's
-contents never leave this computer.
+sizes and a few short readings (``printer_reading``).  That reading, and the
+names and sizes of files the person handed over, first lose every address,
+serial and code this computer holds for its printers
+(:func:`kiln.outbound_guard.scrub_relayed`), then pass the general scrub
+(:func:`kiln.outbound_guard.scrub`).  A file's contents never leave this
+computer.
 
 Free on every plan for a signed-in account.  An ask comes back as the
 servers' answer, or as a :class:`kiln.served_answer.Miss` (offline, signed
@@ -66,13 +68,13 @@ def ask(
         from kiln.server import _pro_api_call
     except Exception:  # noqa: BLE001 -- an install that cannot open the door has no answer
         return None, served_answer.Miss("unanswered", detail="the served door could not be opened on this install")
+    from kiln.outbound_guard import scrub, scrub_relayed
+
     kwargs: dict[str, Any] = {"printer_model": printer_model, "backend": backend, "purpose": purpose, "stage": stage}
     if printer_reading is not None:
-        kwargs["printer_reading"] = printer_reading
+        kwargs["printer_reading"] = scrub_relayed(printer_reading)
     if handed:
-        from kiln.outbound_guard import scrub
-
-        kwargs["handed"] = scrub(handed)
+        kwargs["handed"] = scrub(scrub_relayed(handed))
     if batch is not None:
         kwargs["batch"] = int(batch)
     try:

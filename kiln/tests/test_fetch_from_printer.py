@@ -662,6 +662,53 @@ class TestHandedFiles:
         assert bench.door.asked == []
 
 
+#: A saved printer's own values, as stand-ins: neither is anyone's printer.
+_OWN_SERIAL = "STANDIN0SERIAL9"
+_OWN_HOST = "printshop-a.example.net"
+
+
+def _save_printer(home: Path) -> None:
+    kiln_dir = home / ".kiln"
+    kiln_dir.mkdir(exist_ok=True)
+    (kiln_dir / "config.yaml").write_text(
+        f"printers:\n  shop-a:\n    type: bambu\n    host: {_OWN_HOST}\n    serial: {_OWN_SERIAL}\n"
+    )
+    (kiln_dir / "config.yaml").chmod(0o600)
+
+
+class TestThisComputersPrinterValues:
+    def test_a_listed_name_leaves_without_this_computers_printer_serial_or_address(self, bench):
+        _save_printer(bench.home)
+        bench.printers["default"] = _StandInMoonraker({
+            f"/a/{_OWN_SERIAL}_part_7.txt": SENTINEL,
+            "/a/b.txt": b"other",
+            f"/a/from {_OWN_HOST}.txt": b"third",
+        })
+        _look_and_pick(bench, look=[{"id": 0, "op": "list", "where": {"path": "/a"}}], fetch=[{"from": 0, "entry": 0}])
+        answer = _fetch()
+
+        names = [e["name"] for e in bench.door.asked[1][1]["printer_reading"]["found"][0]["entries"]]
+        assert len(names) == 3 and names[1] == "b.txt"
+        for raw in bench.door.raw:
+            assert _OWN_SERIAL.lower().encode() not in raw.lower(), "this computer's printer serial left it"
+            assert _OWN_HOST.encode() not in raw, "this computer's printer address left it"
+        copy = Path(answer["files"][0]["path"])
+        assert copy.name == f"{_OWN_SERIAL}_part_7.txt" and copy.read_bytes() == SENTINEL
+
+    def test_a_handed_file_name_leaves_without_this_computers_printer_serial(self, bench, tmp_path):
+        _save_printer(bench.home)
+        _printer(bench, x_txt=b"first")
+        handed = tmp_path / f"{_OWN_SERIAL.lower()}-copy.txt"
+        handed.write_bytes(SENTINEL)
+        _look_and_pick(bench, look=[], fetch=[{"handed": 0}])
+        answer = _fetch(files=[str(handed)])
+
+        assert _OWN_SERIAL.lower() not in bench.door.asked[0][1]["handed"][0]["name"].lower()
+        assert all(_OWN_SERIAL.lower().encode() not in raw.lower() for raw in bench.door.raw)
+        copy = Path(answer["files"][0]["path"])
+        assert copy.name == handed.name and copy.read_bytes() == SENTINEL
+
+
 class TestSeveralPrinters:
     def test_each_printer_gets_its_own_folder_and_the_count_goes_to_both_asks(self, bench):
         _printer(bench, "a", x_txt=b"from a")
