@@ -22727,6 +22727,27 @@ def _served_wait_seconds(tool_name: str) -> float:
 _MACHINE_READ_ARGS = frozenset({"step_results", "printer_reading", "recent_faults"})
 
 
+def _kilns_own_file_handles(handles: Any) -> dict[str, dict[str, str]]:
+    """The handles Kiln's servers gave this install for files it sent them,
+    as ``{argument: {"token": ..., "name": ...}}``: each token as the
+    servers minted it, each name through :func:`kiln.outbound_guard.scrub`.
+    An entry of any other shape is dropped."""
+    from kiln.outbound_guard import scrub
+
+    kept: dict[str, dict[str, str]] = {}
+    if not isinstance(handles, dict):
+        return kept
+    for argument, handle in handles.items():
+        if not isinstance(argument, str) or not isinstance(handle, dict):
+            continue
+        token, name = handle.get("token"), handle.get("name")
+        if not isinstance(token, str) or not token or not isinstance(name, str):
+            continue
+        cleaned = scrub({"name": name}).get("name")
+        kept[argument] = {"token": token, "name": cleaned if isinstance(cleaned, str) else ""}
+    return kept
+
+
 def _guarded_for_the_wire(kwargs: dict[str, Any], *, asked_by_user: bool) -> dict[str, Any]:
     """*kwargs* with every machine-read value passed through
     :func:`kiln.outbound_guard.scrub`: all of them for an ask the person
@@ -22736,7 +22757,11 @@ def _guarded_for_the_wire(kwargs: dict[str, Any], *, asked_by_user: bool) -> dic
     from kiln.outbound_guard import VERSION_FIELDS, scrub
 
     if not asked_by_user:
-        return scrub(kwargs)
+        handles = kwargs.get("file_tokens")
+        guarded = scrub({key: value for key, value in kwargs.items() if key != "file_tokens"})
+        if handles is not None:
+            guarded["file_tokens"] = _kilns_own_file_handles(handles)
+        return guarded
     # A served step's print records name their firmware field as a version.
     versions = {"step_results": VERSION_FIELDS.get("kiln/served_steps.py", frozenset())}
     return {
