@@ -313,10 +313,19 @@ class TestAMissIsBasic:
             reply = doors["recommend_material"](intent="napkin ring")
         assert "SKIN CONTACT" not in reply["message"] and "\n\n" not in reply["message"]
 
-    def test_a_printer_with_its_own_ceiling_lists_what_it_can_melt(self, doors, monkeypatch):
+    def test_a_printer_with_its_own_ceiling_lists_what_it_can_melt(self, doors, monkeypatch, material_records):
         import kiln.printer_model_resolver as resolver
         import kiln.safety_profiles as profiles
+        from kiln._pro_material_properties_bridge import listed_temperatures
+        from kiln.gcode import FILAMENT_CHANGE_MATERIALS
         from kiln.material_basics import plastics_printer_can_melt
+
+        # Made up: PC's lowest filament-change temperature is above the 230 C
+        # hotend.  The list narrows only from records already in hand, so each
+        # plastic is looked up once first, one material at a time.
+        material_records("polycarbonate", filament_change_nozzle_range_c=[244.0, 288.0])
+        for name in FILAMENT_CHANGE_MATERIALS:
+            listed_temperatures(name, "filament_change_nozzle")
 
         monkeypatch.setattr(resolver, "resolve_printer_model_for", lambda name: "stand_in_model")
         monkeypatch.setattr(profiles, "get_profile", lambda model, **k: types.SimpleNamespace(id=model, max_hotend_temp=230.0))
@@ -590,10 +599,10 @@ def _catalog_figures() -> set[Any]:
 
 @pytest.mark.parametrize("intent", ["strong", "a ring worn daily", CEREAL, "something magical"])
 def test_a_basic_reply_carries_no_catalog_figure(doors, intent):
-    from kiln.gcode import _MATERIAL_TEMPS
+    from kiln.gcode import FILAMENT_CHANGE_MATERIALS
 
     figures = _catalog_figures()
-    names = set(_MATERIAL_TEMPS)
+    names = set(FILAMENT_CHANGE_MATERIALS)
     with plain_install_served(SIGNED_OUT):
         replies = [doors["recommend_material"](intent=intent), doors["list_available_materials"]()]
     for reply in replies:

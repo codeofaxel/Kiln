@@ -691,6 +691,25 @@ class HistoryVault:
         out["recipe"] = json.loads(out["recipe"])
         return out
 
+    def current_recipe(self, design_id: str) -> dict[str, Any] | None:
+        """The recipe of the newest version these records keep for
+        *design_id* that is the design itself, never a piece of a split of it
+        (:func:`kiln.design_recipe.is_a_piece`); ``None`` when there is none."""
+        from kiln.design_recipe import is_a_piece
+
+        rows = self._conn.execute(
+            "SELECT recipe FROM versions WHERE design_id = ? ORDER BY created_at DESC, rowid DESC",
+            (design_id,),
+        ).fetchall()
+        for row in rows:
+            try:
+                recipe = json.loads(row["recipe"])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(recipe, dict) and not is_a_piece(recipe):
+                return recipe
+        return None
+
     def versions_with_mesh(self, sha: str | None) -> list[dict[str, Any]]:
         """Every version whose model is exactly these bytes: ``version_id`` and
         ``design_id``, newest first.  Empty for a fingerprint no version has."""

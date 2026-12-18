@@ -222,66 +222,52 @@ def _check_overhang_angle(
 
 
 def _check_stability(
-    model_dims: dict[str, float],
+    file_path: str,
     *,
-    max_ratio: float = 4.0,
+    material: str = "",
+    printer: str = "",
+    layer_height_mm: float | None = None,
 ) -> DesignValidationCheck:
-    """Check aspect ratio for stability (tall narrow parts tip over)."""
-    width = model_dims.get("width", 0.0)
-    depth = model_dims.get("depth", 0.0)
-    height = model_dims.get("height", 0.0)
+    """Whether the model stays put on the plate while it prints, as Kiln's
+    servers answered it (:func:`kiln._pro_stands_bridge.on_the_plate`).
 
-    # Degenerate geometry — can't compute ratio.
-    if height <= 0 or (width <= 0 and depth <= 0):
+    A model at risk fails the check with the answer's own sentence: critical
+    when it is likely to get knocked over, a warning when it may.  A model
+    that was not checked fails it too, as information: the sentence says why
+    and the fix.  Only a model that was checked and stays put passes.
+    """
+    from kiln._pro_stands_bridge import on_the_plate
+
+    answer = on_the_plate(
+        file_path, material=material or "", printer=printer or "", layer_height_mm=layer_height_mm,
+    )
+    wanted = "stays put on the plate"
+    if answer.checked and answer.stays:
         return DesignValidationCheck(
-            check_name="stability",
-            passed=True,
-            severity="info",
-            actual_value=0,
-            required_value=max_ratio,
-            fix_suggestion="",
+            check_name="stability", passed=True, severity="info",
+            actual_value=answer.level, required_value=wanted, fix_suggestion="",
         )
-
-    base = min(width, depth) if min(width, depth) > 0 else max(width, depth)
-    if base <= 0:
+    if answer.quiet:
+        # No exact answer, and a rough look at its size flagged nothing.
         return DesignValidationCheck(
-            check_name="stability",
-            passed=True,
-            severity="info",
-            actual_value=0,
-            required_value=max_ratio,
-            fix_suggestion="",
+            check_name="stability", passed=True, severity="info",
+            actual_value="nothing flagged by a rough look", required_value=wanted, fix_suggestion="",
         )
+    if answer.checked:
+        # Likely to get knocked over holds the design back, as it does in
+        # the printability report and the structural analysis; "may" warns.
+        from kiln._pro_stands_bridge import LIKELY
 
-    ratio = height / base
-    passed = ratio <= max_ratio
-
-    if passed:
-        severity = "info"
-        fix = ""
-    elif ratio > max_ratio * 2:
-        severity = "critical"
-        fix = (
-            f"Model is extremely tall and narrow ({ratio:.1f}:1). "
-            f"Widen the base to at least {height / max_ratio:.1f} mm, "
-            f"add a brim, or re-orient to reduce the ratio below "
-            f"{max_ratio:.0f}:1."
+        return DesignValidationCheck(
+            check_name="stability", passed=False,
+            severity="critical" if answer.level == LIKELY else "warning",
+            actual_value=answer.level, required_value=wanted, fix_suggestion=answer.said,
         )
-    else:
-        severity = "warning"
-        fix = (
-            f"Height-to-base ratio is {ratio:.1f}:1 (max {max_ratio:.0f}:1). "
-            f"Widen the base to at least {height / max_ratio:.1f} mm or "
-            f"add a brim in the slicer."
-        )
-
     return DesignValidationCheck(
-        check_name="stability",
-        passed=passed,
-        severity=severity,
-        actual_value=round(ratio, 1),
-        required_value=max_ratio,
-        fix_suggestion=fix,
+        check_name="stability", passed=False,
+        severity="critical" if answer.refused else "info",
+        actual_value="cannot be judged" if answer.refused else "not checked",
+        required_value=wanted, fix_suggestion=answer.said,
     )
 
 
@@ -385,7 +371,7 @@ def validate_design(
     """
     from kiln.design_intelligence import get_design_constraints, material_basic_of
     from kiln.generic_limits import stated_nozzle_mm
-    from kiln.printability import _fitted_layer_height, _parse_mesh, analyze_printability
+    from kiln.printability import _fitted_layer_height, analyze_printability
 
     # One layer for every check below, as the printability check reads it.
     if layer_height is None:
@@ -420,16 +406,6 @@ def validate_design(
     thin_walls = report_dict.get("thin_walls", {})
     bridging_data = report_dict.get("bridging", {})
 
-    # 3. Extract model dimensions.
-    _, vertices = _parse_mesh(file_path)
-    xs = [v[0] for v in vertices]
-    ys = [v[1] for v in vertices]
-    zs = [v[2] for v in vertices]
-    model_dims = {
-        "width": max(xs) - min(xs),
-        "depth": max(ys) - min(ys),
-        "height": max(zs) - min(zs),
-    }
 
     rules = brief.combined_rules
     rec_material = brief.recommended_material
@@ -460,7 +436,7 @@ def validate_design(
     if recommended and material_limits:
         material_limits.setdefault("recommended_wall_thickness_mm", float(recommended))
 
-    # 4. Run checks.
+    # 3. Run checks.
     checks: list[DesignValidationCheck] = []
 
     # Wall thickness: the thinnest wall the analysis measured, judged for
@@ -501,8 +477,14 @@ def validate_design(
             )
         )
 
-    # Stability (aspect ratio)
-    checks.append(_check_stability(model_dims))
+    # Stays put on the plate while it prints
+    checks.append(
+        _check_stability(
+            # The plastic's id, never its display name, which no table holds.
+            file_path, material=resolved_material_id or material or "", printer=printer_model or "",
+            layer_height_mm=layer_height,
+        )
+    )
 
     # Bridge length
     bridge_limit = material_limits.get("max_bridge_length_mm")
@@ -525,11 +507,13 @@ def validate_design(
     contact_pct = graded_contact(report.bed_adhesion) if report.bed_adhesion is not None else 100.0
     checks.append(_check_bed_adhesion(contact_pct))
 
-    # 5. Aggregate results.
+    # 4. Aggregate results.
     failed_checks = [c for c in checks if not c.passed]
     critical_count = sum(1 for c in failed_checks if c.severity == "critical")
     warning_count = sum(1 for c in failed_checks if c.severity == "warning")
-    overall_pass = critical_count == 0
+    # A check that was not made is not a pass: the design passes only when
+    # nothing critical was found and nothing went unchecked.
+    overall_pass = critical_count == 0 and not any(c.actual_value == "not checked" for c in failed_checks)
 
     checks_summary = _build_summary(checks, failed_checks, material_name)
     summary = " ".join([checks_summary, *limits_notes]) if limits_notes else checks_summary
@@ -604,12 +588,11 @@ def validation_to_feedback(
             )
 
         elif name == "stability":
-            structural_issues.append(
-                f"Unstable aspect ratio ({check.actual_value}:1, max {check.required_value}:1)"
-            )
-            structural_constraints.append(
-                "wide flat base for stability, low center of gravity"
-            )
+            if check.severity == "info":
+                continue  # not checked: nothing is known to ask a redesign for
+            # Said in the answer's own words: this door words none of its own.
+            structural_issues.append(str(check.fix_suggestion))
+            structural_constraints.append("a wider base for its height")
 
         elif name == "bed_adhesion":
             structural_issues.append(
@@ -737,6 +720,10 @@ def _build_summary(
     warnings = [c for c in failed_checks if c.severity == "warning"]
 
     parts: list[str] = [f"{passed}/{total} checks passed."]
+    not_checked = [c for c in failed_checks if c.actual_value == "not checked"]
+    if not_checked:
+        names = ", ".join(c.check_name for c in not_checked)
+        parts.append(f"Not checked: {names}.")
 
     if critical:
         names = ", ".join(c.check_name for c in critical)

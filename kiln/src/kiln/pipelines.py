@@ -375,10 +375,12 @@ def _resolve_pipeline_adapter(printer_name: str | None) -> Any:
 
 
 def _run_stability_check(model_path: str, ctx: dict[str, Any]) -> PipelineStep:
-    """Check model stability and warn if orientation is risky.
+    """Ask whether the model stays put on the plate, and say what came back.
 
-    This is informational only — it sets ``ctx["stability_warning"]`` but
-    never fails the pipeline.
+    Never fails the pipeline.  ``ctx["stability_warning"]`` is the sentence
+    to show: the warning for a model at risk, or that the model was not
+    checked and why.  It is ``None`` only for a model that was checked and
+    stays put, and for a file that is not a model.
     """
     step_start = time.time()
 
@@ -395,39 +397,39 @@ def _run_stability_check(model_path: str, ctx: dict[str, Any]) -> PipelineStep:
     try:
         from kiln.auto_orient import check_stability
 
-        result = check_stability(model_path)
-        ctx["stability_warning"] = None
-        if not result.stable:
-            warning = (
-                f"\u26a0 Stability risk ({result.risk_level}): "
-                f"{result.recommendation}"
-            )
-            ctx["stability_warning"] = warning
-            logger.warning(
-                "Stability check: %s (ratio=%.1f)",
-                result.risk_level,
-                result.height_to_base_ratio,
-            )
-        return PipelineStep(
-            name="stability_check",
-            success=True,
-            message=ctx["stability_warning"] or "Model orientation looks stable",
-            data={
-                "stable": result.stable,
-                "risk_level": result.risk_level,
-                "height_to_base_ratio": result.height_to_base_ratio,
-            },
-            duration_seconds=time.time() - step_start,
+        result = check_stability(
+            model_path,
+            material=str(ctx.get("material") or ""),
+            printer=str(ctx.get("printer_name") or ctx.get("printer_id") or ""),
+            brief=True,
         )
     except Exception as exc:
-        logger.debug("Stability check skipped: %s", exc, exc_info=True)
-        ctx["stability_warning"] = None
+        logger.debug("Stability check did not run: %s", exc, exc_info=True)
+        ctx["stability_warning"] = _STABILITY_NOT_CHECKED
         return PipelineStep(
             name="stability_check",
             success=True,
-            message="Stability check skipped (analysis unavailable)",
+            message=_STABILITY_NOT_CHECKED,
+            data={"checked": False, "stable": None, "level": ""},
             duration_seconds=time.time() - step_start,
         )
+    ctx["stability_warning"] = None if result.stable else result.recommendation
+    if result.checked and not result.stable:
+        logger.warning("Stability check: %s", result.level)
+    return PipelineStep(
+        name="stability_check",
+        success=True,
+        message=result.recommendation,
+        data={"checked": result.checked, "stable": result.stable, "level": result.level},
+        duration_seconds=time.time() - step_start,
+    )
+
+
+#: Said when the check itself could not run on this file.
+_STABILITY_NOT_CHECKED = (
+    "Kiln did not check whether this model stays put on the plate while it prints. "
+    "That is not a pass: look at how tall it is for what it stands on before you start."
+)
 
 
 def _loaded_material(adapter: Any, material: str | None) -> str | None:
@@ -1096,8 +1098,8 @@ def quick_print(
                 "print_start": verdict.state,
                 "print": verdict.to_dict(),
             }
-            if getattr(print_result, "code", ""):
-                step_data["code"] = str(print_result.code)
+            if code := (verdict.code or str(getattr(print_result, "code", "") or "")):
+                step_data["code"] = code
             # Beside the AMS selection, at the step's top level, so the
             # one-shot doors can hoist it the same way: what the machine
             # is about to do is as much part of "it started" as which
@@ -1617,9 +1619,10 @@ def reslice_and_print(
                 "print_start": verdict.state,
                 "print": verdict.to_dict(),
             }
-            if getattr(print_result, "code", ""):
-                # The start gate's code (a refusal before anything was sent).
-                step_data["code"] = str(print_result.code)
+            if code := (verdict.code or str(getattr(print_result, "code", "") or "")):
+                # The start's code: the gate's, before anything was sent, or
+                # the one a start the printer did not take carries.
+                step_data["code"] = code
             # Beside the AMS selection, at the step's top level, so the
             # one-shot doors can hoist it the same way: what the machine
             # is about to do is as much part of "it started" as which

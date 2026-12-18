@@ -437,8 +437,9 @@ def _apply_bed_fit_gate(
         return input_path, None, {"gate": "skipped_no_printer"}
 
     # Material temperature ceiling — independent of fit.  Refuse a material the
-    # printer's hotend physically cannot reach (e.g. PC's 270C floor on a 260C
-    # Ender).  Authoritative here because the material is resolved at slice time.
+    # printer's hotend physically cannot reach (a plastic whose lowest printing
+    # temperature is above the hotend's rating).  Authoritative here because
+    # the material is resolved at slice time.
     temp_block = _material_temp_block(effective_printer_id, material_id, input_path)
     if temp_block is not None:
         return input_path, temp_block, temp_block
@@ -4654,13 +4655,12 @@ class _SlicerToolsPlugin:
                     "message": outer_message,
                     **print_keeping.reply_fields(print_result),
                 }
-                gate_code = str(getattr(print_result, "code", "") or "")
-                if not verdict.ok and gate_code and getattr(print_result, "refused_before_send", False):
-                    # The start gate's own code and sentence, where every
-                    # reader of a refusal looks for them: the web's print
-                    # page showed one generic sentence for every held start
-                    # because neither reached it.
-                    resp["error"] = {"code": gate_code, "message": verdict.message}
+                if verdict.error is not None:
+                    # A start that did not happen carries its code and its
+                    # sentence where every reader of a refusal looks for
+                    # them: held by Kiln before sending, or not taken by the
+                    # printer.
+                    resp["error"] = verdict.error
                 # Top-level beside the message, as start_print carries it:
                 # this door composes its own message, so the reader would
                 # otherwise have to open the nested print block to learn
@@ -4763,8 +4763,11 @@ class _SlicerToolsPlugin:
             except PrinterNotFoundError:
                 return _srv._error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
             except (PrinterError, RuntimeError, FileNotFoundError) as exc:
-                return _srv._error_dict(
-                    f"Kiln couldn't slice and print: {_plain_words.said(exc)}. Check the input file and printer connection."
+                return _srv._printer_failure(
+                    exc,
+                    "slice and print",
+                    printer_name=printer_name,
+                    otherwise="Check the input file and printer connection.",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in slice_and_print")

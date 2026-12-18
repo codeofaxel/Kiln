@@ -1059,6 +1059,8 @@ class _RecoveryToolsPlugin:
             has_bridges: bool = False,
             has_floating_parts: bool = False,
             non_manifold: bool = False,
+            material: str = "",
+            printer_id: str = "",
         ) -> dict:
             """Analyze a generated model and get feedback for improvement.
 
@@ -1075,6 +1077,10 @@ class _RecoveryToolsPlugin:
                 has_bridges: Whether the model has bridge features.
                 has_floating_parts: Whether the model has disconnected parts.
                 non_manifold: Whether the mesh is non-manifold.
+                material: The filament it will print in, when known, for
+                    whether it stays put on the plate.
+                printer_id: The printer it will print on, when known, for
+                    the same.
             """
             import kiln.server as _srv
             from kiln.generation_feedback import analyze_for_feedback
@@ -1112,7 +1118,7 @@ class _RecoveryToolsPlugin:
                     from kiln.design_reasoning import assess_load_bearing as _assess_load
                     from kiln.generation_feedback import structural_risks_to_feedback
 
-                    risks = _analyze_risks(file_path)
+                    risks = _analyze_risks(file_path, material=material or "", printer=printer_id or "")
                     load = _assess_load(file_path)
                     units_question = load.units_question
                     structural_fb = structural_risks_to_feedback(
@@ -1151,6 +1157,8 @@ class _RecoveryToolsPlugin:
             iteration: int = 1,
             file_path: str | None = None,
             enforce_sanity: bool = True,
+            material: str = "",
+            printer_id: str = "",
         ) -> dict:
             """Generate an improved prompt from feedback.
 
@@ -1185,6 +1193,10 @@ class _RecoveryToolsPlugin:
                     False to receive a contradictory prompt anyway —
                     useful when the agent intends to repair it before
                     sending to the generator.
+                material: The filament it will print in, when known, for
+                    whether it stays put on the plate.
+                printer_id: The printer it will print on, when known, for
+                    the same.
             """
             import kiln.server as _srv
             from kiln.generation_feedback import (
@@ -1220,7 +1232,7 @@ class _RecoveryToolsPlugin:
                         from kiln.design_reasoning import assess_load_bearing as _sr_load
                         from kiln.generation_feedback import structural_risks_to_feedback
 
-                        risks = _sr_risks(file_path)
+                        risks = _sr_risks(file_path, material=material or "", printer=printer_id or "")
                         load = _sr_load(file_path)
                         units_question = load.units_question
                         feedback.extend(

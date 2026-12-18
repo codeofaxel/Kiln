@@ -1,8 +1,8 @@
 """A plastic named in another spelling or grade reads the row it belongs to.
 
-"petg", "PETG-HF" and "TPU 95A" each have a row in the tables these doors
-read; they are answered from it, and a name with no row is said to have
-none.
+"petg", "PETG-HF" and "TPU 95A" each land on a name the lists these doors
+read carry; they are answered from it, and a name that lands on none is
+said to have none.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 import trimesh
 
 from kiln.design_reasoning import infer_print_settings
-from kiln.gcode import material_temp_range, validate_gcode_for_material
+from kiln.gcode import filament_change_material
 from kiln.generation.validation import estimate_print_time_from_mesh
 
 
@@ -20,25 +20,13 @@ def _block(tmp_path) -> str:
     return str(path)
 
 
-def test_the_temperature_row_is_found_whatever_the_spelling():
-    assert material_temp_range("pla") == material_temp_range("PLA") is not None
-    assert material_temp_range("PA6") == material_temp_range("Nylon") is not None
-    assert material_temp_range("PETG-HF") == material_temp_range("PETG")
-    assert material_temp_range("TPU 95A") == material_temp_range("TPU")
-    assert material_temp_range("unobtainium") is None
-    assert material_temp_range("") is None
-
-
-def test_a_nozzle_too_hot_for_the_plastic_is_said_in_any_spelling():
-    for name in ("PLA", "pla", "PETG-HF", "TPU 95A"):
-        said = " ".join(validate_gcode_for_material(["M104 S320"], name).warnings)
-        assert "Unknown material" not in said, name
-        assert "320" in said, name
-
-
-def test_a_plastic_with_no_row_is_said_to_have_none():
-    said = " ".join(validate_gcode_for_material(["M104 S210"], "unobtainium").warnings)
-    assert "Unknown material" in said
+def test_the_filament_change_name_is_found_whatever_the_spelling():
+    assert filament_change_material("pla") == filament_change_material("PLA") == "PLA"
+    assert filament_change_material("PA6") == filament_change_material("Nylon") == "Nylon"
+    assert filament_change_material("PETG-HF") == filament_change_material("PETG") == "PETG"
+    assert filament_change_material("TPU 95A") == filament_change_material("TPU") == "TPU"
+    assert filament_change_material("unobtainium") is None
+    assert filament_change_material("") is None
 
 
 def test_print_settings_are_the_named_plastics_own(tmp_path):

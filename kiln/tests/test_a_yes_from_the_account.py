@@ -65,6 +65,17 @@ _REAL_PAINTER = stage_paint.try_paint_stage_views
 _REAL_STAGE_LINK = stage_link.stage_link_for
 
 
+@pytest.fixture(autouse=True)
+def stands(monkeypatch):
+    """Kiln's servers' answer to whether each part stays put on the plate:
+    yes, unless said otherwise here or by a test (``stands.say``)."""
+    from tests import _stands_answers as answers
+
+    served = answers.ByFile(monkeypatch)
+    served.say_named("pillar", answers.LIKELY)
+    return served
+
+
 def _jwt(exp: float) -> str:
     seg = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()  # noqa: E731
     return f"{seg({'alg': 'none'})}.{seg({'exp': exp})}.sig"
@@ -1619,7 +1630,8 @@ def test_every_door_a_person_reads_says_print_anyway(signed_in, tmp_path, monkey
     }}
     assert "print_anyway" not in card and "experimental" not in card
     _title, _subtitle, message = screen_code.banner_text(shown[0])
-    assert message.startswith(f"Print anyway: {row} Type the code")
+    # The owner's word comes first; what the print takes follows it.
+    assert message.startswith(f"Print anyway: {row} ") and message.index("Type the code") > len(row)
     assert f"  Print anyway: {row}" in asked[0]
 
 

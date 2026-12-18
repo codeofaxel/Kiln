@@ -20,7 +20,7 @@ _DATA = Path(kiln.__file__).parent / "data" / "design_knowledge"
 
 # Fields that are FREE floor (public); anything else belongs to the overlay.
 _FREE_KEYS = {
-    "display_name", "base_state", "concern_level", "concern_basis", "safety_floor",
+    "display_name", "base_state", "concern_level", "safety_floor",
 }
 _OVERLAY_ONLY_KEYS = {
     "business_depth", "enterprise_depth", "exposure", "_provenance_internal",

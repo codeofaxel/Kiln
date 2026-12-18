@@ -574,7 +574,9 @@ def audit_original_design(
     try:
         from kiln.design_reasoning import generate_improvement_plan as _gen_plan
 
-        plan = _gen_plan(file_path)
+        plan = _gen_plan(
+            file_path, material=material or "", printer=printer_model or "", layer_height_mm=layer_height,
+        )
         structural_risks = plan.risks
         structural_load = plan.load_analysis
         structural_plan = plan.to_dict()

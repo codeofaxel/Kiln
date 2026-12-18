@@ -46,6 +46,8 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "ACCEPTED",
+    "CODE_NOT_SENT",
+    "CODE_PRINTER_DID_NOT_START",
     "FAILED",
     "STARTED",
     "PrintStartVerdict",
@@ -58,6 +60,13 @@ STARTED = "started"
 ACCEPTED = "accepted"
 #: The printer, asked after the command, did not take the job.
 FAILED = "failed"
+
+#: The code a ``failed`` start carries when the printer was told to start
+#: and did not take the job, and the adapter named no code of its own.
+CODE_PRINTER_DID_NOT_START = "PRINTER_DID_NOT_START"
+#: The code a ``failed`` start carries when Kiln held it back before
+#: sending anything, and the step that held it named no code of its own.
+CODE_NOT_SENT = "PRINT_NOT_SENT"
 
 #: Printer states that confirm a job is running right now.
 _RUNNING = frozenset({"printing"})
@@ -91,6 +100,10 @@ class PrintStartVerdict:
     #: the printer took or may have taken, on every door; absent from a
     #: refusal, which leaves nothing to watch.  See :mod:`kiln.watch_plan`.
     watch: dict[str, Any] | None = None
+    #: The stable code of a ``failed`` start: the adapter's own when it named
+    #: one, else :data:`CODE_NOT_SENT` or :data:`CODE_PRINTER_DID_NOT_START`.
+    #: Empty for a start that was not refused.
+    code: str = ""
 
     @property
     def ok(self) -> bool:
@@ -102,11 +115,22 @@ class PrintStartVerdict:
         """``True`` only when the printer was seen printing after the command."""
         return self.state == STARTED
 
+    @property
+    def error(self) -> dict[str, Any] | None:
+        """The ``error`` block a door's reply carries beside ``success: False``
+        (``{"code", "message", "retryable"}``, the shape every refusal takes),
+        or ``None`` for a start that was not refused."""
+        if self.ok:
+            return None
+        return {"code": self.code or CODE_PRINTER_DID_NOT_START, "message": self.message, "retryable": False}
+
     def to_dict(self) -> dict[str, Any]:
         """The print half of a tool envelope.
 
         ``success`` and ``print_start`` here are the same two values the
-        enclosing envelope publishes, so the two halves cannot disagree.
+        enclosing envelope publishes, so the two halves cannot disagree.  A
+        refused start carries its ``error`` block too, so a door that spreads
+        this dict into its reply answers with a code.
         """
         out: dict[str, Any] = {
             "success": self.ok,
@@ -116,6 +140,8 @@ class PrintStartVerdict:
             "job_id": self.job_id,
             "evidence": dict(self.evidence),
         }
+        if self.error is not None:
+            out["error"] = self.error
         # A field beside the message, never a paragraph inside it: an agent
         # can show the list as a list, and a printer these lines do not
         # describe carries no field at all rather than an empty one.
@@ -227,22 +253,32 @@ def _stated_length_s(local: str | None) -> float | None:
 def _watch_plan(adapter: Any, file_name: str, print_file: str | None = None) -> dict[str, Any] | None:
     """The watch plan this start carries, or ``None`` if none could be built.
 
-    The plan comes from :mod:`kiln.watch_plan`, on every install.  Its
-    length is the time the sliced file itself states, when that file is on
-    this computer; no length is read off the printer.  Optional, never a
-    reason for a start to fail: the print is already running.
+    Kiln's servers are asked for it (:mod:`kiln._pro_watch_plan_bridge`);
+    when they do not answer, the plan is the one :mod:`kiln.watch_plan`
+    builds on every install.  Its length is the time the sliced file itself
+    states, when that file is on this computer; no length is read off the
+    printer.  Optional, never a reason for a start to fail: the print is
+    already running.
     """
     try:
         from kiln.mcp_tasks import host_runs_tasks
         from kiln.watch_plan import build_watch_plan
 
-        return build_watch_plan(
-            background=host_runs_tasks(),
-            estimated_s=_stated_length_s(_local_print_file(file_name, print_file)),
-        )
+        local = _local_print_file(file_name, print_file)
+        length = _stated_length_s(local)
+        floor = build_watch_plan(background=host_runs_tasks(), estimated_s=length)
     except Exception:  # noqa: BLE001 -- a plan nobody could build is no plan
         logger.debug("watch plan unavailable", exc_info=True)
         return None
+    # Kiln's servers are asked when to look at this print; the plan built
+    # here stands whenever they do not answer (kiln._pro_watch_plan_bridge).
+    try:
+        from kiln._pro_watch_plan_bridge import watch_plan_for
+
+        return watch_plan_for(adapter, floor=floor, local_file=local, estimated_s=length)
+    except Exception:  # noqa: BLE001 -- the plan built here stands
+        logger.debug("watch plan not asked for", exc_info=True)
+        return floor
 
 
 def resolve_print_start(
@@ -275,6 +311,7 @@ def resolve_print_start(
     """
     adapter_ok = bool(getattr(result, "success", False))
     adapter_message = str(getattr(result, "message", "") or "")
+    adapter_code = str(getattr(result, "code", "") or "")
     job_id = getattr(result, "job_id", None)
     # In a sentence the file's name is fenced: the name is the file's, not Kiln's.
     said = fence(file_name) if file_name else "the file"
@@ -298,6 +335,7 @@ def resolve_print_start(
                 "adapter_reported_success": False,
                 "adapter_message": adapter_message,
             },
+            code=adapter_code or CODE_NOT_SENT,
         )
 
     status, evidence = _reading_after_command(adapter, sent_at)
@@ -327,6 +365,7 @@ def resolve_print_start(
             message=adapter_message or f"The printer did not start {said}.",
             job_id=job_id,
             evidence=evidence,
+            code=adapter_code or CODE_PRINTER_DID_NOT_START,
         )
 
     # The adapter says it failed and the printer has not been heard from since

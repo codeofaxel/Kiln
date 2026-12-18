@@ -3321,21 +3321,19 @@ class TestStartPrintErrorMessages:
         assert "nozzle_clog_detect=False" in result.message
         assert "--no-nozzle-check" in result.message
 
-    def test_nozzle_clump_0300_1a00_detected(self, adapter_with_mqtt: BambuAdapter) -> None:
-        # 0x03001A00 prefix — nozzle wrapped in filament.
-        adapter_with_mqtt._last_status = {"gcode_state": "idle", "print_error": 0x03001A00}
-        with mock.patch("kiln.printers.bambu.time.sleep"):
-            result = adapter_with_mqtt.start_print("test.3mf")
-        assert result.success is False
-        assert "nozzle_clog_detect=False" in result.message
+    def test_unknown_error_is_said_as_the_printer_screen_shows_it(self, adapter_with_mqtt: BambuAdapter) -> None:
+        from kiln.plain_words import technical_words
 
-    def test_unknown_error_includes_hex_code(self, adapter_with_mqtt: BambuAdapter) -> None:
         adapter_with_mqtt._last_status = {"gcode_state": "idle", "print_error": 12345678}
         with mock.patch("kiln.printers.bambu.time.sleep"):
             result = adapter_with_mqtt.start_print("test.3mf")
         assert result.success is False
-        assert "12345678" in result.message
-        assert "hex" in result.message.lower()
+        # 12345678 is 0x00BC614E: the screen's two groups of four.
+        assert "00BC-614E" in result.message
+        assert "printer's screen" in result.message
+        for raw in ("12345678", "hex", "Wiki", "LCD", "test.3mf"):
+            assert raw not in result.message, raw
+        assert technical_words(result.message) == [], result.message
 
     def test_no_error_code_returns_preparing_success(self, adapter_with_mqtt: BambuAdapter) -> None:
         """No error code + ack timeout = printer is simply still preparing.

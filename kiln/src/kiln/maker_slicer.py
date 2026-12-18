@@ -1128,6 +1128,157 @@ def maker_filament(
     return None
 
 
+# ---------------------------------------------------------------------------
+# A filament's printing temperatures, as a slicer's own preset states them
+# ---------------------------------------------------------------------------
+
+#: What a slicer's own preset states about a filament's printing
+#: temperatures, read from the presets it keeps for its makers.
+_NOZZLE_KEYS = (
+    "nozzle_temperature", "nozzle_temperature_initial_layer",
+    "nozzle_temperature_range_low", "nozzle_temperature_range_high",
+)
+#: PrusaSlicer's own generic presets are named for a filament type, with a
+#: few written under another word.
+_PRUSA_GENERIC_WORDS: dict[str, tuple[str, ...]] = {"TPU": ("FLEX",), "FLEX": ("FLEX",)}
+
+
+def prusa_generic_words() -> tuple[str, ...]:
+    """The filament words PrusaSlicer's own generic presets are named under."""
+    return tuple(sorted({*_PRUSA_GENERIC_WORDS, *(w for words in _PRUSA_GENERIC_WORDS.values() for w in words)}))
+
+
+@dataclass(frozen=True)
+class MakerTemperatures:
+    """One filament's printing temperatures in degrees C, as the slicer
+    ``slicer`` states them in its own preset ``preset``: the nozzle and the
+    bed, each for the first layer and the rest, either ``None`` when the
+    preset states none, and the nozzle window when it states one."""
+
+    slicer: str
+    preset: str
+    filament_type: str
+    nozzle: float | None
+    nozzle_first: float | None
+    bed: float | None
+    bed_first: float | None
+    nozzle_window: tuple[float, float] | None = None
+
+    @property
+    def said(self) -> str:
+        """The slicer, as people call it."""
+        return _KNOWN[self.slicer].said
+
+    @property
+    def preset_said(self) -> str:
+        """The preset as the slicer lists it, without the printer it is for."""
+        return self.preset.split("@", 1)[0].strip() or self.preset
+
+
+def _ini_preset(sections: Mapping[str, Mapping[str, str]], key: str, depth: int = 0) -> dict[str, str]:
+    """The section *key* with what it inherits (``inherits`` names other
+    sections of the same kind, each later one winning)."""
+    if depth > 16 or key not in sections:
+        return {}
+    own = sections[key]
+    kind = key.split(":", 1)[0]
+    out: dict[str, str] = {}
+    for parent in (part.strip() for part in str(own.get("inherits") or "").split(";")):
+        if parent:
+            out.update(_ini_preset(sections, f"{kind}:{parent}", depth + 1))
+    out.update({name: value for name, value in own.items() if name != "inherits"})
+    return out
+
+
+def _prusa_generic(slicer_path: str, filament_type: str) -> MakerTemperatures | None:
+    """PrusaSlicer's own generic preset for *filament_type*
+    (``[filament:Generic <type>]``), read from the newest copy of its own
+    bundle on this computer; ``None`` when it keeps none for the type."""
+    newest: tuple[tuple[int, ...], dict[str, dict[str, str]]] | None = None
+    for path in _vendor_files(slicer_path, "PrusaResearch", "prusaslicer"):
+        with contextlib.suppress(OSError, ValueError):
+            sections = _sections(path)
+            version = _numbers(sections.get("vendor", {}).get("config_version")) or ()
+            if newest is None or version > newest[0]:
+                newest = (version, sections)
+    if newest is None:
+        return None
+    wanted = filament_type.strip().upper()
+    for word in (*_PRUSA_GENERIC_WORDS.get(wanted, ()), wanted):
+        name = f"Generic {word}"
+        preset = _ini_preset(newest[1], f"filament:{name}")
+        if preset:
+            return MakerTemperatures(
+                slicer="prusaslicer",
+                preset=name,
+                filament_type=filament_type,
+                nozzle=_number(preset.get("temperature")),
+                nozzle_first=_number(preset.get("first_layer_temperature")),
+                bed=_number(preset.get("bed_temperature")),
+                bed_first=_number(preset.get("first_layer_bed_temperature")),
+            )
+    return None
+
+
+def _json_generic(
+    filament_type: str, printer_name: str, *, nozzle: Any, slicer: Any, plate: str | None,
+) -> MakerTemperatures | None:
+    """The preset Bambu Studio or OrcaSlicer keeps for *filament_type* on
+    the printer *printer_name* (:func:`maker_filament`), its bed for *plate*,
+    else the plate its maker picks, else the first plate it states."""
+    facts = maker_filament(filament_type, printer_name, nozzle=nozzle, slicer=slicer, keys=_NOZZLE_KEYS)
+    if facts is None or (slicer is not None and not is_slicer(facts.slicer, slicer)):
+        return None
+    stated = facts.facts
+    low = _number(stated.get("nozzle_temperature_range_low"))
+    high = _number(stated.get("nozzle_temperature_range_high"))
+    order = [p for p in (plate, facts.default_plate) if p] + list(_PLATE_ORDER) + list(facts.plates)
+    bed = bed_first = None
+    for where in order:
+        if where in facts.plates and facts.supports(where):
+            bed, bed_first = facts.plates[where]
+            if bed or bed_first:
+                break
+    return MakerTemperatures(
+        slicer=facts.slicer,
+        preset=facts.preset,
+        filament_type=filament_type,
+        nozzle=_number(stated.get("nozzle_temperature")),
+        nozzle_first=_number(stated.get("nozzle_temperature_initial_layer")),
+        bed=bed,
+        bed_first=bed_first,
+        nozzle_window=(low, high) if low and high and high >= low else None,
+    )
+
+
+def maker_temperatures(
+    filament_type: str, *, slicer: Any = None, printer_name: str | None = None,
+    nozzle: Any = None, plate: str | None = None,
+) -> MakerTemperatures | None:
+    """*filament_type*'s printing temperatures as a slicer's own preset on
+    this computer states them, or ``None``.
+
+    With *slicer* (the installed slicer a slice is made with), that slicer's
+    own preset only: PrusaSlicer's generic preset for the type, or the
+    preset Bambu Studio or OrcaSlicer keeps for the type on *printer_name*.
+    With no *slicer*, the preset Bambu Studio or OrcaSlicer keeps for the
+    type on *printer_name*, whichever is installed.  Never raises.
+    """
+    if not filament_type or not str(filament_type).strip():
+        return None
+    try:
+        if slicer is not None and is_slicer("prusaslicer", slicer):
+            return _prusa_generic(str(getattr(slicer, "path", "") or ""), str(filament_type))
+        if slicer is not None and not (is_slicer("bambu_studio", slicer) or is_slicer("orcaslicer", slicer)):
+            return None
+        if not printer_name:
+            return None
+        return _json_generic(str(filament_type), printer_name, nozzle=nozzle, slicer=slicer, plate=plate)
+    except Exception:  # noqa: BLE001 -- a preset that cannot be read is a preset not found
+        logger.debug("slicer's own filament preset not read", exc_info=True)
+        return None
+
+
 class PlateRefused(ValueError):
     """A print for a plate its filament's maker says it must not be printed
     on, or for a plate Kiln does not know.  ``code`` is

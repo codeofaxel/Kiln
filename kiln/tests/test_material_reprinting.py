@@ -1,5 +1,8 @@
 """Tests for material-aware reprinting MCP tools.
 
+A material's temperatures are its record's; every figure a test names here
+is made up.
+
 Covers:
 - get_material_properties — material profile lookup
 - check_printer_material_support — printer/material compatibility
@@ -62,14 +65,14 @@ class TestGetMaterialProperties:
         assert "agent_guidance" not in result["material"]
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
-    def test_petg_profile(self, _auth):
+    def test_petg_profile_carries_its_records_range(self, _auth, material_records):
         from kiln.server import get_material_properties
 
+        material_records("petg", print_temp_range_c=[222, 233])
         result = get_material_properties("petg")
         assert result["success"] is True
         thermal = result["material"]["thermal"]
-        # PETG prints hotter than PLA
-        assert thermal["print_temp_range_c"][0] >= 220
+        assert thermal["print_temp_range_c"] == [222, 233]
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
     def test_case_insensitive(self, _auth):
@@ -175,28 +178,35 @@ class TestCompareMaterialProperties:
     """Tests for the compare_material_properties MCP tool."""
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
-    def test_pla_vs_petg(self, _auth):
+    def test_pla_vs_petg(self, _auth, material_records):
         from kiln.server import compare_material_properties
 
+        material_records("pla", print_temp_range_c=[111, 122], bed_temp_range_c=[33, 44])
+        material_records("petg", print_temp_range_c=[133, 144], bed_temp_range_c=[55, 66])
         result = compare_material_properties("pla", "petg")
         assert result["success"] is True
         assert result["materials"] == ["pla", "petg"]
-        # Why a figure is general is said only when one is.
-        assert set(result) - {"design_limits_note"} == {
+        # Why a figure is general, and why a record was not in hand, are
+        # said only when one is.
+        missed = {"design_limits_note", "record_note", "why", "why_code", "why_detail", "retry_after_s"}
+        assert set(result) - missed == {
             "success",
             "materials",
+            "records_in_hand",
             "thermal",
             "design_limits",
             "design_limits_basis",
             "summary",
         }
+        if not all(result["records_in_hand"].values()):
+            assert result["record_note"]
 
         # Thermal comparison exists
         thermal = result["thermal"]
         assert "print_temp_range_c" in thermal
         pla_range = thermal["print_temp_range_c"]["pla"]
         petg_range = thermal["print_temp_range_c"]["petg"]
-        assert petg_range[0] > pla_range[0]  # PETG prints hotter
+        assert (pla_range, petg_range) == ([111, 122], [133, 144])
 
         # Only the fixed public comparison bands are returned.
         assert "design_limits" in result
@@ -233,9 +243,11 @@ class TestCompareMaterialProperties:
         assert "mechanical" not in result
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
-    def test_bed_temp_difference_in_summary(self, _auth):
+    def test_bed_temp_difference_in_summary(self, _auth, material_records):
         from kiln.server import compare_material_properties
 
+        material_records("pla", bed_temp_range_c=[33, 44])
+        material_records("petg", bed_temp_range_c=[55, 66])
         result = compare_material_properties("pla", "petg")
         summary_text = " ".join(result["summary"])
         assert "Bed temp" in summary_text or "bed" in summary_text.lower()
@@ -249,17 +261,16 @@ class TestBuildMaterialOverrides:
     """Tests for the build_material_overrides MCP tool."""
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
-    def test_petg_overrides(self, _auth):
+    def test_petg_overrides(self, _auth, material_records):
         from kiln.server import build_material_overrides
 
+        material_records("petg", print_temp_range_c=[222, 244], bed_temp_range_c=[66, 88])
         result = build_material_overrides("petg")
         assert result["success"] is True
         ov = result["overrides"]
-        # PETG should have temp ~235
-        temp = int(ov["temperature"])
-        assert 220 <= temp <= 250
-        bed = int(ov["bed_temperature"])
-        assert 70 <= bed <= 85
+        # The middle of the record's ranges.
+        assert int(ov["temperature"]) == 233
+        assert int(ov["bed_temperature"]) == 77
         # Retraction follows PETG's profile.
         assert float(ov["filament_max_volumetric_speed"]) > 0
         assert "retract_length" not in ov
@@ -275,14 +286,14 @@ class TestBuildMaterialOverrides:
         assert float(ov["filament_max_volumetric_speed"]) <= 5
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
-    def test_pla_baseline(self, _auth):
+    def test_pla_baseline(self, _auth, material_records):
         from kiln.server import build_material_overrides
 
+        material_records("pla", print_temp_range_c=[111, 133])
         result = build_material_overrides("pla")
         assert result["success"] is True
         ov = result["overrides"]
-        temp = int(ov["temperature"])
-        assert 190 <= temp <= 220
+        assert int(ov["temperature"]) == 122
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
     def test_with_printer_id(self, _auth):
@@ -302,16 +313,15 @@ class TestBuildMaterialOverrides:
         assert result["success"] is False
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
-    def test_abs_overrides(self, _auth):
+    def test_abs_overrides(self, _auth, material_records):
         from kiln.server import build_material_overrides
 
+        material_records("abs", print_temp_range_c=[244, 266], bed_temp_range_c=[88, 110])
         result = build_material_overrides("abs")
         assert result["success"] is True
         ov = result["overrides"]
-        temp = int(ov["temperature"])
-        assert temp >= 230  # ABS prints hot
-        bed = int(ov["bed_temperature"])
-        assert bed >= 80  # ABS needs hot bed
+        assert int(ov["temperature"]) == 255
+        assert int(ov["bed_temperature"]) == 99
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
     def test_first_layer_temp_is_the_materials_own(self, _auth):
@@ -333,13 +343,14 @@ class TestBuildMaterialOverrides:
         assert "reslice" in result["notes"].lower() or "overrides" in result["notes"].lower()
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
-    def test_nylon_overrides(self, _auth):
+    def test_nylon_overrides(self, _auth, material_records):
         from kiln.server import build_material_overrides
 
+        material_records("nylon", print_temp_range_c=[244, 266])
         result = build_material_overrides("nylon")
         assert result["success"] is True
         ov = result["overrides"]
-        assert 240 <= int(ov["temperature"]) <= 270
+        assert int(ov["temperature"]) == 255
         assert "retract_length" not in ov  # the Bowden figure is gone
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
@@ -481,24 +492,22 @@ class TestNewMaterialProfiles:
     tpu_95a, tpu_85a) — verify they load and have sane data."""
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
-    def test_pla_matte_profile(self, _auth):
+    def test_pla_matte_profile(self, _auth, material_records):
         from kiln.server import get_material_properties
 
+        material_records("pla_matte", print_temp_range_c=[111, 133])
         result = get_material_properties("pla_matte")
         assert result["success"] is True
-        thermal = result["material"]["thermal"]
-        assert thermal["print_temp_range_c"][0] >= 190
-        assert thermal["print_temp_range_c"][1] <= 230
+        assert result["material"]["thermal"]["print_temp_range_c"] == [111, 133]
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
-    def test_petg_hf_profile(self, _auth):
+    def test_petg_hf_profile(self, _auth, material_records):
         from kiln.server import get_material_properties
 
+        material_records("petg_hf", print_temp_range_c=[222, 244])
         result = get_material_properties("petg_hf")
         assert result["success"] is True
-        thermal = result["material"]["thermal"]
-        # PETG-HF prints hotter
-        assert thermal["print_temp_range_c"][0] >= 230
+        assert result["material"]["thermal"]["print_temp_range_c"] == [222, 244]
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
     def test_pla_tough_profile(self, _auth):
@@ -1107,11 +1116,14 @@ class TestMultiMaterialPrint:
         assert "NOT_FOUND" in result["error"]["code"]
 
     @patch("kiln.server._check_auth", side_effect=_no_auth)
-    def test_incompatible_nozzle_temps_rejected(self, _auth):
-        """PLA (190-220) + polycarbonate (270-310) have no nozzle overlap → rejected."""
+    def test_incompatible_nozzle_temps_rejected(self, _auth, material_records):
+        """Two materials whose nozzle ranges do not overlap are rejected."""
         import json
 
         from kiln.server import multi_material_print
+
+        material_records("pla", print_temp_range_c=[111, 122])
+        material_records("polycarbonate", print_temp_range_c=[333, 344])
 
         paths = [_make_tmp_stl(), _make_tmp_stl()]
         try:

@@ -736,3 +736,72 @@ class TestWhereAMarkGoesIsTheServers:
         carved = _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=0.6, mode="deboss")
         assert carved["success"] is False and "fit nowhere" in str(carved["error"])
         assert not carved.get("output_stl")
+
+
+@pytest.fixture
+def flat_box(tmp_path):
+    """A 60 x 40 x 10 mm box: its front is 60 x 10, too low for the usual
+    gap above and below a word."""
+    import trimesh
+
+    part = trimesh.creation.box(extents=(60.0, 40.0, 10.0))
+    part.apply_translation((0.0, 0.0, 5.0))
+    path = tmp_path / f"box_{tmp_path.name}.stl"
+    part.export(str(path))
+    return str(path)
+
+
+@needs_openscad
+class TestWordsTooSmallToReadAreSizedOnTheServers:
+    """Words nobody sized that would come out under the readable height on
+    their face: on an install without the servers' part, the call is sent
+    there whole; a miss carves here and says so once, with the size.  (With
+    no style named the call already goes there whole for its style.)"""
+
+    def test_the_servers_run_it_and_their_answer_comes_back(self, monkeypatch, plain_install, flat_box):
+        monkeypatch.setattr(bridge, "words_sized_here", lambda: False)
+        theirs = {"success": True, "output_stl": "/x/out.stl", "lettering": "The words are 6 mm tall, in Sans."}
+        plain_install["reply"] = (theirs, None)
+        carved = _decorate(model_path=flat_box, content="text:A1", face="front", depth_mm=0.6, mode="deboss")
+        assert carved == theirs
+        assert plain_install["asked"][0]["content"] == "text:A1" and plain_install["asked"][0]["face"] == "front"
+
+    def test_a_miss_carves_here_and_says_the_size_once(self, monkeypatch, plain_install, flat_box):
+        from kiln import served_public
+
+        served_public._reset_for_tests()
+        monkeypatch.setattr(bridge, "words_sized_here", lambda: False)
+        plain_install["reply"] = (None, Miss("offline"))
+        first = _decorate(model_path=flat_box, content="text:A1", face="front", depth_mm=0.6, mode="deboss")
+        again = _decorate(model_path=flat_box, content="text:A1", face="front", depth_mm=0.6, mode="deboss")
+        assert first["success"] is True and again["success"] is True
+        said = [w for w in first["warnings"] if "too small to read" in w]
+        assert len(said) == 1 and "offline" in said[0], first["warnings"]
+        tall = float(first["lettering"].split("The words are ", 1)[1].split(" mm", 1)[0])
+        assert tall < 4.0 and f"{tall:g} mm tall" in said[0]
+        assert not [w for w in again.get("warnings") or [] if "too small to read" in w]
+
+    def test_words_the_person_sized_or_readable_words_ask_nobody(self, monkeypatch, plain_install, flat_box):
+        monkeypatch.setattr(bridge, "words_sized_here", lambda: False)
+        sized = _decorate(model_path=flat_box, content="text:A1", face="front", depth_mm=0.6, mode="deboss", absolute_size_mm=3.0)
+        on_top = _decorate(model_path=flat_box, content="text:A1", face="top", depth_mm=0.6, mode="deboss")
+        assert sized["success"] is True and on_top["success"] is True
+        assert plain_install["asked"] == []
+
+    def test_sized_on_the_servers_the_planning_note_is_not_repeated(self, monkeypatch, plain_install, flat_box):
+        """The servers sized the words 6 mm tall on the front: the note that
+        the first plan came out about 2 mm tall no longer stands beside it."""
+        from kiln.emboss_generator import measure_text_block_mm
+
+        monkeypatch.setattr(bridge, "words_sized_here", lambda: True)
+        font = "Liberation Sans:style=Bold"
+        _w, tall_at_ten, _x, _y = measure_text_block_mm("A1", font, 10.0)
+        monkeypatch.setattr(bridge, "placed", lambda **_: {
+            "offset_x_mm": 0.0, "offset_y_mm": 0.0, "size_mm": 36.04, "checked": True,
+            "content": {"type": "openscad_text", "text": "A1", "font": font, "font_size": 10.0 * 6.0 / tall_at_ten},
+            "done": ["Kiln sized it to fit this face, 6.0 mm tall."],
+        })
+        carved = _decorate(model_path=flat_box, content="text:A1", face="front", depth_mm=0.6, mode="deboss")
+        assert carved["success"] is True and plain_install["asked"] == []
+        assert carved["lettering"].startswith("The words are 6 mm tall")
+        assert not [w for w in carved.get("warnings") or [] if "Fitted text" in w], carved.get("warnings")

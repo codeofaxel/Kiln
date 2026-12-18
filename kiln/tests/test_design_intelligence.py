@@ -384,8 +384,7 @@ class TestPerCallerEntitlement:
         # Thermal ceilings, food-contact status and process limits specifically.
         pla = get_material_profile("pla")
         assert pla is not None
-        assert pla.thermal["print_temp_range_c"] == public["pla"]["thermal"]["print_temp_range_c"]
-        assert pla.thermal["max_service_temp_c"] == 50
+        assert pla.thermal["warping_tendency"] == public["pla"]["thermal"]["warping_tendency"]
         assert pla.chemical["food_safe"] == "conditional"
         from kiln.material_limits import limits_for
 
@@ -432,7 +431,7 @@ class TestPerCallerEntitlement:
         import json
 
         public_pla = json.loads((di._DATA_DIR / "materials.json").read_text(encoding="utf-8"))["pla"]
-        assert profile.thermal["print_temp_range_c"] == public_pla["thermal"]["print_temp_range_c"]
+        assert profile.thermal == public_pla["thermal"]
         assert "pla" in {p.material_id for p in list_material_profiles()}
         assert unestablished_caution("materials", "Nobody checked.").startswith(
             "Nobody checked."
@@ -456,7 +455,8 @@ class TestMaterialProfiles:
     def test_get_petg(self):
         p = get_material_profile("petg")
         assert p is not None
-        assert p.thermal["max_service_temp_c"] == 65
+        # Its printing temperatures are its record's, never the catalog's.
+        assert "print_temp_range_c" not in p.thermal and "bed_temp_range_c" not in p.thermal
 
     @requires_engineering_overlay
     def test_get_nylon(self):
@@ -475,7 +475,7 @@ class TestMaterialProfiles:
     def test_get_polycarbonate(self):
         p = get_material_profile("polycarbonate")
         assert p is not None
-        assert p.thermal["max_service_temp_c"] == 104
+        assert p.chemical["ventilation_required"] is True
 
     def test_unknown_material_returns_none(self):
         assert get_material_profile("unobtanium") is None
@@ -850,10 +850,12 @@ class TestDesignBrief:
 
 
 class TestLoadRoster:
-    def test_the_roster_names_every_material_and_its_limit(self):
-        roster = _get_kb().load_tables
-        assert set(di.load_table_materials()) == {k for k in roster if not k.startswith("_")}
-        assert {row.get("limit_mode") for row in roster.values()} == {"strength", "deflection"}
+    def test_the_roster_is_the_public_material_roster(self):
+        import json
+
+        catalog = pathlib.Path(di.__file__).parent / "data" / "design_knowledge" / "materials.json"
+        public = json.loads(catalog.read_text(encoding="utf-8"))
+        assert di.load_table_materials() == sorted(k for k in public if not k.startswith("_"))
 
     def test_public_holds_no_load_method(self):
         """The load method is not public Kiln's; its internal names appearing
@@ -1590,13 +1592,11 @@ class TestBondingMetadata:
         assert "recommend_adhesive" in caveat
         assert "bonds poorly" not in caveat  # not the free floor nudge
 
-    def test_public_materials_carry_hard_to_bond_floor(self):
-        # The public safety floor flags the textbook-hard families (free tier
-        # sees the nudge); easy materials carry no flag.
-        assert get_material_profile("pp").bonding.get("hard_to_bond") is True
-        assert get_material_profile("nylon").bonding.get("hard_to_bond") is True
-        assert get_material_profile("tpu_85a").bonding.get("hard_to_bond") is True
-        assert get_material_profile("pla").bonding.get("hard_to_bond") is None
+    def test_the_public_floor_carries_no_bonding_block(self):
+        # The gluing word is part of a material's served record
+        # (kiln._pro_material_properties_bridge), not the public floor.
+        for material in ("pp", "nylon", "tpu_85a", "pla"):
+            assert get_public_material_profile(material).bonding == {}
 
 
 # ---------------------------------------------------------------------------

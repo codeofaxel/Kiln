@@ -2097,9 +2097,9 @@ def synthetic_material_record(material_id: str) -> dict | None:
     """A synthetic catalog record for roster material *material_id*, or
     ``None`` for a material the roster does not list.
 
-    Every number is made up: a brand's nozzle range is its family's own
-    print range (optimum at the midpoint), its bed range the family's bed
-    range.
+    Every number is made up: a brand's nozzle range is its family's
+    synthetic print range (optimum at the midpoint), its bed range the
+    family's synthetic bed range (:func:`synthetic_temperature_record`).
     """
     import json
 
@@ -2110,9 +2110,9 @@ def synthetic_material_record(material_id: str) -> dict | None:
     row = materials.get(key)
     if not isinstance(row, dict) or key.startswith("_"):
         return None
-    thermal = row.get("thermal") or {}
-    nozzle = list(thermal.get("print_temp_range_c") or thermal.get("nozzle_temp_range_c") or [200, 230])
-    bed = list(thermal.get("bed_temp_range_c") or [50, 70])
+    thermal = synthetic_temperature_record(key)["thermal"]
+    nozzle = list(thermal["print_temp_range_c"])
+    bed = list(thermal["bed_temp_range_c"])
     brands = {
         pid: {
             "nozzle_temp_range_c": [int(nozzle[0]), int(nozzle[-1])],
@@ -2177,6 +2177,121 @@ def served_material_records(monkeypatch, tmp_path):
     _bridge.forget()
 
 
+# ---------------------------------------------------------------------------
+# A material's temperatures: one made-up record for every material
+# ---------------------------------------------------------------------------
+# A material's temperatures are its record, asked one material at a time
+# through ``kiln._pro_material_properties_bridge``.  Public CI runs without
+# kiln-pro and without a sign-in, so in every test each material is SERVED
+# the same made-up record: figures no plastic prints at, so a test of CODE
+# has numbers to work with and never states a real material's.  A test that
+# needs one material to differ names its own figures with
+# ``material_records``.
+
+#: The made-up figures every material's record carries in a test.
+SYNTHETIC_TEMPERATURES: dict = {
+    "print_temp_range_c": [111, 222],
+    "bed_temp_range_c": [33, 44],
+    "filament_change_nozzle_range_c": [177.0, 288.0],
+    "filament_change_bed_range_c": [33.0, 44.0],
+    "chamber_air_range_c": [None, 44.0],
+    "typical_nozzle_c": 166.0,
+    "typical_bed_c": 38.0,
+    "generic_printer_nozzle_c": 166,
+    "generic_printer_bed_c": 38,
+    "generic_printer_fan_pct": 77,
+}
+
+#: Made-up ranges for the material Kiln's printer profiles are tuned for
+#: (:data:`kiln.slicer_material.PROFILE_MATERIAL`), laid over
+#: :data:`SYNTHETIC_TEMPERATURES`: they hold the temperatures of every printer
+#: profile the tests slice with, so those profiles stand for it.  The bed range
+#: starts where the shared one does, so a plate of it and another material is
+#: still one bed can hold.
+_PROFILE_MATERIAL_TEMPERATURES: dict = {"bed_temp_range_c": [33, 60]}
+
+#: Figures a test named for one material (``material_records``), laid over
+#: :data:`SYNTHETIC_TEMPERATURES` for that material only.
+_TEMPERATURE_OVERRIDES: dict = {}
+
+
+def synthetic_temperature_record(material_id: str) -> dict:
+    """The made-up record served for *material_id* in a test: its blocks,
+    with the thermal figures :data:`SYNTHETIC_TEMPERATURES` and any a test
+    named for it."""
+    import json
+
+    from kiln.slicer_material import PROFILE_MATERIAL
+
+    key = (material_id or "").strip().lower()
+    thermal = json.loads(json.dumps(SYNTHETIC_TEMPERATURES))
+    if key == PROFILE_MATERIAL:
+        thermal.update(json.loads(json.dumps(_PROFILE_MATERIAL_TEMPERATURES)))
+    thermal.update(json.loads(json.dumps(_TEMPERATURE_OVERRIDES.get(key, {}))))
+    return {"thermal": {k: v for k, v in thermal.items() if v is not None}, "chemical": {}, "bonding": {}}
+
+
+def _serve_synthetic_temperatures(key: str, *, asked_by_user: bool = True):
+    """The material record door's answer in every test: the made-up record."""
+    return synthetic_temperature_record(key), None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _synthetic_material_temperatures(tmp_path_factory):
+    """Every material's record SERVED made up for the whole session, with
+    kiln-pro's own record hidden and nothing kept on this computer read, so
+    no test reads a real material's temperatures."""
+    from kiln import _pro_material_properties_bridge as _bridge
+
+    kept = tmp_path_factory.mktemp("kept-material-properties") / "material_properties"
+    original = (_bridge.KEEP_DIR, _bridge._served, _bridge._local)
+    _bridge.KEEP_DIR = kept
+    _bridge._served = _serve_synthetic_temperatures
+    _bridge._local = lambda material: _bridge._NOT_HERE
+    _bridge._answers.clear()
+    _REAL_MATERIAL_PROPERTIES_DOOR.update(served=original[1], local=original[2])
+    yield
+    _bridge.KEEP_DIR, _bridge._served, _bridge._local = original
+    _bridge._answers.clear()
+
+
+#: The record door as it is outside the tests, for a test that stands in
+#: Kiln's servers itself (``real_material_properties_door``).
+_REAL_MATERIAL_PROPERTIES_DOOR: dict = {}
+
+
+@pytest.fixture
+def real_material_properties_door(monkeypatch):
+    """The material record asked through the door every served tool uses
+    (:func:`kiln.server._pro_api_call`), for a test that stands in Kiln's
+    servers there."""
+    from kiln import _pro_material_properties_bridge as _bridge
+
+    monkeypatch.setattr(_bridge, "_served", _REAL_MATERIAL_PROPERTIES_DOOR["served"])
+    monkeypatch.setattr(_bridge, "_local", _REAL_MATERIAL_PROPERTIES_DOOR["local"])
+    _bridge._answers.clear()
+    yield
+    _bridge._answers.clear()
+
+
+@pytest.fixture
+def material_records():
+    """Name made-up figures for one material:
+    ``material_records("peek", print_temp_range_c=[999, 1000])``; a figure
+    named ``None`` is left out of that material's record."""
+    from kiln import _pro_material_properties_bridge as _bridge
+
+    def name(material_id: str, **figures) -> None:
+        held = _TEMPERATURE_OVERRIDES.setdefault(material_id.strip().lower(), {})
+        held.update(figures)
+        _bridge._answers.clear()
+
+    _bridge._answers.clear()
+    yield name
+    _TEMPERATURE_OVERRIDES.clear()
+    _bridge._answers.clear()
+
+
 @pytest.fixture
 def signed_out_material_install(monkeypatch, tmp_path):
     """The SIGNED-OUT posture, on purpose: no kiln-pro here, nothing kept on
@@ -2191,3 +2306,22 @@ def signed_out_material_install(monkeypatch, tmp_path):
     _bridge.forget()
     yield
     _bridge.forget()
+
+
+@pytest.fixture(autouse=True)
+def _the_stays_put_question_is_answered(monkeypatch):
+    """Kiln's servers answer "it stays put on the plate" for every part.
+
+    A test run is signed out and offline, where that question goes
+    unanswered and no part reads as ready.  Most tests are about something
+    else (a wall, a hole, a kit) and need the part's own verdict, so the
+    servers' answer is stood in here.  A test of the question itself says
+    what the servers answer (``tests._stands_answers.servers_say``), which
+    replaces this.
+    """
+    import kiln._pro_stands_bridge as bridge
+    from tests._stands_answers import HOLDS
+
+    monkeypatch.setattr(bridge, "_local", lambda kwargs: bridge._NOT_HERE)
+    monkeypatch.setattr(bridge, "_served", lambda kwargs, *, brief: dict(HOLDS))
+    monkeypatch.setattr(bridge, "_answers", {})  # no answer kept from another test

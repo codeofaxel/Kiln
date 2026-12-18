@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import time
 import zlib
+from collections.abc import Iterator
 from datetime import datetime, timezone
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 
 import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
@@ -21,6 +24,7 @@ from kiln.printers.base import (
     DEFAULT_UNLOAD_LENGTH_MM,
     FilamentOpPlan,
     FilamentOpResult,
+    FolderEntry,
     JobProgress,
     MachineIdentity,
     PrinterAdapter,
@@ -31,8 +35,12 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    head_of,
     may_send_again,
     not_sent_again,
+    over_cap,
+    where_parts,
+    write_capped,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -53,6 +61,12 @@ _GCODE_DIR: str = "0:/gcodes"
 
 # How much of a print file one read from the board's answer takes
 _READ_CHUNK_BYTES: int = 64 * 1024
+
+# A path on one of the board's volumes, and an object-model key
+_VOLUME = re.compile(r"(\d+):/")
+_MODEL_KEY = re.compile(r"[A-Za-z]\w*(?:\[\d+\])?(?:\.[A-Za-z]\w*(?:\[\d+\])?)*")
+# The most pages of one folder listing read
+_MAX_LISTING_PAGES: int = 1000
 
 # How long cancel_print waits for a pause to take effect before giving up
 _PAUSE_SETTLE_TIMEOUT_S: float = 15.0
@@ -970,6 +984,106 @@ class DuetAdapter(PrinterAdapter):
         if size is None and stamp is None:
             return None
         return size, stamp
+
+    # ------------------------------------------------------------------
+    # PrinterAdapter -- copying the printer's own files (read-only)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _fetch_path(where: dict[str, Any]) -> str:
+        """The board path *where* names (``0:/folder/file``), made plain."""
+        raw = where.get("path") if isinstance(where, dict) else None
+        found = _VOLUME.match(raw) if isinstance(raw, str) else None
+        if found is None:
+            raise PrinterError("the place it names on the printer is not a plain path", code="FETCH_PATH_REFUSED")
+        return f"{found.group(1)}:/" + "/".join(where_parts(raw[found.end():]))
+
+    def list_folder(self, where: dict[str, Any]) -> list[FolderEntry] | None:
+        """The entries of a folder on the board, from ``rr_filelist``."""
+        folder = self._fetch_path(where)
+        entries: list[FolderEntry] = []
+        first = 0
+        for _ in range(_MAX_LISTING_PAGES):
+            body = self._get_json("/rr_filelist", params={"dir": folder, "first": first})
+            if body.get("err") == 1:
+                raise PrinterError("Kiln couldn't list that folder: the printer's SD card is not mounted.")
+            if body.get("err"):
+                raise PrinterError("Kiln couldn't list that folder: the printer has no folder there.")
+            for item in body.get("files") or []:
+                if not isinstance(item, dict) or not item.get("name"):
+                    continue
+                name, size = str(item["name"]), item.get("size")
+                size = size if isinstance(size, int) and not isinstance(size, bool) else None
+                entries.append(FolderEntry(name, size, item.get("type") == "d", {"path": f"{folder.rstrip('/')}/{name}"}))
+            following = body.get("next")
+            if not isinstance(following, int) or following <= first:
+                break
+            first = following
+        return entries
+
+    def _download(self, where: dict[str, Any]) -> requests.Response:
+        """The streamed answer to ``rr_download`` for the file *where* names."""
+        path = self._fetch_path(where)
+        try:
+            return self._request("GET", "/rr_download", params={"name": path}, stream=True)
+        except PrinterError as exc:
+            if getattr(exc, "status_code", None) == 404:
+                raise PrinterError("Kiln couldn't read that file: the printer has no file there.", cause=exc) from exc
+            raise
+
+    def _file_chunks(self, response: requests.Response, chunk_size: int) -> Iterator[bytes]:
+        """The downloaded file in pieces; the board's error reply in its place raises."""
+        pieces = response.iter_content(chunk_size=chunk_size)
+        first = next(pieces, b"")
+        if self._is_error_reply(response, first):
+            raise PrinterError("Kiln couldn't read that file: the printer has no file there.")
+        if first:
+            yield first
+        yield from pieces
+
+    @staticmethod
+    def _is_error_reply(response: requests.Response, first: bytes) -> bool:
+        """Whether the board answered a download with its own error reply instead of the file."""
+        if "json" not in response.headers.get("Content-Type", "").lower() or len(first) > 64:
+            return False
+        try:
+            body = json.loads(first)
+        except ValueError:
+            return False
+        return isinstance(body, dict) and set(body) == {"err"}
+
+    def read_small_file(self, where: dict[str, Any], max_bytes: int) -> bytes | None:
+        """The first *max_bytes* of a file on the board."""
+        response = self._download(where)
+        try:
+            return head_of(self._file_chunks(response, max(1, min(max_bytes, _READ_CHUNK_BYTES))), max_bytes)
+        except RequestException as exc:
+            raise PrinterError("Kiln couldn't read that file: the download from the board broke off.", cause=exc) from exc
+        finally:
+            response.close()
+
+    def fetch_file(self, where: dict[str, Any], out: BinaryIO, max_bytes: int) -> int | None:
+        """Write a file on the board to *out*."""
+        response = self._download(where)
+        try:
+            declared = str(response.headers.get("Content-Length") or "")
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise over_cap()
+            return write_capped(self._file_chunks(response, _READ_CHUNK_BYTES), out, max_bytes)
+        except RequestException as exc:
+            raise PrinterError("Kiln couldn't copy that file: the download from the board broke off.", cause=exc) from exc
+        finally:
+            response.close()
+
+    def read_status_value(self, where: dict[str, Any]) -> str | None:
+        """One object-model value the board reports, from ``rr_model``; ``None`` on firmware without one."""
+        key = where.get("key") if isinstance(where, dict) else None
+        if not isinstance(key, str) or not _MODEL_KEY.fullmatch(key):
+            raise PrinterError("the value it names is not one Kiln reads", code="FETCH_PATH_REFUSED")
+        if self._generation() != 3:
+            return None
+        value = self._model(key)
+        return value if isinstance(value, str) else json.dumps(value)
 
     # ------------------------------------------------------------------
     # PrinterAdapter -- print control

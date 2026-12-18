@@ -13,11 +13,11 @@ import sys
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 
 from kiln import plain_words as _plain_words
 from kiln import run_program
@@ -255,6 +255,10 @@ class PrinterLockedError(PrinterEngagementError):
 
 class FilamentHandlingUnsupported(PrinterError):
     """This backend has no honest way to load, unload, or purge filament."""
+
+
+class FetchCapReached(PrinterError):
+    """A file passed the most a fetch may write."""
 
 
 # ---------------------------------------------------------------------------
@@ -664,6 +668,60 @@ class ActiveSlotReading:
     verified: bool = False
 
 
+FILAMENT_LOADING = "loading"
+FILAMENT_UNLOADING = "unloading"
+
+
+@dataclass(frozen=True)
+class FilamentActivity:
+    """Filament the machine is loading or unloading while no print job runs.
+
+    Built only from what the machine reports: the slot it was told to feed,
+    the slot it reports feeding now, and the nozzle heater setting.  It has
+    no progress figure and ends when the two slot readings agree.
+    """
+
+    kind: str
+    slot: str | None
+    source: str
+    evidence: dict[str, Any]
+    age_seconds: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in (FILAMENT_LOADING, FILAMENT_UNLOADING):
+            raise ValueError(f"FilamentActivity: unknown kind {self.kind!r}")
+
+    @property
+    def sentence(self) -> str:
+        """One plain sentence a person can read beside the job state."""
+        where = f"slot {self.slot}" if self.slot and self.slot != "Ext" else (
+            "the external spool" if self.slot == "Ext" else "a spool"
+        )
+        if self.kind == FILAMENT_LOADING:
+            return (
+                f"Loading filament from {where}: the printer has picked {where} "
+                f"and does not yet report it feeding the nozzle. No print is "
+                f"running. Let it finish before you start a print."
+            )
+        return (
+            f"Unloading filament: the printer is clearing {where} from the "
+            f"nozzle and still reports it feeding. No print is running. Let "
+            f"it finish before you start a print."
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "kind": self.kind,
+            "slot": self.slot,
+            "source": self.source,
+            "evidence": dict(self.evidence),
+            "sentence": self.sentence,
+        }
+        if self.age_seconds is not None:
+            data["age_seconds"] = self.age_seconds
+        return data
+
+
 @dataclass(frozen=True)
 class NozzleSetting:
     """The nozzle a printer HOLDS ON RECORD for itself, read off the machine."""
@@ -796,6 +854,9 @@ class PrinterState:
     faults: list[dict[str, Any]] | None = None
     chamber_sensor: bool | None = None
     chamber_note: str | None = None
+    # Filament being loaded or unloaded beside an idle job state; the job
+    # state itself is unchanged.  See :class:`FilamentActivity`.
+    filament_activity: FilamentActivity | None = None
 
     def __post_init__(self) -> None:
         """Promote an expired reading to ``STALE``, whoever built it."""
@@ -842,6 +903,12 @@ class PrinterState:
             and self.fault_remedy is None
         ):
             self.fault_remedy = describe_fault_remedy()
+
+        # Filament activity is said only beside a current, idle headline.
+        if self.filament_activity is not None and (
+            self.state is not PrinterStatus.IDLE or not self.connected
+        ):
+            self.filament_activity = None
 
         if not (self.state is PrinterStatus.STALE or not self.connected):
             return
@@ -898,6 +965,8 @@ class PrinterState:
         code = self.print_error_code
         if code is not None:
             data["print_error_code"] = code
+        if self.filament_activity is not None:
+            data["filament_activity"] = self.filament_activity.to_dict()
         # Omit None extended fields.
         _EXTENDED = (
             "cooling_fan_speed", "aux_fan_speed", "chamber_fan_speed",
@@ -907,6 +976,7 @@ class PrinterState:
             "state_stale_after_seconds", "cause", "remedy",
             "temperature_note", "fault_note", "fault_remedy", "faults",
             "chamber_sensor", "chamber_note", "active_tool",
+            "filament_activity",
         )
         for key in _EXTENDED:
             if data.get(key) is None:
@@ -1050,6 +1120,12 @@ CAUSE_CONNECTION_LIMIT = "connection_limit"
 CAUSE_SILENT = "reachable_but_silent"
 CAUSE_WAITING_FOR_USER = "waiting_for_user"
 
+#: The code a :class:`PrinterError` names when Kiln got no answer it could
+#: use from a printer that is set up (:mod:`kiln.printer_reach`).
+CODE_DID_NOT_ANSWER = "PRINTER_DID_NOT_ANSWER"
+#: The code for a printer that answered and turned down Kiln's access code.
+CODE_REFUSED_ACCESS = "PRINTER_REFUSED_ACCESS"
+
 
 def probe_tcp(host: str, port: int, timeout: float = 2.0) -> bool | None:
     """Can this machine open a TCP socket to *host*:*port*?"""
@@ -1114,8 +1190,7 @@ def diagnose_read_failure(
                 f"it {need_where('bambu', 'access_code')}, turn LAN Only "
                 "Mode off and on, then Developer Mode off and on, and copy "
                 "the NEW code — a restarted printer issues a fresh one even "
-                "though it looks the same. Then run "
-                "`kiln config set access_code <new code>`."
+                "though it looks the same. Then save the new code in Kiln."
             ),
         )
 
@@ -1212,6 +1287,58 @@ class PrinterFile:
             if data.get(key) is None:
                 data.pop(key, None)
         return data
+
+
+@dataclass(frozen=True)
+class FolderEntry:
+    """One entry of a folder on a printer, and the ``where`` that reads it."""
+
+    name: str
+    size_bytes: int | None
+    is_dir: bool
+    where: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable dictionary."""
+        return {"name": self.name, "size_bytes": self.size_bytes, "is_dir": self.is_dir}
+
+
+def where_parts(raw: Any) -> list[str]:
+    """The parts of a path a fetch names, or :class:`PrinterError` for one Kiln does not read."""
+    if not isinstance(raw, str) or "\\" in raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise PrinterError("the place it names on the printer is not a plain path", code="FETCH_PATH_REFUSED")
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if ".." in parts:
+        raise PrinterError("the place it names leads out of its folder", code="FETCH_PATH_REFUSED")
+    return parts
+
+
+def over_cap() -> FetchCapReached:
+    """The failure for a file that passed what a fetch may still write."""
+    return FetchCapReached("the file is larger than what is left of the limit", code="FETCH_CAP_REACHED")
+
+
+def write_capped(chunks: Iterable[bytes], out: BinaryIO, max_bytes: int) -> int:
+    """Write *chunks* to *out*; the bytes written, or :func:`over_cap` past *max_bytes*."""
+    written = 0
+    for chunk in chunks:
+        if not chunk:
+            continue
+        written += len(chunk)
+        if written > max_bytes:
+            raise over_cap()
+        out.write(chunk)
+    return written
+
+
+def head_of(chunks: Iterable[bytes], max_bytes: int) -> bytes:
+    """The first *max_bytes* of *chunks*, read no further."""
+    taken = bytearray()
+    for chunk in chunks:
+        taken.extend(chunk[: max(0, max_bytes - len(taken))])
+        if len(taken) >= max_bytes:
+            break
+    return bytes(taken)
 
 
 @dataclass
@@ -2245,6 +2372,10 @@ class PrinterAdapter(ABC):
     # -- the head's own moves ---------------------------------------------
 
     head_position: str = ""
+
+    #: Whether ``get_state`` can carry a ``filament_activity`` reading.  A
+    #: start reads the printer before it begins only on an adapter that can.
+    reports_filament_activity: ClassVar[bool] = False
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
@@ -3420,11 +3551,15 @@ class PrinterAdapter(ABC):
         paused = state.effective_state == PrinterStatus.PAUSED
 
         window = self._filament_material_window(material, slot)
+        temps = self._material_temps_missing(material) if window is None else None
         if temperature is None:
             if window is not None:
                 lo, hi, _src = window
                 temperature = round((lo + hi) / 2.0)
                 temperature_source = f"midpoint of {window[2]}"
+            elif temps is not None:
+                checkable = self._maker_filament_window(material, temps.material_id) is not None
+                raise PrinterError(self._temps_missing_said(temps, material, action, what, checkable=checkable))
             else:
                 raise PrinterError(
                     f"Kiln can't {action} {what}: no temperature. Pass "
@@ -3437,6 +3572,10 @@ class PrinterAdapter(ABC):
             except (TypeError, ValueError) as exc:
                 raise PrinterError(f"The temperature must be a number, not {temperature!r}.") from exc
             temperature_source = "caller"
+            if temps is not None:
+                window = self._maker_filament_window(material, temps.material_id)
+                if window is None:
+                    raise PrinterError(self._range_unchecked_said(temps, material, action, what))
 
         # Per-printer ceiling (safety profile tightens the adapter fallback).
         self._validate_temp(temperature, self._MAX_HOTEND_C, "Hotend")
@@ -3474,16 +3613,84 @@ class PrinterAdapter(ABC):
         self, material: str | None, slot: int | None
     ) -> tuple[float, float, str] | None:
         """``(nozzle_min, nozzle_max, source)`` for the filament in play."""
+        temps = self._filament_change_temps(material)
+        if temps is None or temps.missing or temps.filament_change_nozzle is None:
+            return None
+        lo, hi = temps.filament_change_nozzle
+        return float(lo), float(hi), "Kiln's material table"
+
+    def _filament_change_temps(self, material: str | None) -> Any:
+        """The record's filament-change temperatures for *material*, when it
+        is one of :data:`kiln.gcode.FILAMENT_CHANGE_MATERIALS` by name, else ``None``."""
         if not material:
             return None
-        try:
-            from kiln.gcode import _MATERIAL_TEMPS
-        except ImportError:  # pragma: no cover
-            return None
+        from kiln.gcode import FILAMENT_CHANGE_MATERIALS
+
         key = material.strip().upper()
-        for name, (lo, hi, _b_lo, _b_hi) in _MATERIAL_TEMPS.items():
-            if name.upper() == key:
-                return float(lo), float(hi), "Kiln's material table"
+        name = next((n for n in FILAMENT_CHANGE_MATERIALS if n.upper() == key), None)
+        if name is None:
+            return None
+        from kiln._pro_material_properties_bridge import listed_temperatures
+
+        return listed_temperatures(name, "filament_change_nozzle")
+
+    def _material_temps_missing(self, material: str | None) -> Any:
+        """The material's temperatures when Kiln knows it and they are not in hand, else ``None``."""
+        if not material:
+            return None
+        from kiln._pro_material_properties_bridge import material_temperatures
+
+        temps = self._filament_change_temps(material) or material_temperatures(material)
+        return temps if temps.missing else None
+
+    def _temps_missing_said(
+        self, temps: Any, material: str, action: str, what: str, *, checkable: bool = False
+    ) -> str:
+        """The refusal when no temperature was given and the material's are
+        not in hand.  *checkable* says a temperature the person gives could be
+        checked against a range here, so giving one is offered only then."""
+        from kiln._pro_material_properties_bridge import temperatures_missing_sentence
+
+        said: dict[str, str] = {"safe_remedy": "give the temperature yourself (`temperature`)"} if checkable else {}
+        return temperatures_missing_sentence(
+            temps,
+            name=material,
+            on_the_line=f"To {action} {what}, Kiln heats the nozzle to {material}'s printing temperature",
+            wont="won't heat the nozzle to a guess, and nothing was sent",
+            then=f"{action} again",
+            **said,
+        )
+
+    def _range_unchecked_said(self, temps: Any, material: str, action: str, what: str) -> str:
+        """The refusal when a temperature was given for a named material and
+        no range for that material is in hand to check it against."""
+        from kiln._pro_material_properties_bridge import temperatures_missing_sentence
+
+        return temperatures_missing_sentence(
+            temps,
+            name=material,
+            on_the_line=f"To {action} {what}, Kiln checks the temperature you give against {material}'s own range",
+            wont="won't heat the nozzle to a temperature it could not check, and nothing was sent",
+            then=f"{action} again",
+        )
+
+    def _maker_filament_window(self, material: str, material_id: str) -> tuple[float, float, str] | None:
+        """The nozzle window a slicer's own preset on this computer states for *material* on this printer."""
+        try:
+            from kiln.maker_slicer import maker_temperatures
+            from kiln.slicer_material import maker_types
+            from kiln.slicer_profiles import roster_display_name
+
+            model = self.declared_printer_model()
+            name = roster_display_name(model) if model else None
+            if not name:
+                return None
+            for kind in maker_types(material, material_id):
+                preset = maker_temperatures(kind, printer_name=name)
+                if preset is not None and preset.nozzle_window is not None:
+                    return preset.nozzle_window[0], preset.nozzle_window[1], f"{preset.said}'s own {preset.preset_said} preset"
+        except Exception:  # noqa: BLE001 -- no preset read is no window
+            return None
         return None
 
     @abstractmethod
@@ -4751,6 +4958,24 @@ class PrinterAdapter(ABC):
         """``(size in bytes, Unix time stamp)`` the printer reports for
         *file_name* without sending it, either part ``None`` when not
         reported; ``None`` when the printer cannot say."""
+        return None
+
+    # -- copying the printer's own files to this computer (read-only) -----
+
+    def list_folder(self, where: dict[str, Any]) -> list[FolderEntry] | None:
+        """The entries of the folder *where* names, or ``None`` when this printer cannot list one."""
+        return None
+
+    def read_small_file(self, where: dict[str, Any], max_bytes: int) -> bytes | None:
+        """At most *max_bytes* from the start of the file *where* names, or ``None`` when this printer cannot."""
+        return None
+
+    def read_status_value(self, where: dict[str, Any]) -> str | None:
+        """The value the printer reports under *where*, as text, or ``None`` when it reports none."""
+        return None
+
+    def fetch_file(self, where: dict[str, Any], out: BinaryIO, max_bytes: int) -> int | None:
+        """Write the file *where* names to *out* and return its size, or ``None`` when this printer cannot."""
         return None
 
     # -- async wrappers (hot-path methods) --------------------------------

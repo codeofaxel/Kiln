@@ -18,6 +18,17 @@ from tests import _real_exports as rx  # noqa: E402
 NO_ACTION = "no action"
 
 
+@pytest.fixture(autouse=True)
+def stands(monkeypatch):
+    """Kiln's servers' answer to whether each part stays put on the plate:
+    yes, unless said otherwise here or by a test (``stands.say``)."""
+    from tests import _stands_answers as answers
+
+    served = answers.ByFile(monkeypatch)
+    served.say_named("deck_21", answers.LIKELY)
+    return served
+
+
 def _box(size: tuple[float, float, float], at: tuple[float, float, float]):
     mesh = trimesh.creation.box(extents=size)
     mesh.apply_translation([a + s / 2.0 for a, s in zip(at, size, strict=True)])

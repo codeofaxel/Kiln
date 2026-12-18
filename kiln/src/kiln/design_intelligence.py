@@ -325,10 +325,10 @@ _UPGRADE_HINT_POST_PROCESSING = _UPGRADE_HINT_TEMPLATES["post_processing"].forma
 _UPGRADE_HINT_ENVIRONMENT = _UPGRADE_HINT_TEMPLATES["environment_compatibility"].format(
     product=_DEFAULT_UPGRADE_PRODUCT
 )
-# Free-tier bonding nudge: shown when a recommended material carries the
-# public common-knowledge `hard_to_bond` floor flag but no overlay depth (so no
-# precise verdict).  States the risk and points at the paid fix without
-# telling the user to abandon gluing.  `{name}` = material display name;
+# Free-tier bonding nudge: shown when a recommended material's record carries
+# the `hard_to_bond` flag but no overlay depth (so no precise verdict).
+# States the risk and points at the paid fix without telling the user to
+# abandon gluing.  `{name}` = material display name;
 # `{product}` resolves against the materials overlay kind.
 _BONDING_FLOOR_WARNING = "{name} bonds poorly with common glues."
 _BONDING_FLOOR_NUDGE = (
@@ -468,9 +468,9 @@ class MaterialProfile:
         * **Pro** (the overlay grades the material's bonding): a precise
           caveat for a material it grades hard to bond, with the overlay's
           how-to note; ``recommend_adhesive`` gives the per-adhesive detail.
-        * **Free** (only the public common-knowledge ``hard_to_bond`` floor
-          flag, no precise verdict): a generic nudge that states the risk
-          and points at the paid fix.
+        * **Free** (only the record's ``hard_to_bond`` flag, no precise
+          verdict): a generic nudge that states the risk and points at the
+          paid fix.
 
         Returns ``""`` for an easy material or one with no ``bonding`` block.
         """
@@ -588,7 +588,6 @@ class SkinContactFloor:
     material_id: str
     display_name: str
     concern_level: str = ""
-    concern_basis: str = ""
     honesty_note: str = ""
     named_hazards: list[str] = field(default_factory=list)
     refer_to_medical: str = ""
@@ -620,10 +619,20 @@ class MaterialRecommendation:
     design_limits_summary: dict[str, Any]
     alternatives: list[dict[str, Any]]
     recommended_brands: list[dict[str, Any]] = field(default_factory=list)
+    #: For a pick built from the public catalog: whether the material's
+    #: fuller record was laid over it (``None`` when not asked), and when it
+    #: was not, the sentence that says so.  Left out of :meth:`to_dict` when
+    #: ``None``.
+    record_in_hand: bool | None = None
+    record_note: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["material"] = self.material.to_dict()
+        if self.record_in_hand is None:
+            data.pop("record_in_hand")
+        if not self.record_note:
+            data.pop("record_note")
         return data
 
 
@@ -934,7 +943,6 @@ class _DesignKnowledgeBase:
             ("materials.json", "_materials"),
             ("design_templates.json", "_templates"),
             ("functional_requirements.json", "_requirements"),
-            ("load_tables.json", "_load_tables"),
             ("printer_profiles.json", "_printers"),
             ("material_troubleshooting.json", "_troubleshooting"),
             ("printer_material_compatibility.json", "_printer_compatibility"),
@@ -1190,7 +1198,6 @@ def get_skin_contact_floor(material_id: str) -> SkinContactFloor | None:
             material_id=as_id,
             display_name=rec.get("display_name") or as_id,
             concern_level=rec.get("concern_level") or "",
-            concern_basis=rec.get("concern_basis") or "",
             honesty_note=floor.get("honesty_note") or "",
             named_hazards=list(floor.get("named_hazards") or []),
             refer_to_medical=floor.get("refer_to_medical") or "",
@@ -1618,7 +1625,7 @@ def basic_material_answer(requirements_text: str, max_hotend_temp_c: Any, miss: 
     from kiln import served_answer
     from kiln._pro_material_pick_bridge import FEATURE
     from kiln.load_bearing_detector import detect_load_bearing
-    from kiln.material_basics import basic_list, basic_pick_line
+    from kiln.material_basics import basic_list, basic_pick_line, hotend_narrowing_made
     from kiln.material_safety import food_contact_nozzle_advisory, use_case_implies_food_contact
 
     text = requirements_text if isinstance(requirements_text, str) else ""
@@ -1634,7 +1641,7 @@ def basic_material_answer(requirements_text: str, max_hotend_temp_c: Any, miss: 
     out: dict[str, Any] = {
         "success": True,
         "basic": True,
-        "message": basic_pick_line(miss, feature=FEATURE, hotend_known=max_hotend_temp_c is not None),
+        "message": basic_pick_line(miss, feature=FEATURE, hotend_known=hotend_narrowing_made(max_hotend_temp_c)),
         "plastics": listed.plastics,
         "warnings": warnings,
     }
@@ -1680,18 +1687,61 @@ def brand_figures_unanswered(parent_material: str) -> str | None:
 
 def _family_floor_ranges(parent_material: str) -> tuple[list[int], int, list[int], int] | None:
     """``(nozzle range, nozzle optimum, bed range, bed optimum)`` from the
-    family's own public floor (``materials.json`` thermal ranges, optimum at
-    the midpoint), or ``None`` when the family states no print range."""
-    thermal = (_get_kb().materials.get((parent_material or "").lower()) or {}).get("thermal") or {}
-    nozzle = thermal.get("print_temp_range_c")
-    if not (isinstance(nozzle, list) and len(nozzle) == 2):
+    family's own printing temperatures (optimum at the midpoint), read
+    through :func:`kiln._pro_material_properties_bridge.material_temperatures`,
+    or ``None`` when they are not in hand."""
+    from kiln._pro_material_properties_bridge import material_temperatures
+
+    temps = material_temperatures((parent_material or "").lower())
+    if temps.nozzle_range is None:
         return None
-    bed = thermal.get("bed_temp_range_c")
-    if not (isinstance(bed, list) and len(bed) == 2):
-        bed = [60, 60]
-    nozzle_range = [int(nozzle[0]), int(nozzle[1])]
-    bed_range = [int(bed[0]), int(bed[1])]
+    nozzle_range = list(temps.nozzle_range)
+    bed_range = list(temps.bed_range) if temps.bed_range else [60, 60]
     return nozzle_range, (nozzle_range[0] + nozzle_range[1]) // 2, bed_range, (bed_range[0] + bed_range[1]) // 2
+
+
+def _temperatures_withheld(material: str, name: str) -> str:
+    """The warning when *material*'s printing temperatures are not in hand,
+    so a resolved filament carries none; ``""`` when they are."""
+    from kiln._pro_material_properties_bridge import material_temperatures, temperatures_missing_sentence
+
+    return temperatures_missing_sentence(
+        material_temperatures(material),
+        name=name,
+        on_the_line=f"The temperatures in this answer are Kiln's figures for {name}",
+        wont="gives no temperatures here",
+        then="ask again",
+    )
+
+
+def _usual_temperatures(key: str, row: Any) -> tuple[float, float] | str:
+    """``(nozzle, bed)``: the usual printing temperatures of the cost table's
+    *row* for the material *key* names (a grade's row is its plastic's), from
+    that row's material record
+    (:func:`kiln._pro_material_properties_bridge.listed_temperatures`); else
+    the sentence saying why this answer gives none.  *row* ``None`` (the
+    cost table has no row for *key*), or a row with no record, has none:
+    another material's are never given."""
+    from kiln._pro_material_properties_bridge import (
+        listed_temperatures,
+        material_temperatures,
+        temperatures_missing_sentence,
+    )
+
+    temps = listed_temperatures(row.name, "typical_nozzle", "typical_bed") if row is not None else None
+    if temps is None or not temps.known:
+        return f"Kiln has no usual printing temperatures for {key}, so this answer gives none" + (
+            "; `get_material_properties` gives its printing range." if material_temperatures(key).known else "."
+        )
+    if temps.missing:
+        return temperatures_missing_sentence(
+            temps,
+            name=row.name,
+            on_the_line=f"The temperatures in this answer are Kiln's figures for {row.name}",
+            wont="gives no temperatures here",
+            then="ask again",
+        )
+    return temps.typical_nozzle, temps.typical_bed  # type: ignore[return-value]
 
 
 def _brand_figures(parent_material: str, record: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -1809,11 +1859,12 @@ class ResolvedFilament:
     cost_per_kg_usd: float
     filament_diameter_mm: float
 
-    # Printing parameters (brand-specific or parent defaults)
-    nozzle_temp_optimal_c: int
-    nozzle_temp_range_c: list[int]
-    bed_temp_optimal_c: int
-    bed_temp_range_c: list[int]
+    # Printing parameters (brand-specific or parent defaults); ``None`` when
+    # the material's printing temperatures are not in hand (the warnings say why)
+    nozzle_temp_optimal_c: int | None
+    nozzle_temp_range_c: list[int] | None
+    bed_temp_optimal_c: int | None
+    bed_temp_range_c: list[int] | None
     max_volumetric_speed_mm3s: float | None
     max_print_speed_mms: int | None
 
@@ -1842,7 +1893,9 @@ def resolve_filament(
 
     Accepts either:
     - A parent material ID (e.g. ``"PLA"``, ``"tpu"``, ``"PETG"``) → returns
-      generic parent properties from ``cost_estimator.BUILTIN_MATERIALS``.
+      generic parent properties: density and price from
+      ``cost_estimator.BUILTIN_MATERIALS``, and the usual temperatures from
+      the material's record, or none, said, when they are not in hand.
     - A brand profile ID (e.g. ``"bambu_pla_basic"``, ``"prusament_tpu_95a"``)
       → returns brand-specific properties with higher accuracy.
 
@@ -1874,21 +1927,25 @@ def resolve_filament(
             warnings = _check_filament_printer_compat(brand, printer_id)
 
         # A brand whose own figures are not in hand (below Kiln Pro, signed
-        # out, offline) prints at its FAMILY's own range -- the floor public
-        # materials.json carries for every family, never the cost table's
-        # generic default, which is PLA's for a family it lacks (a
-        # high-temperature brand would come out at 210C that way) -- and
-        # the warning says so: a brand name must never read as a tune it
-        # did not get.
+        # out, offline) prints at its FAMILY's own range, read from the
+        # family's record, never another material's -- and the warning says
+        # so: a brand name must never read as a tune it did not get.  With
+        # the family's range not in hand either, it carries no temperatures.
+        withheld = ""
         if not brand.has_figures():
             why = brand_figures_unanswered(brand.parent_material)
             family = _family_floor_ranges(brand.parent_material)
             family_name = _get_kb().materials.get(brand.parent_material, {}).get("display_name") or parent_row.name
+            withheld = "" if family is not None else _temperatures_withheld(
+                brand.parent_material, family_name.split(" (", 1)[0].strip() or family_name,
+            )
             warnings.append(
                 f"{brand.brand} {brand.product_name}'s own temperatures are not in hand"
                 + (f" because {why}" if why else "")
-                + f"; the {family_name} range is used."
+                + (f"; the {family_name} range is used." if family is not None else ".")
             )
+            if withheld:
+                warnings.append(withheld)
         else:
             family = None
         if brand.has_figures():
@@ -1899,10 +1956,7 @@ def resolve_filament(
         elif family is not None:
             nozzle_range, nozzle_opt, bed_range, bed_opt = family
         else:
-            nozzle_opt = int(parent_row.tool_temp_default)
-            nozzle_range = [nozzle_opt - 20, nozzle_opt + 20]
-            bed_opt = int(parent_row.bed_temp_default)
-            bed_range = [bed_opt - 10, bed_opt + 10]
+            nozzle_opt = nozzle_range = bed_opt = bed_range = None
 
         return ResolvedFilament(
             material_id=brand.parent_material,
@@ -1927,8 +1981,15 @@ def resolve_filament(
         )
 
     # --- Fall back to parent material, through the one lookup every
-    # estimate uses (spellings, aliases, families), PLA when it has none ---
-    parent = resolve_material(key) or BUILTIN_MATERIALS[DEFAULT_MATERIAL]
+    # estimate uses (spellings, aliases, families), PLA's density and price
+    # when it has none; the temperatures are only ever the material's own ---
+    own = resolve_material(key)
+    parent = own or BUILTIN_MATERIALS[DEFAULT_MATERIAL]
+    withheld = _temperatures_withheld(key, parent.name if own else key)
+    usual = None if withheld else _usual_temperatures(key, own)
+    if isinstance(usual, str):
+        withheld, usual = usual, None
+    heat = usual is not None
 
     return ResolvedFilament(
         material_id=key,
@@ -1938,10 +1999,10 @@ def resolve_filament(
         density_g_per_cm3=parent.density_g_per_cm3,
         cost_per_kg_usd=parent.cost_per_kg_usd,
         filament_diameter_mm=parent.filament_diameter_mm,
-        nozzle_temp_optimal_c=int(parent.tool_temp_default),
-        nozzle_temp_range_c=[int(parent.tool_temp_default) - 20, int(parent.tool_temp_default) + 20],
-        bed_temp_optimal_c=int(parent.bed_temp_default),
-        bed_temp_range_c=[int(parent.bed_temp_default) - 10, int(parent.bed_temp_default) + 10],
+        nozzle_temp_optimal_c=int(usual[0]) if heat else None,
+        nozzle_temp_range_c=[int(usual[0]) - 20, int(usual[0]) + 20] if heat else None,
+        bed_temp_optimal_c=int(usual[1]) if heat else None,
+        bed_temp_range_c=[int(usual[1]) - 10, int(usual[1]) + 10] if heat else None,
         max_volumetric_speed_mm3s=None,
         max_print_speed_mms=None,
         drying_temp_c=None,
@@ -1949,7 +2010,8 @@ def resolve_filament(
         enclosure_required=False,
         hardened_nozzle_required=False,
         ams_compatible=None,
-        warnings=["Generic material profile — pass a brand ID (e.g. 'bambu_pla_basic') for exact specs."],
+        warnings=["Generic material profile — pass a brand ID (e.g. 'bambu_pla_basic') for exact specs."]
+        + ([withheld] if withheld else []),
     )
 
 
@@ -2013,13 +2075,11 @@ def _check_filament_printer_compat(
 
 
 def load_table_materials() -> list[str]:
-    """Every material the load lookup can answer for, strength or deflection.
-
-    Derived from the table so it can never drift from reality — a hardcoded
-    list here told users only five materials were available long after the
-    table carried thirty-five.
-    """
-    return sorted(k for k in _get_kb().load_tables if not k.startswith("_"))
+    """Every material the load lookup can be asked about: the public
+    material roster (``materials.json``), read so it cannot drift from it."""
+    kb = _get_kb()
+    kb._load()
+    return sorted(k for k in kb._materials if not k.startswith("_"))
 
 
 # Map a printer_id prefix to its manufacturer for intel-derived profiles.
@@ -2803,18 +2863,36 @@ def get_design_constraints(
             if printer_profile:
                 material_key = profile.material_id.lower()
                 supported = {m.lower() for m in printer_profile.supported_materials}
-                min_print_temp = profile.thermal.get("print_temp_range_c", [0, 0])[0]
+                from kiln._pro_material_properties_bridge import (
+                    material_temperatures,
+                    temperatures_missing_sentence,
+                )
+
+                temps = material_temperatures(profile.material_id, profile=profile)
                 warping = profile.thermal.get("warping_tendency", "").lower()
 
                 if material_key not in supported:
                     warnings.append(
                         f"{printer_profile.display_name} is not profiled for {profile.display_name}."
                     )
-                if min_print_temp > printer_profile.max_hotend_temp_c:
+                if temps.nozzle_range is not None and temps.nozzle_range[0] > printer_profile.max_hotend_temp_c:
                     warnings.append(
-                        f"{profile.display_name} needs {min_print_temp}C hotend temperature, "
+                        f"{profile.display_name} needs {temps.nozzle_range[0]}C hotend temperature, "
                         f"but {printer_profile.display_name} is capped at "
                         f"{printer_profile.max_hotend_temp_c}C."
+                    )
+                elif temps.missing:
+                    short = profile.display_name.split(" (", 1)[0].strip() or profile.display_name
+                    warnings.append(
+                        temperatures_missing_sentence(
+                            temps,
+                            name=short,
+                            on_the_line=(
+                                f"Kiln checks that {printer_profile.display_name}'s hotend reaches "
+                                f"{short}'s printing temperature"
+                            ),
+                            wont="did not check its hotend",
+                        )
                     )
                 if material_key == "tpu" and not printer_profile.has_direct_drive:
                     warnings.append(

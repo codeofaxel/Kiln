@@ -596,17 +596,15 @@ def _make_flat_cube_stl(tmp_path, width: float, depth: float, height: float) -> 
 
 
 class TestCheckStability:
-    """Tests for check_stability() — orientation stability analysis.
+    """check_stability() hands on Kiln's servers' answer to "does it stay put
+    on the plate"; the doors' shared behavior is in
+    tests/test_stays_on_the_plate_doors.py.
 
     Covers:
         - File not found raises ValueError
         - 3MF files raise ValueError (not supported)
-        - Stable flat cube → low risk
-        - Tall thin tower → high risk
-        - Medium risk borderline geometry
-        - Custom max_height_to_base_ratio threshold
-        - to_dict() returns all expected fields
-        - Center of gravity is reasonable for uniform geometry
+        - The answer's fields reach the result
+        - A model that was not checked is never stable
     """
 
     def test_file_not_found_raises(self):
@@ -621,80 +619,41 @@ class TestCheckStability:
         with pytest.raises(ValueError, match="(?i)3mf"):
             check_stability(str(p))
 
-    def test_stable_cube_low_risk(self, tmp_path):
+    def test_a_model_that_stays_put(self, tmp_path, monkeypatch):
+        from tests._stands_answers import HOLDS, servers_say
 
-        # 20x20x5mm — wide base, short height → low risk
-        stl_path = _make_flat_cube_stl(tmp_path, 20, 20, 5)
-        result = check_stability(stl_path)
-        assert result.stable is True
-        assert result.risk_level == "low"
-        assert result.height_to_base_ratio < 2.0
+        servers_say(monkeypatch, HOLDS)
+        result = check_stability(_make_flat_cube_stl(tmp_path, 20, 20, 5))
+        assert result.checked is True and result.stable is True
+        assert result.level == "holds"
         assert result.suggested_rotation is None
-        assert "stable" in result.recommendation.lower()
+        assert result.recommendation == HOLDS["verdict"]
 
-    def test_tall_tower_high_risk(self, tmp_path):
+    def test_a_tall_tower_at_risk(self, tmp_path, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
 
-        # 5x5x100mm — tiny base, very tall → high risk
-        stl_path = _make_flat_cube_stl(tmp_path, 5, 5, 100)
-        result = check_stability(stl_path)
+        servers_say(monkeypatch, LIKELY)
+        result = check_stability(_make_flat_cube_stl(tmp_path, 5, 5, 100))
         assert result.stable is False
-        assert result.risk_level == "high"
-        assert result.height_to_base_ratio >= 3.0
-        assert (
-            "reorient" in result.recommendation.lower()
-            or "wobble" in result.recommendation.lower()
-        )
+        assert result.level == "likely_knocked_over"
+        assert LIKELY["verdict"] in result.recommendation
 
-    def test_medium_risk_borderline(self, tmp_path):
+    def test_to_dict_returns_all_fields(self, tmp_path, monkeypatch):
+        from tests._stands_answers import HOLDS, servers_say
 
-        # 10x10x25mm — ratio ≈ 2.5 (between 2.0 and 3.0)
-        stl_path = _make_flat_cube_stl(tmp_path, 10, 10, 25)
-        result = check_stability(stl_path)
-        assert result.risk_level == "medium"
-        assert result.stable is False
-        assert "brim" in result.recommendation.lower()
+        servers_say(monkeypatch, HOLDS)
+        d = check_stability(_make_flat_cube_stl(tmp_path, 20, 20, 5)).to_dict()
+        assert set(d) == {
+            "checked", "stable", "level", "recommendation", "suggested_rotation", "why_not_checked", "tuned_to",
+        }
 
-    def test_custom_threshold(self, tmp_path):
+    def test_a_model_nobody_checked_is_never_stable(self, tmp_path, monkeypatch):
+        from tests._stands_answers import MISSES, servers_say
 
-        stl_path = _make_flat_cube_stl(tmp_path, 10, 10, 25)
-        # With a much higher threshold, the same part should be lower risk
-        result = check_stability(stl_path, max_height_to_base_ratio=5.0)
-        assert result.risk_level in ("low", "medium")
-
-    def test_to_dict_returns_all_fields(self, tmp_path):
-
-        stl_path = _make_flat_cube_stl(tmp_path, 20, 20, 5)
-        result = check_stability(stl_path)
-        d = result.to_dict()
-        assert "stable" in d
-        assert "risk_level" in d
-        assert "height_mm" in d
-        assert "base_footprint_mm2" in d
-        assert "height_to_base_ratio" in d
-        assert "center_of_gravity_z_mm" in d
-        assert "recommendation" in d
-        assert "suggested_rotation" in d
-
-    def test_center_of_gravity_reasonable(self, tmp_path):
-
-        # Uniform 20mm cube — CoG should be near z=10
-        stl_path = _make_flat_cube_stl(tmp_path, 20, 20, 20)
-        result = check_stability(stl_path)
-        assert 5 < result.center_of_gravity_z_mm < 15
-
-    def test_height_mm_matches_geometry(self, tmp_path):
-
-        stl_path = _make_flat_cube_stl(tmp_path, 10, 10, 30)
-        result = check_stability(stl_path)
-        assert abs(result.height_mm - 30.0) < 1.0
-
-    def test_base_footprint_reasonable(self, tmp_path):
-
-        # 20x20 base → ~400 mm² footprint
-        stl_path = _make_flat_cube_stl(tmp_path, 20, 20, 5)
-        result = check_stability(stl_path)
-        # The footprint should be close to 400 (the bottom face area)
-        assert result.base_footprint_mm2 > 100  # at least a reasonable fraction
+        servers_say(monkeypatch, MISSES["offline"])
+        result = check_stability(_make_flat_cube_stl(tmp_path, 20, 20, 5))
+        assert result.checked is False and result.stable is None
+        assert result.why_not_checked == "offline"
 
 
 # ---------------------------------------------------------------------------
@@ -1149,11 +1108,14 @@ class TestTheFloorKeepsAPartSteady:
         assert result.best.score == result.original_score  # the floor's scores are unchanged
 
     def test_the_wobble_warning_comes_with_the_turn_that_fixes_it(self, tmp_path, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
         _hide_scorer(monkeypatch)
+        servers_say(monkeypatch, LIKELY)
         stability = check_stability(_make_flat_cube_stl(tmp_path, 10, 10, 80))
-        assert stability.risk_level == "high"
+        assert stability.level == "likely_knocked_over"
         assert stability.suggested_rotation is not None
-        assert "Try rotating" in stability.recommendation
+        assert "Another way up to try" in stability.recommendation
 
     def test_a_part_already_lying_flat_stays(self, tmp_path, monkeypatch):
         _hide_scorer(monkeypatch)

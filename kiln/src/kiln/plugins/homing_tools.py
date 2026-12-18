@@ -104,7 +104,7 @@ def run_home(*, axes: str = "XYZ", printer_name: str | None = None, action: str 
             extra={"outcome": "failed", **(why if isinstance(why, dict) else {}), **_learn(adapter, action)},
         )
     except (PrinterError, RuntimeError) as exc:
-        return _srv._error_dict(f"Kiln couldn't {action}: {_plain_words.said(exc)}.", extra={"outcome": "failed"})
+        return _srv._printer_failure(exc, action, printer_name=printer_name, extra={"outcome": "failed"})
     except Exception as exc:
         _logger.exception("Unexpected error in %s", tool_name)
         return _srv._error_dict(f"Kiln couldn't {action}: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")

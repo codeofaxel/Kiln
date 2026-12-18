@@ -44,12 +44,16 @@ def _union(*parts):
 
 
 @pytest.fixture()
-def pillar(tmp_path) -> str:
+def pillar(tmp_path, monkeypatch) -> str:
     """A 5 mm square post 60 mm tall on a 7 mm foot, with a 7 mm collar near
-    its top: a critical tipping risk, and sharp inside corners where the post
-    meets the foot and the collar.  (A bare post has no inside corner,
-    and these tests need warnings beside the critical risk.)"""
+    its top: answered as likely to get knocked over (a critical finding),
+    with sharp inside corners where the post meets the foot and the collar.
+    (A bare post has no inside corner, and these tests need warnings beside
+    the critical risk.)  Any other file is answered as staying put."""
+    from tests._stands_answers import LIKELY, at_risk_until_changed, servers_say
+
     path = tmp_path / "pillar.stl"
+    servers_say(monkeypatch, at_risk_until_changed(str(path), LIKELY))
     _union(
         _box((-3.5, -3.5, 0), (3.5, 3.5, 2)), _box((-2.5, -2.5, 0), (2.5, 2.5, 60)),
         _box((-3.5, -3.5, 40), (3.5, 3.5, 42)),
@@ -131,7 +135,7 @@ def test_no_structural_door_says_the_score(part, request):
 def test_the_plan_names_the_risks_worst_first_and_what_to_do(pillar, knob):
     said = _call("design_improvement_plan", file_path=pillar)["summary"]
     assert said.startswith("1 critical structural risk and "), said
-    assert said.index("a tipping risk (critical)") < said.index("2 sharp inside corners"), said
+    assert said.index("a base too narrow for its height (critical)") < said.index("2 sharp inside corners"), said
     assert "First, widen the base or add a brim." in said, said
     said = _call("design_improvement_plan", file_path=knob)["summary"]
     assert said.startswith("No structural risks found.")

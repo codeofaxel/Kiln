@@ -511,6 +511,8 @@ class _SmartPrintToolsPlugin:
                 "print": verdict.to_dict(),
                 "message": message,
             }
+            if verdict.error is not None:
+                result["error"] = verdict.error
             # Top-level beside the message, as start_print carries it.
             if verdict.what_you_will_see:
                 result["what_you_will_see"] = list(verdict.what_you_will_see)

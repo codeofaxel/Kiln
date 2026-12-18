@@ -24,6 +24,17 @@ _BEFORE = {
 }
 
 
+@pytest.fixture(autouse=True)
+def stands(monkeypatch):
+    """Kiln's servers' answer to whether each part stays put on the plate:
+    yes, unless said otherwise here or by a test (``stands.say``)."""
+    from tests import _stands_answers as answers
+
+    served = answers.ByFile(monkeypatch)
+    served.say_named("column", answers.LIKELY)
+    return served
+
+
 def _block_kiln_pro(monkeypatch) -> None:
     """The public score: no paid package in reach, its submodules included."""
     for name in [n for n in sys.modules if n == "kiln_pro" or n.startswith("kiln_pro.")]:
@@ -101,6 +112,11 @@ def reports(tmp_path_factory) -> dict[str, object]:
     out = {}
     with pytest.MonkeyPatch.context() as mp:
         _block_kiln_pro(mp)
+        # Kiln's servers' answer for each part, made once for the module:
+        # the column is likely to get knocked over, the rest stay put.
+        from tests import _stands_answers as answers
+
+        answers.ByFile(mp).say_named("column", answers.LIKELY)
         for name, (mesh, material) in _parts().items():
             path = folder / f"{name}.stl"
             mesh.export(str(path))

@@ -441,6 +441,7 @@ def ensure_profile_filament(
     material: str | None = None,
     loaded_type: str | None = None,
     loaded_determined_by: str = LOADED_OBSERVED,
+    slicer: Any = None,
 ) -> tuple[str | None, SliceFilament]:
     """Return a profile path that CARRIES the filament identity, and the identity.
 
@@ -455,6 +456,11 @@ def ensure_profile_filament(
     A path that names no file is returned as given: the slicer runners
     raise the "Profile file not found" error where they always did, and a
     derived profile here would have hidden it.
+
+    *slicer* is the installed slicer the slice is made with: when the
+    material's printing temperatures are not in hand, Kiln's own profile
+    takes them from that slicer's own preset for the filament
+    (:func:`kiln.slicer_material.with_slicer_preset`).
     """
     import os
 
@@ -491,7 +497,7 @@ def ensure_profile_filament(
         settings=settings,
     )
     material_overrides, report = _material_settings(
-        filament, settings, profile, material=material, loaded_type=loaded_type,
+        filament, settings, profile, material=material, loaded_type=loaded_type, slicer=slicer,
     )
     filament = replace(filament, settings=report)
     overrides = {**_identity_overrides(filament, settings), **material_overrides}
@@ -541,6 +547,7 @@ def _material_settings(
     *,
     material: str | None,
     loaded_type: str | None,
+    slicer: Any = None,
 ) -> tuple[dict[str, str], MaterialReport]:
     """The keys the material sets on this profile, and the report of it.
 
@@ -550,9 +557,12 @@ def _material_settings(
     profiles are written to (leaving every key a caller stated); a profile
     that is the caller's own file is only compared.  Raises
     :class:`kiln.slicer_material.MaterialRefused` when the printer cannot
-    melt the material at all.
+    melt the material at all, and when its printing temperatures are not in
+    hand, the printer profile's own do not stand for it
+    (:func:`kiln.slicer_material.profile_tuning_stands`), and *slicer* keeps
+    no preset of its own for it.
     """
-    from kiln.slicer_material import PROFILE, PROFILE_MATERIAL
+    from kiln.slicer_material import PROFILE, PROFILE_MATERIAL, profile_tuning_stands, with_slicer_preset
     from kiln.slicer_profiles import ProfileOrigin, profile_origin
 
     if filament.source == SOURCE_PROFILE:
@@ -584,6 +594,18 @@ def _material_settings(
         raise MaterialRefused(needs.refusal)
     if not origin.kiln:
         return {}, compare_material_needs(settings, needs)
+    if needs.missing and not profile_tuning_stands(settings, needs):
+        from kiln.slicer_profiles import roster_display_name
+
+        printer_id = origin.standing_in_for or origin.printer_id
+        needs = with_slicer_preset(
+            needs,
+            slicer=slicer,
+            printer_id=origin.printer_id,
+            printer_name=roster_display_name(printer_id) if printer_id else None,
+            filament_type=filament.filament_type,
+            stated=origin.stated,
+        )
     work = dict(settings)
     report = apply_material_needs(work, needs, stated=origin.stated)
     return {k: v for k, v in work.items() if settings.get(k) != v}, report

@@ -35,23 +35,38 @@ def _box(tmp_path, name: str, size: tuple[float, float, float]) -> str:
     return str(path)
 
 
+@pytest.fixture(autouse=True)
+def stands(monkeypatch):
+    """Kiln's servers' answer to whether each part stays put on the plate:
+    yes, unless a part's own fixture says otherwise."""
+    from tests._stands_answers import ByFile
+
+    return ByFile(monkeypatch)
+
+
 @pytest.fixture()
-def pillar(tmp_path) -> str:
+def pillar(tmp_path, stands) -> str:
     """A 4 x 4 mm pillar 200 mm tall: all of its footprint on the bed, and
-    far too tall for it."""
-    return _box(tmp_path, "pillar.stl", (4.0, 4.0, 200.0))
+    answered as likely to get knocked over."""
+    from tests._stands_answers import LIKELY
+
+    return stands.say(_box(tmp_path, "pillar.stl", (4.0, 4.0, 200.0)), LIKELY)
 
 
 @pytest.fixture()
-def thin_wall(tmp_path) -> str:
-    """A 150 x 2 mm wall 20 mm tall, standing on its edge."""
-    return _box(tmp_path, "wall.stl", (150.0, 2.0, 20.0))
+def thin_wall(tmp_path, stands) -> str:
+    """A thin wall standing on its edge, answered as likely to get knocked over."""
+    from tests._stands_answers import LIKELY
+
+    return stands.say(_box(tmp_path, "wall.stl", (150.0, 2.0, 20.0)), LIKELY)
 
 
 @pytest.fixture()
-def column(tmp_path) -> str:
-    """A 20 x 20 mm column 300 mm tall."""
-    return _box(tmp_path, "column.stl", (20.0, 20.0, 300.0))
+def column(tmp_path, stands) -> str:
+    """A tall column, answered as one that may get knocked over."""
+    from tests._stands_answers import MAY
+
+    return stands.say(_box(tmp_path, "column.stl", (20.0, 20.0, 300.0)), MAY)
 
 
 @pytest.fixture()

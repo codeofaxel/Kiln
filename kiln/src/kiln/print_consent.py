@@ -973,27 +973,6 @@ def _named_by_a_program(stem: str) -> bool:
     return stem.lower().startswith("openscad-") or bool(_NUMBERED_BY_A_PROGRAM.search(stem))
 
 
-#: A model past this size is not opened to measure it for a label.
-_MEASURE_MAX_BYTES = 64 * 1024 * 1024
-
-
-def _size_words(path: str) -> str:
-    """``45 × 22 × 2.5 mm`` for the model at *path*, measured from the file,
-    or ``""`` when it is not a model Kiln can measure."""
-    try:
-        if os.path.getsize(path) > _MEASURE_MAX_BYTES:
-            return ""
-        from kiln.printers.bed_fit import compute_mesh_bbox
-
-        box = compute_mesh_bbox(path) or {}
-        sides = [float(box[f"{a}_max"]) - float(box[f"{a}_min"]) for a in "xyz"]
-        if not all(0 < s < 100_000 for s in sides):
-            return ""
-        return " × ".join(f"{s:.1f}".rstrip("0").rstrip(".") for s in sides) + " mm"
-    except Exception:  # noqa: BLE001 -- a file nobody can measure gets no size
-        return ""
-
-
 def _when_words(path: str) -> str:
     try:
         made = time.localtime(os.path.getmtime(path))
@@ -1007,21 +986,161 @@ def _when_words(path: str) -> str:
 
 def _kiln_made_label(file_name: str) -> str:
     """What a file with a name a program made up is called: plain words
-    Kiln writes itself, with the facts it reads from the very file being
-    approved (when it was made, how big it is).  Nothing here comes from
-    what a caller said about the part: the question is the person's check
-    on what is about to print, so it says only what Kiln can vouch for."""
+    Kiln writes itself, with when the very file being approved was made.
+    Nothing here comes from what a caller said about the part: the question
+    is the person's check on what is about to print, so it says only what
+    Kiln can vouch for."""
     path = str(file_name or "").strip()
     try:
         if path and os.path.isfile(path):
-            size = _size_words(path)
-            return f"a part Kiln made{_when_words(path)}" + (f", {size}" if size else "")
+            return f"a part Kiln made{_when_words(path)}"
     except Exception:  # noqa: BLE001
         pass
     return UNNAMED_PART
 
 
-def display_name(file_name: str) -> str:
+class SavedVersionName(str):
+    """A saved design's name and version, as :func:`display_name` reads them
+    from Kiln's own records of the bytes being approved: the name in quotes,
+    because someone gave it, then the version number."""
+
+
+def is_saved_version_name(named: str) -> bool:
+    """Whether *named* is a saved design's name and version from Kiln's own
+    records (a door writes it into a sentence as it is: its quotes are its own)."""
+    return isinstance(named, SavedVersionName)
+
+
+#: The most of a saved design's name an approval shows; its version number
+#: is always shown whole after it.
+_SAVED_NAME_CHARS = 40
+#: The largest file read to find which saved version it is.
+_NAME_BY_BYTES_MAX = 1024 * 1024 * 1024
+_FULL_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+#: Marks that would open or close a quotation inside the quoted name.
+_QUOTE_MARKS = frozenset("\"'`´“”„‟‘’‚‛«»‹›「」『』〝〞＂＇")
+#: A stored name that reads as a sentence, an instruction to the person or
+#: Kiln's own words is not shown as a name.
+_NOT_A_NAME = re.compile(
+    r"[?!]|\.\s|\.$|\bkiln\s+(?:says|said|made|makes|checked|checks|approved|approves|verified|vouches)\b"
+    r"|\b(?:approve|approved|ignore)\b|\bsafe to (?:print|start|use)\b"
+    r"|\b(?:say|press|tap|type|click)\s+(?:yes|go|ok|approve|allow)\b|\byour part\b|\bpart kiln made\b",
+    re.IGNORECASE,
+)
+
+
+def saved_version_words(name: Any, number: Any = None) -> str:
+    """``“KILN tag” v3``: a saved design's *name*, in quotes, and its version
+    *number*, as every door shows them.  The name is put on one line;
+    anything that cannot be seen and every quotation mark are dropped; a long
+    name is cut on a word with an ellipsis; the number follows whole.  A
+    *number* that is not a whole number from 1 is left out.  ``""`` for a
+    name that is empty, one a program made up, or one that reads as a
+    sentence, an instruction or Kiln's own words."""
+    if not isinstance(name, str):
+        return ""
+    kept = "".join(
+        " " if unicodedata.category(ch) == "Cc" else ch
+        for ch in name
+        if ch not in _DIRECTION_CONTROLS and ch not in _QUOTE_MARKS
+    )
+    shown = " ".join(kept.split())
+    if not shown or _named_by_a_program(shown) or _NOT_A_NAME.search(shown):
+        return ""
+    if len(shown) > _SAVED_NAME_CHARS:
+        cut = shown[: _SAVED_NAME_CHARS - 1].rstrip()
+        head = cut.rpartition(" ")[0]
+        shown = (head if len(head) >= _SAVED_NAME_CHARS // 2 else cut).rstrip(" ,.;:") + "…"
+    if isinstance(number, int) and not isinstance(number, bool) and number >= 1:
+        return f"“{shown}” v{number}"
+    return f"“{shown}”"
+
+
+def _sha256_of_file(path: str) -> str:
+    import hashlib
+
+    if os.path.getsize(path) > _NAME_BY_BYTES_MAX:
+        return ""
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _saved_version_name(file_name: str, file_sha256: str = "") -> str:
+    """The saved design's name and version the bytes being approved are, read
+    from Kiln's own records of exactly those bytes; ``""`` when no record
+    holds them as one design.
+
+    The bytes are *file_sha256* (the content hash of the file the approval
+    is bound to), else the file at *file_name* on this computer.  They are
+    the model a saved version keeps, a copy Kiln made during this call that
+    only moved or converted such a model, or a print file this computer
+    sliced from one (:func:`kiln.print_lineage.models_of_sliced_file`),
+    whether as sliced or with comment lines Kiln added for the printer's
+    screen (:func:`kiln.monitor_twin.finished_from`).  One saved version
+    names the design and its number; several versions of one design name
+    the design alone (:func:`_words_on_record`).  Never raises."""
+    try:
+        from kiln.history_vault import _kiln_home
+        from kiln.runtime_env import is_hosted_multitenant
+
+        if is_hosted_multitenant() or not (_kiln_home() / "history_vault.db").is_file():
+            return ""
+        from kiln.auto_record_hook import _identity_of_mesh_shas
+        from kiln.monitor_twin import finished_from
+        from kiln.print_lineage import models_of_sliced_file
+
+        own = str(file_sha256 or "").strip().lower()
+        own = own if _FULL_SHA256.match(own) else ""
+        path = str(file_name or "").strip()
+        part = ""
+        if path and os.path.isfile(path):
+            own = own or _sha256_of_file(path)
+            from kiln.print_signoff import approved_part
+
+            copied_from = approved_part(path)
+            if copied_from and os.path.realpath(copied_from) != os.path.realpath(path) and os.path.isfile(copied_from):
+                part = _sha256_of_file(copied_from)
+        shas = [h for h in (own, part, *finished_from(own)) if h]
+        for sha in list(shas):
+            shas.extend(models_of_sliced_file(sha))
+        found = _identity_of_mesh_shas(shas)
+        return _words_on_record(found) if found.get("design_id") else ""
+    except Exception:  # noqa: BLE001 -- records that cannot be read name nothing
+        logger.debug("saved version not read for %s", file_name, exc_info=True)
+        return ""
+
+
+def _words_on_record(found: dict[str, Any]) -> str:
+    """What Kiln's design history calls the version or design *found* names
+    (``{"design_id", "version_id"?}``), with the version's number when
+    *found* names one.  A design is called by the name its newest version
+    holds (:meth:`kiln.history_vault.HistoryVault.current_recipe`), else the
+    version's own, else its id; a piece of a split of it, by the piece's
+    own name first."""
+    from kiln.design_recipe import is_a_piece
+    from kiln.history_vault import HistoryVault
+
+    vault = HistoryVault()
+    try:
+        design_id = str(found["design_id"])
+        own = (vault.version(found["version_id"]) or {}).get("recipe") if found.get("version_id") else None
+        own = own if isinstance(own, dict) else {}
+        current = vault.current_recipe(design_id) or {}
+    finally:
+        vault.close()
+    number = own.get("version") if found.get("version_id") else None
+    names = (own.get("name"), current.get("name")) if is_a_piece(own) else (current.get("name"), own.get("name"))
+    for name in (*names, design_id):
+        words = saved_version_words(name, number)
+        if words:
+            return SavedVersionName(words)
+    return ""
+
+
+def display_name(file_name: str, *, file_sha256: str = "") -> str:
     """How a person names a print file: ``consent_test_cube.gcode.3mf`` is
     ``consent test cube``.
 
@@ -1032,18 +1151,26 @@ def display_name(file_name: str) -> str:
     is shown as its base name.
 
     The one rule for every consent door a PERSON reads: the approval
-    dialog, the code's banner, and the ask the account shows as a card.  A
-    result written for the agent keeps the exact file name, because the
-    agent has to hand that name back.
+    dialog, the terminal's question, the code's banner, and the ask the
+    account shows as a card.  A result written for the agent keeps the exact
+    file name, because the agent has to hand that name back.
+
+    Bytes Kiln's own records hold as a saved version are called by that
+    version: ``KILN tag v3`` (a :class:`SavedVersionName`,
+    :func:`_saved_version_name`).  *file_sha256* is the content hash of the
+    file the approval is bound to, when the door already read it.
 
     A file name a program made up is never shown.  Such a part is called
     by a label Kiln writes itself from the file being approved
     (:func:`_kiln_made_label`: when it was made and its measured size), or
     :data:`UNNAMED_PART` when there is no file here to read.  Words a
     caller supplies about the part (a make's description, a start call's
-    text) are never shown as its name: the person is being asked to check
-    what the caller is doing.
+    text, a design or version it names) are never shown as its name: the
+    person is being asked to check what the caller is doing.
     """
+    saved = _saved_version_name(file_name, file_sha256)
+    if saved:
+        return saved
     base = os.path.basename(str(file_name or "").strip())
     stem = base
     for suffix in _PRINT_FILE_SUFFIXES:
@@ -1176,6 +1303,244 @@ def what_the_print_is(
     )
 
 
+def start_question(named: str, where: str = "") -> str:
+    """``Start printing “KILN tag” v3 on Bambu Lab A1?``: the question for the
+    part *named* (:func:`display_name`) on the printer *where* names
+    (`` on <printer>``, or ``""``).  A saved version's name (its quotes are
+    its own) and Kiln's own words for a part are written as they are; a
+    file's own name is quoted."""
+    if is_saved_version_name(named) or is_kiln_label(named):
+        return f"Start printing {named}{where}?"
+    return f"Start printing “{named}”{where}?" if named else f"Start printing this file{where}?"
+
+
+@dataclass(frozen=True)
+class SliceFacts:
+    """Kiln's own facts about the print it is about to send, read from the
+    print file and the printer: ``seconds`` and ``grams`` as the file's
+    slicer states them, ``filaments`` as ``(color, material, slot)`` in the
+    order the print uses them (``("orange", "PLA", "slot A1")``; a part is
+    ``""`` when it is not known), ``missing`` for each filament the print
+    needs that no loaded slot holds (``"white PLA"``), and ``swaps`` for the
+    times a one-spool printer stops for the person to change the filament.
+    A fact that is not known is left empty, never guessed."""
+
+    seconds: int | None = None
+    grams: float | None = None
+    filaments: tuple[tuple[str, str, str], ...] = ()
+    missing: tuple[str, ...] = ()
+    swaps: int | None = None
+
+
+#: The longest filament type a print's facts show as it is written.
+_MATERIAL_CHARS = 12
+#: A filament type as slicers and printers write one (``PLA``, ``PETG-CF``,
+#: ``PA6+GF``): capital letters and digits, joined by ``+`` or ``-``.
+_MATERIAL_TOKEN = re.compile(r"[A-Z][A-Z0-9]*(?:[+-][A-Z0-9]+)*")
+#: The characters a material may hold before it is looked up at all.
+_MATERIAL_CHARACTERS = re.compile(r"[A-Za-z0-9+-]+")
+#: A slot as Kiln names one (``slot A1``, ``slot 3``).
+_SLOT_WORDS = re.compile(r"slot [A-Z0-9]{1,4}")
+
+
+def facts_material(raw: Any) -> str:
+    """A filament's material as an approval shows it: the name Kiln's
+    material table gives it (``pla`` is ``PLA``), else the type exactly as
+    written when it is a short filament type (``PETG-CF``).  ``""`` for
+    anything else: a sentence, words an approval never says, a mark that
+    cannot be seen, a line break, a quotation mark, a long run.  A value that
+    fails is not shown at all, never a cleaned-up version of it."""
+    if not isinstance(raw, str) or len(raw) > _MATERIAL_CHARS or not _MATERIAL_CHARACTERS.fullmatch(raw):
+        return ""
+    if _NOT_A_NAME.search(raw):
+        return ""
+    known = ""
+    try:
+        from kiln.materials import normalize_material_type
+
+        known = normalize_material_type(raw) or ""
+    except Exception:  # noqa: BLE001 -- judged by its shape alone
+        known = ""
+    if known and _MATERIAL_TOKEN.fullmatch(known):
+        return known
+    return raw if _MATERIAL_TOKEN.fullmatch(raw) else ""
+
+
+def facts_printer_model(raw: Any) -> str:
+    """A printer model as an approval shows it: the name Kiln's catalog gives
+    a model id it lists (``bambu_a1`` is ``Bambu Lab A1``).  ``""`` for an id
+    the catalog does not list: the caller's own word is never shown."""
+    if not isinstance(raw, str) or not raw.strip() or len(raw) > 64 or raw.strip().lower() == "default":
+        return ""
+    try:
+        from kiln.printers.bed_fit import get_printer_display_name
+
+        name = get_printer_display_name(raw.strip())
+    except Exception:  # noqa: BLE001 -- an unreadable catalog shows nothing
+        return ""
+    return name if isinstance(name, str) and name.strip() else ""
+
+
+def facts_color(hex_value: Any) -> str:
+    """A filament's color as an approval shows it: the word Kiln's own color
+    table gives a color code (``FF8000`` is ``orange``).  ``""`` for a value
+    that is not a color code: a color's name written in a file is never
+    shown."""
+    try:
+        from kiln.ams_routing import COLOR_WORDS, _color_name
+        from kiln.color_distance import normalize_hex
+
+        hex6 = normalize_hex(hex_value)
+        word = _color_name(hex6) if hex6 else ""
+    except Exception:  # noqa: BLE001 -- no color is said
+        return ""
+    return word if word in COLOR_WORDS else ""
+
+
+def facts_slot(raw: Any) -> str:
+    """A slot as an approval shows it (``slot A1``), or ``""``."""
+    return raw if isinstance(raw, str) and _SLOT_WORDS.fullmatch(raw) else ""
+
+
+def _figure(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if 0 < value < float("inf") else None
+
+
+def slice_facts_from(
+    *,
+    seconds: Any = None,
+    grams: Any = None,
+    filaments: Any = (),
+    missing: Any = (),
+    swaps: Any = None,
+) -> SliceFacts:
+    """The one way an approval's :class:`SliceFacts` are made.
+
+    *filaments* are ``(color code, material, slot)`` and *missing*
+    ``(color code, material)`` as read from the print file and the printer;
+    each part is said through :func:`facts_color`, :func:`facts_material`
+    and :func:`facts_slot`, so a word that is not Kiln's own is left out.
+    *seconds* and *grams* are kept only as positive numbers, *swaps* only as
+    a whole number from 1.  Never raises."""
+    said: list[tuple[str, str, str]] = []
+    for item in filaments or ():
+        try:
+            hex6, material, slot = item
+        except (TypeError, ValueError):
+            continue
+        said.append((facts_color(hex6), facts_material(material), facts_slot(slot)))
+    needed: list[str] = []
+    for item in missing or ():
+        try:
+            hex6, material = item
+        except (TypeError, ValueError):
+            continue
+        needed.append(_filament_words(facts_color(hex6), facts_material(material), "", with_slot=False))
+    seconds_kept = _figure(seconds)
+    grams_kept = _figure(grams)
+    stops = swaps if isinstance(swaps, int) and not isinstance(swaps, bool) and swaps >= 1 else None
+    return SliceFacts(
+        seconds=int(seconds_kept) if seconds_kept else None,
+        grams=float(grams_kept) if grams_kept else None,
+        filaments=tuple(said),
+        missing=tuple(needed),
+        swaps=stops,
+    )
+
+
+#: How many filaments are named one by one before they are counted instead.
+FILAMENTS_NAMED_MAX = 3
+
+
+def _listed(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def _time_words(seconds: int) -> str:
+    minutes = max(1, round(seconds / 60))
+    if minutes < 60:
+        return f"{minutes} minute{'s' if minutes != 1 else ''}"
+    hours, rest = divmod(minutes, 60)
+    said = f"{hours} hour{'s' if hours != 1 else ''}"
+    return said + (f" {rest} minute{'s' if rest != 1 else ''}" if rest else "")
+
+
+def _weight_words(grams: float) -> str:
+    if grams >= 1000:
+        return f"{grams / 1000:.1f}".rstrip("0").rstrip(".") + " kg"
+    return f"{max(1, round(grams))} g"
+
+
+def _filament_words(color: str, material: str, slot: str, *, with_slot: bool) -> str:
+    said = " ".join(w for w in (color, material or "filament") if w)
+    return f"{said} from {slot}" if with_slot and slot else said
+
+
+def _colors_only(filaments: tuple[tuple[str, str, str], ...]) -> str:
+    """``orange and white PLA``, or ``orange PLA and white PETG`` when the
+    plastics differ."""
+    materials = {material for _color, material, _slot in filaments}
+    if len(materials) == 1 and all(color for color, _m, _s in filaments):
+        material = next(iter(materials))
+        return _listed([color for color, _m, _s in filaments]) + f" {material or 'filament'}"
+    return _listed([_filament_words(c, m, "", with_slot=False) for c, m, _s in filaments])
+
+
+def slice_facts_words(facts: SliceFacts | None, *, slots: bool = True) -> str:
+    """What the print takes and what it prints in, in one sentence:
+    ``About 2 hours, 38 g: orange PLA from slot A1, white PLA from slot A2.``
+    With *slots* false (a banner or a phone's alert): ``About 2 hours, 38 g,
+    orange and white PLA.``  More filaments than :data:`FILAMENTS_NAMED_MAX`
+    are counted (``4 colors``; :func:`slots_words` lists them).  A
+    one-spool printer's stops for a filament change follow.  ``""`` when no
+    fact is known."""
+    if facts is None:
+        return ""
+    about = [w for w in (
+        f"about {_time_words(facts.seconds)}" if facts.seconds else "",
+        _weight_words(facts.grams) if facts.grams else "",
+    ) if w]
+    head = ", ".join(about)
+    filaments = facts.filaments
+    if len(filaments) > FILAMENTS_NAMED_MAX:
+        said = ", ".join([*about, f"{len(filaments)} colors"])
+    elif len(filaments) == 1:
+        item = _filament_words(*filaments[0], with_slot=slots)
+        said = f"{head} of {item}" if head else item
+    elif filaments:
+        if slots and any(slot for _c, _m, slot in filaments):
+            said = (f"{head}: " if head else "") + ", ".join(
+                _filament_words(c, m, s, with_slot=True) for c, m, s in filaments
+            )
+        else:
+            said = ", ".join([*about, _colors_only(filaments)])
+    else:
+        said = head
+    sentences = [said[:1].upper() + said[1:] + "."] if said else []
+    if facts.swaps:
+        sentences.append(f"It stops {facts.swaps} time{'s' if facts.swaps != 1 else ''} for you to change the filament.")
+    return " ".join(sentences)
+
+
+def slots_words(facts: SliceFacts | None) -> str:
+    """Each filament and the slot it comes from, for the details of a print
+    of more filaments than :data:`FILAMENTS_NAMED_MAX`; ``""`` otherwise."""
+    if facts is None or len(facts.filaments) <= FILAMENTS_NAMED_MAX:
+        return ""
+    return ", ".join(_filament_words(c, m, s, with_slot=True) for c, m, s in facts.filaments)
+
+
+def missing_words(facts: SliceFacts | None) -> str:
+    """``This print needs white PLA, and no loaded slot holds it.``, said
+    before the question; ``""`` when every filament is loaded."""
+    if facts is None or not facts.missing:
+        return ""
+    held = "it" if len(facts.missing) == 1 else "them"
+    return f"This print needs {_listed(list(facts.missing))}, and no loaded slot holds {held}."
+
+
 def describe_print_request(
     tool: str,
     *,
@@ -1185,6 +1550,8 @@ def describe_print_request(
     window_printer: str | None = None,
     fleet_offered: bool = False,
     terminal_available: bool = True,
+    file_sha256: str = "",
+    slice_facts: SliceFacts | None = None,
 ) -> str:
     """The question a person is actually asked, in their words.
 
@@ -1194,10 +1561,17 @@ def describe_print_request(
     is explicit that Kiln is describing the job rather than showing it —
     the alternative is a dialog that implies a preview it cannot render.
 
-    The file is named the way a person names it (:func:`display_name`).
-    *printer_name* and *window_printer* are shown as given, so a caller
-    that knows the person's name for the machine passes that, never Kiln's
-    ``default`` alias.
+    The file is named the way a person names it (:func:`display_name`,
+    with *file_sha256* when the door has read the file's bytes), in the
+    words of :func:`start_question`.  *printer_name* and *window_printer*
+    are shown as given, so a caller that knows the person's name for the
+    machine passes that, never Kiln's ``default`` alias.
+
+    *slice_facts* are Kiln's own facts about the print
+    (:func:`slice_facts_words`, with each filament's slot): said on the line
+    after the question, with a filament no loaded slot holds said before it
+    (:func:`missing_words`), and the slots of a print of many colors among
+    the rows (:func:`slots_words`).
 
     *window_printer* is the one machine a "for a while" answer would
     cover.  When given, the question says so and says how the window is
@@ -1207,12 +1581,11 @@ def describe_print_request(
     say so.
     """
     where = f" on {printer_name}" if printer_name else " on the default printer"
-    named = display_name(file_name)
-    if is_kiln_label(named):
-        lines = [f"Start printing {named}{where}?"]
-    else:
-        lines = [f"Start printing “{named}”{where}?" if named else f"Start printing this file{where}?"]
-    for key, value in (extra or {}).items():
+    lines = [w for w in (missing_words(slice_facts),) if w]
+    lines.append(start_question(display_name(file_name, file_sha256=file_sha256), where))
+    lines.extend(w for w in (slice_facts_words(slice_facts, slots=True),) if w)
+    rows = {**(extra or {}), "slots": slots_words(slice_facts)}
+    for key, value in rows.items():
         if value in (None, "", []):
             continue
         label = "Colors" if key == "colours" else str(key).replace("_", " ").strip().capitalize()  # spelling-ok: wire key

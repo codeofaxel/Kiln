@@ -6,7 +6,7 @@ import logging
 import os
 import time
 from email.utils import parsedate_to_datetime
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 from urllib.parse import quote
 
 import requests
@@ -36,8 +36,12 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    head_of,
     may_send_again,
     not_sent_again,
+    over_cap,
+    where_parts,
+    write_capped,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -1186,6 +1190,55 @@ class PrusaLinkAdapter(PrinterAdapter):
         if size is None and stamp is None:
             return None
         return size, stamp
+
+    # ------------------------------------------------------------------
+    # PrinterAdapter -- copying the printer's own files (read-only)
+    # ------------------------------------------------------------------
+
+    def _download(self, where: dict[str, Any]) -> requests.Response:
+        """The streamed answer to a GET of the file *where* names on this printer; anything but the file raises."""
+        parts = where_parts(where.get("path") if isinstance(where, dict) else None)
+        if not parts:
+            raise PrinterError("the place it names is not a file", code="FETCH_PATH_REFUSED")
+        path = "/" + "/".join(quote(part, safe="") for part in parts)
+        try:
+            response = self._session.get(self._url(path), stream=True, timeout=self._timeout, allow_redirects=False)
+        except RequestException as exc:
+            raise PrinterError(f"Kiln couldn't reach Prusa Link: {_plain_words.said(exc)}.", cause=exc) from exc
+        if response.status_code == 200:
+            return response
+        status = response.status_code
+        response.close()
+        if status in (401, 403):
+            why = "Prusa Link refused the API key"
+        elif status == 404:
+            why = "the printer has no file there"
+        else:
+            why = "Prusa Link did not send it"
+        raise PrinterError(f"Kiln couldn't read that file: {why}.", detail=f"HTTP {status} on GET {path}")
+
+    def read_small_file(self, where: dict[str, Any], max_bytes: int) -> bytes | None:
+        """The first *max_bytes* of a file on the printer's storage."""
+        response = self._download(where)
+        try:
+            return head_of(response.iter_content(chunk_size=max(1, min(max_bytes, _READ_BACK_CHUNK_BYTES))), max_bytes)
+        except RequestException as exc:
+            raise PrinterError("Kiln couldn't read that file: the download from Prusa Link broke off.", cause=exc) from exc
+        finally:
+            response.close()
+
+    def fetch_file(self, where: dict[str, Any], out: BinaryIO, max_bytes: int) -> int | None:
+        """Write a file on the printer's storage to *out*."""
+        response = self._download(where)
+        try:
+            declared = str(response.headers.get("Content-Length") or "")
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise over_cap()
+            return write_capped(response.iter_content(chunk_size=_READ_BACK_CHUNK_BYTES), out, max_bytes)
+        except RequestException as exc:
+            raise PrinterError("Kiln couldn't copy that file: the download from Prusa Link broke off.", cause=exc) from exc
+        finally:
+            response.close()
 
     # ------------------------------------------------------------------
     # PrinterAdapter -- webcam snapshot

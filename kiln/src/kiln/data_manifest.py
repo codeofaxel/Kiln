@@ -74,10 +74,6 @@ REFERENCE_DATA_FILES: dict[str, str] = {
     "design_knowledge/functional_requirements.json": (
         "requirement vocabulary, keyed by requirement"
     ),
-    "design_knowledge/load_tables.json": (
-        "load-lookup roster: which limit governs each material; the figures "
-        "are Kiln's catalog record, served one material at a time"
-    ),
     "design_knowledge/material_troubleshooting.json": (
         "print-defect guidance, keyed by symptom and material"
     ),
@@ -112,8 +108,9 @@ PROSE_EXCLUDED_KEYS: frozenset[str] = frozenset(
 #: rectangle are served per printer from Kiln's catalog when the printer
 #: is set up (:mod:`kiln._pro_catalog_bridge`), so a named row carries
 #: only what every install needs with no record at all.  The generic
-#: ``default`` row is the one bundled row that carries the full field set,
-#: as the floor; the sweep that pins this constant exempts it by name.
+#: ``default`` row is the one bundled row that carries the full field set
+#: but the per-material settings (each material's own record's), as the
+#: floor; the sweep that pins this constant exempts it by name.
 #:
 #: Read it, do not copy it: a retyped copy in a test or a gate keeps naming
 #: the old keys when the rows widen, and the gate whose job is to notice a

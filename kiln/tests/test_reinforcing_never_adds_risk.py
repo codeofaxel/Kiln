@@ -102,12 +102,16 @@ def test_a_cantilever_is_told_where_to_brace_not_given_a_loose_rib(tmp_path):
     assert gusset["reason"] and gusset["guidance"]
 
 
-def test_a_tall_post_stops_tipping_on_its_base_plate(tmp_path):
-    """A 5 mm post 60 mm tall tips (critical); the plate under it is wide enough
-    that it no longer does, and it stays one closed solid.
+def test_a_tall_post_stops_tipping_on_its_base_plate(tmp_path, monkeypatch):
+    """A 5 mm post 60 mm tall is answered as likely to get knocked over
+    (critical); the plate put under it is as wide as the answer named, and it
+    stays one closed solid.
     """
+    from tests._stands_answers import LIKELY, at_risk_until_changed, servers_say
+
     _needs_openscad()
     post = _part(tmp_path / "post.stl", _box((-2.5, -2.5, 0), (2.5, 2.5, 60)))
+    servers_say(monkeypatch, at_risk_until_changed(post, LIKELY, across_mm=20.0))
     reply, before, after, out = _reinforce(post, tmp_path)
 
     (tipping,) = [r for r in before.risks if r.risk_type == "insufficient_base"]
@@ -117,11 +121,12 @@ def test_a_tall_post_stops_tipping_on_its_base_plate(tmp_path):
     assert not [r for r in after.risks if r.risk_type == "insufficient_base"], reply["summary"]
     assert _shape(out) == (1, True)
     lo, hi = trimesh.load(str(out), force="mesh").bounds
-    assert (hi[2] - lo[2]) / min(hi[:2] - lo[:2]) < tipping.metric_threshold
+    assert tipping.metric_threshold == 20.0
+    assert min(hi[:2] - lo[:2]) >= tipping.metric_threshold
 
 
-def test_an_edit_that_adds_risk_is_left_out_and_says_so(tmp_path):
-    """An arch on two legs tips a little (a warning); a plate under it would add
+def test_an_edit_that_adds_risk_is_left_out_and_says_so(tmp_path, monkeypatch):
+    """An arch on two legs may get knocked over (a warning); a plate under it would add
     a sharp inside corner at each leg, so it is left out, the reply says why,
     and the arch comes back as it was.
     """
@@ -130,6 +135,9 @@ def test_an_edit_that_adds_risk_is_left_out_and_says_so(tmp_path):
         tmp_path / "arch.stl",
         _box((0, 0, 0), (3, 10, 60)), _box((27, 0, 0), (30, 10, 60)), _box((0, 0, 60), (30, 10, 63)),
     )
+    from tests._stands_answers import MAY, at_risk_until_changed, servers_say
+
+    servers_say(monkeypatch, at_risk_until_changed(arch, MAY))
     reply, before, after, out = _reinforce(arch, tmp_path)
 
     assert [r.severity for r in before.risks if r.risk_type == "insufficient_base"] == ["warning"]

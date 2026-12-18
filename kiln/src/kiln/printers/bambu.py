@@ -20,7 +20,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 
 import paho.mqtt.client as mqtt
 
@@ -45,15 +45,21 @@ from kiln.printers.bambu_hms_text import (
     lookup_screen_text,
 )
 from kiln.printers.base import (
+    CODE_DID_NOT_ANSWER,
     DEFAULT_PURGE_LENGTH_MM,
     FILAMENT_FEED_RATE_MM_MIN,
+    FILAMENT_LOADING,
+    FILAMENT_UNLOADING,
     NOT_A_PICTURE,
     STALE_STATE_WARN_AGE,
     CameraHandshake,
     CameraStreamError,
+    FetchCapReached,
+    FilamentActivity,
     FilamentHandlingUnsupported,
     FilamentOpPlan,
     FilamentOpResult,
+    FolderEntry,
     HomeResult,
     HomingUnsupported,
     JobProgress,
@@ -82,6 +88,8 @@ from kiln.printers.base import (
     is_resume_mode_3mf,
     outcome_printer_name,
     outcome_printer_names,
+    over_cap,
+    where_parts,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.progress_motion import forget_job_start, job_elapsed_seconds
@@ -231,8 +239,7 @@ _KNOWN_PRINT_ERRORS: dict[int, str] = {
         "This happens when the printer is restarted — the access code becomes stale. "
         f"FIX: Find the access code {_ACCESS_CODE_WHERE}, turn LAN Only Mode "
         "OFF then ON, then toggle Developer Mode OFF and ON. "
-        "Copy the NEW access code and update your Kiln config "
-        "(kiln config set access_code <new_code>). "
+        "Copy the NEW access code and save it in Kiln. "
         "The old access code will NOT work even if it looks the same — "
         "you must regenerate it."
     ),
@@ -240,8 +247,6 @@ _KNOWN_PRINT_ERRORS: dict[int, str] = {
 
 _NOZZLE_CLUMP_ERROR_PREFIXES: tuple[str, ...] = (
     "03008014",   # Nozzle clumping detection by probing (A1 series)
-    "03001A00",   # Nozzle wrapped in filament / plate placement
-    "03001800",   # Nozzle clumping calibration failure
 )
 
 _NOZZLE_CLUMP_SCHEDULE = (
@@ -250,11 +255,13 @@ _NOZZLE_CLUMP_SCHEDULE = (
 )
 
 _NOZZLE_CLUMP_MESSAGE = (
-    "Nozzle clumping / blob detection paused the print (HMS 0300-xxxx). "
+    "Nozzle clumping detection paused the print (screen code 0300-8014). "
     "On the A1 / A1 mini the printer taps the nozzle just off the bed to feel "
-    "for a melted blob (" + _NOZZLE_CLUMP_SCHEDULE + ").  This is often a false "
-    "positive on thin or flat first-layer geometry (grips, cases, bezels) or an "
-    "unseated build plate.  FIX: clear any gunk on the nozzle tip and resume, or "
+    "for a melted blob (" + _NOZZLE_CLUMP_SCHEDULE + ").  It can mean plastic "
+    "built up around the nozzle or a build plate that is not seated, and the "
+    "check is not always right: it also goes off when the nozzle only touched "
+    "the plate or something on it.  FIX: clear any plastic off the nozzle tip, seat the "
+    "build plate, and start the print again, or "
     "retry with nozzle_clog_detect=False to skip the probe.  "
     "CLI: " + kiln_command("print <file> --no-nozzle-check") + ".  "
     "MCP: start_print(file, nozzle_clog_detect=False)."
@@ -351,25 +358,14 @@ def _is_nozzle_clump_error(error_code: int) -> bool:
     return any(hex_code.startswith(prefix) for prefix in _NOZZLE_CLUMP_ERROR_PREFIXES)
 
 
-_FLOW_ANOMALY_ERROR_PREFIXES: tuple[str, ...] = (
-    "03008003",   # Filament feeding abnormal (P1/X1) — extruder can't pull
-    "03008005",   # Filament broken at extruder
-    "03001900",
-    "05000B00",
-    "05000900",   # Extrusion failure (P1 series) — broad bucket
-    "03000900",   # Extruder motor overload / clog / filament stuck (P2S servo);
-                  # a closed-loop servo faults here where a stepper skips
-)
+# Screen codes that mean the extruder is not moving filament as it should.
+_FLOW_ANOMALY_ERROR_PREFIXES: tuple[str, ...] = ()
 
 # Severity mapping for flow-anomaly codes
-_FLOW_ANOMALY_SEVERITY: dict[str, str] = {
-    "03008003": "medium",
-    "03008005": "high",
-    "03001900": "medium",
-    "05000B00": "high",
-    "05000900": "low",
-    "03000900": "high",
-}
+_FLOW_ANOMALY_SEVERITY: dict[str, str] = {}
+
+# Of the flow-anomaly codes, the ones that mean the filament is jammed
+_FLOW_ANOMALY_JAM_PREFIXES: frozenset[str] = frozenset()
 
 
 def _classify_flow_anomaly(error_code: int) -> tuple[str, str] | None:
@@ -380,7 +376,7 @@ def _classify_flow_anomaly(error_code: int) -> tuple[str, str] | None:
     for prefix in _FLOW_ANOMALY_ERROR_PREFIXES:
         if hex_code.startswith(prefix):
             event_type = (
-                "filament_jam" if prefix in ("03008005", "05000B00", "03000900")
+                "filament_jam" if prefix in _FLOW_ANOMALY_JAM_PREFIXES
                 else "under_extrusion"
             )
             severity = _FLOW_ANOMALY_SEVERITY.get(prefix, "medium")
@@ -547,24 +543,18 @@ _BAMBU_PRINT_ERROR_FAULTS: dict[str, str] = {
     "12008003": "The AMS could not pull the filament back out of the extruder",
     "12008014": "The AMS could not find where the filament is in the path",
     "12008016": "The extruder is not extruding normally",
-    "03008003": "Filament feeding is abnormal -- the extruder cannot pull filament",
-    "03008005": "The filament broke at the extruder",
-    "05000B00": "The AMS reports the filament stuck or jammed",
-    "03000900": "The extruder motor is overloaded -- a clog or stuck filament",
-    "05000900": "The printer reports an extrusion failure",
+    "03008003": (
+        "The printer's camera saw what looks like a failed print (loose "
+        "strands where the part should be) and paused the job; look at the "
+        "part before you resume"
+    ),
+    "03008005": "The cover on the front of the toolhead came off and the printer paused",
     # The nozzle-clumping family of fault codes
     "03008014": (
-        "The A1's nozzle-clumping probe tapped the nozzle and thinks it found "
-        "a blob; often a false positive on thin or flat first-layer shapes"
-    ),
-    "03001A00": "The nozzle looks wrapped or clogged with filament",
-    "03001800": (
-        "The nozzle-clumping probe could not calibrate its baseline, usually "
-        "residue on the tip or an obstructed probing spot"
-    ),
-    "03001900": (
-        "The filament may be tangled at the extruder feed -- Kiln could not "
-        "confirm this reading against a primary source, so treat it as a hint"
+        "The printer's nozzle check thinks plastic has built up around the "
+        "nozzle, or that the build plate is not seated, and paused; the check "
+        "is not always right, and it also goes off when the nozzle only "
+        "touched the plate or something on it"
     ),
     "0500C010": (
         "The printer's microSD card failed a read or write, so the file "
@@ -575,13 +565,6 @@ _BAMBU_PRINT_ERROR_FAULTS: dict[str, str] = {
 
 # Prefixes that name a module in BOTH namespaces
 _HMS_NAMESPACE_COLLISIONS: dict[str, str] = {
-    "03001A00": "HMS 0300-1A00 is nozzle-covered / nozzle-clogged detection",
-    "03001800": "HMS 0300-1800 is the extruder eddy current sensor",
-    "03000900": "HMS 0300-0900 is the extrusion motor",
-    "03001900": (
-        "HMS 0300-1900 is the A1 mini's Y-axis eddy current sensor -- "
-        "unrelated to filament, and the reading above disagrees with it"
-    ),
     "03004000": (
         "HMS 0300-4000 is serial-port / G-code data transmission between "
         "the toolhead and the mainboard -- unrelated to homing"
@@ -631,6 +614,39 @@ def read_bambu_fault(code: str, *, kind: str = "hms", wait: bool = True) -> Bamb
     return BambuFaultReading(reading=reading, remedy=remedy, url=url, decoded=decoded, safety_alert=alert)
 
 
+#: What a person is told to do when the printer turned a start down.
+_START_TURNED_DOWN_NEXT = "Look at the printer's screen, clear the message there, then start the print again."
+
+
+def _start_failure_sentence(error_code: int | None) -> str:
+    """What a person is told when the printer, told to start a print,
+    reported a failure instead: that the print was sent and not started,
+    the printer's error as its screen shows it with Kiln's reading of it,
+    and what to do next.  Never raises."""
+    lead = "Kiln sent the print to the printer, and the printer didn't start it"
+    if error_code is None:
+        return f"{lead}. {_START_TURNED_DOWN_NEXT}"
+    known = _KNOWN_PRINT_ERRORS.get(error_code)
+    if known:
+        return f"{lead}. {known}"
+    if _is_nozzle_clump_error(error_code):
+        return f"{lead}. {_NOZZLE_CLUMP_MESSAGE}"
+    shown = format_error_code(error_code) or str(error_code)
+    try:
+        fault = read_bambu_fault(shown, kind="print_error", wait=False)
+        reading = fault.reading.strip()
+        remedy = (fault.remedy or "").strip()
+    except Exception:  # noqa: BLE001 -- the code alone is still said
+        logger.debug("start failure reading unavailable", exc_info=True)
+        reading, remedy = "", ""
+    said = f"{lead}: it reported error {shown}."
+    if reading:
+        said += f" {reading if reading.endswith('.') else reading + '.'}"
+    if remedy:
+        said += f" {remedy if remedy.endswith('.') else remedy + '.'}"
+    return f"{said} {_START_TURNED_DOWN_NEXT}"
+
+
 def describe_bambu_filament_fault(
     code: str, *, kind: str = "hms"
 ) -> tuple[str, str | None]:
@@ -649,16 +665,17 @@ def describe_bambu_filament_fault_public(
         reading = _BAMBU_PRINT_ERROR_FAULTS.get(prefix)
         if reading:
             return f"{reading}.", None
-        # These two say what the code MEANS and stop
+        # These two say what kind of code it is and where its meaning is shown
         family = _BAMBU_PRINT_ERROR_FAMILIES.get(prefix[:4])
         if family:
             return (
-                f"This is {family}, and Bambu publishes no page for it.",
+                f"This is {family}; the printer's screen shows Bambu's own "
+                "sentence for it.",
                 None,
             )
         return (
-            "Kiln has no reading for this code, and Bambu publishes none "
-            "either.",
+            "Kiln has no reading for this code; the printer's screen shows "
+            "Bambu's own sentence for it.",
             None,
         )
 
@@ -958,6 +975,57 @@ def _feeding_ref(status: dict[str, Any]) -> tuple[_TrayRef | None, str]:
     return None, ""
 
 
+def _filament_activity(
+    status: dict[str, Any],
+    *,
+    evidence_age: float | None,
+    stale_after: float,
+) -> FilamentActivity | None:
+    """Filament being loaded or unloaded with no job running, or ``None``.
+
+    Reported only for an idle job, a nozzle heater with a setting, target
+    and current slots that disagree, and a feeder reading no older than
+    *stale_after*.  Nozzles reported through ``device.extruder`` are not read.
+    """
+    raw_state = str(status.get("gcode_state") or "").lower()
+    if _STATE_MAP.get(raw_state) is not PrinterStatus.IDLE:
+        return None
+    device = status.get("device")
+    if isinstance(device, dict) and isinstance(device.get("extruder"), dict):
+        return None
+    ams = status.get("ams")
+    if not isinstance(ams, dict):
+        return None
+    raw_target, raw_current = ams.get("tray_tar"), ams.get("tray_now")
+    target, current = _read_tray_id(raw_target), _read_tray_id(raw_current)
+    if target is None or current is None or target.tray_id == current.tray_id:
+        return None
+    heater = status.get("nozzle_target_temper")
+    if not isinstance(heater, (int, float)) or isinstance(heater, bool) or heater <= 0:
+        return None
+    if evidence_age is not None and evidence_age > stale_after:
+        return None
+    if target.none:
+        kind, slot = FILAMENT_UNLOADING, current.name or None
+    else:
+        kind, slot = FILAMENT_LOADING, target.name or None
+    evidence: dict[str, Any] = {
+        "tray_tar": str(raw_target),
+        "tray_now": str(raw_current),
+        "nozzle_target_c": heater,
+    }
+    actual = status.get("nozzle_temper")
+    if isinstance(actual, (int, float)) and not isinstance(actual, bool):
+        evidence["nozzle_c"] = actual
+    return FilamentActivity(
+        kind=kind,
+        slot=slot,
+        source="ams.tray_tar/tray_now",
+        evidence=evidence,
+        age_seconds=round(evidence_age, 1) if evidence_age is not None else None,
+    )
+
+
 def _tray_now_of(status: dict[str, Any]) -> str | None:
     """The tray feeding the nozzle as the cache holds it, as the printer's own tray id, or ``None`` when the AMS section has never said."""
     ref, source = _feeding_ref(status)
@@ -1254,6 +1322,10 @@ class BambuPort6000Source:
 # ---------------------------------------------------------------------------
 
 
+class _EnoughRead(Exception):
+    """Ends a read of the file server once it holds what was asked for."""
+
+
 class _ImplicitFTP_TLS(ftplib.FTP_TLS):
     """FTP_TLS subclass for implicit TLS (port 990)."""
 
@@ -1438,6 +1510,7 @@ class BambuAdapter(PrinterAdapter):
 
     _DURATION_SEMANTICS: ClassVar[str] = "stopwatch"
     _MODEL_REPORT_HOLDS_MOVES: ClassVar[bool] = True
+    reports_filament_activity: ClassVar[bool] = True
 
     @property
     def camera_fitted_at_factory(self) -> bool | None:
@@ -1842,7 +1915,8 @@ class BambuAdapter(PrinterAdapter):
                 raise PrinterError(
                     f"MQTT reconnection to {self._host} is in backoff cooldown "
                     f"(attempt #{self._backoff.attempt_count}, "
-                    f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)"
+                    f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)",
+                    code=CODE_DID_NOT_ANSWER,
                 )
 
             # Tear down stale client that lost its connection.
@@ -1893,7 +1967,8 @@ class BambuAdapter(PrinterAdapter):
                         "on and on this network, and that LAN Only Mode is "
                         f"on -- the switch is {_ACCESS_CODE_WHERE}.  A refused "
                         "login is reported separately, not as this."
-                        + self._untried_model_note()
+                        + self._untried_model_note(),
+                        code=CODE_DID_NOT_ANSWER,
                     )
 
                 # Certificate policy check (pin/explicit fingerprint) after TLS handshake.
@@ -2795,6 +2870,13 @@ class BambuAdapter(PrinterAdapter):
     # PrinterAdapter -- state queries
     # ------------------------------------------------------------------
 
+    def _field_age_locked(self, field_name: str) -> float | None:
+        """Seconds since a push last carried *field_name*, or ``None`` if none has."""
+        seen = self._field_seen_at.get(field_name)
+        if not seen:
+            return None
+        return max(0.0, time.monotonic() - seen)
+
     def _gcode_state_age_locked(self) -> float | None:
         """Seconds since a push last carried ``gcode_state``, or ``None``."""
         if not self._gcode_state_time:
@@ -2807,8 +2889,13 @@ class BambuAdapter(PrinterAdapter):
         *,
         age: float | None = None,
         stale_after: float | None = None,
+        feeder_age: float | None = None,
     ) -> PrinterState:
-        """Convert a cached status dict into a :class:`PrinterState`."""
+        """Convert a cached status dict into a :class:`PrinterState`.
+
+        *feeder_age* is the age of the newest ``ams`` section; it dates the
+        filament activity read from that section.
+        """
         gcode_state = status.get("gcode_state", "unknown")
         if not isinstance(gcode_state, str):
             gcode_state = "unknown"
@@ -2903,6 +2990,9 @@ class BambuAdapter(PrinterAdapter):
             fault_remedy=fault_remedy,
             faults=faults,
             state_age_seconds=round(age, 1) if age is not None else None,
+            filament_activity=_filament_activity(
+                status, evidence_age=feeder_age, stale_after=budget
+            ),
         )
 
     def read_nozzle_setting(self) -> NozzleSetting | None:
@@ -3008,6 +3098,7 @@ class BambuAdapter(PrinterAdapter):
                         dict(self._last_status),
                         age=self._gcode_state_age_locked(),
                         stale_after=self._cadence.stale_after_seconds(),
+                        feeder_age=self._field_age_locked("ams"),
                     )
             logger.debug(
                 "In backoff cooldown with no recent cached state; diagnosing"
@@ -3022,8 +3113,9 @@ class BambuAdapter(PrinterAdapter):
         with self._state_lock:
             state_age = self._gcode_state_age_locked()
             stale_after = self._cadence.stale_after_seconds()
+            feeder_age = self._field_age_locked("ams")
         return self._build_state_from_cache(
-            status, age=state_age, stale_after=stale_after
+            status, age=state_age, stale_after=stale_after, feeder_age=feeder_age
         )
 
     def _unreachable(self, message: str) -> PrinterState:
@@ -4218,26 +4310,7 @@ class BambuAdapter(PrinterAdapter):
             )
             if result_state == "failed":
                 self._restore_nozzle_detection_now("the print never started")
-                err_detail = ""
-                if error_code is not None:
-                    known = _KNOWN_PRINT_ERRORS.get(error_code)
-                    if known:
-                        err_detail = f" {known}"
-                    elif _is_nozzle_clump_error(error_code):
-                        err_detail = f" {_NOZZLE_CLUMP_MESSAGE}"
-                    else:
-                        err_detail = (
-                            f" Printer reported error code {error_code} "
-                            f"(hex {error_code:08X}). Check the Bambu Wiki "
-                            f"or printer LCD for details."
-                        )
-                return PrintResult(
-                    success=False,
-                    message=(
-                        f"Print command sent for {basename} but printer "
-                        f"reported a failure.{err_detail}"
-                    ),
-                )
+                return PrintResult(success=False, message=_start_failure_sentence(error_code))
             if result_state == "timeout":
                 with self._state_lock:
                     current_state = str(self._last_status.get("gcode_state", "unknown")).lower()
@@ -4854,6 +4927,14 @@ class BambuAdapter(PrinterAdapter):
         ref, source = _feeding_ref(status)
         result["feeding"] = _feeding_record(ref, source)
         result["feeding_source"] = source
+        with self._state_lock:
+            feeder_age = self._field_age_locked("ams")
+            stale_after = self._cadence.stale_after_seconds()
+        activity = _filament_activity(
+            status, evidence_age=feeder_age, stale_after=stale_after
+        )
+        if activity is not None:
+            result["filament_activity"] = activity.to_dict()
 
         if not isinstance(ams_data, list):
             return result
@@ -5789,6 +5870,126 @@ class BambuAdapter(PrinterAdapter):
                 ftp.quit()
             except Exception as exc:
                 logger.debug("Failed to quit FTP session after reading a file's size: %s", exc)
+
+    # ------------------------------------------------------------------
+    # PrinterAdapter -- copying the printer's own files (read-only)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _fetch_path(where: dict[str, Any]) -> str:
+        """The file server path *where* names, made plain."""
+        return "/" + "/".join(where_parts(where.get("path") if isinstance(where, dict) else None))
+
+    @staticmethod
+    def _ftp_done(ftp: ftplib.FTP_TLS) -> None:
+        """End an FTPS session, closing it when the printer does not answer the goodbye."""
+        try:
+            ftp.quit()
+        except Exception:  # noqa: BLE001
+            with contextlib.suppress(Exception):
+                ftp.close()
+
+    @staticmethod
+    def _fetch_failed(what: str, exc: Exception) -> PrinterError:
+        """The failure for a read of the file server that did not come through."""
+        if isinstance(exc, ftplib.error_perm) and str(exc)[:3] == "550":
+            return PrinterError(f"Kiln couldn't {what}: the printer has nothing at that place.", cause=exc)
+        why = _plain_words.said(exc).strip().rstrip(".")
+        return PrinterError(f"Kiln couldn't {what}: {why}.", cause=exc)
+
+    def list_folder(self, where: dict[str, Any]) -> list[FolderEntry] | None:
+        """The entries of a folder on the file server, over MLSD, LIST or NLST."""
+        folder = self._fetch_path(where)
+        ftp = self._ftp_connect()
+        try:
+            return self._folder_entries(ftp, folder)
+        except Exception as exc:
+            raise self._fetch_failed("list that folder on the printer", exc) from exc
+        finally:
+            self._ftp_done(ftp)
+
+    @staticmethod
+    def _folder_entries(ftp: ftplib.FTP_TLS, folder: str) -> list[FolderEntry]:
+        """What *folder* holds: MLSD first, then LIST, then NLST."""
+
+        def entry(name: str, size: int | None, is_dir: bool) -> FolderEntry:
+            return FolderEntry(name, size, is_dir, {"path": posixpath.join(folder, name)})
+
+        try:
+            found = []
+            for name, facts in ftp.mlsd(folder):
+                kind = str(facts.get("type") or "").lower()
+                if name in (".", "..") or kind in ("cdir", "pdir"):
+                    continue
+                size = str(facts.get("size") or "")
+                found.append(entry(name, int(size) if size.isdigit() else None, kind == "dir"))
+            return found
+        except ftplib.error_perm as exc:
+            if str(exc)[:3] not in ("500", "502"):
+                raise
+        lines: list[str] = []
+        try:
+            ftp.retrlines(f"LIST {folder}", lines.append)
+        except ftplib.error_perm:
+            names = [posixpath.basename(n.rstrip("/")) for n in ftp.nlst(folder)]
+            return [entry(n, None, False) for n in names if n not in ("", ".", "..")]
+        found = []
+        for line in lines:
+            parts = line.split(None, 8)
+            if len(parts) < 9 or parts[8] in (".", ".."):
+                continue
+            found.append(entry(parts[8], int(parts[4]) if parts[4].isdigit() else None, line.startswith("d")))
+        return found
+
+    def read_small_file(self, where: dict[str, Any], max_bytes: int) -> bytes | None:
+        """The first *max_bytes* of a file on the file server, over RETR."""
+        path = self._fetch_path(where)
+        taken = bytearray()
+
+        def take(chunk: bytes) -> None:
+            taken.extend(chunk[: max(0, max_bytes - len(taken))])
+            if len(taken) >= max_bytes:
+                raise _EnoughRead
+
+        ftp = self._ftp_connect()
+        try:
+            ftp.retrbinary(f"RETR {path}", take)
+        except _EnoughRead:
+            pass
+        except Exception as exc:
+            raise self._fetch_failed("read that file on the printer", exc) from exc
+        finally:
+            self._ftp_done(ftp)
+        return bytes(taken)
+
+    def fetch_file(self, where: dict[str, Any], out: BinaryIO, max_bytes: int) -> int | None:
+        """Write a file on the file server to *out*, over SIZE and RETR."""
+        path = self._fetch_path(where)
+        written = 0
+
+        def write(chunk: bytes) -> None:
+            nonlocal written
+            written += len(chunk)
+            if written > max_bytes:
+                raise over_cap()
+            out.write(chunk)
+
+        ftp = self._ftp_connect()
+        try:
+            known: int | None = None
+            with contextlib.suppress(Exception):
+                ftp.voidcmd("TYPE I")
+                known = ftp.size(path)
+            if isinstance(known, int) and known > max_bytes:
+                raise over_cap()
+            ftp.retrbinary(f"RETR {path}", write)
+        except FetchCapReached:
+            raise
+        except Exception as exc:
+            raise self._fetch_failed("copy that file from the printer", exc) from exc
+        finally:
+            self._ftp_done(ftp)
+        return written
 
     def delete_file(self, file_path: str) -> bool:
         """Delete a file from the printer's storage via FTPS."""

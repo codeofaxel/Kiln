@@ -1188,6 +1188,8 @@ class _GenerationAIToolsPlugin:
                 if auto_printed:
                     resp["print"] = print_data
                     resp["print_start"] = print_verdict.state
+                    if print_verdict.error is not None:
+                        resp["error"] = print_verdict.error
                     resp["safety_notice"] = (
                         "WARNING: Auto-print for generated models is enabled "
                         "(KILN_AUTO_PRINT_GENERATED=true). AI-generated models "
@@ -1252,8 +1254,11 @@ class _GenerationAIToolsPlugin:
             except PrinterNotFoundError:
                 return _srv._error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
             except (PrinterError, RuntimeError) as exc:
-                return _srv._error_dict(
-                    f"Kiln couldn't generate and print: {_plain_words.said(exc)}. Check printer connection and slicer availability."
+                return _srv._printer_failure(
+                    exc,
+                    "generate and print",
+                    printer_name=printer_name,
+                    otherwise="Check printer connection and slicer availability.",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in generate_and_print")
@@ -1320,7 +1325,7 @@ class _GenerationAIToolsPlugin:
                 from kiln.design_reasoning import generate_improvement_plan, structural_risk_counts
                 from kiln.design_reasoning import infer_print_settings as _infer_settings
 
-                plan = generate_improvement_plan(stl_path)
+                plan = generate_improvement_plan(stl_path, material=material or "", printer=printer_id or "")
 
                 # Step 3: Optional auto-reinforcement
                 reinforcement_result = None

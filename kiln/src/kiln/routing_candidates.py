@@ -127,6 +127,29 @@ def hotend_block(model: str | None, material: str | None) -> dict[str, str] | No
     return {"material": material, "why": sentence}
 
 
+def hotend_unchecked(candidates: list[dict[str, Any]], material: str | None) -> str:
+    """The sentence a route carries when the hotend check of *material*
+    could not be made on a candidate for want of the material's printing
+    temperatures (:func:`kiln.printers.print_gate.material_temp_unchecked`),
+    or ``""``.  Said once for the route, however many machines it touched.
+    Never raises."""
+    material = (material or "").strip()
+    if not material:
+        return ""
+    try:
+        from kiln.printers.print_gate import material_temp_unchecked
+
+        for candidate in candidates:
+            model = candidate.get("printer_model")
+            if isinstance(model, str) and model:
+                said = material_temp_unchecked(model, material, then="route it again")
+                if said:
+                    return said
+    except Exception:  # noqa: BLE001 -- a sentence never removes a machine
+        logger.debug("hotend check sentence for a route not built", exc_info=True)
+    return ""
+
+
 def _model_and_hotend(adapter: Any, material: str) -> tuple[str | None, dict[str, str] | None]:
     """The model *adapter* was declared with (:func:`kiln.plate_state.declared_model_of`,
     the accessor the plate reading uses -- never the registry name, never

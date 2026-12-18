@@ -259,44 +259,42 @@ class TestOverhangAngleCheck:
 
 
 class TestStabilityCheck:
-    def test_tall_narrow_model_stability_warning(self):
-        dims = {"width": 5.0, "depth": 5.0, "height": 25.0}
-        check = _check_stability(dims, max_ratio=4.0)
+    """The check hands on Kiln's servers' answer; every door's shared
+    behavior is in tests/test_stays_on_the_plate_doors.py."""
+
+    @pytest.mark.parametrize(("level", "severity"), [("MAY", "warning"), ("LIKELY", "critical")])
+    def test_a_part_at_risk_fails_with_the_answers_sentence(self, tall_stl, monkeypatch, level, severity):
+        from tests import _stands_answers as answers
+
+        answer = getattr(answers, level)
+        answers.servers_say(monkeypatch, answer)
+        check = _check_stability(tall_stl)
         assert not check.passed
-        assert check.severity == "warning"
+        assert check.severity == severity
         assert check.check_name == "stability"
+        assert check.fix_suggestion == answer["verdict"]
 
-    def test_extremely_tall_is_critical(self):
-        dims = {"width": 5.0, "depth": 5.0, "height": 50.0}
-        check = _check_stability(dims, max_ratio=4.0)
+    def test_a_part_that_stays_put_passes(self, tall_stl, monkeypatch):
+        from tests._stands_answers import HOLDS, servers_say
+
+        servers_say(monkeypatch, HOLDS)
+        check = _check_stability(tall_stl)
+        assert check.passed and check.fix_suggestion == ""
+
+    def test_a_part_nobody_checked_does_not_pass(self, tall_stl, monkeypatch):
+        from tests._stands_answers import MISSES, servers_say
+
+        servers_say(monkeypatch, MISSES["offline"])
+        check = _check_stability(tall_stl)
         assert not check.passed
-        assert check.severity == "critical"
+        assert check.severity == "info" and check.actual_value == "not checked"
 
-    def test_stable_model_passes(self):
-        dims = {"width": 10.0, "depth": 10.0, "height": 10.0}
-        check = _check_stability(dims, max_ratio=4.0)
-        assert check.passed
+    def test_a_file_that_cannot_be_judged_is_critical(self, tall_stl, monkeypatch):
+        from tests._stands_answers import FLAT, servers_say
 
-    def test_flat_model_passes(self):
-        dims = {"width": 50.0, "depth": 50.0, "height": 2.0}
-        check = _check_stability(dims)
-        assert check.passed
-
-    def test_degenerate_zero_height_passes(self):
-        dims = {"width": 10.0, "depth": 10.0, "height": 0.0}
-        check = _check_stability(dims)
-        assert check.passed
-
-    def test_degenerate_zero_base_passes(self):
-        dims = {"width": 0.0, "depth": 0.0, "height": 10.0}
-        check = _check_stability(dims)
-        assert check.passed
-
-    def test_ratio_value_correct(self):
-        dims = {"width": 5.0, "depth": 10.0, "height": 30.0}
-        check = _check_stability(dims, max_ratio=4.0)
-        # ratio = 30/5 = 6.0
-        assert check.actual_value == 6.0
+        servers_say(monkeypatch, FLAT)
+        check = _check_stability(tall_stl)
+        assert not check.passed and check.severity == "critical"
 
 
 class TestBridgeLengthCheck:
@@ -420,16 +418,21 @@ class TestDesignValidationReport:
         assert d["required_value"] == 2.0
         assert d["fix_suggestion"] == ""
 
-    def test_overall_pass_false_when_critical_exists(self, tall_stl):
-        # A tall, narrow part
-        report = validate_design(tall_stl, "simple object")
-        # This part should be reported as a critical stability risk
-        stability_checks = [c for c in report.checks if c.check_name == "stability"]
-        if stability_checks and not stability_checks[0].passed:
-            assert report.overall_pass is False
-            assert report.critical_count > 0
+    def test_overall_pass_false_when_critical_exists(self, tall_stl, monkeypatch):
+        from tests._stands_answers import FLAT, servers_say
 
-    def test_summary_describes_failures(self, tall_stl):
+        # A file Kiln's servers cannot judge is a critical finding.
+        servers_say(monkeypatch, FLAT)
+        report = validate_design(tall_stl, "simple object")
+        stability = [c for c in report.checks if c.check_name == "stability"]
+        assert stability and not stability[0].passed
+        assert report.overall_pass is False
+        assert report.critical_count > 0
+
+    def test_summary_describes_failures(self, tall_stl, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, LIKELY)
         report = validate_design(tall_stl, "simple object")
         assert len(report.summary) > 0
         # Summary should mention check counts
@@ -474,7 +477,10 @@ class TestValidateDesign:
         check_names = {c.check_name for c in report.checks}
         assert "bed_adhesion" in check_names
 
-    def test_tall_model_stability_issue(self, tall_stl):
+    def test_tall_model_stability_issue(self, tall_stl, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, LIKELY)
         report = validate_design(tall_stl, "a tower")
         stability = [c for c in report.checks if c.check_name == "stability"]
         assert len(stability) == 1
@@ -511,15 +517,22 @@ class TestValidationToFeedback:
             types = {f.feedback_type.value for f in feedback}
             assert "printability" in types
 
-    def test_stability_failure_generates_structural_feedback(self, tall_stl):
+    def test_stability_failure_generates_structural_feedback(self, tall_stl, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, LIKELY)
         report = validate_design(tall_stl, "tower")
         feedback = validation_to_feedback(report, "a tower")
-        stability_failed = any(
-            c.check_name == "stability" and not c.passed for c in report.checks
-        )
-        if stability_failed:
-            types = {f.feedback_type.value for f in feedback}
-            assert "structural" in types
+        assert any(c.check_name == "stability" and not c.passed for c in report.checks)
+        assert "structural" in {f.feedback_type.value for f in feedback}
+
+    def test_an_unchecked_part_asks_for_no_redesign(self, cube_stl, monkeypatch):
+        from tests._stands_answers import MISSES, servers_say
+
+        servers_say(monkeypatch, MISSES["offline"])
+        report = validate_design(cube_stl, "simple cube")
+        feedback = validation_to_feedback(report, "a cube")
+        assert not any("stay put" in issue for f in feedback for issue in f.issues)
 
     def test_no_failures_empty_feedback(self, cube_stl):
         report = validate_design(cube_stl, "simple cube")

@@ -3408,9 +3408,9 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
     Optionally validates a local G-code file with --file.
     Use --material to verify temperatures match the filament type.
     """
-    # The material ranges the live-printer G-code checks read, so the two
-    # never disagree: (tool_min, tool_max, bed_min, bed_max).
-    from kiln.gcode import material_temp_range
+    # The filament-change temperatures the live-printer filament doors read,
+    # so the two never disagree.
+    from kiln.gcode import filament_change_material
     from kiln.printers.base import PrinterStatus
 
     try:
@@ -3473,14 +3473,43 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
         if not temps_safe:
             errors.extend(temp_warnings)
 
-        # Material check (optional)
+        # Material check (optional).  Unchecked reads ``passed: None``: it
+        # is not a pass, and it does not make the printer "not ready".
         if material:
-            mat_range = material_temp_range(material)
-            if mat_range is None:
+            from kiln._pro_material_properties_bridge import (
+                listed_temperatures,
+                material_temperatures,
+                temperatures_missing_sentence,
+            )
+
+            listed = filament_change_material(material)
+            temps = (
+                listed_temperatures(listed, "filament_change_nozzle", "filament_change_bed")
+                if listed
+                else material_temperatures(material)
+            )
+            mat_range = None
+            if listed and not temps.missing:
+                mat_range = (*temps.filament_change_nozzle, *temps.filament_change_bed)
+            if temps.missing:
                 checks.append(
                     {
                         "name": "material_match",
-                        "passed": True,
+                        "passed": None,
+                        "message": temperatures_missing_sentence(
+                            temps,
+                            name=material,
+                            on_the_line=f"Kiln checks the printer's set temperatures against {material}'s range",
+                            wont="did not check them",
+                            then="run the check again",
+                        ),
+                    }
+                )
+            elif mat_range is None:
+                checks.append(
+                    {
+                        "name": "material_match",
+                        "passed": None,
                         "message": f"No temperature range on record for {material}, so its temperatures were not checked",
                     }
                 )
@@ -3537,7 +3566,7 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
             if not file_ok:
                 errors.extend(file_errors)
 
-        ready = all(c["passed"] for c in checks)
+        ready = all(c["passed"] is not False for c in checks)
 
         if json_mode:
             import json
@@ -3557,7 +3586,7 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
             )
         else:
             for c in checks:
-                symbol = "PASS" if c["passed"] else "FAIL"
+                symbol = "NOT CHECKED" if c["passed"] is None else "PASS" if c["passed"] else "FAIL"
                 click.echo(f"  [{symbol}] {c['name']}: {c['message']}")
             click.echo()
             if ready:

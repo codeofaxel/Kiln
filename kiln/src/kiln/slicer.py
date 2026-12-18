@@ -486,6 +486,10 @@ class SliceResult:
     #: slice asked with ``swap_spools``: the stops written into the file.
     #: ``None`` for every other slice (:func:`slice_file`).
     color_swaps: dict[str, Any] | None = None
+    #: The public catalog's fume, burn or dust warning for the material the
+    #: slice was made for (:func:`kiln.material_safety.handling_note`).
+    #: ``None`` for a material the catalog holds no warning for.
+    handling: dict[str, str] | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -534,6 +538,8 @@ class SliceResult:
             d["slot_colors"] = self.slot_colors
         if self.color_swaps is not None:
             d["color_swaps"] = self.color_swaps
+        if self.handling is not None:
+            d["handling"] = self.handling
         if self.stderr:
             d["stderr"] = self.stderr[:500]
         return d
@@ -2749,6 +2755,7 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
             from kiln._pro_ironing_bridge import note_ironing
 
             note_ironing(result)
+            _note_handling(result, kwargs)
             written = apply_to_gcode(input_path, result.output_path)
             if written and written.get("stops"):
                 layers = ", ".join(f"{stop['layer']} (Z {stop['z_mm']:g} mm)" for stop in written["stops"])
@@ -2788,6 +2795,24 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
         if _NO_LAYERS.search(str(exc)):
             raise SlicerError(f"{question}  At that size the slicer found no layer to print.") from exc
         raise SlicerError(f"{question}  The slicer said: {_plain_words.said(exc)}") from exc
+
+
+def _note_handling(result: SliceResult, kwargs: dict[str, Any]) -> None:
+    """Set :attr:`SliceResult.handling` for the material the slice was made
+    for: the one named, else the one loaded, else the filament the slicer
+    was handed."""
+    from kiln.material_safety import handling_note
+
+    filament = result.filament
+    for word in (
+        kwargs.get("material"),
+        kwargs.get("loaded_material"),
+        getattr(filament, "filament_type", None),
+        getattr(filament, "material", None),
+    ):
+        if isinstance(word, str) and word.strip():
+            result.handling = handling_note(word)
+            return
 
 
 def _changes_in(input_path: str) -> list[dict[str, Any]]:
@@ -3577,6 +3602,7 @@ def _slice_file(
             material=material,
             loaded_type=loaded_material,
             loaded_determined_by=loaded_determined_by,
+            slicer=slicer,
         )
     except MaterialRefused as exc:
         raise MaterialNotPrintableError(_plain_words.sentence(exc), code=exc.code, verdict=exc.verdict) from exc
@@ -4333,7 +4359,7 @@ def _slice_decided(
                 f" (a project file: sliced with {os.path.basename(slicer.path)}, because "
                 f"Creality Print slices a project only with the settings saved in it)"
             )
-        return _say_sliced_with(result, chosen)
+        return _say_sliced_with(_say_material(result, filament), chosen)
 
     # PrusaSlicer reads each component of a joined object as an object of
     # its own, so a 3MF whose objects hold several parts is handed over in
@@ -4378,10 +4404,19 @@ def _slice_decided(
             several = replace(
                 several, sliced_with={**several.sliced_with, "filament_to_nozzle": list(range(1, slots + 1))},
             )
-        return _say_sliced_with(result, several)
+        return _say_sliced_with(_say_material(result, filament), several)
     finally:
         if parts_dir is not None:
             shutil.rmtree(parts_dir, ignore_errors=True)
+
+
+def _say_material(result: SliceResult, filament: SliceFilament | None) -> SliceResult:
+    """*result*, its message carrying what the material's settings say beside
+    their note (:attr:`kiln.slicer_material.MaterialReport.said`)."""
+    said = getattr(getattr(filament, "settings", None), "said", "")
+    if said and result.success:
+        result.message = f"{result.message} {said}".strip()
+    return result
 
 
 def _slice_with_slic3r(

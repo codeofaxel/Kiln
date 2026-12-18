@@ -6,8 +6,9 @@ the reinforcement that answers it must agree: the summary names the note and
 never says nothing was found, and the reinforcement is optional, never a
 high-priority fix for a part the summary says has no warning.
 
-The tuning is stood in for with a number no real setting has, read under the
-name the structural check reads it by.
+Whether a part stays put on the plate is Kiln's servers' answer.  A part
+nobody checked is told so after the summary, and that is never counted as a
+finding or as a borderline feature.
 """
 
 from __future__ import annotations
@@ -16,23 +17,9 @@ import pytest
 
 trimesh = pytest.importorskip("trimesh")
 
-TIPPING = 5.37  # stand-in for the tuned tipping ratio (public: 4.0)
-
-
-@pytest.fixture()
-def tuned(monkeypatch) -> None:
-    import kiln.design_intelligence as di
-
-    monkeypatch.setattr(
-        di, "load_pro_overlay_or_empty",
-        lambda kind: {"tipping_ratio": TIPPING} if kind == "structural_thresholds" else {},
-    )
-
-
 @pytest.fixture()
 def tall_post(tmp_path) -> str:
-    """A 10 x 10 mm post 45 mm tall: past the public tipping ratio, short of
-    the stand-in."""
+    """A 10 x 10 mm post 45 mm tall."""
     post = trimesh.creation.box(extents=(10.0, 10.0, 45.0))
     post.apply_translation((0.0, 0.0, 22.5))
     path = tmp_path / "tall_post.stl"
@@ -57,46 +44,53 @@ def _call(name: str, **args):
     return rx.call(server.mcp, name, args)
 
 
-@pytest.mark.usefixtures("tuned")
-def test_the_plan_names_the_note_and_lists_its_fix_as_optional(tall_post):
+def test_a_part_nobody_checked_is_told_so_after_the_summary(tall_post, monkeypatch):
+    from tests._stands_answers import MISSES, servers_say
+
+    servers_say(monkeypatch, MISSES["offline"])
     plan = _call("design_improvement_plan", file_path=tall_post)
     assert plan.get("success"), plan
-    assert [(r["risk_type"], r["severity"]) for r in plan["risks"]] == [("insufficient_base", "info")]
+    assert [(r["risk_type"], r["severity"]) for r in plan["risks"]] == [("base_not_checked", "info")]
     said = plan["summary"]
-    assert "No structural risks found" not in said, said
-    assert said.startswith("No structural warnings, 1 borderline feature noted: a tipping risk."), said
-    assert "no load was checked" in said, said
-    assert said.endswith("1 optional reinforcement listed for the borderline feature."), said
-    assert [(r["addresses_risk"], r["priority"]) for r in plan["reinforcements"]] == [("insufficient_base", "low")]
+    assert said.startswith("No structural risks found in what was checked."), said
+    assert "borderline" not in said, said
+    assert "has not checked it, and that is not a pass" in said, said
+    assert plan["reinforcements"] == []
     assert (plan["critical_count"], plan["warning_count"]) == (0, 0)
 
 
-@pytest.mark.usefixtures("tuned")
-def test_the_risk_door_says_the_same_sentence(tall_post):
+def test_the_risk_door_says_the_same_sentence(tall_post, monkeypatch):
+    from tests._stands_answers import MISSES, servers_say
+
+    servers_say(monkeypatch, MISSES["offline"])
     reply = _call("analyze_structural_risks", file_path=tall_post)
-    assert reply["risk_count"] == 1 and reply["warning_count"] == 0, reply
-    assert reply["summary"].startswith("No structural warnings, 1 borderline feature noted: a tipping risk."), reply
+    assert reply["warning_count"] == 0, reply
+    assert reply["summary"].startswith("No structural risks found in what was checked."), reply
+    assert "has not checked it, and that is not a pass" in reply["summary"], reply
 
 
-def test_the_same_post_untuned_is_a_warning_with_a_recommended_fix(tall_post):
-    """The twin: at the public threshold the risk is a warning, and its fix
-    keeps its priority."""
-    from tests import _real_exports as rx
+def test_a_post_at_risk_is_a_finding_with_a_recommended_fix(tall_post, monkeypatch):
+    """The twin: the answer that it gets knocked over is a finding in the
+    answer's own words, and its fix names the base the answer named."""
+    from tests._stands_answers import LIKELY, servers_say
 
-    with rx.without_kiln_pro():
-        plan = _call("design_improvement_plan", file_path=tall_post)
-    assert plan["summary"].startswith("1 structural warning: a tipping risk."), plan["summary"]
+    servers_say(monkeypatch, {**LIKELY, "wider_base": {"across_mm": 15.0, "said": "x"}})
+    plan = _call("design_improvement_plan", file_path=tall_post)
+    assert plan["summary"].startswith("1 critical structural risk: a base too narrow for its height (critical)."), plan["summary"]
     assert plan["summary"].endswith("1 reinforcement recommended."), plan["summary"]
+    assert [r["description"] for r in plan["risks"]] == [LIKELY["verdict"]]
     assert [r["priority"] for r in plan["reinforcements"]] == ["high"]
+    assert "at least 15 mm across" in plan["reinforcements"][0]["description"]
 
 
-def test_a_part_with_nothing_found_is_still_told_so(squat_block):
-    from tests import _real_exports as rx
+def test_a_part_with_nothing_found_is_still_told_so(squat_block, monkeypatch):
+    from tests._stands_answers import HOLDS, servers_say
 
-    with rx.without_kiln_pro():
-        plan = _call("design_improvement_plan", file_path=squat_block)
+    servers_say(monkeypatch, HOLDS)
+    plan = _call("design_improvement_plan", file_path=squat_block)
     assert plan["risks"] == [] and plan["reinforcements"] == [], plan
     assert plan["summary"].startswith("No structural risks found."), plan["summary"]
+    assert "not checked" not in plan["summary"]
 
 
 def test_the_change_sentence_never_says_nothing_was_there():

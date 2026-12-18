@@ -2,7 +2,7 @@
 
 A file name a program made up is never shown to them.  Such a part is
 called by a label Kiln writes itself from the file being approved: that
-Kiln made it, when, and its measured size.  Nothing a caller says about the
+Kiln made it, and when.  No approval states the part's size.  Nothing a caller says about the
 part (a make's description, the text on a start call) is shown as its name,
 because the question is the person's check on what the caller is doing.
 Every door a person reads builds the name with one rule
@@ -24,7 +24,7 @@ from tests.test_plate_placement_doors import _cube
 
 SRC = pathlib.Path(print_consent.__file__).parent
 MADE_UP = "openscad-daa4aaa3ed0b"
-LABEL = "a part Kiln made today, 20 × 20 × 20 mm"
+LABEL = "a part Kiln made today"
 
 
 @pytest.mark.parametrize("file_name", [
@@ -56,10 +56,9 @@ def _made(tmp_path, size: float = 20.0) -> str:
 def test_a_part_kiln_made_is_called_by_what_kiln_reads_from_the_file(tmp_path):
     path = _made(tmp_path)
     assert display_name(path) == LABEL
-    # The label is read from the bytes being approved: other bytes under
-    # the same name read as what they are.
+    # No size is said, whatever the bytes measure.
     _made(tmp_path, size=31.5)
-    assert display_name(path) == "a part Kiln made today, 31.5 × 31.5 × 31.5 mm"
+    assert display_name(path) == LABEL
 
 
 def test_a_part_made_on_another_day_says_which(tmp_path):
@@ -105,7 +104,7 @@ def test_the_code_banner_names_the_part_in_kilns_words(tmp_path, banners):
     )
     assert out["outcome"] == screen_code.SHOWN
     title, subtitle, message = screen_code.banner_text(banners[-1])
-    assert subtitle == "A part Kiln made today, 20 × 20 × 20 mm on Bambu Lab A1"
+    assert subtitle == "A part Kiln made today on Bambu Lab A1"
     assert "openscad" not in f"{title} {subtitle} {message}".lower()
 
 
@@ -167,7 +166,8 @@ def test_a_file_that_is_not_here_is_their_part(monkeypatch):
 #: Where a print is put into words for a person, and the function there
 #: that does it.  Each must reach ``display_name``.
 PERSON_DOORS = {
-    "print_consent.py": "describe_print_request",   # the approval dialog, the terminal's question
+    "print_consent.py": "describe_print_request",   # the approval dialog
+    "cli/print_gate.py": "confirm_print_at_terminal",  # the terminal's question (kiln print, kiln queue submit)
     "screen_code.py": "issue",                      # the code banner (named while the path is in hand)
     "bridge_client.py": "ask_the_account",                # the phone and web approve card and its alert
     "server.py": "_part_for_a_person",              # the sentence the agent relays
@@ -190,6 +190,22 @@ def test_every_door_a_person_reads_names_the_print_with_the_one_rule():
         functions = _functions(ast.parse((SRC / module).read_text()))
         assert door in functions, f"{module}: {door} is gone; name the door that took its place"
         assert "display_name" in _calls(functions[door]), f"{module}:{door} names a print its own way"
+
+
+def test_the_question_about_a_print_is_written_in_one_place():
+    """``Start printing ...?`` is put together by
+    ``print_consent.start_question`` alone, so no door words the question
+    with a name of its own."""
+    written = []
+    for path in SRC.rglob("*.py"):
+        if path.name == "print_consent.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.JoinedStr) and any(
+                isinstance(part, ast.Constant) and "Start printing" in str(part.value) for part in node.values
+            ):
+                written.append(f"{path.relative_to(SRC)}:{node.lineno}")
+    assert written == [], written
 
 
 def test_no_other_module_puts_a_print_into_words_for_an_approval():
