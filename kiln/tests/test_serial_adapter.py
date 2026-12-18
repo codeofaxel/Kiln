@@ -718,15 +718,12 @@ class TestUploadFile:
     """Tests for upload_file() SD write protocol."""
 
     def test_successful_upload(self):
-        mock_ser = _make_mock_serial(readline_responses=[
-            # M28 response
-            b"Writing to file: TEST.GCO\n",
-            b"ok\n",
-            # M29 response
-            b"Done saving file.\n",
-            b"ok\n",
-        ])
-        adapter = _build_adapter(mock_ser)
+        """The full write against a printer that answers as Marlin does
+        (the protocol itself: ``tests/test_usb_upload_to_the_card.py``)."""
+        from tests._marlin_stand_in import MarlinStandIn
+
+        printer = MarlinStandIn()
+        adapter = _build_adapter(printer)
 
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".gcode", delete=False,
@@ -742,6 +739,7 @@ class TestUploadFile:
             result = adapter.upload_file(temp_path)
             assert isinstance(result, UploadResult)
             assert result.success is True
+            assert printer.files[result.file_name] == b"G28\r\nG1 X10 Y10 Z5 F1200\r\nM104 S200\r\n"
         finally:
             os.unlink(temp_path)
 
@@ -752,13 +750,10 @@ class TestUploadFile:
             adapter.upload_file("/nonexistent/path/test.gcode")
 
     def test_upload_truncates_long_filename(self):
-        """Filenames longer than 8.3 are truncated for SD card compatibility."""
-        mock_ser = _make_mock_serial(readline_responses=[
-            b"Writing to file\n",
-            b"ok\n",
-            b"ok\n",
-        ])
-        adapter = _build_adapter(mock_ser)
+        """Filenames longer than 8.3 are shortened for the card."""
+        from tests._marlin_stand_in import MarlinStandIn
+
+        adapter = _build_adapter(MarlinStandIn())
 
         with tempfile.NamedTemporaryFile(
             mode="w",
@@ -1621,35 +1616,27 @@ class TestUploadEdgeCases:
         try:
             # Mock open to raise PermissionError.
             with patch("builtins.open", side_effect=PermissionError("denied")):
-                with pytest.raises(PrinterError, match="Permission denied"):
+                with pytest.raises(PrinterError, match="couldn't read the file"):
                     adapter.upload_file(temp_path)
         finally:
             os.unlink(temp_path)
 
     def test_upload_m28_failure_raises(self):
-        """Failure on M28 (start SD write) raises PrinterError."""
-        mock_ser = _make_mock_serial()
-        adapter = _build_adapter(mock_ser)
+        """A printer that does not start writing (no card) gets a refusal."""
+        from tests._marlin_stand_in import MarlinStandIn
 
-        call_count = [0]
+        adapter = _build_adapter(MarlinStandIn(card=False))
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".gcode", delete=False,
+        ) as f:
+            f.write("G28\n")
+            temp_path = f.name
 
-        def _fail_m28(cmd, timeout_val, wait):
-            call_count[0] += 1
-            raise PrinterError("M28 failed")
-
-        adapter._ensure_connected()
-        with patch.object(adapter, "_send_command_locked", side_effect=_fail_m28):
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".gcode", delete=False,
-            ) as f:
-                f.write("G28\n")
-                temp_path = f.name
-
-            try:
-                with pytest.raises(PrinterError, match="couldn't start writing"):
-                    adapter.upload_file(temp_path)
-            finally:
-                os.unlink(temp_path)
+        try:
+            with pytest.raises(PrinterError, match="did not start saving"):
+                adapter.upload_file(temp_path)
+        finally:
+            os.unlink(temp_path)
 
 
 # ---------------------------------------------------------------------------
@@ -1692,11 +1679,9 @@ class TestReturnTypes:
         assert all(isinstance(f, PrinterFile) for f in result)
 
     def test_upload_file_returns_upload_result(self):
-        mock_ser = _make_mock_serial(readline_responses=[
-            b"ok\n",
-            b"ok\n",
-        ])
-        adapter = _build_adapter(mock_ser)
+        from tests._marlin_stand_in import MarlinStandIn
+
+        adapter = _build_adapter(MarlinStandIn())
 
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".gcode", delete=False,
