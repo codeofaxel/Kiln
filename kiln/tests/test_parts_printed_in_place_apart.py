@@ -45,6 +45,16 @@ PLATE_ONLY_KEY = "support_material_buildplate_only"
 
 
 @pytest.fixture(autouse=True)
+def stands(monkeypatch):
+    """Kiln's servers' answer to whether each part stays put on the plate:
+    yes, unless said otherwise here or by a test (``stands.say``)."""
+    from tests import _stands_answers as answers
+
+    served = answers.ByFile(monkeypatch)
+    return served
+
+
+@pytest.fixture(autouse=True)
 def public_floor(monkeypatch):
     """Public Kiln's own floor answers: every ``kiln_pro`` import fails."""
     import sys

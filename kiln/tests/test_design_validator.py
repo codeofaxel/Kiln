@@ -262,15 +262,17 @@ class TestStabilityCheck:
     """The check hands on Kiln's servers' answer; every door's shared
     behavior is in tests/test_stays_on_the_plate_doors.py."""
 
-    def test_a_part_at_risk_is_a_warning_with_the_answers_sentence(self, tall_stl, monkeypatch):
-        from tests._stands_answers import LIKELY, servers_say
+    @pytest.mark.parametrize(("level", "severity"), [("MAY", "warning"), ("LIKELY", "critical")])
+    def test_a_part_at_risk_fails_with_the_answers_sentence(self, tall_stl, monkeypatch, level, severity):
+        from tests import _stands_answers as answers
 
-        servers_say(monkeypatch, LIKELY)
+        answer = getattr(answers, level)
+        answers.servers_say(monkeypatch, answer)
         check = _check_stability(tall_stl)
         assert not check.passed
-        assert check.severity == "warning"
+        assert check.severity == severity
         assert check.check_name == "stability"
-        assert check.fix_suggestion == LIKELY["verdict"]
+        assert check.fix_suggestion == answer["verdict"]
 
     def test_a_part_that_stays_put_passes(self, tall_stl, monkeypatch):
         from tests._stands_answers import HOLDS, servers_say

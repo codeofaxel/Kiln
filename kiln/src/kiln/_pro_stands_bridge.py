@@ -70,6 +70,12 @@ class OnThePlate:
     level: str = ""
     #: The one sentence to say, whichever of the three this is.
     said: str = ""
+    #: The answer's reason alone, without what to do about it, for a door
+    #: that says its own brim or raft after it.  Empty when not checked.
+    reason: str = ""
+    #: A flat base this many mm across under the part would hold it, when
+    #: the servers said so.
+    base_across_mm: float | None = None
     #: The servers read the file and it cannot be judged.
     refused: bool = False
     #: Which printer the answer was tuned to, in words.
@@ -128,7 +134,45 @@ def on_the_plate(
     local = _local(kwargs)
     if local is not _NOT_HERE:
         return _read(local)
-    return _read(_served(kwargs, brief=brief))
+    key = _asked_key(kwargs)
+    kept = _answers.get(key) if key is not None else None
+    if kept is not None:
+        return kept
+    got = _read(_served(kwargs, brief=brief))
+    if key is not None and got.checked:
+        if len(_answers) >= _KEPT_ANSWERS:
+            _answers.pop(next(iter(_answers)))
+        _answers[key] = got
+    return got
+
+
+#: Answers from Kiln's servers kept for this run of Kiln, so one file asked
+#: about by several doors on the way to one print is sent up once.  Keyed by
+#: the file as it is on disk and everything else asked; only an answer is
+#: kept, never a miss.  An install is one person's, so nothing here is
+#: another account's.
+_KEPT_ANSWERS = 64
+_answers: dict[tuple, OnThePlate] = {}
+
+
+def _asked_key(kwargs: dict[str, Any]) -> tuple | None:
+    try:
+        path = str(kwargs[FILE_PARAM][0])
+        stat = os.stat(path)
+    except (OSError, KeyError, IndexError):
+        return None
+    signed_in = ""
+    try:
+        import kiln.server as _srv
+
+        bearer, _expired = _srv._served_bearer()
+        signed_in = str(hash(bearer)) if bearer else ""
+    except Exception:  # noqa: BLE001 -- no sign-in to tell answers apart by
+        signed_in = ""
+    return (
+        os.path.abspath(path), stat.st_mtime_ns, stat.st_size, signed_in,
+        kwargs.get("materials", ""), tuple(kwargs.get("printers") or ()), kwargs.get("layer_height_mm", 0.0),
+    )
 
 
 #: ``_local``'s answer when kiln-pro is not on this computer.
@@ -206,8 +250,12 @@ def _read(answer: Any) -> OnThePlate:
         if level in LEVELS and said and isinstance(stays, bool) and stays == (level == HOLDS):
             tuned = answer.get("tuned_to")
             upgrade = answer.get("upgrade")
+            base = answer.get("wider_base")
+            across = base.get("across_mm") if isinstance(base, dict) else None
             return OnThePlate(
                 checked=True, stays=stays, level=level, said=said,
+                reason=str(answer.get("reason") or "").strip(),
+                base_across_mm=float(across) if isinstance(across, (int, float)) and not isinstance(across, bool) and across > 0 else None,
                 tuned_to=str(tuned.get("said") or "") if isinstance(tuned, dict) else "",
                 upgrade=upgrade if isinstance(upgrade, dict) else None,
             )

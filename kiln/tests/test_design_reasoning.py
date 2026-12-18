@@ -1171,13 +1171,16 @@ class TestStructuralThresholdsTierSeam:
         """When the overlay returns {} (kiln-pro absent, license missing,
         network down beyond grace), thresholds resolve to the public-
         stricter defaults — no crash, no silent Pro pass-through."""
+        from tests._stands_answers import LIKELY, servers_say
+
         monkeypatch.setattr(
             "kiln.design_intelligence.load_pro_overlay_or_empty",
             lambda kind: {},
         )
+        servers_say(monkeypatch, LIKELY)
         risks = analyze_structural_risks(borderline_cantilever_stl)
-        # Behavior matches free-tier expectations: borderline geometry
-        # flagged as insufficient_base.
+        # No crash, and the base finding is the served answer's, which no
+        # overlay on this computer sets or quiets.
         assert isinstance(risks, list)
         assert any(r.risk_type == "insufficient_base" for r in risks)
 

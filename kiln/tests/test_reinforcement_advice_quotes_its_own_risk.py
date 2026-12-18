@@ -1,8 +1,8 @@
 """Reinforcement advice quotes the threshold its risk was flagged against.
 
 The advice for a structural risk ("redesign with a minimum ... mm
-dimension", "reduce the height-to-base ratio below ...") quotes the risk's
-own threshold, so it agrees with the risk it answers.
+dimension", "give it a base at least ... mm across") quotes the risk's own
+figure, so it agrees with the risk it answers.
 
 Kiln Pro's tuning is stood in for with numbers no real setting has, so a
 number in a sentence can only have come from the stand-in.
@@ -17,16 +17,13 @@ import pytest
 trimesh = pytest.importorskip("trimesh")
 pytest.importorskip("manifold3d")
 
-TIPPING = 5.37        # stand-in for Kiln Pro's tipping ratio (public: 4.0)
 MIN_SECTION = 3.61    # stand-in for Kiln Pro's minimum cross-section, mm² (public: 5.0)
 
 
-def _tuned(monkeypatch, *, old_name_too: bool = True) -> None:
+def _tuned(monkeypatch) -> None:
     import kiln.design_intelligence as di
 
-    overlay = {"tipping_ratio": TIPPING, "min_cross_section_mm2": MIN_SECTION}
-    if old_name_too:
-        overlay["cantilever_risk_ratio"] = TIPPING
+    overlay = {"min_cross_section_mm2": MIN_SECTION}
     monkeypatch.setattr(
         di, "load_pro_overlay_or_empty",
         lambda kind: dict(overlay) if kind == "structural_thresholds" else {},
@@ -34,8 +31,7 @@ def _tuned(monkeypatch, *, old_name_too: bool = True) -> None:
 
 
 def _tall_post(tmp_path) -> str:
-    """A 10 x 10 mm post 45 mm tall: 4.5 to 1, past the public 4.0, short of
-    the stand-in 5.37."""
+    """A 10 x 10 mm post 45 mm tall."""
     post = trimesh.creation.box(extents=(10.0, 10.0, 45.0))
     post.apply_translation((0.0, 0.0, 22.5))
     path = tmp_path / "tall_post.stl"
@@ -68,12 +64,19 @@ def _said(numbers: list[str], sentences: list[str]) -> list[str]:
     return [n for n in numbers if any(n in s for s in sentences)]
 
 
-def test_the_base_advice_never_quotes_the_tuned_tipping_ratio(tmp_path, monkeypatch):
+def test_the_base_advice_names_the_base_the_answer_named(tmp_path, monkeypatch):
+    """The width in the advice is the one Kiln's servers' answer named for
+    this part, and no tuning on this computer moves the finding."""
+    from kiln.design_reasoning import analyze_structural_risks
+    from tests._stands_answers import LIKELY, servers_say
+
     _tuned(monkeypatch)
-    advice = [s for s in _advice(_tall_post(tmp_path)) if "height-to-base" in s]
-    assert advice, "control: the tall post is advised a wider base"
-    assert _said([f"{TIPPING:.1f}:1"], advice) == [], advice
-    assert any("4.0:1" in s for s in advice), advice  # the ratio the risk was flagged against
+    servers_say(monkeypatch, {**LIKELY, "wider_base": {"across_mm": 15.0, "said": "x"}})
+    path = _tall_post(tmp_path)
+    base = [r for r in analyze_structural_risks(path) if r.risk_type == "insufficient_base"]
+    assert [(r.severity, r.metric_threshold) for r in base] == [("critical", 15.0)]
+    advice = [s for s in _advice(path) if "base" in s]
+    assert advice and all("at least 15 mm across" in s for s in advice), advice
 
 
 def test_the_neck_advice_never_quotes_the_tuned_section(tmp_path, monkeypatch):
@@ -82,25 +85,3 @@ def test_the_neck_advice_never_quotes_the_tuned_section(tmp_path, monkeypatch):
     assert advice, "control: the neck is advised a minimum dimension"
     assert _said([f"{math.sqrt(MIN_SECTION):.1f} mm"], advice) == [], advice
     assert any(f"{math.sqrt(5.0):.1f} mm" in s for s in advice), advice
-
-
-def test_kiln_pros_tipping_tuning_is_read_by_its_own_name(tmp_path, monkeypatch):
-    """The tuning names what it tunes: a 4.5 to 1 post sits under the
-    stand-in's tipping ratio, so Kiln Pro calls it a note, not a warning."""
-    from kiln.design_reasoning import analyze_structural_risks
-
-    _tuned(monkeypatch, old_name_too=False)
-    tipping = [r for r in analyze_structural_risks(_tall_post(tmp_path))
-               if r.metric_name == "height_to_base_ratio"]
-    assert tipping, "control: the post is flagged at the public ratio"
-    assert all(r.severity == "info" for r in tipping), [(r.severity, r.description) for r in tipping]
-
-
-def test_with_no_tuning_the_public_ratio_still_warns(tmp_path, monkeypatch):
-    import kiln.design_intelligence as di
-    from kiln.design_reasoning import analyze_structural_risks
-
-    monkeypatch.setattr(di, "load_pro_overlay_or_empty", lambda kind: {})
-    tipping = [r for r in analyze_structural_risks(_tall_post(tmp_path))
-               if r.metric_name == "height_to_base_ratio"]
-    assert [r.severity for r in tipping] == ["warning"]

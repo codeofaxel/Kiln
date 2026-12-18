@@ -3589,7 +3589,10 @@ class TestAnalyzeStructuralRisks:
         neck_risks = [r for r in risks if r.risk_type in ("thin_neck", "stress_concentration")]
         assert len(neck_risks) > 0
 
-    def test_tall_thin_part_flagged(self, tmp_path):
+    def test_tall_thin_part_flagged(self, tmp_path, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, {**LIKELY, "wider_base": {"across_mm": 15.0, "said": "x"}})
         path = str(tmp_path / "tall.stl")
         _write_tall_thin_stl(path)
 
@@ -3598,8 +3601,9 @@ class TestAnalyzeStructuralRisks:
         risks = analyze_structural_risks(path)
         base_risks = [r for r in risks if r.risk_type == "insufficient_base"]
         assert len(base_risks) > 0
-        # 60mm tall / 5mm base = 12:1 ratio
-        assert any(r.metric_value > 10 for r in base_risks)
+        # The finding carries the part's own narrowest width and the base
+        # the answer named.
+        assert [(r.metric_value, r.metric_threshold) for r in base_risks] == [(5.0, 15.0)]
 
     def test_flat_plate_low_risk(self, tmp_path):
         path = str(tmp_path / "flat.stl")
@@ -3674,7 +3678,10 @@ class TestRecommendReinforcements:
         assert len(thicken_recs) > 0
         assert "thicken" in thicken_recs[0].description.lower()
 
-    def test_tall_part_gets_base_recommendation(self, tmp_path):
+    def test_tall_part_gets_base_recommendation(self, tmp_path, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, {**LIKELY, "wider_base": {"across_mm": 15.0, "said": "x"}})
         path = str(tmp_path / "tall.stl")
         _write_tall_thin_stl(path)
 
@@ -3695,7 +3702,10 @@ class TestRecommendReinforcements:
         high_priority = [r for r in recs if r.priority == "high"]
         assert len(high_priority) <= 1
 
-    def test_recommendation_to_dict(self, tmp_path):
+    def test_recommendation_to_dict(self, tmp_path, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, {**LIKELY, "wider_base": {"across_mm": 15.0, "said": "x"}})
         path = str(tmp_path / "tall.stl")
         _write_tall_thin_stl(path)
 
@@ -3774,7 +3784,10 @@ class TestDesignImprovementPlan:
         assert plan.overall_structural_score >= 70
         assert plan.structural_grade in ("A", "B", "C")
 
-    def test_tall_thin_gets_low_score(self, tmp_path):
+    def test_tall_thin_gets_low_score(self, tmp_path, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, {**LIKELY, "wider_base": {"across_mm": 15.0, "said": "x"}})
         path = str(tmp_path / "tall.stl")
         _write_tall_thin_stl(path)
 
@@ -4269,8 +4282,11 @@ class TestInferPrintSettings:
         assert result.infill_percent >= 40
         assert any("perimeter" in note.lower() for note in result.special_notes)
 
-    def test_tall_part_gets_brim(self, tmp_path):
+    def test_tall_part_gets_brim(self, tmp_path, monkeypatch):
         """A tall thin part should recommend a brim."""
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, {**LIKELY, "wider_base": {"across_mm": 15.0, "said": "x"}})
         from kiln.design_reasoning import infer_print_settings
 
         stl = tmp_path / "tall.stl"
@@ -4278,7 +4294,7 @@ class TestInferPrintSettings:
 
         result = infer_print_settings(str(stl), material="PLA")
         assert result.brim_enabled is True
-        assert "base" in result.brim_reason.lower() or "adhesion" in result.brim_reason.lower()
+        assert "brim holds it to the plate" in result.brim_reason.lower()
 
     def test_petg_defaults(self, tmp_path):
         """PETG should have material-specific defaults."""

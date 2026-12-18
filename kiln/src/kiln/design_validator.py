@@ -230,7 +230,8 @@ def _check_stability(
     """Whether the model stays put on the plate while it prints, as Kiln's
     servers answered it (:func:`kiln._pro_stands_bridge.on_the_plate`).
 
-    A model at risk fails the check with the answer's own sentence.  A model
+    A model at risk fails the check with the answer's own sentence: critical
+    when it is likely to get knocked over, a warning when it may.  A model
     that was not checked fails it too, as information: the sentence says why
     and the fix.  Only a model that was checked and stays put passes.
     """
@@ -244,8 +245,13 @@ def _check_stability(
             actual_value=answer.level, required_value=wanted, fix_suggestion="",
         )
     if answer.checked:
+        # Likely to get knocked over holds the design back, as it does in
+        # the printability report and the structural analysis; "may" warns.
+        from kiln._pro_stands_bridge import LIKELY
+
         return DesignValidationCheck(
-            check_name="stability", passed=False, severity="warning",
+            check_name="stability", passed=False,
+            severity="critical" if answer.level == LIKELY else "warning",
             actual_value=answer.level, required_value=wanted, fix_suggestion=answer.said,
         )
     return DesignValidationCheck(

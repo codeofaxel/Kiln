@@ -22,6 +22,16 @@ trimesh = pytest.importorskip("trimesh")
 _SCORE_SAID = re.compile(r"\d{1,3}\s*/\s*100|\bgrade\s+[A-F]\b|\([A-F]\)", re.IGNORECASE)
 
 
+@pytest.fixture(autouse=True)
+def stands(monkeypatch):
+    """Kiln's servers' answer to whether each part stays put on the plate:
+    yes, unless said otherwise here or by a test (``stands.say``)."""
+    from tests import _stands_answers as answers
+
+    served = answers.ByFile(monkeypatch)
+    return served
+
+
 def _box(lo, hi):
     b = trimesh.creation.box(extents=np.subtract(hi, lo))
     b.apply_translation(np.add(lo, hi) / 2.0)

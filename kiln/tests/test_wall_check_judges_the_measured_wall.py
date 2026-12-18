@@ -26,6 +26,16 @@ WANTS = "a desk cup that holds pens"
 STAND_IN_MM = 1.9
 
 
+@pytest.fixture(autouse=True)
+def stands(monkeypatch):
+    """Kiln's servers' answer to whether each part stays put on the plate:
+    yes, unless said otherwise here or by a test (``stands.say``)."""
+    from tests import _stands_answers as answers
+
+    served = answers.ByFile(monkeypatch)
+    return served
+
+
 def _forget() -> None:
     from kiln import _pro_material_limits_bridge as bridge
     from kiln import material_limits as helper

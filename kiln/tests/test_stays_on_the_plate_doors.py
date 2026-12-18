@@ -211,3 +211,83 @@ def test_a_flat_file_is_refused_at_the_orientation_door(tmp_path, monkeypatch):
     servers_say(monkeypatch, FLAT)
     with pytest.raises(ValueError, match="flat"):
         check_stability(_box_stl(tmp_path, 20, 20, 5))
+
+
+# -- the printability report ------------------------------------------------------
+
+_REASONS = {
+    "may_get_knocked_over": "It is tall for what it stands on and may get knocked over while it prints",
+    "likely_knocked_over": "It is tall for what it stands on and is likely to get knocked over before it finishes",
+}
+
+
+def _report(path: str):
+    from kiln.printability import analyze_printability, verdict_of
+
+    report = analyze_printability(path, material="pla")
+    return report, verdict_of(report)[1]
+
+
+@pytest.mark.parametrize(("answer", "level"), [(MAY, "marginal"), (LIKELY, "likely_detach")])
+def test_the_report_is_never_better_than_the_answer(tmp_path, monkeypatch, answer, level):
+    """A wide short block holds on every count of the report's own; the
+    answer that it gets knocked over still sets the verdict, the brim and the
+    sentence, which is the answer's own reason."""
+    servers_say(monkeypatch, {**answer, "reason": _REASONS[answer["level"]]})
+    report, said = _report(_box_stl(tmp_path, 40, 40, 10))
+    assert report.adhesion_force.risk_level == level
+    assert report.adhesion_force.on_the_plate == answer["level"]
+    assert _REASONS[answer["level"]] in said and "brim" in said
+    assert report.adhesion.brim_width_mm > 0
+
+
+def test_an_answer_that_it_stays_put_adds_nothing(tmp_path, monkeypatch):
+    servers_say(monkeypatch, HOLDS)
+    report, said = _report(_box_stl(tmp_path, 40, 40, 10))
+    assert report.adhesion_force.risk_level == "secure"
+    assert report.adhesion_force.on_the_plate_checked is True
+    assert said == "Ready to print."
+
+
+@pytest.mark.parametrize("cause", sorted(MISSES))
+def test_a_report_with_no_answer_says_so_after_its_verdict(tmp_path, monkeypatch, cause):
+    """The report still reads the part; "ready" is followed by the sentence
+    saying the part was not checked for staying put, why, and the fix."""
+    servers_say(monkeypatch, MISSES[cause])
+    report, said = _report(_box_stl(tmp_path, 40, 40, 10))
+    assert report.adhesion_force.on_the_plate_checked is False
+    assert report.adhesion_force.on_the_plate == ""
+    assert said.startswith("Ready to print. Whether this part stays put on the plate")
+    assert "has not checked it, and that is not a pass" in said
+
+
+def test_the_analysis_asks_the_brief_way_with_what_it_knows(tmp_path, monkeypatch):
+    from kiln.printability import analyze_printability
+
+    asked = servers_say(monkeypatch, HOLDS)
+    analyze_printability(_box_stl(tmp_path, 40, 40, 10), material="petg", layer_height=0.3)
+    assert asked and asked[0]["brief"] is True
+    assert asked[0]["materials"] == "petg" and asked[0]["layer_height_mm"] == pytest.approx(0.3)
+
+
+def test_one_file_is_sent_up_once_however_many_doors_ask(tmp_path, monkeypatch):
+    """One file asked about by several doors on the way to one print is sent
+    once; a changed file is asked about again."""
+    asked = servers_say(monkeypatch, HOLDS)
+    monkeypatch.setattr(bridge, "_answers", {})
+    path = _box_stl(tmp_path, 20, 20, 5)
+    for _ in range(3):
+        assert bridge.on_the_plate(path, material="PLA").stays is True
+    assert len(asked) == 1
+    _box_stl(tmp_path, 20, 20, 6)  # the same path, another part
+    bridge.on_the_plate(path, material="PLA")
+    assert len(asked) == 2
+
+
+def test_a_miss_is_never_kept_as_an_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr(bridge, "_answers", {})
+    path = _box_stl(tmp_path, 20, 20, 5)
+    servers_say(monkeypatch, MISSES["offline"])
+    assert bridge.on_the_plate(path).checked is False
+    servers_say(monkeypatch, HOLDS)
+    assert bridge.on_the_plate(path).checked is True

@@ -18,7 +18,7 @@ import pytest
 
 trimesh = pytest.importorskip("trimesh")
 
-from kiln.printability import _bed_contact, _footing_section_modulus, analyze_printability  # noqa: E402
+from kiln.printability import _bed_contact, analyze_printability  # noqa: E402
 
 # An edge-on face along one side of the plate, one micron tall: the shape a
 # hinge pin's end leaves where it meets the plate's side.
@@ -44,16 +44,6 @@ def test_an_edge_on_face_is_left_out_of_the_contact():
     b = _bed_contact(_as_list(with_sliver), 0.0)
     assert len(b.tris) == len(a.tris)
     assert b.area == pytest.approx(a.area)
-
-
-def test_the_footing_reads_the_same_with_an_edge_on_face():
-    clean = _plate_with_lip()
-    with_sliver = np.concatenate([clean, _SLIVER])
-    whole = _footing_section_modulus(_as_list(clean), 0.0, height=12.0, tris=clean)
-    assert whole > 1000.0
-    assert _footing_section_modulus(
-        _as_list(with_sliver), 0.0, height=12.0, tris=with_sliver,
-    ) == pytest.approx(whole)
 
 
 def test_a_flat_plate_is_not_said_to_come_off_the_bed(tmp_path: Path):
