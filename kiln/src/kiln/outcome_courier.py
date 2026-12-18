@@ -1,16 +1,21 @@
-"""Carries how each print of a kept version ended to the person's Kiln account.
+"""Carries how each print ended to the person's Kiln account.
 
 Every print Kiln starts is one row on this computer (``print_outcomes`` in
 ``kiln.persistence``): which version, which machine, which nozzle, how it
-ended and who said so.  When the person is signed in, a row of a kept version
-is copied to their account once it settles, so the workshop's version row can
-show the mark and they can answer "did it come out?" from a phone.  The
-account keeps the same rule this computer does: a weaker source never changes
-an ending a stronger one settled.
+ended and who said so.  When the person is signed in, a row is copied to
+their account once it settles if it is a print of a kept version, or if its
+start left a record on Kiln's servers: the workshop's version row can then
+show the mark, the start on the account gets its ending, and they can answer
+"did it come out?" from a phone.  An ending nobody could name goes up as
+``unknown``, never as a success.  The account keeps the same rule this
+computer does: a weaker source never changes an ending a stronger one
+settled.
 
 What goes up, and nothing else: the row's own account id (random, minted here
 once; never the job id, which is often a file's name), the version, design and
-branch ids, the machine as a one-way code (:func:`kiln.outbound_guard.machine_code`,
+branch ids, the id of the start record Kiln's servers made for the print
+(theirs, handed to this computer at the start), whether any plastic was laid
+before the print ended (yes or no, left out when not known), the machine as a one-way code (:func:`kiln.outbound_guard.machine_code`,
 the same code for the same machine on this computer, meaningless anywhere
 else), the printer's model word, the material word, the nozzle size, the
 ending, who settled it, a failure-vocabulary word, the start and end times,
@@ -33,8 +38,8 @@ name, serial, address, file name, settings, spool
 id, spool name or color; a system string in ``notes`` with no label (a
 hook's "auto-recorded ...") stays here.
 
-Not sent: a print of a file that is no kept design (no version to mark), a
-print still ``pending``, a design locked to this computer, anything at all when
+Not sent: a print that is neither of a kept version nor of a start Kiln's
+servers recorded (nothing on the account to mark), a print still ``pending``, a design locked to this computer, anything at all when
 nobody is signed in, and anything on Kiln's own servers.  Switched off with
 ``KILN_OUTCOME_COURIER=0``; quiet under a test run or a sandbox unless
 ``KILN_OUTCOME_COURIER_IN_TESTS=1``.
@@ -182,11 +187,23 @@ def account_row(row: dict[str, Any], sync_id: str) -> dict[str, Any]:
     from kiln.outcome_note import NOTE_BY, clean_note
     from kiln.print_evidence import wire_firmware
 
+    from kiln.print_consent import as_start_event_id
+
     out: dict[str, Any] = {
         "source_job_id": sync_id,
         "version_id": row.get("version_id"),
         "ending": row.get("outcome"),
     }
+    # The start this ending ends.  A print of no kept version goes up under
+    # that start alone, and names no version.
+    event_id = as_start_event_id(row.get("start_event_id"))
+    if event_id:
+        out["print_event_id"] = event_id
+        if not out["version_id"]:
+            del out["version_id"]
+    reached = row.get("reached_plastic")
+    if reached in (0, 1):
+        out["reached_plastic"] = bool(reached)
     for key in ("design_id", "branch_id", "printer_model", "determined_by"):
         value = row.get(key)
         if isinstance(value, str) and value.strip():

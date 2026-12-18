@@ -211,6 +211,44 @@ def note_wrapped(gcode_path: str, wrapped_path: str) -> None:
         logger.debug("wrap lineage note failed", exc_info=True)
 
 
+def note_uploaded(local_path: str, printer_side_name: str) -> None:
+    """Remember the name a printer keeps an uploaded G-code or wrap under,
+    when it is not the file's own name.
+
+    A USB printer writes the file to its SD card under a name of its own
+    (capitals, and eight letters with a three-letter ending when the name
+    is longer), and is told to start it by that name; this line joins that
+    name back to the slice the file holds, as :func:`note_wrapped` joins a
+    wrap.  Only the newest row holding *local_path* is stamped.  The card
+    holds one file under each name, so the name is taken off every other
+    row that carried it, even when no row holds *local_path*: two long
+    names that shorten alike never join one card file to two slices.
+    Never raises.
+    """
+    try:
+        name = os.path.basename(str(printer_side_name or ""))
+        local_abs = os.path.abspath(local_path)
+        if not name or name == os.path.basename(local_abs):
+            return
+        entries = _read_json(_SLICES_FILE, [])
+        if not isinstance(entries, list):
+            return
+        stamped = changed = False
+        for entry in reversed(entries):
+            if not isinstance(entry, dict):
+                continue
+            if not stamped and local_abs in (entry.get("output"), entry.get("wrapped")):
+                entry["uploaded"] = name
+                stamped = changed = True
+            elif entry.get("uploaded") == name:
+                del entry["uploaded"]
+                changed = True
+        if changed:
+            _write_json(_SLICES_FILE, entries)
+    except Exception:  # noqa: BLE001 — bookkeeping never blocks an upload
+        logger.debug("monitor_twin.note_uploaded failed", exc_info=True)
+
+
 def note_finished(source_sha256: str, copy_sha256: str) -> None:
     """Record that Kiln finished the file whose bytes have *source_sha256*
     into a copy whose bytes have *copy_sha256*: comment lines for the
@@ -249,8 +287,10 @@ def finished_from(copy_sha256: str) -> list[str]:
 def sliced_entry_for(file_name: str) -> dict[str, Any] | None:
     """The ledger line whose G-code or wrap IS the printer-side *file_name*.
 
-    An exact basename join against what the slicer wrote (``output``) or
-    what the wrapper wrote (``wrapped``); newest wins among exact twins.
+    An exact basename join against what the slicer wrote (``output``), what
+    the wrapper wrote (``wrapped``), or the name a printer keeps an upload
+    under when it is not the file's own (``uploaded``,
+    :func:`note_uploaded`); newest wins among exact twins.
     The one join for everything that needs the local file behind a
     printer-side name -- the Monitor's twin and the plate record alike.
     ``output`` is ``None`` on a wrap whose G-code a later slice wrote over:
@@ -266,7 +306,8 @@ def sliced_entry_for(file_name: str) -> dict[str, Any] | None:
                     continue
                 out = os.path.basename(str(entry.get("output") or ""))
                 wrapped = os.path.basename(str(entry.get("wrapped") or ""))
-                if base in (out, wrapped):
+                uploaded = os.path.basename(str(entry.get("uploaded") or ""))
+                if base in (out, wrapped, uploaded):
                     return entry
     except Exception:  # noqa: BLE001 — a ledger miss is not a failure
         logger.debug("monitor_twin.sliced_entry_for failed", exc_info=True)

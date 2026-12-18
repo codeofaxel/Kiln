@@ -333,10 +333,12 @@ def test_the_cancelled_print_is_the_one_recorded_cancelled(monkeypatch):
     _push(garage, "IDLE", job="bracket")
     _push(workshop, "IDLE", job="spool-holder")
 
-    assert {c["printer_name"]: c["outcome"] for c in recorded} == {
-        "garage": "success",
-        "workshop": "cancelled",
-    }
+    # The garage print went idle with no stop asked for: it names no ending,
+    # so it is unknown at the store, and never the cancel meant for workshop.
+    assert {c["printer_name"]: c["outcome"] for c in recorded} == {"workshop": "cancelled"}
+    from kiln.persistence import get_db
+
+    assert get_db().get_print_outcome("bracket")["outcome"] == "unknown"
 
 
 def test_the_single_printer_bench_still_records_its_cancel(monkeypatch):

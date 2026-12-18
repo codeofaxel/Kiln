@@ -242,9 +242,8 @@ def test_outcome_loop_reads_the_ending_not_the_idle_it_hides_behind():
     reported, so a cancel from any source is recorded as a cancel, never as a
     success.
     """
-    # Without an intent, an idle ending still reads as a success (a known
-    # limit of this path):
-    assert arh._infer_outcome("idle", 0, "no-intent-printer") == ("success", None)
+    # Without an intent, an idle ending names nothing, and is never a success:
+    assert arh._infer_outcome("idle", 0, "no-intent-printer") == ("unknown", None)
 
     # What the adapters report — no intent needed, and it beats one:
     assert arh._infer_outcome("cancelled", 0, "any-printer") == ("cancelled", None)
@@ -266,7 +265,7 @@ def test_a_named_cancel_does_not_burn_an_unrelated_cancel_intent():
     arh.register_cancel_intent("printer-X")
     assert arh._infer_outcome("cancelled", 0, "printer-X") == ("cancelled", None)
     # Intent is spent; a later bare idle is not retro-labelled a cancel.
-    assert arh._infer_outcome("idle", 0, "printer-X") == ("success", None)
+    assert arh._infer_outcome("idle", 0, "printer-X") == ("unknown", None)
 
 
 def test_finished_state_reaches_the_loop_as_completed():

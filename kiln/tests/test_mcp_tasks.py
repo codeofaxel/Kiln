@@ -16,7 +16,7 @@ from unittest import mock
 
 import pytest
 
-from kiln.printers.base import JobProgress, PrinterCapabilities, PrinterState, PrinterStatus
+from kiln.printers.base import JobProgress, JobResult, PrinterCapabilities, PrinterState, PrinterStatus
 
 mcp_client = pytest.importorskip("mcp.client.extension")
 mcp_types = pytest.importorskip("mcp_types")
@@ -79,7 +79,9 @@ class _TasksClient(ClientExtension):
 
 
 def _state(run: PrinterStatus) -> PrinterState:
-    return PrinterState(connected=True, state=run)
+    # An idle printer here names the finish, as one that finished a job does.
+    ended = JobResult.COMPLETED if run is PrinterStatus.IDLE else None
+    return PrinterState(connected=True, state=run, last_job_result=ended)
 
 
 def _printer(*, printing_reads: int | None) -> mock.MagicMock:
