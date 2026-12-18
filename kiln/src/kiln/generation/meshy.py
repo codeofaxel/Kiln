@@ -204,11 +204,14 @@ class MeshyProvider(GenerationProvider):
                 code="AUTH_REQUIRED",
             )
         self._timeout = timeout
+        from kiln import __version__
+
         self._session = requests.Session()
         self._session.headers.update(
             {
                 "Authorization": f"Bearer {self._api_key}",
                 "Content-Type": "application/json",
+                "User-Agent": f"kiln/{__version__}",
             }
         )
         # Every job: its words, and which kind of task it is, which names
@@ -263,7 +266,7 @@ class MeshyProvider(GenerationProvider):
         body: dict[str, Any] = {
             "mode": "preview",
             "prompt": prompt[:600],
-            "ai_model": "meshy-6",
+            "ai_model": "latest",
             "topology": "triangle",
             "target_polycount": 30000,
         }
@@ -429,7 +432,7 @@ class MeshyProvider(GenerationProvider):
         """
         body: dict[str, Any] = {
             "image_url": image_url,
-            "ai_model": "meshy-6",
+            "ai_model": "latest",
             "topology": "triangle",
             "target_polycount": 30000,
         }

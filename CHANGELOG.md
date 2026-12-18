@@ -12,6 +12,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 - **Kiln now asks your AI to pass along your request when it makes a part.**
+- **Meshy makes your models with its newest model.** Text-to-3D and image-to-3D ask Meshy for `latest` instead of the older `meshy-6`.
 
 ### Fixed
 - **Words on a side face stay where you put them, with no false "crosses an opening" warning.**
