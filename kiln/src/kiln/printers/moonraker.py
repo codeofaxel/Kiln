@@ -11,7 +11,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 from urllib.parse import quote
 
 import requests
@@ -31,6 +31,7 @@ from kiln.printers.base import (
     FirmwareComponent,
     FirmwareStatus,
     FirmwareUpdateResult,
+    FolderEntry,
     JobProgress,
     JobResult,
     MachineIdentity,
@@ -43,9 +44,13 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    head_of,
     may_send_again,
     not_sent_again,
+    over_cap,
     settle_unanswered,
+    where_parts,
+    write_capped,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -105,6 +110,8 @@ _KLIPPER_PRINT_EXTS: frozenset[str] = frozenset({"gcode", "g", "gco"})
 
 #: Bytes taken from a download at a time when a file is read back.
 _READ_BACK_CHUNK_BYTES: int = 1024 * 1024
+#: A root's name, as Moonraker's file roots are named.
+_ROOT_NAME = re.compile(r"[A-Za-z0-9_]+")
 
 #: A name Klipper's quoted start command could not hold as one name.
 _UNSAFE_START_NAME = re.compile(r'["\\\x00-\x1f\x7f]')
@@ -1672,6 +1679,71 @@ class MoonrakerAdapter(PrinterAdapter):
         if size is None and stamp is None:
             return None
         return size, stamp
+
+    # ------------------------------------------------------------------
+    # PrinterAdapter -- copying the printer's own files (read-only)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _fetch_place(where: dict[str, Any]) -> tuple[str, str]:
+        """``(root, path)`` *where* names, made plain."""
+        root = where.get("root") if isinstance(where, dict) else None
+        if not isinstance(root, str) or not _ROOT_NAME.fullmatch(root):
+            raise PrinterError("the place it names on the printer is not a plain path", code="FETCH_PATH_REFUSED")
+        return root, "/".join(where_parts(where.get("path") or ""))
+
+    def list_folder(self, where: dict[str, Any]) -> list[FolderEntry] | None:
+        """The files Moonraker lists under a root, inside ``where["path"]`` when it names a folder."""
+        root, folder = self._fetch_place(where)
+        found = _safe_get(self._get_json("/server/files/list", params={"root": root}), "result", default=[])
+        prefix = f"{folder}/" if folder else ""
+        entries: list[FolderEntry] = []
+        for item in found if isinstance(found, list) else []:
+            path = item.get("path") if isinstance(item, dict) else None
+            if not isinstance(path, str) or not path.startswith(prefix) or path == prefix:
+                continue
+            size = item.get("size")
+            size = size if isinstance(size, int) and not isinstance(size, bool) else None
+            entries.append(FolderEntry(path[len(prefix):], size, False, {"root": root, "path": path}))
+        return entries
+
+    def _download(self, where: dict[str, Any]) -> requests.Response:
+        """The streamed answer to a download of the file *where* names; anything but the file raises."""
+        root, path = self._fetch_place(where)
+        if not path:
+            raise PrinterError("the place it names is a folder, not a file", code="FETCH_PATH_REFUSED")
+        url = self._url(f"/server/files/{root}/{quote(path, safe='/')}")
+        try:
+            response = self._session.get(url, stream=True, timeout=self._timeout)
+        except RequestException as exc:
+            raise PrinterError(f"Kiln couldn't reach Moonraker: {_plain_words.said(exc)}.", cause=exc) from exc
+        if not response.ok:
+            response.close()
+            raise PrinterError(f"Kiln couldn't read that file: {_download_refused(response.status_code)}.")
+        return response
+
+    def read_small_file(self, where: dict[str, Any], max_bytes: int) -> bytes | None:
+        """The first *max_bytes* of a file under one of Moonraker's roots."""
+        response = self._download(where)
+        try:
+            return head_of(response.iter_content(chunk_size=max(1, min(max_bytes, 64 * 1024))), max_bytes)
+        except RequestException as exc:
+            raise PrinterError("Kiln couldn't read that file: the download from Moonraker broke off.", cause=exc) from exc
+        finally:
+            response.close()
+
+    def fetch_file(self, where: dict[str, Any], out: BinaryIO, max_bytes: int) -> int | None:
+        """Write a file under one of Moonraker's roots to *out*."""
+        response = self._download(where)
+        try:
+            declared = str(response.headers.get("Content-Length") or "")
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise over_cap()
+            return write_capped(response.iter_content(chunk_size=_READ_BACK_CHUNK_BYTES), out, max_bytes)
+        except RequestException as exc:
+            raise PrinterError("Kiln couldn't copy that file: the download from Moonraker broke off.", cause=exc) from exc
+        finally:
+            response.close()
 
     # ------------------------------------------------------------------
     # PrinterAdapter -- webcam snapshot
