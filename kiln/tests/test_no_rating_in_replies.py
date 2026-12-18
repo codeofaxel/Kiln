@@ -32,6 +32,17 @@ _BLOCK_MARKERS = frozenset({
 })
 
 
+@pytest.fixture(autouse=True)
+def stands(monkeypatch):
+    """Kiln's servers' answer to whether each part stays put on the plate:
+    yes, unless said otherwise here or by a test (``stands.say``)."""
+    from tests import _stands_answers as answers
+
+    served = answers.ByFile(monkeypatch)
+    served.say_named("pillar", answers.LIKELY)
+    return served
+
+
 def ratings_in(node: Any, path: str = "") -> list[str]:
     """Every place in *node* a rating rides, as a dotted path."""
     found: list[str] = []
@@ -272,9 +283,8 @@ _REQUIREMENTS = "a sturdy desk part"
 
 @pytest.fixture
 def pillar(tmp_path):
-    """A pillar 80 mm tall on a 10 mm square: nothing stops it outright, and
-    the audit still holds it back (it may tip, it would lie down, it needs a
-    brim)."""
+    """A pillar 80 mm tall on a 10 mm square, answered as likely to get
+    knocked over while it prints: the audit holds it back."""
     post = trimesh.creation.box(extents=(10.0, 10.0, 80.0))
     post.apply_translation((0, 0, 40.0))
     path = tmp_path / "pillar.stl"
@@ -296,18 +306,20 @@ def test_the_design_audit_says_its_reasons_never_its_tally(server, parts, pillar
         assert reply["ready_for_print"] is True and reply["readiness_reasons"] == [], reply
 
 
-def test_a_design_held_back_with_no_blocker_is_told_why(server, pillar):
-    """No one thing stops the pillar and it is not ready: the reply names
-    each thing that counts against it, in words, and the message says them."""
+def test_a_design_held_back_is_told_why_in_words(server, pillar):
+    """The pillar is answered as likely to get knocked over while it prints:
+    the audit holds it back, names that as what stops it, and lists every
+    thing that counts against it in words, never a tally."""
     reply = _call(server, "audit_original_design", {"file_path": pillar, "requirements": _REQUIREMENTS})
 
-    assert reply["ready_for_print"] is False and reply["blockers"] == [], reply["blockers"]
+    assert reply["ready_for_print"] is False
+    blocker = next(b for b in reply["blockers"] if b.startswith("1 critical structural risk"))
+    assert blocker.startswith("1 critical structural risk: a base too narrow for its height"), blocker
     reasons = reply["readiness_reasons"]
     turn = next(g["message"] for g in reply["gates"] if g["name"] == "orientation_efficiency")
-    assert turn in reasons, reasons
-    assert "Not ready for print. Together these count against it:" in reply["message"], reply["message"]
-    for reason in reasons:
-        assert reason.rstrip(".") in reply["message"], (reason, reply["message"])
+    assert turn in reasons and blocker in reasons, reasons
+    assert any("likely to get knocked over" in reason for reason in reasons), reasons
+    assert f"Not ready for print: {reply['blockers'][0]}" in reply["message"], reply["message"]
 
 
 def test_the_generation_record_carries_no_tally():

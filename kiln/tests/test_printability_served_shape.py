@@ -37,9 +37,8 @@ OVERHANG_LIMIT_DEG = 47.3
 #: The hold check's two tunable keys; the push is above the floor's, so the
 #: push test is tuned too.
 PEEL_FORCE_SCALE = 0.0231
-NOZZLE_PUSH_FORCE_N = 0.163
 
-STAND_INS = (WALL_FLOOR_MM, OVERHANG_LIMIT_DEG, PEEL_FORCE_SCALE, NOZZLE_PUSH_FORCE_N)
+STAND_INS = (WALL_FLOOR_MM, OVERHANG_LIMIT_DEG, PEEL_FORCE_SCALE)
 
 #: Every number a reply about a tuned report leaves out, by the block that
 #: carried it ("" for the report itself).  Written out rather than read from
@@ -60,7 +59,6 @@ WORKED_OUT = (
     ("adhesion_force", "adhesion_force_n"),
     ("adhesion_force", "peel_force_n"),
     ("adhesion_force", "force_ratio"),
-    ("adhesion_force", "tipping_ratio"),
 )
 
 #: The numbers behind the adhesion estimate's verdict, which no reply
@@ -71,7 +69,6 @@ WEIGHED = (
     ("adhesion_force", "adhesion_force_n"),
     ("adhesion_force", "peel_force_n"),
     ("adhesion_force", "force_ratio"),
-    ("adhesion_force", "tipping_ratio"),
 )
 
 
@@ -108,7 +105,6 @@ def _install_tuning(monkeypatch) -> None:
         "adhesion_force": {
             **copy.deepcopy(P._ADHESION_FORCE_PUBLIC_DEFAULTS),
             "peel_force_scale": PEEL_FORCE_SCALE,
-            "nozzle_push_force_n": NOZZLE_PUSH_FORCE_N,
         },
     }
     import kiln.design_intelligence as di
@@ -226,9 +222,6 @@ def test_the_stand_in_really_tuned_the_report(tuned, floor):
     assert report.adhesion_force.force_ratio == pytest.approx(
         free.adhesion_force.force_ratio * own["peel_force_scale"] / PEEL_FORCE_SCALE, rel=1e-2
     )
-    assert report.adhesion_force.tipping_ratio == pytest.approx(
-        free.adhesion_force.tipping_ratio * own["nozzle_push_force_n"] / NOZZLE_PUSH_FORCE_N, rel=1e-2
-    )
 
 
 @pytest.mark.parametrize(("block", "key"), WORKED_OUT, ids=[f"{b or 'report'}.{k}" for b, k in WORKED_OUT])
@@ -237,7 +230,7 @@ def test_a_tuned_reply_leaves_out_the_number(tuned, block, key):
     assert key not in served, f"{block or 'report'}.{key} reached the reply: {served.get(key)!r}"
     # ...and the number is still there in the process that worked it out.
     held = getattr(tuned["report"], block) if block else tuned["report"]
-    assert getattr(held, key) is not None or key == "tipping_ratio"
+    assert getattr(held, key) is not None
 
 
 def test_a_tuned_reply_keeps_the_verdict(tuned):
@@ -269,10 +262,7 @@ def test_no_number_in_a_tuned_reply_hands_back_a_constant(tuned):
 def test_no_field_differs_from_the_floor_by_a_constant(tuned, floor):
     """The free-vs-Pro difference of one field: a number both replies carry
     never moves from the floor by the tuning's own ratio."""
-    ratios = (
-        PEEL_FORCE_SCALE / P._ADHESION_FORCE_PUBLIC_DEFAULTS["peel_force_scale"],
-        NOZZLE_PUSH_FORCE_N / P._ADHESION_FORCE_PUBLIC_DEFAULTS["nozzle_push_force_n"],
-    )
+    ratios = (PEEL_FORCE_SCALE / P._ADHESION_FORCE_PUBLIC_DEFAULTS["peel_force_scale"],)
 
     def leaves(node: Any, path: str = "") -> dict[str, float]:
         out: dict[str, float] = {}
@@ -405,10 +395,13 @@ def _standing(path: str, extents: tuple[float, float, float]) -> str:
     ids=["tall pillar on a small footing", "thin wall standing on edge"],
 )
 def test_a_part_that_comes_off_the_bed_is_told_so_without_the_quantities(tmp_path, extents):
-    """The verdict and the brim are the free answer; the numbers behind the
-    verdict are not in it."""
+    """The answer and the brim are in the reply; the numbers behind the
+    verdict are not."""
+    from tests._stands_answers import LIKELY, servers_say
+
     with pytest.MonkeyPatch.context() as mp:
         _block_kiln_pro(mp)
+        servers_say(mp, {**LIKELY, "reason": "It is tall for what it stands on and is likely to get knocked over before it finishes"})
         path = _standing(str(tmp_path / "part.stl"), extents)
         report = P.analyze_printability(path, material="pla")
         reply = _tools()["analyze_printability"](path, material="pla")
@@ -416,7 +409,7 @@ def test_a_part_that_comes_off_the_bed_is_told_so_without_the_quantities(tmp_pat
     assert force["risk_level"] == "likely_detach", force
     assert force["will_detach"] is True
     message = reply["message"].lower()
-    assert "come off the bed" in message and "brim" in message, reply["message"]
+    assert "knocked over" in message and "brim" in message, reply["message"]
     assert not set(force) & {key for _block_name, key in WEIGHED}, force
     held = [getattr(report.adhesion_force, key) for _block_name, key in WEIGHED]
     for number in _numbers(reply):

@@ -149,16 +149,26 @@ def support_estimate_message(
 
 @dataclass
 class StabilityResult:
-    """Stability assessment for a model in its current orientation."""
+    """Whether a model stays put on the plate as it sits in its file, as
+    Kiln's servers answered it (:mod:`kiln._pro_stands_bridge`)."""
 
-    stable: bool  # True if orientation is safe to print
-    risk_level: str  # "low", "medium", "high"
-    height_mm: float
-    base_footprint_mm2: float  # approximate bed contact area
-    height_to_base_ratio: float  # key metric — high = unstable
-    center_of_gravity_z_mm: float  # higher CoG = more tippy
-    recommendation: str  # human-readable advice
-    suggested_rotation: dict[str, float] | None  # {"x": 90, "y": 0, "z": 0} if reorientation would help
+    #: Kiln's servers gave an answer about this model.
+    checked: bool
+    #: Whether it stays put; ``None`` when it was not checked.  Never ``True``
+    #: for a model nobody checked.
+    stable: bool | None
+    #: ``holds``, ``may_get_knocked_over`` or ``likely_knocked_over``; empty
+    #: when it was not checked.
+    level: str
+    #: The one sentence to say: the answer with what to do, or why the model
+    #: was not checked and the fix.
+    recommendation: str
+    #: ``{"x": 90, "y": 0, "z": 0}`` when another way up is worth trying.
+    suggested_rotation: dict[str, float] | None = None
+    #: Why no answer came (offline, signed_out, unanswered, refused).
+    why_not_checked: str = ""
+    #: Which printer the answer was tuned to, in words.
+    tuned_to: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -687,119 +697,58 @@ def estimate_supports(
 def check_stability(
     file_path: str,
     *,
-    max_height_to_base_ratio: float = 3.0,
+    material: str = "",
+    printer: str = "",
+    brief: bool = False,
 ) -> StabilityResult:
-    """Analyze whether a model's current orientation is stable for printing.
+    """Ask whether a model stays put on the plate the way up it is now.
 
-    Computes the part's height-to-base ratio to flag tall, narrow
-    orientations that are prone to wobble or topple mid-print.
+    The answer is Kiln's servers' (:func:`kiln._pro_stands_bridge.on_the_plate`),
+    free with a Kiln account, and is handed on as it was given.  A model that
+    could not be checked (this computer offline, Kiln signed out, no answer)
+    comes back ``checked=False`` with the reason and the fix, never as stable.
 
     :param file_path: Path to an STL, OBJ, GLB, or 3MF file.
-    :param max_height_to_base_ratio: Ratio at or above which the model is
-        considered high-risk.  Defaults to ``3.0``.
+    :param material: The filament it will print in, when known.
+    :param printer: The printer it will print on, when known.
+    :param brief: For a step on the way to a print: a shorter wait.
     :returns: A :class:`StabilityResult`.
-    :raises ValueError: If the file cannot be parsed or is an unsupported
-        format.
+    :raises ValueError: If the file cannot be parsed, is an unsupported
+        format, or cannot be judged at all (a flat or empty file).
     """
-    triangles, vertices = _parse_mesh(file_path)
+    # Parsed first so a file that is not a model is refused here, in the
+    # words every other door of this module uses.
+    _parse_mesh(file_path)
 
-    # Translate so the lowest Z sits at Z=0.
-    triangles = _translate_to_bed(triangles)
+    from kiln._pro_stands_bridge import on_the_plate
 
-    # Recompute vertices after translation.
-    all_verts: list[tuple[float, ...]] = []
-    for tri in triangles:
-        all_verts.extend(tri)
+    answer = on_the_plate(file_path, material=material, printer=printer, brief=brief)
+    if answer.refused:
+        raise ValueError(answer.said)
 
-    # ---- Bounding box (Z extent only) ----
-    zs = [v[2] for v in all_verts]
-    z_min = min(zs)
-    z_max = max(zs)
-    height_mm = z_max - z_min
-
-    # ---- Center of gravity (vertex average approximation) ----
-    center_of_gravity_z_mm = sum(zs) / len(zs) if zs else 0.0
-
-    # ---- Base footprint area ----
-    # Area of the model's contact with the bed.
-    bed_threshold = z_min + 0.5
-    base_footprint_mm2 = 0.0
-    for tri in triangles:
-        tri_z_min = min(v[2] for v in tri)
-        if tri_z_min <= bed_threshold:
-            # Projected area onto XY plane using the cross product method.
-            ax, ay = tri[0][0], tri[0][1]
-            bx, by = tri[1][0], tri[1][1]
-            cx, cy = tri[2][0], tri[2][1]
-            projected_area = abs(
-                (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
-            ) / 2.0
-            base_footprint_mm2 += projected_area
-
-    # Guard against degenerate models with zero footprint.
-    if base_footprint_mm2 < 1e-6:
-        base_footprint_mm2 = 1e-6
-
-    # ---- Height-to-base ratio ----
-    height_to_base_ratio = height_mm / math.sqrt(base_footprint_mm2)
-
-    # ---- Risk level ----
-    if height_to_base_ratio < 2.0:
-        risk_level = "low"
-    elif height_to_base_ratio < max_height_to_base_ratio:
-        risk_level = "medium"
-    else:
-        risk_level = "high"
-
-    stable = risk_level == "low"
-
-    # ---- Suggested rotation for high-risk models ----
     suggested_rotation: dict[str, float] | None = None
-    if risk_level == "high":
+    if answer.at_risk:
         try:
-            orientation = find_optimal_orientation(file_path)
-            best = orientation.best
-            # Only suggest if the best orientation is meaningfully shorter.
-            if best.print_height_mm < height_mm * 0.75:
-                suggested_rotation = {
-                    "x": best.rotation_x,
-                    "y": best.rotation_y,
-                    "z": best.rotation_z,
-                }
+            best = find_optimal_orientation(file_path).best
+            if (best.rotation_x, best.rotation_y, best.rotation_z) != (0, 0, 0):
+                suggested_rotation = {"x": best.rotation_x, "y": best.rotation_y, "z": best.rotation_z}
         except (ValueError, OSError):
-            # If orientation analysis fails, skip the suggestion.
-            pass
+            pass  # no other way up to offer
 
-    # ---- Recommendation text ----
-    if risk_level == "low":
-        recommendation = (
-            "Orientation looks stable. Good bed contact relative to height."
+    recommendation = answer.said
+    if suggested_rotation is not None:
+        recommendation += (
+            f" Another way up to try: rotate X={suggested_rotation['x']:.0f}\u00b0, "
+            f"Y={suggested_rotation['y']:.0f}\u00b0, Z={suggested_rotation['z']:.0f}\u00b0, then check again."
         )
-    elif risk_level == "medium":
-        recommendation = (
-            "Borderline stability. Consider adding a brim (5-8mm) for extra adhesion."
-        )
-    else:
-        recommendation = (
-            "High wobble risk — tall part on small base. "
-            "Reorienting to lay flat is strongly recommended."
-        )
-        if suggested_rotation is not None:
-            recommendation += (
-                f" Try rotating X={suggested_rotation['x']:.0f}°, "
-                f"Y={suggested_rotation['y']:.0f}°, "
-                f"Z={suggested_rotation['z']:.0f}°."
-            )
-
     return StabilityResult(
-        stable=stable,
-        risk_level=risk_level,
-        height_mm=round(height_mm, 2),
-        base_footprint_mm2=round(base_footprint_mm2, 2),
-        height_to_base_ratio=round(height_to_base_ratio, 2),
-        center_of_gravity_z_mm=round(center_of_gravity_z_mm, 2),
+        checked=answer.checked,
+        stable=answer.stays,
+        level=answer.level,
         recommendation=recommendation,
         suggested_rotation=suggested_rotation,
+        why_not_checked=answer.cause,
+        tuned_to=answer.tuned_to,
     )
 
 

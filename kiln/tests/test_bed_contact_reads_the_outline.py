@@ -19,6 +19,17 @@ import pytest
 trimesh = pytest.importorskip("trimesh")
 
 
+@pytest.fixture(autouse=True)
+def stands(monkeypatch):
+    """Kiln's servers' answer to whether each part stays put on the plate:
+    yes, unless said otherwise here or by a test (``stands.say``)."""
+    from tests import _stands_answers as answers
+
+    served = answers.ByFile(monkeypatch)
+    served.say_named("frame_120x90", answers.MAY)
+    return served
+
+
 def _box(lo, hi):
     b = trimesh.creation.box(extents=np.subtract(hi, lo))
     b.apply_translation(np.add(lo, hi) / 2.0)
@@ -152,10 +163,10 @@ def test_a_part_on_its_outline_is_graded_as_standing_on_it(outline_part, tier):
         # A frame's brim comes from its walls' verdict, never the contact grade.
         assert report["adhesion_force"]["risk_level"] == "marginal", report["adhesion_force"]
         assert report["adhesion"]["brim_width_mm"] == 5, report["adhesion"]
-        assert "could come off the bed" in reply["message"], reply["message"]
+        assert "may get knocked over" in reply["message"], reply["message"]
     else:
         assert report["adhesion"]["brim_width_mm"] == 0, report["adhesion"]
-        assert "come off the bed" not in reply["message"], reply["message"]
+        assert "knocked over" not in reply["message"] and "come off the bed" not in reply["message"], reply["message"]
 
 
 def test_a_part_on_four_small_feet_still_stands_on_its_feet(four_small_feet, tier):

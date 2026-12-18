@@ -2306,3 +2306,22 @@ def signed_out_material_install(monkeypatch, tmp_path):
     _bridge.forget()
     yield
     _bridge.forget()
+
+
+@pytest.fixture(autouse=True)
+def _the_stays_put_question_is_answered(monkeypatch):
+    """Kiln's servers answer "it stays put on the plate" for every part.
+
+    A test run is signed out and offline, where that question goes
+    unanswered and no part reads as ready.  Most tests are about something
+    else (a wall, a hole, a kit) and need the part's own verdict, so the
+    servers' answer is stood in here.  A test of the question itself says
+    what the servers answer (``tests._stands_answers.servers_say``), which
+    replaces this.
+    """
+    import kiln._pro_stands_bridge as bridge
+    from tests._stands_answers import HOLDS
+
+    monkeypatch.setattr(bridge, "_local", lambda kwargs: bridge._NOT_HERE)
+    monkeypatch.setattr(bridge, "_served", lambda kwargs, *, brief: dict(HOLDS))
+    monkeypatch.setattr(bridge, "_answers", {})  # no answer kept from another test

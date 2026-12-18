@@ -49,7 +49,6 @@ logger = logging.getLogger(__name__)
 #
 # Stricter direction per metric:
 #   - thin_neck_ratio:           HIGHER value flags MORE thin sections
-#   - tipping_ratio:             LOWER value flags MORE tall, narrow parts
 #   - min_cross_section_mm2:     HIGHER value flags MORE small sections
 #
 # The sharp-corner threshold is one value for every caller (see
@@ -59,9 +58,6 @@ logger = logging.getLogger(__name__)
 # Stress concentration threshold: cross-section area ratio that signals a
 # "thin neck" where load transfer becomes risky.
 _THIN_NECK_RATIO_PUBLIC = 0.35
-
-# Height-to-base ratio past which a part may tip over on the plate.
-_TIPPING_RATIO_PUBLIC = 4.0
 
 # Minimum cross-section area (mm²) below which any section is flagged.
 _MIN_CROSS_SECTION_MM2_PUBLIC = 5.0
@@ -1184,83 +1180,56 @@ def _joined(count: int, pairs: list[Any]) -> list[Any]:
 
 
 def _check_base_adequacy(
-    triangles: list[tuple[tuple[float, ...], ...]],
-    bbox: dict[str, float],
-    *,
-    tipping_ratio: float = _TIPPING_RATIO_PUBLIC,
+    file_path: str, bbox: dict[str, float], *, material: str = "", printer: str = "",
+    layer_height_mm: float | None = None,
 ) -> list[StructuralRisk]:
-    """Check whether the part's base is adequate to keep it standing.
+    """Whether what the part stands on keeps it on the plate while it
+    prints, as Kiln's servers answered it
+    (:func:`kiln._pro_stands_bridge.on_the_plate`).
 
-    ``tipping_ratio`` sets how sensitive the check is; lower flags more
-    parts."""
-    risks: list[StructuralRisk] = []
-    z_min = bbox["min_z"]
-    z_range = bbox["max_z"] - z_min
+    A part at risk is one ``insufficient_base`` finding in the answer's own
+    words; its ``metric_value`` is the part's narrowest width as it stands
+    and its ``metric_threshold`` the width of base the answer says would hold
+    it (0 when the answer named none).  A part that was not checked, or a
+    file that cannot be judged at all, is one :data:`NOT_CHECKED` entry
+    saying why, never a silent pass and never advice to widen a base.
+    """
+    from kiln._pro_stands_bridge import LIKELY, on_the_plate
+
+    answer = on_the_plate(
+        file_path, material=material or "", printer=printer or "", layer_height_mm=layer_height_mm,
+    )
     width = bbox["max_x"] - bbox["min_x"]
     depth = bbox["max_y"] - bbox["min_y"]
-
-    if z_range < 5.0:
-        return risks
-
-    # Check cross-section at the base
-    base_z = z_min + z_range * 0.05  # Just above bottom
-    segments = _cross_section_at_z(triangles, base_z)
-    base_area = _cross_section_area(segments)
-
-    # Check cross-section at mid-height and top
-    mid_z = z_min + z_range * 0.5
-    mid_segments = _cross_section_at_z(triangles, mid_z)
-    mid_area = _cross_section_area(mid_segments)
-
-    # Top-heavy: upper section larger than base
-    if mid_area > 0 and base_area > 0 and mid_area > base_area * 2.0:
-        risks.append(
+    z_min, z_range = bbox["min_z"], bbox["max_z"] - bbox["min_z"]
+    at = ((bbox["min_x"] + bbox["max_x"]) / 2, (bbox["min_y"] + bbox["max_y"]) / 2, z_min)
+    if answer.at_risk:
+        return [
             StructuralRisk(
                 risk_type="insufficient_base",
-                severity="warning",
-                location_mm=(
-                    (bbox["min_x"] + bbox["max_x"]) / 2,
-                    (bbox["min_y"] + bbox["max_y"]) / 2,
-                    z_min,
-                ),
-                region_size_mm=(width, depth, z_range * 0.1),
-                description=(
-                    f"Part is top-heavy — mid-section area ({mid_area:.0f} mm²) is "
-                    f"{mid_area / base_area:.1f}x larger than base ({base_area:.0f} mm²). "
-                    f"This can cause tipping during printing and in use. "
-                    f"Widen the base or add stabilizing feet."
-                ),
-                metric_name="base_to_mid_ratio",
-                metric_value=base_area / mid_area if mid_area > 0 else 0,
-                metric_threshold=0.5,
-            )
-        )
-
-    # Tall with narrow base (stability)
-    base_min_dim = min(width, depth) if min(width, depth) > 0 else max(width, depth)
-    if base_min_dim > 0 and z_range / base_min_dim > tipping_ratio:
-        risks.append(
-            StructuralRisk(
-                risk_type="insufficient_base",
-                severity="critical" if z_range / base_min_dim > 8 else "warning",
-                location_mm=(
-                    (bbox["min_x"] + bbox["max_x"]) / 2,
-                    (bbox["min_y"] + bbox["max_y"]) / 2,
-                    z_min,
-                ),
+                severity="critical" if answer.level == LIKELY else "warning",
+                location_mm=at,
                 region_size_mm=(width, depth, z_range * 0.2),
-                description=(
-                    f"Height-to-base ratio is {z_range / base_min_dim:.1f}:1 "
-                    f"(threshold: {tipping_ratio:.1f}:1). Part may tip or "
-                    f"warp during printing. Add a wider base, use a brim, or re-orient."
-                ),
-                metric_name="height_to_base_ratio",
-                metric_value=z_range / base_min_dim,
-                metric_threshold=tipping_ratio,
+                description=answer.said,
+                metric_name="base_across_mm",
+                metric_value=min(width, depth),
+                metric_threshold=float(answer.base_across_mm or 0.0),
             )
-        )
-
-    return risks
+        ]
+    if not answer.checked and not answer.quiet:
+        return [
+            StructuralRisk(
+                risk_type=NOT_CHECKED,
+                severity="info",
+                location_mm=at,
+                region_size_mm=(width, depth, 0.0),
+                description=answer.said,
+                metric_name="base_across_mm",
+                metric_value=min(width, depth),
+                metric_threshold=0.0,
+            )
+        ]
+    return []
 
 
 def _find_weak_layer_adhesion_zones(
@@ -1441,37 +1410,20 @@ def _generate_reinforcements(
             )
 
         elif risk.risk_type == "insufficient_base":
-            if "top-heavy" in risk.description.lower():
-                recs.append(
-                    ReinforcementRecommendation(
-                        reinforcement_type="add_base",
-                        priority="medium",
-                        location_mm=risk.location_mm,
-                        description=(
-                            "Add a wider flared base or stabilizing feet to prevent "
-                            "tipping. The base should be at least as wide as the widest "
-                            "upper section. Consider adding 3-4 small feet with generous "
-                            "base contact area."
-                        ),
-                        estimated_strength_gain="Eliminates tipping risk",
-                        addresses_risk="insufficient_base",
-                    )
+            across = risk.metric_threshold
+            recs.append(
+                ReinforcementRecommendation(
+                    reinforcement_type="add_base",
+                    priority="high" if risk.severity == "critical" else "medium",
+                    location_mm=risk.location_mm,
+                    description=(
+                        (f"Give it a base at least {across:.0f} mm across. " if across > 0 else "Give it a wider base. ")
+                        + "Add a brim in the slicer as well, or make the wider base a permanent flange in the design."
+                    ),
+                    estimated_strength_gain="Helps it stay on the plate while it prints",
+                    addresses_risk="insufficient_base",
                 )
-            else:
-                recs.append(
-                    ReinforcementRecommendation(
-                        reinforcement_type="add_base",
-                        priority="high",
-                        location_mm=risk.location_mm,
-                        description=(
-                            "Widen the base to reduce the height-to-base ratio below "
-                            f"{risk.metric_threshold:.1f}:1. Add a brim in the slicer "
-                            f"for print adhesion, or add a permanent flange to the design."
-                        ),
-                        estimated_strength_gain="Eliminates topple risk during print and use",
-                        addresses_risk="insufficient_base",
-                    )
-                )
+            )
 
         elif risk.risk_type == "weak_layer_adhesion":
             recs.append(
@@ -1587,9 +1539,8 @@ def _analyze_load_bearing(
         ]
         orientation = "on_side"
         reason = (
-            "Tall narrow part — consider printing on its side to reduce height "
-            "and improve stability. If vertical loads dominate, print upright "
-            "but use a brim for adhesion."
+            "Tall narrow part — consider printing on its side to reduce height. "
+            "If vertical loads dominate, print it upright."
         )
     else:
         primary_axis = "multi-axis"
@@ -1644,6 +1595,9 @@ def analyze_structural_risks(
     *,
     min_cross_section_mm2: float | None = None,
     sharp_angle_threshold_deg: float | None = None,
+    material: str = "",
+    printer: str = "",
+    layer_height_mm: float | None = None,
 ) -> list[StructuralRisk]:
     """Analyze an STL for structural risks.
 
@@ -1663,7 +1617,7 @@ def analyze_structural_risks(
     - Stress concentrations (abrupt section changes)
     - Cantilevers (unsupported overhanging geometry)
     - Sharp corners (stress concentration at concave edges)
-    - Insufficient base (topple risk)
+    - A base too narrow for the part's height (asked of Kiln's servers)
     - Weak layer adhesion zones (overhangs in structural areas)
 
     :param file_path: Path to STL file.
@@ -1672,6 +1626,10 @@ def analyze_structural_risks(
         stricter public default (5.0 mm²).
     :param sharp_angle_threshold_deg: Same semantics; public default
         65.0°.
+    :param material: The filament it will print in, when known, for
+        whether it stays put on the plate.
+    :param printer: The printer it will print on, when known, for the same.
+    :param layer_height_mm: The layer height it will print at, when known.
     :returns: List of :class:`StructuralRisk` findings; empty for a file
         whose size puts its units in question, where no risk is judged
         (:func:`generate_improvement_plan` carries the question).
@@ -1688,19 +1646,17 @@ def analyze_structural_risks(
     # reported as "info".  An explicit kwarg pins a dial.
     overlay = load_pro_overlay_or_empty("structural_thresholds")
     surf_thin = _THIN_NECK_RATIO_PUBLIC
-    surf_cant = _TIPPING_RATIO_PUBLIC
     surf_area = (min_cross_section_mm2 if min_cross_section_mm2 is not None
                  else _MIN_CROSS_SECTION_MM2_PUBLIC)
     surf_sharp = (sharp_angle_threshold_deg if sharp_angle_threshold_deg is not None
                   else _SHARP_ANGLE_THRESHOLD_DEG_PUBLIC)
 
-    def _dial_risks(thin: float, cant: float, area: float, sharp: float) -> list[StructuralRisk]:
+    def _dial_risks(thin: float, area: float, sharp: float) -> list[StructuralRisk]:
         out: list[StructuralRisk] = []
         out.extend(_find_thin_necks(
             triangles, bbox, min_area_mm2=area, ratio_threshold=thin,
         ))
         out.extend(_find_sharp_corners(triangles, angle_threshold_deg=sharp))
-        out.extend(_check_base_adequacy(triangles, bbox, tipping_ratio=cant))
         return out
 
     def _key(r: StructuralRisk) -> tuple:
@@ -1710,16 +1666,15 @@ def analyze_structural_risks(
                 round(r.location_mm[2], 1))
 
     # Dial-gated detectors surface at the public (strict) thresholds.
-    dial_risks = _dial_risks(surf_thin, surf_cant, surf_area, surf_sharp)
+    dial_risks = _dial_risks(surf_thin, surf_area, surf_sharp)
 
     if overlay:
         esc_thin = overlay.get("thin_neck_ratio", surf_thin)
-        esc_cant = overlay.get("tipping_ratio", surf_cant)
         esc_area = surf_area if min_cross_section_mm2 is not None else overlay.get(
             "min_cross_section_mm2", surf_area)
         esc_sharp = surf_sharp  # one value at every tier; never the overlay's to move
         # Borderline features are reported as "info", never dropped.
-        survivors = {_key(r) for r in _dial_risks(esc_thin, esc_cant, esc_area, esc_sharp)}
+        survivors = {_key(r) for r in _dial_risks(esc_thin, esc_area, esc_sharp)}
         for r in dial_risks:
             if r.severity != "info" and _key(r) not in survivors:
                 r.severity = "info"
@@ -1733,6 +1688,10 @@ def analyze_structural_risks(
     risks: list[StructuralRisk] = dial_risks
     risks.extend(_find_cantilevers(triangles))
     risks.extend(_find_weak_layer_adhesion_zones(triangles, bbox))
+    # Asked of Kiln's servers, the same for every caller: no dial moves it.
+    risks.extend(_check_base_adequacy(
+        file_path, bbox, material=material, printer=printer, layer_height_mm=layer_height_mm,
+    ))
 
     # Sort by severity: critical first, then warning, then info
     severity_order = {"critical": 0, "warning": 1, "info": 2}
@@ -1745,6 +1704,8 @@ def recommend_reinforcements(
     file_path: str,
     *,
     min_cross_section_mm2: float | None = None,
+    material: str = "",
+    printer: str = "",
 ) -> list[ReinforcementRecommendation]:
     """Analyze an STL and recommend specific reinforcements.
 
@@ -1752,6 +1713,8 @@ def recommend_reinforcements(
     :param min_cross_section_mm2: Minimum safe cross-section area; ``None``
         defers to ``analyze_structural_risks`` (overlay-resolved or
         stricter public default).
+    :param material: The filament it will print in, when known.
+    :param printer: The printer it will print on, when known.
     :returns: List of :class:`ReinforcementRecommendation`; empty for a
         file whose size puts its units in question.
     """
@@ -1761,7 +1724,7 @@ def recommend_reinforcements(
 
     bbox = part.bbox
     risks = analyze_structural_risks(
-        file_path, min_cross_section_mm2=min_cross_section_mm2
+        file_path, min_cross_section_mm2=min_cross_section_mm2, material=material, printer=printer,
     )
     return _generate_reinforcements(risks, bbox)
 
@@ -1818,7 +1781,8 @@ _RISK_WORDS: dict[str, tuple[str, str, str]] = {
     ),
     "cantilever": ("cantilever", "cantilevers", "add a gusset under the overhang"),
     "sharp_corner": ("sharp inside corner", "sharp inside corners", "round the inside corners with fillets"),
-    "insufficient_base": ("tipping risk", "tipping risks", "widen the base or add a brim"),
+    "insufficient_base": ("base too narrow for its height", "bases too narrow for their height", "widen the base or add a brim"),
+
     "weak_layer_adhesion": (
         "overhang area with weak layer bonds", "overhang areas with weak layer bonds",
         "orient the part so the load runs along the layers",
@@ -1858,17 +1822,31 @@ def structural_risk_counts(risks: Sequence[StructuralRisk]) -> str:
     return "no structural risks"
 
 
+#: The entry that says whether the part stays put on the plate was not
+#: checked.  It is not a finding about the part: it is never counted or
+#: named as a risk or a borderline feature, and its sentence is said after
+#: the summary (:func:`_not_checked_said`).
+NOT_CHECKED = "base_not_checked"
+
+
+def _not_checked_said(risks: Sequence[StructuralRisk]) -> str:
+    """The not-checked sentences in *risks*, with a leading space; ``""``
+    when everything was checked."""
+    said = [r.description for r in risks if r.risk_type == NOT_CHECKED and r.description]
+    return f" {' '.join(said)}" if said else ""
+
+
 def _note_count(risks: Sequence[StructuralRisk]) -> int:
     """How many of *risks* are borderline notes: findings below a warning."""
-    return sum(1 for r in risks if r.severity not in _COUNTED)
+    return sum(1 for r in risks if r.severity not in _COUNTED and r.risk_type != NOT_CHECKED)
 
 
 def _named_notes(risks: Sequence[StructuralRisk]) -> str:
     """Each kind of borderline note named with how many, in the analysis's
-    own order: ``"a tipping risk, 2 thin necks"``."""
+    own order: ``"a base too narrow for its height, 2 thin necks"``."""
     kinds: dict[str, int] = {}
     for risk in risks:
-        if risk.severity not in _COUNTED:
+        if risk.severity not in _COUNTED and risk.risk_type != NOT_CHECKED:
             kinds[risk.risk_type] = kinds.get(risk.risk_type, 0) + 1
     named = []
     for kind, n in kinds.items():
@@ -1932,10 +1910,13 @@ def describe_structural_risks(risks: Sequence[StructuralRisk]) -> str:
     if not any(r.severity in _COUNTED for r in risks):
         if _note_count(risks):
             noted = structural_risk_counts(risks)
-            return f"{noted[0].upper()}{noted[1:]}: {_named_notes(risks)}. {SHAPE_ONLY_NOTE}"
-        return f"No structural risks found. {SHAPE_ONLY_NOTE}"
+            return f"{noted[0].upper()}{noted[1:]}: {_named_notes(risks)}. {SHAPE_ONLY_NOTE}" + _not_checked_said(risks)
+        found = "No structural risks found in what was checked." if _not_checked_said(risks) else "No structural risks found."
+        return f"{found} {SHAPE_ONLY_NOTE}" + _not_checked_said(risks)
     named, first = _named_risks(risks)
-    return f"{structural_risk_counts(risks)}: {named}. First, {first}." + _borderline_note(risks)
+    return (
+        f"{structural_risk_counts(risks)}: {named}. First, {first}." + _borderline_note(risks) + _not_checked_said(risks)
+    )
 
 
 def _reinforcements_said(reinforcements: Sequence[ReinforcementRecommendation]) -> str:
@@ -2013,6 +1994,9 @@ def generate_improvement_plan(
     *,
     min_cross_section_mm2: float | None = None,
     sharp_angle_threshold_deg: float | None = None,
+    material: str = "",
+    printer: str = "",
+    layer_height_mm: float | None = None,
 ) -> DesignImprovementPlan:
     """Generate a complete structural improvement plan for a design.
 
@@ -2022,6 +2006,10 @@ def generate_improvement_plan(
     :param file_path: Path to STL file.
     :param min_cross_section_mm2: Minimum safe cross-section area.
     :param sharp_angle_threshold_deg: Angle threshold for sharp edge detection.
+    :param material: The filament it will print in, when known, for
+        whether it stays put on the plate.
+    :param printer: The printer it will print on, when known, for the same.
+    :param layer_height_mm: The layer height it will print at, when known.
     :returns: :class:`DesignImprovementPlan`.  For a file whose size puts
         its units in question, the plan is that question and nothing else:
         no risk, count, score or reinforcement.
@@ -2042,6 +2030,9 @@ def generate_improvement_plan(
         file_path,
         min_cross_section_mm2=min_cross_section_mm2,
         sharp_angle_threshold_deg=sharp_angle_threshold_deg,
+        material=material,
+        printer=printer,
+        layer_height_mm=layer_height_mm,
     )
     reinforcements = _generate_reinforcements(risks, bbox)
     load = _analyze_load_bearing(triangles, bbox)
@@ -2198,8 +2189,7 @@ def apply_reinforcements(
        ``chamfer_part``, on the part's CAD file, on its sharp inside edges at
        the angle the plan found them at, sized for the printer it prints on
     3. **add_base** → unions a base plate under the part via OpenSCAD
-       boolean, wide enough that the part no longer reads as a tipping risk
-       at the ratio the risk was found at
+       boolean, as wide as the plan's base finding says would hold the part
 
     The edits that work on the part's CAD file run first and hand the CAD
     on to each other; the base plate is a union on the mesh, so it runs
@@ -2257,6 +2247,9 @@ def apply_reinforcements(
         mesh_path,
         min_cross_section_mm2=min_cross_section_mm2,
         sharp_angle_threshold_deg=sharp_angle_threshold_deg,
+        material=material or "",
+        printer=printer_id or "",
+        layer_height_mm=layer_height_mm,
     )
 
     if plan.units_question:
@@ -2283,7 +2276,10 @@ def apply_reinforcements(
             after_score=plan.overall_structural_score,
             before_grade=plan.structural_grade,
             after_grade=plan.structural_grade,
-            summary=f"No reinforcements needed: {structural_risk_counts(plan.risks)} found. {SHAPE_ONLY_NOTE}",
+            summary=(
+                f"No reinforcements needed: {structural_risk_counts(plan.risks)} found. {SHAPE_ONLY_NOTE}"
+                + _not_checked_said(plan.risks)
+            ),
         )
 
     # The edges are rounded or bevelled at the threshold the plan found them
@@ -2334,11 +2330,11 @@ def apply_reinforcements(
             {"distance_mm": _CHAMFER_MM},
         ),
     }
-    # The base plate is sized from the tipping risk it answers, read off the
-    # risk itself: the ratio it was found at.
-    tipping = [r.metric_threshold for r in plan.risks if r.metric_name == "height_to_base_ratio"]
+    # The base plate is as wide as the plan's base finding says would hold
+    # the part, read off the finding itself.
+    across = [r.metric_threshold for r in plan.risks if r.metric_name == "base_across_mm" and r.metric_threshold > 0]
     whole_part["add_base"] = (
-        lambda p: _base_reply(_apply_base(as_mesh(p), work_dir, base_height_mm, min(tipping, default=None))),
+        lambda p: _base_reply(_apply_base(as_mesh(p), work_dir, base_height_mm, max(across, default=None))),
         {"height_mm": base_height_mm},
     )
     answered: dict[str, dict[str, Any]] = {}
@@ -2360,6 +2356,7 @@ def apply_reinforcements(
         made = generate_improvement_plan(
             made_path, min_cross_section_mm2=min_cross_section_mm2,
             sharp_angle_threshold_deg=sharp_angle_threshold_deg,
+            material=material or "", printer=printer_id or "", layer_height_mm=layer_height_mm,
         )
         before, (solids, sealed) = measured
         shape = _part_shape(made_path)
@@ -2464,6 +2461,9 @@ def apply_reinforcements(
         output_path,
         min_cross_section_mm2=min_cross_section_mm2,
         sharp_angle_threshold_deg=sharp_angle_threshold_deg,
+        material=material or "",
+        printer=printer_id or "",
+        layer_height_mm=layer_height_mm,
     )
 
     # Clean up temp dir
@@ -2613,13 +2613,8 @@ def _apply_edge_finish(
     return reply
 
 
-#: How much wider than the part, on each side, a base plate reaches when no
-#: tipping ratio sets its width.
+#: How much wider than the part a base plate reaches, on each axis.
 _BASE_SPREAD = 1.3
-
-#: How far inside the tipping ratio a base plate keeps the part, so the part
-#: stands clear of the line, not on it.
-_BASE_CLEARANCE = 1.1
 
 #: Why a cantilever's gusset is listed and not placed.
 _GUSSET_NOT_PLACED = (
@@ -2657,14 +2652,13 @@ def _apply_base(
     stl_path: str,
     work_dir: str,
     height_mm: float,
-    tipping_ratio: float | None = None,
+    base_across_mm: float | None = None,
 ) -> str | None:
-    """Add a stabilizing base plate via OpenSCAD boolean union.
+    """Add a base plate under the part via OpenSCAD boolean union.
 
     The plate reaches :data:`_BASE_SPREAD` times the part's width on each
-    axis, and when the part was found to tip at *tipping_ratio* (height over
-    narrowest width), wide enough that the part with its plate stands
-    :data:`_BASE_CLEARANCE` inside that ratio.
+    axis, and at least *base_across_mm* on both when the plan's base finding
+    named a width that would hold the part.
     """
     try:
         from kiln.generation.openscad import _find_openscad, boolean_mesh_operation
@@ -2680,9 +2674,8 @@ def _apply_base(
 
         width_x = (bbox["max_x"] - bbox["min_x"]) * _BASE_SPREAD
         width_y = (bbox["max_y"] - bbox["min_y"]) * _BASE_SPREAD
-        if tipping_ratio:
-            standing = (bbox["max_z"] - bbox["min_z"] + height_mm) / tipping_ratio * _BASE_CLEARANCE
-            width_x, width_y = max(width_x, standing), max(width_y, standing)
+        if base_across_mm:
+            width_x, width_y = max(width_x, base_across_mm), max(width_y, base_across_mm)
         cx = (bbox["min_x"] + bbox["max_x"]) / 2
         cy = (bbox["min_y"] + bbox["max_y"]) / 2
 
@@ -2761,6 +2754,7 @@ def infer_print_settings(
         file_path,
         min_cross_section_mm2=min_cross_section_mm2,
         sharp_angle_threshold_deg=sharp_angle_threshold_deg,
+        material=material,
     )
 
     # Material-specific defaults: the named plastic's own row, a grade
@@ -2803,7 +2797,11 @@ def infer_print_settings(
     layer_height = defaults["layer_height"]
     support, support_reason = _support_call(file_path, material)
     brim = False
-    brim_reason = "Base contact area is adequate."
+    brim_reason = (
+        "Whether it stays put on the plate was not checked, so no brim was chosen for that."
+        if any(r.risk_type == NOT_CHECKED for r in plan.risks)
+        else "Base contact area is adequate."
+    )
     notes: list[str] = list(no_row_note)
 
     # Adjust based on structural risks
@@ -2854,10 +2852,7 @@ def infer_print_settings(
     # Insufficient base → add brim
     if has_insufficient_base:
         brim = True
-        brim_reason = (
-            "Design has high height-to-base ratio. A brim provides additional "
-            "bed adhesion to prevent tipping or warping during printing."
-        )
+        brim_reason = "It is tall for what it stands on. A brim helps hold it to the plate while it prints."
 
     # Sharp corners → finer layers for detail
     if has_sharp_corners:
@@ -3910,7 +3905,7 @@ def design_to_gcode(
 
     # Step 3: Structural risk analysis
     try:
-        risks = analyze_structural_risks(str(stl_path))
+        risks = analyze_structural_risks(str(stl_path), material=material, printer=printer_model)
         result.structural_risks = len(risks)
         result.steps_completed.append("structural_analysis")
     except Exception as exc:

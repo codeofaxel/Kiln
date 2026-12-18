@@ -3927,42 +3927,34 @@ class TestRotateModel:
 class TestCheckOrientation:
     """Tests for the check_orientation MCP tool.
 
-    Covers: successful stability result, error JSON on failure,
-    high-risk result with recommendation and suggested rotation.
+    Covers: the answer's fields reach the reply, a refusal is an error, and
+    a part at risk carries its sentence and a way up to try.
     """
+
+    _HOLDS = {
+        "checked": True, "stable": True, "level": "holds",
+        "recommendation": "It should stay put on the plate while it prints.",
+        "suggested_rotation": None, "why_not_checked": "", "tuned_to": "",
+    }
 
     def test_returns_stability_result(self):
         mock_result = MagicMock()
-        mock_result.to_dict.return_value = {
-            "stable": True,
-            "risk_level": "low",
-            "height_mm": 10.0,
-            "base_footprint_mm2": 400.0,
-            "height_to_base_ratio": 0.5,
-            "center_of_gravity_z_mm": 5.0,
-            "recommendation": "Orientation looks stable.",
-            "suggested_rotation": None,
-        }
+        mock_result.to_dict.return_value = dict(self._HOLDS)
         with patch("kiln.auto_orient.check_stability", create=True, return_value=mock_result):
             data = asyncio.run(check_orientation(model_path="/tmp/test.stl"))
         assert data["stable"] is True
-        assert data["risk_level"] == "low"
+        assert data["level"] == "holds"
 
     def test_error_returns_json_error(self):
         with patch("kiln.auto_orient.check_stability", create=True, side_effect=ValueError("bad file")):
             data = asyncio.run(check_orientation(model_path="/tmp/bad.stl"))
         assert "error" in data
 
-    def test_high_risk_includes_recommendation(self):
+    def test_at_risk_includes_recommendation(self):
         mock_result = MagicMock()
         mock_result.to_dict.return_value = {
-            "stable": False,
-            "risk_level": "high",
-            "height_mm": 100.0,
-            "base_footprint_mm2": 25.0,
-            "height_to_base_ratio": 20.0,
-            "center_of_gravity_z_mm": 50.0,
-            "recommendation": "High wobble risk. Reorienting recommended.",
+            **self._HOLDS, "stable": False, "level": "likely_knocked_over",
+            "recommendation": "It is likely to get knocked over before it finishes.",
             "suggested_rotation": {"x": 90, "y": 0, "z": 0},
         }
         with patch("kiln.auto_orient.check_stability", create=True, return_value=mock_result):
@@ -3980,26 +3972,12 @@ class TestCheckOrientation:
             data = asyncio.run(check_orientation(model_path="/tmp/broken.stl"))
         assert "error" in data
 
-    def test_result_is_valid_json(self):
+    def test_the_material_and_printer_named_are_passed_on(self):
         mock_result = MagicMock()
-        mock_result.to_dict.return_value = {
-            "stable": True,
-            "risk_level": "low",
-            "height_mm": 5.0,
-            "base_footprint_mm2": 100.0,
-            "height_to_base_ratio": 0.5,
-            "center_of_gravity_z_mm": 2.5,
-            "recommendation": "Stable",
-            "suggested_rotation": None,
-        }
-        with patch("kiln.auto_orient.check_stability", create=True, return_value=mock_result):
-            data = asyncio.run(check_orientation(model_path="/tmp/cube.stl"))
-        expected_keys = {
-            "stable", "risk_level", "height_mm", "base_footprint_mm2",
-            "height_to_base_ratio", "center_of_gravity_z_mm",
-            "recommendation", "suggested_rotation",
-        }
-        assert expected_keys.issubset(data.keys())
+        mock_result.to_dict.return_value = dict(self._HOLDS)
+        with patch("kiln.auto_orient.check_stability", create=True, return_value=mock_result) as asked:
+            asyncio.run(check_orientation(model_path="/tmp/cube.stl", material="PETG", printer_name="mine"))
+        assert asked.call_args.kwargs == {"material": "PETG", "printer": "mine"}
 
 
 # ---------------------------------------------------------------------------

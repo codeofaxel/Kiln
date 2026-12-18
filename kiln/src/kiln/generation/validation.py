@@ -3333,6 +3333,8 @@ def predict_print_failures(
     max_bridge_mm: float = 15.0,
     max_overhang_deg: float = 55.0,
     nozzle_mm: float | None = None,
+    material: str = "",
+    printer: str = "",
 ) -> dict[str, Any]:
     """Predict common 3D printing failure modes from mesh geometry.
 
@@ -3342,7 +3344,9 @@ def predict_print_failures(
     - Severe overhangs
     - Sharp internal corners (stress concentrators)
     - Small features that may not resolve
-    - Top-heavy geometry (tip-over risk)
+    - A part too tall for what it stands on to stay put while it prints
+      (asked of Kiln's servers; listed under ``not_checked`` when no answer
+      came, which is never a pass)
 
     Args:
         file_path: Path to mesh file.
@@ -3353,11 +3357,15 @@ def predict_print_failures(
         nozzle_mm: The nozzle the part will be printed with.  Left out,
             :data:`kiln.assumed_nozzle.DEFAULT_MM`; the tool door resolves
             the fitted one and passes it.
+        material: The filament it will print in, when known, for whether it
+            stays put on the plate.
+        printer: The printer it will print on, when known, for the same.
 
     Returns:
         Dict with failure predictions and risk scores, the wall floor that
         was used (``min_wall_mm``) and where it came from
-        (``min_wall_basis``: ``"stated"`` or ``"nozzle"``).
+        (``min_wall_basis``: ``"stated"`` or ``"nozzle"``), and what could
+        not be checked (``not_checked``: each with the sentence saying why).
     """
     from kiln.assumed_nozzle import DEFAULT_MM
 
@@ -3499,29 +3507,31 @@ def predict_print_failures(
         })
         risk_score += 15 if max_bridge > max_bridge_mm * 2 else 8
 
-    # 4. Top-heavy / tip-over risk
-    # Compare center of mass height to footprint size
+    # 4. Stays put on the plate while it prints: Kiln's servers' answer,
+    # handed on as given.  A part that was not checked is listed as not
+    # checked, never counted as fine.
     analysis = analyze_mesh(file_path)
-    if analysis.center_of_mass and analysis.dimensions_mm:
-        com_z = analysis.center_of_mass["z"]
-        footprint = min(
-            analysis.dimensions_mm["width_mm"],
-            analysis.dimensions_mm["depth_mm"],
-        )
-        height = analysis.dimensions_mm["height_mm"]
-        if height > 0 and footprint > 0:
-            stability_ratio = footprint / height
-            if stability_ratio < 0.3 and com_z > height * 0.6:
-                failures.append({
-                    "type": "top_heavy",
-                    "severity": "medium",
-                    "detail": (
-                        f"Narrow base ({footprint:.1f}mm) with high center of mass "
-                        f"({com_z:.1f}mm / {height:.1f}mm height)"
-                    ),
-                    "suggestion": "Widen the base or add a brim for stability",
-                })
-                risk_score += 10
+    not_checked: list[dict[str, str]] = []
+    from kiln._pro_stands_bridge import LIKELY, on_the_plate
+
+    stands = on_the_plate(file_path, material=material or "", printer=printer or "")
+    if stands.at_risk or stands.refused:
+        severe = stands.refused or stands.level == LIKELY
+        failures.append({
+            "type": "cannot_be_judged" if stands.refused else "knocked_over",
+            "severity": "high" if severe else "medium",
+            "detail": stands.said,
+            "suggestion": (
+                "Check the file: there is no solid shape in it to print"
+                if stands.refused
+                else "Give it a wider base for its height, or turn it to lie on a longer side"
+            ),
+        })
+        # A part likely to get knocked over is a high risk on that alone,
+        # and one that may be is never a low one.
+        risk_score += 50 if severe else 25
+    elif not stands.checked and not stands.quiet:
+        not_checked.append({"check": "stays_on_plate", "message": stands.said})
 
     # 5. Very small features
     min_dim = min(dims.values())
@@ -3565,6 +3575,9 @@ def predict_print_failures(
         verdict = "moderate_risk"
     elif risk_score > 0:
         verdict = "low_risk"
+    elif not_checked:
+        # Nothing found in what was checked, and something was not checked.
+        verdict = "not_fully_checked"
     else:
         verdict = "likely_success"
 
@@ -3577,6 +3590,7 @@ def predict_print_failures(
         "triangle_count": len(tris),
         "min_wall_mm": min_wall_mm,
         "min_wall_basis": min_wall_basis,
+        "not_checked": not_checked,
     }
     from kiln.printability import _put_together_of
 

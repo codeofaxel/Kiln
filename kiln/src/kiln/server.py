@@ -17535,14 +17535,27 @@ def rotate_model(
 @mcp.tool(annotations=read_only("Check orientation"))
 async def check_orientation(
     model_path: str,
+    material: str = "",
+    printer_name: str = "",
 ) -> dict:
-    """Check if a model's orientation is stable for printing.
+    """Check whether a model stays put on the plate the way up it is now.
 
-    Judges whether the model is likely to wobble or fail mid-print and
-    suggests reorientation if needed.
+    Asks Kiln's servers whether the model is tall enough for what it stands
+    on to get knocked over while it prints (free with a Kiln account; Kiln
+    Pro has the answer tuned to the printer named, https://kiln3d.com/pricing).
+
+    Read ``checked`` first.  When it is true, ``stable`` and ``level``
+    (``holds`` / ``may_get_knocked_over`` / ``likely_knocked_over``) are the
+    answer and ``recommendation`` is the sentence to say, with what to do.
+    When it is false the model was NOT checked: ``recommendation`` says why
+    (offline, signed out, no answer) and the fix.  Never tell the person a
+    model that was not checked is stable.
 
     :param model_path: Path to the STL or OBJ model file.
-    :returns: Dict with stability assessment.
+    :param material: The filament it will print in, when known.
+    :param printer_name: The printer it will print on, when known.
+    :returns: ``checked``, ``stable``, ``level``, ``recommendation``,
+        ``suggested_rotation``, ``why_not_checked``, ``tuned_to``.
     """
     # STEP in, mesh out, through the shared door.
     from kiln.step_import import resolve_mesh_input
@@ -17554,7 +17567,7 @@ async def check_orientation(
     try:
         from kiln.auto_orient import check_stability
 
-        result = check_stability(model_path)
+        result = check_stability(model_path, material=material, printer=printer_name)
         return {"success": True, **result.to_dict()}
     except Exception as e:
         return _error_dict(f"The orientation check didn't finish: {_plain_words.said(e)}.", code="ORIENTATION_ERROR")
@@ -20535,11 +20548,12 @@ def predict_print_failure(
     max_overhang_deg: float = 55.0,
     printer_id: str | None = None,
     nozzle_mm: float | None = None,
+    material: str = "",
 ) -> dict:
     """Predict common 3D printing failure modes from mesh geometry.
 
     Analyzes the mesh for thin walls, long unsupported bridges,
-    severe overhangs, top-heavy geometry, small features, and
+    severe overhangs, a part too tall for what it stands on, small features, and
     non-manifold issues.  Returns a risk score (0-100) and
     per-failure details with fix suggestions.
 
@@ -20557,6 +20571,8 @@ def predict_print_failure(
     :param nozzle_mm: The nozzle fitted, when you know it.  Left out, the
         nozzle on record for the printer, then the printer's own setting,
         then its stock size.
+    :param material: The filament it will print in, when known, for
+        whether it stays put on the plate.
     :returns: Dict with verdict, risk score, failure list, the wall floor
         used and the nozzle it was judged for.
     """
@@ -20571,6 +20587,8 @@ def predict_print_failure(
             max_bridge_mm=max_bridge_mm,
             max_overhang_deg=max_overhang_deg,
             nozzle_mm=nozzle.diameter_mm,
+            material=material or "",
+            printer=printer_id or "",
         )
         return {
             "success": True,

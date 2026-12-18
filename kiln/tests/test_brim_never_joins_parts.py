@@ -23,6 +23,19 @@ from tests import _real_exports as rx  # noqa: E402
 GLUE = "ordinary glue stick on the clean plate"
 
 
+@pytest.fixture(autouse=True)
+def stands(monkeypatch):
+    """Kiln's servers' answer to whether each part stays put on the plate:
+    yes, unless said otherwise here or by a test (``stands.say``)."""
+    from tests import _stands_answers as answers
+
+    served = answers.ByFile(monkeypatch)
+    served.say_named("walls_apart", answers.LIKELY)
+    served.say_named("walls_far", answers.LIKELY)
+    served.say_named("p.stl", answers.LIKELY)
+    return served
+
+
 def _save(meshes: list, tmp_path, name: str) -> str:
     path = tmp_path / name
     trimesh.util.concatenate(meshes).export(path)
@@ -76,7 +89,7 @@ def test_parts_a_clearance_apart_get_no_brim_and_are_told_what_holds_them(tmp_pa
     assert adhesion["parts_gap_mm"] == pytest.approx(0.5, abs=0.02), adhesion
     assert reply["verdict"] == "check", reply["message"]
     assert (
-        "likely to come off the bed before it finishes. Don't add a brim: it would join the separate "
+        "likely to get knocked over before it finishes. Don't add a brim: it would join the separate "
         "pieces. Rub a thin layer of ordinary glue stick on the clean plate instead; it helps the first "
         "layer grip so the part doesn't come loose. If the part still lifts, turn on a raft in your "
         "slicer: a thin base printed underneath that peels off afterwards."
@@ -133,8 +146,8 @@ def test_a_tall_pillar_alone_keeps_its_brim(tmp_path):
     adhesion = reply["report"]["adhesion"]
     assert adhesion["brim_width_mm"] == 8 and adhesion.get("parts_gap_mm") is None, adhesion
     assert reply["message"].startswith(
-        "Check before printing: It is tall for what it stands on and is likely to come off the bed "
-        "before it finishes, so print it with an 8 mm brim."
+        "Check before printing: It is tall for what it stands on and is likely to get knocked over "
+        "before it finishes; print it with an 8 mm brim."
     ), reply["message"]
     assert GLUE not in reply["message"]
 

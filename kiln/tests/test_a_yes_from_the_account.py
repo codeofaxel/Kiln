@@ -65,6 +65,17 @@ _REAL_PAINTER = stage_paint.try_paint_stage_views
 _REAL_STAGE_LINK = stage_link.stage_link_for
 
 
+@pytest.fixture(autouse=True)
+def stands(monkeypatch):
+    """Kiln's servers' answer to whether each part stays put on the plate:
+    yes, unless said otherwise here or by a test (``stands.say``)."""
+    from tests import _stands_answers as answers
+
+    served = answers.ByFile(monkeypatch)
+    served.say_named("pillar", answers.LIKELY)
+    return served
+
+
 def _jwt(exp: float) -> str:
     seg = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()  # noqa: E731
     return f"{seg({'alg': 'none'})}.{seg({'exp': exp})}.sig"
