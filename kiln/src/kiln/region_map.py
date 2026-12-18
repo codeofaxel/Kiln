@@ -87,13 +87,13 @@ _DEFAULT_TITLE = "REGION MAP"
 _PAPER = (240, 240, 236)
 _INK = (26, 29, 34)
 
-#: The brand rail, in Kiln's warm blacks: the page (#0B0908), its hairline
-#: (#2E2A27), its text (#F4F2EF) and its quiet line (#97918A), the values
-#: the web app and the inline stage's ``#brand`` rail draw with, so a region
-#: map and the 3D panel it was cut from share one header.  Copied by value
-#: because a PNG cannot import a stylesheet; if the rail changes, this
-#: changes with it.
-_HEADER_BG = (11, 9, 8)
+#: The brand rail, in Kiln's warm blacks: the top bar's surface (#141110),
+#: its hairline (#2E2A27), its text (#F4F2EF) and its quiet line (#97918A),
+#: the values the web app's top bar and the inline stage's ``#brand`` rail
+#: draw with, so a region map and the 3D panel it was cut from share one
+#: header.  Copied by value because a PNG cannot import a stylesheet; if the
+#: rail changes, this changes with it.
+_HEADER_BG = (20, 17, 16)
 _HEADER_FG = (244, 242, 239)
 _HEADER_SUB = (151, 145, 138)
 _HEADER_RULE = (46, 42, 39)

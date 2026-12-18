@@ -483,7 +483,7 @@ class TestBrandRail:
         assert "bracket_v3.stl" in drawn
         assert "kiln3d.com" in drawn
 
-    def test_the_rail_is_kilns_warm_black(
+    def test_the_rail_is_kilns_warm_top_bar(
         self, banded: tuple[list[tuple], list[int]], tmp_path: Path
     ) -> None:
         from PIL import Image
@@ -492,7 +492,8 @@ class TestBrandRail:
         out = str(tmp_path / "map.png")
         render_region_map(tris, regions, output_path=out, width=700, height=560)
         with Image.open(out).convert("RGB") as img:
-            assert img.getpixel((4, 4)) == (11, 9, 8)
+            # The web app's top bar surface, #141110.
+            assert img.getpixel((4, 4)) == (20, 17, 16)
 
     def test_the_mark_is_drawn_smooth(
         self, banded: tuple[list[tuple], list[int]], tmp_path: Path
