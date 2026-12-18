@@ -22616,9 +22616,10 @@ def _served_wait_seconds(tool_name: str) -> float:
 
 #: Call arguments this install adds from what it read itself, beside what
 #: the person asked: a served step's facts and answers, a printer's own
-#: nozzle reading, its recent fault codes.  (A bug report's log tail is
-#: redacted where it is attached, :func:`_with_local_log_tail`.)
-_MACHINE_READ_ARGS = frozenset({"step_results", "printer_reading", "recent_faults"})
+#: nozzle reading, its recent fault codes, what an AMS unit reported after a
+#: drying start.  (A bug report's log tail is redacted where it is attached,
+#: :func:`_with_local_log_tail`.)
+_MACHINE_READ_ARGS = frozenset({"step_results", "printer_reading", "recent_faults", "unit_reading"})
 
 
 def _guarded_for_the_wire(kwargs: dict[str, Any], *, asked_by_user: bool) -> dict[str, Any]:
