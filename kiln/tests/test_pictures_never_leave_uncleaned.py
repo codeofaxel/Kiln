@@ -568,7 +568,7 @@ NEVER_A_PERSONS_PICTURE = {
     "printers/moonraker.py::_post": "a print file sent to the person's own printer",
     "printers/octoprint.py::_request": "a print file sent to the person's own printer",
     "printers/octoprint.py::_post": "a print file sent to the person's own printer",
-    "stage_link.py::_upload": "a model for the 3D view",
+    "stage_link.py::_post_upload": "a model or a print file for the 3D view, the only kinds stage_link_for takes",
 }
 
 _SENDS = {"post", "put", "patch", "request", "_request", "_ask"}
