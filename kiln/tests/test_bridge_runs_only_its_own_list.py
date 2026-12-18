@@ -441,6 +441,11 @@ _CARRIED_ON_PURPOSE = {
         "it when a team's rule asks; a value the server makes up is the separate item, print "
         "approvals the server cannot forge"
     ),
+    ("find_model_file", "folder"): (
+        "one of three words (downloads, desktop, documents) for the person's own folder of that "
+        "name; anything else, a path included, is refused before anything is read "
+        "(tests/test_found_models.py)"
+    ),
     ("slice_and_print", "print_authority"): (
         "the yes a relayed print rests on, read off the frame here and never passed to the tool; "
         "a yes the server cannot make up is the separate item, print approvals the server "

@@ -92,8 +92,8 @@ ArtifactFetcher = Callable[[str], str]           # cloud token -> local file pat
 #: each may carry.  Everything the web app and the AI apps reach through the
 #: bridge, and nothing more: status and camera reads, the tray and spool
 #: reads, slice-and-print, watching a print, pause / resume / cancel
-#: (stopping is always the safe direction), and the printer-record writes the
-#: web's own buttons make.  A tool or argument not named here is refused on
+#: (stopping is always the safe direction), the printer-record writes the
+#: web's own buttons make, and finding a model file by its name.  A tool or argument not named here is refused on
 #: this computer even when the server names it, before anything is fetched or
 #: run.  Nothing here sets a temperature or fan, moves the head, sends raw
 #: G-code, changes a safety limit or firmware, reads a stored secret,
@@ -141,6 +141,13 @@ BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
         "set_printer_model": frozenset({"printer_model", "printer_name", "replace"}),
         # The file the printer is printing, for the web's live layer view.
         "publish_print_twin": frozenset({"printer_name"}),
+        # A model file of the person's own, found here by its name, and the
+        # one they pick sent to their own account (kiln.found_models).  The
+        # folder is one of three named ones and the pick is a handle this
+        # computer gave: neither is a path.  The file is sent only once this
+        # computer has read, from the account itself, the person's approval
+        # to print it on the printer named.
+        "find_model_file": frozenset({"name", "folder", "pick", "printer_name"}),
     }
 )
 
