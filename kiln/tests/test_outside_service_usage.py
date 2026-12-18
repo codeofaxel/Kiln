@@ -162,12 +162,32 @@ def test_a_provider_built_on_another_is_one_use_under_its_own_name():
     assert _counts("generation_providers") == {"builtonlater": 1}
 
 
+def _providers_the_package_defines() -> set[str]:
+    """Every ``class X(GenerationProvider)`` written in ``kiln.generation``'s
+    own source."""
+    import ast
+    from pathlib import Path
+
+    names: set[str] = set()
+    for path in Path(kiln.generation.__file__).parent.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ClassDef) and any(
+                (base.id if isinstance(base, ast.Name) else getattr(base, "attr", "")) == "GenerationProvider"
+                for base in node.bases
+            ):
+                names.add(node.name)
+    return names
+
+
 def test_every_shipped_provider_goes_through_the_counted_door():
     # Read from the class tree, not a list: a provider module added later
-    # is held to this without anyone remembering to name it here.
+    # is held to this without anyone remembering to name it here.  The
+    # census shows it reads the tree by finding every provider the
+    # package's source defines.
     providers = GenerationProvider.__subclasses__()
     shipped = [p for p in providers if p.__module__.startswith("kiln.generation.")]
-    assert len(shipped) >= 5, [p.__name__ for p in shipped]
+    defined = _providers_the_package_defines()
+    assert defined and defined <= {p.__name__ for p in shipped}, ([p.__name__ for p in shipped], defined)
     for cls in shipped:
         assert getattr(cls.generate, "_kiln_service_counted", False), (
             f"{cls.__name__}.generate reaches its provider without being counted"
