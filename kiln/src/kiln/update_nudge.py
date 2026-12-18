@@ -17,9 +17,11 @@ Behavior contract:
 * every attach records ``shown_tool_result`` in the daily stats.
 
 When Kiln's servers have said this install is below the version they
-require (:func:`kiln.version_check.required_update`), the first result
-carries that instead, whatever its shape: "Kiln X is required. Update
-now?" and one line of why, said once a day across sessions.  A Kiln whose
+require (:func:`kiln.version_check.required_update`), Kiln updates
+itself and says so (:mod:`kiln.auto_update`).  Only a copy that does not
+update itself (one another program keeps up to date, a source checkout)
+carries the question here instead, whatever the result's shape: "Kiln X is
+required. Update now?" and one line of why, said once a day across sessions.  A Kiln whose
 copy on disk is already new enough, while the one running is not,
 restarts itself onto it (:mod:`kiln.update_restart`); only when it cannot
 is the person told that a restart finishes it.  Nothing is said unless
@@ -151,6 +153,10 @@ def _attach(inner: Any, ctx: Any, name: str | None) -> None:
 
         required = required_update()
         if required is not None:
+            from kiln import auto_update
+
+            if auto_update.owns(required):
+                return  # Kiln is updating itself and says so (kiln.auto_update)
             if required["said_recently"]:
                 _attached = True  # told within the day: a reconnect is not told again
                 return

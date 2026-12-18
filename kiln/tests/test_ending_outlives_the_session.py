@@ -47,8 +47,11 @@ def tmp_kiln_env(tmp_path, monkeypatch):
     monkeypatch.setattr(_p, "_db", None, raising=False)
 
 
-def _fake_adapter(name: str = "fake-printer", states=(), job_file: str = "bracket.gcode", job_seconds: int = 1800):
-    from kiln.printers.base import JobProgress, PrinterAdapter, PrinterState, PrinterStatus, PrintResult
+def _fake_adapter(
+    name: str = "fake-printer", states=(), job_file: str = "bracket.gcode", job_seconds: int = 1800,
+    names_the_finish: bool = False,
+):
+    from kiln.printers.base import JobProgress, JobResult, PrinterAdapter, PrinterState, PrinterStatus, PrintResult
 
     class _Fake(PrinterAdapter):
         # The printer's own clock freezes at the ending, like Moonraker's,
@@ -65,7 +68,9 @@ def _fake_adapter(name: str = "fake-printer", states=(), job_file: str = "bracke
 
         def get_state(self):
             word = self._states.pop(0) if len(self._states) > 1 else self._states[0]
-            return PrinterState(connected=True, state=PrinterStatus(word))
+            # A printer that names its finish says so beside the idle.
+            ended = JobResult.COMPLETED if names_the_finish and word == "idle" else None
+            return PrinterState(connected=True, state=PrinterStatus(word), last_job_result=ended)
 
         def get_job(self):
             return JobProgress(file_name=job_file, print_time_seconds=job_seconds)
@@ -191,7 +196,9 @@ class TestTheWatcher:
         from kiln.persistence import get_db
 
         self._open_pending(started_ago_s=1800.0)
-        adapter = _fake_adapter(states=("printing", "printing", "idle", "idle", "idle"))
+        adapter = _fake_adapter(
+            states=("printing", "printing", "idle", "idle", "idle"), names_the_finish=True,
+        )
         clock = {"t": 1000.0}
 
         def _sleep(s):

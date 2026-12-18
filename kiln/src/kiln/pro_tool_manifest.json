@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-17T06:38:01.716528+00:00",
+  "generated": "2026-12-18T01:57:46.070732+00:00",
   "tool_count": 421,
   "categories": {
     "product_generators": {
@@ -3462,7 +3462,7 @@
     },
     {
       "name": "inspect_design",
-      "description": "Render and analyze a 3D mesh \u2014 shaded previews, cross-section slices, raw measurements (volume, watertightness, dimensions), and, on Kiln Pro, a print-readiness verdict. Channels are opt-in, results land in a manifest.json bundle.",
+      "description": "Render and analyze a 3D mesh \u2014 shaded previews, cross-section slices, raw measurements (volume, watertightness, dimensions), and an optional print-readiness verdict (Kiln Pro). Channels are opt-in, results land in a manifest.json bundle.",
       "tier": "free",
       "access": "free",
       "category": "design_inspection",

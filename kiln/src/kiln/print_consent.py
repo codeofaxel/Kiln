@@ -533,6 +533,11 @@ class PrintConsent:
     #: ``""`` when the yes named no bytes (a window).  The start is checked
     #: against it (:mod:`kiln.approved_bytes`).
     file_sha256: str = ""
+    #: The id of the record Kiln's servers made for the start this yes
+    #: covers (:func:`as_start_event_id`), or ``""`` when they made none.
+    #: The print's own row takes it at the start, so its ending can name
+    #: the start it ends.
+    start_event_id: str = ""
 
     def scope_covers(self, printer_name: str | None) -> bool:
         if self.scope is None:
@@ -680,6 +685,27 @@ _current: ContextVar[PrintConsent | None] = ContextVar(
 def set_consent(consent: PrintConsent | None):
     """Record the answer for this call.  Returns a token to reset with."""
     return _current.set(consent)
+
+
+_START_EVENT_ID = re.compile(r"evt_[0-9a-f]{16}")
+
+
+def as_start_event_id(value: Any) -> str:
+    """*value* when it is the id of a start record on Kiln's servers
+    (``evt_`` and sixteen lowercase hex digits), else ``""``.  The one test
+    of that shape: an id that fails it is dropped wherever it arrived."""
+    return value if isinstance(value, str) and _START_EVENT_ID.fullmatch(value) else ""
+
+
+def start_event_of_this_call() -> str:
+    """The start record this call's yes carries, or ``""``: no yes, a yes
+    past its end, or a yes Kiln's servers recorded no start for."""
+    consent = _current.get()
+    if consent is None:
+        return ""
+    if consent.expires_at is not None and time.time() >= consent.expires_at:
+        return ""
+    return as_start_event_id(consent.start_event_id)
 
 
 def person_chose_unchecked_bed(printer_name: str | None) -> bool:
