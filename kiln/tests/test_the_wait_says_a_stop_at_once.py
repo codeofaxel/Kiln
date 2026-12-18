@@ -123,7 +123,10 @@ class TestAPlainPause:
 
         out, _ = _wait(adapter)
 
-        assert out["outcome"] == "completed"
+        # The pause is not answered again; the idle that follows is an ending
+        # shown by no evidence, said as unknown.
+        assert out["outcome"] == "unknown"
+        assert adapter.get_state.call_count >= 3
 
 
 class TestTheOtherSide:

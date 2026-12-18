@@ -118,15 +118,15 @@ def _ask_within_budget(adapter: Any, local_file: str | None, estimated_s: float 
         try:
             box["answer"] = _ask(adapter, local_file, estimated_s)
         except Exception as exc:  # noqa: BLE001
-            box["error"] = exc
+            box["raised"] = exc  # raised again in the caller's thread, never shown
 
     worker = threading.Thread(target=_work, name="kiln-watch-plan-ask", daemon=True)
     worker.start()
     worker.join(ASK_BUDGET_S)
     if worker.is_alive():
         return {"status": "error", "code": "SERVER_UNREACHABLE", "error": "the plan did not arrive in time"}
-    if "error" in box:
-        raise box["error"]
+    if "raised" in box:
+        raise box["raised"]
     return box.get("answer")
 
 
