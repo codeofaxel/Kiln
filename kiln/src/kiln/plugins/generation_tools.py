@@ -214,6 +214,27 @@ class _GenerationToolsPlugin:
                     code="INTERNAL_ERROR",
                 )
 
+        def _stage_previews(file_path: str, *, right_label: str) -> list[dict]:
+            """The five preview angles of *file_path* drawn on the stage, or
+            an empty list when the stage drew none of them."""
+            try:
+                from kiln.model_visualizer import visualize_model
+
+                result = visualize_model(
+                    file_path,
+                    angles=["isometric", "front", "right", "top", "bottom"],
+                    share_link=False,
+                )
+            except Exception:  # noqa: BLE001 -- the older pictures are drawn instead
+                _logger.debug("stage previews not drawn for %s", file_path, exc_info=True)
+                return []
+            if not result.get("success") or not str(result.get("renderer") or "").startswith("stage"):
+                return []
+            return [
+                {"angle": right_label if view["angle"] == "right" else view["angle"], "path": view["path"]}
+                for view in result.get("views", []) if view.get("path")
+            ]
+
         @mcp.tool(annotations=read_only("Preview a generated model"))
         def preview_generated_model(file_path: str) -> dict:
             """Specialized post-generation verification renderer. For general-purpose
@@ -255,6 +276,24 @@ class _GenerationToolsPlugin:
                 )
 
             ext = os.path.splitext(file_path)[1].lower()
+
+            # The stage first, like every other preview; the pictures below
+            # are drawn only when it has none to give.
+            staged = _stage_previews(file_path, right_label="right" if ext == ".3mf" else "right_side")
+            if staged:
+                return {
+                    "success": True,
+                    "previews": staged,
+                    "message": (
+                        f"Rendered {len(staged)} preview angles (iso, front, side, top, bottom). "
+                        "View ALL angles to evaluate the model before printing. "
+                        "Check the BOTTOM view to verify flat bed adhesion surface. "
+                        "Check for: thin walls, floating geometry, missing features, "
+                        "incorrect proportions, and overhangs needing supports. "
+                        "Use `recommend_material` for material guidance and "
+                        "`analyze_printability` for printability."
+                    ),
+                }
 
             # ---- Colored 3MF fast path ----
             if ext == ".3mf":
