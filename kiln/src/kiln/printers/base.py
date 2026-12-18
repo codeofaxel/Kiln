@@ -668,6 +668,60 @@ class ActiveSlotReading:
     verified: bool = False
 
 
+FILAMENT_LOADING = "loading"
+FILAMENT_UNLOADING = "unloading"
+
+
+@dataclass(frozen=True)
+class FilamentActivity:
+    """Filament the machine is loading or unloading while no print job runs.
+
+    Built only from what the machine reports: the slot it was told to feed,
+    the slot it reports feeding now, and the nozzle heater setting.  It has
+    no progress figure and ends when the two slot readings agree.
+    """
+
+    kind: str
+    slot: str | None
+    source: str
+    evidence: dict[str, Any]
+    age_seconds: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in (FILAMENT_LOADING, FILAMENT_UNLOADING):
+            raise ValueError(f"FilamentActivity: unknown kind {self.kind!r}")
+
+    @property
+    def sentence(self) -> str:
+        """One plain sentence a person can read beside the job state."""
+        where = f"slot {self.slot}" if self.slot and self.slot != "Ext" else (
+            "the external spool" if self.slot == "Ext" else "a spool"
+        )
+        if self.kind == FILAMENT_LOADING:
+            return (
+                f"Loading filament from {where}: the printer has picked {where} "
+                f"and does not yet report it feeding the nozzle. No print is "
+                f"running. Let it finish before you start a print."
+            )
+        return (
+            f"Unloading filament: the printer is clearing {where} from the "
+            f"nozzle and still reports it feeding. No print is running. Let "
+            f"it finish before you start a print."
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "kind": self.kind,
+            "slot": self.slot,
+            "source": self.source,
+            "evidence": dict(self.evidence),
+            "sentence": self.sentence,
+        }
+        if self.age_seconds is not None:
+            data["age_seconds"] = self.age_seconds
+        return data
+
+
 @dataclass(frozen=True)
 class NozzleSetting:
     """The nozzle a printer HOLDS ON RECORD for itself, read off the machine."""
@@ -800,6 +854,9 @@ class PrinterState:
     faults: list[dict[str, Any]] | None = None
     chamber_sensor: bool | None = None
     chamber_note: str | None = None
+    # Filament being loaded or unloaded beside an idle job state; the job
+    # state itself is unchanged.  See :class:`FilamentActivity`.
+    filament_activity: FilamentActivity | None = None
 
     def __post_init__(self) -> None:
         """Promote an expired reading to ``STALE``, whoever built it."""
@@ -846,6 +903,12 @@ class PrinterState:
             and self.fault_remedy is None
         ):
             self.fault_remedy = describe_fault_remedy()
+
+        # Filament activity is said only beside a current, idle headline.
+        if self.filament_activity is not None and (
+            self.state is not PrinterStatus.IDLE or not self.connected
+        ):
+            self.filament_activity = None
 
         if not (self.state is PrinterStatus.STALE or not self.connected):
             return
@@ -902,6 +965,8 @@ class PrinterState:
         code = self.print_error_code
         if code is not None:
             data["print_error_code"] = code
+        if self.filament_activity is not None:
+            data["filament_activity"] = self.filament_activity.to_dict()
         # Omit None extended fields.
         _EXTENDED = (
             "cooling_fan_speed", "aux_fan_speed", "chamber_fan_speed",
@@ -911,6 +976,7 @@ class PrinterState:
             "state_stale_after_seconds", "cause", "remedy",
             "temperature_note", "fault_note", "fault_remedy", "faults",
             "chamber_sensor", "chamber_note", "active_tool",
+            "filament_activity",
         )
         for key in _EXTENDED:
             if data.get(key) is None:
@@ -1054,6 +1120,12 @@ CAUSE_CONNECTION_LIMIT = "connection_limit"
 CAUSE_SILENT = "reachable_but_silent"
 CAUSE_WAITING_FOR_USER = "waiting_for_user"
 
+#: The code a :class:`PrinterError` names when Kiln got no answer it could
+#: use from a printer that is set up (:mod:`kiln.printer_reach`).
+CODE_DID_NOT_ANSWER = "PRINTER_DID_NOT_ANSWER"
+#: The code for a printer that answered and turned down Kiln's access code.
+CODE_REFUSED_ACCESS = "PRINTER_REFUSED_ACCESS"
+
 
 def probe_tcp(host: str, port: int, timeout: float = 2.0) -> bool | None:
     """Can this machine open a TCP socket to *host*:*port*?"""
@@ -1118,8 +1190,7 @@ def diagnose_read_failure(
                 f"it {need_where('bambu', 'access_code')}, turn LAN Only "
                 "Mode off and on, then Developer Mode off and on, and copy "
                 "the NEW code — a restarted printer issues a fresh one even "
-                "though it looks the same. Then run "
-                "`kiln config set access_code <new code>`."
+                "though it looks the same. Then save the new code in Kiln."
             ),
         )
 
@@ -2301,6 +2372,10 @@ class PrinterAdapter(ABC):
     # -- the head's own moves ---------------------------------------------
 
     head_position: str = ""
+
+    #: Whether ``get_state`` can carry a ``filament_activity`` reading.  A
+    #: start reads the printer before it begins only on an adapter that can.
+    reports_filament_activity: ClassVar[bool] = False
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------

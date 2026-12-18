@@ -225,6 +225,7 @@ try:
     from kiln_pro.payments.manager import PaymentManager
 except ImportError:
     PaymentManager = None  # Available in kiln-pro
+from kiln import printer_reach as _printer_reach
 from kiln.front_door import FRONT_DOOR_LINE as _FRONT_DOOR_LINE
 from kiln.hotend_safety import MOLTEN_FILAMENT_WARNING, needs_burn_warning
 from kiln.persistence import get_db
@@ -270,6 +271,7 @@ from kiln.printer_intelligence import (
     intel_to_dict,
     read_load_step,
 )
+from kiln.printer_reach import PrinterSetupIncomplete
 from kiln.printers import (
     STALE_STATE_WARN_AGE,
     BambuAdapter,
@@ -1852,8 +1854,8 @@ def _get_adapter() -> PrinterAdapter:
         raise RuntimeError(NO_PRINTER_CONFIGURED)
     if printer_type == "octoprint":
         if not api_key:
-            raise RuntimeError(
-                "KILN_PRINTER_API_KEY environment variable is not set.  Set it to your printer server's API key."
+            raise PrinterSetupIncomplete(
+                "OctoPrint API key", backend="octoprint", key="api_key", setting="KILN_PRINTER_API_KEY"
             )
         _adapter = OctoPrintAdapter(host=host, api_key=api_key)
     elif printer_type == "moonraker":
@@ -1880,13 +1882,13 @@ def _get_adapter() -> PrinterAdapter:
                 "Bambu support requires paho-mqtt.  Install it with: pip install paho-mqtt"
             )
         if not api_key:
-            raise RuntimeError(
-                "KILN_PRINTER_API_KEY environment variable is not set.  Set it to your Bambu printer's LAN Access Code."
+            raise PrinterSetupIncomplete(
+                "LAN access code", backend="bambu", key="access_code", setting="KILN_PRINTER_API_KEY"
             )
         serial = _PRINTER_SERIAL
         if not serial:
-            raise RuntimeError(
-                "KILN_PRINTER_SERIAL environment variable is not set.  Set it to your Bambu printer's serial number."
+            raise PrinterSetupIncomplete(
+                "serial number", backend="bambu", key="serial", setting="KILN_PRINTER_SERIAL"
             )
         # Thread the configured model through, like the Creality branch
         # above and _build_adapter_from_config_entry both do — bed-aware
@@ -1918,10 +1920,7 @@ def _get_adapter() -> PrinterAdapter:
                 return _get_registry().get(active_name)
         port, baudrate = _usb_port_and_baudrate(active_entry, host)
         if not port:
-            raise RuntimeError(
-                "No USB port is saved for this printer.  Add the printer again with its port "
-                "(for example /dev/ttyUSB0, /dev/cu.usbserial-1410 or COM3)."
-            )
+            raise PrinterSetupIncomplete("USB port", backend="usb", setting="the saved printer's port (KILN_PRINTER_PORT)")
         _adapter = SerialPrinterAdapter(port=port, baudrate=baudrate)
     else:
         raise RuntimeError(
@@ -2922,6 +2921,69 @@ def _consent_filament_line(
         return None
 
 
+def _slice_facts(tool_name: str, file_value: str, printer_name: str | None) -> Any:
+    """Kiln's own facts about the print an approval is for
+    (:class:`kiln.print_consent.SliceFacts`, made by
+    :func:`kiln.print_consent.slice_facts_from`): the time and filament its
+    file's slicer states (:func:`_figures_for_ask`); each filament in the
+    order the file lists it (a model's asked color when the file lists
+    none), with the loaded slot the start's own plan feeds it from, against
+    the printer as it is now, and in that slot's color; each filament no
+    loaded slot holds; and the stops a one-spool print makes for the person
+    to change filament.  Only the print file, the printer and Kiln's own
+    records are read: nothing the caller passed.  A model not sliced yet
+    states no time or filament.  A fact that cannot be read is left out.
+    Never raises."""
+    from kiln.print_consent import SliceFacts, slice_facts_from
+
+    try:
+        from kiln.ams_routing import (
+            UNREAD_MATERIAL,
+            Filament,
+            loaded_trays,
+            plan_ams_mapping,
+            read_file_filaments,
+        )
+
+        local = _local_copy_of(file_value)
+        figures = _figures_for_ask(local)
+        wanted = list(read_file_filaments(local).filaments) if local else []
+        asked = _asked_color(local) if not wanted else None
+        if asked is not None and getattr(asked, "hex6", None):
+            wanted = [Filament(hex6=asked.hex6)]
+        trays: list[Any] = []
+        with contextlib.suppress(Exception):
+            adapter = _resolve_adapter(printer_name)
+            if hasattr(adapter, "get_ams_status"):
+                trays = loaded_trays(adapter.get_ams_status())
+        filaments: list[tuple[Any, Any, Any]] = []
+        missing: list[tuple[Any, Any]] = []
+        plan = plan_ams_mapping(wanted, trays) if wanted and trays else None
+        by_id = {t.tray_id: t for t in trays}
+        for i, want in enumerate(wanted):
+            match = plan.matches[i] if plan is not None and i < len(plan.matches) else None
+            tray = by_id.get(match["slot"]) if match and match.get("slot") is not None else None
+            if plan is not None and tray is None:
+                missing.append((want.hex6, want.material))
+            if tray is None:
+                filaments.append((want.hex6, want.material, ""))
+                continue
+            material = tray.material if tray.material != UNREAD_MATERIAL else want.material
+            filaments.append((tray.hex6 or want.hex6, material, tray.where))
+        if not filaments and figures.get("material"):
+            # A file that names its plastic and no filament list.
+            filaments.append((None, figures["material"], ""))
+        from kiln.print_lineage import swap_stops_of
+
+        return slice_facts_from(
+            seconds=figures.get("print_time_s"), grams=figures.get("filament_g"),
+            filaments=filaments, missing=missing, swaps=swap_stops_of(_sha256_if_local(file_value)),
+        )
+    except Exception:  # noqa: BLE001 -- the approval opens without the facts
+        logger.debug("consent: the print's facts were not read", exc_info=True)
+        return SliceFacts()
+
+
 def _approval_judged_for(arguments: dict[str, Any], printer_name: str | None) -> dict[str, str]:
     """The printer model and plastic a print's approval judges its part for:
     the ones the print door judges it for (the named model, else the model
@@ -3037,7 +3099,13 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     # and one the owner said to print anyway, are asked about every time too
     # (kiln.experimental_print).
     from kiln import experimental_print
-    from kiln.print_consent import print_rows_of, row_label, what_the_print_states
+    from kiln.print_consent import (
+        facts_material,
+        facts_printer_model,
+        print_rows_of,
+        row_label,
+        what_the_print_states,
+    )
 
     states = await asyncio.to_thread(
         functools.partial(
@@ -3066,6 +3134,9 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     from_account = await _consent_from_account(tool_name, file_value, printer_name, aimed, own_yes=own_yes)
     if from_account is not None:
         return from_account
+    # What the print takes and what it prints in, said at every door that
+    # asks from here.
+    facts = await asyncio.to_thread(_slice_facts, tool_name, file_value, printer_name)
     try:
         can_ask = bool(host_can_ask_the_user(mcp, ctx))
     except Exception as exc:  # noqa: BLE001 — cannot ask is not approved
@@ -3082,7 +3153,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     if not can_ask:
         return await _offer_screen_code(
             tool_name, file_value, aimed, ctx, hook_path=hook_path, fallback=NOT_ASKED_HOST_CANNOT, states=states,
-            on_plate=recovery.check_line() if recovery is not None else None,
+            on_plate=recovery.check_line() if recovery is not None else None, facts=facts,
         )
 
     offer_window, offer_fleet = dialog_offers()
@@ -3097,9 +3168,11 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
             # A part the printability verdict asks a check of: the verdict's
             # sentence, word for word.  It still prints on this yes.
             row_label("check"): about.get("check"),
-            "material": arguments.get("material"),
-            "printer model": arguments.get("printer_id"),
-            "filament slots": _consent_filament_line(tool_name, file_value, printer_name, arguments),
+            # The material a model not sliced yet is asked to be sliced in,
+            # said only as a filament type and only when the print's own
+            # facts name no filament (:func:`_slice_facts`).
+            "material": None if facts.filaments else facts_material(arguments.get("material")),
+            "printer model": facts_printer_model(arguments.get("printer_id")) or None,
             # A plate of several colors Kiln sliced in one, for want of the
             # printer's maker's slicer: said as the fact it is.
             "colours": about.get("colours"),  # spelling-ok: wire key
@@ -3122,6 +3195,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
         window_printer=person_printer if offer_window else None,
         fleet_offered=offer_fleet,
         terminal_available=not _hosted_now(),
+        slice_facts=facts,
     )
     answer = await ask_user_to_confirm(ctx, message, offer_window=offer_window, offer_fleet=offer_fleet)
     if answer.accepted:
@@ -3144,7 +3218,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     _audit(tool_name, "consent_dialog_unavailable", details={"file": file_value, "detail": answer.detail})
     return await _offer_screen_code(
         tool_name, file_value, aimed, ctx, hook_path=None, fallback=f"unavailable:{answer.detail}", states=states,
-        on_plate=recovery.check_line() if recovery is not None else None,
+        on_plate=recovery.check_line() if recovery is not None else None, facts=facts,
     )
 
 
@@ -3430,7 +3504,7 @@ def _sha256_if_local(file_value: str) -> str:
 
 async def _offer_screen_code(
     tool_name: str, file_value: str, aimed: str, ctx: Any, *, hook_path: str | None, fallback: str,
-    states: dict[str, Any] | None = None, on_plate: str | None = None,
+    states: dict[str, Any] | None = None, on_plate: str | None = None, facts: Any = None,
 ):
     """The screen door: show a code for this print on this machine's
     screen and record that nobody has answered yet, so the refusal can
@@ -3446,7 +3520,10 @@ async def _offer_screen_code(
     (:func:`kiln.print_consent.what_the_print_states`), said on the banner
     and sent for the account's card, whose server says them the same way.
     *on_plate* is what a person checks before they say yes to a recovery
-    onto the part still on the plate, said on the banner beside them."""
+    onto the part still on the plate, said on the banner beside them.
+    *facts* are what the print takes and prints in
+    (:class:`kiln.print_consent.SliceFacts`), said on the banner without
+    the slots."""
     if _hosted_now():
         return note_not_asked(fallback)
     from kiln.print_consent import print_rows_of
@@ -3457,6 +3534,7 @@ async def _offer_screen_code(
     shown = screen_code.issue(
         tool=tool_name, file_name=file_value, file_sha256=file_sha256,
         printer_name=aimed, host=_host_label(ctx), printer_label=printer_label, rows=rows,
+        local_path=_local_copy_of(file_value) or "", slice_facts=facts,
     )
     outcome = shown.get("outcome")
     if outcome == screen_code.SHOWN:
@@ -3757,7 +3835,7 @@ def _post_the_ask(
     if not account:
         return bridge_client.ask_the_account(
             file_sha256=file_sha256, file_name=file_value, printer_name=aimed,
-            picture_path=None, shown_door="",
+            picture_path=None, shown_door="", local_path=_local_copy_of(file_value) or "",
         ), ""
     started = time.monotonic()
     local = _local_copy_of(file_value)
@@ -3780,7 +3858,7 @@ def _post_the_ask(
         )
         ask = bridge_client.ask_the_account(
             file_sha256=file_sha256, file_name=file_value, printer_name=aimed,
-            picture_path=picture, shown_door=door, card=card,
+            picture_path=picture, shown_door=door, card=card, local_path=local or "",
         )
     finally:
         if scratch:
@@ -4432,10 +4510,11 @@ def _no_yes_message(tool_name: str, file_name: str, aimed: str) -> str:
 
 def _part_for_a_person(file_name: str) -> str:
     """What the part in *file_name* is called in a sentence an agent relays
-    to the person: Kiln's own plain words for a file a program named
+    to the person: the saved version Kiln's own records say it is, Kiln's
+    own plain words for a file a program named
     (:func:`kiln.print_consent.display_name`), else the file's name as it
     is.  Never words a caller supplied about the part."""
-    from kiln.print_consent import UNNAMED_PART, display_name, is_kiln_label
+    from kiln.print_consent import UNNAMED_PART, display_name, is_kiln_label, is_saved_version_name
 
     base = os.path.basename(str(file_name or "")) or "this file"
     try:
@@ -4444,7 +4523,7 @@ def _part_for_a_person(file_name: str) -> str:
         return base
     if shown == UNNAMED_PART:
         return "their part"
-    return shown if is_kiln_label(shown) else base
+    return shown if is_kiln_label(shown) or is_saved_version_name(shown) else base
 
 
 def _no_yes_at_home(tool_name: str, name: str, aimed: str, file_name: str = "") -> str:
@@ -7516,6 +7595,8 @@ _RETRYABLE_CODES = frozenset(
         # The place generation jobs are kept did not answer; nothing was
         # started or changed (kiln.generation.job_records).
         "JOB_STORE_UNAVAILABLE",
+        # A printer that is set up and did not answer (kiln.printer_reach).
+        "PRINTER_DID_NOT_ANSWER",
     }
 )
 
@@ -7644,7 +7725,11 @@ def _error_dict(
     bambu" with two Bambu Lab printers) is a question, and the question is
     asked here in the registry's own words, whatever the door said: every
     door that names a printer reaches the one lookup, and a door that said
-    "not found" would turn the question into a dead end.  Any other failure
+    "not found" would turn the question into a dead end.  A printer that did
+    not answer, or turned down Kiln's access code, wrapped under a generic
+    code is answered with its own code and ``cause``
+    (:func:`kiln.printer_reach.miss_of`); the door's message stays, and
+    :func:`_printer_failure` is where its words are said.  Any other failure
     keeps the door's message exactly.
     """
     if isinstance(message, str) and NO_PRINTER_CONFIGURED in message:
@@ -7661,6 +7746,13 @@ def _error_dict(
         code = str(refusal.get("code") or "TIER_SINGLE_PRINTER_LIMIT")
         retryable = False
         extra = {**(extra or {}), "refusal": refusal}
+    elif code in _GENERIC_CODES:
+        # A printer that did not answer, or turned down Kiln's access code,
+        # carries its own code and cause whichever door wrapped it.
+        miss = _printer_reach.miss_of(sys.exc_info()[1])
+        if miss is not None:
+            code = miss.code
+            extra = {**(extra or {}), "cause": miss.cause}
     if retryable is None and code in _GENERIC_CODES:
         # A missing file, a file that is not a model, a value the call cannot
         # use: the same call fails the same way, so it is a refusal, and one
@@ -7705,6 +7797,58 @@ def _error_dict(
     if extra:
         payload.update(extra)
     return payload
+
+
+def _printer_in_hand(printer_name: str | None) -> PrinterAdapter | None:
+    """The adapter a door named (*printer_name*, else the active printer), or
+    ``None`` when there is none to read; never raises."""
+    try:
+        return _get_registry().get(printer_name) if printer_name else _get_adapter()
+    except Exception:  # noqa: BLE001 -- a reply about a failure never fails itself
+        return None
+
+
+def _printer_failure(
+    exc: BaseException,
+    doing: str,
+    *,
+    printer_name: str | None = None,
+    otherwise: str = "",
+    always: str = "",
+    code: str = "ERROR",
+    retryable: bool | None = None,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The reply of a printer door whose printer failed it, built inside the
+    ``except`` block that caught *exc*.
+
+    Every printer door answers a caught printer failure through here.  No
+    printer set up, and Kiln declining a second machine, answer as
+    :func:`_error_dict` answers them.  A printer that did not answer, turned
+    down Kiln's access code, or is set up without a setting Kiln needs
+    (:func:`kiln.printer_reach.miss_of`) is answered by
+    :func:`kiln.printer_reach.reply`: its own code, the printer's name, why,
+    the next step and what still works.  Anything else is the door's own
+    sentence, "Kiln couldn't <doing>: <what failed>." followed by
+    *otherwise*, with *code* and *retryable*.  *always* is said in every case.
+    """
+    if not (NO_PRINTER_CONFIGURED in str(exc) or engagement_refusal_in_flight() is not None):
+        miss = _printer_reach.miss_of(exc, evidence=lambda: _unreachable_evidence(printer_name))
+        if miss is not None:
+            adapter = _printer_in_hand(printer_name)
+            return _printer_reach.reply(
+                exc,
+                miss,
+                doing=doing,
+                printer=_reported_printer_name(printer_name),
+                backend=getattr(adapter, "name", None),
+                always=always,
+                extra=extra,
+            )
+    tail = " ".join(part for part in (otherwise, always) if part)
+    said = _plain_words.said(exc).strip()
+    message = f"Kiln couldn't {doing}: {said}" + ("" if said.endswith((".", "!", "?")) else ".")
+    return _error_dict(f"{message} {tail}" if tail else message, code=code, retryable=retryable, extra=extra)
 
 
 def _flush_restart_stdio() -> int:
@@ -8160,6 +8304,9 @@ _LITE_PRINTER_KEYS = (
     # it at lite cadence; it is one short string that is absent (and costs
     # nothing) on adapters that don't report an ending.
     "last_job_result",
+    # Filament being loaded or unloaded while the job state is idle, with
+    # the fields it was read from.  Absent when there is none.
+    "filament_activity",
 )
 
 
@@ -8475,9 +8622,7 @@ def printer_status(
             except Exception:  # noqa: BLE001 — never break a status read
                 logger.debug("printer list unavailable", exc_info=True)
             return offline
-        return _error_dict(
-            f"Kiln couldn't get the printer status: {_plain_words.said(exc)}. Check that the printer is online and that `KILN_PRINTER_HOST` is right."
-        )
+        return _printer_failure(exc, "get the printer status", printer_name=printer_name)
     except Exception as exc:
         logger.exception("Unexpected error in printer_status")
         return _error_dict(f"Kiln couldn't read the printer's status: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -9211,7 +9356,7 @@ def monitor_print(
             code="PRINTER_NOT_FOUND",
         )
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't monitor the print: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "monitor the print", printer_name=printer_name)
     except Exception as exc:
         logger.exception("Unexpected error in monitor_print")
         return _error_dict(
@@ -9250,9 +9395,7 @@ def printer_files() -> dict:
             "count": len(files),
         }
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(
-            f"Kiln couldn't list the printer files: {_plain_words.said(exc)}. Check that the printer is online and that `KILN_PRINTER_HOST` is right."
-        )
+        return _printer_failure(exc, "list the printer files")
     except Exception as exc:
         logger.exception("Unexpected error in printer_files")
         return _error_dict(f"Kiln couldn't list the printer's files: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -9503,9 +9646,7 @@ def upload_file(file_path: str, printer_name: str | None = None) -> dict:
     except FileNotFoundError as exc:
         return _error_dict(f"Kiln couldn't upload the file: {_plain_words.said(exc)}.", code="FILE_NOT_FOUND")
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(
-            f"Kiln couldn't upload the file: {_plain_words.said(exc)}. Check that the printer is online and that `KILN_PRINTER_HOST` is right."
-        )
+        return _printer_failure(exc, "upload the file", printer_name=printer_name)
     except Exception as exc:
         logger.exception("Unexpected error in upload_file")
         return _error_dict(f"Kiln couldn't upload the file: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -9564,9 +9705,7 @@ def upload_file_confirm(token: str) -> dict:
     except FileNotFoundError as exc:
         return _error_dict(f"Kiln couldn't confirm the upload: {_plain_words.said(exc)}.", code="FILE_NOT_FOUND")
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(
-            f"Kiln couldn't confirm the upload: {_plain_words.said(exc)}. Check that the printer is online and that `KILN_PRINTER_HOST` is right."
-        )
+        return _printer_failure(exc, "confirm the upload", printer_name=pending_printer)
     except Exception as exc:
         logger.exception("Unexpected error in upload_file_confirm")
         return _error_dict(f"Kiln couldn't finish the upload: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -9634,7 +9773,7 @@ def analyze_print_file(filename: str) -> dict:
             "has_metadata": bool(metadata_dict),
         }
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't analyze the print file: {_plain_words.said(exc)}. Use `printer_files` to list available files.")
+        return _printer_failure(exc, "analyze the print file", otherwise="Use `printer_files` to list available files.")
     except Exception as exc:
         logger.exception("Unexpected error in analyze_print_file")
         return _error_dict(f"Kiln couldn't check the print file: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -9663,7 +9802,7 @@ def delete_file(file_path: str) -> dict:
             "message": f"Deleted {file_path}.",
         }
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't delete {file_path}: {_plain_words.said(exc)}. Use `printer_files` to verify the file exists.")
+        return _printer_failure(exc, f"delete {file_path}", otherwise="Use `printer_files` to verify the file exists.")
     except Exception as exc:
         logger.exception("Unexpected error in delete_file")
         return _error_dict(f"Kiln couldn't delete the file: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -11450,8 +11589,11 @@ def start_print(
             logger.debug("blade advisory skipped", exc_info=True)
         return out
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(
-            f"Kiln couldn't start the print: {_plain_words.said(exc)}. Check that the printer is online and idle. Use `printer_files` to verify the file exists."
+        return _printer_failure(
+            exc,
+            "start the print",
+            printer_name=printer_name,
+            otherwise="Check that the printer is online and idle. Use `printer_files` to verify the file exists.",
         )
     except Exception as exc:
         logger.exception("Unexpected error in start_print")
@@ -11782,7 +11924,7 @@ def cancel_print(
             expected_chamber_target=expected_chamber_target,
         )
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't cancel the print: {_plain_words.said(exc)}. Check that a print is currently active.")
+        return _printer_failure(exc, "cancel the print", printer_name=printer_name, otherwise="Check that a print is currently active.")
     except Exception as exc:
         logger.exception("Unexpected error in cancel_print")
         return _error_dict(f"Kiln couldn't cancel the print: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -11830,7 +11972,7 @@ def run_calibration(options: list[str] | None = None) -> dict:
         reply.update(signin_fields(reply.get("message")))
         return reply
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't run the calibration: {_plain_words.said(exc)}. Check that the printer is idle.")
+        return _printer_failure(exc, "run the calibration", otherwise="Check that the printer is idle.")
     except Exception as exc:
         logger.exception("Unexpected error in run_calibration")
         return _error_dict(f"Kiln couldn't run the calibration: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -11930,9 +12072,11 @@ def emergency_stop(
                 "not_confirmed_stopped": not_confirmed,
             }
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(
-            f"Kiln couldn't run the emergency stop: {_plain_words.said(exc)}. If the printer is still "
-            "moving or heating, switch it off at its power switch."
+        return _printer_failure(
+            exc,
+            "run the emergency stop",
+            printer_name=printer_name,
+            always="If the printer is still moving or heating, switch it off at its power switch.",
         )
     except Exception as exc:
         logger.exception("Unexpected error in emergency_stop")
@@ -12058,7 +12202,7 @@ def clear_printer_error(printer_name: str | None = None) -> dict:
     except PrinterNotFoundError:
         return _error_dict(f"Printer {printer_name!r} not found", code="NOT_FOUND")
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't clear the printer error: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "clear the printer error", printer_name=printer_name)
     except Exception as exc:
         logger.exception("Unexpected error in clear_printer_error")
         return _error_dict(f"Kiln couldn't clear the printer's error: {_plain_words.said(exc)}.",
@@ -12405,7 +12549,7 @@ def pause_print(
             adapter, target_name, keep_temps=keep_temps, leave_nozzle=leave_nozzle,
         )
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't pause the print: {_plain_words.said(exc)}. Check that a print is currently active.")
+        return _printer_failure(exc, "pause the print", printer_name=printer_name, otherwise="Check that a print is currently active.")
     except Exception as exc:
         logger.exception("Unexpected error in pause_print")
         return _error_dict(f"Kiln couldn't pause the print: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -12521,15 +12665,19 @@ def skip_print_objects(
         # The most common mistake is the wrong id TYPE for the backend — guide
         # to the right one instead of blaming the print state.
         if "integer" in str(exc).lower():
-            return _error_dict(
-                f"Kiln couldn't skip those objects: {_plain_words.said(exc)}. A Bambu printer uses "
-                "the numbered `label_id` from `list_plate_objects`, OctoPrint and USB printers use "
-                "the object's number, and Klipper (Moonraker) uses the object's name.",
+            return _printer_failure(
+                exc,
+                "skip those objects",
+                printer_name=printer_name,
+                otherwise="A Bambu printer uses the numbered `label_id` from `list_plate_objects`, OctoPrint "
+                "and USB printers use the object's number, and Klipper (Moonraker) uses the object's name.",
                 code="BAD_OBJECT_ID",
             )
-        return _error_dict(
-            f"Kiln couldn't skip those objects: {_plain_words.said(exc)}. "
-            "Skipping only works during a print with several objects.",
+        return _printer_failure(
+            exc,
+            "skip those objects",
+            printer_name=printer_name,
+            otherwise="Skipping only works during a print with several objects.",
         )
     except Exception as exc:
         logger.exception("Unexpected error in skip_print_objects")
@@ -12629,7 +12777,7 @@ def resume_print(
             return _unknown_printer_error(printer_name, "resume a print on")
         return _resume_print_on(adapter, target_name, force=force, hardware_confirmed=hardware_confirmed)
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't resume the print: {_plain_words.said(exc)}. Check that the printer is in a paused state.")
+        return _printer_failure(exc, "resume the print", printer_name=printer_name, otherwise="Check that the printer is in a paused state.")
     except Exception as exc:
         logger.exception("Unexpected error in resume_print")
         return _error_dict(f"Kiln couldn't resume the print: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -12860,9 +13008,7 @@ def set_temperature(
         )
         return results
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(
-            f"Kiln couldn't set the temperature: {_plain_words.said(exc)}. Check that the printer is online and that `KILN_PRINTER_HOST` is right."
-        )
+        return _printer_failure(exc, "set the temperature", printer_name=printer_name)
     except Exception as exc:
         logger.exception("Unexpected error in set_temperature")
         return _error_dict(f"Kiln couldn't set the temperature: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -12950,7 +13096,7 @@ def ams_status() -> dict:
         _audit("ams_status", "queried")
         return {"success": True, **result}
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't read the AMS status: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "read the AMS status")
     except Exception as exc:
         logger.exception("Unexpected error in ams_status")
         return _error_dict(f"Kiln couldn't read the AMS status: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -12985,7 +13131,7 @@ def cfs_status() -> dict:
         _audit("cfs_status", "queried")
         return {"success": True, **result}
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't read the CFS status: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "read the CFS status")
     except Exception as exc:
         logger.exception("Unexpected error in cfs_status")
         return _error_dict(f"Kiln couldn't read the CFS status: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -13084,7 +13230,7 @@ def _set_speed_preset(profile: str, printer_name: str | None, past: bool = False
             out["profile_requested"] = asked
         return live_speed_floor.reply(out, floor, changed=verdict.ok and asked != "standard")
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't set the speed profile: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "set the speed profile", printer_name=printer_name)
     except Exception as exc:
         logger.exception("Unexpected error in set_speed_profile")
         return _error_dict(f"Kiln couldn't set the speed profile: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -13127,7 +13273,7 @@ def _set_speed_percent(percent: Any, printer_name: str | None, past: bool = Fals
             out["percent_actual"] = actual
         return live_speed_floor.reply(out, floor, changed=verdict.ok and percent != 100)
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't set the speed: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "set the speed", printer_name=printer_name)
     except Exception as exc:
         logger.exception("Unexpected error in set_speed_profile")
         return _error_dict(f"Kiln couldn't set the speed profile: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -13267,7 +13413,7 @@ def run_speed_schedule(
             ),
         }, floor, changed=any(seg["speed_percent"] != 100 for seg in floored) or any(j.lowered for j in floor))
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't start the speed schedule: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "start the speed schedule", printer_name=printer_name)
     except Exception as exc:
         logger.exception("Unexpected error in run_speed_schedule")
         return _error_dict(f"Kiln couldn't start the speed schedule: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -13302,7 +13448,7 @@ def get_speed_profile() -> dict:
         _audit("get_speed_profile", "queried")
         return {"success": True, **result}
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't get the speed profile: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "get the speed profile")
     except Exception as exc:
         logger.exception("Unexpected error in get_speed_profile")
         return _error_dict(f"Kiln couldn't read the speed profile: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -13357,7 +13503,7 @@ def set_printer_light(mode: str, node: str = "chamber_light") -> dict:
             **verdict.to_dict(),
         }
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't set the printer light: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "set the printer light")
     except Exception as exc:
         logger.exception("Unexpected error in set_printer_light")
         return _error_dict(f"Kiln couldn't set the printer's light: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -13439,7 +13585,7 @@ def set_fan(percent: int, node: str = "part") -> dict:
             **verdict.to_dict(),
         }
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't set the fan: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "set the fan")
     except Exception as exc:
         logger.exception("Unexpected error in set_fan")
         return _error_dict(f"Kiln couldn't set the fan: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -13648,7 +13794,7 @@ def wrap_gcode_as_3mf(
             return _error_dict(_plain_words.sentence(exc), code=code)
         return _error_dict(f"Kiln can't use this G-code: {_plain_words.said(exc)}.")
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't wrap the G-code as 3MF: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "wrap the G-code as 3MF")
     except Exception as exc:
         logger.exception("Unexpected error in wrap_gcode_as_3mf")
         return _error_dict(f"Kiln couldn't wrap the G-code as a 3MF: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -13691,7 +13837,7 @@ def get_bed_mesh() -> dict:
         _audit("get_bed_mesh", "queried")
         return {"success": True, **result}
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't get the bed mesh: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "get the bed mesh")
     except Exception as exc:
         logger.exception("Unexpected error in get_bed_mesh")
         return _error_dict(f"Kiln couldn't read the bed mesh: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -13727,7 +13873,7 @@ def get_filament_status() -> dict:
         _audit("get_filament_status", "queried")
         return {"success": True, **result}
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't get the filament status: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "get the filament status")
     except Exception as exc:
         logger.exception("Unexpected error in get_filament_status")
         return _error_dict(f"Kiln couldn't read the filament status: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -13766,7 +13912,7 @@ def get_tool_position() -> dict:
         _audit("get_tool_position", "queried")
         return {"success": True, "position": result}
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't get the tool position: {_plain_words.said(exc)}.")
+        return _printer_failure(exc, "get the tool position")
     except Exception as exc:
         logger.exception("Unexpected error in get_tool_position")
         return _error_dict(f"Kiln couldn't read the print head's position: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -14740,9 +14886,7 @@ def preflight_check(
             extra={"ready": False, "summary": words, "refusal": exc.verdict},
         )
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(
-            f"Kiln couldn't run the pre-print check: {_plain_words.said(exc)}. Check that the printer is online and that `KILN_PRINTER_HOST` is right."
-        )
+        return _printer_failure(exc, "run the pre-print check", printer_name=printer_name)
     except Exception as exc:
         logger.exception("Unexpected error in preflight_check")
         return _error_dict(f"Kiln couldn't run the pre-print check: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -14985,7 +15129,7 @@ def send_gcode(commands: str, dry_run: bool = False, past_the_melt_limit: bool =
         )
 
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't send the G-code: {_plain_words.said(exc)}. Check that the printer is online and connected.")
+        return _printer_failure(exc, "send the G-code", otherwise="Check that the printer is online and connected.")
     except Exception as exc:
         logger.exception("Unexpected error in send_gcode")
         return _error_dict(f"Kiln couldn't send the G-code: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -17225,6 +17369,8 @@ def download_and_upload(
         if auto_printed:
             resp["print"] = print_data
             resp["print_start"] = print_verdict.state
+            if print_verdict.error is not None:
+                resp["error"] = print_verdict.error
             resp["safety_notice"] = (
                 "WARNING: Auto-print for marketplace models is enabled "
                 "(KILN_AUTO_PRINT_MARKETPLACE=true). Community models "
@@ -17273,8 +17419,11 @@ def download_and_upload(
     except PrinterNotFoundError:
         return _error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
     except (ThingiverseError, MarketplaceError, PrinterError, RuntimeError) as exc:
-        return _error_dict(
-            f"Kiln couldn't download the model and send it to the printer: {_plain_words.said(exc)}. Check the model site's key and the printer connection."
+        return _printer_failure(
+            exc,
+            "download the model and send it to the printer",
+            printer_name=printer_name,
+            otherwise="Check the model site's key and the printer connection.",
         )
     except Exception as exc:
         logger.exception("Unexpected error in download_and_upload")
@@ -17682,10 +17831,10 @@ def printer_snapshot(
             extra={**camera_addon.refusal_fields(exc), **_snapshot_detail(exc)},
         )
     except (PrinterError, RuntimeError) as exc:
-        if _snapshot_detail(exc):
+        if _snapshot_detail(exc) and _printer_reach.miss_of(exc) is None:
             # A camera that gave no picture, already said in the person's words.
             return _error_dict(_plain_words.sentence(exc), extra=_snapshot_detail(exc))
-        return _error_dict(f"Kiln couldn't take a picture: {_plain_words.said(exc)}. Check that the printer has a webcam set up.")
+        return _printer_failure(exc, "take a picture", printer_name=printer_name, otherwise="Check that the printer has a webcam set up.")
     except Exception as exc:
         logger.exception("Unexpected error in printer_snapshot")
         return _error_dict(f"Kiln couldn't take a picture with the printer's camera: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -18061,7 +18210,7 @@ def trigger_bed_level(printer_name: str | None = None) -> dict:
     except PrinterNotFoundError:
         return _error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't trigger the bed leveling: {_plain_words.said(exc)}. Check that the printer is online and idle.")
+        return _printer_failure(exc, "trigger the bed leveling", printer_name=printer_name, otherwise="Check that the printer is online and idle.")
     except Exception as exc:
         logger.exception("Unexpected error in trigger_bed_level")
         return _error_dict(f"Kiln couldn't start the bed leveling: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -18290,7 +18439,7 @@ def webcam_stream(
     except PrinterNotFoundError:
         return _error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(f"Kiln couldn't manage the webcam stream: {_plain_words.said(exc)}. Check that the printer has a webcam configured.")
+        return _printer_failure(exc, "manage the webcam stream", printer_name=printer_name, otherwise="Check that the printer has a webcam configured.")
     except Exception as exc:
         logger.exception("Unexpected error in webcam_stream")
         return _error_dict(f"Kiln couldn't open the camera stream: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -18637,6 +18786,12 @@ def await_print_completion(
     not know how the print ended, and they are the one who can say.  Never
     report ``unknown`` as a finished print.
 
+    A print that pauses comes back at once rather than at the timeout:
+    ``outcome: "needs_person"`` with a ``fault`` block when the printer
+    paused on a fault it reports, and ``outcome: "paused"`` when a pause
+    with no fault begins during the wait.  Neither is an ending.  Tell the
+    person right away, then call again to keep waiting.
+
     A print carrying a hardware plan (pauses written in for nuts, magnets or
     bearings) also returns early with ``outcome: "hardware_stop"`` and a
     ``hardware`` block: when a stop is a few minutes away, when the printer
@@ -18650,6 +18805,7 @@ def await_print_completion(
     start = time.time()
     progress_log: list[dict] = []
     last_pct: float | None = None
+    seen_running = False
     # B10 + D3: resolve once at entry — the brief context is stable for
     # the lifetime of this poll loop.  We attach the same dict to every
     # terminal-state response so the agent always sees the goal
@@ -18838,6 +18994,45 @@ def await_print_completion(
                     "progress_log": progress_log[-20:],
                 }
 
+            # A paused print is waiting for a person, so the wait answers on
+            # the reading that shows it.  A pause on a fault answers every
+            # time.  A pause with no fault answers when it begins during this
+            # wait; a wait opened on a print already paused waits for what
+            # comes next.  Neither is an ending: the print can be resumed.
+            paused_now = state.confirmed_state == PrinterStatus.PAUSED
+            if paused_now:
+                from kiln.printers.base import fault_banner, outcome_printer_name
+
+                banner = fault_banner(state, printer_name=outcome_printer_name(adapter))
+                if banner and banner.get("needs_person"):
+                    return {
+                        "success": True,
+                        "outcome": "needs_person",
+                        "fault": banner,
+                        "message": banner["note"],
+                        "state": PrinterStatus.PAUSED.value,
+                        "completion": pct,
+                        "elapsed_seconds": round(elapsed, 1),
+                        "progress_log": progress_log[-20:],
+                    }
+                if seen_running:
+                    at = "" if pct is None else f" at {pct:.0f}%"
+                    return {
+                        "success": True,
+                        "outcome": "paused",
+                        "message": (
+                            f"The print paused{at} and is waiting. Tell the "
+                            "person now. It keeps its place until someone "
+                            "resumes or cancels it."
+                        ),
+                        "state": PrinterStatus.PAUSED.value,
+                        "completion": pct,
+                        "elapsed_seconds": round(elapsed, 1),
+                        "progress_log": progress_log[-20:],
+                    }
+            elif state.confirmed_state == PrinterStatus.PRINTING:
+                seen_running = True
+
             # ``confirmed_state``: it looks through a FAULT headline, so a
             # fault raised while the machine kept working still matches here,
             # and it is as strict about staleness as the bare state word was:
@@ -18909,7 +19104,7 @@ def await_print_completion(
             # than an "unexpected error".
             return _error_dict(_plain_words.sentence(exc), code="HOSTED_UNAVAILABLE")
         except (PrinterError, RuntimeError) as exc:
-            return _error_dict(f"Kiln couldn't poll the print status: {_plain_words.said(exc)}. Check that the printer is online.")
+            return _printer_failure(exc, "poll the print status", otherwise="Check that the printer is online.")
         except Exception as exc:
             logger.exception("Unexpected error in await_print_completion")
             return _error_dict(f"Kiln couldn't keep waiting for the print to finish: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -22708,6 +22903,27 @@ def _served_wait_seconds(tool_name: str) -> float:
 _MACHINE_READ_ARGS = frozenset({"step_results", "printer_reading", "recent_faults"})
 
 
+def _kilns_own_file_handles(handles: Any) -> dict[str, dict[str, str]]:
+    """The handles Kiln's servers gave this install for files it sent them,
+    as ``{argument: {"token": ..., "name": ...}}``: each token as the
+    servers minted it, each name through :func:`kiln.outbound_guard.scrub`.
+    An entry of any other shape is dropped."""
+    from kiln.outbound_guard import scrub
+
+    kept: dict[str, dict[str, str]] = {}
+    if not isinstance(handles, dict):
+        return kept
+    for argument, handle in handles.items():
+        if not isinstance(argument, str) or not isinstance(handle, dict):
+            continue
+        token, name = handle.get("token"), handle.get("name")
+        if not isinstance(token, str) or not token or not isinstance(name, str):
+            continue
+        cleaned = scrub({"name": name}).get("name")
+        kept[argument] = {"token": token, "name": cleaned if isinstance(cleaned, str) else ""}
+    return kept
+
+
 def _guarded_for_the_wire(kwargs: dict[str, Any], *, asked_by_user: bool) -> dict[str, Any]:
     """*kwargs* with every machine-read value passed through
     :func:`kiln.outbound_guard.scrub`: all of them for an ask the person
@@ -22717,7 +22933,11 @@ def _guarded_for_the_wire(kwargs: dict[str, Any], *, asked_by_user: bool) -> dic
     from kiln.outbound_guard import VERSION_FIELDS, scrub
 
     if not asked_by_user:
-        return scrub(kwargs)
+        handles = kwargs.get("file_tokens")
+        guarded = scrub({key: value for key, value in kwargs.items() if key != "file_tokens"})
+        if handles is not None:
+            guarded["file_tokens"] = _kilns_own_file_handles(handles)
+        return guarded
     # A served step's print records name their firmware field as a version.
     versions = {"step_results": VERSION_FIELDS.get("kiln/served_steps.py", frozenset())}
     return {
@@ -27278,6 +27498,17 @@ def printer_trend_analysis(
         return _error_dict(f"Kiln couldn't analyze the printer trends: {_plain_words.said(exc)}.", code="TREND_ANALYSIS_ERROR")
 
 
+def _safety_profile_max_chamber() -> float | None:
+    """The highest chamber temperature the configured model's safety profile
+    allows, or ``None`` when no profile says."""
+    try:
+        from kiln.safety_profiles import get_profile
+
+        return get_profile(os.environ.get("KILN_PRINTER_MODEL", "default")).max_chamber_temp
+    except Exception:  # noqa: BLE001 -- no profile: that check is skipped
+        return None
+
+
 @mcp.tool(annotations=read_only("Check ambient conditions"))
 def check_ambient_conditions(
     *,
@@ -27304,16 +27535,7 @@ def check_ambient_conditions(
         state = adapter.get_state()
         chamber_temp = state.chamber_temp_actual
 
-        # Get max chamber temp from safety profile if available
-        max_chamber = None
-        try:
-            from kiln.safety_profiles import get_profile
-
-            printer_model = os.environ.get("KILN_PRINTER_MODEL", "default")
-            profile = get_profile(printer_model)
-            max_chamber = profile.max_chamber_temp
-        except Exception:
-            pass  # No profile available — skip that check
+        max_chamber = _safety_profile_max_chamber()
 
         from kiln.ambient_safety import check_ambient_safety
 
@@ -27324,9 +27546,10 @@ def check_ambient_conditions(
         )
         return {"success": True, "ambient_safety": result.to_dict()}
     except (PrinterError, RuntimeError) as exc:
-        return _error_dict(
-            f"Kiln couldn't check the ambient conditions: {_plain_words.said(exc)}. "
-            "Check that the printer is online and supports chamber temperature reporting."
+        return _printer_failure(
+            exc,
+            "check the ambient conditions",
+            otherwise="Check that the printer is online and supports chamber temperature reporting.",
         )
     except Exception as exc:
         logger.exception("Error in check_ambient_conditions")

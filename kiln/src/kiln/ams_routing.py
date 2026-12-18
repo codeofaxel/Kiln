@@ -62,8 +62,15 @@ def _delta_e(a: str, b: str) -> float:
     return delta_e_76(hex_to_lab(a), hex_to_lab(b))
 
 
+#: Every word :func:`_color_name` gives a color code.
+COLOR_WORDS = frozenset(
+    {"white", "black", "gray", "red", "orange", "yellow", "magenta", "green", "cyan", "purple", "blue"}
+)
+
+
 def _color_name(hex6: str | None) -> str:
-    """A short name a person recognizes, for messages."""
+    """A short name a person recognizes, for messages: one of
+    :data:`COLOR_WORDS` for a color code."""
     if hex6 is None:
         return "unknown color"
     r, g, b = int(hex6[0:2], 16), int(hex6[2:4], 16), int(hex6[4:6], 16)
@@ -75,11 +82,13 @@ def _color_name(hex6: str | None) -> str:
             return "black"
         return "gray"
     if r >= g and r >= b:
-        if g > 140 and b < 100:
-            return "yellow" if g > 190 else "orange"
-        if b > 140 and g < 100:
-            return "magenta"
-        return "red"
+        if b > g:
+            return "magenta" if b > 140 and g < 100 else "red"
+        # The hue between red (0°) and yellow (60°).
+        hue = 60.0 * (g - b) / (hi - lo)
+        if hue < 15:
+            return "red"
+        return "orange" if hue < 45 else "yellow"
     if g >= r and g >= b:
         return "cyan" if b > 160 and r < 100 else "green"
     return "purple" if r > 120 else "blue"

@@ -1109,7 +1109,7 @@ class TestGetAdapter:
         assert "register_printer" not in result["agent_hint"], result
 
     def test_missing_api_key_for_octoprint(self, monkeypatch):
-        """Missing KILN_PRINTER_API_KEY raises RuntimeError for octoprint."""
+        """A missing OctoPrint key is said in plain words; the setting is in the detail."""
         import kiln.server as mod
 
         monkeypatch.setattr(mod, "_adapter", None)
@@ -1117,8 +1117,10 @@ class TestGetAdapter:
         monkeypatch.setattr(mod, "_PRINTER_API_KEY", "")
         monkeypatch.setattr(mod, "_PRINTER_TYPE", "octoprint")
 
-        with pytest.raises(RuntimeError, match="KILN_PRINTER_API_KEY"):
+        with pytest.raises(RuntimeError, match="without its OctoPrint API key") as caught:
             mod._get_adapter()
+        assert "KILN_PRINTER_API_KEY" not in str(caught.value)
+        assert "KILN_PRINTER_API_KEY" in caught.value.detail
 
     def test_unsupported_printer_type(self, monkeypatch):
         """Unsupported printer type raises RuntimeError."""
@@ -1221,8 +1223,10 @@ class TestGetAdapter:
         monkeypatch.setattr(mod, "_PRINTER_TYPE", "bambu")
         monkeypatch.setattr(mod, "_PRINTER_SERIAL", "01P00A000000001")
 
-        with pytest.raises(RuntimeError, match="KILN_PRINTER_API_KEY"):
+        with pytest.raises(RuntimeError, match="without its LAN access code") as caught:
             mod._get_adapter()
+        assert "KILN_PRINTER_API_KEY" not in str(caught.value)
+        assert "KILN_PRINTER_API_KEY" in caught.value.detail
 
     def test_bambu_missing_serial(self, monkeypatch):
         """Bambu requires serial number."""
@@ -1234,8 +1238,10 @@ class TestGetAdapter:
         monkeypatch.setattr(mod, "_PRINTER_TYPE", "bambu")
         monkeypatch.setattr(mod, "_PRINTER_SERIAL", "")
 
-        with pytest.raises(RuntimeError, match="KILN_PRINTER_SERIAL"):
+        with pytest.raises(RuntimeError, match="without its serial number") as caught:
             mod._get_adapter()
+        assert "KILN_PRINTER_SERIAL" not in str(caught.value)
+        assert "KILN_PRINTER_SERIAL" in caught.value.detail
 
     def test_returns_cached_adapter(self, monkeypatch):
         """Second call returns the same cached adapter."""

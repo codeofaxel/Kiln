@@ -77,10 +77,7 @@ class TestPreflight:
 
         monkeypatch.setattr(ender, "get_state", _boom)
         pf = _tool(srv.preflight_check)(printer_name="ender")
-        assert pf["error"]["message"] == (
-            "Kiln couldn't run the pre-print check: socket closed. "
-            "Check that the printer is online and that `KILN_PRINTER_HOST` is right."
-        )
+        assert pf["error"]["message"] == "Kiln couldn't run the pre-print check: socket closed."
         assert pf["error"]["code"] == "ERROR"
         assert "refusal" not in pf
 

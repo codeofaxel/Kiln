@@ -22,6 +22,7 @@ from kiln import plain_words as _plain_words
 from kiln.cli_command import kiln_command
 from kiln.printers import read_back
 from kiln.printers.base import (
+    CODE_DID_NOT_ANSWER,
     STALE_STATE_WARN_AGE,
     ActiveSlotReading,
     CameraHandshake,
@@ -366,7 +367,8 @@ class ElegooAdapter(PrinterAdapter):
             raise PrinterError(
                 f"WebSocket reconnection to {self._host} is in backoff cooldown "
                 f"(attempt #{self._backoff.attempt_count}, "
-                f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)"
+                f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)",
+                code=CODE_DID_NOT_ANSWER,
             )
 
         try:

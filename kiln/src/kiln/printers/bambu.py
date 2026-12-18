@@ -45,13 +45,17 @@ from kiln.printers.bambu_hms_text import (
     lookup_screen_text,
 )
 from kiln.printers.base import (
+    CODE_DID_NOT_ANSWER,
     DEFAULT_PURGE_LENGTH_MM,
     FILAMENT_FEED_RATE_MM_MIN,
+    FILAMENT_LOADING,
+    FILAMENT_UNLOADING,
     NOT_A_PICTURE,
     STALE_STATE_WARN_AGE,
     CameraHandshake,
     CameraStreamError,
     FetchCapReached,
+    FilamentActivity,
     FilamentHandlingUnsupported,
     FilamentOpPlan,
     FilamentOpResult,
@@ -235,8 +239,7 @@ _KNOWN_PRINT_ERRORS: dict[int, str] = {
         "This happens when the printer is restarted — the access code becomes stale. "
         f"FIX: Find the access code {_ACCESS_CODE_WHERE}, turn LAN Only Mode "
         "OFF then ON, then toggle Developer Mode OFF and ON. "
-        "Copy the NEW access code and update your Kiln config "
-        "(kiln config set access_code <new_code>). "
+        "Copy the NEW access code and save it in Kiln. "
         "The old access code will NOT work even if it looks the same — "
         "you must regenerate it."
     ),
@@ -614,6 +617,39 @@ def read_bambu_fault(code: str, *, kind: str = "hms", wait: bool = True) -> Bamb
     return BambuFaultReading(reading=reading, remedy=remedy, url=url, decoded=decoded, safety_alert=alert)
 
 
+#: What a person is told to do when the printer turned a start down.
+_START_TURNED_DOWN_NEXT = "Look at the printer's screen, clear the message there, then start the print again."
+
+
+def _start_failure_sentence(error_code: int | None) -> str:
+    """What a person is told when the printer, told to start a print,
+    reported a failure instead: that the print was sent and not started,
+    the printer's error as its screen shows it with Kiln's reading of it,
+    and what to do next.  Never raises."""
+    lead = "Kiln sent the print to the printer, and the printer didn't start it"
+    if error_code is None:
+        return f"{lead}. {_START_TURNED_DOWN_NEXT}"
+    known = _KNOWN_PRINT_ERRORS.get(error_code)
+    if known:
+        return f"{lead}. {known}"
+    if _is_nozzle_clump_error(error_code):
+        return f"{lead}. {_NOZZLE_CLUMP_MESSAGE}"
+    shown = format_error_code(error_code) or str(error_code)
+    try:
+        fault = read_bambu_fault(shown, kind="print_error", wait=False)
+        reading = fault.reading.strip()
+        remedy = (fault.remedy or "").strip()
+    except Exception:  # noqa: BLE001 -- the code alone is still said
+        logger.debug("start failure reading unavailable", exc_info=True)
+        reading, remedy = "", ""
+    said = f"{lead}: it reported error {shown}."
+    if reading:
+        said += f" {reading if reading.endswith('.') else reading + '.'}"
+    if remedy:
+        said += f" {remedy if remedy.endswith('.') else remedy + '.'}"
+    return f"{said} {_START_TURNED_DOWN_NEXT}"
+
+
 def describe_bambu_filament_fault(
     code: str, *, kind: str = "hms"
 ) -> tuple[str, str | None]:
@@ -940,6 +976,57 @@ def _feeding_ref(status: dict[str, Any]) -> tuple[_TrayRef | None, str]:
     if status.get("tray_now") is not None:
         return _read_tray_id(status.get("tray_now")), "tray_now"
     return None, ""
+
+
+def _filament_activity(
+    status: dict[str, Any],
+    *,
+    evidence_age: float | None,
+    stale_after: float,
+) -> FilamentActivity | None:
+    """Filament being loaded or unloaded with no job running, or ``None``.
+
+    Reported only for an idle job, a nozzle heater with a setting, target
+    and current slots that disagree, and a feeder reading no older than
+    *stale_after*.  Nozzles reported through ``device.extruder`` are not read.
+    """
+    raw_state = str(status.get("gcode_state") or "").lower()
+    if _STATE_MAP.get(raw_state) is not PrinterStatus.IDLE:
+        return None
+    device = status.get("device")
+    if isinstance(device, dict) and isinstance(device.get("extruder"), dict):
+        return None
+    ams = status.get("ams")
+    if not isinstance(ams, dict):
+        return None
+    raw_target, raw_current = ams.get("tray_tar"), ams.get("tray_now")
+    target, current = _read_tray_id(raw_target), _read_tray_id(raw_current)
+    if target is None or current is None or target.tray_id == current.tray_id:
+        return None
+    heater = status.get("nozzle_target_temper")
+    if not isinstance(heater, (int, float)) or isinstance(heater, bool) or heater <= 0:
+        return None
+    if evidence_age is not None and evidence_age > stale_after:
+        return None
+    if target.none:
+        kind, slot = FILAMENT_UNLOADING, current.name or None
+    else:
+        kind, slot = FILAMENT_LOADING, target.name or None
+    evidence: dict[str, Any] = {
+        "tray_tar": str(raw_target),
+        "tray_now": str(raw_current),
+        "nozzle_target_c": heater,
+    }
+    actual = status.get("nozzle_temper")
+    if isinstance(actual, (int, float)) and not isinstance(actual, bool):
+        evidence["nozzle_c"] = actual
+    return FilamentActivity(
+        kind=kind,
+        slot=slot,
+        source="ams.tray_tar/tray_now",
+        evidence=evidence,
+        age_seconds=round(evidence_age, 1) if evidence_age is not None else None,
+    )
 
 
 def _tray_now_of(status: dict[str, Any]) -> str | None:
@@ -1426,6 +1513,7 @@ class BambuAdapter(PrinterAdapter):
 
     _DURATION_SEMANTICS: ClassVar[str] = "stopwatch"
     _MODEL_REPORT_HOLDS_MOVES: ClassVar[bool] = True
+    reports_filament_activity: ClassVar[bool] = True
 
     @property
     def camera_fitted_at_factory(self) -> bool | None:
@@ -1830,7 +1918,8 @@ class BambuAdapter(PrinterAdapter):
                 raise PrinterError(
                     f"MQTT reconnection to {self._host} is in backoff cooldown "
                     f"(attempt #{self._backoff.attempt_count}, "
-                    f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)"
+                    f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)",
+                    code=CODE_DID_NOT_ANSWER,
                 )
 
             # Tear down stale client that lost its connection.
@@ -1881,7 +1970,8 @@ class BambuAdapter(PrinterAdapter):
                         "on and on this network, and that LAN Only Mode is "
                         f"on -- the switch is {_ACCESS_CODE_WHERE}.  A refused "
                         "login is reported separately, not as this."
-                        + self._untried_model_note()
+                        + self._untried_model_note(),
+                        code=CODE_DID_NOT_ANSWER,
                     )
 
                 # Certificate policy check (pin/explicit fingerprint) after TLS handshake.
@@ -2783,6 +2873,13 @@ class BambuAdapter(PrinterAdapter):
     # PrinterAdapter -- state queries
     # ------------------------------------------------------------------
 
+    def _field_age_locked(self, field_name: str) -> float | None:
+        """Seconds since a push last carried *field_name*, or ``None`` if none has."""
+        seen = self._field_seen_at.get(field_name)
+        if not seen:
+            return None
+        return max(0.0, time.monotonic() - seen)
+
     def _gcode_state_age_locked(self) -> float | None:
         """Seconds since a push last carried ``gcode_state``, or ``None``."""
         if not self._gcode_state_time:
@@ -2795,8 +2892,13 @@ class BambuAdapter(PrinterAdapter):
         *,
         age: float | None = None,
         stale_after: float | None = None,
+        feeder_age: float | None = None,
     ) -> PrinterState:
-        """Convert a cached status dict into a :class:`PrinterState`."""
+        """Convert a cached status dict into a :class:`PrinterState`.
+
+        *feeder_age* is the age of the newest ``ams`` section; it dates the
+        filament activity read from that section.
+        """
         gcode_state = status.get("gcode_state", "unknown")
         if not isinstance(gcode_state, str):
             gcode_state = "unknown"
@@ -2891,6 +2993,9 @@ class BambuAdapter(PrinterAdapter):
             fault_remedy=fault_remedy,
             faults=faults,
             state_age_seconds=round(age, 1) if age is not None else None,
+            filament_activity=_filament_activity(
+                status, evidence_age=feeder_age, stale_after=budget
+            ),
         )
 
     def read_nozzle_setting(self) -> NozzleSetting | None:
@@ -2996,6 +3101,7 @@ class BambuAdapter(PrinterAdapter):
                         dict(self._last_status),
                         age=self._gcode_state_age_locked(),
                         stale_after=self._cadence.stale_after_seconds(),
+                        feeder_age=self._field_age_locked("ams"),
                     )
             logger.debug(
                 "In backoff cooldown with no recent cached state; diagnosing"
@@ -3010,8 +3116,9 @@ class BambuAdapter(PrinterAdapter):
         with self._state_lock:
             state_age = self._gcode_state_age_locked()
             stale_after = self._cadence.stale_after_seconds()
+            feeder_age = self._field_age_locked("ams")
         return self._build_state_from_cache(
-            status, age=state_age, stale_after=stale_after
+            status, age=state_age, stale_after=stale_after, feeder_age=feeder_age
         )
 
     def _unreachable(self, message: str) -> PrinterState:
@@ -4206,26 +4313,7 @@ class BambuAdapter(PrinterAdapter):
             )
             if result_state == "failed":
                 self._restore_nozzle_detection_now("the print never started")
-                err_detail = ""
-                if error_code is not None:
-                    known = _KNOWN_PRINT_ERRORS.get(error_code)
-                    if known:
-                        err_detail = f" {known}"
-                    elif _is_nozzle_clump_error(error_code):
-                        err_detail = f" {_NOZZLE_CLUMP_MESSAGE}"
-                    else:
-                        err_detail = (
-                            f" Printer reported error code {error_code} "
-                            f"(hex {error_code:08X}). Check the Bambu Wiki "
-                            f"or printer LCD for details."
-                        )
-                return PrintResult(
-                    success=False,
-                    message=(
-                        f"Print command sent for {basename} but printer "
-                        f"reported a failure.{err_detail}"
-                    ),
-                )
+                return PrintResult(success=False, message=_start_failure_sentence(error_code))
             if result_state == "timeout":
                 with self._state_lock:
                     current_state = str(self._last_status.get("gcode_state", "unknown")).lower()
@@ -4842,6 +4930,14 @@ class BambuAdapter(PrinterAdapter):
         ref, source = _feeding_ref(status)
         result["feeding"] = _feeding_record(ref, source)
         result["feeding_source"] = source
+        with self._state_lock:
+            feeder_age = self._field_age_locked("ams")
+            stale_after = self._cadence.stale_after_seconds()
+        activity = _filament_activity(
+            status, evidence_age=feeder_age, stale_after=stale_after
+        )
+        if activity is not None:
+            result["filament_activity"] = activity.to_dict()
 
         if not isinstance(ams_data, list):
             return result
