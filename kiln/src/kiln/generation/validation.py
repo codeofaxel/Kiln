@@ -3570,6 +3570,9 @@ def predict_print_failures(
         verdict = "moderate_risk"
     elif risk_score > 0:
         verdict = "low_risk"
+    elif not_checked:
+        # Nothing found in what was checked, and something was not checked.
+        verdict = "not_fully_checked"
     else:
         verdict = "likely_success"
 

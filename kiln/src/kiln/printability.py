@@ -489,7 +489,7 @@ class AdhesionForceEstimate:
     peel_force_n: float  # estimated thermal peel force in Newtons
     force_ratio: float  # internal figure behind the verdict; never served
     will_detach: bool  # True if the peel balance loses, or the part is likely knocked over
-    risk_level: str  # "secure", "marginal", "likely_detach"
+    risk_level: str  # "secure", "marginal", "likely_detach", "not_checked"
     score_deduction: int  # 0 to -10
     recommendations: list[str]
     # Confidence band on the verdict itself.  ``high`` for clear-cut
@@ -6864,6 +6864,11 @@ def _estimate_adhesion_force(
     if withheld:
         risk_level = "marginal"
 
+    # Asked and not answered: the part is not called secure on a question
+    # nobody answered.  A level already worse stands as it is.
+    if risk_level == "secure" and stands is not None and not stands.checked:
+        risk_level = NOT_CHECKED_LEVEL
+
     score_deduction = int(cfg.get("score_deductions", {}).get(risk_level, 0))
 
     poor_materials = cfg.get("poor_adhesion_materials", [])
@@ -10152,10 +10157,15 @@ def footing(report: PrintabilityReport) -> str:
     return ""
 
 
+#: The level of a part whose hold would read secure while whether it stays
+#: put on the plate was asked and not answered.
+NOT_CHECKED_LEVEL = "not_checked"
+
+
 def stays_put_not_checked(report: PrintabilityReport) -> str:
     """The sentence saying that whether *report*'s part stays put on the
     plate was not checked, why, and the fix; ``""`` when it was checked.
-    Said after the verdict, so "ready" is never read as an answer to a
+    Said as the verdict, so "ready" is never read as an answer to a
     question nobody answered."""
     force = report.adhesion_force
     if force is None or getattr(force, "on_the_plate_checked", False):
@@ -10390,10 +10400,11 @@ def verdict(report: PrintabilityReport) -> tuple[str, str]:
     if found:
         return "wont_print", f"Won't print as it is: {found[0]}"
     held = footing(report)
+    unchecked = stays_put_not_checked(report)
     after = (
         report.pieces.note if report.pieces is not None else "",
         (report.plan_check or {}).get("note", ""),
-        stays_put_not_checked(report),
+        unchecked,
     )
     reason = support_verdict(report)
     # A long bridge alone is one a slicer may bridge unsupported: said as a
@@ -10410,6 +10421,16 @@ def verdict(report: PrintabilityReport) -> tuple[str, str]:
         )
         return "check", " ".join(filter(None, said))
     notes = (held, *after)
+    if unchecked:
+        # A part is never called ready, or ready with supports, while a
+        # question about it went unanswered: the answer is "check".
+        rest = (
+            (f"It may also need supports ({reason})." if maybe else f"It also needs supports ({reason}).") if reason else "",
+            held,
+            report.pieces.note if report.pieces is not None else "",
+            (report.plan_check or {}).get("note", ""),
+        )
+        return "check", " ".join(filter(None, (f"Check before printing: {unchecked}", *rest)))
     if reason:
         first = f"May need supports ({reason})." if maybe else f"Prints with supports ({reason})."
         return "prints_with_supports", " ".join(filter(None, (first, *notes)))
@@ -10658,6 +10679,12 @@ def recommend_adhesion(
                 f"risk for {mat_upper or 'this part'} is moderate, below the level that "
                 f"calls for one."
             )
+
+    if brim == 0 and adhesion_force is not None and adhesion_force.risk_level == NOT_CHECKED_LEVEL:
+        rationale = (
+            f"Good bed contact ({said}). Whether it stays put on the plate while it prints "
+            f"was not checked, so no brim was chosen for that."
+        )
 
     # A brim joins separate parts where they stand closer on the bed than
     # its two sides and a line between them: it is narrowed, or left off,

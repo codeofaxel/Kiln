@@ -1893,7 +1893,8 @@ def describe_structural_risks(risks: Sequence[StructuralRisk]) -> str:
         if _note_count(risks):
             noted = structural_risk_counts(risks)
             return f"{noted[0].upper()}{noted[1:]}: {_named_notes(risks)}. {SHAPE_ONLY_NOTE}" + _not_checked_said(risks)
-        return f"No structural risks found. {SHAPE_ONLY_NOTE}" + _not_checked_said(risks)
+        found = "No structural risks found in what was checked." if _not_checked_said(risks) else "No structural risks found."
+        return f"{found} {SHAPE_ONLY_NOTE}" + _not_checked_said(risks)
     named, first = _named_risks(risks)
     return (
         f"{structural_risk_counts(risks)}: {named}. First, {first}." + _borderline_note(risks) + _not_checked_said(risks)
@@ -2760,7 +2761,11 @@ def infer_print_settings(
     layer_height = defaults["layer_height"]
     support, support_reason = _support_call(file_path, material)
     brim = False
-    brim_reason = "Base contact area is adequate."
+    brim_reason = (
+        "Whether it stays put on the plate was not checked, so no brim was chosen for that."
+        if any(r.risk_type == NOT_CHECKED for r in plan.risks)
+        else "Base contact area is adequate."
+    )
     notes: list[str] = list(no_row_note)
 
     # Adjust based on structural risks

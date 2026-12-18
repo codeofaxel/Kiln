@@ -429,7 +429,10 @@ class TestDesignValidationReport:
         assert report.overall_pass is False
         assert report.critical_count > 0
 
-    def test_summary_describes_failures(self, tall_stl):
+    def test_summary_describes_failures(self, tall_stl, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, LIKELY)
         report = validate_design(tall_stl, "simple object")
         assert len(report.summary) > 0
         # Summary should mention check counts
@@ -474,7 +477,10 @@ class TestValidateDesign:
         check_names = {c.check_name for c in report.checks}
         assert "bed_adhesion" in check_names
 
-    def test_tall_model_stability_issue(self, tall_stl):
+    def test_tall_model_stability_issue(self, tall_stl, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, LIKELY)
         report = validate_design(tall_stl, "a tower")
         stability = [c for c in report.checks if c.check_name == "stability"]
         assert len(stability) == 1

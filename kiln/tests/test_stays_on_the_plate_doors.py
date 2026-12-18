@@ -254,13 +254,15 @@ def test_an_answer_that_it_stays_put_adds_nothing(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("cause", sorted(MISSES))
 def test_a_report_with_no_answer_says_so_after_its_verdict(tmp_path, monkeypatch, cause):
-    """The report still reads the part; "ready" is followed by the sentence
-    saying the part was not checked for staying put, why, and the fix."""
+    """The report still reads the part, and its verdict is "check", opening
+    with the sentence saying the part was not checked for staying put, why,
+    and the fix.  It never says ready."""
     servers_say(monkeypatch, MISSES[cause])
     report, said = _report(_box_stl(tmp_path, 40, 40, 10))
     assert report.adhesion_force.on_the_plate_checked is False
     assert report.adhesion_force.on_the_plate == ""
-    assert said.startswith("Ready to print. Whether this part stays put on the plate")
+    assert said.startswith("Check before printing: Whether this part stays put on the plate")
+    assert "Ready to print" not in said
     assert "has not checked it, and that is not a pass" in said
 
 
@@ -364,3 +366,50 @@ def test_an_answer_kept_for_one_plan_is_not_handed_to_another(tmp_path, monkeypa
     monkeypatch.setattr(licensing, "get_tier", lambda: licensing.LicenseTier.PRO)
     bridge.on_the_plate(path)
     assert len(asked) == 2
+
+
+# --- an unchecked part reads as not checked in every field, not only the sentence ---
+
+
+@pytest.mark.parametrize("cause", sorted(MISSES))
+def test_no_field_calls_an_unchecked_part_a_pass(tmp_path, monkeypatch, cause):
+    """A part nobody could check is not "ready", "secure", a pass or a likely
+    success in any field a program reads, whatever the sentence beside it
+    says.  It gets no brim on a guess, and the reason given says so."""
+    from kiln.design_reasoning import analyze_structural_risks, describe_structural_risks, infer_print_settings
+    from kiln.design_validator import validate_design
+    from kiln.generation.validation import predict_print_failures
+    from kiln.printability import analyze_printability, recommend_adhesion, verdict
+
+    servers_say(monkeypatch, MISSES[cause])
+    path = _box_stl(tmp_path, 40, 40, 10)
+
+    report = analyze_printability(path, material="pla")
+    word, said = verdict(report)
+    assert word == "check" and said.startswith("Check before printing:")
+    assert report.adhesion_force.risk_level == "not_checked"
+    brim = recommend_adhesion(report.bed_adhesion, material="PLA", adhesion_force=report.adhesion_force)
+    assert brim.brim_width_mm == 0 and "was not checked" in brim.rationale and "no brim needed" not in brim.rationale
+
+    design = validate_design(path, "a simple block")
+    assert design.overall_pass is False
+    assert "Not checked: " in design.summary
+
+    assert predict_print_failures(path)["verdict"] == "not_fully_checked"
+
+    assert "No structural risks found in what was checked." in describe_structural_risks(analyze_structural_risks(path))
+    settings = infer_print_settings(path)
+    assert settings.brim_enabled is False and "was not checked" in settings.brim_reason
+
+
+def test_a_checked_part_that_holds_still_reads_ready(tmp_path, monkeypatch):
+    from kiln.design_validator import validate_design
+    from kiln.generation.validation import predict_print_failures
+    from kiln.printability import analyze_printability, verdict
+
+    servers_say(monkeypatch, HOLDS)
+    path = _box_stl(tmp_path, 40, 40, 10)
+    report = analyze_printability(path, material="pla")
+    assert verdict(report)[0] == "ready" and report.adhesion_force.risk_level == "secure"
+    assert validate_design(path, "a simple block").overall_pass is True
+    assert predict_print_failures(path)["verdict"] == "likely_success"

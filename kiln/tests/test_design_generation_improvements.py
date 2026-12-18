@@ -3634,7 +3634,10 @@ class TestAnalyzeStructuralRisks:
         risks = analyze_structural_risks(path)
         assert risks == []
 
-    def test_risk_to_dict(self, tmp_path):
+    def test_risk_to_dict(self, tmp_path, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, LIKELY)
         path = str(tmp_path / "tall.stl")
         _write_tall_thin_stl(path)
 

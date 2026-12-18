@@ -503,7 +503,9 @@ def validate_design(
     failed_checks = [c for c in checks if not c.passed]
     critical_count = sum(1 for c in failed_checks if c.severity == "critical")
     warning_count = sum(1 for c in failed_checks if c.severity == "warning")
-    overall_pass = critical_count == 0
+    # A check that was not made is not a pass: the design passes only when
+    # nothing critical was found and nothing went unchecked.
+    overall_pass = critical_count == 0 and not any(c.actual_value == "not checked" for c in failed_checks)
 
     checks_summary = _build_summary(checks, failed_checks, material_name)
     summary = " ".join([checks_summary, *limits_notes]) if limits_notes else checks_summary
