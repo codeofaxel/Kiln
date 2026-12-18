@@ -20,7 +20,7 @@ applies is deliberately un-product-like:
 
 * matte, quantized shading with no rim or highlight (:mod:`kiln.colored_renderer`
   ``shading="matte"``),
-* a flat paper field with no background gradient, so nothing implies a
+* a flat field in Kiln's warm black with no background gradient, so nothing implies a
   ground plane or a print bed,
 * a muted drafting palette no one would mistake for a spool of filament,
 * header and footer strips that say what the colors mean, burned into
@@ -81,11 +81,17 @@ _FOOTER_DISCLAIMER = (
 _DEFAULT_TITLE = "REGION MAP"
 
 # ---------------------------------------------------------------------------
-# Document palette — a drafting sheet, not a studio
+# Document palette — a diagram in Kiln's warm blacks, not a studio
 # ---------------------------------------------------------------------------
 
-_PAPER = (240, 240, 236)
-_INK = (26, 29, 34)
+#: The sheet is the web app's page (#0B0908): flat, with no gradient and no
+#: print bed, so nothing implies a ground plane.  Everything on it is ink
+#: from the same palette: warm white (#F4F2EF), its quiet line (#97918A).
+_PAPER = (11, 9, 8)
+_INK = (244, 242, 239)
+_INK_QUIET = (151, 145, 138)
+#: The dark of a number set on a light mark (a callout, a swatch).
+_INK_ON_LIGHT = (11, 9, 8)
 
 #: The brand rail, in Kiln's warm blacks: the top bar's surface (#141110),
 #: its hairline (#2E2A27), its text (#F4F2EF) and its quiet line (#97918A),
@@ -101,10 +107,11 @@ _HEADER_RULE = (46, 42, 39)
 #: The signature, not the chrome: nothing else on the sheet is this color.
 _EMBER = (255, 107, 43)
 _BRAND_URL = "kiln3d.com"
-#: The legend's heading ink, on the legend panel.
-_LEGEND_FG = (74, 80, 88)
-_RULE = (196, 199, 192)
-_LEGEND_BG = (232, 233, 228)
+#: The legend is a panel on the sheet, as a side panel is in the web app:
+#: the top bar's surface with its hairline.
+_LEGEND_BG = _HEADER_BG
+_LEGEND_FG = _HEADER_FG
+_RULE = _HEADER_RULE
 
 _HEADER_H = 66
 
@@ -120,9 +127,9 @@ _WORDMARK_GAP = 10
 _FOOTER_H = 38
 _LEGEND_W = 244
 
-#: Callout disc fill.  Deliberately not the paper color: the disc has to
-#: be findable in the image as its own mark.
-_CALLOUT_FILL = (252, 252, 250)
+#: Callout disc fill: the warm white, so the disc is findable as its own
+#: mark on any region and on the sheet.
+_CALLOUT_FILL = (244, 242, 239)
 
 #: A region smaller than this many rendered pixels gets no callout disc —
 #: a number floating on a three-pixel sliver identifies nothing and
@@ -574,16 +581,21 @@ def _draw_callouts(
         # runs under the number is a line that crosses it out.
         r = radii[rid]
         ux, uy = (ox - x) / drift, (oy - y) / drift
-        draw.line([(ox, oy), (x + ux * r, y + uy * r)], fill=_INK, width=1)
-        draw.ellipse([ox - 2.5, oy - 2.5, ox + 2.5, oy + 2.5], fill=_INK)
+        # A light line in a dark halo reads on a pale region and on the
+        # dark sheet alike.
+        end = (x + ux * r, y + uy * r)
+        draw.line([(ox, oy), end], fill=_INK_ON_LIGHT, width=3)
+        draw.line([(ox, oy), end], fill=_INK, width=1)
+        draw.ellipse([ox - 3.5, oy - 3.5, ox + 3.5, oy + 3.5], fill=_INK_ON_LIGHT)
+        draw.ellipse([ox - 2, oy - 2, ox + 2, oy + 2], fill=_INK)
 
     for rid in labeled_ids:
         x, y = placed[rid]
         r = radii[rid]
         draw.ellipse(
-            [x - r, y - r, x + r, y + r], fill=_CALLOUT_FILL, outline=_INK, width=2
+            [x - r, y - r, x + r, y + r], fill=_CALLOUT_FILL, outline=_INK_ON_LIGHT, width=2
         )
-        draw.text((x - widths[rid] / 2, y - 8), str(rid), fill=_INK, font=font)
+        draw.text((x - widths[rid] / 2, y - 8), str(rid), fill=_INK_ON_LIGHT, font=font)
 
 
 def _draw_legend(
@@ -611,7 +623,7 @@ def _draw_legend(
     draw.text(
         (x0 + pad, y0 + 32),
         "label colors, not filament",
-        fill=(126, 132, 140),
+        fill=_INK_QUIET,
         font=_fonts.load_font(11),
     )
 
@@ -627,12 +639,12 @@ def _draw_legend(
             break
         color = palette[rid] if rid < len(palette) else (160, 160, 160)
         draw.rectangle(
-            [x0 + pad, y, x0 + pad + swatch, y + swatch], fill=color, outline=_INK
+            [x0 + pad, y, x0 + pad + swatch, y + swatch], fill=color
         )
         num = str(rid)
         nw = draw.textlength(num, font=num_font)
         draw.text(
-            (x0 + pad + swatch / 2 - nw / 2, y + 4), num, fill=_INK, font=num_font
+            (x0 + pad + swatch / 2 - nw / 2, y + 4), num, fill=_INK_ON_LIGHT, font=num_font
         )
 
         label = f"Region {rid}"
@@ -648,7 +660,7 @@ def _draw_legend(
             draw.text(
                 (x0 + pad + swatch + 10, y + 17),
                 share,
-                fill=(120, 126, 134),
+                fill=_INK_QUIET,
                 font=small_font,
             )
         y += row_h + (6 if area_fractions is not None else 0)
@@ -658,6 +670,6 @@ def _draw_legend(
         draw.text(
             (x0 + pad, min(y + 6, y1 - 24)),
             f"+{remaining} smaller region{'s' if remaining != 1 else ''}",
-            fill=(126, 132, 140),
+            fill=_INK_QUIET,
             font=small_font,
         )
