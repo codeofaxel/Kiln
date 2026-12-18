@@ -123,7 +123,7 @@ def on_the_plate(
     are not answering.  Never raises.
     """
     if not model_path or not os.path.isfile(str(model_path)):
-        return _not_checked(Miss("refused", detail="That file is not on this computer."))
+        return OnThePlate(checked=False, cause="refused", said=_NO_FILE)
     kwargs: dict[str, Any] = {FILE_PARAM: [str(model_path)], "where": WHERE}
     if material and material.strip():
         kwargs["materials"] = material.strip()
@@ -174,6 +174,13 @@ def _asked_key(kwargs: dict[str, Any]) -> tuple | None:
         kwargs.get("materials", ""), tuple(kwargs.get("printers") or ()), kwargs.get("layer_height_mm", 0.0),
     )
 
+
+#: Said for a path that is not a file here: nothing was sent, so nothing
+#: is said about Kiln's servers.
+_NO_FILE = (
+    "That file is not on this computer, so Kiln has not checked whether it stays put on the plate. "
+    "That is not a pass."
+)
 
 #: ``_local``'s answer when kiln-pro is not on this computer.
 _NOT_HERE = object()

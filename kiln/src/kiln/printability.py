@@ -10129,8 +10129,10 @@ def footing(report: PrintabilityReport) -> str:
     level = getattr(force, "risk_level", "") if force is not None else ""
     knocked = getattr(force, "on_the_plate", "") if force is not None else ""
     said = getattr(force, "on_the_plate_said", "") if force is not None else ""
-    if knocked in (_KNOCKED_OVER) and said:
-        # The answer's own reason, then this report's own brim or raft.
+    if said and _KNOCKED_OVER.get(knocked) == level:
+        # The answer's own reason, then this report's own brim or raft.  Only
+        # where the answer is what set the verdict: a part the report itself
+        # expects off the bed is told so in the report's words below.
         return _then_held_down(report, said.rstrip(". "), ";")
     if level == "likely_detach":
         return _then_held_down(report, "It is likely to come off the bed before it finishes")
@@ -10156,8 +10158,8 @@ def stays_put_not_checked(report: PrintabilityReport) -> str:
 
 
 #: The two answers that say a part does not stay put on the plate
-#: (:mod:`kiln._pro_stands_bridge`).
-_KNOCKED_OVER = ("may_get_knocked_over", "likely_knocked_over")
+#: (:mod:`kiln._pro_stands_bridge`), and the verdict each one sets.
+_KNOCKED_OVER = {"may_get_knocked_over": "marginal", "likely_knocked_over": "likely_detach"}
 
 
 def _on_a_small_spot(bed: BedAdhesionAnalysis) -> bool:

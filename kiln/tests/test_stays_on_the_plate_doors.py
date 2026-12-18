@@ -96,6 +96,9 @@ def test_a_file_that_is_not_there_is_not_asked_about(tmp_path, monkeypatch):
     asked = servers_say(monkeypatch, HOLDS)
     got = bridge.on_the_plate(str(tmp_path / "nothing.stl"))
     assert got.checked is False and asked == []
+    # Nothing was sent, so the sentence blames no server.
+    assert "not on this computer" in got.said and "servers" not in got.said
+    assert "not a pass" in got.said
 
 
 # -- every door ------------------------------------------------------------------
@@ -291,3 +294,17 @@ def test_a_miss_is_never_kept_as_an_answer(tmp_path, monkeypatch):
     assert bridge.on_the_plate(path).checked is False
     servers_say(monkeypatch, HOLDS)
     assert bridge.on_the_plate(path).checked is True
+
+
+def test_a_part_the_report_itself_expects_off_the_bed_is_told_so_in_the_reports_words(tmp_path, monkeypatch):
+    """The answer says "may"; the report's own balance says the part comes
+    off.  The worse verdict stands, and its sentence is the one that matches
+    it, never the milder answer's reason under the stronger verdict."""
+    from kiln import printability as P
+
+    servers_say(monkeypatch, MAY)
+    path = _box_stl(tmp_path, 40, 40, 10)
+    report = P.analyze_printability(path, material="pla")
+    report.adhesion_force.risk_level = "likely_detach"  # as the report's own balance would set it
+    said = P.footing(report)
+    assert "likely to come off the bed" in said and "may get knocked over" not in said
