@@ -1128,7 +1128,7 @@ class TestStabilityCheckPipeline:
         mock_result.stable = True
         mock_result.checked = True
         mock_result.level = "holds"
-        mock_result.recommendation = "It stays put on the plate while it prints."
+        mock_result.recommendation = "It should stay put on the plate while it prints."
         mock_stability.return_value = mock_result
 
         result = quick_print(model_path="/tmp/flat_part.stl", skip_validation=True)
@@ -1136,7 +1136,7 @@ class TestStabilityCheckPipeline:
         assert len(stability_steps) == 1
         step = stability_steps[0]
         assert step.success is True
-        assert "stays put" in step.message.lower()
+        assert "stay put" in step.message.lower()
         assert step.data["stable"] is True
         assert step.data["level"] == "holds"
 

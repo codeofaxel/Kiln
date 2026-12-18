@@ -1187,8 +1187,9 @@ def _check_base_adequacy(file_path: str, bbox: dict[str, float]) -> list[Structu
     A part at risk is one ``insufficient_base`` finding in the answer's own
     words; its ``metric_value`` is the part's narrowest width as it stands
     and its ``metric_threshold`` the width of base the answer says would hold
-    it (0 when the answer named none).  A part that was not checked is one
-    :data:`NOT_CHECKED` entry saying why and the fix, never a silent pass.
+    it (0 when the answer named none).  A part that was not checked, or a
+    file that cannot be judged at all, is one :data:`NOT_CHECKED` entry
+    saying why, never a silent pass and never advice to widen a base.
     """
     from kiln._pro_stands_bridge import LIKELY, on_the_plate
 
@@ -1197,11 +1198,11 @@ def _check_base_adequacy(file_path: str, bbox: dict[str, float]) -> list[Structu
     depth = bbox["max_y"] - bbox["min_y"]
     z_min, z_range = bbox["min_z"], bbox["max_z"] - bbox["min_z"]
     at = ((bbox["min_x"] + bbox["max_x"]) / 2, (bbox["min_y"] + bbox["max_y"]) / 2, z_min)
-    if answer.at_risk or answer.refused:
+    if answer.at_risk:
         return [
             StructuralRisk(
                 risk_type="insufficient_base",
-                severity="critical" if answer.refused or answer.level == LIKELY else "warning",
+                severity="critical" if answer.level == LIKELY else "warning",
                 location_mm=at,
                 region_size_mm=(width, depth, z_range * 0.2),
                 description=answer.said,
@@ -1414,7 +1415,7 @@ def _generate_reinforcements(
                         (f"Give it a base at least {across:.0f} mm across. " if across > 0 else "Give it a wider base. ")
                         + "Add a brim in the slicer as well, or make the wider base a permanent flange in the design."
                     ),
-                    estimated_strength_gain="Holds it to the plate while it prints",
+                    estimated_strength_gain="Helps it stay on the plate while it prints",
                     addresses_risk="insufficient_base",
                 )
             )
@@ -1533,9 +1534,8 @@ def _analyze_load_bearing(
         ]
         orientation = "on_side"
         reason = (
-            "Tall narrow part — consider printing on its side to reduce height "
-            "and improve stability. If vertical loads dominate, print upright "
-            "but use a brim for adhesion."
+            "Tall narrow part — consider printing on its side to reduce height. "
+            "If vertical loads dominate, print it upright."
         )
     else:
         primary_axis = "multi-axis"
@@ -2811,7 +2811,7 @@ def infer_print_settings(
     # Insufficient base → add brim
     if has_insufficient_base:
         brim = True
-        brim_reason = "It is tall for what it stands on. A brim holds it to the plate while it prints."
+        brim_reason = "It is tall for what it stands on. A brim helps hold it to the plate while it prints."
 
     # Sharp corners → finer layers for detail
     if has_sharp_corners:

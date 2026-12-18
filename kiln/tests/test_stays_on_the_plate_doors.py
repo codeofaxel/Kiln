@@ -34,7 +34,7 @@ def _box_stl(tmp_path, x: float, y: float, z: float, name: str = "part.stl") -> 
 
 
 #: Words that would tell a person an unchecked part is fine.
-_ALL_CLEAR = ("looks stable", "is stable", "stays put on the plate while it prints:", "all checks passed", "ready for printing")
+_ALL_CLEAR = ("looks stable", "is stable", "stay put on the plate while it prints:", "all checks passed", "ready for printing")
 
 
 def _says_fine(text: str) -> bool:
@@ -308,3 +308,59 @@ def test_a_part_the_report_itself_expects_off_the_bed_is_told_so_in_the_reports_
     report.adhesion_force.risk_level = "likely_detach"  # as the report's own balance would set it
     said = P.footing(report)
     assert "likely to come off the bed" in said and "may get knocked over" not in said
+
+
+# --- found by an independent read of the change -----------------------------------
+
+
+@pytest.mark.parametrize(("answer", "at_least"), [(MAY, ("moderate_risk", "high_risk")), (LIKELY, ("high_risk",))])
+def test_the_prediction_is_never_a_low_risk_for_a_part_at_risk(tmp_path, monkeypatch, answer, at_least):
+    """A part likely to get knocked over is a high risk on that alone, and
+    one that may be is never a low one."""
+    from kiln.generation.validation import predict_print_failures
+
+    servers_say(monkeypatch, answer)
+    out = predict_print_failures(_box_stl(tmp_path, 40, 40, 10))
+    assert out["verdict"] in at_least, out["verdict"]
+
+
+def test_a_part_that_stays_put_carries_no_sentence_to_clash_with_the_verdict(tmp_path, monkeypatch):
+    """ABS holds a standard build surface weakly, so the report says the part
+    could come off the bed; the answer that it stays put on the plate is kept
+    as the answer and adds no "stays put" sentence beside that verdict."""
+    from kiln.printability import analyze_printability
+
+    servers_say(monkeypatch, HOLDS)
+    force = analyze_printability(_box_stl(tmp_path, 40, 40, 10), material="abs").adhesion_force
+    assert force.on_the_plate == "holds" and force.on_the_plate_checked is True
+    assert force.on_the_plate_said == ""
+    assert "stay put" not in str(force.to_dict()).lower()
+
+
+def test_a_file_that_cannot_be_judged_is_not_told_to_widen_its_base(tmp_path, monkeypatch):
+    from kiln.design_reasoning import NOT_CHECKED, analyze_structural_risks, recommend_reinforcements
+    from kiln.generation.validation import predict_print_failures
+
+    servers_say(monkeypatch, FLAT)
+    path = _box_stl(tmp_path, 20, 20, 5)
+    risks = analyze_structural_risks(path)
+    assert [r.risk_type for r in risks if "base" in r.risk_type] == [NOT_CHECKED]
+    assert not [r for r in recommend_reinforcements(path) if r.reinforcement_type == "add_base"]
+    failure = next(f for f in predict_print_failures(path)["failures"] if f["type"] == "cannot_be_judged")
+    assert "wider base" not in failure["suggestion"]
+
+
+def test_an_answer_kept_for_one_plan_is_not_handed_to_another(tmp_path, monkeypatch):
+    """The answer can differ by plan, so a kept one is asked for again when
+    the plan on this computer changes."""
+    import kiln.licensing as licensing
+
+    asked = servers_say(monkeypatch, HOLDS)
+    monkeypatch.setattr(bridge, "_answers", {})
+    path = _box_stl(tmp_path, 20, 20, 5)
+    monkeypatch.setattr(licensing, "get_tier", lambda: licensing.LicenseTier.FREE)
+    bridge.on_the_plate(path)
+    bridge.on_the_plate(path)
+    monkeypatch.setattr(licensing, "get_tier", lambda: licensing.LicenseTier.PRO)
+    bridge.on_the_plate(path)
+    assert len(asked) == 2

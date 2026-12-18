@@ -4294,7 +4294,7 @@ class TestInferPrintSettings:
 
         result = infer_print_settings(str(stl), material="PLA")
         assert result.brim_enabled is True
-        assert "brim holds it to the plate" in result.brim_reason.lower()
+        assert "brim helps hold it to the plate" in result.brim_reason.lower()
 
     def test_petg_defaults(self, tmp_path):
         """PETG should have material-specific defaults."""

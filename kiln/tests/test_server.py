@@ -3933,7 +3933,7 @@ class TestCheckOrientation:
 
     _HOLDS = {
         "checked": True, "stable": True, "level": "holds",
-        "recommendation": "It stays put on the plate while it prints.",
+        "recommendation": "It should stay put on the plate while it prints.",
         "suggested_rotation": None, "why_not_checked": "", "tuned_to": "",
     }
 

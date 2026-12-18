@@ -3516,9 +3516,15 @@ def predict_print_failures(
             "type": "cannot_be_judged" if stands.refused else "knocked_over",
             "severity": "high" if severe else "medium",
             "detail": stands.said,
-            "suggestion": "Give it a wider base for its height, or turn it to lie on a longer side",
+            "suggestion": (
+                "Check the file: there is no solid shape in it to print"
+                if stands.refused
+                else "Give it a wider base for its height, or turn it to lie on a longer side"
+            ),
         })
-        risk_score += 15 if severe else 10
+        # A part likely to get knocked over is a high risk on that alone,
+        # and one that may be is never a low one.
+        risk_score += 50 if severe else 25
     elif not stands.checked:
         not_checked.append({"check": "stays_on_plate", "message": stands.said})
 

@@ -6918,7 +6918,13 @@ def _estimate_adhesion_force(
         model_confidence=model_confidence,
         secure_withheld_for=unvouched if withheld else "",
         on_the_plate=on_the_plate,
-        on_the_plate_said=(getattr(stands, "reason", "") or getattr(stands, "said", "")) if stands is not None else "",
+        # Carried for a part at risk and for one not checked.  A part the
+        # answer says stays put carries no sentence: the verdict beside it
+        # may still say it could come off for another reason.
+        on_the_plate_said=(
+            (getattr(stands, "reason", "") or getattr(stands, "said", ""))
+            if stands is not None and getattr(stands, "stays", None) is not True else ""
+        ),
         on_the_plate_checked=bool(stands is not None and stands.checked),
     )
 

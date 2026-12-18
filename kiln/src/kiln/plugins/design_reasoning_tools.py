@@ -112,7 +112,7 @@ class _DesignReasoningToolsPlugin:
             - **cantilever**: unsupported overhanging geometry
             - **sharp_corner**: sharp inside (concave) corners, where cracks start;
               outside edges never count
-            - **insufficient_base**: topple risk from height-to-base ratio
+            - **insufficient_base**: the part may get knocked over while it prints
             - **weak_layer_adhesion**: overhangs in structurally critical areas
 
             Returns risk locations as (x, y, z) coordinates in mm so agents

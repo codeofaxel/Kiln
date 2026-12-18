@@ -20412,7 +20412,7 @@ def predict_print_failure(
     """Predict common 3D printing failure modes from mesh geometry.
 
     Analyzes the mesh for thin walls, long unsupported bridges,
-    severe overhangs, top-heavy geometry, small features, and
+    severe overhangs, a part too tall for what it stands on, small features, and
     non-manifold issues.  Returns a risk score (0-100) and
     per-failure details with fix suggestions.
 

@@ -12,7 +12,8 @@ _GENERAL = {"level": "general", "said": "a general starting point, not tuned to 
 
 HOLDS: dict[str, Any] = {
     "success": True, "where": "on_the_plate", "stays_on_plate": True, "level": "holds",
-    "verdict": "It stays put on the plate while it prints: what it stands on is wide enough for how tall it is.",
+    "verdict": "It should stay put on the plate while it prints: what it stands on is wide enough for how tall it is.",
+    "reason": "It should stay put on the plate while it prints",
     "tuned_to": _GENERAL,
 }
 MAY: dict[str, Any] = {

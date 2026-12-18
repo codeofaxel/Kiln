@@ -148,8 +148,8 @@ def on_the_plate(
 
 #: Answers from Kiln's servers kept for this run of Kiln, so one file asked
 #: about by several doors on the way to one print is sent up once.  Keyed by
-#: the file as it is on disk and everything else asked; only an answer is
-#: kept, never a miss.  An install is one person's, so nothing here is
+#: the file as it is on disk, the plan and everything else asked; only an
+#: answer is kept, never a miss.  An install is one person's, so nothing here is
 #: another account's.
 _KEPT_ANSWERS = 64
 _answers: dict[tuple, OnThePlate] = {}
@@ -169,8 +169,15 @@ def _asked_key(kwargs: dict[str, Any]) -> tuple | None:
         signed_in = str(hash(bearer)) if bearer else ""
     except Exception:  # noqa: BLE001 -- no sign-in to tell answers apart by
         signed_in = ""
+    plan = ""
+    try:
+        from kiln.licensing import get_tier
+
+        plan = str(get_tier().value)
+    except Exception:  # noqa: BLE001 -- an unreadable plan keys as none
+        plan = ""
     return (
-        os.path.abspath(path), stat.st_mtime_ns, stat.st_size, signed_in,
+        os.path.abspath(path), stat.st_mtime_ns, stat.st_size, signed_in, plan,
         kwargs.get("materials", ""), tuple(kwargs.get("printers") or ()), kwargs.get("layer_height_mm", 0.0),
     )
 

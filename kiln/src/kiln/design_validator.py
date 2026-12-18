@@ -226,6 +226,7 @@ def _check_stability(
     *,
     material: str = "",
     printer: str = "",
+    layer_height_mm: float | None = None,
 ) -> DesignValidationCheck:
     """Whether the model stays put on the plate while it prints, as Kiln's
     servers answered it (:func:`kiln._pro_stands_bridge.on_the_plate`).
@@ -237,7 +238,9 @@ def _check_stability(
     """
     from kiln._pro_stands_bridge import on_the_plate
 
-    answer = on_the_plate(file_path, material=material or "", printer=printer or "")
+    answer = on_the_plate(
+        file_path, material=material or "", printer=printer or "", layer_height_mm=layer_height_mm,
+    )
     wanted = "stays put on the plate"
     if answer.checked and answer.stays:
         return DesignValidationCheck(
@@ -469,7 +472,11 @@ def validate_design(
         )
 
     # Stays put on the plate while it prints
-    checks.append(_check_stability(file_path, material=material_name or "", printer=printer_model or ""))
+    checks.append(
+        _check_stability(
+            file_path, material=material_name or "", printer=printer_model or "", layer_height_mm=layer_height,
+        )
+    )
 
     # Bridge length
     bridge_limit = material_limits.get("max_bridge_length_mm")
