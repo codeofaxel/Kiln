@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-18T03:50:10.856172+00:00",
+  "generated": "2026-12-18T05:13:28.141431+00:00",
   "tool_count": 422,
   "categories": {
     "product_generators": {
@@ -21148,9 +21148,9 @@
     },
     {
       "name": "check_assembly_stands",
-      "description": "Judge how an object LIVES and whether it STANDS \u2014 from geometry and the words, with every assumption said out loud.",
+      "description": "Judge how an object LIVES and whether it STANDS \u2014 from geometry and the words, with every assumption said out loud.\n\nFree door, tiered answer \u2014 Free: Warning \u2014 free with an account \u00b7 Pro: Tuned to your printer \u00b7 Business: + Checked on every printer in your fleet at once \u00b7 Enterprise: \u2713.",
       "tier": "free",
-      "access": "free",
+      "access": "free_banded",
       "category": "print_intelligence",
       "parameters": {
         "properties": {
@@ -21287,6 +21287,39 @@
             "default": null,
             "title": "Carried At Mm",
             "description": "Where that load acts, ``[x, y, z]``; default the hook's tip / the pendant's lowest point / the top."
+          },
+          "where": {
+            "default": "in_use",
+            "title": "Where",
+            "type": "string",
+            "description": "``\"in_use\"`` (default) or ``\"on_the_plate\"``."
+          },
+          "printers": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Printers",
+            "description": "For ``on_the_plate``: the printer or printers to answer for.  Each is a name, or ``{\"printer\": name, \"model\": catalog id, \"acceleration_mm_s2\": the printer's own acceleration setting}``."
+          },
+          "layer_height_mm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Layer Height Mm",
+            "description": "For ``on_the_plate``: the layer height the part will print at.  Left out, the layers the part was designed in when its version says, else 0.2 mm."
           }
         },
         "required": [
@@ -21300,6 +21333,13 @@
         "readOnlyHint": true,
         "destructiveHint": false,
         "openWorldHint": false
+      },
+      "band": {
+        "domain": "on_the_plate",
+        "free": "Warning \u2014 free with an account",
+        "pro": "Tuned to your printer",
+        "business": "+ Checked on every printer in your fleet at once",
+        "enterprise": "\u2713"
       },
       "offline": {
         "schema_version": 1,
