@@ -91,6 +91,8 @@ class TestWhatTheAnswerCarries:
         text = json.dumps(answer)
         assert str(home) not in text and "deep" not in text and "Downloads" not in text
         assert set(answer["matches"][0]) == {"choice", "pick", "name", "size_bytes", "changed_at", "picture"}
+        assert found_models._painting.acquire(blocking=False), "the painter was left held"
+        found_models._painting.release()
 
     def test_nothing_found_reads_the_same_whatever_the_reason(self, home):
         _put(home, "Private/phone stand.stl")
@@ -115,6 +117,27 @@ class TestWhatTheAnswerCarries:
         for _ in range(found_models.MOST_SEARCHES_PER_HOUR):
             found_models.find("phone stand", "downloads")
         assert found_models.find("phone stand", "downloads")["code"] == found_models.TOO_MANY_SEARCHES_CODE
+
+
+class TestPictures:
+    def test_a_search_made_while_one_is_painting_goes_out_without_pictures(self, home, monkeypatch):
+        _put(home, "Downloads/phone stand.stl")
+        painted = []
+        monkeypatch.setattr(found_models, "_picture", lambda path, out: painted.append(path) or b"\x89PNG")
+        assert found_models._painting.acquire(blocking=False)
+        try:
+            busy = found_models.find("phone stand", "downloads")
+        finally:
+            found_models._painting.release()
+        assert busy["matches"][0]["picture"] == "none" and painted == []
+        free = found_models.find("phone stand", "downloads")
+        assert free["matches"][0]["picture"] == "attached" and len(painted) == 1
+
+    def test_no_picture_is_made_of_a_very_large_file(self, home, monkeypatch):
+        _put(home, "Downloads/phone stand.stl")
+        monkeypatch.setattr(found_models, "PICTURE_MAX_BYTES", 4)
+        monkeypatch.setattr(found_models, "_picture", lambda path, out: pytest.fail("not painted"))
+        assert found_models.find("phone stand", "downloads")["matches"][0]["picture"] == "none"
 
 
 class TestSendingThePickedOne:

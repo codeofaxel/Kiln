@@ -54,6 +54,8 @@ HANDLE_LIFE_S = 15 * 60
 MOST_SEARCHES_PER_HOUR = 12
 #: How long the pictures of one search may take, all together.
 PICTURES_WAIT_S = 30.0
+#: The largest file a picture is made of.
+PICTURE_MAX_BYTES = 20 * 1024 * 1024
 
 NOTHING_FOUND_CODE = "NOTHING_FOUND"
 NAME_NEEDED_CODE = "NAME_NEEDED"
@@ -81,6 +83,7 @@ class _Found:
 
 
 _lock = threading.Lock()
+_painting = threading.Lock()
 _handles: dict[str, tuple[_Found, float]] = {}
 _searches: deque[float] = deque()
 
@@ -226,6 +229,11 @@ def _picture(path: str, out_dir: str) -> bytes | None:
 def _pictures(found: list[_Found]) -> list[bytes | None]:
     """A picture of each match, made within :data:`PICTURES_WAIT_S` in all."""
     out: list[bytes | None] = [None] * len(found)
+    # One painter at a time: a search that arrives while an earlier one is
+    # still painting goes out without pictures, so searches cannot pile up
+    # work on this computer.
+    if not _painting.acquire(blocking=False):
+        return out
     scratch = tempfile.mkdtemp(prefix="kiln-found-")
     done = threading.Event()
 
@@ -234,11 +242,14 @@ def _pictures(found: list[_Found]) -> list[bytes | None]:
             for n, f in enumerate(found):
                 if done.is_set():
                     return
+                if f.size > PICTURE_MAX_BYTES:
+                    continue
                 sub = os.path.join(scratch, str(n))
                 os.makedirs(sub, exist_ok=True)
                 out[n] = _picture(f.path, sub)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
+            _painting.release()
 
     worker = threading.Thread(target=paint, name="kiln-found-pictures", daemon=True)
     worker.start()
