@@ -894,6 +894,22 @@ def _no_session_crosses_a_test():
 
 
 @pytest.fixture(autouse=True)
+def _no_host_crosses_a_test():
+    """No test may inherit the AI app an earlier test's session named.
+
+    ``kiln.agent_host`` keeps the app driving this process from the first
+    tool call that lands through a session, for the life of the worker, and
+    every version saved afterwards names that app.  It is forgotten before
+    and after every test; a test that opens a session names its own.
+    """
+    from kiln import agent_host
+
+    agent_host.reset_recorded()
+    yield
+    agent_host.reset_recorded()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_plate_record():
     """No test may inherit a plate record an earlier test's start left.
 
