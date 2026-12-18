@@ -10874,8 +10874,8 @@ def start_print(
             Default ``False``.
         nozzle_clog_detect: Enable nozzle clumping / blob detection by
             probing (Bambu only).  Default ``True``.  Set ``False`` to
-            bypass HMS 0300-8014 errors on models that trigger false
-            positives (thin first-layer geometry, certain grip/case models).
+            bypass screen code 0300-8014 when it keeps stopping a print
+            whose nozzle is clean and whose plate sits right.
             Disables the A1/A1-mini eddy-current clump probe (first after
             the layer-3 walls, then once per ~8 g of filament; A1 series only).
             Kiln never turns the probe ON: with the default nothing is sent
