@@ -47,9 +47,9 @@ def absent(monkeypatch, tmp_path):
     monkeypatch.setattr(
         bridge, "_served", lambda key, *, asked_by_user: (None, Miss("signed_out", "KILN_ACCOUNT_NOT_PAIRED")),
     )
-    bridge.forget()
+    bridge._answers.clear()
     yield
-    bridge.forget()
+    bridge._answers.clear()
 
 
 @pytest.fixture
@@ -473,9 +473,9 @@ def fuller_record(monkeypatch):
     monkeypatch.setitem(sys.modules, "kiln_pro", None)
     monkeypatch.setattr(bridge, "_served", served)
     monkeypatch.setattr(bridge, "_keep_on_disk", lambda key, record: None)
-    bridge.forget()
+    bridge._answers.clear()
     yield asked
-    bridge.forget()
+    bridge._answers.clear()
 
 
 class TestThePickedMaterialsFullerRecord:

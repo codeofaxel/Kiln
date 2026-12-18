@@ -40,9 +40,9 @@ def absent(monkeypatch, tmp_path):
     monkeypatch.setattr("kiln.slicer_material._printer_settings", lambda printer_id, catalog_id: None)
     # A ceiling above every preset, so what reaches the file is the preset's own figure.
     monkeypatch.setattr("kiln.slicer_material._limits", lambda printer_id: {"hotend": 999.0, "bed": 999.0})
-    bridge.forget()
+    bridge._answers.clear()
     yield
-    bridge.forget()
+    bridge._answers.clear()
 
 
 def _cube(path: Path) -> str:

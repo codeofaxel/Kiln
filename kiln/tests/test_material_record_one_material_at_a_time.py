@@ -47,9 +47,9 @@ def asks(monkeypatch):
         return served(key, asked_by_user=asked_by_user)
 
     monkeypatch.setattr(bridge, "_served", counted)
-    bridge.forget()
+    bridge._answers.clear()
     yield asked
-    bridge.forget()
+    bridge._answers.clear()
 
 
 # ---------------------------------------------------------------------------

@@ -517,11 +517,6 @@ def temperatures_missing_sentence(
     )
 
 
-def forget() -> None:
-    """Drop every answer kept for the process.  Records kept on disk stay."""
-    _answers.clear()
-
-
 __all__ = [
     "BED_FIELD",
     "BLOCKS",
@@ -537,7 +532,6 @@ __all__ = [
     "MaterialTemperatures",
     "ask",
     "available",
-    "forget",
     "kept",
     "kept_temperatures",
     "listed_temperatures",

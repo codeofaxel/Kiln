@@ -103,7 +103,7 @@ def _servers(monkeypatch, replies: dict[str, Any]) -> list[tuple[str, dict]]:
         return reply(**kwargs) if callable(reply) else reply
 
     monkeypatch.setattr(srv, "_pro_api_call", served)
-    properties.forget()
+    properties._answers.clear()
     return asked
 
 

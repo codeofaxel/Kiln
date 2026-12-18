@@ -2248,11 +2248,11 @@ def _synthetic_material_temperatures(tmp_path_factory):
     _bridge.KEEP_DIR = kept
     _bridge._served = _serve_synthetic_temperatures
     _bridge._local = lambda material: _bridge._NOT_HERE
-    _bridge.forget()
+    _bridge._answers.clear()
     _REAL_MATERIAL_PROPERTIES_DOOR.update(served=original[1], local=original[2])
     yield
     _bridge.KEEP_DIR, _bridge._served, _bridge._local = original
-    _bridge.forget()
+    _bridge._answers.clear()
 
 
 #: The record door as it is outside the tests, for a test that stands in
@@ -2269,9 +2269,9 @@ def real_material_properties_door(monkeypatch):
 
     monkeypatch.setattr(_bridge, "_served", _REAL_MATERIAL_PROPERTIES_DOOR["served"])
     monkeypatch.setattr(_bridge, "_local", _REAL_MATERIAL_PROPERTIES_DOOR["local"])
-    _bridge.forget()
+    _bridge._answers.clear()
     yield
-    _bridge.forget()
+    _bridge._answers.clear()
 
 
 @pytest.fixture
@@ -2284,12 +2284,12 @@ def material_records():
     def name(material_id: str, **figures) -> None:
         held = _TEMPERATURE_OVERRIDES.setdefault(material_id.strip().lower(), {})
         held.update(figures)
-        _bridge.forget()
+        _bridge._answers.clear()
 
-    _bridge.forget()
+    _bridge._answers.clear()
     yield name
     _TEMPERATURE_OVERRIDES.clear()
-    _bridge.forget()
+    _bridge._answers.clear()
 
 
 @pytest.fixture

@@ -47,9 +47,9 @@ def posture(request, monkeypatch, tmp_path):
         monkeypatch.setattr(
             bridge, "_served", lambda key, *, asked_by_user: (None, Miss("signed_out", "KILN_ACCOUNT_NOT_PAIRED")),
         )
-    bridge.forget()
+    bridge._answers.clear()
     yield request.param
-    bridge.forget()
+    bridge._answers.clear()
 
 
 def _cube(path: Path) -> str:

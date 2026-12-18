@@ -155,9 +155,9 @@ def served(monkeypatch, tmp_path):
     monkeypatch.setattr(bridge, "KEEP_DIR", tmp_path / "material_properties")
     monkeypatch.setattr(bridge, "_served", fake)
     monkeypatch.setattr(bridge, "_signed_in", lambda: True)
-    bridge.forget()
+    bridge._answers.clear()
     yield calls, answers
-    bridge.forget()
+    bridge._answers.clear()
 
 
 class TestTheKeptCopy:
@@ -169,14 +169,14 @@ class TestTheKeptCopy:
     def test_a_kept_record_answers_without_asking(self, served):
         calls, _ = served
         bridge.material_temperatures("petg")
-        bridge.forget()
+        bridge._answers.clear()
         assert bridge.material_temperatures("petg").nozzle_range == (111, 222)
         assert calls == ["petg"]
 
     def test_a_kept_record_is_not_read_signed_out(self, served, monkeypatch):
         calls, answers = served
         bridge.material_temperatures("petg")
-        bridge.forget()
+        bridge._answers.clear()
         monkeypatch.setattr(bridge, "_signed_in", lambda: False)
         answers.append({"success": False, "code": "KILN_ACCOUNT_NOT_PAIRED", "error": "Sign in to Kiln."})
         temps = bridge.material_temperatures("petg")
@@ -190,7 +190,7 @@ class TestTheKeptCopy:
         old = json.loads(path.read_text(encoding="utf-8"))
         old["kept_at"] = time.time() - bridge.KEPT_FOR_S - 60
         path.write_text(json.dumps(old), encoding="utf-8")
-        bridge.forget()
+        bridge._answers.clear()
         answers.append({"success": False, "code": "SERVER_UNREACHABLE", "error": "No answer."})
         assert bridge.material_temperatures("petg").missing
         assert calls == ["petg", "petg"]
@@ -198,7 +198,7 @@ class TestTheKeptCopy:
     def test_a_refusal_drops_the_kept_copy(self, served):
         _, answers = served
         bridge.material_temperatures("petg")
-        bridge.forget()
+        bridge._answers.clear()
         old = json.loads((bridge.KEEP_DIR / "petg.json").read_text(encoding="utf-8"))
         old["kept_at"] = time.time() - bridge.KEPT_FOR_S - 60
         (bridge.KEEP_DIR / "petg.json").write_text(json.dumps(old), encoding="utf-8")
@@ -217,7 +217,7 @@ class TestTheKeptCopy:
         monkeypatch.setattr("kiln.runtime_env.is_hosted_multitenant", lambda: True)
         assert bridge.material_temperatures("petg").nozzle_range == (111, 222)
         assert not (bridge.KEEP_DIR / "petg.json").exists()
-        bridge.forget()
+        bridge._answers.clear()
         bridge.material_temperatures("petg")
         assert calls == ["petg", "petg"]
 
@@ -275,11 +275,11 @@ class TestTheFiguresComeFromTheRecordAlone:
 
     def test_a_known_material_without_its_record_is_a_miss(self, monkeypatch):
         monkeypatch.setattr(bridge, "_served", lambda key, *, asked_by_user: (None, Miss("offline", "OFFLINE")))
-        bridge.forget()
+        bridge._answers.clear()
         try:
             temps = bridge.material_temperatures("pla")
         finally:
-            bridge.forget()
+            bridge._answers.clear()
         assert temps.missing and temps.nozzle_range is None and temps.miss.cause == "offline"
 
 
