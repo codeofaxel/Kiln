@@ -13,11 +13,11 @@ import sys
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 
 from kiln import plain_words as _plain_words
 from kiln import run_program
@@ -255,6 +255,10 @@ class PrinterLockedError(PrinterEngagementError):
 
 class FilamentHandlingUnsupported(PrinterError):
     """This backend has no honest way to load, unload, or purge filament."""
+
+
+class FetchCapReached(PrinterError):
+    """A file passed the most a fetch may write."""
 
 
 # ---------------------------------------------------------------------------
@@ -1212,6 +1216,58 @@ class PrinterFile:
             if data.get(key) is None:
                 data.pop(key, None)
         return data
+
+
+@dataclass(frozen=True)
+class FolderEntry:
+    """One entry of a folder on a printer, and the ``where`` that reads it."""
+
+    name: str
+    size_bytes: int | None
+    is_dir: bool
+    where: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable dictionary."""
+        return {"name": self.name, "size_bytes": self.size_bytes, "is_dir": self.is_dir}
+
+
+def where_parts(raw: Any) -> list[str]:
+    """The parts of a path a fetch names, or :class:`PrinterError` for one Kiln does not read."""
+    if not isinstance(raw, str) or "\\" in raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise PrinterError("the place it names on the printer is not a plain path", code="FETCH_PATH_REFUSED")
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if ".." in parts:
+        raise PrinterError("the place it names leads out of its folder", code="FETCH_PATH_REFUSED")
+    return parts
+
+
+def over_cap() -> FetchCapReached:
+    """The failure for a file that passed what a fetch may still write."""
+    return FetchCapReached("the file is larger than what is left of the limit", code="FETCH_CAP_REACHED")
+
+
+def write_capped(chunks: Iterable[bytes], out: BinaryIO, max_bytes: int) -> int:
+    """Write *chunks* to *out*; the bytes written, or :func:`over_cap` past *max_bytes*."""
+    written = 0
+    for chunk in chunks:
+        if not chunk:
+            continue
+        written += len(chunk)
+        if written > max_bytes:
+            raise over_cap()
+        out.write(chunk)
+    return written
+
+
+def head_of(chunks: Iterable[bytes], max_bytes: int) -> bytes:
+    """The first *max_bytes* of *chunks*, read no further."""
+    taken = bytearray()
+    for chunk in chunks:
+        taken.extend(chunk[: max(0, max_bytes - len(taken))])
+        if len(taken) >= max_bytes:
+            break
+    return bytes(taken)
 
 
 @dataclass
@@ -4827,6 +4883,24 @@ class PrinterAdapter(ABC):
         """``(size in bytes, Unix time stamp)`` the printer reports for
         *file_name* without sending it, either part ``None`` when not
         reported; ``None`` when the printer cannot say."""
+        return None
+
+    # -- copying the printer's own files to this computer (read-only) -----
+
+    def list_folder(self, where: dict[str, Any]) -> list[FolderEntry] | None:
+        """The entries of the folder *where* names, or ``None`` when this printer cannot list one."""
+        return None
+
+    def read_small_file(self, where: dict[str, Any], max_bytes: int) -> bytes | None:
+        """At most *max_bytes* from the start of the file *where* names, or ``None`` when this printer cannot."""
+        return None
+
+    def read_status_value(self, where: dict[str, Any]) -> str | None:
+        """The value the printer reports under *where*, as text, or ``None`` when it reports none."""
+        return None
+
+    def fetch_file(self, where: dict[str, Any], out: BinaryIO, max_bytes: int) -> int | None:
+        """Write the file *where* names to *out* and return its size, or ``None`` when this printer cannot."""
         return None
 
     # -- async wrappers (hot-path methods) --------------------------------

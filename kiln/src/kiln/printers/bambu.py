@@ -20,7 +20,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 
 import paho.mqtt.client as mqtt
 
@@ -51,9 +51,11 @@ from kiln.printers.base import (
     STALE_STATE_WARN_AGE,
     CameraHandshake,
     CameraStreamError,
+    FetchCapReached,
     FilamentHandlingUnsupported,
     FilamentOpPlan,
     FilamentOpResult,
+    FolderEntry,
     HomeResult,
     HomingUnsupported,
     JobProgress,
@@ -82,6 +84,8 @@ from kiln.printers.base import (
     is_resume_mode_3mf,
     outcome_printer_name,
     outcome_printer_names,
+    over_cap,
+    where_parts,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.progress_motion import forget_job_start, job_elapsed_seconds
@@ -1232,6 +1236,10 @@ class BambuPort6000Source:
 
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
+
+
+class _EnoughRead(Exception):
+    """Ends a read of the file server once it holds what was asked for."""
 
 
 class _ImplicitFTP_TLS(ftplib.FTP_TLS):
@@ -5769,6 +5777,126 @@ class BambuAdapter(PrinterAdapter):
                 ftp.quit()
             except Exception as exc:
                 logger.debug("Failed to quit FTP session after reading a file's size: %s", exc)
+
+    # ------------------------------------------------------------------
+    # PrinterAdapter -- copying the printer's own files (read-only)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _fetch_path(where: dict[str, Any]) -> str:
+        """The file server path *where* names, made plain."""
+        return "/" + "/".join(where_parts(where.get("path") if isinstance(where, dict) else None))
+
+    @staticmethod
+    def _ftp_done(ftp: ftplib.FTP_TLS) -> None:
+        """End an FTPS session, closing it when the printer does not answer the goodbye."""
+        try:
+            ftp.quit()
+        except Exception:  # noqa: BLE001
+            with contextlib.suppress(Exception):
+                ftp.close()
+
+    @staticmethod
+    def _fetch_failed(what: str, exc: Exception) -> PrinterError:
+        """The failure for a read of the file server that did not come through."""
+        if isinstance(exc, ftplib.error_perm) and str(exc)[:3] == "550":
+            return PrinterError(f"Kiln couldn't {what}: the printer has nothing at that place.", cause=exc)
+        why = _plain_words.said(exc).strip().rstrip(".")
+        return PrinterError(f"Kiln couldn't {what}: {why}.", cause=exc)
+
+    def list_folder(self, where: dict[str, Any]) -> list[FolderEntry] | None:
+        """The entries of a folder on the file server, over MLSD, LIST or NLST."""
+        folder = self._fetch_path(where)
+        ftp = self._ftp_connect()
+        try:
+            return self._folder_entries(ftp, folder)
+        except Exception as exc:
+            raise self._fetch_failed("list that folder on the printer", exc) from exc
+        finally:
+            self._ftp_done(ftp)
+
+    @staticmethod
+    def _folder_entries(ftp: ftplib.FTP_TLS, folder: str) -> list[FolderEntry]:
+        """What *folder* holds: MLSD first, then LIST, then NLST."""
+
+        def entry(name: str, size: int | None, is_dir: bool) -> FolderEntry:
+            return FolderEntry(name, size, is_dir, {"path": posixpath.join(folder, name)})
+
+        try:
+            found = []
+            for name, facts in ftp.mlsd(folder):
+                kind = str(facts.get("type") or "").lower()
+                if name in (".", "..") or kind in ("cdir", "pdir"):
+                    continue
+                size = str(facts.get("size") or "")
+                found.append(entry(name, int(size) if size.isdigit() else None, kind == "dir"))
+            return found
+        except ftplib.error_perm as exc:
+            if str(exc)[:3] not in ("500", "502"):
+                raise
+        lines: list[str] = []
+        try:
+            ftp.retrlines(f"LIST {folder}", lines.append)
+        except ftplib.error_perm:
+            names = [posixpath.basename(n.rstrip("/")) for n in ftp.nlst(folder)]
+            return [entry(n, None, False) for n in names if n not in ("", ".", "..")]
+        found = []
+        for line in lines:
+            parts = line.split(None, 8)
+            if len(parts) < 9 or parts[8] in (".", ".."):
+                continue
+            found.append(entry(parts[8], int(parts[4]) if parts[4].isdigit() else None, line.startswith("d")))
+        return found
+
+    def read_small_file(self, where: dict[str, Any], max_bytes: int) -> bytes | None:
+        """The first *max_bytes* of a file on the file server, over RETR."""
+        path = self._fetch_path(where)
+        taken = bytearray()
+
+        def take(chunk: bytes) -> None:
+            taken.extend(chunk[: max(0, max_bytes - len(taken))])
+            if len(taken) >= max_bytes:
+                raise _EnoughRead
+
+        ftp = self._ftp_connect()
+        try:
+            ftp.retrbinary(f"RETR {path}", take)
+        except _EnoughRead:
+            pass
+        except Exception as exc:
+            raise self._fetch_failed("read that file on the printer", exc) from exc
+        finally:
+            self._ftp_done(ftp)
+        return bytes(taken)
+
+    def fetch_file(self, where: dict[str, Any], out: BinaryIO, max_bytes: int) -> int | None:
+        """Write a file on the file server to *out*, over SIZE and RETR."""
+        path = self._fetch_path(where)
+        written = 0
+
+        def write(chunk: bytes) -> None:
+            nonlocal written
+            written += len(chunk)
+            if written > max_bytes:
+                raise over_cap()
+            out.write(chunk)
+
+        ftp = self._ftp_connect()
+        try:
+            known: int | None = None
+            with contextlib.suppress(Exception):
+                ftp.voidcmd("TYPE I")
+                known = ftp.size(path)
+            if isinstance(known, int) and known > max_bytes:
+                raise over_cap()
+            ftp.retrbinary(f"RETR {path}", write)
+        except FetchCapReached:
+            raise
+        except Exception as exc:
+            raise self._fetch_failed("copy that file from the printer", exc) from exc
+        finally:
+            self._ftp_done(ftp)
+        return written
 
     def delete_file(self, file_path: str) -> bool:
         """Delete a file from the printer's storage via FTPS."""
