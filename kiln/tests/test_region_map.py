@@ -325,7 +325,7 @@ class TestSelfIdentification:
         plain = str(tmp_path / "plain.png")
         render_colored_mesh(
             shaded, output_path=plain, width=400, height=400,
-            background=(240, 240, 236), shading="matte", background_gradient=False,
+            background=(240, 240, 240), shading="matte", background_gradient=False,
         )
         with Image.open(plain) as img:
             assert _count_of(img.convert("RGB"), _CALLOUT_FILL) < 20
@@ -483,7 +483,7 @@ class TestBrandRail:
         assert "bracket_v3.stl" in drawn
         assert "kiln3d.com" in drawn
 
-    def test_the_rail_is_kilns_warm_top_bar(
+    def test_the_rail_is_kilns_top_bar(
         self, banded: tuple[list[tuple], list[int]], tmp_path: Path
     ) -> None:
         from PIL import Image
@@ -492,8 +492,8 @@ class TestBrandRail:
         out = str(tmp_path / "map.png")
         render_region_map(tris, regions, output_path=out, width=700, height=560)
         with Image.open(out).convert("RGB") as img:
-            # The web app's top bar surface, #141110.
-            assert img.getpixel((4, 4)) == (20, 17, 16)
+            # The web app's top bar surface, #121212.
+            assert img.getpixel((4, 4)) == (18, 18, 18)
 
     def test_the_mark_is_drawn_smooth(
         self, banded: tuple[list[tuple], list[int]], tmp_path: Path

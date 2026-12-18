@@ -20,7 +20,7 @@ applies is deliberately un-product-like:
 
 * matte, quantized shading with no rim or highlight (:mod:`kiln.colored_renderer`
   ``shading="matte"``),
-* a flat field in Kiln's warm black with no background gradient, so nothing implies a
+* a flat field in Kiln's black with no background gradient, so nothing implies a
   ground plane or a print bed,
 * a muted drafting palette no one would mistake for a spool of filament,
 * header and footer strips that say what the colors mean, burned into
@@ -81,28 +81,28 @@ _FOOTER_DISCLAIMER = (
 _DEFAULT_TITLE = "REGION MAP"
 
 # ---------------------------------------------------------------------------
-# Document palette — a diagram in Kiln's warm blacks, not a studio
+# Document palette — a diagram in Kiln's blacks, not a studio
 # ---------------------------------------------------------------------------
 
-#: The sheet is the web app's page (#0B0908): flat, with no gradient and no
+#: The sheet is the web app's page (#090909): flat, with no gradient and no
 #: print bed, so nothing implies a ground plane.  Everything on it is ink
-#: from the same palette: warm white (#F4F2EF), its quiet line (#97918A).
-_PAPER = (11, 9, 8)
-_INK = (244, 242, 239)
-_INK_QUIET = (151, 145, 138)
+#: from the same palette: white (#F2F2F2), its quiet line (#929292).
+_PAPER = (9, 9, 9)
+_INK = (242, 242, 242)
+_INK_QUIET = (146, 146, 146)
 #: The dark of a number set on a light mark (a callout, a swatch).
-_INK_ON_LIGHT = (11, 9, 8)
+_INK_ON_LIGHT = (9, 9, 9)
 
-#: The brand rail, in Kiln's warm blacks: the top bar's surface (#141110),
-#: its hairline (#2E2A27), its text (#F4F2EF) and its quiet line (#97918A),
+#: The brand rail, in Kiln's blacks: the top bar's surface (#121212),
+#: its hairline (#2B2B2B), its text (#F2F2F2) and its quiet line (#929292),
 #: the values the web app's top bar and the inline stage's ``#brand`` rail
 #: draw with, so a region map and the 3D panel it was cut from share one
 #: header.  Copied by value because a PNG cannot import a stylesheet; if the
 #: rail changes, this changes with it.
-_HEADER_BG = (20, 17, 16)
-_HEADER_FG = (244, 242, 239)
-_HEADER_SUB = (151, 145, 138)
-_HEADER_RULE = (46, 42, 39)
+_HEADER_BG = (18, 18, 18)
+_HEADER_FG = (242, 242, 242)
+_HEADER_SUB = (146, 146, 146)
+_HEADER_RULE = (43, 43, 43)
 #: Brand orange — the ember line in the mark and the I in the wordmark.
 #: The signature, not the chrome: nothing else on the sheet is this color.
 _EMBER = (255, 107, 43)
@@ -127,9 +127,9 @@ _WORDMARK_GAP = 10
 _FOOTER_H = 38
 _LEGEND_W = 244
 
-#: Callout disc fill: the warm white, so the disc is findable as its own
+#: Callout disc fill: the white, so the disc is findable as its own
 #: mark on any region and on the sheet.
-_CALLOUT_FILL = (244, 242, 239)
+_CALLOUT_FILL = (242, 242, 242)
 
 #: A region smaller than this many rendered pixels gets no callout disc —
 #: a number floating on a three-pixel sliver identifies nothing and
