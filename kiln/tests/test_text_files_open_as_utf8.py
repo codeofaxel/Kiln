@@ -38,7 +38,10 @@ A scan that reads the member name in ``zf.open("3D/3dmodel.model")`` as
 a text mode asks for an encoding, and the line that answers it makes
 every STEP conversion with a 3MF already at its output name raise
 ``TypeError``.  A zip member is recognized by its receiver, so the scan
-neither asks for that encoding nor lets one through.
+neither asks for that encoding nor lets one through.  A package's
+metadata read (``importlib.metadata`` ``Distribution.read_text``) is held
+the same way: it decodes UTF-8 itself on every system and raises
+``TypeError`` on an ``encoding``.
 """
 
 from __future__ import annotations
@@ -72,13 +75,28 @@ _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 #: every untrusted archive read goes through (``kiln.untrusted_zip``).
 _ZIPFILE_MAKERS = frozenset({"ZipFile", "UntrustedZipFile", "open_untrusted_zip"})
 
+#: Calls that hand back an installed package's metadata
+#: (``importlib.metadata.distribution``).  Its ``read_text`` takes a file
+#: name and no ``encoding``, and decodes UTF-8 itself on every system.
+_DISTRIBUTION_MAKERS = frozenset({"distribution"})
 
-def _is_zipfile(node: ast.AST) -> bool:
-    """``ZipFile(...)``, ``zipfile.ZipFile(...)``, or a guarded open."""
+
+def _made_by(node: ast.AST, makers: frozenset[str]) -> bool:
+    """Whether *node* calls one of *makers*, by its plain or dotted name."""
     if not isinstance(node, ast.Call):
         return False
     func = node.func
-    return (func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)) in _ZIPFILE_MAKERS
+    return (func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)) in makers
+
+
+def _is_zipfile(node: ast.AST) -> bool:
+    """``ZipFile(...)``, ``zipfile.ZipFile(...)``, or a guarded open."""
+    return _made_by(node, _ZIPFILE_MAKERS)
+
+
+def _is_distribution(node: ast.AST) -> bool:
+    """``distribution(...)`` or ``metadata.distribution(...)``."""
+    return _made_by(node, _DISTRIBUTION_MAKERS)
 
 
 def _own_nodes(scope: ast.AST):
@@ -89,33 +107,37 @@ def _own_nodes(scope: ast.AST):
             yield from _own_nodes(child)
 
 
-def _zipfile_names(scope: ast.AST) -> set[str]:
-    """Names *scope* binds to a ``ZipFile``: ``with ZipFile(...) as zf``,
-    ``zf = ZipFile(...)``, or a parameter annotated ``ZipFile``."""
+def _bound_names(scope: ast.AST, made, annotation: str) -> set[str]:
+    """Names *scope* binds to what *made* recognizes: ``with x(...) as n``,
+    ``n = x(...)``, or a name or parameter annotated *annotation*."""
     names: set[str] = set()
     for node in _own_nodes(scope):
-        if isinstance(node, ast.withitem) and _is_zipfile(node.context_expr):
+        if isinstance(node, ast.withitem) and made(node.context_expr):
             if isinstance(node.optional_vars, ast.Name):
                 names.add(node.optional_vars.id)
-        elif isinstance(node, ast.Assign) and _is_zipfile(node.value):
+        elif isinstance(node, ast.Assign) and made(node.value):
             names.update(t.id for t in node.targets if isinstance(t, ast.Name))
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            if _is_zipfile(node.value) or "ZipFile" in ast.unparse(node.annotation):
+            if made(node.value) or annotation in ast.unparse(node.annotation):
                 names.add(node.target.id)
-        elif isinstance(node, ast.arg) and node.annotation is not None and "ZipFile" in ast.unparse(node.annotation):
+        elif isinstance(node, ast.arg) and node.annotation is not None and annotation in ast.unparse(node.annotation):
             names.add(node.arg)
     return names
 
 
-def _scoped_calls(scope: ast.AST, inherited: frozenset[str] = frozenset()):
-    """``(call, zip_names)`` for every call, with the ``ZipFile`` names in
-    scope where it is made (a nested function sees its parents' names)."""
-    names = inherited | _zipfile_names(scope)
+def _scoped_calls(
+    scope: ast.AST, inherited: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset()),
+):
+    """``(call, zip_names, metadata_names)`` for every call, with the names
+    in scope where it is made bound to a ``ZipFile`` and to a package's
+    metadata (a nested function sees its parents' names)."""
+    zips = inherited[0] | _bound_names(scope, _is_zipfile, "ZipFile")
+    metas = inherited[1] | _bound_names(scope, _is_distribution, "Distribution")
     for node in _own_nodes(scope):
         if isinstance(node, ast.Call):
-            yield node, names
+            yield node, zips, metas
         elif isinstance(node, _FUNCTIONS):
-            yield from _scoped_calls(node, names)
+            yield from _scoped_calls(node, (zips, metas))
 
 
 def _is_zip_member_open(node: ast.Call, zip_names: frozenset[str]) -> bool:
@@ -125,6 +147,17 @@ def _is_zip_member_open(node: ast.Call, zip_names: frozenset[str]) -> bool:
     if not (isinstance(func, ast.Attribute) and func.attr == "open"):
         return False
     return _is_zipfile(func.value) or (isinstance(func.value, ast.Name) and func.value.id in zip_names)
+
+
+def _is_metadata_read(node: ast.Call, metadata_names: frozenset[str]) -> bool:
+    """``dist.read_text(name)`` on a package's metadata: it decodes UTF-8
+    itself and has no ``encoding`` parameter."""
+    func = node.func
+    if not (isinstance(func, ast.Attribute) and func.attr == "read_text"):
+        return False
+    return _is_distribution(func.value) or (
+        isinstance(func.value, ast.Name) and func.value.id in metadata_names
+    )
 
 
 def _opener_name(func: ast.expr) -> str | None:
@@ -177,9 +210,9 @@ def _unencoded_text_opens(path: Path) -> list[tuple[int, str]]:
     if tree is None:
         return []
     found: list[tuple[int, str]] = []
-    for node, zip_names in _scoped_calls(tree):
+    for node, zip_names, metadata_names in _scoped_calls(tree):
         name = _opener_name(node.func)
-        if name is None or _is_zip_member_open(node, zip_names):
+        if name is None or _is_zip_member_open(node, zip_names) or _is_metadata_read(node, metadata_names):
             continue
         keywords = {kw.arg for kw in node.keywords}
         if "encoding" in keywords or None in keywords:
@@ -195,17 +228,20 @@ def _unencoded_text_opens(path: Path) -> list[tuple[int, str]]:
 
 def _encodings_nothing_takes(path: Path) -> list[tuple[int, str]]:
     """``(line, source)`` for every ``encoding=`` in *path* on a call that
-    cannot take one: a ``ZipFile`` member open (``TypeError``) or a
-    binary-mode open (``ValueError``)."""
+    cannot take one: a ``ZipFile`` member open or a package metadata read
+    (``TypeError``), or a binary-mode open (``ValueError``)."""
     src, tree = _parse(path)
     if tree is None:
         return []
     found: list[tuple[int, str]] = []
-    for node, zip_names in _scoped_calls(tree):
+    for node, zip_names, metadata_names in _scoped_calls(tree):
         if not any(kw.arg == "encoding" for kw in node.keywords):
             continue
         if _is_zip_member_open(node, zip_names):
             found.append(_site(src, node, "open"))
+            continue
+        if _is_metadata_read(node, metadata_names):
+            found.append(_site(src, node, "read_text"))
             continue
         name = _opener_name(node.func)
         if name is None:
@@ -300,7 +336,8 @@ def test_no_call_is_handed_an_encoding_it_cannot_take() -> None:
     findings = scan_package_for_misplaced_encodings(PACKAGE)
     assert not findings, (
         f"{len(findings)} call(s) pass an encoding they cannot take -- a ZipFile member is "
-        "bytes (decode what you read), and a binary-mode open takes no encoding:\n  " + "\n  ".join(findings)
+        "bytes (decode what you read), a package's metadata reads UTF-8 itself, and a "
+        "binary-mode open takes no encoding:\n  " + "\n  ".join(findings)
     )
 
 
@@ -359,6 +396,35 @@ def test_a_zip_member_is_bytes_and_takes_no_encoding(tmp_path: Path) -> None:
     assert any("3D/3dmodel.model" in f for f in misplaced)
     # The member name is not a text mode: nothing asks for an encoding there.
     assert scan_package(pkg) == [], scan_package(pkg)
+
+
+def test_package_metadata_reads_utf8_itself_and_takes_no_encoding(tmp_path: Path) -> None:
+    """A package metadata read is not asked for an encoding and is refused
+    one, while a file read beside it still is asked."""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "meta.py").write_text(
+        textwrap.dedent(
+            """
+            from importlib import metadata
+            from pathlib import Path
+            def named(p):
+                dist = metadata.distribution("kiln3d")
+                dist.read_text("direct_url.json")
+                metadata.distribution("kiln3d").read_text("RECORD")
+                Path(p).read_text()
+            def handed(dist: metadata.Distribution):
+                return dist.read_text("RECORD", encoding="utf-8")
+            def chained():
+                return metadata.distribution("kiln3d").read_text("METADATA", encoding="utf-8")
+            """
+        ),
+        encoding="utf-8",
+    )
+    unencoded = scan_package(pkg)
+    assert len(unencoded) == 1 and "Path(p).read_text()" in unencoded[0], unencoded
+    misplaced = scan_package_for_misplaced_encodings(pkg)
+    assert len(misplaced) == 2 and all("encoding" in f for f in misplaced), misplaced
 
 
 # ---------------------------------------------------------------------------
