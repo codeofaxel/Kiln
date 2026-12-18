@@ -845,3 +845,15 @@ class TestNames:
     ])
     def test_a_name_from_outside_becomes_one_plain_file_name(self, raw, expected):
         assert pft.safe_name(raw, "fallback") == expected
+
+
+def test_a_rule_that_took_nothing_out_is_said_so(tmp_path):
+    """A rule that matched no line says so in words beside its zero count, and
+    asks the person to look through the file: the copy is never described as
+    cleaned without a line that changed."""
+    copy = tmp_path / "c.txt"
+    copy.write_text("keep=1\nother=2\n")
+    report = pft.scrub_copy(copy, [{"after": "never-there=", "about": "Stand-in detail"}])
+    assert report["scrubbed"] == [{"about": "Stand-in detail", "lines_changed": 0}]
+    assert any("Stand-in detail" in note and "took nothing out" in note for note in report["scrub_notes"])
+    assert copy.read_text() == "keep=1\nother=2\n"

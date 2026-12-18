@@ -496,6 +496,13 @@ def scrub_copy(path: Path, rules: list[dict[str, Any]]) -> dict[str, Any]:
             rewritten.unlink()
     if long_lines:
         notes.append(f"{long_lines} line(s) longer than {MAX_SCRUB_LINE_BYTES // 1024} KB were left as they are")
+    # A rule that changed nothing is said as such: no line matched, so nothing
+    # was taken out, and the person checks the file themselves.
+    notes.extend(
+        f"{r[1]}: no line matched, so Kiln took nothing out; look through this file before you send it"
+        for r in usable
+        if r[2] == 0
+    )
     return {"scrubbed": [{"about": r[1], "lines_changed": r[2]} for r in usable], "scrub_notes": notes}
 
 
