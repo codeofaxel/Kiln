@@ -27649,6 +27649,9 @@ def decorate_surface(
     # models must never share a folder.
     work_dir = tempfile.mkdtemp(prefix="carve_", dir=kiln_output_dir("kiln_decorate_surface"))
     warnings: list[str] = []
+    # The note that planned words come out small, dropped again when Kiln's
+    # servers size the words to the face.
+    fit_note = ""
     done: list[str] = []
     style_said: list[str] = []
     # Which colors the mark and the part print in, and how (Kiln's servers).
@@ -28140,7 +28143,8 @@ def decorate_surface(
             except Exception:  # noqa: BLE001 -- unread: carved as a photo is
                 flat_mark = image_style in ("stencil", "logo")
         colors_named = bool(mark_color.strip() or part_color.strip() or word_colors.strip())
-        if flat_mark and (not style_named or colors_named or printed_by != "auto"):
+        sent_for_style = flat_mark and (not style_named or colors_named or printed_by != "auto")
+        if sent_for_style:
             # Kiln's servers pick the style for what the part is for and the
             # colors for how it will really be printed.  Here, with kiln-pro
             # in the process, that is this call; anywhere else the servers
@@ -28526,12 +28530,13 @@ def decorate_surface(
                     # the FDM legibility floor.
                     projected_font = 48.0 * allowed_w / t_w
                     if projected_font < _FDM_TEXT_LEGIBILITY_FLOOR_MM:
-                        warnings.append(
+                        fit_note = (
                             f"Fitted text is ~{projected_font:.1f}mm tall — "
                             f"below the {_FDM_TEXT_LEGIBILITY_FLOOR_MM:.0f}mm "
                             "FDM legibility floor. Shorter text or a larger "
                             "face will read better."
                         )
+                        warnings.append(fit_note)
                 except TextMeasureError:
                     # No probe available (OpenSCAD missing): target the
                     # usable span conservatively — a round face gets the
@@ -28650,6 +28655,8 @@ def decorate_surface(
                 # The servers checked this place on the part themselves, so
                 # the carve's own notes about its fit are not repeated.
                 scad_result.pop("warnings", None)
+                if fit_note in warnings:
+                    warnings.remove(fit_note)
         if not_where_planned is not None and not scad_result:
             raise not_where_planned
         if ctype == "text":
@@ -28693,6 +28700,25 @@ def decorate_surface(
                 except Exception:  # noqa: BLE001 -- the first fit stands
                     logger.debug("decorate_surface: the narrow font was not tried", exc_info=True)
             tall = _tall(scad_result)
+            nobody_placed = not (offset_x_mm or offset_y_mm or placement != "center" or size_named)
+            if 0 < tall < _floor and nobody_placed and not sent_for_style and not _servers_add.words_sized_here():
+                # Words too small to read are sized to their face on Kiln's
+                # servers: they run this call whole (unless it was already
+                # sent there for its style).  A miss carves here.
+                served, served_miss = _servers_add.on_servers(asked)
+                if served is not None:
+                    _refund_decoration_quota(quota_consumed)
+                    return served
+                from kiln import served_public as _served_public
+                from kiln.served_answer import sentence as _miss_sentence
+
+                if _served_public.first_this_session(f"decorate_surface:small_words:{served_miss.cause}"):
+                    warnings.append(_miss_sentence(
+                        served_miss, feature="servers",
+                        on_the_line="Kiln sizes words to fit a narrow face, on its servers",
+                        cannot="size these words to this face",
+                        wont=f"carved them on this computer {tall:g} mm tall, which may be too small to read",
+                    ))
             if tall > 0 and not size_named:
                 lettering = f"The words are {tall:g} mm tall, in {text_font.label}"
                 if text_font is not plain_font:
