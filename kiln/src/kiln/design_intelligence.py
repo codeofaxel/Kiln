@@ -325,10 +325,10 @@ _UPGRADE_HINT_POST_PROCESSING = _UPGRADE_HINT_TEMPLATES["post_processing"].forma
 _UPGRADE_HINT_ENVIRONMENT = _UPGRADE_HINT_TEMPLATES["environment_compatibility"].format(
     product=_DEFAULT_UPGRADE_PRODUCT
 )
-# Free-tier bonding nudge: shown when a recommended material carries the
-# public common-knowledge `hard_to_bond` floor flag but no overlay depth (so no
-# precise verdict).  States the risk and points at the paid fix without
-# telling the user to abandon gluing.  `{name}` = material display name;
+# Free-tier bonding nudge: shown when a recommended material's record carries
+# the `hard_to_bond` flag but no overlay depth (so no precise verdict).
+# States the risk and points at the paid fix without telling the user to
+# abandon gluing.  `{name}` = material display name;
 # `{product}` resolves against the materials overlay kind.
 _BONDING_FLOOR_WARNING = "{name} bonds poorly with common glues."
 _BONDING_FLOOR_NUDGE = (
@@ -468,9 +468,9 @@ class MaterialProfile:
         * **Pro** (the overlay grades the material's bonding): a precise
           caveat for a material it grades hard to bond, with the overlay's
           how-to note; ``recommend_adhesive`` gives the per-adhesive detail.
-        * **Free** (only the public common-knowledge ``hard_to_bond`` floor
-          flag, no precise verdict): a generic nudge that states the risk
-          and points at the paid fix.
+        * **Free** (only the record's ``hard_to_bond`` flag, no precise
+          verdict): a generic nudge that states the risk and points at the
+          paid fix.
 
         Returns ``""`` for an easy material or one with no ``bonding`` block.
         """
@@ -588,7 +588,6 @@ class SkinContactFloor:
     material_id: str
     display_name: str
     concern_level: str = ""
-    concern_basis: str = ""
     honesty_note: str = ""
     named_hazards: list[str] = field(default_factory=list)
     refer_to_medical: str = ""
@@ -934,7 +933,6 @@ class _DesignKnowledgeBase:
             ("materials.json", "_materials"),
             ("design_templates.json", "_templates"),
             ("functional_requirements.json", "_requirements"),
-            ("load_tables.json", "_load_tables"),
             ("printer_profiles.json", "_printers"),
             ("material_troubleshooting.json", "_troubleshooting"),
             ("printer_material_compatibility.json", "_printer_compatibility"),
@@ -1190,7 +1188,6 @@ def get_skin_contact_floor(material_id: str) -> SkinContactFloor | None:
             material_id=as_id,
             display_name=rec.get("display_name") or as_id,
             concern_level=rec.get("concern_level") or "",
-            concern_basis=rec.get("concern_basis") or "",
             honesty_note=floor.get("honesty_note") or "",
             named_hazards=list(floor.get("named_hazards") or []),
             refer_to_medical=floor.get("refer_to_medical") or "",
@@ -2013,13 +2010,11 @@ def _check_filament_printer_compat(
 
 
 def load_table_materials() -> list[str]:
-    """Every material the load lookup can answer for, strength or deflection.
-
-    Derived from the table so it can never drift from reality — a hardcoded
-    list here told users only five materials were available long after the
-    table carried thirty-five.
-    """
-    return sorted(k for k in _get_kb().load_tables if not k.startswith("_"))
+    """Every material the load lookup can be asked about: the public
+    material roster (``materials.json``), read so it cannot drift from it."""
+    kb = _get_kb()
+    kb._load()
+    return sorted(k for k in kb._materials if not k.startswith("_"))
 
 
 # Map a printer_id prefix to its manufacturer for intel-derived profiles.

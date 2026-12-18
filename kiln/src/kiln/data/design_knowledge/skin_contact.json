@@ -46,7 +46,6 @@
    "display_name": "this material",
    "base_state": "no_evidence_untested",
    "concern_level": "untested",
-   "concern_basis": "no skin-contact record for this material — untested, which is not the same as low-risk",
    "safety_floor": {
     "honesty_note": "Kiln has no skin-contact record for this material. That is not a clearance: it means nobody has characterised it for wear against skin, and no 3D-printed part is skin-safe, hypoallergenic, or biocompatible in any case. Treat prolonged wear as unevaluated, and prefer a material Kiln does characterise for anything worn all day.",
     "named_hazards": [
@@ -62,7 +61,6 @@
   "display_name": "PLA",
   "base_state": "no_evidence_untested",
   "concern_level": "untested",
-  "concern_basis": "benign base polymer; risk is the undisclosed colorant/additive load",
   "safety_floor": {
    "honesty_note": "No 3D-printed PLA part is tested or certified skin-safe. PLA's benign reputation belongs to characterized medical-grade base polymer, not to a colored consumer spool.",
    "named_hazards": [
@@ -76,7 +74,6 @@
   "display_name": "PLA+ (impact-modified PLA)",
   "base_state": "no_evidence_untested",
   "concern_level": "untested",
-  "concern_basis": "as PLA plus undisclosed impact modifiers",
   "safety_floor": {
    "honesty_note": "'PLA+' is a marketing term for PLA with proprietary, undisclosed impact modifiers; it is LESS characterized for skin than neat PLA, not safer.",
    "named_hazards": [
@@ -89,7 +86,6 @@
   "display_name": "Silk / matte PLA (effect PLA)",
   "base_state": "no_evidence_untested",
   "concern_level": "untested",
-  "concern_basis": "as PLA plus undisclosed effect additives",
   "safety_floor": {
    "honesty_note": "Effect PLA adds undisclosed gloss or matting additives on top of the color; it is the least-characterized PLA for skin contact.",
    "named_hazards": [
@@ -102,7 +98,6 @@
   "display_name": "PETG / PET / copolyester",
   "base_state": "no_evidence_untested",
   "concern_level": "untested",
-  "concern_basis": "benign base with food-contact heritage; colorant load undisclosed",
   "safety_floor": {
    "honesty_note": "PETG's food-contact heritage is a good sign but is NOT a skin-safety certification; 'safe for a food container' is a different test from 'safe to wear on skin'.",
    "named_hazards": [
@@ -116,7 +111,6 @@
   "display_name": "ABS",
   "base_state": "chemistry_of_concern",
   "concern_level": "high",
-  "concern_basis": "styrene (IARC Group 2A) + acrylonitrile (IARC Group 1 human carcinogen)",
   "safety_floor": {
    "honesty_note": "ABS contains two monomers of toxicological concern (styrene, acrylonitrile) and is not tested for skin contact; it is not recommended for worn items.",
    "named_hazards": [
@@ -131,7 +125,6 @@
   "display_name": "ASA",
   "base_state": "chemistry_of_concern",
   "concern_level": "high",
-  "concern_basis": "styrene (IARC Group 2A) + acrylonitrile (IARC Group 1 human carcinogen)",
   "safety_floor": {
    "honesty_note": "ASA replaces ABS's butadiene rubber with an acrylic-ester rubber for UV stability but retains the same two monomers of concern; its weather resistance does not improve its skin profile.",
    "named_hazards": [
@@ -145,7 +138,6 @@
   "display_name": "Polycarbonate (PC)",
   "base_state": "chemistry_of_concern",
   "concern_level": "high",
-  "concern_basis": "BPA — endocrine disruptor, skin-absorbed, releases under heat/sweat",
   "safety_floor": {
    "honesty_note": "Polycarbonate is made from BPA, which leaches out with heat and sweat and is absorbed through skin; consumer PC spools are regular BPA-based (not BPA-free / medical) grades and are untested for skin.",
    "named_hazards": [
@@ -159,7 +151,6 @@
   "display_name": "Nylon / PA6",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "residual caprolactam is a skin/eye/respiratory irritant; hygroscopic",
   "safety_floor": {
    "honesty_note": "Nylon-6 is built from caprolactam, a classified skin/eye/respiratory irritant, and is strongly hygroscopic, so a worn part soaks up sweat and can leach residuals; no printed nylon is tested for skin.",
    "named_hazards": [
@@ -173,7 +164,6 @@
   "display_name": "Nylon / PA12",
   "base_state": "no_evidence_untested",
   "concern_level": "untested",
-  "concern_basis": "milder nylon; untested for skin",
   "safety_floor": {
    "honesty_note": "PA12 is a chemically milder nylon than PA6 (laurolactam-based, lower moisture uptake) but no printed PA12 part is tested for skin contact.",
    "named_hazards": [
@@ -187,7 +177,6 @@
   "display_name": "TPU / TPE (flexible)",
   "base_state": "no_evidence_untested",
   "concern_level": "untested",
-  "concern_basis": "top wearable material; undisclosed plasticizer system, untested for skin",
   "safety_floor": {
    "honesty_note": "TPU is the top wearable material (bands, grips, earbud tips), which is exactly why the caution line is held hardest here: consumer TPU has no finished-part skin data and an undisclosed plasticizer system. 'Watch bands are made of TPU' is true — of CERTIFIED skin-contact TPU compounds, not an uncertified consumer spool.",
    "named_hazards": [
@@ -201,7 +190,6 @@
   "display_name": "Carbon-/glass-fiber-filled (PA-CF, PETG-CF, PLA-CF, PA-GF)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "mechanical: exposed fiber ends cause skin irritation / micro-splinters",
   "safety_floor": {
    "honesty_note": "Fiber-filled filaments add a MECHANICAL hazard unfilled polymers do not: chopped carbon or glass fiber ends protrude at every cut, abraded, worn, or porous surface and act like fiberglass against skin, independent of chemistry.",
    "named_hazards": [
@@ -215,7 +203,6 @@
   "display_name": "Wood-fill composite",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "particulate/microbe harboring; wood dust is an inhalation carcinogen",
   "safety_floor": {
    "honesty_note": "Wood-look filament is a PLA-type matrix loaded with real wood particles; worn on skin it soaks up sweat and can harbor microbes, and sanding it makes wood dust (IARC Group 1).",
    "named_hazards": [
@@ -229,7 +216,6 @@
   "display_name": "Metal-fill composite (bronze/copper/steel/aluminum)",
   "base_state": "chemistry_of_concern",
   "concern_level": "high",
-  "concern_basis": "nickel (leading contact allergen) + heavy-metal particulate release",
   "safety_floor": {
    "honesty_note": "Metal-look filament contains real metal powder that can release nickel and other metals into sweaty skin; nickel is the leading contact allergen and there is a legal release limit for worn items.",
    "named_hazards": [
@@ -243,7 +229,6 @@
   "display_name": "Polypropylene (PP)",
   "base_state": "no_evidence_untested",
   "concern_level": "untested",
-  "concern_basis": "lowest base-chemistry concern; colorant/additive load undisclosed",
   "safety_floor": {
    "honesty_note": "Raw PP has among the lowest base-chemistry concern of consumer plastics and a real olefin food-contact heritage, but food-contact clearance is NOT skin certification and the printed part's additives/porosity remain untested for skin.",
    "named_hazards": [
@@ -257,7 +242,6 @@
   "display_name": "PVA (water-soluble support)",
   "base_state": "wrong_material",
   "concern_level": "not_applicable",
-  "concern_basis": "wrong material — dissolves in sweat",
   "safety_floor": {
    "honesty_note": "PVA is a water-soluble support material; sweat will turn a worn PVA part gummy, so it is simply the wrong material to wear. That is a fitness-for-use fact, not a toxicology verdict.",
    "named_hazards": [
@@ -270,7 +254,6 @@
   "display_name": "PEEK / PEI (ULTEM)",
   "base_state": "out_of_scope_industrial",
   "concern_level": "not_applicable",
-  "concern_basis": "certified grades are industrial-only; refer out",
   "safety_floor": {
    "honesty_note": "Implant-grade PEEK and medical PEI (ULTEM) are genuinely biocompatible, but that certification belongs to a qualified industrial material + process, not to anything a consumer desktop printer produces; do not treat it as a consumer skin-contact fix.",
    "named_hazards": [
@@ -283,7 +266,6 @@
   "display_name": "PVB (Polyvinyl Butyral)",
   "base_state": "wrong_material",
   "concern_level": "not_applicable",
-  "concern_basis": "dissolved by the alcohol used to clean and sanitise a worn part — unsuitable before toxicology is even reached",
   "safety_floor": {
    "honesty_note": "PVB is the wrong material for anything worn, before toxicology even comes into it. It dissolves in alcohol at room temperature, and smoothing it with alcohol is the filament's selling point, so hand sanitiser, alcohol wipes and sweat attack the part under exactly the conditions of wear. A worn PVB part does not stay the intact part anyone could assess.",
    "named_hazards": [
@@ -299,7 +281,6 @@
   "display_name": "PC-ABS (Polycarbonate/ABS Blend)",
   "base_state": "chemistry_of_concern",
   "concern_level": "high",
-  "concern_basis": "residues from both parents — bisphenol A and phenolics from the PC side, styrene and acrylonitrile from the ABS side, all declared for the blend itself",
   "safety_floor": {
    "honesty_note": "PC-ABS carries both parents' chemistry, and this is not an inference: bisphenol A, styrene and acrylonitrile are declared residues of the blend itself. What is NOT known is whether any of it reaches skin, because nobody has measured it in sweat, so the concern is what the plastic contains, never a measured skin dose.",
    "named_hazards": [
@@ -316,7 +297,6 @@
   "display_name": "PA6-GF (Glass-Filled Nylon 6)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "a heavy glass-fiber filler in a filament its maker restricts to industrial use; fiberglass dermatitis is a documented skin-irritation condition",
   "safety_floor": {
    "honesty_note": "Glass fiber irritates skin, this filament has never been tested for it, and its maker restricts it to industrial use only. Fiberglass dermatitis is a real, documented condition caused by fiber fragments piercing the outer skin layer — but whether fiber ends stick out of a printed surface has never been measured, so the risk is known for loose fiber and unknown for the part you would wear.",
    "named_hazards": [
@@ -333,7 +313,6 @@
   "display_name": "PLA-ESD (Static-Dissipative PLA)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "a conductive carbon filler of undisclosed identity, on top of PLA's own undisclosed colorant load",
   "safety_floor": {
    "honesty_note": "PLA's benign reputation belongs to characterised medical-grade base polymer, and it does not extend to a carbon-loaded dissipative compound. A dissipative grade is its base polymer plus a conductive carbon whose identity is usually not disclosed. What is known about that carbon's hazards is about breathing in loose powder, not about a printed part worn against skin, and no maker publishes skin testing for these grades — so the skin risk of an ESD part is not established as low, it is unmeasured.",
    "named_hazards": [
@@ -351,7 +330,6 @@
   "display_name": "PETG-ESD (Static-Dissipative PETG)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "a conductive carbon filler of undisclosed identity, on top of PETG's own undisclosed additive package",
   "safety_floor": {
    "honesty_note": "PETG is a reasonable lower-concern base among consumer filaments, but a carbon-loaded dissipative grade is a different material from the plain spool that reputation was built on. A dissipative grade is its base polymer plus a conductive carbon whose identity is usually not disclosed. What is known about that carbon's hazards is about breathing in loose powder, not about a printed part worn against skin, and no maker publishes skin testing for these grades — so the skin risk of an ESD part is not established as low, it is unmeasured.",
    "named_hazards": [
@@ -369,7 +347,6 @@
   "display_name": "ABS-ESD (Static-Dissipative ABS)",
   "base_state": "chemistry_of_concern",
   "concern_level": "high",
-  "concern_basis": "a conductive carbon filler of undisclosed identity, on top of ABS's own residual styrene",
   "safety_floor": {
    "honesty_note": "ABS already carries a named residual-monomer concern before any filler is added, and the dissipative grade adds a second undisclosed one. A dissipative grade is its base polymer plus a conductive carbon whose identity is usually not disclosed. What is known about that carbon's hazards is about breathing in loose powder, not about a printed part worn against skin, and no maker publishes skin testing for these grades — so the skin risk of an ESD part is not established as low, it is unmeasured.",
    "named_hazards": [
@@ -387,7 +364,6 @@
   "display_name": "PC-ESD (Static-Dissipative Polycarbonate)",
   "base_state": "chemistry_of_concern",
   "concern_level": "high",
-  "concern_basis": "a conductive carbon filler of undisclosed identity, on top of polycarbonate's bisphenol A concern",
   "safety_floor": {
    "honesty_note": "Polycarbonate already carries a bisphenol A concern before any filler is added, and the dissipative grade adds an undisclosed conductive carbon to it. A dissipative grade is its base polymer plus a conductive carbon whose identity is usually not disclosed. What is known about that carbon's hazards is about breathing in loose powder, not about a printed part worn against skin, and no maker publishes skin testing for these grades — so the skin risk of an ESD part is not established as low, it is unmeasured.",
    "named_hazards": [
@@ -405,7 +381,6 @@
   "display_name": "PA612-ESD (Static-Dissipative Nylon 612)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "a dual filler system — carbon nanotube plus chopped carbon fiber in some grades — on a nylon base",
   "safety_floor": {
    "honesty_note": "This grade can stack two fillers: some grades on sale combine carbon nanotubes with chopped carbon fiber, so both hazards apply at once. A dissipative grade is its base polymer plus a conductive carbon whose identity is usually not disclosed. What is known about that carbon's hazards is about breathing in loose powder, not about a printed part worn against skin, and no maker publishes skin testing for these grades — so the skin risk of an ESD part is not established as low, it is unmeasured.",
    "named_hazards": [
@@ -423,7 +398,6 @@
   "display_name": "PEI-ESD (Static-Dissipative Polyetherimide)",
   "base_state": "out_of_scope_industrial",
   "concern_level": "not_applicable",
-  "concern_basis": "an industrial high-temperature polymer with an undisclosed conductive filler — outside consumer skin-contact scope in both respects",
   "safety_floor": {
    "honesty_note": "PEI is an industrial polymer whose certified grades exist for industrial and medical device manufacture, not for printed wearables, and the dissipative version withholds its filler identity entirely. A dissipative grade is its base polymer plus a conductive carbon whose identity is usually not disclosed. What is known about that carbon's hazards is about breathing in loose powder, not about a printed part worn against skin, and no maker publishes skin testing for these grades — so the skin risk of an ESD part is not established as low, it is unmeasured.",
    "named_hazards": [
@@ -441,7 +415,6 @@
   "display_name": "PEKK-ESD (Static-Dissipative Polyetherketoneketone)",
   "base_state": "out_of_scope_industrial",
   "concern_level": "not_applicable",
-  "concern_basis": "an industrial high-temperature polymer with an undisclosed conductive filler — outside consumer skin-contact scope in both respects",
   "safety_floor": {
    "honesty_note": "PEKK is an industrial PAEK polymer whose certified grades exist for industrial and medical device manufacture, not for printed wearables. A dissipative grade is its base polymer plus a conductive carbon whose identity is usually not disclosed. What is known about that carbon's hazards is about breathing in loose powder, not about a printed part worn against skin, and no maker publishes skin testing for these grades — so the skin risk of an ESD part is not established as low, it is unmeasured.",
    "named_hazards": [
@@ -459,7 +432,6 @@
   "display_name": "CF-PLA (Carbon-Fiber PLA)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "chopped carbon fiber at the printed surface, on a benign base polymer",
   "safety_floor": {
    "honesty_note": "The base polymer is the benign part; the fiber is not. Carbon fiber causes passing skin itch, the coating on the fiber can include a known skin sensitiser, and no toxicology information exists for the filament itself. What nobody has measured is whether fiber ends stick out of a printed surface — which is exactly the question a worn part turns on.",
    "named_hazards": [
@@ -476,7 +448,6 @@
   "display_name": "CF-PETG (Carbon-Fiber PETG)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "chopped carbon fiber at the printed surface, plus a 'no skin hazard' claim with no test behind it",
   "safety_floor": {
    "honesty_note": "If you see a 'no skin hazard' claim for this material, it comes with no test behind it. That is an absence of evidence, not evidence of safety, and the fiber hazard underneath it is real.",
    "named_hazards": [
@@ -493,7 +464,6 @@
   "display_name": "PETG-CF (Carbon-Fiber PETG)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "chopped carbon fiber at the printed surface, plus a 'no skin hazard' claim with no test behind it",
   "safety_floor": {
    "honesty_note": "The same compound family as CF-PETG, with the same answer: a 'no skin hazard' claim for it has no test behind it, and the fiber underneath irritates skin. Whether fiber ends stick out of a printed surface has never been measured.",
    "named_hazards": [
@@ -510,7 +480,6 @@
   "display_name": "PET-CF (Carbon-Fiber PET)",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "chopped carbon fiber at the printed surface, with no skin testing at all",
   "safety_floor": {
    "honesty_note": "No skin testing exists for this material, and no clearance for chopped carbon fiber applies to it: the only one covers a different polymer, in contact with food, not skin.",
    "named_hazards": [
@@ -527,7 +496,6 @@
   "display_name": "Wood-Filled PLA",
   "base_state": "chemistry_of_concern",
   "concern_level": "elevated",
-  "concern_basis": "a 40 percent lignocellulosic fraction that is both a documented skin sensitiser in free form and a moisture and microbial substrate at the part surface",
   "safety_floor": {
    "honesty_note": "This filament is about 40 percent wood flour, and loose wood dust causes both irritant and allergic skin reactions. The wood-dust cancer classification is about BREATHING the dust when sanding, not about wearing a printed part — but the skin reactions and the way the filler holds moisture are real and do apply.",
    "named_hazards": [
@@ -543,7 +511,6 @@
   "display_name": "Matte PLA (Mineral-Filled)",
   "base_state": "no_evidence_untested",
   "concern_level": "untested",
-  "concern_basis": "an identified and unremarkable mineral filler, over PLA's own undisclosed colorant load",
   "safety_floor": {
    "honesty_note": "The matte effect comes from a calcium carbonate filler, which is not classed as a skin hazard when bound in the plastic. The colorant package remains the real unknown, as it is for every PLA.",
    "named_hazards": [
@@ -559,7 +526,6 @@
   "display_name": "Tough PLA (Impact-Modified)",
   "base_state": "no_evidence_untested",
   "concern_level": "untested",
-  "concern_basis": "an undisclosed impact-modifier fraction of 10-20 percent, of unstated chemistry",
   "safety_floor": {
    "honesty_note": "No maker names the impact modifier, so no specific hazardous ingredient can be named. Treat it as an unknown on top of PLA's own undisclosed colorants.",
    "named_hazards": [
@@ -575,7 +541,6 @@
   "display_name": "TPU 85A (Flexible)",
   "base_state": "no_evidence_untested",
   "concern_level": "untested",
-  "concern_basis": "an undisclosed additive package on the material most likely of any here to be worn all day",
   "safety_floor": {
    "honesty_note": "TPU is the material most likely to end up as a watch strap, and it is untested in that use. The isocyanate chemistry that gets quoted about polyurethanes is a hazard to whoever prints and dries it, not a known hazard of the finished part. What remains genuinely unknown is the additive package and the printed part.",
    "named_hazards": [
@@ -592,7 +557,6 @@
   "display_name": "TPU 95A (Semi-Rigid)",
   "base_state": "no_evidence_untested",
   "concern_level": "untested",
-  "concern_basis": "an undisclosed additive package; chemically identical to the softer grade, differing only in fluid uptake as printed",
   "safety_floor": {
    "honesty_note": "Chemically this is the same as the softer grade: the same undisclosed additive package, and no skin testing for this grade. It does soak up less sweat as printed, but that is a physical difference, not a safety clearance.",
    "named_hazards": [
@@ -609,7 +573,6 @@
   "display_name": "PETG-HF (High-Flow PETG)",
   "base_state": "no_evidence_untested",
   "concern_level": "untested",
-  "concern_basis": "the same polymer as PETG at a larger declared additive fraction, in an untested skin-contact context",
   "safety_floor": {
    "honesty_note": "'High flow' describes how it prints, not a different plastic: it is the same polymer as standard PETG. The one real difference is a much larger share of additives, none of them named.",
    "named_hazards": [
@@ -625,7 +588,6 @@
   "display_name": "PEI / Ultem 1010",
   "base_state": "out_of_scope_industrial",
   "concern_level": "not_applicable",
-  "concern_basis": "grade substitution — the certified article and the purchasable article share a name, not a certification",
   "safety_floor": {
    "honesty_note": "A food-contact and ISO 10993 certified Ultem 1010 FILAMENT genuinely exists, which makes this material easy to misread. That certification belongs to a specific certified grade that runs on industrial printers with lot traceability — not to the spool in a desktop printer, which makes no biocompatibility claim at all, and never to the printed part.",
    "named_hazards": [
@@ -641,7 +603,6 @@
   "display_name": "PEI / Ultem 9085",
   "base_state": "out_of_scope_industrial",
   "concern_level": "not_applicable",
-  "concern_basis": "a certification label that means lot traceability being mistaken for biocompatibility",
   "safety_floor": {
    "honesty_note": "This material has no body-contact grade in existence — its entire pedigree is flame, smoke and toxicity performance for aircraft interiors. If you have seen 'Ultem 9085 CG', that is a paperwork trail from filament back to raw-material lot and says nothing whatsoever about contact with a person. The same two letters on Ultem 1010 mean NSF 51 and ISO 10993, which is exactly why this one is worth stating out loud.",
    "named_hazards": [
@@ -657,7 +618,6 @@
   "display_name": "PEKK",
   "base_state": "out_of_scope_industrial",
   "concern_level": "not_applicable",
-  "concern_basis": "process and feedstock substitution — the cleared implant pedigree is a different feedstock and a different process from filament",
   "safety_floor": {
    "honesty_note": "PEKK really is in FDA-cleared cranial and facial implants, and that fact is easy to borrow wrongly. Those devices are made from a specific implant-grade powder by a different process, under a medical quality system; an FDM filament spool of PEKK shares a polymer family with them and nothing else. PEKK filament carries no biocompatibility certification at all.",
    "named_hazards": [
@@ -673,7 +633,6 @@
   "display_name": "PPS (Polyphenylene Sulfide)",
   "base_state": "out_of_scope_industrial",
   "concern_level": "not_applicable",
-  "concern_basis": "reinforcing fillers plus a complete absence of dermal data, on a polymer whose real pedigree is hot-food equipment rather than skin",
   "safety_floor": {
    "honesty_note": "PPS does hold genuine FDA and EU food-contact compliance — but only for specific glass-filled molding compounds used in coffee makers and food-processing equipment. That is a different material in a different form, and it was never a skin-contact clearance. No skin data of any kind exists for it.",
    "named_hazards": [
@@ -689,7 +648,6 @@
   "display_name": "PPSU (Polyphenylsulfone)",
   "base_state": "out_of_scope_industrial",
   "concern_level": "not_applicable",
-  "concern_basis": "a real medical and infant-feeding pedigree attaching to named polymer grades, not to the printed article",
   "safety_floor": {
    "honesty_note": "This material is easy to misread, because the pedigree is real: PPSU genuinely is the BPA-free baby-bottle and autoclavable surgical-tray plastic, and the BPA-free part is backbone chemistry rather than marketing — the polymer simply has no bisphenol-A unit in its chain. But every one of those credentials belongs to a named molding or extrusion grade, its maker allows tissue contact beyond 24 hours only for a separate medical line, and none of it survives the trip through a nozzle onto a porous printed surface.",
    "named_hazards": [

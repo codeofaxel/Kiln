@@ -14631,6 +14631,12 @@ def preflight_check(
             result["file"] = file_result
         if cost_estimate is not None:
             result["estimated_cost"] = cost_estimate
+        if expected_material:
+            from kiln.material_safety import handling_note
+
+            _handling = handling_note(expected_material)
+            if _handling is not None:
+                result["handling"] = _handling
 
         from kiln.safety_gap_warning import attach_safety_warning
         result = attach_safety_warning(result)
@@ -24597,11 +24603,15 @@ def get_best_material_substitute(material: str) -> dict:
 
 @mcp.tool(annotations=read_only("Material properties"))
 def get_material_properties(material_id: str) -> dict:
-    """Get a material's public safety and printing-property profile.
+    """Get a material's safety and printing-property profile.
 
-    Returns the public thermal, chemical-safety, and process-design floor.
-    Deeper engineering questions are answered one at a time by Kiln's
-    servers.
+    Returns the public floor (print and bed ranges, warping, and the food,
+    fume, ventilation and flame words) with the material's fuller record
+    from Kiln's servers merged in, free with a free account.  When the
+    record cannot be had (offline, signed out, no answer, refused) the
+    reply is the floor, ``record_in_hand`` is false and ``record_note``
+    says why.  Deeper engineering questions are answered one at a time by
+    Kiln's servers.
 
     Args:
         material_id: Material key (e.g. ``"petg"``, ``"tpu"``, ``"cf_pla"``).
@@ -24622,7 +24632,9 @@ def get_material_properties(material_id: str) -> dict:
                 f"Unknown material '{material_id}'. Available: {', '.join(available)}",
                 code="NOT_FOUND",
             )
-        result = {"success": True, "material": profile.to_dict()}
+        from kiln._pro_material_properties_bridge import with_fuller_record
+
+        result = {"success": True, **with_fuller_record(profile.to_dict(), profile.material_id, key="material")}
         # Per-reagent durability (will a printed part survive diesel /
         # acetone / bleach / vinegar / UV …) is served one query at a
         # time by check_chemical_resistance — this bulk response carries
@@ -24765,8 +24777,12 @@ def compare_material_properties(
     """Compare two materials using a fixed public safety/process field set.
 
     Use this when deciding between materials for a project (e.g. PLA vs PETG
-    for an outdoor bracket) or when switching materials for a reprint. Deeper
-    engineering trade-offs are answered one question at a time by Kiln's
+    for an outdoor bracket) or when switching materials for a reprint.  Print
+    and bed ranges and warping come from the public floor; the heat figures
+    come from each material's record on Kiln's servers, free with a free
+    account.  ``records_in_hand`` says whose record was in hand, and when
+    one was not, ``record_note`` says why and the heat figures for that
+    material are empty.  Deeper engineering trade-offs are answered one question at a time by Kiln's
     servers.  The design limits are each plastic's own where Kiln's servers
     give them; ``design_limits_basis`` marks each figure, and a figure every
     plastic shares is marked ``general``.
@@ -24792,6 +24808,14 @@ def compare_material_properties(
         a_id = prof_a.material_id
         b_id = prof_b.material_id
 
+        from kiln._pro_material_properties_bridge import ask as _ask_record
+        from kiln._pro_material_properties_bridge import merged as _merged_record
+        from kiln._pro_material_properties_bridge import missing_sentence
+        from kiln.served_answer import fields as _served_fields
+
+        record_a, miss_a = _ask_record(a_id)
+        record_b, miss_b = _ask_record(b_id)
+
         def _fixed_diff(
             a: dict,
             b: dict,
@@ -24805,9 +24829,10 @@ def compare_material_properties(
                 for output_key, source_key in fields
             }
 
-        # Build practical summary
-        ta = prof_a.thermal
-        tb = prof_b.thermal
+        # Build practical summary: ranges and warping from the floor, the
+        # heat figures from each material's record when it is in hand.
+        ta = _merged_record({"thermal": prof_a.thermal}, record_a)["thermal"]
+        tb = _merged_record({"thermal": prof_b.thermal}, record_b)["thermal"]
         summary_lines: list[str] = []
         temp_a = ta.get("print_temp_range_c", [0, 0])
         temp_b = tb.get("print_temp_range_c", [0, 0])
@@ -24828,9 +24853,29 @@ def compare_material_properties(
         if warp_a != warp_b:
             summary_lines.append(f"Warping: {prof_a.display_name} {warp_a} vs {prof_b.display_name} {warp_b}")
 
+        records_in_hand = {a_id: record_a is not None, b_id: record_b is not None}
+        missed = next((m for m in (miss_a, miss_b) if m is not None), None)
+        if missed is None and not all(records_in_hand.values()):
+            from kiln.served_answer import Miss as _Miss
+
+            missed = _Miss("unanswered", detail="no material record in the answer")
+        record_note: dict[str, Any] = {}
+        if missed is not None:
+            short = [m for m, here in records_in_hand.items() if not here]
+            record_note = {
+                "record_note": missing_sentence(
+                    missed,
+                    on_the_line="The heat figures in this comparison come from each material's record on Kiln's servers",
+                    cannot=f"get the record for {' and '.join(short)}",
+                    wont=f"compares print and bed ranges and warping only for {'that material' if len(short) == 1 else 'both'}",
+                ),
+                **_served_fields(missed),
+            }
         return {
             "success": True,
             "materials": [a_id, b_id],
+            "records_in_hand": records_in_hand,
+            **record_note,
             "thermal": _fixed_diff(
                 ta,
                 tb,

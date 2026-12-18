@@ -283,6 +283,39 @@ def needs_ventilation(material: str) -> bool:
     return key in vented
 
 
+@lru_cache(maxsize=1)
+def _catalog_handling() -> dict[str, str]:
+    """``{catalog key: handling_warning}`` read straight from the public
+    catalog, for the same reason as :func:`_food_ratings`."""
+    try:
+        data = json.loads(_materials_json_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, str] = {}
+    for key, entry in data.items():
+        if key.startswith("_") or not isinstance(entry, dict):
+            continue
+        warning = (entry.get("chemical") or {}).get("handling_warning")
+        if isinstance(warning, str) and warning.strip():
+            out[key] = warning.strip()
+    return out
+
+
+def handling_note(material: Any) -> dict[str, str] | None:
+    """The public catalog's fume, burn or dust warning for *material* as
+    ``{"material": catalog key, "warning": sentence}``, or ``None`` when the
+    catalog holds no warning for it.  The one helper every slice and
+    pre-print reply reads, so every door says the same sentence."""
+    from kiln.catalog_keys import resolve_material_key
+
+    if not isinstance(material, str) or not material.strip():
+        return None
+    keys, _vented = _catalog_ventilation()
+    key = resolve_material_key(material, keys)
+    warning = _catalog_handling().get(key or "")
+    return {"material": key, "warning": warning} if key and warning else None
+
+
 def food_catalog_key(material: str) -> str:
     """A material name in the catalog's key form: ``"PETG-HF"`` -> ``"petg_hf"``,
     ``"PLA+"`` -> ``"pla_plus"``."""

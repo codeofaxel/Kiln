@@ -118,6 +118,10 @@ _PERSONS_OWN_ASK = {
 #: name, never a default, so the AST check below still sees who said it.
 _CALLER_DECIDES = {
     "_pro_decoration_bridge": "asked_by_user",
+    # The material record bridge carries a lookup the person made of one
+    # material (True: get_material_properties, the comparison) and a read on
+    # the way to something else (False: the gluing word in a recommendation).
+    "_pro_material_properties_bridge": "asked_by_user",
     # The fleet fill bridge carries the person's own plan of copies across
     # their printers (True, from plan_multi_copy_split) and the queue's
     # question about a plate of that run that failed (False, from the

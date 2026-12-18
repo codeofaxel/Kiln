@@ -181,15 +181,20 @@ class TestCompareMaterialProperties:
         result = compare_material_properties("pla", "petg")
         assert result["success"] is True
         assert result["materials"] == ["pla", "petg"]
-        # Why a figure is general is said only when one is.
-        assert set(result) - {"design_limits_note"} == {
+        # Why a figure is general, and why a record was not in hand, are
+        # said only when one is.
+        missed = {"design_limits_note", "record_note", "why", "why_code", "why_detail", "retry_after_s"}
+        assert set(result) - missed == {
             "success",
             "materials",
+            "records_in_hand",
             "thermal",
             "design_limits",
             "design_limits_basis",
             "summary",
         }
+        if not all(result["records_in_hand"].values()):
+            assert result["record_note"]
 
         # Thermal comparison exists
         thermal = result["thermal"]

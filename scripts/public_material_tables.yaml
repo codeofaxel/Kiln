@@ -5,7 +5,7 @@
 # baseline:  present when the gate was added; listed, not judged.  The list
 #            only shrinks: a table leaves it when it is served instead, or
 #            when it earns a keep row.  A new table may not join it.
-baseline_count: 11
+baseline_count: 1
 keep:
   'gcode.py::_MATERIAL_TEMPS':
     door: the live-printer filament load, unload, purge and wipe commands
@@ -37,26 +37,41 @@ keep:
   'design_reasoning.py::_MATERIAL_DEFAULTS':
     door: infer_print_settings, and smart_generate_from_template's suggested settings for the part it built
     why: with no server they must still start from a wall count, an infill and a layer height for the plastic; plain starting settings, which the part's own risks then raise
+  'data/design_knowledge/materials.json::(top)':
+    door: every slice and pre-print check, the food-contact refusal, and get_material_properties when Kiln's servers cannot be reached or the install is signed out
+    why: with no server they must still say each material's fume, burn and dust warning, its food-contact word, whether it needs ventilation, and print it in its own temperature range; it carries that floor only, and a material's fuller record is served one material at a time
+  'data/design_knowledge/skin_contact.json::(top)':
+    door: the material recommendations, when the part will be worn or handled against skin
+    why: with no server they must still say that no printed part is skin-safe, the named hazards of the material and when to refer to a doctor; it carries that floor only
+  'materials.py::MATERIAL_TEMPS':
+    door: reading a loaded spool's type word as a material family (the color availability check and the printer routing candidates)
+    why: read on the person's computer to name the family a spool belongs to; only its names are read here
+  'ambient_safety.py::_MATERIAL_THERMAL_PROFILES':
+    door: check_ambient_conditions
+    why: with no server it must still warn when the air around a printer is too hot or too cold for the plastic being printed
+  'ambient_safety.py::_ALIASES':
+    door: check_ambient_conditions
+    why: a spelling map from what a person types to the names of the ambient check's own rows; it carries no figure or judgement
+  'printability.py::_UNVOUCHED_ON_A_STANDARD_BED':
+    door: the printability check every print door runs
+    why: with no server it must never call a part secure on a standard build surface in a plastic whose hold there Kiln does not vouch for; it carries family names only
+  'data/design_knowledge/printer_material_compatibility.json::default':
+    door: check_printer_material_support and the compatibility check for a printer whose own record is not in hand
+    why: with no server they must still say which plastics need an enclosure, a hardened nozzle or a dry box; it is the generic row, never a printer's own
+  'data/printer_intelligence.json::default.materials':
+    door: the printer's material settings for a printer Kiln does not recognize, or whose own record is not in hand
+    why: with no server a print must still start from plain temperatures for the common plastics; the generic row only
+  'support_assessment.py::MATERIAL_ALIASES':
+    door: the pre-print support check
+    why: a family-name map from a material to the support row it shares; it carries names only
 baseline:
-  - 'ambient_safety.py::_ALIASES'
-  - 'ambient_safety.py::_MATERIAL_THERMAL_PROFILES'
   - 'cost_estimator.py::BUILTIN_MATERIALS'
-  - 'data/design_knowledge/load_tables.json::(top)'
-  - 'data/design_knowledge/materials.json::(top)'
-  - 'data/design_knowledge/printer_material_compatibility.json::default'
-  - 'data/design_knowledge/skin_contact.json::(top)'
-  - 'data/printer_intelligence.json::default.materials'
-  - 'materials.py::MATERIAL_TEMPS'
-  - 'printability.py::_UNVOUCHED_ON_A_STANDARD_BED'
-  - 'support_assessment.py::MATERIAL_ALIASES'
 
 # Public tools that return a material's whole record, or most of a table, when
 # asked about a material.  Checked by kiln/tests/test_no_whole_material_record_leaves.py.
 # keep: stays, with a reason.  baseline: present when the check was added;
 # listed, not judged; it only shrinks and a new tool may not join it.
 whole_record_doors:
-  baseline_count: 2
+  baseline_count: 0
   keep: {}
-  baseline:
-    - 'get_material_design_profile::data/design_knowledge/materials.json::(top)'
-    - 'get_material_properties::data/design_knowledge/materials.json::(top)'
+  baseline: []

@@ -16,3 +16,8 @@ Byte-for-byte copies. Nothing here is shipped to a printer.
   cube.
 
 BambuStudio, OrcaSlicer and PrusaSlicer are AGPL-3.0, as is Kiln.
+
+- `material_safety_floor_snapshot.json` — every material's fume, burn and dust
+  warning and food-contact word as the public materials file states them, so a
+  change to the file that drops or rewords one fails
+  (`tests/test_ventilation_safety_floor.py`).

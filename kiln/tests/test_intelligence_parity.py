@@ -2,7 +2,7 @@
 
 ``materials.json`` is the roster.  Each intelligence table beside it —
 skin contact, environment survival, troubleshooting, co-print pairing,
-post-processing, load tables — answers questions per material, and a
+post-processing — answers questions per material, and a
 material missing from a table is not an error anyone sees: the lookup
 returns nothing, the caller reads silence as "no data", and the truth is
 "nobody filled it in".  That is the same silent-rot shape the
@@ -22,7 +22,7 @@ Two rules, enforced as a RATCHET:
    the reason it cannot be filled yet.
 
 A material can land with full compatibility-matrix, troubleshooting and
-post-processing coverage but no skin-contact, environment or load rows.
+post-processing coverage but no skin-contact or environment rows.
 The gap is invisible until it is counted; this file is the counter.
 """
 
@@ -48,8 +48,6 @@ KNOWN_GAPS: dict[str, set[str]] = {
     # get_skin_contact_floor), which is why a gap is a gap and not silence.
     "skin_contact": set(),
     "material_troubleshooting": set(),
-    # Closed entirely: every cataloged material has a load answer.
-    "load_tables": set(),
 }
 
 # Table keys that are legitimately NOT catalog materials.  skin_contact
@@ -64,7 +62,6 @@ ALLOWED_EXTRAS: dict[str, set[str]] = {
 TABLES: dict[str, tuple[str, str | None]] = {
     "skin_contact": ("skin_contact.json", None),
     "material_troubleshooting": ("material_troubleshooting.json", None),
-    "load_tables": ("load_tables.json", None),
 }
 
 

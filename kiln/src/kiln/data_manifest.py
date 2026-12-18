@@ -74,10 +74,6 @@ REFERENCE_DATA_FILES: dict[str, str] = {
     "design_knowledge/functional_requirements.json": (
         "requirement vocabulary, keyed by requirement"
     ),
-    "design_knowledge/load_tables.json": (
-        "load-lookup roster: which limit governs each material; the figures "
-        "are Kiln's catalog record, served one material at a time"
-    ),
     "design_knowledge/material_troubleshooting.json": (
         "print-defect guidance, keyed by symptom and material"
     ),

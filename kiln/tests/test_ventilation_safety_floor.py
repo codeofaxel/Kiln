@@ -81,3 +81,28 @@ def test_no_fume_warning_hides_in_the_paid_overlay(materials):
             f"{material}'s warning is not in the public file, so a free caller "
             "who most needs it is the one who cannot see it"
         )
+
+
+SNAPSHOT = Path(__file__).resolve().parent / "data" / "material_safety_floor_snapshot.json"
+
+
+def _floor_words(materials: dict, field: str) -> dict[str, str]:
+    return {
+        key: row["chemical"][field]
+        for key, row in materials.items()
+        if not key.startswith("_") and field in (row.get("chemical") or {})
+    }
+
+
+@pytest.mark.parametrize("field", ("handling_warning", "food_safe"))
+def test_every_fume_warning_and_food_word_is_kept_word_for_word(materials, field: str):
+    snapshot = json.loads(SNAPSHOT.read_text(encoding="utf-8"))[field]
+    assert _floor_words(materials, field) == snapshot, (
+        f"the public materials file no longer states every {field} exactly as the snapshot does"
+    )
+
+
+def test_the_snapshot_holds_every_warning_and_food_word():
+    snapshot = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    assert len(snapshot["handling_warning"]) == 18
+    assert len(snapshot["food_safe"]) == 38

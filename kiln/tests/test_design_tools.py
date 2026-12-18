@@ -678,16 +678,33 @@ class TestGetDesignTemplateInfo:
 class TestGetMaterialDesignProfile:
     """Tests for get_material_design_profile MCP tool."""
 
+    @patch("kiln._pro_material_properties_bridge.ask")
     @patch("kiln.design_intelligence.get_public_material_profile")
-    def test_happy_path(self, mock_fn, registered_tools):
+    def test_happy_path(self, mock_fn, mock_ask, registered_tools):
         mock_fn.return_value = _fake_material_profile()
+        mock_ask.return_value = ({"thermal": {"max_service_temp_c": 50}}, None)
 
         result = registered_tools["get_material_design_profile"]("pla")
 
         assert result["success"] is True
-        assert set(result) == {"material_id", "display_name", "success"}
+        assert set(result) == {"material_id", "display_name", "thermal", "record_in_hand", "success"}
         assert result["material_id"] == "pla"
+        assert result["record_in_hand"] is True
         mock_fn.assert_called_once_with("pla")
+
+    @patch("kiln._pro_material_properties_bridge.ask")
+    @patch("kiln.design_intelligence.get_public_material_profile")
+    def test_without_the_record_the_floor_says_so(self, mock_fn, mock_ask, registered_tools):
+        from kiln.served_answer import Miss
+
+        mock_fn.return_value = _fake_material_profile()
+        mock_ask.return_value = (None, Miss("signed_out", code="KILN_ACCOUNT_NOT_PAIRED"))
+
+        result = registered_tools["get_material_design_profile"]("pla")
+
+        assert result["success"] is True
+        assert result["record_in_hand"] is False
+        assert "not the whole record" in result["record_note"]
 
     @patch("kiln.design_intelligence.get_public_material_profile")
     def test_unknown_material(self, mock_fn, registered_tools):
@@ -1004,11 +1021,9 @@ class TestListDesignMaterials:
             "material_id",
             "display_name",
             "category",
-            "max_service_temp_c",
             "food_safe",
             "ease_of_print",
         }
-        assert "max_service_temp_c" in mat
         assert "food_safe" in mat
         assert "tensile_strength_mpa" not in mat
         assert "top_guidance" not in mat

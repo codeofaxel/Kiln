@@ -393,10 +393,13 @@ class _DesignToolsPlugin:
 
         @mcp.tool(annotations=read_only("Get material design profile"))
         def get_material_design_profile(material: str) -> dict:
-            """Compatibility lookup for a material's public design floor.
+            """Compatibility lookup for a material's design profile.
 
-            Returns the same public safety and process fields as
-            ``get_material_properties``. For deeper engineering guidance,
+            Returns the same fields as ``get_material_properties``: the
+            public floor with the material's fuller record from Kiln's
+            servers merged in, free with a free account.  When the record
+            cannot be had the reply is the floor, ``record_in_hand`` is false
+            and ``record_note`` says why.  For deeper engineering guidance,
             ask one specific question with ``answer_material_question``.
 
             Args:
@@ -411,7 +414,9 @@ class _DesignToolsPlugin:
                         "success": False,
                         "error": f"Unknown material: {material}.",
                     }
-                result = profile.to_dict()
+                from kiln._pro_material_properties_bridge import with_fuller_record
+
+                result = with_fuller_record(profile.to_dict(), profile.material_id)
                 result["success"] = True
                 return result
             except Exception as exc:
@@ -422,25 +427,32 @@ class _DesignToolsPlugin:
         def list_design_materials() -> dict:
             """List public material identifiers and safety/process summaries.
 
-            The list is sourced only from public Kiln data and does not
-            include optional engineering enrichment.
+            Each entry carries the name, the food-contact word and the
+            warping word from the public floor.  ``max_service_temp_c``
+            appears only for a material whose fuller record is already in
+            hand from an earlier lookup; ask ``get_material_properties`` for
+            one material's record.
             """
             from kiln.design_intelligence import list_public_material_profiles
 
             try:
+                from kiln._pro_material_properties_bridge import kept
+
                 profiles = list_public_material_profiles()
                 summaries = []
                 for p in profiles:
-                    summaries.append(
-                        {
-                            "material_id": p.material_id,
-                            "display_name": p.display_name,
-                            "category": p.category,
-                            "max_service_temp_c": p.thermal.get("max_service_temp_c"),
-                            "food_safe": p.chemical.get("food_safe"),
-                            "ease_of_print": p.thermal.get("warping_tendency"),
-                        }
-                    )
+                    summary = {
+                        "material_id": p.material_id,
+                        "display_name": p.display_name,
+                        "category": p.category,
+                        "food_safe": p.chemical.get("food_safe"),
+                        "ease_of_print": p.thermal.get("warping_tendency"),
+                    }
+                    # Only a record already in hand; the list never asks per material.
+                    in_hand = (kept(p.material_id) or {}).get("thermal") or {}
+                    if in_hand.get("max_service_temp_c") is not None:
+                        summary["max_service_temp_c"] = in_hand["max_service_temp_c"]
+                    summaries.append(summary)
                 return {
                     "success": True,
                     "materials": summaries,
@@ -617,7 +629,7 @@ class _DesignToolsPlugin:
                 # surfaced at material-selection time.  Two tiers from the
                 # merged profile: Pro (overlay supplied a precise verdict) gets
                 # the full block + caveat pointing at recommend_adhesive; free
-                # (only the public common-knowledge `hard_to_bond` floor flag)
+                # (only the record's `hard_to_bond` flag)
                 # gets a minimal block + an upgrade nudge.  The warning fires on
                 # difficulty (hard/very_hard), never on primer_required alone,
                 # so a flexible material (TPU) still warns.  Enrichment only —
@@ -628,6 +640,14 @@ class _DesignToolsPlugin:
                     profile = (
                         get_material_profile(primary_slug) if primary_slug else None
                     )
+                    if profile is not None and not profile.bonding:
+                        # The gluing word is part of the material's served
+                        # record; with no record in hand nothing is said here.
+                        from kiln._pro_material_properties_bridge import ask as _ask_record
+
+                        record, _ = _ask_record(primary_slug, asked_by_user=False)
+                        if record and record.get("bonding"):
+                            profile.bonding = dict(record["bonding"])
                     if profile is not None and profile.bonding:
                         b = profile.bonding
                         if b.get("bonding_difficulty"):  # Pro overlay merged
@@ -639,7 +659,7 @@ class _DesignToolsPlugin:
                                 "note": b.get("bonding_note"),
                                 "for_details_use": "recommend_adhesive",
                             }
-                        elif b.get("hard_to_bond"):  # free common-knowledge floor
+                        elif b.get("hard_to_bond"):  # the record's flag, no overlay depth
                             from kiln.tiers_and_terms import plan_offer
 
                             result["bonding"] = {"material": primary_slug, "hard_to_bond": True}
