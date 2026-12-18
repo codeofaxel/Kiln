@@ -311,17 +311,28 @@ class TestAPlateTheUnitCannotFeed:
 
     def test_a_printer_with_no_unit_is_not_judged(self, tmp_path, monkeypatch):
         """No multi-material unit reported: Kiln cannot count slots it cannot
-        see, so it does not refuse on a count."""
+        see, so it does not refuse on a count.  The start is held until the
+        person says the printer changes filament itself, then it starts."""
         plate = _kiln_plate(tmp_path, NINE)
         a1 = _bambu(tmp_path, monkeypatch, model="bambu_a1", ams=NO_AMS, on_printer=plate)
-        assert a1.start_print(plate.name).success is True
+        _held_until_the_person_says_it_has_a_changer(a1, plate)
 
     def test_a_unit_that_could_not_be_read_is_not_judged(self, tmp_path, monkeypatch):
         plate = _kiln_plate(tmp_path, NINE)
         a1 = _bambu(
             tmp_path, monkeypatch, model="bambu_a1", ams=PrinterError("MQTT timeout"), on_printer=plate,
         )
-        assert a1.start_print(plate.name).success is True
+        _held_until_the_person_says_it_has_a_changer(a1, plate)
+
+
+def _held_until_the_person_says_it_has_a_changer(adapter: BambuAdapter, plate: Path) -> None:
+    held = adapter.start_print(plate.name)
+    assert held.success is False and held.code == pg.FILAMENT_CHANGER_CODE, held.message
+    assert SLOTS_REFUSAL not in held.message
+    assert _started(adapter) is None
+    pg.answer_one_color(True)
+    assert adapter.start_print(plate.name).success is True
+    assert _started(adapter) is not None
 
 
 # ---------------------------------------------------------------------------

@@ -337,21 +337,59 @@ def test_a_source_checkout_is_not_an_installed_package(monkeypatch):
         assert auto_update.installed_as_a_package() is False
 
 
+_REAL_INSTALLED_CHECK = auto_update.installed_as_a_package
+
+
+@pytest.mark.parametrize(
+    "folder, files, installed",
+    [
+        # What an editable install leaves beside the source package.
+        ("kiln3d.egg-info", {"PKG-INFO": "Name: kiln3d\n", "SOURCES.txt": "src/kiln/__init__.py\n"}, False),
+        ("kiln3d-1.6.0.dist-info", {"METADATA": "Name: kiln3d\n", "RECORD": "kiln/__init__.py,,\n"}, True),
+        (
+            "kiln3d-1.6.0.dist-info",
+            {"METADATA": "Name: kiln3d\n", "RECORD": "kiln/__init__.py,,\n",
+             "direct_url.json": json.dumps({"url": "file:///src", "dir_info": {"editable": True}})},
+            False,
+        ),
+    ],
+    ids=["metadata-beside-a-source-folder", "installed-files", "editable-install"],
+)
+def test_only_files_an_installer_put_down_are_an_installed_package(tmp_path, monkeypatch, folder, files, installed):
+    from importlib import metadata
+
+    site = tmp_path / "site"
+    (site / "kiln").mkdir(parents=True)
+    (site / "kiln" / "__init__.py").write_text("", encoding="utf-8")
+    meta = site / folder
+    meta.mkdir()
+    for name, text in files.items():
+        (meta / name).write_text(text, encoding="utf-8")
+    monkeypatch.setattr(auto_update, "installed_as_a_package", _REAL_INSTALLED_CHECK)
+    monkeypatch.setattr(metadata, "distribution", lambda name: metadata.PathDistribution(meta))
+    monkeypatch.setattr(kiln, "__file__", str(site / "kiln" / "__init__.py"))
+
+    assert auto_update.installed_as_a_package() is installed
+
+
 def test_the_bridge_looks_on_its_own_and_restarts_the_way_the_command_does(installer, monkeypatch):
-    from kiln import bridge_client
+    from kiln import bridge_client, run_program
 
     _servers_require()
     ran: list = []
-    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: ran.append((argv, kw)))
+    around: list = []
+    monkeypatch.setattr(run_program, "Popen", lambda argv, **kw: ran.append((argv, kw)))
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: around.append(argv))
     monkeypatch.setattr(bridge_client, "_SELF_UPDATE_FIRST_S", 0.01)
 
     stop = bridge_client._start_self_update_watch()
     deadline = time.monotonic() + 10
-    while not ran and time.monotonic() < deadline:
+    while not (ran or around) and time.monotonic() < deadline:
         time.sleep(0.01)
     stop.set()
 
     assert installer.runs == 1
+    assert around == [], "the restart was started without kiln.run_program"
     assert [argv for argv, _ in ran] == [[sys.executable, "-m", "kiln", "bridge", "restart"]]
     assert ran[0][1].get("start_new_session") is True, "the restart would end with the bridge it stops"
 

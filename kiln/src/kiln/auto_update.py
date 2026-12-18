@@ -87,8 +87,10 @@ def _offline() -> bool:
 
 def installed_as_a_package() -> bool:
     """Whether the Kiln running here is an installed package that an
-    installer can replace: it has package metadata, was not installed as an
-    editable copy of a source folder, and runs from the installed files."""
+    installer can replace: its metadata lists the files an installer put
+    down, it was not installed as an editable copy of a source folder, and
+    it runs from the installed files.  Metadata a build leaves beside a
+    source folder lists none, so a source checkout is never one."""
     try:
         import json
         from importlib import metadata
@@ -99,6 +101,8 @@ def installed_as_a_package() -> bool:
         dist = metadata.distribution(PACKAGE_NAME)
         direct = dist.read_text("direct_url.json")
         if direct and (json.loads(direct).get("dir_info") or {}).get("editable"):
+            return False
+        if not dist.read_text("RECORD"):
             return False
         running = Path(kiln.__file__).resolve().parent
         installed = Path(str(dist.locate_file("kiln"))).resolve()

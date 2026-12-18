@@ -79,26 +79,19 @@ def _ask(tool: str = WIRE_TOOL, timeout_s: float = TIMEOUT_S, **payload: Any) ->
     return miss
 
 
-def _plan_named(gated: Any) -> str:
-    """The one line a reply names a plan with, its link after it; ``""``
-    when the servers named none."""
-    if not (isinstance(gated, dict) and isinstance(gated.get("says"), str)):
-        return ""
-    link = gated.get("upgrade_url")
-    return f"{gated['says']} {link}" if isinstance(link, str) and link else gated["says"]
-
-
 def notes_for(material: str, ironing_type: str, passes: list[tuple[float, float, float]]) -> dict[str, Any]:
     """Kiln's notes on one slice that irons: ``says`` (sentences, possibly
-    none), ``upgrade_hint`` when the servers name a plan, and ``not_read``
-    (one line) when no notes came back.  Never raises."""
+    none), ``upgrade_hint`` when the servers name a plan (their own line,
+    their link after it), and ``not_read`` (one line) when no notes came
+    back.  Never raises."""
     answer = _ask(material=material, ironing_type=ironing_type, passes=[list(p) for p in passes])
     if not isinstance(answer, dict):
         return _missed(answer)
     notes: dict[str, Any] = {"says": _sentences(answer.get("cautions")) + _sentences(answer.get("advice"))}
-    hint = _plan_named(answer.get("advice_gated"))
-    if hint:
-        notes["upgrade_hint"] = hint
+    gated = answer.get("advice_gated")
+    if isinstance(gated, dict) and isinstance(gated.get("says"), str):
+        link = gated.get("upgrade_url")
+        notes["upgrade_hint"] = f"{gated['says']} {link}" if isinstance(link, str) and link else gated["says"]
     return notes
 
 
