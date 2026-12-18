@@ -20,7 +20,7 @@ applies is deliberately un-product-like:
 
 * matte, quantized shading with no rim or highlight (:mod:`kiln.colored_renderer`
   ``shading="matte"``),
-* a flat paper field with no background gradient, so nothing implies a
+* a flat field in Kiln's black with no background gradient, so nothing implies a
   ground plane or a print bed,
 * a muted drafting palette no one would mistake for a spool of filament,
 * header and footer strips that say what the colors mean, burned into
@@ -81,37 +81,55 @@ _FOOTER_DISCLAIMER = (
 _DEFAULT_TITLE = "REGION MAP"
 
 # ---------------------------------------------------------------------------
-# Document palette — a drafting sheet, not a studio
+# Document palette — a diagram in Kiln's blacks, not a studio
 # ---------------------------------------------------------------------------
 
-_PAPER = (240, 240, 236)
-_INK = (26, 29, 34)
+#: The sheet is the web app's page (#090909): flat, with no gradient and no
+#: print bed, so nothing implies a ground plane.  Everything on it is ink
+#: from the same palette: white (#F2F2F2), its quiet line (#929292).
+_PAPER = (9, 9, 9)
+_INK = (242, 242, 242)
+_INK_QUIET = (146, 146, 146)
+#: The dark of a number set on a light mark (a callout, a swatch).
+_INK_ON_LIGHT = (9, 9, 9)
 
-#: The brand rail.  These are the inline stage's own values (its ``#brand``
-#: rule: rgba(22,27,34) on a #30363D hairline, #E6EDF3 text, #6E7681 for
-#: the quiet line) so a region map and the 3D panel it was cut from share
-#: one header.  Copied by value because a PNG cannot import a stylesheet;
-#: if the stage rail changes, this changes with it.
-_HEADER_BG = (22, 27, 34)
-_HEADER_FG = (230, 237, 243)
-_HEADER_SUB = (139, 148, 158)
-_HEADER_RULE = (48, 54, 61)
+#: The brand rail, in Kiln's blacks: the top bar's surface (#121212),
+#: its hairline (#2B2B2B), its text (#F2F2F2) and its quiet line (#929292),
+#: the values the web app's top bar and the inline stage's ``#brand`` rail
+#: draw with, so a region map and the 3D panel it was cut from share one
+#: header.  Copied by value because a PNG cannot import a stylesheet; if the
+#: rail changes, this changes with it.
+_HEADER_BG = (18, 18, 18)
+_HEADER_FG = (242, 242, 242)
+_HEADER_SUB = (146, 146, 146)
+_HEADER_RULE = (43, 43, 43)
 #: Brand orange — the ember line in the mark and the I in the wordmark.
 #: The signature, not the chrome: nothing else on the sheet is this color.
 _EMBER = (255, 107, 43)
 _BRAND_URL = "kiln3d.com"
-_FOOTER_BG = (222, 223, 218)
-_FOOTER_FG = (74, 80, 88)
-_RULE = (196, 199, 192)
-_LEGEND_BG = (232, 233, 228)
+#: The legend is a panel on the sheet, as a side panel is in the web app:
+#: the top bar's surface with its hairline.
+_LEGEND_BG = _HEADER_BG
+_LEGEND_FG = _HEADER_FG
+_RULE = _HEADER_RULE
 
 _HEADER_H = 66
+
+#: The mark as the rail draws it: a 26 px glyph whose shell is stroked at
+#: the logo's own small-size weight (1.26 units of its 32-unit box), with a
+#: 17 px bold wordmark tracked 0.15 em, 10 px after it.  The mark is drawn
+#: this many times larger and scaled down, so its edges are smooth.
+_MARK_PX = 26
+_MARK_STROKE_UNITS = 1.26
+_MARK_SUPERSAMPLE = 8
+_WORDMARK_PX = 17
+_WORDMARK_GAP = 10
 _FOOTER_H = 38
 _LEGEND_W = 244
 
-#: Callout disc fill.  Deliberately not the paper color: the disc has to
-#: be findable in the image as its own mark.
-_CALLOUT_FILL = (252, 252, 250)
+#: Callout disc fill: the white, so the disc is findable as its own
+#: mark on any region and on the sheet.
+_CALLOUT_FILL = (242, 242, 242)
 
 #: A region smaller than this many rendered pixels gets no callout disc —
 #: a number floating on a three-pixel sliver identifies nothing and
@@ -354,7 +372,7 @@ def render_region_map(
         field=(0, _HEADER_H, map_w, _HEADER_H + map_h),
     )
     _draw_header(
-        draw, width, title=title, subject=subject, region_count=total_regions
+        canvas, draw, width, title=title, subject=subject, region_count=total_regions
     )
     _draw_legend(
         draw,
@@ -384,53 +402,70 @@ def render_region_map(
 # ---------------------------------------------------------------------------
 
 
-def _draw_brand(draw: Any, x: int, y: int) -> int:
-    """Kiln's mark and wordmark, as the inline stage draws them.
+def _draw_mark(canvas: Any, x: int, y: int) -> None:
+    """Kiln's mark (``KilnLogo.tsx``: the kiln shell as one path, the ember
+    line in brand orange) in a :data:`_MARK_PX` box at ``(x, y)``, drawn
+    large on the rail's own color and scaled down, so its edges are smooth
+    and blend into the rail rather than into black."""
+    from PIL import Image, ImageDraw
 
-    The mark is the stage's own SVG (``KilnLogo.tsx``: the kiln shell as
-    one mitered path, the ember line in brand orange) traced here in
-    pixels; the wordmark is K·I·LN with the I in ember and the stage's
-    0.15 em tracking.  ``(x, y)`` is the top-left of a 24 px glyph box.
-    Returns the x just past the wordmark.
-    """
-    scale = 24 / 32
-    px = lambda u: x + u * scale  # noqa: E731
-    py = lambda v: y + v * scale  # noqa: E731
-    draw.polygon(
-        [(px(3.72), py(17.94)), (px(3.26), py(19.46)),
-         (px(28.74), py(19.46)), (px(28.28), py(17.94))],
+    box = _MARK_PX * _MARK_SUPERSAMPLE
+    unit = box / 32
+    layer = Image.new("RGB", (box, box), _HEADER_BG)
+    pen = ImageDraw.Draw(layer)
+    pen.polygon(
+        [(3.72 * unit, 17.94 * unit), (3.26 * unit, 19.46 * unit),
+         (28.74 * unit, 19.46 * unit), (28.28 * unit, 17.94 * unit)],
         fill=_EMBER,
     )
     shell = [(12.76, 7), (7, 7), (1.6, 25), (30.4, 25), (25, 7), (19.24, 7)]
-    draw.line([(px(u), py(v)) for u, v in shell], fill=_HEADER_FG, width=2)
+    pen.line(
+        [(u * unit, v * unit) for u, v in shell],
+        fill=_HEADER_FG,
+        width=max(1, round(_MARK_STROKE_UNITS * unit)),
+        joint="curve",
+    )
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    glyph = layer.resize((_MARK_PX, _MARK_PX), resample)
+    canvas.paste(glyph, (x, y))
 
-    font = _fonts.load_font(16, bold=True)
-    tracking = 16 * 0.15
-    cx = x + 34.0
+
+def _draw_brand(canvas: Any, draw: Any, x: int, middle: int) -> int:
+    """Kiln's mark and wordmark, as the inline stage's rail draws them,
+    centered on the line at *middle*.  The wordmark is K·I·LN with the I in
+    ember.  Returns the x just past the wordmark."""
+    _draw_mark(canvas, x, middle - _MARK_PX // 2)
+    font = _fonts.load_font(_WORDMARK_PX, bold=True)
+    tracking = _WORDMARK_PX * 0.15
+    # Capitals sit centered when the baseline is half a cap height below.
+    baseline = middle + round(_WORDMARK_PX * 0.36)
+    cx = x + _MARK_PX + _WORDMARK_GAP
     for ch, color in (("K", _HEADER_FG), ("I", _EMBER), ("L", _HEADER_FG),
                       ("N", _HEADER_FG)):
-        draw.text((cx, y + 4), ch, fill=color, font=font)
+        draw.text((cx, baseline), ch, fill=color, font=font, anchor="ls")
         cx += draw.textlength(ch, font=font) + tracking
     return int(cx - tracking)
 
 
 def _draw_header(
-    draw: Any, width: int, *, title: str, subject: str, region_count: int
+    canvas: Any, draw: Any, width: int, *, title: str, subject: str, region_count: int
 ) -> None:
     """The brand rail: who made this, what it is, and what its colors are not."""
     draw.rectangle([0, 0, width, _HEADER_H - 1], fill=_HEADER_BG)
     draw.line([(0, _HEADER_H - 1), (width, _HEADER_H - 1)], fill=_HEADER_RULE, width=1)
 
-    end = _draw_brand(draw, 18, 21)
+    end = _draw_brand(canvas, draw, 18, _HEADER_H // 2)
     divider = end + 18
     draw.line([(divider, 16), (divider, _HEADER_H - 16)], fill=_HEADER_RULE, width=1)
 
     tx = divider + 18
     title_font = _fonts.load_font(19, bold=True)
-    draw.text((tx, 12), title.upper(), fill=_HEADER_FG, font=title_font)
+    # The title and the file name share one baseline.
+    title_baseline = 30
+    draw.text((tx, title_baseline), title.upper(), fill=_HEADER_FG, font=title_font, anchor="ls")
     if subject:
         sx = tx + draw.textlength(title.upper(), font=title_font) + 12
-        draw.text((sx, 16), subject, fill=_HEADER_SUB, font=_fonts.load_font(13))
+        draw.text((sx, title_baseline), subject, fill=_HEADER_SUB, font=_fonts.load_font(13), anchor="ls")
     draw.text((tx, 40), REGION_MAP_DISCLAIMER, fill=_HEADER_SUB, font=_fonts.load_font(13))
 
     right_font = _fonts.load_font(13)
@@ -443,20 +478,21 @@ def _draw_header(
 
 
 def _draw_footer(draw: Any, width: int, height: int, *, note: str) -> None:
-    """The same correction again, at the other end of the image."""
+    """The same correction again, at the other end of the image, on a bar
+    that matches the top one: its surface, its hairline, its quiet line."""
     top = height - _FOOTER_H
-    draw.rectangle([0, top, width, height], fill=_FOOTER_BG)
-    draw.line([(0, top), (width, top)], fill=_RULE, width=1)
+    draw.rectangle([0, top, width, height], fill=_HEADER_BG)
+    draw.line([(0, top), (width, top)], fill=_HEADER_RULE, width=1)
     text = _FOOTER_DISCLAIMER
     if note:
         text = f"{text}  {note}"
     font = _fonts.load_font(12)
-    draw.text((18, top + 12), text, fill=_FOOTER_FG, font=font)
+    draw.text((18, top + 12), text, fill=_HEADER_SUB, font=font)
     made = f"Made with Kiln \u00b7 {_BRAND_URL}"
     mw = draw.textlength(made, font=font)
     # Never over the disclaimer: on a narrow sheet the brand line yields.
     if 18 + draw.textlength(text, font=font) + 24 + mw < width:
-        draw.text((width - 18 - mw, top + 12), made, fill=_FOOTER_FG, font=font)
+        draw.text((width - 18 - mw, top + 12), made, fill=_HEADER_SUB, font=font)
 
 
 def _spread_callouts(
@@ -545,16 +581,21 @@ def _draw_callouts(
         # runs under the number is a line that crosses it out.
         r = radii[rid]
         ux, uy = (ox - x) / drift, (oy - y) / drift
-        draw.line([(ox, oy), (x + ux * r, y + uy * r)], fill=_INK, width=1)
-        draw.ellipse([ox - 2.5, oy - 2.5, ox + 2.5, oy + 2.5], fill=_INK)
+        # A light line in a dark halo reads on a pale region and on the
+        # dark sheet alike.
+        end = (x + ux * r, y + uy * r)
+        draw.line([(ox, oy), end], fill=_INK_ON_LIGHT, width=3)
+        draw.line([(ox, oy), end], fill=_INK, width=1)
+        draw.ellipse([ox - 3.5, oy - 3.5, ox + 3.5, oy + 3.5], fill=_INK_ON_LIGHT)
+        draw.ellipse([ox - 2, oy - 2, ox + 2, oy + 2], fill=_INK)
 
     for rid in labeled_ids:
         x, y = placed[rid]
         r = radii[rid]
         draw.ellipse(
-            [x - r, y - r, x + r, y + r], fill=_CALLOUT_FILL, outline=_INK, width=2
+            [x - r, y - r, x + r, y + r], fill=_CALLOUT_FILL, outline=_INK_ON_LIGHT, width=2
         )
-        draw.text((x - widths[rid] / 2, y - 8), str(rid), fill=_INK, font=font)
+        draw.text((x - widths[rid] / 2, y - 8), str(rid), fill=_INK_ON_LIGHT, font=font)
 
 
 def _draw_legend(
@@ -577,12 +618,12 @@ def _draw_legend(
 
     pad = 16
     draw.text(
-        (x0 + pad, y0 + 14), "REGIONS", fill=_FOOTER_FG, font=_fonts.load_font(12, bold=True)
+        (x0 + pad, y0 + 14), "REGIONS", fill=_LEGEND_FG, font=_fonts.load_font(12, bold=True)
     )
     draw.text(
         (x0 + pad, y0 + 32),
         "label colors, not filament",
-        fill=(126, 132, 140),
+        fill=_INK_QUIET,
         font=_fonts.load_font(11),
     )
 
@@ -598,12 +639,12 @@ def _draw_legend(
             break
         color = palette[rid] if rid < len(palette) else (160, 160, 160)
         draw.rectangle(
-            [x0 + pad, y, x0 + pad + swatch, y + swatch], fill=color, outline=_INK
+            [x0 + pad, y, x0 + pad + swatch, y + swatch], fill=color
         )
         num = str(rid)
         nw = draw.textlength(num, font=num_font)
         draw.text(
-            (x0 + pad + swatch / 2 - nw / 2, y + 4), num, fill=_INK, font=num_font
+            (x0 + pad + swatch / 2 - nw / 2, y + 4), num, fill=_INK_ON_LIGHT, font=num_font
         )
 
         label = f"Region {rid}"
@@ -619,7 +660,7 @@ def _draw_legend(
             draw.text(
                 (x0 + pad + swatch + 10, y + 17),
                 share,
-                fill=(120, 126, 134),
+                fill=_INK_QUIET,
                 font=small_font,
             )
         y += row_h + (6 if area_fractions is not None else 0)
@@ -629,6 +670,6 @@ def _draw_legend(
         draw.text(
             (x0 + pad, min(y + 6, y1 - 24)),
             f"+{remaining} smaller region{'s' if remaining != 1 else ''}",
-            fill=(126, 132, 140),
+            fill=_INK_QUIET,
             font=small_font,
         )

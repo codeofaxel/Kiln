@@ -62,16 +62,17 @@ _CANDIDATES_REGULAR: tuple[str, ...] = (
     "Arial",
 )
 
-#: Bold-weight candidates, in the order the three original lists used.
+#: Bold-weight candidates for :func:`find_font`, in the order the three
+#: original lists used.
 #:
 #: Only the Linux and Windows entries are genuinely bold.  Both macOS
 #: ``.ttc`` files open on their Regular face through this call — measured,
 #: not assumed: HelveticaNeue.ttc reports style "Regular" and draws
-#: slightly *lighter* than Helvetica.ttc.  Reaching a real bold on macOS
-#: means selecting a face inside the collection, which none of the three
-#: callers ever did.  The order is preserved rather than corrected so the
-#: calibrated stage output does not move; making ``bold=True`` mean
-#: something on macOS is a deliberate change, not a cleanup.
+#: slightly *lighter* than Helvetica.ttc.  The order is preserved rather
+#: than corrected so the calibrated stage output (the plate stamp, which
+#: calls :func:`find_font`) does not move.  Text that asks
+#: :func:`load_font` for bold gets a real bold face instead
+#: (:data:`_CANDIDATES_TRUE_BOLD`).
 _CANDIDATES_BOLD: tuple[str, ...] = (
     "/System/Library/Fonts/HelveticaNeue.ttc",
     "/System/Library/Fonts/Helvetica.ttc",
@@ -81,14 +82,49 @@ _CANDIDATES_BOLD: tuple[str, ...] = (
 )
 
 
-def find_font(size: int, *, bold: bool = False) -> Face | None:
+#: Faces that really are bold, for text that asks :func:`load_font` for
+#: bold: a face inside a macOS collection named by its index, then the
+#: bold files elsewhere.  Each is checked to call itself bold once open,
+#: so a collection that orders its faces differently is skipped rather
+#: than read as bold.
+_CANDIDATES_TRUE_BOLD: tuple[tuple[str, int], ...] = (
+    ("/System/Library/Fonts/Helvetica.ttc", 1),
+    ("/System/Library/Fonts/HelveticaNeue.ttc", 1),
+    ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0),
+    ("C:\\Windows\\Fonts\\arialbd.ttf", 0),
+    ("arialbd", 0),
+)
+
+
+def _true_bold(size: int) -> Face | None:
+    """A real bold face at *size*, or ``None`` when the host has none."""
+    from PIL import ImageFont
+
+    for path, index in _CANDIDATES_TRUE_BOLD:
+        try:
+            face = ImageFont.truetype(path, size, index=index)
+        except OSError:
+            continue
+        except ImportError:
+            break
+        if "bold" in str(face.getname()[1]).lower():
+            return face
+    return None
+
+
+def find_font(size: int, *, bold: bool = False, true_bold: bool = False) -> Face | None:
     """The best available real face at *size*, or ``None`` if the host has none.
 
     Use this where there is a sensible way to draw nothing.  Callers that
-    must draw something want :func:`load_font`.
+    must draw something want :func:`load_font`.  *true_bold* asks for a face
+    that really is bold before the older bold list (:data:`_CANDIDATES_BOLD`).
     """
     from PIL import ImageFont
 
+    if bold and true_bold:
+        face = _true_bold(size)
+        if face is not None:
+            return face
     for candidate in _CANDIDATES_BOLD if bold else _CANDIDATES_REGULAR:
         try:
             return ImageFont.truetype(candidate, size)
@@ -116,7 +152,8 @@ def load_font(size: int, *, bold: bool = False) -> Face:
     """
     from PIL import ImageFont
 
-    font = find_font(size, bold=bold)
+    # Text asking for bold is drawn in a face that is bold.
+    font = find_font(size, bold=bold, true_bold=bold)
     if font is not None:
         return font
     try:
