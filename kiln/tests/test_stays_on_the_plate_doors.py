@@ -317,8 +317,8 @@ def test_a_part_the_report_itself_expects_off_the_bed_is_told_so_in_the_reports_
 
 @pytest.mark.parametrize(("answer", "at_least"), [(MAY, ("moderate_risk", "high_risk")), (LIKELY, ("high_risk",))])
 def test_the_prediction_is_never_a_low_risk_for_a_part_at_risk(tmp_path, monkeypatch, answer, at_least):
-    """A part likely to get knocked over is a high risk on that alone, and
-    one that may be is never a low one."""
+    """The report's risk is never milder than the servers' answer about a
+    part getting knocked over."""
     from kiln.generation.validation import predict_print_failures
 
     servers_say(monkeypatch, answer)
@@ -327,9 +327,9 @@ def test_the_prediction_is_never_a_low_risk_for_a_part_at_risk(tmp_path, monkeyp
 
 
 def test_a_part_that_stays_put_carries_no_sentence_to_clash_with_the_verdict(tmp_path, monkeypatch):
-    """ABS holds a standard build surface weakly, so the report says the part
-    could come off the bed; the answer that it stays put on the plate is kept
-    as the answer and adds no "stays put" sentence beside that verdict."""
+    """For an ABS part the report says it could come off the bed; the answer
+    that it stays put on the plate is kept as the answer and adds no "stays
+    put" sentence beside that verdict."""
     from kiln.printability import analyze_printability
 
     servers_say(monkeypatch, HOLDS)

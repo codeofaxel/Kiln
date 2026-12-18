@@ -1802,8 +1802,8 @@ from kiln.printability import _estimate_adhesion_force  # noqa: E402
 
 
 def test_the_hold_check_with_no_block_gives_every_plastic_the_same_balances():
-    """With no judgment block, the hold check weighs a part the same way
-    whatever the plastic: the balance and both forces are the same."""
+    """With no judgment block, the hold check gives the same answer
+    whatever the plastic."""
     bbox = {"x_min": 0.0, "x_max": 30.0, "y_min": 0.0, "y_max": 10.0, "z_min": 0.0, "z_max": 60.0}
     first = _estimate_adhesion_force(300.0, bbox, material="pla")
     for material in ("petg", "abs", "nylon", "tpu", "pp", "unknown"):

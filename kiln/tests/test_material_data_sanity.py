@@ -652,7 +652,7 @@ class TestTroubleshootingSchema:
 
 class TestTheWaterContactLineKeysOnHigh:
     """The water-contact line in a generation prompt reads a material's
-    record (served one material at a time) and fires on exactly "high"."""
+    record, served one material at a time."""
 
     def test_the_consumer_compares_to_the_literal(self):
         import inspect

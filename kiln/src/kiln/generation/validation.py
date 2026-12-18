@@ -3527,8 +3527,7 @@ def predict_print_failures(
                 else "Give it a wider base for its height, or turn it to lie on a longer side"
             ),
         })
-        # A part likely to get knocked over is a high risk on that alone,
-        # and one that may be is never a low one.
+        # A part at risk of being knocked over raises the reported risk level.
         risk_score += 50 if severe else 25
     elif not stands.checked and not stands.quiet:
         not_checked.append({"check": "stays_on_plate", "message": stands.said})

@@ -1,10 +1,7 @@
 """Filament loaded or unloaded at an idle Bambu is reported beside the job state.
 
-The pushes below replay the field sequence a Bambu A1 with an AMS lite
-reported while a person loaded slot A2 from the printer's screen and then
-unloaded it: the target slot (``tray_tar``) moved first, the current slot
-(``tray_now``) followed, and the nozzle heater had a setting throughout.
-Each step is read through the real MQTT message handler, the adapter's
+The pushes below are a load of slot A2 from the printer's screen and then
+its unload.  Each step is read through the real MQTT message handler, the adapter's
 ``get_state``, ``printer_status`` at both detail levels, ``ams_status`` and
 the several-printer read.  The job state stays idle at every step, and no
 progress figure is reported.
@@ -86,16 +83,16 @@ def _idle_full_report(adapter: BambuAdapter) -> None:
 
 #: (fields pushed, expected activity kind or None, expected slot)
 LOAD_AND_UNLOAD: list[tuple[dict[str, Any], str | None, str | None]] = [
-    # Load asked for: target A2, nothing feeding yet, nozzle heating.
+    # Reported as loading slot A2.
     ({"ams": {"tray_tar": "1"}, "nozzle_target_temper": 250, "nozzle_temper": 186.7}, "loading", "A2"),
     ({"nozzle_temper": 206.3}, "loading", "A2"),
     ({"nozzle_temper": 248.6}, "loading", "A2"),
     # The printer now reports A2 feeding: nothing more to say.
     ({"ams": {"tray_now": "1"}, "nozzle_temper": 249.0}, None, None),
-    # Unload asked for: target empty, A2 still reported feeding.
+    # Reported as unloading slot A2.
     ({"ams": {"tray_tar": "255"}, "nozzle_target_temper": 250}, "unloading", "A2"),
     ({"nozzle_temper": 250.0}, "unloading", "A2"),
-    # The current slot clears and the heater setting goes to zero.
+    # Nothing more to report.
     ({"ams": {"tray_now": "255", "tray_pre": "255"}, "nozzle_target_temper": 0}, None, None),
 ]
 

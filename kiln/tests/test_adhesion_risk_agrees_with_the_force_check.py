@@ -55,7 +55,7 @@ def pillar(tmp_path, stands) -> str:
 
 @pytest.fixture()
 def thin_wall(tmp_path, stands) -> str:
-    """A 150 x 2 mm wall 20 mm tall, standing on its edge, answered the same."""
+    """A thin wall standing on its edge, answered as likely to get knocked over."""
     from tests._stands_answers import LIKELY
 
     return stands.say(_box(tmp_path, "wall.stl", (150.0, 2.0, 20.0)), LIKELY)
@@ -63,8 +63,7 @@ def thin_wall(tmp_path, stands) -> str:
 
 @pytest.fixture()
 def column(tmp_path, stands) -> str:
-    """A 20 x 20 mm column 300 mm tall, answered as one that may get
-    knocked over."""
+    """A tall column, answered as one that may get knocked over."""
     from tests._stands_answers import MAY
 
     return stands.say(_box(tmp_path, "column.stl", (20.0, 20.0, 300.0)), MAY)

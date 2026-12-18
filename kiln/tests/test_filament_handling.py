@@ -869,7 +869,7 @@ class TestBambuFaultReadings:
                        "hmscode/0700_7000_0002_0006")
 
     def test_a_print_error_never_gets_an_hms_link(self):
-        """/hmscode/1200_8007 is a 404: a print_error has no page of its own."""
+        """A print_error code is described without a help link."""
         from kiln.printers.bambu import describe_bambu_filament_fault
 
         text, url = describe_bambu_filament_fault("1200-8007", kind="print_error")
@@ -1405,7 +1405,7 @@ class TestOtherDoors:
         )
 
     def test_troubleshoot_printer_offers_no_page_for_a_print_error(self):
-        """1200-8007 is a print_error, which has no page of its own."""
+        """1200-8007 is a print_error and is described without a help link."""
         import kiln.server as srv
 
         out = srv.troubleshoot_printer("bambu_a1", hms_code="1200-8007")

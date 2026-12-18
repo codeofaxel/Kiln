@@ -54,9 +54,7 @@ class TestFlowAnomalyPrefixSet:
             assert all(c in "0123456789ABCDEFabcdef" for c in prefix)
 
     def test_every_prefix_is_shaped_like_a_screen_code(self):
-        # Every screen code Bambu lists has 4, 8 or C as its fifth digit; a
-        # prefix without one begins an HMS code and never arrives in the
-        # print_error field.
+        # A code whose fifth digit is not 4, 8 or C is not read as a screen code.
         for prefix in _FLOW_ANOMALY_ERROR_PREFIXES:
             assert prefix[4].upper() in "48C", prefix
 

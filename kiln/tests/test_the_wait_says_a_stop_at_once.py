@@ -1,8 +1,7 @@
 """A wait on a print comes back the moment the print needs a person.
 
-The wait used to answer only an ending.  A printer that paused for a fault
-kept the wait open until its time limit, so the person at the machine saw
-the fault before their agent said a word.  Each case drives the real tool.
+A pause for a fault is answered at once, not at the time limit.  Each case
+drives the real tool.
 """
 
 from __future__ import annotations
