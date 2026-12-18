@@ -643,6 +643,12 @@ class SerialPrinterAdapter(PrinterAdapter):
                 except PrinterError:
                     logger.warning("M29 (stop SD write) failed", exc_info=True)
 
+        # The SD card keeps the file under this name and the start names it
+        # so: the slice ledger joins the name back to the slice the file
+        # holds, which the sign-off and the print's record read.
+        from kiln.monitor_twin import note_uploaded
+
+        note_uploaded(abs_path, filename)
         return UploadResult(
             success=True,
             file_name=filename,

@@ -295,6 +295,7 @@ from kiln.printers import (
 from kiln.printers import engagement as _engagement
 from kiln.printers.base import (
     CameraStreamError,
+    JobResult,
     PrinterEngagementError,
     PrintResult,
     apply_declared_model,
@@ -1907,13 +1908,18 @@ def _get_adapter() -> PrinterAdapter:
     elif printer_type == "prusalink":
         _adapter = PrusaLinkAdapter(host=host, api_key=api_key or None)
     elif printer_type == "usb":
-        port = os.environ.get("KILN_PRINTER_PORT", "")
+        active_name, active_entry = _active_config_printer()
+        # A USB port answers one reader at a time, so the printer this
+        # process already opened under its saved name is the one to use.
+        if active_name:
+            with contextlib.suppress(Exception):
+                return _get_registry().get(active_name)
+        port, baudrate = _usb_port_and_baudrate(active_entry, host)
         if not port:
             raise RuntimeError(
-                "KILN_PRINTER_PORT environment variable is not set.  "
-                "Set it to the serial port path (e.g. /dev/ttyUSB0, /dev/ttyACM0, COM3)."
+                "No USB port is saved for this printer.  Add the printer again with its port "
+                "(for example /dev/ttyUSB0, /dev/cu.usbserial-1410 or COM3)."
             )
-        baudrate = parse_int_env("KILN_PRINTER_BAUDRATE", DEFAULT_SERIAL_BAUDRATE)
         _adapter = SerialPrinterAdapter(port=port, baudrate=baudrate)
     else:
         raise RuntimeError(
@@ -2526,6 +2532,36 @@ def _resolve_effective_printer_name(printer_name: str | None = None) -> str:
     return "default"
 
 
+def _active_config_printer() -> tuple[str, dict[str, Any]]:
+    """``(name, entry)`` of the saved printer an unnamed call is about: the
+    active one, else the one saved as ``default``.  ``("", {})`` when none is
+    saved or the file cannot be read."""
+    try:
+        from kiln.cli.config import _read_config_file, get_config_path
+
+        cfg = _read_config_file(get_config_path()) or {}
+        printers = cfg.get("printers") or {}
+        for name in (cfg.get("active_printer") or "default", "default"):
+            entry = printers.get(name)
+            if isinstance(entry, dict) and entry.get("host"):
+                return str(name), entry
+    except Exception as exc:  # noqa: BLE001 — the saved file is best-effort
+        logger.debug("Could not read the active saved printer: %s", exc)
+    return "", {}
+
+
+def _usb_port_and_baudrate(entry: dict[str, Any], host: str) -> tuple[str, int]:
+    """Where a USB printer is plugged in and how fast it talks, for every
+    door that opens one: the saved entry's own ``port``, else the port saved
+    as its ``host`` (what adding a printer writes); with nothing saved, the
+    ``KILN_PRINTER_PORT`` setting, else *host*.  The saved ``baudrate``, else
+    ``KILN_PRINTER_BAUDRATE``, else the default."""
+    saved = str(entry.get("port") or (host if entry else "") or "")
+    port = saved or os.environ.get("KILN_PRINTER_PORT", "") or str(host or "")
+    baudrate = int(entry.get("baudrate") or parse_int_env("KILN_PRINTER_BAUDRATE", DEFAULT_SERIAL_BAUDRATE))
+    return port, baudrate
+
+
 def _read_config_printers() -> dict[str, dict[str, Any]]:
     """Return ``{name: entry}`` for every printer in ``~/.kiln/config.yaml``.
 
@@ -2610,10 +2646,9 @@ def _build_adapter_from_config_entry(name: str, entry: dict[str, Any]) -> Printe
         # register_printer() persists a serial printer's port path as
         # `host`, so accept that too rather than demanding a `port` key
         # the tool that wrote the entry never emits.
-        port = str(entry.get("port") or host or os.environ.get("KILN_PRINTER_PORT", ""))
+        port, baudrate = _usb_port_and_baudrate(entry, host)
         if not port:
             raise RuntimeError(f"Config entry {name!r} (serial) is missing 'port'.")
-        baudrate = int(entry.get("baudrate") or parse_int_env("KILN_PRINTER_BAUDRATE", DEFAULT_SERIAL_BAUDRATE))
         adapter = SerialPrinterAdapter(port=port, baudrate=baudrate)
     else:
         raise RuntimeError(
@@ -3986,6 +4021,7 @@ async def _consent_from_account(
             tool=tool_name, file_name=file_value, printer_name=printer_name, source=source,
             identity=identity, window_id=answer.id if window else "",
             expires_at=answer.expires_at if window else None, file_sha256=file_sha256,
+            start_event_id=started if isinstance(started, str) else "",
         )
     )
 
@@ -4036,6 +4072,7 @@ async def _consent_from_account_always(
         return None
     if unvouched(look):
         return None
+    started_event = ""
     if look.verdict != LOOK_NEEDED:
         try:
             started = await asyncio.to_thread(
@@ -4047,6 +4084,7 @@ async def _consent_from_account_always(
         if not started:
             logger.debug("consent: the account's always allow %s was not accepted for this start", answer.id)
             return None
+        started_event = started if isinstance(started, str) else ""
     bridge_client.forget_ask(file_sha256, aimed)
     _audit(
         tool_name, "consent_granted",
@@ -4060,6 +4098,7 @@ async def _consent_from_account_always(
         PrintConsent(
             tool=tool_name, file_name=file_value, printer_name=printer_name, source=SOURCE_ALWAYS,
             identity=entry.set_by, window_id=entry.id, granted_at=entry.set_at, file_sha256=file_sha256,
+            start_event_id=started_event,
         )
     )
 
@@ -18521,8 +18560,17 @@ def await_print_completion(
             lookup.  Best-effort: missing kiln-pro silently skips.
 
     Returns a dict with ``outcome`` (completed / failed / cancelled /
-    timeout), final printer state, elapsed time, completion percentage
-    history, and (when ``goal_id`` resolves) a ``design_goal`` block.
+    unknown / timeout), final printer state, elapsed time, completion
+    percentage history, and (when ``goal_id`` resolves) a ``design_goal``
+    block.
+
+    ``completed``, ``failed`` and ``cancelled`` are said only when the
+    printer named that ending, went idle showing a fault, or went idle with
+    the job at 100%.  A printer
+    that simply went idle, or that Kiln lost contact with, answers
+    ``unknown`` with a ``message`` to show the person as written: Kiln does
+    not know how the print ended, and they are the one who can say.  Never
+    report ``unknown`` as a finished print.
 
     A print carrying a hardware plan (pauses written in for nuts, magnets or
     bearings) also returns early with ``outcome: "hardware_stop"`` and a
@@ -18730,6 +18778,18 @@ def await_print_completion(
             # and it is as strict about staleness as the bare state word was:
             # an expired reading is not evidence that anything ended.
             if state.confirmed_state == PrinterStatus.IDLE:
+                ended_as = _ending_the_printer_named(state, job_progress)
+                if ended_as != "completed":
+                    named: dict = {
+                        "success": True,
+                        "outcome": ended_as,
+                        "state": state.state.value,
+                        "elapsed_seconds": round(elapsed, 1),
+                        "progress_log": progress_log[-20:],
+                    }
+                    if ended_as == "unknown":
+                        named["message"] = _ENDING_NOT_NAMED_MESSAGE
+                    return _attach_goal(named)
                 # Print hours are NOT recorded here.  The ``adapter.get_state()``
                 # above already fed the terminal transition through the
                 # adapter-generic lifecycle wrap, which banks the duration
@@ -18763,9 +18823,9 @@ def await_print_completion(
             if state.state == PrinterStatus.OFFLINE:
                 return _attach_goal({
                     "success": True,
-                    "outcome": "failed",
+                    "outcome": "unknown",
                     "state": state.state.value,
-                    "error": "Printer went offline during print.",
+                    "message": _PRINTER_UNREACHABLE_MESSAGE,
                     "elapsed_seconds": round(elapsed, 1),
                     "progress_log": progress_log[-20:],
                 })
@@ -18791,6 +18851,35 @@ def await_print_completion(
 
         if (stopped := _pause(elapsed)) is not None:
             return stopped
+
+
+#: What a wait answers when the printer went idle and named no ending.
+_ENDING_NOT_NAMED_MESSAGE = (
+    "The printer is idle, and it did not say whether the print finished. "
+    "Kiln does not know how this print ended. Look at the part, then tell Kiln how it went."
+)
+#: What a wait answers when the printer stopped answering.
+_PRINTER_UNREACHABLE_MESSAGE = (
+    "Kiln lost contact with the printer, so it does not know how this print ended. "
+    "The print may still be running. Check the printer, then ask Kiln for its status again."
+)
+
+
+def _ending_the_printer_named(state: Any, job: Any) -> str:
+    """How an idle printer's print ended, on evidence only: the ending the
+    printer named for the job (``completed`` / ``cancelled`` / ``failed``),
+    ``failed`` for a fault code it still shows, ``completed`` for a job it
+    shows at 100%, else ``unknown``."""
+    named = getattr(job, "ended_as", None) or getattr(state, "last_job_result", None)
+    if isinstance(named, JobResult):
+        return named.value
+    fault = getattr(state, "print_error", None)
+    if isinstance(fault, int) and not isinstance(fault, bool) and fault:
+        return JobResult.FAILED.value
+    percent = getattr(job, "completion", None)
+    if isinstance(percent, (int, float)) and not isinstance(percent, bool) and percent >= 100:
+        return "completed"
+    return "unknown"
 
 
 @mcp.tool(annotations=read_only("Compare print options"))
@@ -23846,12 +23935,14 @@ def _start() -> None:
     # nudge can surface in the instructions + get_started/kiln_health this
     # session.  Daemon thread; warms ~/.kiln/update_check.json and exits.
     try:
-        from kiln.version_check import kick_background_check, kick_required_check
+        from kiln.version_check import kick_background_check
 
         kick_background_check()
-        # And whether Kiln's servers still accept this version, so the
-        # session's first result can say an update is required, first.
-        kick_required_check()
+        # And whether Kiln's servers still accept this version: a Kiln they
+        # no longer accept updates itself, unless something is printing.
+        from kiln import auto_update
+
+        auto_update.kick()
     except Exception:  # noqa: BLE001 -- never block startup on the nudge
         pass
     # A bridge on this computer still on an older Kiln than the one on disk
@@ -24194,6 +24285,15 @@ def _start() -> None:
     # in the agent's context while it is composing a reply.  Installed
     # here, after the stage, so both lowlevel wrappers compose in a
     # deterministic order.
+    # A Kiln its servers no longer accept updates itself and says so on the
+    # reply; installed before the offer below, which then leaves it alone.
+    try:
+        from kiln import auto_update
+
+        auto_update.install(mcp)
+    except Exception:
+        logger.debug("auto-update not installed", exc_info=True)
+
     try:
         from kiln import update_nudge
 

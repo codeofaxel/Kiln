@@ -2193,6 +2193,7 @@ class BambuAdapter(PrinterAdapter):
                     )
 
                     progress = None
+                    job_at_end = None
                     if ended:
                         with self._state_lock:
                             percent_at_end = self._last_status.get("mc_percent")
@@ -2207,6 +2208,7 @@ class BambuAdapter(PrinterAdapter):
                             "state_age_seconds": 0.0,
                             "observation_gap_seconds": push_gap_seconds,
                         }
+                        job_at_end = progress["job"]
                         if _record_progress_at_end(**progress):
                             progress = None
 
@@ -2217,6 +2219,7 @@ class BambuAdapter(PrinterAdapter):
                         printer_name=lifecycle_name,
                         job_id=str(job_id_for_hook),
                         file_name=str(file_name_for_hook) if file_name_for_hook else None,
+                        job=job_at_end,
                     )
                     if progress is not None:
                         _record_progress_at_end(**progress, settled=True)

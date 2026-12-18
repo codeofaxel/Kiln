@@ -100,6 +100,15 @@ def _outcomes(calls) -> list[str]:
     return [c["outcome"] for c in calls]
 
 
+def _word_on_row(job: str) -> str | None:
+    """The ending this computer's row holds for *job*, written straight to
+    the store when the printer named no ending."""
+    from kiln.persistence import get_db
+
+    row = get_db().get_print_outcome(job)
+    return row["outcome"] if row else None
+
+
 # ---------------------------------------------------------------------------
 # Every door
 # ---------------------------------------------------------------------------
@@ -220,12 +229,13 @@ def test_the_durable_intent_is_single_use(_no_db_writes, monkeypatch):
     hook._HOOK_STATE = hook._HookState()
     _push(adapter, "IDLE")
 
-    # A second print on the same machine, finishing cleanly.
+    # A second print on the same machine, ending with no stop asked for.
     hook._HOOK_STATE = hook._HookState()
     _push(adapter, "RUNNING", job="spool-holder")
     _push(adapter, "IDLE", job="spool-holder")
 
-    assert _outcomes(_no_db_writes) == ["cancelled", "success"]
+    assert _outcomes(_no_db_writes) == ["cancelled"]
+    assert _word_on_row("spool-holder") == "unknown"
 
 
 def test_a_new_print_clears_a_stale_intent(monkeypatch):
@@ -268,9 +278,10 @@ def test_a_stop_on_an_idle_printer_cannot_label_the_next_print(
     _push(adapter, "IDLE")                       # nothing running
     hook.note_cancel_requested(adapter)          # the sweep hits it anyway
     _push(adapter, "RUNNING", job="next-job")    # a touchscreen print begins
-    _push(adapter, "IDLE", job="next-job")       # and finishes, ambiguously
+    _push(adapter, "IDLE", job="next-job")       # and ends, ambiguously
 
-    assert _outcomes(_no_db_writes) == ["success"]
+    assert _outcomes(_no_db_writes) == [], "the stale intent labelled nothing a cancel"
+    assert _word_on_row("next-job") == "unknown"
 
 
 def test_resuming_a_paused_print_does_not_retire_the_intent(monkeypatch):
@@ -331,7 +342,8 @@ def test_an_ancient_intent_is_refused(_no_db_writes, monkeypatch):
 
     _push(adapter, "IDLE")
 
-    assert _outcomes(_no_db_writes) == ["success"]
+    assert _outcomes(_no_db_writes) == [], "an intent past its age labels nothing a cancel"
+    assert _word_on_row("bracket") == "unknown"
 
 
 def test_a_stamp_from_the_future_is_not_an_eternal_intent(monkeypatch):
