@@ -3602,6 +3602,7 @@ def _slice_file(
             material=material,
             loaded_type=loaded_material,
             loaded_determined_by=loaded_determined_by,
+            slicer=slicer,
         )
     except MaterialRefused as exc:
         raise MaterialNotPrintableError(_plain_words.sentence(exc), code=exc.code, verdict=exc.verdict) from exc
@@ -4358,7 +4359,7 @@ def _slice_decided(
                 f" (a project file: sliced with {os.path.basename(slicer.path)}, because "
                 f"Creality Print slices a project only with the settings saved in it)"
             )
-        return _say_sliced_with(result, chosen)
+        return _say_sliced_with(_say_material(result, filament), chosen)
 
     # PrusaSlicer reads each component of a joined object as an object of
     # its own, so a 3MF whose objects hold several parts is handed over in
@@ -4403,10 +4404,19 @@ def _slice_decided(
             several = replace(
                 several, sliced_with={**several.sliced_with, "filament_to_nozzle": list(range(1, slots + 1))},
             )
-        return _say_sliced_with(result, several)
+        return _say_sliced_with(_say_material(result, filament), several)
     finally:
         if parts_dir is not None:
             shutil.rmtree(parts_dir, ignore_errors=True)
+
+
+def _say_material(result: SliceResult, filament: SliceFilament | None) -> SliceResult:
+    """*result*, its message carrying what the material's settings say beside
+    their note (:attr:`kiln.slicer_material.MaterialReport.said`)."""
+    said = getattr(getattr(filament, "settings", None), "said", "")
+    if said and result.success:
+        result.message = f"{result.message} {said}".strip()
+    return result
 
 
 def _slice_with_slic3r(

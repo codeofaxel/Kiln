@@ -77,12 +77,20 @@ def _plan(monkeypatch, plan: str) -> None:
     )
 
 
+#: The picked material's fuller record, asked once per pick: answered
+#: "signed out" unless a test names the wire.
+_PROPERTIES_WIRE = "material_properties"
+_SIGNED_OUT = {"success": False, "code": "KILN_ACCOUNT_NOT_PAIRED", "error": "Sign in to Kiln."}
+
+
 def _servers(monkeypatch, replies: dict[str, Any]) -> list[tuple[str, dict]]:
     """Kiln's servers stood in: *replies* maps a wire to its answer (or a
     callable raising what the network would).  Returns what was asked."""
     import kiln.server as srv
+    from kiln import _pro_material_properties_bridge as properties
 
     asked: list[tuple[str, dict]] = []
+    replies = {_PROPERTIES_WIRE: _SIGNED_OUT, **replies}
 
     def served(tool_name, /, _timeout=None, _asked_by_user=True, _feature=None, **kwargs):
         asked.append((tool_name, dict(kwargs)))
@@ -90,6 +98,7 @@ def _servers(monkeypatch, replies: dict[str, Any]) -> list[tuple[str, dict]]:
         return reply(**kwargs) if callable(reply) else reply
 
     monkeypatch.setattr(srv, "_pro_api_call", served)
+    properties.forget()
     return asked
 
 
@@ -127,7 +136,7 @@ class TestTheServedPick:
             "requirements_text": "shelf bracket", "printer_has_enclosure": True,
             "printer_has_direct_drive": False, "max_hotend_temp_c": 260,
             "supported_materials": ["petg", "asa"],
-        })]
+        }), (_PROPERTIES_WIRE, {"material": "petg"})]
         assert rec.material.material_id == "petg" and rec.score == 62.0
         assert rec.reasons == _FLOOR_PICK["reasons"] and rec.warnings == _FLOOR_PICK["warnings"]
         assert rec.alternatives == _FLOOR_PICK["alternatives"] and rec.recommended_brands == []
@@ -170,7 +179,7 @@ class TestTheServedPick:
         _plan(monkeypatch, "pro")
         asked = _servers(monkeypatch, {bridge.WIRE_TOOL: pro_reply, bridge.FLOOR_WIRE_TOOL: _ok(_FLOOR_PICK)})
         rec = di.recommend_material_for_design("shelf bracket")
-        assert [tool for tool, _ in asked] == [bridge.WIRE_TOOL, bridge.FLOOR_WIRE_TOOL]
+        assert [tool for tool, _ in asked] == [bridge.WIRE_TOOL, bridge.FLOOR_WIRE_TOOL, _PROPERTIES_WIRE]
         assert rec.material.material_id == "petg"
 
     @pytest.mark.parametrize(
@@ -260,7 +269,7 @@ class TestTheServedPick:
         assert miss.retry_after_s == 0
         rec, miss = di.material_pick_for_design("shelf bracket", max_hotend_temp_c=260)
         assert miss is None and rec.material.material_id == "petg"
-        assert [tool for tool, _ in asked] == [bridge.FLOOR_WIRE_TOOL]
+        assert [tool for tool, _ in asked] == [bridge.FLOOR_WIRE_TOOL, _PROPERTIES_WIRE]
 
     @pytest.mark.usefixtures("free_caller")
     def test_the_door_returns_the_pick_with_its_cautions(self, monkeypatch):
@@ -381,7 +390,7 @@ class TestAMissPicksNothing:
         asked = _servers(monkeypatch, {bridge.FLOOR_WIRE_TOOL: _ok(_FLOOR_PICK)})
         out = _door()("cable clip")
         assert out["material"]["material_id"] == "petg" and "basic" not in out
-        assert len(asked) == 1
+        assert [tool for tool, _ in asked] == [bridge.FLOOR_WIRE_TOOL, _PROPERTIES_WIRE]
 
     def test_a_kiln_pro_plan_offline_is_not_asked_twice(self, monkeypatch):
         _plan(monkeypatch, "pro")

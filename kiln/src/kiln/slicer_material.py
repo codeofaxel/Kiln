@@ -62,6 +62,12 @@ CONCEPT_KEYS: dict[str, tuple[str, ...]] = {
 SOURCE_PRODUCT = "product"
 SOURCE_PRINTER = "printer"
 SOURCE_MATERIAL = "material"
+#: The slicer's own preset for the filament (:func:`kiln.maker_slicer.maker_temperatures`).
+SOURCE_SLICER_PRESET = "slicer_preset"
+
+#: The code a slice is refused with when the material's printing
+#: temperatures are not in hand and the slicer keeps no preset of its own.
+TEMPERATURES_NOT_IN_HAND = "MATERIAL_TEMPERATURES_NOT_IN_HAND"
 
 #: What the slicing chokepoint did with a material's settings.
 APPLIED = "applied"
@@ -81,6 +87,12 @@ class MaterialRefused(Exception):
         super().__init__(str(verdict.get("reason") or "This printer cannot print that material."))
         self.code = str(verdict.get("code") or "MATERIAL_EXCEEDS_HOTEND")
         self.verdict = dict(verdict)
+
+
+class TemperaturesNotInHand(MaterialRefused):
+    """The material's printing temperatures are not in hand and the slicer
+    keeps no preset of its own for it, so nothing is sliced: ``code`` is
+    :data:`TEMPERATURES_NOT_IN_HAND`."""
 
 
 @dataclass(frozen=True)
@@ -113,6 +125,16 @@ class MaterialNeeds:
     flow_ceiling: float | None
     #: The print gate's verdict when the printer cannot melt the material.
     refusal: dict[str, Any] | None = None
+    #: The concepts (``"nozzle"``, ``"bed"``) given no value because the
+    #: material's printing temperatures are not in hand.
+    missing: tuple[str, ...] = ()
+    #: Why they are not in hand (:class:`kiln.served_answer.Miss`), when they are not.
+    miss: Any = None
+    #: The sentence said when the printer's melt check could not be made.
+    unchecked: str = ""
+    #: The sentence said when the slicer's own preset gave the temperatures
+    #: (:func:`with_slicer_preset`).
+    preset_note: str = ""
 
     def values(self) -> dict[str, str]:
         """Every setting this material asks for, as slicer keys."""
@@ -133,6 +155,10 @@ class MaterialReport:
     #: ``(setting, value in the profile, what the material needs)`` -- a
     #: caller's own profile, compared and not edited.
     differs: tuple[tuple[str, str, str], ...] = ()
+    #: The sentences a slice's own message carries beside the note: where
+    #: its temperatures came from when they were not Kiln's, and a check
+    #: that could not be made.  ``""`` when there is nothing to say.
+    said: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"material": self.material, "outcome": self.outcome, "note": self.note}
@@ -252,6 +278,7 @@ def material_needs(
 
 
 def _resolve(word: str, *, printer_id: str | None, label: str | None, nozzle_mm: float | None) -> MaterialNeeds | None:
+    from kiln._pro_material_properties_bridge import material_temperatures
     from kiln.design_intelligence import get_brand_filament_profile
 
     product = get_brand_filament_profile(word.lower())
@@ -262,10 +289,10 @@ def _resolve(word: str, *, printer_id: str | None, label: str | None, nozzle_mm:
     # figure that is the material's, whatever the product.
     material_name = label if label and not product else _short_name(catalog.display_name)
     name = f"{product.brand} {product.product_name}" if product else material_name
-    thermal = catalog.thermal or {}
     slicing = catalog.slicing or {}
-    nozzle_range = _span(thermal.get("print_temp_range_c"))
-    bed_range = _span(thermal.get("bed_temp_range_c"))
+    temps = material_temperatures(catalog.material_id)
+    nozzle_range = temps.nozzle_range
+    bed_range = temps.bed_range
 
     tuned = _printer_settings(printer_id, catalog.material_id) if printer_id else None
     printer_name = tuned[1] if tuned else ""
@@ -295,9 +322,12 @@ def _resolve(word: str, *, printer_id: str | None, label: str | None, nozzle_mm:
         _middle(nozzle_range),
         material_why=f"the middle of {material_name}'s printing range{tune_missing}",
     )
+    unset: list[str] = []
     if nozzle is not None:
         nozzle, held = _hold(int(nozzle), limits.get("hotend"), "hotend", name)
         needs.append(Need("nozzle", (("temperature", str(nozzle)), ("first_layer_temperature", str(nozzle))), source, why, held))
+    elif temps.missing:
+        unset.append("nozzle")
     bed, source, why = pick(
         product.bed_temp_optimal_c if product else None,
         on_printer.bed if on_printer else None,
@@ -307,6 +337,8 @@ def _resolve(word: str, *, printer_id: str | None, label: str | None, nozzle_mm:
     if bed is not None:
         bed, held = _hold(int(bed), limits.get("bed"), "bed", name)
         needs.append(Need("bed", (("bed_temperature", str(bed)), ("first_layer_bed_temperature", str(bed))), source, why, held))
+    elif temps.missing:
+        unset.append("bed")
     own_flow = product.max_volumetric_speed_mm3s if product else None
     machine = _printer_melt(printer_id, nozzle_mm, catalog.material_id) if printer_id and own_flow is None else None
     missing = ""
@@ -344,6 +376,9 @@ def _resolve(word: str, *, printer_id: str | None, label: str | None, nozzle_mm:
         bed_range=bed_range,
         flow_ceiling=float(flow) if flow else None,
         refusal=_refusal(printer_id, catalog.material_id),
+        missing=tuple(unset),
+        miss=temps.miss if temps.missing else None,
+        unchecked=_unchecked(printer_id, catalog.material_id),
     )
 
 
@@ -432,6 +467,153 @@ def _refusal(printer_id: str | None, catalog_id: str) -> dict[str, Any] | None:
         return None
 
 
+def _unchecked(printer_id: str | None, catalog_id: str) -> str:
+    """The print gate's sentence when it could not check *catalog_id* on
+    *printer_id* for want of the material's printing temperatures, or ``""``."""
+    if not printer_id:
+        return ""
+    try:
+        from kiln.printers.print_gate import material_temp_unchecked
+
+        return material_temp_unchecked(printer_id, catalog_id, then="slice again")
+    except Exception:  # noqa: BLE001 -- a sentence never fails a slice
+        return ""
+
+
+def _missing_sentence(needs: MaterialNeeds, *, wont: str) -> str:
+    """What a slice or a preview says when *needs* left a temperature unset
+    because the material's printing temperatures are not in hand."""
+    if not needs.missing or needs.miss is None:
+        return ""
+    from kiln.served_answer import free_account_note, sentence
+
+    return sentence(
+        needs.miss,
+        feature="material record",
+        on_the_line=f"Kiln's printing temperatures for {needs.label} come from Kiln's servers",
+        cannot=f"get {needs.label}'s printing temperatures",
+        wont=wont,
+        then="try again" + free_account_note(needs.miss),
+    )
+
+
+def _unchecked_after(needs: MaterialNeeds, said_before: str) -> str:
+    """The melt check's sentence, short when *said_before* already gave its cause."""
+    if not needs.unchecked or not said_before:
+        return needs.unchecked
+    return (
+        f"For the same reason, Kiln did not check that this printer's hotend can reach "
+        f"{needs.label}'s printing temperature."
+    )
+
+
+def maker_types(filament_type: str | None, material_id: str) -> list[str]:
+    """The filament types a slicer's own presets may be named for, for a
+    slice told *filament_type* of the catalog material *material_id*: that
+    type first, then each type the material's own name states, kept only
+    when it is a type the slicers name their presets for."""
+    import re
+
+    from kiln.maker_slicer import prusa_generic_words
+    from kiln.printers.bambu_3mf import BAMBU_FILAMENT_TYPES
+
+    words = [str(filament_type or "").strip().upper()]
+    try:
+        from kiln.design_intelligence import get_material_profile
+
+        profile = get_material_profile(material_id)
+        name = str(getattr(profile, "display_name", "") or "").upper().replace("NYLON", "PA")
+        words += re.findall(r"[A-Z0-9+]+(?:-[A-Z0-9+]+)*", name)
+    except Exception:  # noqa: BLE001 -- the slice's own type stands alone
+        logger.debug("material name not read for its preset types", exc_info=True)
+    known = set(BAMBU_FILAMENT_TYPES) | set(prusa_generic_words())
+    return [word for word in dict.fromkeys(words) if word in known]
+
+
+def with_slicer_preset(
+    needs: MaterialNeeds,
+    *,
+    slicer: Any,
+    printer_id: str | None,
+    printer_name: str | None,
+    filament_type: str | None,
+    stated: frozenset[str] = frozenset(),
+) -> MaterialNeeds:
+    """*needs* with each temperature it lacks for want of the material's
+    printing temperatures filled from the slicer's own preset for the
+    filament (:func:`kiln.maker_slicer.maker_temperatures`), held under the
+    printer's ratings, and the sentence that says so in ``preset_note``.
+    A concept the caller stated is theirs and needs no
+    preset.  Raises :class:`TemperaturesNotInHand` when a temperature is
+    neither stated nor given by the slicer's own preset: nothing is sliced at
+    another material's temperatures."""
+    wanted = [c for c in needs.missing if not any(k in stated for k in CONCEPT_KEYS[c])]
+    if not wanted:
+        return replace(needs, missing=())
+    from kiln.maker_slicer import maker_temperatures, said_name
+
+    preset = None
+    for kind in maker_types(filament_type, needs.material_id):
+        preset = maker_temperatures(kind, slicer=slicer, printer_name=printer_name)
+        if preset is not None:
+            break
+    values = {
+        "nozzle": (preset.nozzle, preset.nozzle_first) if preset else (None, None),
+        "bed": (preset.bed, preset.bed_first) if preset else (None, None),
+    }
+    if preset is None or any(values[c][0] is None for c in wanted):
+        raise TemperaturesNotInHand({
+            "code": TEMPERATURES_NOT_IN_HAND,
+            "reason": _no_preset_sentence(needs, said_name(slicer) if slicer is not None else "the slicer"),
+        })
+    limits = _limits(printer_id)
+    why = f"{preset.said}'s own {preset.preset_said} preset"
+    added: list[Need] = []
+    for concept in wanted:
+        value, first = values[concept]
+        heater = "hotend" if concept == "nozzle" else "bed"
+        keys = CONCEPT_KEYS[concept]
+        held_value, held = _hold(int(round(value)), limits.get(heater), heater, needs.label)
+        held_first, _ = _hold(int(round(first if first is not None else value)), limits.get(heater), heater, needs.label)
+        added.append(Need(concept, ((keys[0], str(held_value)), (keys[1], str(held_first))), SOURCE_SLICER_PRESET, why, held))
+    from kiln.served_answer import free_account_note, sentence
+
+    said = sentence(
+        needs.miss,
+        feature="material record",
+        on_the_line=f"Kiln's printing temperatures for {needs.label} come from Kiln's servers",
+        cannot="get them",
+        wont=f"used {why} instead",
+        then="slice again for Kiln's settings" + free_account_note(needs.miss),
+    ) if needs.miss is not None else ""
+    order = {concept: i for i, concept in enumerate(CONCEPT_KEYS)}
+    merged = sorted((*needs.needs, *added), key=lambda need: order[need.concept])
+    return replace(needs, needs=tuple(merged), missing=(), preset_note=said)
+
+
+def _no_preset_sentence(needs: MaterialNeeds, slicer_said: str) -> str:
+    """The refusal when neither Kiln's temperatures nor the slicer's own preset is in hand."""
+    from kiln.served_answer import free_account_note, sentence
+
+    if needs.miss is None:
+        return (
+            f"{slicer_said} has no preset of its own for {needs.label} on this computer, so nothing was "
+            f"sliced. Set the temperatures yourself with `temperature` and `bed_temperature`, then slice again."
+        )
+    return sentence(
+        needs.miss,
+        feature="material record",
+        on_the_line=f"A slice of {needs.label} needs its printing temperatures",
+        cannot=f"get {needs.label}'s printing temperatures",
+        wont=(
+            f"sliced nothing: {slicer_said} has no preset of its own for {needs.label} on this computer, "
+            "and Kiln won't slice it at another material's temperatures"
+        ),
+        safe_remedy="set the temperatures yourself with `temperature` and `bed_temperature`",
+        then="slice again" + free_account_note(needs.miss),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Writing them into a profile
 # ---------------------------------------------------------------------------
@@ -469,9 +651,12 @@ def apply_material_needs(
     """
     from kiln.slicer_profiles import split_file_checks, start_floor, with_file_checks
 
-    if not needs.needs:
+    if not needs.needs and not needs.missing:
         return unknown_material_report(needs.label)
-    native = needs.material_id == PROFILE_MATERIAL and not needs.product and _within(settings, needs)
+    native = (
+        needs.material_id == PROFILE_MATERIAL and not needs.product and needs.nozzle_range is not None
+        and _within(settings, needs)
+    )
     if native:
         # The profile's tuning stands where it speaks; where it is silent the
         # material's figure is written.
@@ -510,16 +695,19 @@ def apply_material_needs(
         if refloored is not None:
             settings["start_gcode"] = with_file_checks(file_checks, refloored)
 
-    note = _applied_sentence(needs, applied, kept)
+    note = _applied_sentence(needs, applied, kept) if needs.needs else ""
     if native:
         rest = note.removeprefix(f"Set for {needs.label}: ")
         note = f"{own[:-1]}; where it leaves the rest to the slicer, {rest}" if applied else own
+    unset = _missing_sentence(needs, wont="set no temperature for it in this profile")
+    said = " ".join(part for part in (needs.preset_note, unset, _unchecked_after(needs, needs.preset_note or unset)) if part)
     return MaterialReport(
         material=needs.label,
         outcome=PROFILE if native else APPLIED,
-        note=note,
+        note=" ".join(part for part in (note, said) if part),
         changed=tuple(changed),
         kept=tuple(kept),
+        said=said,
     )
 
 
@@ -582,9 +770,16 @@ def compare_material_needs(settings: Mapping[str, str], needs: MaterialNeeds) ->
     if differs:
         listed = "; ".join(f"{s} {p} (it needs {m})" for s, p, m in differs)
         note = f"Your profile was used as written. For {needs.label} it differs: {listed}."
+    elif needs.missing:
+        note = "Your profile was used as written."
     else:
         note = f"Your profile was used as written; its temperatures and melt rate suit {needs.label}."
-    return MaterialReport(material=needs.label, outcome=YOURS, note=note, differs=tuple(differs))
+    unset = _missing_sentence(needs, wont="did not compare your profile's temperatures with them")
+    said = " ".join(part for part in (unset, _unchecked_after(needs, unset)) if part)
+    return MaterialReport(
+        material=needs.label, outcome=YOURS, note=" ".join(part for part in (note, said) if part),
+        differs=tuple(differs), said=said,
+    )
 
 
 def unknown_material_report(word: str) -> MaterialReport:
@@ -608,7 +803,8 @@ def preview_material_values(
     arguments -- so what it hands is what the slice prints at: the bundled
     profile under the caller's *overrides*, with the material written in by
     the very function the slice uses.  Empty when there is nothing to
-    preview (no printer profile, no material Kiln knows, or one it refuses).
+    preview (no printer profile, no material Kiln knows, one it refuses, or
+    one whose printing temperatures are not in hand).
     """
     if not printer_id or not material:
         return {}
@@ -620,7 +816,7 @@ def preview_material_values(
         return {}
     settings.update(overrides or {})
     needs = material_needs(material, printer_id=printer_id)
-    if needs is None or needs.refusal is not None:
+    if needs is None or needs.refusal is not None or needs.missing:
         return {}
     apply_material_needs(settings, needs, stated=frozenset(overrides or ()))
     return {k: settings[k] for k in CONCEPT_KEYS["nozzle"] + CONCEPT_KEYS["bed"] if k in settings}

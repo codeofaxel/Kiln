@@ -23,6 +23,7 @@ __all__ = [
     "BasicList",
     "basic_list",
     "basic_pick_line",
+    "hotend_narrowing_made",
     "pick_then",
     "plastics_printer_can_melt",
     "pro_pick_missed_line",
@@ -35,18 +36,31 @@ def plastics_printer_can_melt(max_hotend_temp_c: float | None = None) -> list[st
     temperature the hotend reaches, in the table's order.
 
     With no hotend ceiling, or one that is not a number (too large to be
-    one included), every plastic in the table.
+    one included), or when the plastics' printing temperatures are not in
+    hand (:func:`hotend_narrowing_made`), every plastic in the table.
     """
     names = list(_MATERIAL_TEMPS)
-    if max_hotend_temp_c is None:
+    if not hotend_narrowing_made(max_hotend_temp_c):
         return names
+    ceiling = float(max_hotend_temp_c)  # type: ignore[arg-type]
+    return [name for name in names if _MATERIAL_TEMPS[name][0] <= ceiling]
+
+
+def hotend_narrowing_made(max_hotend_temp_c: float | None) -> bool:
+    """Whether :func:`plastics_printer_can_melt` narrows its list to the
+    hotend: a ceiling that is a number, and every plastic's printing
+    temperatures in hand (:func:`kiln._pro_material_properties_bridge.material_temperatures`)."""
+    if max_hotend_temp_c is None:
+        return False
     try:
         ceiling = float(max_hotend_temp_c)
     except (TypeError, ValueError, OverflowError):
-        return names
+        return False
     if ceiling != ceiling:  # NaN
-        return names
-    return [name for name in names if _MATERIAL_TEMPS[name][0] <= ceiling]
+        return False
+    from kiln._pro_material_properties_bridge import material_temperatures
+
+    return not any(material_temperatures(name).missing for name in _MATERIAL_TEMPS)
 
 
 @dataclass(frozen=True)

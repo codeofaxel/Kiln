@@ -99,13 +99,15 @@ class AmbientWarning:
 class AmbientSafetyResult:
     """Result of an ambient safety check.
 
-    :param safe: True if no warnings or only info-level findings.
+    :param safe: True if no warnings or only info-level findings; ``None``
+        when the material's own check could not be made and nothing else
+        was found.
     :param chamber_temp_c: The chamber temperature that was checked.
     :param material: The material that was checked against.
     :param warnings: List of warnings, empty if conditions are fine.
     """
 
-    safe: bool
+    safe: bool | None
     chamber_temp_c: float | None
     material: str | None
     warnings: list[AmbientWarning] = field(default_factory=list)
@@ -151,6 +153,20 @@ def _normalize_material(material: str | None) -> str | None:
 def _get_thermal_profile(material: str) -> dict[str, float | None] | None:
     """Look up thermal profile for a material."""
     return _MATERIAL_THERMAL_PROFILES.get(material)
+
+
+def _material_unchecked(material: str) -> str:
+    """The sentence said when *material*'s own chamber check cannot be made
+    because its temperatures are not in hand, or ``""``."""
+    from kiln._pro_material_properties_bridge import material_temperatures, temperatures_missing_sentence
+
+    return temperatures_missing_sentence(
+        material_temperatures(material),
+        name=material,
+        on_the_line=f"Kiln checks the chamber against what {material} needs",
+        wont=f"did not check the chamber for {material}",
+        then="check again",
+    )
 
 
 def check_ambient_safety(
@@ -200,9 +216,14 @@ def check_ambient_safety(
         ))
 
     # Material-specific checks
+    material_unchecked = False
     if norm_material is not None:
         profile = _get_thermal_profile(norm_material)
-        if profile is not None:
+        unchecked = _material_unchecked(norm_material) if profile is not None else ""
+        if unchecked:
+            material_unchecked = True
+            warnings.append(AmbientWarning(severity="info", category="material_not_checked", message=unchecked))
+        elif profile is not None:
             min_c = profile["min_chamber_c"]
             max_c = profile["max_chamber_c"]
 
@@ -246,7 +267,7 @@ def check_ambient_safety(
     has_blocking = any(w.severity in ("warning", "critical") for w in warnings)
 
     return AmbientSafetyResult(
-        safe=not has_blocking,
+        safe=False if has_blocking else None if material_unchecked else True,
         chamber_temp_c=chamber_temp_c,
         material=norm_material,
         warnings=warnings,

@@ -14040,13 +14040,26 @@ def preflight_check(
             # 2) Check against printer intelligence DB (material compatibility)
             if _pf_model:
                 try:
+                    from kiln.design_intelligence import compat_floor_reason
+                    from kiln.printer_intelligence import get_printer_intel
+
                     mat_settings = get_material_settings(_pf_model, expected_material)
-                    if mat_settings is None:
+                    # The generic row stands in when this printer's own record is not in hand.
+                    generic = get_printer_intel(_pf_model).id == "default"
+                    floor = compat_floor_reason(_pf_model) if generic else None
+                    why_generic = floor["line"] if floor else "Kiln has no record of this printer model."
+                    if mat_settings is None and generic:
+                        msg = (
+                            f"Kiln could not check {expected_material.upper()} against printer model "
+                            f"'{_pf_model}': {why_generic}"
+                        )
+                    elif mat_settings is None:
                         msg = (
                             f"Material {expected_material.upper()} is not validated "
                             f"for printer model '{_pf_model}'. "
                             f"This material may damage the printer."
                         )
+                    if mat_settings is None:
                         # Strict mode = blocking; non-strict = warning only
                         checks.append(
                             {
@@ -14057,6 +14070,17 @@ def preflight_check(
                         )
                         if _strict_material:
                             errors.append(msg)
+                    elif generic:
+                        checks.append(
+                            {
+                                "name": "material_compatible",
+                                "passed": True,
+                                "message": (
+                                    f"{expected_material.upper()} was checked only against Kiln's generic "
+                                    f"settings, not printer model '{_pf_model}''s own: {why_generic}"
+                                ),
+                            }
+                        )
                     else:
                         checks.append(
                             {
@@ -14065,7 +14089,7 @@ def preflight_check(
                                 "message": (
                                     f"{expected_material.upper()} is validated for "
                                     f"'{_pf_model}' "
-                                    f"(hotend {mat_settings.hotend_temp}C, bed {mat_settings.bed_temp}C)"
+                                    f"(hotend {mat_settings.hotend}C, bed {mat_settings.bed}C)"
                                 ),
                             }
                         )
@@ -17622,11 +17646,31 @@ def list_materials() -> dict:
     For loaded material, use ``get_material`` (software tracker) or
     ``get_active_material`` (live AMS hardware query).
     """
+    from kiln._pro_material_properties_bridge import material_temperatures, temperatures_missing_sentence
+
     materials = _get_cost_estimator().materials
-    return {
-        "success": True,
-        "materials": [m.to_dict() for m in materials.values()],
-    }
+    rows: list[dict[str, Any]] = []
+    withheld: list[str] = []
+    first_miss = None
+    for m in materials.values():
+        row = m.to_dict()
+        # A row's temperatures are listed only while the material's own are in hand.
+        temps = material_temperatures(m.name)
+        if temps.missing:
+            row["tool_temp_default"] = row["bed_temp_default"] = None
+            withheld.append(m.name)
+            first_miss = first_miss or temps
+        rows.append(row)
+    out: dict[str, Any] = {"success": True, "materials": rows}
+    if first_miss is not None:
+        out["temperatures_note"] = temperatures_missing_sentence(
+            first_miss,
+            name=withheld[0] if len(withheld) == 1 else "these materials",
+            on_the_line="This list shows each material's temperatures from Kiln's figures",
+            wont=f"lists no temperatures for {' and '.join(withheld)}",
+            then="list again",
+        )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -24829,25 +24873,34 @@ def compare_material_properties(
                 for output_key, source_key in fields
             }
 
-        # Build practical summary: ranges and warping from the floor, the
-        # heat figures from each material's record when it is in hand.
-        ta = _merged_record({"thermal": prof_a.thermal}, record_a)["thermal"]
-        tb = _merged_record({"thermal": prof_b.thermal}, record_b)["thermal"]
+        # Build practical summary: warping from the floor, the printing
+        # temperatures through the one reader, the heat figures from each
+        # material's record when it is in hand.
+        from kiln._pro_material_properties_bridge import material_temperatures
+
+        temps_a, temps_b = material_temperatures(a_id), material_temperatures(b_id)
+
+        def _with_temps(thermal: dict, temps: Any) -> dict:
+            out = dict(thermal)
+            out["print_temp_range_c"] = list(temps.nozzle_range) if temps.nozzle_range else None
+            out["bed_temp_range_c"] = list(temps.bed_range) if temps.bed_range else None
+            return out
+
+        ta = _with_temps(_merged_record({"thermal": prof_a.thermal}, record_a)["thermal"], temps_a)
+        tb = _with_temps(_merged_record({"thermal": prof_b.thermal}, record_b)["thermal"], temps_b)
+
+        def _said(span: tuple[int, int] | None) -> str:
+            return f"{span[0]}-{span[1]}C" if span else "not in hand"
+
         summary_lines: list[str] = []
-        temp_a = ta.get("print_temp_range_c", [0, 0])
-        temp_b = tb.get("print_temp_range_c", [0, 0])
-        if temp_a[0] != temp_b[0]:
-            summary_lines.append(
-                f"Print temp: {prof_a.display_name} {temp_a[0]}-{temp_a[1]}C "
-                f"vs {prof_b.display_name} {temp_b[0]}-{temp_b[1]}C"
-            )
-        bed_a = ta.get("bed_temp_range_c", [0, 0])
-        bed_b = tb.get("bed_temp_range_c", [0, 0])
-        if bed_a[0] != bed_b[0]:
-            summary_lines.append(
-                f"Bed temp: {prof_a.display_name} {bed_a[0]}-{bed_a[1]}C "
-                f"vs {prof_b.display_name} {bed_b[0]}-{bed_b[1]}C"
-            )
+        for label, span_a, span_b in (
+            ("Print temp", temps_a.nozzle_range, temps_b.nozzle_range),
+            ("Bed temp", temps_a.bed_range, temps_b.bed_range),
+        ):
+            if span_a is None or span_b is None or span_a[0] != span_b[0]:
+                summary_lines.append(
+                    f"{label}: {prof_a.display_name} {_said(span_a)} vs {prof_b.display_name} {_said(span_b)}"
+                )
         warp_a = ta.get("warping_tendency", "unknown")
         warp_b = tb.get("warping_tendency", "unknown")
         if warp_a != warp_b:
@@ -24867,7 +24920,10 @@ def compare_material_properties(
                     missed,
                     on_the_line="The heat figures in this comparison come from each material's record on Kiln's servers",
                     cannot=f"get the record for {' and '.join(short)}",
-                    wont=f"compares print and bed ranges and warping only for {'that material' if len(short) == 1 else 'both'}",
+                    wont=(
+                        f"compares {'warping' if temps_a.missing or temps_b.missing else 'print and bed ranges and warping'} "
+                        f"only for {'that material' if len(short) == 1 else 'both'}"
+                    ),
                 ),
                 **_served_fields(missed),
             }
@@ -24993,9 +25049,12 @@ def build_material_overrides(
             with contextlib.suppress(KeyError):
                 settings = dict(get_slicer_profile(printer_id).settings)
         report = apply_material_needs(settings, needs)
+        # A temperature this material's figures did not set is never handed
+        # out as this material's.
         overrides = {
             key: settings[key]
-            for keys in CONCEPT_KEYS.values()
+            for concept, keys in CONCEPT_KEYS.items()
+            if concept not in needs.missing
             for key in keys
             if key in settings and key != "max_volumetric_speed"
         }
@@ -25710,15 +25769,30 @@ def multi_material_print(
             if prof is not None:
                 mat_profiles[mat_id] = prof
 
-        if len(mat_profiles) > 1:
+        # Each material's printing temperatures through the one reader; a
+        # material whose temperatures are not in hand is left out of the
+        # check below, and the reply says the check was not made for it.
+        from kiln._pro_material_properties_bridge import material_temperatures, temperatures_missing_sentence
+
+        mat_temps = {mid: material_temperatures(mid) for mid in mat_profiles}
+        temperature_check = ""
+        not_in_hand = sorted(mid for mid, t in mat_temps.items() if t.missing)
+        if len(mat_profiles) > 1 and not_in_hand:
+            temperature_check = temperatures_missing_sentence(
+                mat_temps[not_in_hand[0]],
+                name=" and ".join(not_in_hand),
+                on_the_line="Kiln checks that every material on one nozzle and one bed can share a temperature",
+                wont="did not judge whether they can, and nothing was refused for it",
+            )
+        judged = {mid: t for mid, t in mat_temps.items() if t.nozzle_range is not None}
+
+        if len(mat_profiles) > 1 and len(judged) > 1:
             nozzle_ranges = []
             bed_ranges = []
-            for mid, prof in mat_profiles.items():
-                thermal = prof.thermal if hasattr(prof, "thermal") else {}
-                temp_range = thermal.get("print_temp_range_c", [190, 220])
-                bed_range = thermal.get("bed_temp_range_c", [50, 70])
-                nozzle_ranges.append((mid, temp_range))
-                bed_ranges.append((mid, bed_range))
+            for mid, temps in judged.items():
+                nozzle_ranges.append((mid, list(temps.nozzle_range)))
+                if temps.bed_range:
+                    bed_ranges.append((mid, list(temps.bed_range)))
 
             # Check nozzle overlap: all materials must have overlapping ranges
             combined_low = max(r[0] for _, r in nozzle_ranges)
@@ -25735,7 +25809,7 @@ def multi_material_print(
 
             # Check bed temp gap: >25C difference is risky
             all_bed_temps = [t for _, r in bed_ranges for t in r]
-            bed_spread = max(all_bed_temps) - min(all_bed_temps)
+            bed_spread = max(all_bed_temps) - min(all_bed_temps) if all_bed_temps else 0
             if bed_spread > 40:
                 names = [f"{mid} ({r[0]}-{r[1]}C)" for mid, r in bed_ranges]
                 return _error_dict(
@@ -25905,6 +25979,19 @@ def multi_material_print(
             return _arg_err
         if extra:
             merged_overrides.update(extra)
+        # A plate whose temperatures are not in hand is never printed at
+        # another material's: what the caller states stands, else nothing runs.
+        missing_heat = [m for m, n in per_material.items() if n is not None and n.missing]
+        if missing_heat and not {"temperature", "bed_temperature"} <= set(merged_overrides):
+            said = temperatures_missing_sentence(
+                material_temperatures(missing_heat[0]),
+                name=" and ".join(sorted(missing_heat)),
+                on_the_line="A plate prints on one nozzle and one bed, at its materials' printing temperatures",
+                wont="won't print this plate at another material's temperatures, and nothing was sliced",
+                safe_remedy="give `temperature` and `bed_temperature` in `extra_overrides`",
+                then="print again",
+            )
+            return _error_dict(said, code="MATERIAL_TEMPERATURES_NOT_IN_HAND")
 
         # Step 5: refuse honestly, or slice and print.  Per-object filament
         # assignment is only a print Kiln can make on a unit Kiln DRIVES;
@@ -26014,6 +26101,8 @@ def multi_material_print(
             result["dominant_material"] = dominant_mat
             result["ams_mapping"] = ams_info if ams_info else None
             result["multi_material_3mf"] = output_3mf
+            if temperature_check:
+                result["temperature_check"] = temperature_check
             if compose_result.get("slicer_note"):
                 result["slicer_note"] = compose_result["slicer_note"]
             result.update(_composer_safety(compose_result))

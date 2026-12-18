@@ -73,6 +73,7 @@ def _temp_verdict(
     if not material_id or not printer_id:
         return (False, None, None)
     try:
+        from kiln._pro_material_properties_bridge import material_temperatures
         from kiln.design_intelligence import (
             get_material_profile,
             get_printer_design_profile,
@@ -84,9 +85,8 @@ def _temp_verdict(
             return (False, None, None)
 
         printer_max = getattr(printer, "max_hotend_temp_c", None)
-        thermal = getattr(mat, "thermal", None)
-        rng = thermal.get("print_temp_range_c") if isinstance(thermal, dict) else None
-        mat_min = rng[0] if rng and len(rng) >= 1 else None  # don't drop a legit 0
+        rng = material_temperatures(material_id).nozzle_range
+        mat_min = rng[0] if rng else None  # don't drop a legit 0
 
         if printer_max is not None and mat_min is not None and mat_min > printer_max:
             if getattr(printer, "resolved_from", "") == "generic":
@@ -114,6 +114,35 @@ def _temp_verdict(
 def material_temp_blocks(printer_id: str | None, material_id: str | None) -> bool:
     """True when *printer_id* cannot melt *material_id* at all."""
     return _temp_verdict(printer_id, (material_id or "").strip().lower() or None)[0]
+
+
+def material_temp_unchecked(
+    printer_id: str | None, material_id: str | None, *, then: str = "Kiln checks it next time",
+) -> str:
+    """The sentence said when the melt check could not be made for want of *material_id*'s temperatures, or ``""``."""
+    mid = (material_id or "").strip().lower()
+    if not mid or not printer_id:
+        return ""
+    try:
+        from kiln._pro_material_properties_bridge import material_temperatures, temperatures_missing_sentence
+        from kiln.design_intelligence import get_material_profile, get_printer_design_profile
+
+        if get_printer_design_profile(printer_id) is None:
+            return ""
+        mat = get_material_profile(mid)
+        if mat is None:
+            return ""
+        name = _short_name(getattr(mat, "display_name", "") or mid.upper())
+        return temperatures_missing_sentence(
+            material_temperatures(mid),
+            name=name,
+            on_the_line=f"Kiln checks that this printer's hotend can reach {name}'s printing temperature",
+            wont="did not check it, and nothing was refused for it",
+            then=then,
+        )
+    except Exception:  # noqa: BLE001 -- a sentence never blocks a print
+        _logger.debug("print_gate: unchecked-temperature sentence not built", exc_info=True)
+        return ""
 
 
 _SLICED_SUFFIXES = (".gcode", ".bgcode", ".gcode.3mf", ".gco", ".g")
@@ -1737,6 +1766,8 @@ def _same_bed_or_original(
 _UNFINISHED: ContextVar[str] = ContextVar("kiln_print_gate_unfinished", default="")
 #: Set for a start whose file's size could not be read, in the size check's words.
 _SIZE_UNCHECKED: ContextVar[str] = ContextVar("kiln_print_gate_size_unchecked", default="")
+#: Set for a start whose material's melt check could not be made.
+_TEMP_UNCHECKED: ContextVar[str] = ContextVar("kiln_print_gate_temp_unchecked", default="")
 #: Set for a call whose person chose to print the file as it is.
 _AS_IT_IS: ContextVar[bool] = ContextVar("kiln_print_gate_as_it_is", default=False)
 
@@ -1747,9 +1778,10 @@ _PRINTER_REFUSES = "no screen preview"
 
 def unfinished_note() -> str:
     """The sentences a start carries about its file, or ``""``: that its size
-    was not checked against the printer, when it could not be read; what it
-    lacked for the printer's screen (a preview picture, the filament it uses)."""
-    return " ".join(note for note in (_SIZE_UNCHECKED.get(), _UNFINISHED.get()) if note)
+    was not checked against the printer, when it could not be read; that its
+    material's melt check could not be made; what it lacked for the printer's
+    screen (a preview picture, the filament it uses)."""
+    return " ".join(note for note in (_SIZE_UNCHECKED.get(), _TEMP_UNCHECKED.get(), _UNFINISHED.get()) if note)
 
 
 #: Set for a call whose person chose to print a file of several colors in
@@ -2053,6 +2085,7 @@ def run_adapter_gate(
     """Universal print-time backstop, called from ``PrinterAdapter.start_print``."""
     _UNFINISHED.set("")
     _SIZE_UNCHECKED.set("")
+    _TEMP_UNCHECKED.set("")
     try:
         plate_number = printed_plate_number(kwargs)
     except ValueError as exc:
@@ -2144,6 +2177,8 @@ def run_adapter_gate(
                 }
         if inspected and not verdict.get("blocked") and _size_was_unread(verdict):
             _SIZE_UNCHECKED.set(str(verdict["fit"].get("error_message") or "") or _size_unread_words())
+        if inspected and not verdict.get("blocked"):
+            _TEMP_UNCHECKED.set(material_temp_unchecked(printer_id, material_id))
         if inspected and not verdict.get("blocked") and _bed_was_unknown(verdict):
             judged = _unknown_bed_verdict(adapter, inspected, file_name, printer_id, override, plate_number)
             if judged is not None and (judged.get("blocked") or not verdict.get("overridden")):

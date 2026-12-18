@@ -247,7 +247,13 @@ def _with_runs_in_fleet(answer: Any, candidates: list[dict[str, Any]], material:
     """*answer*, with ``runs_in_fleet`` when it refuses the print because no
     printer can melt *material*: per printer, the filaments its stock hotend
     runs (``runs_here``, the start gate's own list, read on this computer).
-    Any other answer is returned as it is."""
+    Any answer also carries ``hotend_unchecked`` when the hotend check could
+    not be made for want of the material's printing temperatures."""
+    from kiln.routing_candidates import hotend_unchecked
+
+    unchecked = hotend_unchecked(candidates, material)
+    if unchecked and isinstance(answer, dict):
+        answer["hotend_unchecked"] = unchecked
     error = answer.get("error") if isinstance(answer, dict) else None
     if not isinstance(error, dict) or error.get("code") != _HOTEND_CODE:
         return answer
@@ -504,7 +510,10 @@ class _FleetToolsPlugin:
             ``MATERIAL_EXCEEDS_HOTEND`` when no printer can melt the material
             (with ``runs_in_fleet``, the filaments each printer runs on its
             stock hotend, the closest filaments the fleet can melt and a
-            route planned for the first), else ``NO_ROOM``.
+            route planned for the first), else ``NO_ROOM``.  When Kiln could
+            not check the hotends for want of the material's printing
+            temperatures, the answer says so in ``hotend_unchecked`` and no
+            machine is left out for it.
 
             Args:
                 file_path: Path to the file to print.
@@ -629,7 +638,7 @@ class _FleetToolsPlugin:
                     **_version_criteria(RoutingCriteria, version),
                 )
                 result = get_job_router().route_job(criteria, candidates)
-                return {"success": True, "routing": result.to_dict()}
+                return _with_runs_in_fleet({"success": True, "routing": result.to_dict()}, candidates, material.strip())
             except RoutingValidationError as exc:
                 # A recommendation the engine cannot back with scores is
                 # not downgraded to a guess — the refusal carries why.  No

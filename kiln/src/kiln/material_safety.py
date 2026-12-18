@@ -512,8 +512,23 @@ def nozzle_range(material: str) -> tuple[str, float, float] | None:
 
     for name, (low, high, _bed_low, _bed_high) in _MATERIAL_TEMPS.items():
         if same_material_spelling(material, name):
-            return name, low, high
+            return None if _temperatures_missing(name) else (name, low, high)
     return None
+
+
+def _temperatures_missing(material: str) -> str:
+    """Why *material*'s printing temperatures are not in hand, as a clause,
+    or ``""`` when they are (:func:`kiln._pro_material_properties_bridge.material_temperatures`)."""
+    from kiln._pro_material_properties_bridge import material_temperatures
+    from kiln.served_answer import clause, free_account_note
+
+    temps = material_temperatures(material)
+    if not temps.missing or temps.miss is None:
+        return ""
+    return clause(
+        temps.miss, feature="material record", cannot=f"get {material}'s printing temperatures",
+        then="ask again" + free_account_note(temps.miss),
+    )
 
 
 def basic_pair_finding(material_a: str, material_b: str) -> tuple[str, bool, str, str]:
@@ -557,10 +572,16 @@ def basic_pair_finding(material_a: str, material_b: str) -> tuple[str, bool, str
     unknown = " or ".join(dict.fromkeys(
         label for label, known in ((label_a, range_a), (label_b, range_b)) if not known
     ))
-    sentence = (
-        f"Kiln's nozzle temperature table has no range for {unknown}, so "
-        "neither their temperatures nor how well they stick together was judged."
-    )
+    why = next((w for w in (_temperatures_missing(m) for m in (material_a, material_b)) if w), "")
+    if why:
+        sentence = (
+            f"{why}. So neither their temperatures nor how well they stick together was judged."
+        )
+    else:
+        sentence = (
+            f"Kiln's nozzle temperature table has no range for {unknown}, so "
+            "neither their temperatures nor how well they stick together was judged."
+        )
     return sentence, False, label_a, label_b
 
 

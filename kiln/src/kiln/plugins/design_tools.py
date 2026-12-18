@@ -640,9 +640,10 @@ class _DesignToolsPlugin:
                     profile = (
                         get_material_profile(primary_slug) if primary_slug else None
                     )
-                    if profile is not None and not profile.bonding:
+                    if profile is not None and not profile.bonding and rec.record_in_hand is not False:
                         # The gluing word is part of the material's served
-                        # record; with no record in hand nothing is said here.
+                        # record; with no record in hand nothing is said here,
+                        # and a record the pick already missed is not asked again.
                         from kiln._pro_material_properties_bridge import ask as _ask_record
 
                         record, _ = _ask_record(primary_slug, asked_by_user=False)
@@ -2460,11 +2461,11 @@ class _DesignToolsPlugin:
                     "print_settings": {
                         "nozzle_temp_c": {
                             "target": resolved.nozzle_temp_optimal_c,
-                            "range": list(resolved.nozzle_temp_range_c),
+                            "range": list(resolved.nozzle_temp_range_c) if resolved.nozzle_temp_range_c else None,
                         },
                         "bed_temp_c": {
                             "target": resolved.bed_temp_optimal_c,
-                            "range": list(resolved.bed_temp_range_c),
+                            "range": list(resolved.bed_temp_range_c) if resolved.bed_temp_range_c else None,
                         },
                         "max_volumetric_speed_mm3s": (
                             resolved.max_volumetric_speed_mm3s

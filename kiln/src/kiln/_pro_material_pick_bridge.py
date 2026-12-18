@@ -359,9 +359,13 @@ def _rebuild_floor(pick: Any) -> Any:
     """The served pick on every other plan as public Kiln's
     ``MaterialRecommendation``, or ``None`` when it is not one: the material
     as this computer's own catalog records it (its name, family, heat and
-    chemistry), and, when nothing met the constraints, that material's own
-    design limits as the summary.  A material the catalog does not record
-    is shown as the servers named it."""
+    chemistry) with its fuller record laid over it when that is in hand
+    (:mod:`kiln._pro_material_properties_bridge`, asked for this one
+    material only), and, when nothing met the constraints, that material's
+    own design limits as the summary.  When the fuller record is not in
+    hand, ``record_in_hand`` is false and ``record_note`` says so.  A
+    material the catalog does not record is shown as the servers named it."""
+    from kiln import _pro_material_properties_bridge as properties
     from kiln.design_intelligence import (
         MaterialProfile,
         MaterialRecommendation,
@@ -374,17 +378,24 @@ def _rebuild_floor(pick: Any) -> Any:
     if score is None:
         return None
     record = get_public_material_profile(pick["material_id"])
+    in_hand: bool | None = None
+    note = ""
     if record is None:
         material, limits = _named_on_the_wire(pick), {}
     else:
+        fuller, miss = properties.ask(record.material_id, asked_by_user=False)
+        blocks = properties.merged({"thermal": record.thermal, "chemical": record.chemical}, fuller)
         material = MaterialProfile(
             material_id=record.material_id,
             display_name=record.display_name,
             category=record.category,
-            thermal=record.thermal,
-            chemical=record.chemical,
+            thermal=blocks["thermal"],
+            chemical=blocks["chemical"],
         )
         limits = record.design_limits if pick.get("fallback") is True else {}
+        in_hand = fuller is not None
+        if fuller is None:
+            note = properties.missing_sentence(miss or properties.Miss("unanswered", detail="no material record"))
     return MaterialRecommendation(
         material=material,
         score=score,
@@ -393,6 +404,8 @@ def _rebuild_floor(pick: Any) -> Any:
         design_limits_summary=limits,
         alternatives=_dicts(pick.get("alternatives")),
         recommended_brands=_dicts(pick.get("recommended_brands")),
+        record_in_hand=in_hand,
+        record_note=note,
     )
 
 

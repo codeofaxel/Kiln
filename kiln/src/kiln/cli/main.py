@@ -3473,14 +3473,32 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
         if not temps_safe:
             errors.extend(temp_warnings)
 
-        # Material check (optional)
+        # Material check (optional).  Unchecked reads ``passed: None``: it
+        # is not a pass, and it does not make the printer "not ready".
         if material:
-            mat_range = material_temp_range(material)
-            if mat_range is None:
+            from kiln._pro_material_properties_bridge import material_temperatures, temperatures_missing_sentence
+
+            temps = material_temperatures(material)
+            mat_range = None if temps.missing else material_temp_range(material)
+            if temps.missing:
                 checks.append(
                     {
                         "name": "material_match",
-                        "passed": True,
+                        "passed": None,
+                        "message": temperatures_missing_sentence(
+                            temps,
+                            name=material,
+                            on_the_line=f"Kiln checks the printer's set temperatures against {material}'s range",
+                            wont="did not check them",
+                            then="run the check again",
+                        ),
+                    }
+                )
+            elif mat_range is None:
+                checks.append(
+                    {
+                        "name": "material_match",
+                        "passed": None,
                         "message": f"No temperature range on record for {material}, so its temperatures were not checked",
                     }
                 )
@@ -3537,7 +3555,7 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
             if not file_ok:
                 errors.extend(file_errors)
 
-        ready = all(c["passed"] for c in checks)
+        ready = all(c["passed"] is not False for c in checks)
 
         if json_mode:
             import json
@@ -3557,7 +3575,7 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
             )
         else:
             for c in checks:
-                symbol = "PASS" if c["passed"] else "FAIL"
+                symbol = "NOT CHECKED" if c["passed"] is None else "PASS" if c["passed"] else "FAIL"
                 click.echo(f"  [{symbol}] {c['name']}: {c['message']}")
             click.echo()
             if ready:

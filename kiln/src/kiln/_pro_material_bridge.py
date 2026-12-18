@@ -237,8 +237,7 @@ def _served(key: str) -> tuple[dict[str, Any] | None, Miss | None]:
 
 
 def _keep_path(key: str) -> Path:
-    safe = "".join(ch if ch.isalnum() or ch in "_-." else "_" for ch in key)[:96]
-    return KEEP_DIR / f"{safe}.json"
+    return kept_file(KEEP_DIR, key)
 
 
 def _kept(key: str) -> tuple[dict[str, Any], float] | None:
@@ -268,13 +267,49 @@ def _kept(key: str) -> tuple[dict[str, Any], float] | None:
 
 
 def _keep(key: str, record: dict[str, Any], *, kept_at: float | None = None) -> None:
+    write_kept(KEEP_DIR, key, _only_blocks(record), kept_at=kept_at)
+
+
+def _forget_kept(key: str) -> None:
+    forget_kept_file(KEEP_DIR, key)
+
+
+def kept_file(folder: Path, key: str) -> Path:
+    """The file a record for *key* is kept in under *folder*."""
+    safe = "".join(ch if ch.isalnum() or ch in "_-." else "_" for ch in key)[:96]
+    return folder / f"{safe}.json"
+
+
+def read_kept(folder: Path, key: str) -> tuple[Any, float] | None:
+    """``(record as kept, when it was kept)`` for *key* under *folder*, or
+    ``None`` when nothing readable is kept.  The record is returned as the
+    file holds it; the caller judges its shape.  Never raises."""
+    path = kept_file(folder, key)
     try:
-        KEEP_DIR.mkdir(parents=True, exist_ok=True)
-        path = _keep_path(key)
+        if not path.exists():
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 -- an unreadable record is no record
+        logger.debug("kept material record unreadable", exc_info=True)
+        return None
+    if not isinstance(raw, dict):
+        return None
+    try:
+        kept_at = float(raw.get("kept_at") or 0.0)
+    except (TypeError, ValueError):
+        kept_at = 0.0
+    return raw.get("record"), kept_at
+
+
+def write_kept(folder: Path, key: str, record: dict[str, Any], *, kept_at: float | None = None) -> None:
+    """Keep *record* for *key* under *folder*, replacing what was kept.  Never raises."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = kept_file(folder, key)
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(
             json.dumps(
-                {"kept_at": time.time() if kept_at is None else kept_at, "record": _only_blocks(record)},
+                {"kept_at": time.time() if kept_at is None else kept_at, "record": record},
                 indent=2, ensure_ascii=False,
             ),
             encoding="utf-8",
@@ -284,9 +319,10 @@ def _keep(key: str, record: dict[str, Any], *, kept_at: float | None = None) -> 
         logger.debug("material record not kept", exc_info=True)
 
 
-def _forget_kept(key: str) -> None:
+def forget_kept_file(folder: Path, key: str) -> None:
+    """Remove what is kept for *key* under *folder*.  Never raises."""
     try:
-        _keep_path(key).unlink(missing_ok=True)
+        kept_file(folder, key).unlink(missing_ok=True)
     except Exception:  # noqa: BLE001 -- a copy that would not delete is read again next ask and refused again
         logger.debug("kept material record not removed", exc_info=True)
 
@@ -354,9 +390,13 @@ __all__ = [
     "WIRE_TOOL",
     "available",
     "forget",
+    "forget_kept_file",
+    "kept_file",
     "kept_record",
     "last_miss",
     "material_record",
+    "read_kept",
     "unanswered",
     "why_unanswered",
+    "write_kept",
 ]
