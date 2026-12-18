@@ -317,6 +317,20 @@ def _span(pair: Any) -> tuple[int, int] | None:
     return None
 
 
+def _public_profile(word: str) -> Any:
+    """The public catalog's profile for *word*, or ``None``."""
+    try:
+        from kiln.catalog_keys import resolve_material_key
+        from kiln.design_intelligence import get_public_material_profile, list_public_material_profiles
+
+        keys = [row.material_id for row in list_public_material_profiles()]
+        key = resolve_material_key(word, keys) or word
+        return get_public_material_profile(key)
+    except Exception:  # noqa: BLE001 -- an unreadable catalog knows nothing
+        logger.debug("material %r not looked up", word, exc_info=True)
+        return None
+
+
 def _catalog_stand_in(profile: Any) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
     """The nozzle and bed ranges the bundled catalog states for *profile*,
     read as the record in hand.  ``(None, None)`` when it states none."""
@@ -326,19 +340,18 @@ def _catalog_stand_in(profile: Any) -> tuple[tuple[int, int] | None, tuple[int, 
     return _span(thermal.get("print_temp_range_c")), _span(thermal.get("bed_temp_range_c"))
 
 
-def material_temperatures(material: Any, *, asked_by_user: bool = False) -> MaterialTemperatures:
+def material_temperatures(
+    material: Any, *, asked_by_user: bool = False, profile: Any = None
+) -> MaterialTemperatures:
     """*material*'s printing temperatures (a catalog id or any spelling the
-    catalog resolves), or why they are not in hand.  Never raises."""
+    catalog resolves), or why they are not in hand.  A caller that already
+    holds the material's profile hands it in as *profile*; otherwise the
+    material is looked up in the public catalog alone.  Never raises."""
     word = str(material or "").strip()
     if not word:
         return MaterialTemperatures("", None, None, known=False)
-    try:
-        from kiln.design_intelligence import get_material_profile
-
-        profile = get_material_profile(word)
-    except Exception:  # noqa: BLE001 -- an unreadable catalog knows nothing
-        logger.debug("material %r not looked up", word, exc_info=True)
-        profile = None
+    if profile is None:
+        profile = _public_profile(word)
     if profile is None:
         return MaterialTemperatures(word.lower(), None, None, known=False)
     material_id = str(getattr(profile, "material_id", "") or word).lower()

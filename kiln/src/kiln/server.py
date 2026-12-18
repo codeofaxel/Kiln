@@ -25774,7 +25774,7 @@ def multi_material_print(
         # check below, and the reply says the check was not made for it.
         from kiln._pro_material_properties_bridge import material_temperatures, temperatures_missing_sentence
 
-        mat_temps = {mid: material_temperatures(mid) for mid in mat_profiles}
+        mat_temps = {mid: material_temperatures(mid, profile=mat_profiles[mid]) for mid in mat_profiles}
         temperature_check = ""
         not_in_hand = sorted(mid for mid, t in mat_temps.items() if t.missing)
         if len(mat_profiles) > 1 and not_in_hand:

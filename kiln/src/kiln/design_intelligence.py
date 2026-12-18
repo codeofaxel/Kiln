@@ -2838,7 +2838,7 @@ def get_design_constraints(
                     temperatures_missing_sentence,
                 )
 
-                temps = material_temperatures(profile.material_id)
+                temps = material_temperatures(profile.material_id, profile=profile)
                 warping = profile.thermal.get("warping_tendency", "").lower()
 
                 if material_key not in supported:

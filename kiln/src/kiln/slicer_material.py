@@ -290,7 +290,7 @@ def _resolve(word: str, *, printer_id: str | None, label: str | None, nozzle_mm:
     material_name = label if label and not product else _short_name(catalog.display_name)
     name = f"{product.brand} {product.product_name}" if product else material_name
     slicing = catalog.slicing or {}
-    temps = material_temperatures(catalog.material_id)
+    temps = material_temperatures(catalog.material_id, profile=catalog)
     nozzle_range = temps.nozzle_range
     bed_range = temps.bed_range
 
@@ -519,9 +519,9 @@ def maker_types(filament_type: str | None, material_id: str) -> list[str]:
 
     words = [str(filament_type or "").strip().upper()]
     try:
-        from kiln.design_intelligence import get_material_profile
+        from kiln.design_intelligence import get_public_material_profile
 
-        profile = get_material_profile(material_id)
+        profile = get_public_material_profile(material_id)
         name = str(getattr(profile, "display_name", "") or "").upper().replace("NYLON", "PA")
         words += re.findall(r"[A-Z0-9+]+(?:-[A-Z0-9+]+)*", name)
     except Exception:  # noqa: BLE001 -- the slice's own type stands alone

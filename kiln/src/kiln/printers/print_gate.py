@@ -85,7 +85,7 @@ def _temp_verdict(
             return (False, None, None)
 
         printer_max = getattr(printer, "max_hotend_temp_c", None)
-        rng = material_temperatures(material_id).nozzle_range
+        rng = material_temperatures(material_id, profile=mat).nozzle_range
         mat_min = rng[0] if rng else None  # don't drop a legit 0
 
         if printer_max is not None and mat_min is not None and mat_min > printer_max:
@@ -134,7 +134,7 @@ def material_temp_unchecked(
             return ""
         name = _short_name(getattr(mat, "display_name", "") or mid.upper())
         return temperatures_missing_sentence(
-            material_temperatures(mid),
+            material_temperatures(mid, profile=mat),
             name=name,
             on_the_line=f"Kiln checks that this printer's hotend can reach {name}'s printing temperature",
             wont="did not check it, and nothing was refused for it",

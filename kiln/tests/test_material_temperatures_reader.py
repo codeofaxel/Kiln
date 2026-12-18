@@ -205,3 +205,38 @@ class TestTheKeptCopy:
         bridge.forget()
         bridge.material_temperatures("petg")
         assert calls == ["petg", "petg"]
+
+
+class TestTheLookupReadsThePublicCatalogAlone:
+    """A door that names a material and holds no profile reads the public
+    catalog and nothing else."""
+
+    @staticmethod
+    def _refuse(*_args, **_kwargs):
+        raise AssertionError("the merged knowledge base was read")
+
+    def test_temperatures_for_a_named_material(self, monkeypatch):
+        import kiln.design_intelligence as di
+        from kiln._pro_material_properties_bridge import material_temperatures
+
+        monkeypatch.setattr(di, "get_material_profile", self._refuse)
+        monkeypatch.setattr(di, "_get_kb", self._refuse)
+        temps = material_temperatures("PETG")
+        assert temps.known and temps.material_id == "petg"
+
+    def test_preset_types_for_a_named_material(self, monkeypatch):
+        import kiln.design_intelligence as di
+        from kiln.slicer_material import maker_types
+
+        monkeypatch.setattr(di, "get_material_profile", self._refuse)
+        monkeypatch.setattr(di, "_get_kb", self._refuse)
+        assert "PA" in maker_types("", "nylon")
+
+    def test_a_profile_handed_in_is_the_one_read(self):
+        from types import SimpleNamespace
+
+        from kiln._pro_material_properties_bridge import material_temperatures
+
+        held = SimpleNamespace(material_id="made_up", thermal={"print_temp_range_c": [111, 222], "bed_temp_range_c": [33, 44]})
+        temps = material_temperatures("made_up", profile=held)
+        assert temps.nozzle_range == (111, 222) and temps.bed_range == (33, 44)
