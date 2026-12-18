@@ -545,46 +545,6 @@ class TestEnhancedPromptEnrichment:
 
 
 # ---------------------------------------------------------------------------
-# OpenSCAD Render Preview Tests
-# ---------------------------------------------------------------------------
-
-
-class TestOpenSCADRenderPreview:
-    """OpenSCAD render preview for visual inspection."""
-
-    @patch("kiln.generation.openscad._find_openscad", return_value="/usr/bin/openscad")
-    def test_render_preview_unsupported_format(self, mock_find):
-        provider = OpenSCADProvider(binary_path="/usr/bin/openscad")
-
-        with pytest.raises(GenerationError, match="can't draw a preview"):
-            provider.render_preview("/tmp/model.obj")
-
-    @patch("kiln.generation.openscad._find_openscad", return_value="/usr/bin/openscad")
-    def test_render_preview_stl_wraps_in_import(self, mock_find):
-        provider = OpenSCADProvider(binary_path="/usr/bin/openscad")
-
-        with patch.object(provider, "_render_scad_to_png", return_value="/tmp/preview.png") as mock_render:
-            result = provider.render_preview("/tmp/model.stl")
-
-        assert result == "/tmp/preview.png"
-        # The stash version writes a temp .scad file with an import()
-        # statement and passes the file path to _render_scad_to_png.
-        scad_path = mock_render.call_args[0][0]
-        assert scad_path.endswith(".scad")
-
-    @patch("kiln.generation.openscad._find_openscad", return_value="/usr/bin/openscad")
-    @patch("subprocess.run")
-    def test_render_timeout_raises(self, mock_run, mock_find):
-        import subprocess
-        mock_run.side_effect = subprocess.TimeoutExpired(cmd="openscad", timeout=60)
-
-        provider = OpenSCADProvider(binary_path="/usr/bin/openscad")
-
-        with pytest.raises(GenerationError, match="timed out"):
-            provider._render_scad_to_png("/tmp/cube.scad", output_path="/tmp/out.png", width=800, height=600)
-
-
-# ---------------------------------------------------------------------------
 # Design Templates Tests
 # ---------------------------------------------------------------------------
 

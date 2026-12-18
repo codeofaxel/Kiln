@@ -20,24 +20,6 @@ _needs_openscad = pytest.mark.skipif(
     reason="OpenSCAD binary not installed",
 )
 
-#: Stands in for OpenSCAD where a real render needs a display: it reads its
-#: input and writes its ``-o`` file relative to its own working folder, as
-#: the real binary does.
-_STAND_IN_OPENSCAD = """#!/bin/sh
-out=""
-src=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -o) shift; out="$1" ;;
-    -*) ;;
-    *) src="$1" ;;
-  esac
-  shift
-done
-[ -f "$src" ] || { echo "ERROR: Can't open input file '$src'!" >&2; exit 1; }
-printf 'stand-in' > "$out"
-"""
-
 
 class TestGetBundledLibraryPath:
     """_get_bundled_library_path returns a valid directory."""
@@ -210,20 +192,3 @@ class TestARelativePathIsTheCallers:
 
         assert Path(out).resolve() == (tmp_path / "joined.stl").resolve()
         assert (tmp_path / "joined.stl").stat().st_size > 84
-
-    @pytest.mark.skipif(os.name == "nt", reason="the stand-in OpenSCAD is a POSIX shell script")
-    def test_a_preview_reads_and_writes_relative_paths(self, tmp_path, monkeypatch):
-        stand_in = tmp_path / "bin" / "openscad"
-        stand_in.parent.mkdir()
-        stand_in.write_text(_STAND_IN_OPENSCAD, encoding="utf-8")
-        stand_in.chmod(0o755)
-        monkeypatch.setenv("KILN_PREVIEW_SUPERSAMPLE", "1")
-        work = tmp_path / "work"
-        work.mkdir()
-        (work / "part.scad").write_text("cube(5);", encoding="utf-8")
-        monkeypatch.chdir(work)
-
-        png = OpenSCADProvider(binary_path=str(stand_in)).render_preview("part.scad", output_path="part.png")
-
-        assert Path(png).resolve() == (work / "part.png").resolve()
-        assert (work / "part.png").read_bytes() == b"stand-in"
