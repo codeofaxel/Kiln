@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-12-18T01:57:46.070732+00:00",
-  "tool_count": 421,
+  "generated": "2026-12-18T03:50:10.856172+00:00",
+  "tool_count": 422,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -29536,6 +29536,116 @@
         "kind": "action"
       },
       "served": false
+    },
+    {
+      "name": "printer_fetch_rule",
+      "description": "Show or change your team's rule for copying files off printers.\n\nNeeds the organization to be on Kiln Business.",
+      "tier": "business",
+      "access": "business",
+      "category": "teams",
+      "parameters": {
+        "properties": {
+          "org_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Org Id",
+            "description": "The team.  Leave it out only when you are on one team; Kiln's web door always asks for it."
+          },
+          "require_permission": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Require Permission",
+            "description": "True to require the team's permission before a member's copy; False to stop requiring it.  Omit it to leave it as it is."
+          },
+          "keep_record": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Keep Record",
+            "description": "True to keep a record of members' copies; False to stop keeping new ones.  Omit it to leave it as it is."
+          },
+          "extra_scrub": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Extra Scrub",
+            "description": "The whole list of what else to take out of copies: any of ``\"user_names\"``, ``\"ip_addresses\"``, ``\"host_names\"``. Omit it to leave it as it is."
+          },
+          "keep_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Keep Days",
+            "description": "How many days copies are kept, from 1 to 3650; 0 for no keep period.  Omit it to leave it as it is."
+          },
+          "show_record": {
+            "default": false,
+            "title": "Show Record",
+            "type": "boolean",
+            "description": "True to add the team's record of copies, newest first (the latest 200), for the team's owner."
+          },
+          "ask_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ask Id",
+            "description": "The id an earlier ``APPROVAL_REQUIRED`` answer returned. Pass it on the repeat call to learn whether the person approved; omit it on the first call."
+          }
+        },
+        "title": "printer_fetch_ruleArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Your team's rule for printer files",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "action"
+      }
     },
     {
       "name": "remove_approval_gate",
