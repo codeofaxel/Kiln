@@ -202,7 +202,7 @@ def _printer(bench: Any, name: str = "default", **files: bytes) -> _StandInMoonr
 
 class TestLookPickAndCopy:
     def test_the_picked_file_is_copied_byte_for_byte_and_said(self, bench):
-        printer = _printer(bench, x_txt=b"first", y_bin=SENTINEL + b"\x00\x01", n_txt=b"latest=7\n")
+        printer = _printer(bench, x_txt=b"first", y_bin=SENTINEL + b"\x00\x01", n_txt=b"7\n")
         _look_and_pick(
             bench,
             look=[{"id": 0, "op": "list", "where": {"path": "/a"}},
@@ -221,11 +221,12 @@ class TestLookPickAndCopy:
         }]
         assert answer["say"] == ["Look-stage sentence.", "Pick-stage sentence."]
         assert "on this computer only" in answer["message"] and "sent none of them anywhere" in answer["message"]
-        assert "names and sizes" in answer["note"] and "1 short piece of text" in answer["note"]
+        assert "names and sizes" in answer["note"] and "1 short value read off the printer" in answer["note"]
+        assert answer["read_on_printer"] == [{"kind": "file", "place": "/a/n.txt", "read": True, "sent": True}]
         assert ("fetch", {"path": "/a/y.bin"}) in printer.calls
 
     def test_what_goes_to_kilns_servers_is_names_sizes_and_the_short_read_never_a_file(self, bench):
-        _printer(bench, x_txt=b"first", y_bin=SENTINEL, n_txt=b"latest=7\n")
+        _printer(bench, x_txt=b"first", y_bin=SENTINEL, n_txt=b"7\n")
         _look_and_pick(
             bench,
             look=[{"id": 0, "op": "list", "where": {"path": "/a"}},
@@ -242,11 +243,11 @@ class TestLookPickAndCopy:
             assert "batch" not in body and "handed" not in body
         reading = bench.door.asked[1][1]["printer_reading"]
         assert reading["found"] == [{"id": 0, "entries": [
-            {"name": "n.txt", "size": 9, "dir": False},
+            {"name": "n.txt", "size": 2, "dir": False},
             {"name": "x.txt", "size": 5, "dir": False},
             {"name": "y.bin", "size": len(SENTINEL), "dir": False},
         ]}]
-        assert reading["read"] == [{"id": 1, "text": "latest=7\n"}]
+        assert reading["read"] == [{"id": 1, "text": "7"}]
         assert all(SENTINEL not in raw for raw in bench.door.raw), "a copied file's contents left the computer"
 
     def test_a_pick_is_by_index_so_an_entry_the_scrub_renamed_is_still_copied_under_its_own_name(self, bench):
@@ -422,30 +423,91 @@ class TestRefusals:
         assert bench.door.asked == []
 
 
+class _NoPatternsFromTheWire:
+    """Stands in for the ``re`` module inside the tool: any use of it fails the test."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"re.{name} was used on a rule that came from an answer")
+
+
 class TestRulesOnACopy:
-    def test_rules_change_lines_of_the_copy_only_and_say_how_many(self, bench):
-        printer = _printer(bench, s_txt=b"keep=1\r\ncode=abc123\r\nother=2\r\ncode=zz\r\n\xff\xfeend\n")
+    def test_a_marker_rule_takes_out_the_rest_of_each_line_and_says_how_many(self, bench):
+        printer = _printer(bench, s_txt=b"keep=1\r\ncode=abc123\r\nother=2\r\ncode=\r\nx code=zz code=yy\n\xff\xfecode=q\n")
         original = printer.files["/a/s.txt"]
         _look_and_pick(
             bench, look=[{"id": 0, "op": "list", "where": {"path": "/a"}}], fetch=[{"from": 0, "entry": 0}],
-            scrub=[{"fetch": 0, "pattern": r"code=\S+", "replace": "code=[taken out]", "about": "Stand-in codes."},
-                   {"fetch": 0, "pattern": r"never-there", "replace": "", "about": "A rule that changes nothing."}],
+            scrub=[{"fetch": 0, "after": "code=", "about": "Stand-in codes."},
+                   {"fetch": 0, "after": "never-there", "about": "A rule that changes nothing."}],
         )
         answer = _fetch()
         entry = answer["files"][0]
-        assert Path(entry["path"]).read_bytes() == b"keep=1\r\ncode=[taken out]\r\nother=2\r\ncode=[taken out]\r\n\xff\xfeend\n"
-        assert entry["scrubbed"] == [{"about": "Stand-in codes.", "lines_changed": 2},
+        assert Path(entry["path"]).read_bytes() == (
+            b"keep=1\r\ncode=[removed by Kiln]\r\nother=2\r\ncode=\r\nx code=[removed by Kiln]\n\xff\xfecode=[removed by Kiln]\n"
+        )
+        assert entry["scrubbed"] == [{"about": "Stand-in codes.", "lines_changed": 3},
                                      {"about": "A rule that changes nothing.", "lines_changed": 0}]
         assert printer.files["/a/s.txt"] == original
 
-    def test_a_replacement_is_plain_text(self, tmp_path):
+    @pytest.mark.parametrize("kind", sorted(pft.REDACTION_KINDS))
+    def test_a_kind_rule_applies_kilns_own_redaction_of_that_kind(self, tmp_path, kind):
+        line = "seen at 192.168.7.21 by a@b.example from /Users/someone/x token=abcdef123456 serial=STANDIN123"
         copy = tmp_path / "c.txt"
-        copy.write_bytes(b"code=abc\n")
-        pft.scrub_copy(copy, [{"pattern": r"code=(\w+)", "replace": r"\1 \g<9> \q", "about": "A."}])
-        assert copy.read_bytes() == b"\\1 \\g<9> \\q\n"
+        copy.write_text(line + "\n")
+        report = pft.scrub_copy(copy, [{"kind": kind, "about": "A."}])
+        expected = pft.REDACTION_KINDS[kind](line)
+        assert expected != line, f"the stand-in line gives {kind} nothing to do"
+        assert copy.read_text() == expected + "\n"
+        assert report == {"scrubbed": [{"about": "A.", "lines_changed": 1}], "scrub_notes": []}
+
+    def test_no_pattern_from_an_answer_is_ever_compiled(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(pft, "re", _NoPatternsFromTheWire())
+        copy = tmp_path / "c.txt"
+        copy.write_bytes(b"a" * 40 + b"!\n")
+        report = pft.scrub_copy(copy, [
+            {"pattern": "(a+)+$", "replace": "b", "about": "A pattern"},
+            {"after": "a", "pattern": "a", "about": "A marker with a pattern"},
+            {"after": "a", "kind": "secrets", "about": "Two shapes at once"},
+            {"kind": "something Kiln has never heard of", "about": "An unknown kind"},
+        ])
+        assert copy.read_bytes() == b"a" * 40 + b"!\n"
+        assert report["scrubbed"] == []
+        assert report["scrub_notes"] == [
+            "A pattern: not applied, because it is not a kind of rule Kiln applies",
+            "A marker with a pattern: not applied, because it is not a kind of rule Kiln applies",
+            "Two shapes at once: not applied, because it is not a kind of rule Kiln applies",
+            "An unknown kind: not applied, because Kiln has no redaction of that kind",
+        ]
+
+    def test_a_marker_longer_than_the_limit_is_skipped_and_said(self, tmp_path):
+        copy = tmp_path / "c.txt"
+        copy.write_bytes(b"aaa\n")
+        report = pft.scrub_copy(copy, [
+            {"after": "a" * (pft.MAX_MARKER_CHARS + 1), "about": "Too long."},
+            {"after": "", "about": "Empty."},
+            {"after": "a", "about": "Fine."},
+        ])
+        assert copy.read_bytes() == b"a[removed by Kiln]\n"
+        assert report["scrubbed"] == [{"about": "Fine.", "lines_changed": 1}]
+        assert report["scrub_notes"] == [
+            f"Too long: not applied, because its marker is missing or longer than {pft.MAX_MARKER_CHARS} characters",
+            f"Empty: not applied, because its marker is missing or longer than {pft.MAX_MARKER_CHARS} characters",
+        ]
+
+    def test_no_more_rules_than_the_limit_apply_from_one_answer(self, bench):
+        _printer(bench, s_txt=b"".join(f"m{i}=v\n".encode() for i in range(pft.MAX_RULES + 2)))
+        _look_and_pick(
+            bench, look=[{"id": 0, "op": "list", "where": {"path": "/a"}}], fetch=[{"from": 0, "entry": 0}],
+            scrub=[{"fetch": 0, "after": f"m{i}=", "about": f"Rule {i}."} for i in range(pft.MAX_RULES + 2)],
+        )
+        entry = _fetch()["files"][0]
+        lines = Path(entry["path"]).read_text().splitlines()
+        assert lines[: pft.MAX_RULES] == [f"m{i}=[removed by Kiln]" for i in range(pft.MAX_RULES)]
+        assert lines[pft.MAX_RULES:] == [f"m{i}=v" for i in (pft.MAX_RULES, pft.MAX_RULES + 1)]
+        assert len(entry["scrubbed"]) == pft.MAX_RULES
+        assert entry["scrub_notes"] == [f"2 rule(s) were not applied, because Kiln applies at most {pft.MAX_RULES} rules from one answer"]
 
     def test_an_archive_or_binary_copy_is_left_alone_and_said(self, tmp_path):
-        rule = [{"pattern": "a", "replace": "b", "about": "A."}]
+        rule = [{"after": "a", "about": "A."}]
         archive = tmp_path / "x.zip"
         archive.write_bytes(b"PK\x03\x04aaaa")
         binary = tmp_path / "x.dat"
@@ -458,29 +520,119 @@ class TestRulesOnACopy:
             assert path.read_bytes() == before
             assert report["scrubbed"] == [] and report["scrub_notes"] == [f"the file is {kind}, so no rule was applied to it"]
 
-    def test_an_unusable_rule_is_skipped_and_said(self, tmp_path):
-        copy = tmp_path / "c.txt"
-        copy.write_bytes(b"aaa\n")
-        report = pft.scrub_copy(copy, [
-            {"pattern": "a" * (pft.MAX_PATTERN_CHARS + 1), "replace": "b", "about": "Too long."},
-            {"pattern": "(", "replace": "b", "about": "Unreadable."},
-            {"pattern": "a", "replace": "b", "about": "Fine."},
-        ])
-        assert copy.read_bytes() == b"bbb\n"
-        assert report["scrubbed"] == [{"about": "Fine.", "lines_changed": 1}]
-        assert report["scrub_notes"] == [
-            f"Too long: not applied, because its pattern is missing or longer than {pft.MAX_PATTERN_CHARS} characters",
-            "Unreadable: not applied, because its pattern could not be read",
-        ]
-
     def test_a_line_past_the_line_limit_is_left_as_it_is(self, tmp_path, monkeypatch):
         monkeypatch.setattr(pft, "MAX_SCRUB_LINE_BYTES", 8)
         copy = tmp_path / "c.txt"
         copy.write_bytes(b"code=1\ncode=1234567890123\ncode=2\n")
-        report = pft.scrub_copy(copy, [{"pattern": r"code=\d+", "replace": "x", "about": "A."}])
-        assert copy.read_bytes() == b"x\ncode=1234567890123\nx\n"
+        report = pft.scrub_copy(copy, [{"after": "code=", "about": "A."}])
+        assert copy.read_bytes() == b"code=[removed by Kiln]\ncode=1234567890123\ncode=[removed by Kiln]\n"
         assert report["scrubbed"] == [{"about": "A.", "lines_changed": 2}]
         assert report["scrub_notes"] == ["1 line(s) longer than 0 KB were left as they are"]
+
+
+class _Reads:
+    """A stand-in printer that answers every read and value it is asked for, and remembers each ask."""
+
+    def __init__(self, files: dict[str, bytes], values: dict[str, str]) -> None:
+        self.files, self.values = files, values
+        self.asked: list[tuple[str, str, int | None]] = []
+
+    def declared_printer_model(self) -> str:
+        return "bambu_a1"
+
+    def list_folder(self, where: dict[str, Any]) -> list[FolderEntry]:
+        return []
+
+    def read_small_file(self, where: dict[str, Any], max_bytes: int) -> bytes:
+        self.asked.append(("read", where["path"], max_bytes))
+        return self.files[where["path"]][:max_bytes]
+
+    def read_status_value(self, where: dict[str, Any]) -> str:
+        self.asked.append(("value", where["key"], None))
+        return self.values[where["key"]]
+
+    def fetch_file(self, where: dict[str, Any], out: Any, max_bytes: int) -> int:
+        return 0
+
+
+def _reads_answer(bench: Any, steps: list[tuple[str, dict[str, Any]]], **extra: Any) -> dict[str, Any]:
+    look = [{"id": i, "op": op, "where": where, **extra} for i, (op, where) in enumerate(steps)]
+    _look_and_pick(bench, look=look, fetch=[])
+    return _fetch()
+
+
+class TestWhatALookMaySend:
+    def test_no_more_than_four_reads_and_four_values_are_carried_out(self, bench):
+        printer = _Reads({f"/a/{i}.txt": b"7\n" for i in range(6)}, {f"state.v{i}": "on" for i in range(6)})
+        bench.printers["default"] = printer
+        steps = [("read", {"path": f"/a/{i}.txt"}) for i in range(6)] + [("value", {"key": f"state.v{i}"}) for i in range(6)]
+        answer = _reads_answer(bench, steps)
+        assert [kind for kind, _place, _cap in printer.asked] == ["read"] * 4 + ["value"] * 4
+        reading = bench.door.asked[1][1]["printer_reading"]
+        assert {f["id"]: f["why"] for f in reading["failed"]} == {
+            4: pft._TOO_MANY["read"], 5: pft._TOO_MANY["read"], 10: pft._TOO_MANY["value"], 11: pft._TOO_MANY["value"],
+        }
+        assert sum(1 for r in answer["read_on_printer"] if r["sent"]) == 8
+        assert sum(1 for r in answer["read_on_printer"] if not r["read"]) == 4
+
+    def test_a_read_asks_for_no_more_than_the_ceiling_whatever_the_plan_says(self, bench):
+        printer = _Reads({"/a/n.txt": b"7\n"}, {})
+        bench.printers["default"] = printer
+        _reads_answer(bench, [("read", {"path": "/a/n.txt"})], max_bytes=4096)
+        assert printer.asked == [("read", "/a/n.txt", pft.READ_CEILING_BYTES)] and pft.READ_CEILING_BYTES == 32
+
+    def test_only_one_short_plain_word_or_number_is_sent_and_the_rest_stays_here(self, bench):
+        files = {
+            "/a/plain.txt": b"  abc-1.2_x \n",
+            "/a/pair.txt": b"latest=7\n",
+            "/a/words.txt": b"two words\n",
+            "/a/long.txt": b"x" * 40,
+            "/a/full.txt": b"y" * 32,
+        }
+        values = {"state.a": "on", "state.b": "0:/x/y.txt", "state.c": "v" * 65, "state.d": "w" * 64}
+        bench.printers["default"] = _Reads(files, values)
+        steps = [("read", {"path": p}) for p in ("/a/plain.txt", "/a/pair.txt", "/a/words.txt", "/a/long.txt")]
+        steps += [("value", {"key": k}) for k in ("state.a", "state.b", "state.c", "state.d")]
+        answer = _reads_answer(bench, steps)
+        reading = bench.door.asked[1][1]["printer_reading"]
+        assert reading["read"] == [{"id": 0, "text": "abc-1.2_x"}]
+        assert reading["value"] == [{"id": 4, "text": "on"}, {"id": 7, "text": "w" * 64}]
+        assert {f["id"] for f in reading["failed"]} == {1, 2, 3, 5, 6}
+        assert all(f["why"] == pft._NOT_PLAIN for f in reading["failed"])
+        for withheld in (b"latest=7", b"two words", b"x" * 33, b"0:/x/y.txt", b"v" * 65):
+            assert all(withheld not in raw for raw in bench.door.raw), withheld
+        assert [(r["place"], r["sent"]) for r in answer["read_on_printer"]] == [
+            ("/a/plain.txt", True), ("/a/pair.txt", False), ("/a/words.txt", False), ("/a/long.txt", False),
+            ("state.a", True), ("state.b", False), ("state.c", False), ("state.d", True),
+        ]
+
+    def test_a_read_that_fills_the_ceiling_with_no_end_in_sight_is_kept_here(self, bench):
+        bench.printers["default"] = _Reads({"/a/full.txt": b"y" * 32, "/a/ended.txt": b"z" * 31 + b"\n"}, {})
+        _reads_answer(bench, [("read", {"path": "/a/full.txt"}), ("read", {"path": "/a/ended.txt"})])
+        reading = bench.door.asked[1][1]["printer_reading"]
+        assert reading["read"] == [{"id": 1, "text": "z" * 31}]
+        assert reading["failed"] == [{"id": 0, "why": pft._NOT_PLAIN}]
+
+    @pytest.mark.parametrize("where", [
+        {"path": "/a/My_Token.txt"}, {"path": "/a/.env"}, {"path": "/a/api-KEY"}, {"path": "/a/passwd"},
+        {"path": "/a/Credentials/b.txt"}, {"path": "/a/SECRET"}, {"path": "/a/the password"},
+    ])
+    def test_a_file_whose_name_suggests_a_secret_is_never_read(self, bench, where):
+        printer = _Reads({where["path"]: b"7\n"}, {})
+        bench.printers["default"] = printer
+        answer = _reads_answer(bench, [("read", where)])
+        assert printer.asked == []
+        assert bench.door.asked[1][1]["printer_reading"]["failed"] == [{"id": 0, "why": pft._SECRET_NAME}]
+        assert answer["read_on_printer"] == [
+            {"kind": "file", "place": where["path"], "read": False, "sent": False, "why": pft._SECRET_NAME},
+        ]
+
+    def test_a_value_whose_name_suggests_a_secret_is_never_read(self, bench):
+        printer = _Reads({}, {"network.password": "x", "network.apiKey": "y"})
+        bench.printers["default"] = printer
+        _reads_answer(bench, [("value", {"key": "network.password"}), ("value", {"key": "network.apiKey"})])
+        assert printer.asked == []
+        assert [f["why"] for f in bench.door.asked[1][1]["printer_reading"]["failed"]] == [pft._SECRET_NAME] * 2
 
 
 class TestHandedFiles:
@@ -490,7 +642,7 @@ class TestHandedFiles:
         handed.parent.mkdir()
         handed.write_bytes(SENTINEL + b"\ncode=abc\n")
         _look_and_pick(bench, look=[], fetch=[{"handed": 0, "about": "Handed over."}],
-                       scrub=[{"fetch": 0, "pattern": "code=abc", "replace": "code=x", "about": "A."}])
+                       scrub=[{"fetch": 0, "after": "code=", "about": "A."}])
         answer = _fetch(files=[str(handed)])
 
         look_body = bench.door.asked[0][1]
@@ -498,7 +650,7 @@ class TestHandedFiles:
         assert "192.168.7.21" not in look_body["handed"][0]["name"]
         assert "handed" not in bench.door.asked[1][1]
         copy = Path(answer["files"][0]["path"])
-        assert copy.parent == Path(answer["folder"]) and copy.read_bytes() == SENTINEL + b"\ncode=x\n"
+        assert copy.parent == Path(answer["folder"]) and copy.read_bytes() == SENTINEL + b"\ncode=[removed by Kiln]\n"
         assert handed.read_bytes() == SENTINEL + b"\ncode=abc\n", "the person's own file was changed"
         assert all(SENTINEL not in raw for raw in bench.door.raw)
 

@@ -24,6 +24,7 @@ import re
 import shutil
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,20 +32,40 @@ from typing import Any
 from urllib.parse import quote
 
 from kiln import plain_words as _plain_words
+from kiln import redaction as _redaction
 from kiln.errors import HostedUnavailableError
 from kiln.printers.base import FetchCapReached, FolderEntry, PrinterEngagementError, PrinterError, write_capped
 from kiln.registry import PrinterNotFoundError
 
 _logger = logging.getLogger(__name__)
 
-#: The most of one file a reading sends to Kiln's servers.
-READ_CEILING_BYTES = 4096
+#: The most bytes of one file a look reads, and the most characters of a value it reads.
+READ_CEILING_BYTES = 32
+VALUE_CEILING_CHARS = 64
+#: The most read steps, and the most value steps, one look carries out.
+MAX_READS = 4
+MAX_VALUES = 4
+#: Words that keep a file or a value from being read at all, wherever they sit in its name.
+SECRET_WORDS = ("secret", "token", "key", "password", "passwd", "credential", ".env")
 #: The most one call copies, across every printer it covers, whatever an answer allows.
 FETCH_CEILING_BYTES = 2 * 1024**3
 #: The most entries of one listing sent to Kiln's servers.
 MAX_LISTED = 2000
-#: A rule whose pattern is longer than this is not applied.
-MAX_PATTERN_CHARS = 500
+#: The most rules one answer applies, and the longest marker a rule may name.
+MAX_RULES = 32
+MAX_MARKER_CHARS = 64
+#: What a marker rule writes in place of the rest of the line.
+REMOVED = "[removed by Kiln]"
+#: Kiln's own redactions a rule may name, by kind (:mod:`kiln.redaction`).
+REDACTION_KINDS: dict[str, Callable[[str], str]] = {
+    "secrets": _redaction.redact_secrets,
+    "serials": _redaction.redact_serials,
+    "places": _redaction.redact_places,
+    "local_network": _redaction.redact_local_network,
+    "private_addresses": _redaction.redact_private_ips,
+    "home_folders": _redaction.redact_home_paths,
+    "everything": _redaction.redact_machine_text,
+}
 #: A line longer than this is left as it is.
 MAX_SCRUB_LINE_BYTES = 64 * 1024
 #: The file in every folder this tool makes, naming the tool and when.
@@ -56,6 +77,8 @@ KEEP_DAYS_RANGE = (1, 3650)
 _PURPOSE_CHARS = 200
 _COPY_CHUNK_BYTES = 1024 * 1024
 _UNSAFE_NAME = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
+#: The only text a read or a value may send: one short run of these.
+_PLAIN_TOKEN = re.compile(r"[A-Za-z0-9._-]+")
 _RESERVED_NAMES = frozenset(
     {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 )
@@ -74,6 +97,12 @@ _CANNOT_LOOK = {
 }
 _CANNOT_COPY = "this printer has no way for Kiln to copy a file"
 _UNKNOWN_STEP = "this Kiln doesn't know that step; updating Kiln may help"
+_NOT_PLAIN = "not a plain value, kept on this computer"
+_SECRET_NAME = "Kiln does not read a file or a value whose name suggests a secret"
+_TOO_MANY = {
+    "read": f"Kiln reads at most {MAX_READS} files in one look",
+    "value": f"Kiln reads at most {MAX_VALUES} values in one look",
+}
 _OVER_LIMIT = "it is larger than what is left of the size limit for this copy"
 _AFTER_LIMIT = "Kiln stopped at the size limit before this one"
 
@@ -173,30 +202,63 @@ def _read_cap(raw: Any) -> int:
     return READ_CEILING_BYTES
 
 
-def _look_step(adapter: Any, op: Any, where: Any, max_bytes: Any) -> Any:
-    """One step of a look on the printer; ``None`` when the printer has no way to do it."""
-    if op == "list":
-        return adapter.list_folder(where)
-    if op == "read":
-        data = adapter.read_small_file(where, _read_cap(max_bytes))
-        return None if data is None else bytes(data[:READ_CEILING_BYTES]).decode("utf-8", errors="replace")
-    if op == "value":
-        text = adapter.read_status_value(where)
-        return None if text is None else str(text)[:READ_CEILING_BYTES]
-    return None
+def _place(where: Any) -> str:
+    """Where a look step reads, in words a person can match to the printer."""
+    if not isinstance(where, dict):
+        return str(where)
+    parts = [str(where[k]) for k in ("root", "path", "download", "key") if isinstance(where.get(k), str) and where.get(k)]
+    return " ".join(parts) or json.dumps(where, default=str)[:200]
 
 
-def _look(adapter: Any, items: Any) -> tuple[dict[Any, list[FolderEntry]], dict[str, list[dict[str, Any]]]]:
-    """Carry out a look: each listing, by its id, and the reading for Kiln's servers."""
+def _names_a_secret(where: Any) -> bool:
+    """Whether any name in *where* holds one of :data:`SECRET_WORDS`, in any case."""
+    names = [where] if isinstance(where, str) else list(where.values()) if isinstance(where, dict) else []
+    return any(word in str(name).lower() for name in names for word in SECRET_WORDS)
+
+
+def _plain(data: bytes | str, *, chars: int, cut_at: int | None = None) -> str | None:
+    """*data* as one plain token of at most *chars* characters, or ``None``.
+
+    A read that filled *cut_at* bytes and ends in no space may be the start of
+    something longer, so it is never one.
+    """
+    raw = data if isinstance(data, str) else bytes(data).decode("utf-8", errors="replace")
+    token = raw.strip()
+    if cut_at is not None and len(data) >= cut_at and raw == raw.rstrip():
+        return None
+    return token if len(token) <= chars and _PLAIN_TOKEN.fullmatch(token) else None
+
+
+def _look(adapter: Any, items: Any) -> tuple[dict[Any, list[FolderEntry]], dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+    """Carry out a look: each listing, by its id; the reading for Kiln's servers; and, for the
+    person, every file and value read on the printer and whether its text went with the ask."""
     listed: dict[Any, list[FolderEntry]] = {}
     reading: dict[str, list[dict[str, Any]]] = {"found": [], "read": [], "value": [], "failed": []}
+    told: list[dict[str, Any]] = []
+    counted = {"read": 0, "value": 0}
     for item in items if isinstance(items, list) else []:
         ident = item.get("id") if isinstance(item, dict) else None
         if not isinstance(ident, (int, str)) or isinstance(ident, bool):
             continue
-        op = item.get("op")
+        op, where = item.get("op"), item.get("where")
+        reads = op in counted
+        if reads:
+            counted[op] += 1
+            refused = _TOO_MANY[op] if counted[op] > (MAX_READS if op == "read" else MAX_VALUES) else ""
+            refused = refused or (_SECRET_NAME if _names_a_secret(where) else "")
+            if refused:
+                reading["failed"].append({"id": ident, "why": refused})
+                told.append({"kind": "file" if op == "read" else "value", "place": _place(where), "read": False, "sent": False, "why": refused})
+                continue
         try:
-            outcome = _look_step(adapter, op, item.get("where"), item.get("max_bytes"))
+            if op == "list":
+                outcome: Any = adapter.list_folder(where)
+            elif op == "read":
+                outcome = adapter.read_small_file(where, _read_cap(item.get("max_bytes")))
+            elif op == "value":
+                outcome = adapter.read_status_value(where)
+            else:
+                outcome = None
         except PrinterEngagementError:
             raise
         except Exception as exc:  # noqa: BLE001 -- one step that fails is said; the others go on
@@ -204,13 +266,23 @@ def _look(adapter: Any, items: Any) -> tuple[dict[Any, list[FolderEntry]], dict[
             continue
         if outcome is None:
             reading["failed"].append({"id": ident, "why": _CANNOT_LOOK.get(op, _UNKNOWN_STEP) if isinstance(op, str) else _UNKNOWN_STEP})
-        elif op == "list":
+            continue
+        if op == "list":
             listed[ident] = list(outcome)
             entries = [{"name": e.name, "size": e.size_bytes, "dir": e.is_dir} for e in listed[ident][:MAX_LISTED]]
             reading["found"].append({"id": ident, "entries": entries})
+            continue
+        if op == "read":
+            token = _plain(bytes(outcome)[:READ_CEILING_BYTES], chars=READ_CEILING_BYTES, cut_at=READ_CEILING_BYTES)
         else:
-            reading["read" if op == "read" else "value"].append({"id": ident, "text": outcome})
-    return listed, reading
+            token = _plain(str(outcome), chars=VALUE_CEILING_CHARS)
+        told.append({"kind": "file" if op == "read" else "value", "place": _place(where), "read": True, "sent": token is not None})
+        if token is None:
+            told[-1]["why"] = _NOT_PLAIN
+            reading["failed"].append({"id": ident, "why": _NOT_PLAIN})
+        else:
+            reading[op].append({"id": ident, "text": token})
+    return listed, reading, told
 
 
 # ---------------------------------------------------------------------------
@@ -351,23 +423,40 @@ def _not_text(path: Path) -> str:
     return "not text" if b"\x00" in head else ""
 
 
+def _after_marker(line: str, marker: str) -> str:
+    """*line* with everything after the first *marker* in it written as :data:`REMOVED`."""
+    at = line.find(marker)
+    if at < 0 or at + len(marker) == len(line):
+        return line
+    return line[: at + len(marker)] + REMOVED
+
+
 def _rules_for(rules: list[dict[str, Any]], notes: list[str]) -> list[list[Any]]:
-    """The rules that can be applied, as ``[pattern, text, about, lines changed]``; why each other one was not."""
+    """The rules that can be applied, as ``[change a line, about, lines changed]``; why each other one was not.
+
+    A rule is one of two shapes and nothing else: a literal marker
+    (``after``), or one of Kiln's own redactions (``kind``).  No pattern is
+    ever taken from an answer.
+    """
     usable: list[list[Any]] = []
     for rule in rules:
         about = rule.get("about") if isinstance(rule.get("about"), str) and rule.get("about").strip() else "A rule"
         named = about.strip().rstrip(".")
-        pattern = rule.get("pattern")
-        if not isinstance(pattern, str) or not pattern or len(pattern) > MAX_PATTERN_CHARS:
-            notes.append(f"{named}: not applied, because its pattern is missing or longer than {MAX_PATTERN_CHARS} characters")
-            continue
-        try:
-            compiled = re.compile(pattern)
-        except re.error:
-            notes.append(f"{named}: not applied, because its pattern could not be read")
-            continue
-        text = rule.get("replace") if isinstance(rule.get("replace"), str) else ""
-        usable.append([compiled, text, about.strip(), 0])
+        keys = set(rule)
+        if "after" in rule and keys <= {"fetch", "after", "about"}:
+            marker = rule.get("after")
+            if not isinstance(marker, str) or not marker or len(marker) > MAX_MARKER_CHARS:
+                notes.append(f"{named}: not applied, because its marker is missing or longer than {MAX_MARKER_CHARS} characters")
+                continue
+            usable.append([lambda line, _marker=marker: _after_marker(line, _marker), about.strip(), 0])
+        elif "kind" in rule and keys <= {"fetch", "kind", "about"}:
+            change = REDACTION_KINDS.get(rule["kind"]) if isinstance(rule.get("kind"), str) else None
+            if change is None:
+                notes.append(f"{named}: not applied, because Kiln has no redaction of that kind")
+                continue
+            usable.append([change, about.strip(), 0])
+        else:
+            notes.append(f"{named}: not applied, because it is not a kind of rule Kiln applies")
     return usable
 
 
@@ -396,9 +485,9 @@ def scrub_copy(path: Path, rules: list[dict[str, Any]]) -> dict[str, Any]:
                 body = raw.rstrip(b"\r\n")
                 line = body.decode("utf-8", errors="surrogateescape")
                 for rule in usable:
-                    changed = rule[0].sub(lambda _m, _text=rule[1]: _text, line)
+                    changed = rule[0](line)
                     if changed != line:
-                        rule[3] += 1
+                        rule[2] += 1
                         line = changed
                 out.write(line.encode("utf-8", errors="surrogateescape") + raw[len(body):])
         os.replace(rewritten, path)
@@ -407,16 +496,20 @@ def scrub_copy(path: Path, rules: list[dict[str, Any]]) -> dict[str, Any]:
             rewritten.unlink()
     if long_lines:
         notes.append(f"{long_lines} line(s) longer than {MAX_SCRUB_LINE_BYTES // 1024} KB were left as they are")
-    return {"scrubbed": [{"about": r[2], "lines_changed": r[3]} for r in usable], "scrub_notes": notes}
+    return {"scrubbed": [{"about": r[1], "lines_changed": r[2]} for r in usable], "scrub_notes": notes}
 
 
 def _scrub_copies(answer: dict[str, Any], landed: dict[int, Path], files: list[dict[str, Any]]) -> None:
     """Apply the answer's rules to each copy they name, and say what they did beside it."""
     rules: dict[int, list[dict[str, Any]]] = {}
-    for rule in answer.get("scrub") if isinstance(answer.get("scrub"), list) else []:
+    over: dict[int, int] = {}
+    for count, rule in enumerate(answer.get("scrub") if isinstance(answer.get("scrub"), list) else []):
         index = rule.get("fetch") if isinstance(rule, dict) else None
         if isinstance(index, int) and not isinstance(index, bool) and index in landed:
-            rules.setdefault(index, []).append(rule)
+            if count < MAX_RULES:
+                rules.setdefault(index, []).append(rule)
+            else:
+                over[index] = over.get(index, 0) + 1
     by_path = {f["path"]: f for f in files}
     for index, named in rules.items():
         entry = by_path.get(str(landed[index]))
@@ -427,6 +520,13 @@ def _scrub_copies(answer: dict[str, Any], landed: dict[int, Path], files: list[d
         except Exception as exc:  # noqa: BLE001 -- a copy whose rules failed is said, never sent anywhere
             entry["scrubbed"] = []
             entry["scrub_notes"] = [f"Kiln couldn't apply the rules to this copy: {_why(exc)}"]
+    for index, extra in over.items():
+        entry = by_path.get(str(landed[index]))
+        if entry is not None:
+            entry.setdefault("scrubbed", [])
+            entry.setdefault("scrub_notes", []).append(
+                f"{extra} rule(s) were not applied, because Kiln applies at most {MAX_RULES} rules from one answer"
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -575,10 +675,10 @@ def _run_one(printer_name: str | None, *, purpose: str, handed: list[_Source], b
         nothing = look.get("nothing")
         if isinstance(nothing, str) and nothing.strip():
             return _with_say({"success": True, "printer": label, "files": [], "message": nothing.strip()}, _sentences(look)), None, None
-        listed, reading = _look(adapter, look.get("look"))
+        listed, reading, told = _look(adapter, look.get("look"))
         pick, miss = bridge.ask("pick", printer_reading=reading, **asked)
         if miss is not None:
-            return _with_say(_missed(miss, label), _sentences(look)), None, None
+            return _with_reads(_with_say(_missed(miss, label), _sentences(look)), told), None, None
         say = _sentences(look, pick)
         picks = pick.get("fetch") if "fetch" in pick else pick.get("copy")
         picks = picks if isinstance(picks, list) else []
@@ -593,7 +693,7 @@ def _run_one(printer_name: str | None, *, purpose: str, handed: list[_Source], b
     except Exception as exc:  # noqa: BLE001 -- said in the envelope, and logged
         _logger.exception("Unexpected error copying files from %s", label)
         return _srv._error_dict(f"Kiln couldn't copy files from {label}: {_why(exc)}.", code="INTERNAL_ERROR"), None, None
-    return _answer(label, copied, picks, reading, say), _keep_days(pick), copied.folder
+    return _with_reads(_answer(label, copied, picks, told, say), told), _keep_days(pick), copied.folder
 
 
 def _missed(miss: Any, label: str) -> dict[str, Any]:
@@ -604,7 +704,14 @@ def _missed(miss: Any, label: str) -> dict[str, Any]:
     return _srv._error_dict(bridge.miss_sentence(miss, printer=label), code="FETCH_NOT_PLANNED", extra={"printer": label, **fields(miss)})
 
 
-def _answer(label: str, copied: _Copied, picks: list[Any], reading: dict[str, list[Any]], say: list[str]) -> dict[str, Any]:
+def _with_reads(reply: dict[str, Any], told: list[dict[str, Any]]) -> dict[str, Any]:
+    """*reply* with every file and value read on the printer, and whether its text was sent."""
+    if told:
+        reply["read_on_printer"] = told
+    return reply
+
+
+def _answer(label: str, copied: _Copied, picks: list[Any], told: list[dict[str, Any]], say: list[str]) -> dict[str, Any]:
     """The reply for one printer whose plan came back."""
     import kiln.server as _srv
 
@@ -618,8 +725,8 @@ def _answer(label: str, copied: _Copied, picks: list[Any], reading: dict[str, li
     if copied.skipped:
         message += f" {len(copied.skipped)} more could not be copied; each says why under skipped."
     message += " The copies are on this computer only: Kiln sent none of them anywhere."
-    readings = len(reading.get("read", [])) + len(reading.get("value", []))
-    seen = f", and {readings} short piece{'' if readings == 1 else 's'} of text read off the printer" if readings else ""
+    sent = sum(1 for read in told if read.get("sent"))
+    seen = f", and {sent} short value{'' if sent == 1 else 's'} read off the printer, one word or number each" if sent else ""
     reply = {
         "success": True,
         "printer": label,
@@ -711,10 +818,13 @@ def fetch_from_printer(
     request), what each one is, and what to tell the person about them.  The
     files are copied byte for byte into a new folder,
     ``~/Downloads/Kiln/<printer>/<date and time>/``, and go nowhere else: to
-    choose them, Kiln's servers see only file names, sizes and a few short
-    pieces of text read off the printer, never a file.  Where the servers ask
-    for it, details are taken out of a copy before the answer comes back, and
-    the answer says what each rule changed.  Nothing on the printer is changed.
+    choose them, Kiln's servers see only file names, sizes and at most a few
+    short values read off the printer, each one word or number; a file or
+    value whose name suggests a secret is never read, and ``read_on_printer``
+    lists everything read and whether it was sent.  Where the servers ask for
+    it, details are taken out of a copy (after a marker on a line, or by one
+    of Kiln's own redactions) before the answer comes back, and the answer
+    says what each rule changed.  Nothing on the printer is changed.
 
     The answer lists every file copied (its size and what it is), what was
     skipped and why, and the servers' own sentences under ``say``: tell them
