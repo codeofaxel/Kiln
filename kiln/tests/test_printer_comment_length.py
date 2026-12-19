@@ -70,6 +70,7 @@ SHORT_FILES = (
     "machine_motion.py",
     "motion_facts.py",
     "threemf_placement.py",
+    "camera_receiver.py",
 )
 
 

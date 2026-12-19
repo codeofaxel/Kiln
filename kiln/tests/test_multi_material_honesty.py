@@ -1348,3 +1348,40 @@ class TestUnreadMaterialIsNotADisagreement:
         plan = plan_ams_mapping([Filament(hex6="FF0000", material="PLA")], trays)
         assert plan.ok
         assert any("matched on material only" in w for w in plan.warnings)
+
+
+class TestKlipperPrinterWithSeveralHeads:
+    def _heads(self, record: dict | None = None):
+        from kiln.multi_material import from_klipper_toolheads
+
+        return from_klipper_toolheads(
+            ["extruder", "extruder1", "extruder2", "extruder3", "heater_bed"], "extruder2", record,
+        )
+
+    def test_one_head_is_not_a_multi_material_printer(self) -> None:
+        from kiln.multi_material import from_klipper_toolheads
+
+        assert from_klipper_toolheads(["extruder", "heater_bed"], "extruder", None) is None
+
+    def test_each_loaded_head_is_read_with_its_material_and_color(self) -> None:
+        status = self._heads({
+            "filament_exist": [True, False, True, True],
+            "filament_type": ["PLA", "", "NONE", "PETG"],
+            "filament_color_rgba": ["FF0000FF", "", "", "00FF00FF"],
+        })
+        assert status.num_slots == 4
+        assert status.feeding == (0, 2)
+        by_head = {t.slot: t for t in status.slots}
+        assert set(by_head) == {0, 2, 3}
+        assert (by_head[0].material, by_head[0].hex6) == ("PLA", "FF0000")
+        assert by_head[3].material == "PETG"
+        from kiln.ams_routing import UNREAD_MATERIAL
+
+        assert by_head[2].material == UNREAD_MATERIAL
+        assert by_head[2].hex6 is None
+        assert not status.driven_by_kiln
+
+    def test_with_no_record_the_reading_says_so(self) -> None:
+        status = self._heads(None)
+        assert status.slots == ()
+        assert status.warnings == ["The printer does not report which filament each head holds."]

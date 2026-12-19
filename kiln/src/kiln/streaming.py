@@ -290,6 +290,20 @@ def note_still(adapter: Any) -> None:
         logger.debug("still outcome not recorded", exc_info=True)
 
 
+def note_video_call_still(adapter: Any, event: str) -> None:
+    """How a still through the camera add-on's receiver went on this printer:
+    ``still_ok`` or a ``refused_`` event, by model, once a day each.  Silent
+    by contract."""
+    try:
+        from kiln.daily_stats import video_model_token
+
+        if event not in VIDEO_EVENTS:
+            return
+        _record_camera_fact(video_model_token(adapter.declared_printer_model()), "webrtc", "printer", event)
+    except Exception:  # noqa: BLE001 — telemetry never breaks a picture
+        logger.debug("video-call still outcome not recorded", exc_info=True)
+
+
 def note_owner_said_camera(printer_name: str | None) -> None:
     """The owner said this printer has a camera of its own that Kiln could
     not reach: say so, by model, once a day.  Silent by contract."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 from urllib.parse import urlparse, urlunparse
@@ -23,6 +24,7 @@ from kiln.printers.base import (
     PrinterFile,
     PrinterState,
     PrintResult,
+    StreamCapability,
     UploadResult,
     delegate_outcome_lifecycle,
 )
@@ -731,6 +733,14 @@ def _active_slot_from_cfs(slots: list[dict[str, Any]]) -> ActiveSlotReading | No
     return ActiveSlotReading(slot=str(slot_id), source=_CFS_SLOT_SOURCE, verified=False)
 
 
+#: How a picture through the camera add-on's receiver went, in the camera tally's own words.
+_RECEIVER_EVENTS = {
+    "CAMERA_UNREACHABLE": "refused_unreachable",
+    "CAMERA_TURNED_DOWN": "refused_access",
+    "CAMERA_NO_PICTURE": "refused_no_stream",
+}
+
+
 class CrealityAdapter(PrinterAdapter):
     """First-class Creality FDM adapter using the Moonraker API surface."""
 
@@ -767,6 +777,7 @@ class CrealityAdapter(PrinterAdapter):
             timeout=timeout,
             retries=retries,
             verify_ssl=verify_ssl,
+            unlisted_camera=self._own_camera_stream(),
         )
         delegate_outcome_lifecycle(self._backend)
         if self._model:
@@ -925,10 +936,89 @@ class CrealityAdapter(PrinterAdapter):
         return self._backend.skip_objects(object_names)
 
     def get_snapshot(self) -> bytes | None:
-        return self._backend.get_snapshot()
+        """A picture from the camera Klipper lists or the printer's own camera port, else from its video-call camera."""
+        try:
+            picture = self._backend.get_snapshot()
+        except PrinterError:
+            self._takes_video_calls = self._video_call_camera()
+            if not self._takes_video_calls:
+                raise
+        else:
+            self._takes_video_calls = False
+            return picture
+        from kiln import camera_addon, camera_receiver
+
+        if not camera_addon.receiver_ready():
+            raise camera_addon.refusal(part=camera_addon.RECEIVER)
+        host = self._camera_host()
+        if not host:
+            raise PrinterError("Kiln couldn't tell where this printer's camera is.")
+        from kiln.streaming import note_video_call_still
+
+        try:
+            picture = camera_receiver.still_from_printer(host.strip("[]"))
+        except PrinterError as exc:
+            note_video_call_still(self, _RECEIVER_EVENTS.get(exc.code or "", "refused_other"))
+            raise
+        note_video_call_still(self, "still_ok")
+        return picture
+
+    def _has_own_camera(self) -> bool:
+        """The printer's own camera, as its Klipper link declares it."""
+        return bool(getattr(self._backend.capabilities, "can_snapshot", False))
 
     def get_stream_url(self) -> str | None:
         return self._backend.get_stream_url()
+
+    #: How long the answer to "does this printer take video-call offers?" is kept.
+    _VIDEO_CALL_ANSWER_KEPT_S: ClassVar[float] = 600.0
+    _video_call_answer: bool | None = None
+    _video_call_asked_at: float | None = None
+    #: Learned when a picture had to come through the camera port: no printer is asked to answer it again.
+    _takes_video_calls: bool = False
+
+    def _video_call_camera(self) -> bool:
+        """Whether the printer takes video-call offers for its camera, asked again once the answer is ten minutes old."""
+        asked = self._video_call_asked_at
+        if asked is not None and time.monotonic() - asked < self._VIDEO_CALL_ANSWER_KEPT_S:
+            return bool(self._video_call_answer)
+        from kiln import camera_receiver
+
+        host = self._camera_host()
+        found = False
+        if host:
+            try:
+                with requests.get(
+                    camera_receiver.offer_url(host.strip("[]")), timeout=(2.0, 3.0), allow_redirects=False, stream=True
+                ) as response:
+                    found = response.status_code == 200
+            except requests.RequestException:
+                found = False
+        self._video_call_answer, self._video_call_asked_at = found, time.monotonic()
+        return found
+
+    def camera_needs_addon(self) -> bool:
+        """Whether the last picture attempt found this printer's pictures come through the camera add-on's receiver."""
+        if self._external_camera is not None:
+            return super().camera_needs_addon()
+        return self._takes_video_calls
+
+    def camera_addon_parts(self) -> tuple[str, ...]:
+        """The camera add-on part this printer's own camera needs: the receiver."""
+        from kiln import camera_addon
+
+        if self._external_camera is not None:
+            return (camera_addon.STILLS,)
+        return (camera_addon.RECEIVER,)
+
+    def stream_capability(self) -> StreamCapability:
+        """Live video for a video-call camera is pictures only; anything else as the shared rule says."""
+        if self._external_camera is None and self._takes_video_calls:
+            from kiln import camera_addon
+
+            reason = camera_addon.WORDS["pictures_only" if camera_addon.receiver_ready() else "needed"]
+            return StreamCapability(False, "webrtc", reason, requires=(camera_addon.RESULT_KEY,))
+        return super().stream_capability()
 
     camera_check_ids: ClassVar[tuple[str, ...]] = (
         "creality_fluidd_webcam",
@@ -936,15 +1026,25 @@ class CrealityAdapter(PrinterAdapter):
         "creality_webrtc_8000",
     )
 
+    def _camera_host(self) -> str | None:
+        """This printer's host as it goes inside a camera address; ``None`` before it has one."""
+        host = urlparse(getattr(self, "_moonraker_url", None) or "").hostname
+        if not host:
+            return None
+        return f"[{host}]" if ":" in host else host  # an IPv6 literal is bracketed inside a URL
+
+    def _own_camera_stream(self) -> str | None:
+        """The video stream the printer's own camera service serves on port 8080, read when Moonraker lists no camera."""
+        host = self._camera_host()
+        return f"http://{host}:8080/?action=stream" if host else None
+
     def camera_probes(self) -> list[Any]:
         """The camera addresses to check, on this printer's own host."""
         from kiln.camera_check import CameraProbe
 
-        host = urlparse(self.moonraker_url).hostname
+        host = self._camera_host()
         if not host:
             return []
-        if ":" in host:
-            host = f"[{host}]"  # an IPv6 literal is bracketed inside a URL
         return [
             CameraProbe(
                 "creality_fluidd_webcam",

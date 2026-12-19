@@ -31,7 +31,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -116,13 +116,13 @@ class InstallRun:
 
 
 def installer_argvs(
-    requirement: str,
+    requirement: str | Sequence[str],
     *,
     target: Path,
     find_spec: Callable[[str], object] | None = None,
     which: Callable[[str], str | None] | None = None,
 ) -> list[list[str]]:
-    """The commands that can put *requirement* into the folder *target*, best first.
+    """The commands that can put *requirement* (one, or several) into the folder *target*, best first.
 
     Only installers this computer has are listed: this interpreter's own pip,
     then uv (the one that started Kiln, else one on PATH).  Each writes into
@@ -133,6 +133,7 @@ def installer_argvs(
     """
     find_spec = find_spec or importlib.util.find_spec
     which = which or shutil.which
+    wanted = [requirement] if isinstance(requirement, str) else list(requirement)
     argvs: list[list[str]] = []
     try:
         has_pip = find_spec("pip") is not None
@@ -141,13 +142,13 @@ def installer_argvs(
     if has_pip:
         argvs.append(
             [sys.executable, "-m", "pip", "install", "--upgrade", "--no-deps",
-             "--only-binary", ":all:", "--target", str(target), requirement]
+             "--only-binary", ":all:", "--target", str(target), *wanted]
         )
     uv = os.environ.get(UV_ENV, "").strip() or which("uv")
     if uv:
         argvs.append(
             [uv, "pip", "install", "--no-deps", "--only-binary", ":all:",
-             "--target", str(target), "--python", sys.executable, requirement]
+             "--target", str(target), "--python", sys.executable, *wanted]
         )
     return argvs
 

@@ -424,7 +424,8 @@ def test_a_real_adapter_is_wrapped_and_falls_back_when_no_camera(still_server, m
     adapter.set_external_camera()
     with pytest.raises(PrinterError, match="No webcams configured"):
         adapter.get_snapshot()
-    assert calls == ["/server/webcams/list"]
+    # Moonraker's webcam list, then the printer's camera folder
+    assert calls == ["/server/webcams/list", "/server/files/list"]
 
 
 def test_every_shipping_adapter_is_camera_first() -> None:

@@ -430,7 +430,9 @@ class TestWhatEachPrinterTypeOffers:
 
     def test_elegoo_detail_says_the_check_competes_for_a_video_connection(self, monkeypatch):
         monkeypatch.setattr(streaming, "video_model_for", lambda name: "centauri_carbon")
-        adapter = _elegoo()
+        from kiln.printers.elegoo import ElegooAdapter
+
+        adapter = ElegooAdapter(host="127.0.0.1", mainboard_id="ABCD1234ABCD1234", timeout=2)
         with _Server(_mjpeg) as srv:
             reply = _video_reply(Ack=0, VideoUrl=f"127.0.0.1:{srv.port}/video")
             with mock.patch.object(adapter, "_send_command", return_value=reply):

@@ -46,12 +46,28 @@ def _add_addon(addon: str, *, confirm: bool) -> dict[str, Any]:
             code="VALIDATION_ERROR",
         )
     try:
-        result = camera_addon.install(confirm=confirm)
+        result = camera_addon.install(confirm=confirm, parts=_camera_parts_wanted())
     except Exception as exc:  # noqa: BLE001 -- never surface a raw traceback
         _logger.exception("Unexpected error adding the camera add-on")
         return _srv._error_dict(f"Kiln couldn't update itself: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
     answered = bool(result.get("ok")) or result.get("status") == "needs_confirmation"
     return {"success": answered, **result}
+
+
+def _camera_parts_wanted() -> tuple[str, ...]:
+    """The camera add-on parts the registered printers need; the stills part when that cannot be told."""
+    from kiln import camera_addon
+
+    try:
+        import kiln.server as _srv
+
+        registry = _srv._get_registry()
+        adapters = registry.list_all()
+        machines = {name: adapters[name] for name in registry.list_machines() if name in adapters}
+    except Exception:  # noqa: BLE001 -- an install never fails over a registry it cannot read
+        _logger.debug("camera add-on parts: registry unreadable", exc_info=True)
+        return (camera_addon.STILLS,)
+    return camera_addon.parts_wanted(machines)
 
 
 def _camera_addon_fields() -> dict[str, Any]:

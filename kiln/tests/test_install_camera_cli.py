@@ -40,7 +40,7 @@ def run(monkeypatch):
 
 def test_typing_the_command_is_the_yes_and_success_is_said_plainly(run):
     out, calls = run(_result("installed", ok=True))
-    assert calls == [{"confirm": True}]
+    assert calls == [{"confirm": True, "parts": (camera_addon.STILLS,)}]
     assert out.exit_code == 0
     assert out.output.splitlines() == [
         "  Adding Kiln's camera add-on...",

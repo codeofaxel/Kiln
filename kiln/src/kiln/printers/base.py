@@ -2165,6 +2165,99 @@ def _first_jpeg(chunks) -> bytes | None:
     return None
 
 
+def shown_address(url: str | None) -> str:
+    """*url* with any login removed, for a detail line; never raises."""
+    try:
+        return redact_url_credentials(url) or ""
+    except ValueError:
+        return "(an address Kiln could not read)"
+
+
+@dataclass(frozen=True)
+class CameraRequest:
+    """A camera address prepared once, as it will be sent, with the machine it will reach."""
+
+    #: The ``requests.PreparedRequest`` to send: never prepared again.
+    request: Any
+    scheme: str
+    host: str
+    port: int | None
+    #: Whether the address carries a login of its own.
+    has_login: bool
+
+    @property
+    def origin(self) -> tuple[str, str, int | None]:
+        return self.scheme, self.host, self.port
+
+
+def camera_request(url: str, session: Any = None) -> CameraRequest:
+    """*url* prepared by the web library that sends it, and read back by that library's own parser.
+
+    The machine judged is the machine reached: callers send ``request`` as
+    it is.  *session* adds its own headers.  An address that cannot be
+    prepared raises :class:`PrinterError`.
+    """
+    import requests
+    from urllib3.util import parse_url
+
+    try:
+        draft = requests.Request("GET", url)
+        prepared = session.prepare_request(draft) if session is not None else draft.prepare()
+        parts = parse_url(prepared.url)
+    except ValueError as exc:
+        raise PrinterError(
+            "Kiln couldn't read the camera's address. Check the camera's address in the printer's settings.",
+            detail=f"{shown_address(url)}: {exc.__class__.__name__}",
+        ) from exc
+    scheme = (parts.scheme or "").lower()
+    return CameraRequest(
+        request=prepared,
+        scheme=scheme,
+        host=(parts.host or "").lower(),
+        port=parts.port or {"http": 80, "https": 443}.get(scheme),
+        has_login=parts.auth is not None,
+    )
+
+
+#: The most of one camera answer Kiln reads for a picture, and for how long.
+PICTURE_MAX_BYTES = 16 * 1024 * 1024
+PICTURE_READ_SECONDS = 10.0
+
+
+def picture_from_answer(
+    chunks: Iterable[bytes],
+    content_type: str,
+    *,
+    max_bytes: int = PICTURE_MAX_BYTES,
+    seconds: float = PICTURE_READ_SECONDS,
+) -> bytes | None:
+    """The picture in a camera's HTTP answer, read within a size and time bound.
+
+    A video stream (a ``multipart/`` answer) gives its first whole JPEG; any
+    other answer is read whole.  ``None`` when no whole picture arrives
+    within the bound, so an answer that never ends is never read to its end.
+    """
+    deadline = time.monotonic() + seconds
+    if content_type.strip().lower().startswith("multipart/"):
+        return _first_jpeg(_within(chunks, max_bytes, deadline))
+    body = bytearray()
+    for chunk in chunks:
+        body += chunk
+        if len(body) > max_bytes or time.monotonic() > deadline:
+            return None
+    return bytes(body)
+
+
+def _within(chunks: Iterable[bytes], max_bytes: int, deadline: float) -> Iterable[bytes]:
+    """*chunks* until more than *max_bytes* have passed or *deadline* is reached."""
+    taken = 0
+    for chunk in chunks:
+        yield chunk
+        taken += len(chunk)
+        if taken > max_bytes or time.monotonic() > deadline:
+            return
+
+
 def _cut_from_stream(camera: ExternalCamera) -> bool:
     """Whether a picture from *camera* is cut from its stream, which needs Kiln's camera add-on."""
     from urllib.parse import urlsplit

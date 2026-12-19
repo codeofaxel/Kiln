@@ -137,11 +137,12 @@ mesh-diagnostics = []
 # kiln.step_import.KERNEL_RANGE states the same range; a test holds them
 # together.
 step = ["cadquery-ocp-novtk>=7.9,<8.1"]
-# The program that cuts a picture out of a camera's video stream, for the
-# printers whose camera sends only a stream.  `kiln install-camera` adds it
-# for the ones who need it; kiln.camera_addon.PIP_REQUIREMENT states the same
-# range and a test holds them together.
-camera = ["imageio-ffmpeg>=0.6,<1"]
+# The camera add-on's two parts: the program that cuts a picture out of a
+# camera's video stream, and the receiver for cameras that send video only as
+# a video call.  `kiln install-camera` adds what the saved printers need;
+# kiln.camera_addon.PIP_REQUIREMENT and RECEIVER_REQUIREMENT state the same
+# ranges and a test holds them together.
+camera = ["imageio-ffmpeg>=0.6,<1", "aiortc>=1.17,<2"]
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",

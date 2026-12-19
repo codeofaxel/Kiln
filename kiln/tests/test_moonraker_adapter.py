@@ -330,6 +330,38 @@ class TestGetState:
         assert state.bed_temp_actual == 22.0
         assert state.bed_temp_target == 0.0
 
+    def _second_head_in_use(self) -> dict[str, Any]:
+        objects = self._objects_response(extruder_temp=25.0, extruder_target=0.0, print_state="printing")
+        objects["result"]["status"]["toolhead"] = {"extruder": "extruder1"}
+        return objects
+
+    def test_the_temperature_shown_is_the_head_in_use(self) -> None:
+        adapter = _adapter()
+        adapter._heads = ["extruder", "extruder1"]
+        replies = [
+            _mock_response(json_data=self._printer_info_response("ready")),
+            _mock_response(json_data=self._second_head_in_use()),
+            _mock_response(json_data={"result": {"status": {"extruder1": {"temperature": 231.0, "target": 235.0}}}}),
+        ]
+        with mock.patch.object(adapter._session, "request", side_effect=replies):
+            state = adapter.get_state()
+        assert (state.tool_temp_actual, state.tool_temp_target) == (231.0, 235.0)
+        assert state.active_tool == 1
+
+    def test_an_unread_head_in_use_has_no_temperature_rather_than_another_heads(self) -> None:
+        adapter = _adapter()
+        adapter._heads = ["extruder", "extruder1"]
+        replies = [
+            _mock_response(json_data=self._printer_info_response("ready")),
+            _mock_response(json_data=self._second_head_in_use()),
+            requests.ConnectionError("gone"),
+        ]
+        with mock.patch.object(adapter._session, "request", side_effect=replies):
+            state = adapter.get_state()
+        assert state.tool_temp_actual is None
+        assert state.tool_temp_target is None
+        assert state.active_tool == 1
+
     def test_printing_state(self) -> None:
         adapter = _adapter()
         info_resp = _mock_response(json_data=self._printer_info_response("ready"))
@@ -754,6 +786,17 @@ class TestStartPrint:
         # thread of its own, stubbed here.)
         assert fake.started == ["test.gcode"]
 
+    def test_a_refusal_inside_a_successful_reply_is_not_a_start(self) -> None:
+        adapter, fake = self._printer_holding("busy.gcode")
+        fake.start_refusal = (200, b'{"result": {"state": "error", "message": "Printer is not ready."}}')
+
+        with mock.patch("kiln.heater_check_readings.note_print_started"), \
+                mock.patch("kiln.print_evidence.note_start_firmware"):
+            result = adapter.start_print("busy.gcode")
+
+        assert result.success is False
+        assert "did not start" in result.message and "Printer is not ready." in result.message
+
     def test_start_print_failure(self) -> None:
         adapter, fake = self._printer_holding("refused.gcode")
         fake.start_refusal = (400, b"No file")
@@ -808,9 +851,74 @@ class TestEmergencyStop:
 
     def test_emergency_stop_connection_error(self) -> None:
         adapter = _adapter()
+        adapter._STOP_WAIT_S = 0.1  # type: ignore[misc]
         resp = _mock_response(status_code=500, text="Error", ok=False)
 
         with mock.patch.object(adapter._session, "request", return_value=resp), pytest.raises(PrinterError):
+            adapter.emergency_stop()
+
+
+    @staticmethod
+    def _printer(
+        monkeypatch: pytest.MonkeyPatch, *, socket_stops: bool, klippy_after: str
+    ) -> tuple[MoonrakerAdapter, list[str]]:
+        """A printer whose web stop is missing (404); its websocket stop shuts
+        Klipper down when *socket_stops*; ``/printer/info`` then reads *klippy_after*."""
+        from urllib.parse import urlparse
+
+        from kiln.printers import moonraker as moonraker_mod
+
+        adapter = _adapter()
+        adapter._STOP_WAIT_S = 0.1  # type: ignore[misc]
+        seen: list[str] = []
+        state = {"klippy": "ready"}
+
+        def request(method: str, url: str, **kwargs: Any) -> Any:
+            path = urlparse(url).path
+            script = (kwargs.get("params") or {}).get("script", "")
+            seen.append(f"{method} {path} {script}".strip())
+            if path == "/printer/emergency_stop":
+                return _mock_response(status_code=404, text="404: Not Found", ok=False)
+            if path == "/printer/info":
+                return _mock_response(json_data={"result": {"state": state["klippy"]}})
+            if script == "M112":
+                state["klippy"] = klippy_after
+            return _mock_response(json_data={"result": "ok"})
+
+        class Socket:
+            sent: list[dict[str, Any]] = []
+
+            def send(self, text: str) -> None:
+                self.sent.append(json.loads(text))
+                seen.append(f"WS {self.sent[-1]['method']}")
+                if socket_stops:
+                    state["klippy"] = "shutdown"
+
+            def recv(self, timeout: float | None = None) -> str:
+                return json.dumps({"jsonrpc": "2.0", "result": "ok", "id": self.sent[-1]["id"]})
+
+            def close(self) -> None:
+                pass
+
+        monkeypatch.setattr(moonraker_mod, "_open_rpc_socket", lambda *_a, **_k: Socket())
+        monkeypatch.setattr(adapter._session, "request", request)
+        return adapter, seen
+
+    def test_a_missing_web_stop_is_sent_over_the_websocket_and_read_back(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        adapter, seen = self._printer(monkeypatch, socket_stops=True, klippy_after="shutdown")
+        result = adapter.emergency_stop()
+        assert result.success is True and "websocket" in result.message
+        assert "WS printer.emergency_stop" in seen and "POST /printer/gcode/script M112" not in seen
+
+    def test_a_websocket_stop_not_read_back_goes_on_to_m112(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        adapter, seen = self._printer(monkeypatch, socket_stops=False, klippy_after="shutdown")
+        result = adapter.emergency_stop()
+        assert result.success is True and "M112" in result.message
+        assert "POST /printer/gcode/script M112" in seen
+
+    def test_a_stop_never_read_back_raises_and_points_at_the_printer(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        adapter, _seen = self._printer(monkeypatch, socket_stops=False, klippy_after="ready")
+        with pytest.raises(PrinterError, match="own stop control or switch it off"):
             adapter.emergency_stop()
 
 
@@ -1308,3 +1416,45 @@ class TestReadMachineIdentity:
         adapter = _adapter()
         with mock.patch.object(adapter._session, "request", side_effect=requests.ConnectionError("down")):
             assert adapter.read_machine_identity() is None
+
+
+
+class TestWebsocketCallsOnEveryInstall:
+    """A websocket call needs only the packages every install of Kiln has."""
+
+    def test_a_call_is_answered_without_the_optional_websocket_package(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import asyncio
+        import threading
+
+        from websockets.asyncio.server import serve
+
+        from kiln.printers import moonraker as moonraker_mod
+
+        monkeypatch.setattr(moonraker_mod, "_WS_AVAILABLE", False)
+        monkeypatch.setattr(moonraker_mod, "_ws_mod", None)
+        loop = asyncio.new_event_loop()
+        threading.Thread(target=loop.run_forever, daemon=True).start()
+        asked: list[dict] = []
+
+        async def answer(channel) -> None:
+            async for message in channel:
+                call = json.loads(message)
+                asked.append({"method": call["method"], "key": channel.request.headers.get("X-Api-Key")})
+                await channel.send(json.dumps({"jsonrpc": "2.0", "result": {"state": "success"}, "id": call["id"]}))
+
+        async def _start():
+            return await serve(answer, "127.0.0.1", 0)
+
+        server = asyncio.run_coroutine_threadsafe(_start(), loop).result(10)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            adapter = MoonrakerAdapter(host=f"http://127.0.0.1:{port}", api_key="moonraker-key")
+            assert adapter._rpc("camera.start_monitor", {"domain": "lan"}) == {"state": "success"}
+        finally:
+            async def _shut() -> None:
+                server.close()
+                await server.wait_closed()
+
+            asyncio.run_coroutine_threadsafe(_shut(), loop).result(10)
+            loop.call_soon_threadsafe(loop.stop)
+        assert asked == [{"method": "camera.start_monitor", "key": "moonraker-key"}]

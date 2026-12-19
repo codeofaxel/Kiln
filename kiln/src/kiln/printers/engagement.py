@@ -40,6 +40,7 @@ UNGATED_METHODS: dict[str, str] = {
     "camera_catalog_model": "catalog facts about the model",
     "stream_capability": "what the camera can carry, from the model",
     "camera_needs_addon": "whether the camera needs Kiln's camera add-on, from the model",
+    "camera_addon_parts": "which part of Kiln's camera add-on the camera needs, a fact about the camera",
     "homed_axes_field": "a field name, not a reading",
     "purge_station": "where the model purges, from the catalog",
     # Kiln's own plumbing: connections, credentials, local settings and files.

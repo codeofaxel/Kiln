@@ -26,10 +26,20 @@ def install_camera(json_mode: bool) -> None:
     """
     from kiln import camera_addon
 
-    if not json_mode and not camera_addon.health()["installed"]:
+    parts = _parts_for_saved_printers()
+    present = {camera_addon.STILLS: camera_addon.health()["installed"], camera_addon.RECEIVER: camera_addon.receiver_ready()}
+    if not json_mode and not all(present[part] for part in parts):
         click.echo(f"  {camera_addon.WORDS['adding']}")
-    result = camera_addon.install(confirm=True)
+    result = camera_addon.install(confirm=True, parts=parts)
     ok = bool(result.get("ok"))
+    if not ok and _only_the_receiver_has_no_build(result):
+        # Saved by printer type, the receiver may not be needed: the stills part is in
+        if not json_mode:
+            click.echo(click.style(f"  {camera_addon.WORDS['added']}", fg="green"))
+            click.echo(click.style(f"  {result.get('message', '')}", fg="yellow"))
+        else:
+            click.echo(format_response("success", data=result, error=None, json_mode=True))
+        return
 
     if json_mode:
         status = str(result.get("status", "failed"))
@@ -49,6 +59,30 @@ def install_camera(json_mode: bool) -> None:
 
     if not ok:
         sys.exit(1)
+
+
+def _only_the_receiver_has_no_build(result: dict) -> bool:
+    """Whether the stills part is in and only the receiver part has no build for this computer."""
+    from kiln import camera_addon
+
+    return (
+        result.get("status") == "no_build"
+        and result.get("part") == camera_addon.RECEIVER
+        and bool(camera_addon.health()["installed"])
+    )
+
+
+def _parts_for_saved_printers() -> tuple[str, ...]:
+    """The add-on parts the printers saved on this computer may need; the stills part when none are saved."""
+    from kiln import camera_addon
+
+    try:
+        from kiln.cli.config import list_printers
+
+        types = [entry.get("type", "") for entry in list_printers()]
+    except Exception:  # noqa: BLE001 -- an unreadable config still gets the stills part
+        types = []
+    return camera_addon.parts_for_printer_types(types)
 
 
 def register_install_camera_cli(cli_group: click.Group) -> None:

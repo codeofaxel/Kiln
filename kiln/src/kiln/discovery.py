@@ -119,8 +119,11 @@ def unconfirmed_note(found: DiscoveredPrinter) -> str | None:
 _MDNS_SERVICES = [
     ("_octoprint._tcp.local.", "octoprint"),
     ("_moonraker._tcp.local.", "moonraker"),
+    ("_snapmaker._tcp.local.", "moonraker"),
     ("_http._tcp.local.", "unknown"),
 ]
+#: Services that announce another port than the printer's web interface, and the interface's port.
+_MDNS_API_PORT: dict[str, int] = {"_snapmaker._tcp.local.": 7125}
 
 
 def discover_printers(
@@ -349,7 +352,7 @@ def _try_mdns(timeout: float, report: list[dict[str, Any]] | None = None) -> lis
             if not addresses:
                 return
             host = addresses[0]
-            port = info.port or 80
+            port = _MDNS_API_PORT.get(type_, info.port or 80)
             server_name = info.server or name
             results.append(
                 DiscoveredPrinter(
