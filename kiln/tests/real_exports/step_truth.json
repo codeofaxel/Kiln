@@ -113,5 +113,67 @@
   ],
   "unit": "mm",
   "up_axis": "Z"
+ },
+ "nist_ftc_07.step": {
+  "all_closed": true,
+  "colours": 0,
+  "export": "NIST test case FTC-07, AP203 geometry only, declared in inches",
+  "made_by": "a commercial CAD program (NIST removed which)",
+  "min_z_mm": -111.353,
+  "piece_count": 1,
+  "pieces": [
+   {
+    "closed": true,
+    "index": 0,
+    "size_mm": [
+     311.6059,
+     135.89,
+     222.7059
+    ],
+    "valid": true,
+    "volume_mm3": 1726247.579
+   }
+  ],
+  "pieces_touch": false,
+  "rests_on_bed": false,
+  "scale_to_mm": 1.0,
+  "size_mm": [
+   311.606,
+   135.89,
+   222.706
+  ],
+  "unit": "mm",
+  "up_axis": "Z"
+ },
+ "nist_ftc_11.step": {
+  "all_closed": true,
+  "colours": 0,
+  "export": "NIST test case FTC-11, AP203 geometry only",
+  "made_by": "a commercial CAD program (NIST removed which)",
+  "min_z_mm": -1.5,
+  "piece_count": 1,
+  "pieces": [
+   {
+    "closed": true,
+    "index": 0,
+    "size_mm": [
+     63.0,
+     63.0,
+     3.0
+    ],
+    "valid": true,
+    "volume_mm3": 5129.386
+   }
+  ],
+  "pieces_touch": false,
+  "rests_on_bed": false,
+  "scale_to_mm": 1.0,
+  "size_mm": [
+   63.0,
+   63.0,
+   3.0
+  ],
+  "unit": "mm",
+  "up_axis": "Z"
  }
 }

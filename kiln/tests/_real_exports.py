@@ -78,6 +78,8 @@ SWEEP_FILES = (
     "knob_on_bed_mm.stl",     # the same part resting on the bed
     "enclosure_v1.step",      # Autodesk Fusion, one solid
     "assembly_3_bodies.step",  # three touching solids in one STEP
+    "nist_ftc_07.step",       # a machined part with spline, torus and sphere faces, declared in inches
+    "nist_ftc_11.step",       # a thin ring, centered on the origin
 )
 
 #: Two files that hold the SAME object and differ only in a way every slicer

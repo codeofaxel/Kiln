@@ -15,7 +15,8 @@ Two jobs:
 2. Measure every ``*.step`` in the directory, the Autodesk Fusion exports
    included, straight from the file's own B-rep through the OpenCASCADE
    kernel: how many solids, whether each solid's shells are closed, and the
-   bounding box in the file's declared unit (millimeters for all three).
+   bounding box in millimeters (the kernel converts a file declared in
+   inches, as ``nist_ftc_07.step`` is).
    The result is ``step_truth.json``.  Nothing in it comes from Kiln's mesh
    pipeline; it is read from the solids the file declares, before anything is
    turned into triangles.
@@ -98,6 +99,14 @@ MADE_BY = {
     "assembly_3_bodies.step": ("build123d", "export_step of a three-child Compound"),
     "enclosure_v1.step": ("Autodesk Fusion", "File > Export > STEP, revision 1"),
     "enclosure_v2.step": ("Autodesk Fusion", "File > Export > STEP, revision 2"),
+    "nist_ftc_07.step": (
+        "a commercial CAD program (NIST removed which)",
+        "NIST test case FTC-07, AP203 geometry only, declared in inches",
+    ),
+    "nist_ftc_11.step": (
+        "a commercial CAD program (NIST removed which)",
+        "NIST test case FTC-11, AP203 geometry only",
+    ),
 }
 
 
