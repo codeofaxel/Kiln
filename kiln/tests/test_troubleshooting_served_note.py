@@ -79,7 +79,7 @@ def _served(block):
 
 
 _NOTE_START = (
-    "Kiln's step-by-step fixes for this print problem, and how to store and dry "
+    "Kiln's step-by-step fixes for this print problem, and how to store "
     "this plastic, come from Kiln's servers"
 )
 

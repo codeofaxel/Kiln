@@ -3104,7 +3104,7 @@ def troubleshoot_print_issue(
 #: about the advice it does not carry, in :func:`kiln.served_answer.sentence`'s
 #: parts.  The same answer comes from Kiln's servers for any signed-in account.
 _FIXES_ON_THE_LINE = (
-    "Kiln's step-by-step fixes for this print problem, and how to store and dry "
+    "Kiln's step-by-step fixes for this print problem, and how to store "
     "this plastic, come from Kiln's servers, free with any Kiln account"
 )
 _FIXES_CANNOT = "get them"
