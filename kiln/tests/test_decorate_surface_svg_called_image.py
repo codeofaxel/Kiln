@@ -1,8 +1,8 @@
 """An SVG is carved as a drawing whatever the call named it.
 
-A caller that sends every logo with ``content_type="image"`` sent its SVG
-logos that way too.  The file was then opened as a picture and the engrave
-failed with "cannot identify image file", on a logo that carves as a drawing.
+An SVG file is carved as a drawing whatever ``content_type`` the call names,
+since it cannot be opened as a picture; a raster file named an image is still
+read as a picture.
 """
 
 from __future__ import annotations
