@@ -12,6 +12,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 - **Kiln now asks your AI to pass along your request when it makes a part.**
+- **Troubleshooting now tells you how to store your plastic and what temperature and how long to dry it.** It comes from Kiln's servers when you're signed in; signed out or offline, you get general keep-it-dry advice.
 
 ### Fixed
 - **Words on a side face stay where you put them, with no false "crosses an opening" warning.**
@@ -24,6 +25,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **A Creality with no CFS no longer starts a multicolor file as if it had one.**
 - **A two-nozzle printer's two-color print is not held when Kiln can't reach its servers.**
 - **When Kiln holds a multicolor file, it says what it read and how to go on from where you are.**
+- **A logo saved as an SVG engraves even when your AI calls it a picture.**
 
 ## [1.6.1] - 2026-12-10
 
