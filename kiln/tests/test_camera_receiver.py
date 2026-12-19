@@ -519,7 +519,7 @@ def test_a_picture_arrives_from_a_stand_in_video_call_camera(camera_port: str) -
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         url = f"http://127.0.0.1:{server.server_address[1]}{camera_receiver.OFFER_PATH}"
-        picture = camera_receiver.still(url, timeout=20)
+        picture = camera_receiver._take(lambda: camera_receiver._first_frame([url]), url, 20)
     finally:
         server.shutdown()
         server.server_close()

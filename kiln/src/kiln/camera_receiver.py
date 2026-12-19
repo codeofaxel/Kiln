@@ -461,11 +461,6 @@ def _jpeg(frame: Any) -> bytes:
     return picture.getvalue()
 
 
-def still(url: str, *, timeout: float = _STILL_TIMEOUT_S) -> bytes:
-    """One JPEG from the camera that takes offers at *url*; raises :class:`PrinterError`."""
-    return _take(lambda: _first_frame([url]), url, timeout)
-
-
 def still_from_printer(host: str, *, timeout: float = _STILL_TIMEOUT_S + _STATUS_READ_S) -> bytes:
     """One JPEG from the camera of the printer at *host*, with the pass code it names; raises :class:`PrinterError`."""
     return _take(lambda: _first_frame_from_printer(host), offer_url(host), timeout)
