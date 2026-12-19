@@ -17691,7 +17691,7 @@ async def check_orientation(
 
     Asks Kiln's servers whether the model is tall enough for what it stands
     on to get knocked over while it prints (free with a Kiln account; Kiln
-    Pro has the answer tuned to the printer named, https://kiln3d.com/pricing).
+    Pro has the answer tuned to the printer named).
 
     Read ``checked`` first.  When it is true, ``stable`` and ``level``
     (``holds`` / ``may_get_knocked_over`` / ``likely_knocked_over``) are the
