@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-19T19:15:00.766521+00:00",
+  "generated": "2026-12-19T22:19:55.552632+00:00",
   "tool_count": 422,
   "categories": {
     "product_generators": {
@@ -22318,9 +22318,9 @@
     },
     {
       "name": "record_nozzle_replacement",
-      "description": "Pro+ \u2014 record a nozzle replacement event with the WHY.",
-      "tier": "pro",
-      "access": "pro",
+      "description": "Record a nozzle swap and why: free at every plan.\n\nFree door, tiered answer \u2014 Free: Warnings \u2014 always free \u00b7 Pro: How long it lasts on that filament, and when to swap \u00b7 Business: + Every machine\u2019s nozzle checked against its record \u00b7 Enterprise: \u2713.",
+      "tier": "free",
+      "access": "free_banded",
       "category": "print_intelligence",
       "parameters": {
         "properties": {
@@ -22334,7 +22334,7 @@
           },
           "new_material": {
             "type": "string",
-            "description": "Material of the nozzle going in: ``brass``, ``stainless_steel``, ``hardened_steel``, ``ruby_tip``, ``cht_brass``, ``cht_hardened``, ``tungsten_carbide`` or ``custom`` (case-insensitive), or ``unknown`` when nobody knows; anything else is refused."
+            "description": "Material of the nozzle going in: ``brass``, ``stainless_steel``, ``hardened_steel``, ``ruby_tip``, ``cht_brass``, ``cht_hardened``, ``tungsten_carbide``, ``hardened_tip`` (also ``bimetal``, ``tri-metal``, ``steel-tipped``) or ``custom`` (case-insensitive), or ``unknown`` when nobody knows; anything else is refused."
           },
           "new_diameter_mm": {
             "anyOf": [
@@ -22459,14 +22459,12 @@
         "destructiveHint": true,
         "openWorldHint": false
       },
-      "upgrade_nudge": {
-        "schema_version": 1,
-        "copy_version": "nozzle_wear_v1",
-        "variant": "nozzle_wear",
-        "feature": "Nozzle wear tracking",
-        "headline": "Know how worn this nozzle is before it costs a print.",
-        "outcome_preview": "Kiln Pro would track accumulated nozzle wear on this printer, attribute quality drift to it, and predict when maintenance is due.",
-        "free_included": "Reading and setting this printer's nozzle stays available."
+      "band": {
+        "domain": "nozzle_intelligence",
+        "free": "Warnings \u2014 always free",
+        "pro": "How long it lasts on that filament, and when to swap",
+        "business": "+ Every machine\u2019s nozzle checked against its record",
+        "enterprise": "\u2713"
       },
       "offline": {
         "schema_version": 1,
@@ -22853,7 +22851,7 @@
               }
             ],
             "default": null,
-            "description": "One of ``brass``, ``stainless_steel``, ``hardened_steel``, ``ruby_tip``, ``cht_brass``, ``cht_hardened``, ``tungsten_carbide``, ``custom``. Case-insensitive; ``unknown`` clears it."
+            "description": "One of ``brass``, ``stainless_steel``, ``hardened_steel``, ``ruby_tip``, ``cht_brass``, ``cht_hardened``, ``tungsten_carbide``, ``hardened_tip`` (a hardened steel tip or core in a softer body; ``bimetal``, ``tri-metal`` and ``steel-tipped`` mean it too), ``custom``. Case-insensitive; ``unknown`` clears it."
           },
           "diameter_mm": {
             "anyOf": [
