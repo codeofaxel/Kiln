@@ -1130,11 +1130,14 @@ class TestTroubleshooting:
         assert all("priority" in f for f in fixes)
         assert all("action" in f for f in fixes)
 
-    def test_storage_requirements(self):
+    def test_a_known_material_with_no_advice_here_is_still_answered(self, monkeypatch):
+        monkeypatch.setattr(di, "_load_pro_overlay_if_available", lambda kind: None)
+        _reset_knowledge_base()
         result = troubleshoot_print_issue("nylon")
         assert result is not None
-        assert result.storage_requirements is not None
-        assert result.storage_requirements["humidity_sensitive"] is True
+        assert result.material == "nylon"
+        assert result.matched_issues == []
+        assert result.storage_requirements is None
 
     @requires_troubleshooting_overlay
     def test_break_in_tips(self):
@@ -1343,23 +1346,7 @@ class TestPrintDiagnostic:
     def test_storage_in_guidance(self):
         result = get_print_diagnostic("nylon")
         assert result is not None
-        assert result.storage_requirements is not None
         assert any("stor" in g.lower() or "dry" in g.lower() for g in result.combined_guidance)
-
-    @pytest.mark.parametrize("material", ["pla_esd", "pp"])
-    def test_the_drying_line_is_said_for_a_plastic_that_takes_up_little_water(self, material):
-        result = get_print_diagnostic(material)
-        assert result is not None
-        dry_at = result.storage_requirements["drying_temp_c"]
-        lines = [g for g in result.combined_guidance if g.startswith("Storage:")]
-        assert len(lines) == 1, result.combined_guidance
-        assert f"Dry at {dry_at}C" in lines[0]
-        assert ".." not in lines[0]
-
-    def test_the_spool_softening_caution_reaches_the_guidance(self):
-        result = get_print_diagnostic("pla_esd")
-        assert result is not None
-        assert any("soften the spool" in g for g in result.combined_guidance), result.combined_guidance
 
     def test_unknown_material_returns_none(self):
         assert get_print_diagnostic("unobtainium") is None

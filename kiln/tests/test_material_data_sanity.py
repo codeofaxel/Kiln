@@ -28,7 +28,6 @@ PRINTER_INTEL_DIR = Path(__file__).parent.parent / "src" / "kiln" / "data"
 MATERIALS_FILE = DATA_DIR / "materials.json"
 PATTERNS_FILE = DATA_DIR / "design_templates.json"
 COMPAT_FILE = DATA_DIR / "printer_material_compatibility.json"
-TROUBLESHOOT_FILE = DATA_DIR / "material_troubleshooting.json"
 PRINTER_INTEL_FILE = PRINTER_INTEL_DIR / "printer_intelligence.json"
 
 # --- Fixtures ---
@@ -551,19 +550,8 @@ class TestCompatibilityMatrix:
 
 
 @pytest.fixture(scope="module")
-def troubleshoot_data() -> dict:
-    """Raw public file — used only by tests that don't need the overlay."""
-    with open(TROUBLESHOOT_FILE) as f:
-        return json.load(f)
-
-
-@pytest.fixture(scope="module")
 def troubleshoot() -> dict:
-    """Material troubleshooting MERGED with the kiln-pro overlay.
-
-    Public file holds the storage_requirements safety floor; the overlay
-    layers the curated depth back in.
-    """
+    """Material troubleshooting as the overlay serves it (no public rows)."""
     from kiln.design_intelligence import _get_kb
     return _get_kb().troubleshooting
 
@@ -572,17 +560,15 @@ class TestTroubleshootingSchema:
     """Material troubleshooting guide schema and cross-references."""
 
     VALID_SEVERITY = {"minor", "moderate", "major"}
-    STORAGE_KEYS = {
-        "humidity_sensitive", "max_humidity_pct", "storage_method",
-        "drying_temp_c", "drying_time_hours",
-    }
 
+    @requires_troubleshooting_overlay
     def test_every_material_has_troubleshooting(self, troubleshoot, materials):
         missing = set(materials.keys()) - set(troubleshoot.keys())
         assert not missing, (
             f"Materials missing from troubleshooting: {missing}"
         )
 
+    @requires_troubleshooting_overlay
     def test_no_extra_materials(self, troubleshoot, materials):
         extra = set(troubleshoot.keys()) - set(materials.keys())
         assert not extra, (
@@ -630,16 +616,6 @@ class TestTroubleshootingSchema:
                     f"{mat_id}.common_issues[{i}] fix priorities "
                     f"{priorities} != expected {expected}"
                 )
-
-    def test_storage_requirements_complete(self, troubleshoot):
-        for mat_id, entry in troubleshoot.items():
-            assert "storage_requirements" in entry, (
-                f"{mat_id} missing storage_requirements"
-            )
-            missing = self.STORAGE_KEYS - set(entry["storage_requirements"].keys())
-            assert not missing, (
-                f"{mat_id}.storage_requirements missing: {missing}"
-            )
 
     @requires_troubleshooting_overlay
     def test_break_in_tips_present(self, troubleshoot):

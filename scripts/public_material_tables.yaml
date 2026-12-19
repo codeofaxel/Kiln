@@ -25,9 +25,6 @@ keep:
   'data/support_profiles.json::(top)':
     door: the pre-print check every print door runs, validate_and_prepare and prepare_ai_model_for_print
     why: with no server they must still warn which plastics fuse to their own supports or are hard to free, and which plastic to put under them, before a part is wrecked getting its supports off
-  'data/design_knowledge/material_troubleshooting.json::(top)':
-    door: troubleshoot_print_issue and get_print_diagnostic
-    why: with no server they must still say how hot and how long a damp spool can be dried without softening it, and how dry to keep it; the diagnosis for each symptom is not in this file
   'emboss_generator.py::MATERIAL_DEPTHS':
     door: decorate_surface, carving a word, a mark or a picture into a flat face when no depth is named
     why: with no server a carve that names no depth must still cut one that shows; a plain starting depth per plastic, which any depth the caller names replaces
