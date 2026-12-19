@@ -28138,6 +28138,10 @@ def decorate_surface(
             # Carved here as a cut-in mark is; Kiln's servers finish the
             # inlay (finish_inlay, below).
             mode = "deboss"
+        if ctype == "image" and content.lower().endswith(".svg") and os.path.isfile(content):
+            # An SVG is a drawing whatever the call named it: read as a
+            # picture it cannot be opened ("cannot identify image file").
+            ctype = "svg"
         if ctype == "auto":
             if content.lower().startswith("text:"):
                 ctype = "text"
