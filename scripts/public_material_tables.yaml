@@ -42,7 +42,7 @@ keep:
              slicing.max_volumetric_speed_mm3s,
              chemical.food_safe, chemical.ventilation_required,
              chemical.handling_warning, chemical.flame_rating_note,
-             brand_profiles]
+             not_for_load, brand_profiles]
   'data/design_knowledge/skin_contact.json::(top)':
     door: the material recommendations, when the part will be worn or handled against skin
     why: with no server they must still say that no printed part is skin-safe, the named hazards of the material and when to refer to a doctor; it carries that floor only

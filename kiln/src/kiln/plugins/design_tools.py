@@ -711,8 +711,12 @@ class _DesignToolsPlugin:
             from kiln.licensing import LicenseTier, check_tier
 
             try:
-                from kiln.design_intelligence import load_table_materials, resolve_material_key
+                from kiln.design_intelligence import load_table_materials, not_for_load, resolve_material_key
 
+                # A material not made to carry weight gets no figure at any
+                # plan, and no pitch for a plan that would not give one either.
+                if (why := not_for_load(material)) is not None:
+                    return {"success": True, "material": material, "load_checked": False, "message": why}
                 known = resolve_material_key(material, {m: None for m in load_table_materials()})
                 if known is None:
                     return {

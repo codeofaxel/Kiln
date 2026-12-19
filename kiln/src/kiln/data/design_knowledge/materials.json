@@ -338,6 +338,7 @@
   },
   "pva": {
     "display_name": "PVA (Polyvinyl Alcohol)",
+    "not_for_load": "PVA dissolves in water and goes soft in damp air. It is made for supports that wash away, not for parts that carry weight",
     "category": "thermoplastic",
     "thermal": {
       "warping_tendency": "low"

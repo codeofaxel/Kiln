@@ -2088,6 +2088,43 @@ def load_table_materials() -> list[str]:
     return sorted(k for k in kb._materials if not k.startswith("_"))
 
 
+def not_for_load(material: str) -> str | None:
+    """What a load answer says in place of a figure when *material* is not
+    made to carry weight, or ``None`` for every other material.
+
+    A material is not made to carry weight when its row in ``materials.json``
+    says why under ``not_for_load``.  *material* may be the material's own
+    name or one of its brand products, by profile id or product name
+    ("Support W", "PolyDissolve S1").  Every load answer asks this first,
+    at every plan, so none of them gives such a material a figure.
+    """
+    if not isinstance(material, str) or not material.strip():
+        return None
+    kb = _get_kb()
+    kb._load()
+    rows = {k: v for k, v in kb._materials.items() if not k.startswith("_") and isinstance(v, dict)}
+    key = resolve_material_key(material, rows)
+    if key is None:
+        wanted = material.strip().lower()
+        slug = re.sub(r"[^a-z0-9]+", "_", wanted).strip("_")
+        key = next(
+            (
+                parent
+                for parent, row in rows.items()
+                for profile_id, names in (row.get("brand_profiles") or {}).items()
+                if slug == profile_id or wanted == str((names or {}).get("product_name", "")).strip().lower()
+            ),
+            None,
+        )
+    why = (rows.get(key) or {}).get("not_for_load") if key else None
+    if not isinstance(why, str) or not why.strip():
+        return None
+    return (
+        f"{why.strip().rstrip('.')}, so Kiln gives no load figure for it. "
+        "Print this part in a plastic made to carry weight, such as PETG or PLA, and ask again."
+    )
+
+
 # Map a printer_id prefix to its manufacturer for intel-derived profiles.
 # Order matters: more specific prefixes first.
 _MANUFACTURER_PREFIXES: list[tuple[str, str]] = [
