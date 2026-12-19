@@ -1149,8 +1149,8 @@ class _DesignToolsPlugin:
 
             Searches the troubleshooting knowledge base for matching issues
             and returns root causes, prioritized fixes, prevention tips, and
-            storage/drying requirements for that specific symptom.  The
-            fixes and the storage and drying advice come from Kiln's servers
+            storage advice for that specific symptom.  The fixes and the
+            storage advice come from Kiln's servers
             for any signed-in account; an answer made without them says why
             in ``fixes_note``; relay it, never as "nothing to fix".
 
@@ -1380,14 +1380,14 @@ class _DesignToolsPlugin:
             This is the PRIMARY tool for debugging print problems.  Combines
             troubleshooting data (symptom matching, root causes, fixes),
             printer compatibility (upgrade requirements, known issues),
-            storage requirements (drying temps, humidity limits), and
+            storage advice (how to store it, humidity limits), and
             post-processing tips (strengthening options) into a single
             actionable response.
 
             Call this FIRST when a user reports any print quality problem.
             It cross-references all knowledge sources so the agent doesn't
-            need to make multiple tool calls.  The fixes and the storage and
-            drying advice come from Kiln's servers for any signed-in
+            need to make multiple tool calls.  The fixes and the storage
+            advice come from Kiln's servers for any signed-in
             account; an answer made without them says why in
             ``fixes_note``.  When Kiln's finishing guide
             cannot be had (offline, signed out, no answer),

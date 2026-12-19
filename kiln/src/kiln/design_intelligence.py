@@ -725,7 +725,7 @@ class TroubleshootingResult:
 
     ``fixes_note`` is set on an install without kiln-pro whose answer was
     made on this computer: the step-by-step fixes and the plastic's storage
-    and drying advice come from Kiln's servers (https://kiln3d.com) for any
+    advice come from Kiln's servers (https://kiln3d.com) for any
     signed-in account, and the note says, in one sentence, why they are not
     in this answer.  ``storage_requirements`` is then ``None``.  When a
     served ask missed, ``to_dict`` carries the miss beside it as ``why``,
@@ -819,8 +819,8 @@ _BASIC_ANSWER_KEYS = ("basic", "why", "why_code", "why_detail", "retry_after_s")
 class PrintDiagnostic:
     """Cross-file diagnostic combining troubleshooting, compatibility, and tips.
 
-    ``storage_requirements`` is the plastic's storage and drying advice when
-    the answer carries it, and ``combined_guidance`` then says it in one
+    ``storage_requirements`` is the plastic's storage advice when the
+    answer carries it, and ``combined_guidance`` then says it in one
     ``Storage:`` line; when it does not, the field is ``None`` and the
     guidance carries one general keep-it-dry line instead.
     """
@@ -3513,10 +3513,30 @@ def _basic_pairing_report(material_a: str, material_b: str, miss: Any) -> MultiM
 
 #: Said in a diagnostic whose answer carries no storage advice for the
 #: plastic: true of every filament, with no figure in it.
-_KEEP_FILAMENT_DRY = (
-    "Keep filament dry: store it sealed with desiccant, and dry a spool that has "
-    "taken on moisture, at the temperature its maker gives, before printing."
-)
+#: How a storage line ends when the answer carries no drying figures.
+_DRY_AT_MAKERS_TEMPERATURE = "Dry a spool that has taken on moisture at the temperature its maker gives."
+_KEEP_FILAMENT_DRY = f"Keep filament dry: store it sealed with desiccant. {_DRY_AT_MAKERS_TEMPERATURE}"
+
+
+def _storage_line(block: dict[str, Any]) -> str:
+    """The diagnostic's one ``Storage:`` line for a storage block: its method,
+    its humidity limit when it gives one, and its drying figures only when it
+    gives both, else the maker's figure."""
+    method = str(block.get("storage_method") or "sealed container").rstrip(". ")
+    parts = [f"Storage: {method}."]
+    pct = block.get("max_humidity_pct")
+    if _is_figure(pct):
+        parts.append(f"Max humidity {pct}%.")
+    temp, hours = block.get("drying_temp_c"), block.get("drying_time_hours")
+    if _is_figure(temp) and _is_figure(hours):
+        parts.append(f"Dry at {temp}C for {hours} hours if wet.")
+    else:
+        parts.append(_DRY_AT_MAKERS_TEMPERATURE)
+    return " ".join(parts)
+
+
+def _is_figure(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def get_print_diagnostic(
@@ -3579,17 +3599,8 @@ def get_print_diagnostic(
     if not ts_result.storage_requirements:
         combined.append(_KEEP_FILAMENT_DRY)
     else:
-        sr = ts_result.storage_requirements
-        # Said for every plastic with a drying temperature, quick to take up
-        # water or not: it is a temperature the spool dries at without softening.
-        if sr.get("humidity_sensitive") or sr.get("drying_temp_c") is not None:
-            method = str(sr.get("storage_method") or "sealed container").rstrip(". ")
-            combined.append(
-                f"Storage: {method}. "
-                f"Max humidity {sr.get('max_humidity_pct', 'N/A')}%. "
-                f"Dry at {sr.get('drying_temp_c', 'N/A')}C for "
-                f"{sr.get('drying_time_hours', 'N/A')} hours if wet."
-            )
+        # Said for every storage block, quick to take up water or not.
+        combined.append(_storage_line(ts_result.storage_requirements))
 
     return PrintDiagnostic(
         material=material_id.lower(),

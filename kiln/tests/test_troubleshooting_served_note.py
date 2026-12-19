@@ -28,12 +28,18 @@ from kiln.design_intelligence import (
 )
 from kiln.served_answer import Miss
 
-#: A stand-in for the storage block Kiln's servers send: made-up values, so
-#: the test shows what is carried, never what any plastic needs.
+#: Stand-ins for the storage block Kiln's servers send: made-up values, so
+#: the test shows what is carried, never what any plastic needs.  The block
+#: Kiln's servers send holds three keys; an answer that also carries drying
+#: figures still reads right.
 _STAND_IN_STORAGE = {
-    "humidity_sensitive": True,
+    "humidity_sensitive": False,
     "max_humidity_pct": 11,
     "storage_method": "A made-up box",
+}
+_STAND_IN_STORAGE_WITH_FIGURES = {
+    **_STAND_IN_STORAGE,
+    "humidity_sensitive": True,
     "drying_temp_c": 22,
     "drying_time_hours": 3,
 }
@@ -57,21 +63,19 @@ def plain_install():
         yield
 
 
-@pytest.fixture
-def served_advice():
-    """The troubleshooting overlay merged, carrying a storage block for PETG."""
+def _served(block):
+    """The troubleshooting overlay merged, carrying *block* for PETG."""
     real = di._load_pro_overlay_if_available
 
     def overlay(kind):
         if kind == "material_troubleshooting":
-            return {"petg": {"storage_requirements": dict(_STAND_IN_STORAGE)}}
+            return {"petg": {"storage_requirements": dict(block)}}
         return real(kind)
 
-    with (
+    return (
         patch.object(di, "_load_pro_overlay_if_available", side_effect=overlay),
         patch.object(di, "_engineering_overlay_loaded", return_value=True),
-    ):
-        yield
+    )
 
 
 _NOTE_START = (
@@ -152,15 +156,35 @@ def test_called_directly_it_names_where_the_advice_comes_from(plain_install):
     assert "why" not in out
 
 
-def test_where_the_advice_merged_it_comes_through_unchanged(served_advice):
-    out = troubleshoot_print_issue("petg", "stringing").to_dict()
-    diag = get_print_diagnostic("petg", symptom="stringing").to_dict()
+@pytest.mark.parametrize(
+    ("block", "line"),
+    [
+        (
+            _STAND_IN_STORAGE,
+            "Storage: A made-up box. Max humidity 11%. "
+            "Dry a spool that has taken on moisture at the temperature its maker gives.",
+        ),
+        (
+            _STAND_IN_STORAGE_WITH_FIGURES,
+            "Storage: A made-up box. Max humidity 11%. Dry at 22C for 3 hours if wet.",
+        ),
+    ],
+    ids=["storage_advice", "with_drying_figures"],
+)
+def test_where_the_advice_merged_it_comes_through_unchanged(block, line):
+    loader, merged = _served(block)
+    with loader, merged:
+        out = troubleshoot_print_issue("petg", "stringing").to_dict()
+        diag = get_print_diagnostic("petg", symptom="stringing").to_dict()
     assert "fixes_note" not in out and "why" not in out
     assert "fixes_note" not in diag
-    assert out["storage_requirements"] == _STAND_IN_STORAGE
-    assert diag["storage_requirements"] == _STAND_IN_STORAGE
+    assert out["storage_requirements"] == block
+    assert diag["storage_requirements"] == block
     lines = [g for g in diag["combined_guidance"] if g.startswith("Storage:")]
-    assert lines == ["Storage: A made-up box. Max humidity 11%. Dry at 22C for 3 hours if wet."]
+    assert lines == [line]
+    assert "N/A" not in lines[0]
+    if "drying_temp_c" not in block:
+        assert re.findall(r"\d+", lines[0]) == ["11"], "the only figure is the humidity limit"
     assert _KEEP_FILAMENT_DRY not in diag["combined_guidance"]
 
 
