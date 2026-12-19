@@ -724,10 +724,11 @@ class TroubleshootingResult:
     having to invent the copy.
 
     ``fixes_note`` is set on an install without kiln-pro whose answer was
-    made on this computer: the step-by-step fixes come from Kiln's servers
-    (https://kiln3d.com) for any signed-in account, and the note says, in
-    one sentence, why they are not in this answer.  When a served ask
-    missed, ``to_dict`` carries the miss beside it as ``why``,
+    made on this computer: the step-by-step fixes and the plastic's storage
+    and drying advice come from Kiln's servers (https://kiln3d.com) for any
+    signed-in account, and the note says, in one sentence, why they are not
+    in this answer.  ``storage_requirements`` is then ``None``.  When a
+    served ask missed, ``to_dict`` carries the miss beside it as ``why``,
     ``why_code`` and ``why_detail`` (:func:`kiln.served_answer.fields`).
     """
 
@@ -816,7 +817,13 @@ _BASIC_ANSWER_KEYS = ("basic", "why", "why_code", "why_detail", "retry_after_s")
 
 @dataclass
 class PrintDiagnostic:
-    """Cross-file diagnostic combining troubleshooting, compatibility, and tips."""
+    """Cross-file diagnostic combining troubleshooting, compatibility, and tips.
+
+    ``storage_requirements`` is the plastic's storage and drying advice when
+    the answer carries it, and ``combined_guidance`` then says it in one
+    ``Storage:`` line; when it does not, the field is ``None`` and the
+    guidance carries one general keep-it-dry line instead.
+    """
 
     material: str
     printer_id: str | None
@@ -944,7 +951,6 @@ class _DesignKnowledgeBase:
             ("design_templates.json", "_templates"),
             ("functional_requirements.json", "_requirements"),
             ("printer_profiles.json", "_printers"),
-            ("material_troubleshooting.json", "_troubleshooting"),
             ("printer_material_compatibility.json", "_printer_compatibility"),
             ("skin_contact.json", "_skin_contact"),
         ]
@@ -3038,12 +3044,21 @@ def troubleshoot_print_issue(
     :param material_id: Material key (e.g. ``"petg"``, ``"abs"``).
     :param symptom: Optional symptom keywords (e.g. ``"stringing"``,
         ``"warping"``, ``"poor adhesion"``).
+
+    A material Kiln knows that has no advice in this answer is still
+    answered, with no issues and ``storage_requirements=None``, and (on an
+    install without kiln-pro) ``fixes_note`` saying where the advice comes
+    from.  An unknown material returns ``None``.
     """
     kb = _get_kb()
-    material_key = resolve_material_key(material_id, kb.troubleshooting)
-    data = kb.troubleshooting.get(material_key) if material_key else None
+    table = kb.troubleshooting
+    material_key = resolve_material_key(material_id, table)
+    data = table.get(material_key) if material_key else None
     if data is None:
-        return None
+        material_key = resolve_material_key(material_id, kb.materials)
+        if material_key is None:
+            return None
+        data = {}
 
     issues = data.get("common_issues", [])
 
@@ -3086,18 +3101,18 @@ def troubleshoot_print_issue(
 
 
 #: What a troubleshooting answer made on an install without kiln-pro says
-#: about the fixes it does not carry, in :func:`kiln.served_answer.sentence`'s
+#: about the advice it does not carry, in :func:`kiln.served_answer.sentence`'s
 #: parts.  The same answer comes from Kiln's servers for any signed-in account.
 _FIXES_ON_THE_LINE = (
-    "Kiln's step-by-step fixes for this print problem come from Kiln's servers, "
-    "free with any Kiln account"
+    "Kiln's step-by-step fixes for this print problem, and how to store and dry "
+    "this plastic, come from Kiln's servers, free with any Kiln account"
 )
 _FIXES_CANNOT = "get them"
-_FIXES_WONT = "gives only the advice kept on this computer"
+_FIXES_WONT = "leaves them out of this answer"
 #: Said when no served ask was made for this answer (the engine called
 #: directly, not through Kiln's tools), so no cause can be named.
 _FIXES_NOT_ASKED = (
-    f"{_FIXES_ON_THE_LINE}. This answer {_FIXES_WONT}; "
+    f"{_FIXES_ON_THE_LINE}. This answer leaves them out; "
     "ask through Kiln's troubleshooting tools while signed in to get them."
 )
 
@@ -3130,9 +3145,9 @@ def _fixes_not_on_this_computer() -> tuple[str, dict[str, Any]]:
 
 
 def list_troubleshooting_materials() -> list[str]:
-    """Return all material IDs that have troubleshooting data."""
+    """Return every material ID the troubleshooting tools answer for."""
     kb = _get_kb()
-    return sorted(kb.troubleshooting.keys())
+    return sorted(set(kb.troubleshooting) | set(kb.materials))
 
 
 # ---------------------------------------------------------------------------
@@ -3496,6 +3511,14 @@ def _basic_pairing_report(material_a: str, material_b: str, miss: Any) -> MultiM
 # ---------------------------------------------------------------------------
 
 
+#: Said in a diagnostic whose answer carries no storage advice for the
+#: plastic: true of every filament, with no figure in it.
+_KEEP_FILAMENT_DRY = (
+    "Keep filament dry: store it sealed with desiccant, and dry a spool that has "
+    "taken on moisture, at the temperature its maker gives, before printing."
+)
+
+
 def get_print_diagnostic(
     material_id: str,
     *,
@@ -3553,7 +3576,9 @@ def get_print_diagnostic(
             f"WARNING: Printer is not compatible with this material. "
             f"{compat.get('notes', '')}"
         )
-    if ts_result.storage_requirements:
+    if not ts_result.storage_requirements:
+        combined.append(_KEEP_FILAMENT_DRY)
+    else:
         sr = ts_result.storage_requirements
         # Said for every plastic with a drying temperature, quick to take up
         # water or not: it is a temperature the spool dries at without softening.

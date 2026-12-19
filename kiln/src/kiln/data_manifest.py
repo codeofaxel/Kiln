@@ -74,9 +74,6 @@ REFERENCE_DATA_FILES: dict[str, str] = {
     "design_knowledge/functional_requirements.json": (
         "requirement vocabulary, keyed by requirement"
     ),
-    "design_knowledge/material_troubleshooting.json": (
-        "print-defect guidance, keyed by symptom and material"
-    ),
     "design_knowledge/materials.json": "material design data, keyed by material",
     "design_knowledge/skin_contact.json": (
         "skin-contact and biocompatibility guidance, keyed by material"

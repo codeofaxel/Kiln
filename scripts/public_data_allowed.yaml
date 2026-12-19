@@ -111,13 +111,3 @@ files:
   # ---- Tables of verified records (the second shape, judged from 2026-10-16):
   # no maker in a key, no sentence in a row, and still the year's work.
 
-  design_knowledge/material_troubleshooting.json:
-    classification: safety_floor
-    fields: [storage_requirements]
-    why: >-
-      Per material, the storage block (humidity sensitivity, a drying
-      temperature and time) is all that is left here.  Drying a spool wrong ruins
-      it and a wet spool jams the hotend, so the storage numbers are a floor
-      every install needs offline; the curated root causes and fixes are the
-      troubleshooting overlay in kiln-pro.
-

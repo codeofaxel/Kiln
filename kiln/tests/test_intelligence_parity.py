@@ -1,7 +1,7 @@
 """Every intelligence table keeps pace with the material catalog.
 
 ``materials.json`` is the roster.  Each intelligence table beside it —
-skin contact, environment survival, troubleshooting, co-print pairing,
+skin contact, environment survival, co-print pairing,
 post-processing — answers questions per material, and a
 material missing from a table is not an error anyone sees: the lookup
 returns nothing, the caller reads silence as "no data", and the truth is
@@ -21,8 +21,8 @@ Two rules, enforced as a RATCHET:
    it to the baseline deliberately — in a diff a reviewer sees — with
    the reason it cannot be filled yet.
 
-A material can land with full compatibility-matrix, troubleshooting and
-post-processing coverage but no skin-contact or environment rows.
+A material can land with full compatibility-matrix and post-processing
+coverage but no skin-contact or environment rows.
 The gap is invisible until it is counted; this file is the counter.
 """
 
@@ -47,7 +47,6 @@ KNOWN_GAPS: dict[str, set[str]] = {
     # A material missing here is served by family inheritance meanwhile (see
     # get_skin_contact_floor), which is why a gap is a gap and not silence.
     "skin_contact": set(),
-    "material_troubleshooting": set(),
 }
 
 # Table keys that are legitimately NOT catalog materials.  skin_contact
@@ -61,7 +60,6 @@ ALLOWED_EXTRAS: dict[str, set[str]] = {
 # table name -> (file, optional sub-key holding the per-material dict)
 TABLES: dict[str, tuple[str, str | None]] = {
     "skin_contact": ("skin_contact.json", None),
-    "material_troubleshooting": ("material_troubleshooting.json", None),
 }
 
 
