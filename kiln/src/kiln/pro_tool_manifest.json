@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-19T22:19:55.552632+00:00",
+  "generated": "2026-12-19T22:42:04.464046+00:00",
   "tool_count": 422,
   "categories": {
     "product_generators": {
@@ -20402,7 +20402,7 @@
         "feature": "Nozzle wear tracking",
         "headline": "Know how worn this nozzle is before it costs a print.",
         "outcome_preview": "Kiln Pro would track accumulated nozzle wear on this printer, attribute quality drift to it, and predict when maintenance is due.",
-        "free_included": "Reading and setting this printer's nozzle stays available."
+        "free_included": "Reading and setting this printer's nozzle, and logging a swap, stay available."
       },
       "offline": {
         "schema_version": 1,
@@ -20506,7 +20506,7 @@
         "feature": "Nozzle wear tracking",
         "headline": "Know how worn this nozzle is before it costs a print.",
         "outcome_preview": "Kiln Pro would track accumulated nozzle wear on this printer, attribute quality drift to it, and predict when maintenance is due.",
-        "free_included": "Reading and setting this printer's nozzle stays available."
+        "free_included": "Reading and setting this printer's nozzle, and logging a swap, stay available."
       },
       "offline": {
         "schema_version": 1,
@@ -21156,7 +21156,7 @@
         "feature": "Nozzle wear tracking",
         "headline": "Know how worn this nozzle is before it costs a print.",
         "outcome_preview": "Kiln Pro would track accumulated nozzle wear on this printer, attribute quality drift to it, and predict when maintenance is due.",
-        "free_included": "Reading and setting this printer's nozzle stays available."
+        "free_included": "Reading and setting this printer's nozzle, and logging a swap, stay available."
       },
       "offline": {
         "schema_version": 1,
@@ -21206,7 +21206,7 @@
         "feature": "Nozzle wear tracking",
         "headline": "Know how worn this nozzle is before it costs a print.",
         "outcome_preview": "Kiln Pro would track accumulated nozzle wear on this printer, attribute quality drift to it, and predict when maintenance is due.",
-        "free_included": "Reading and setting this printer's nozzle stays available."
+        "free_included": "Reading and setting this printer's nozzle, and logging a swap, stay available."
       },
       "offline": {
         "schema_version": 1,
@@ -22443,7 +22443,8 @@
                 "type": "null"
               }
             ],
-            "default": null
+            "default": null,
+            "description": "On a printer whose position holds several hotends on a rack, which hotend was swapped, numbered from 1.  Past what the position holds when Kiln knows the model, it is refused with ``VALIDATION_ERROR``."
           }
         },
         "required": [
@@ -22962,7 +22963,8 @@
                 "type": "null"
               }
             ],
-            "default": null
+            "default": null,
+            "description": "On a printer whose nozzle position holds several hotends on a rack, which hotend ``material``, ``diameter_mm`` and ``needs_repair`` describe, numbered from 1.  Past what the position holds, or on a position that holds one nozzle, it is refused with ``VALIDATION_ERROR`` when Kiln knows the model."
           },
           "fitted_hotends": {
             "anyOf": [
@@ -22976,7 +22978,8 @@
                 "type": "null"
               }
             ],
-            "default": null
+            "default": null,
+            "description": "The places on that rack that hold a hotend, e.g. ``[1, 2, 3]``; every other place is recorded as empty.  Omitted, which places hold one stays as recorded."
           },
           "needs_repair": {
             "anyOf": [
@@ -22987,7 +22990,8 @@
                 "type": "null"
               }
             ],
-            "default": null
+            "default": null,
+            "description": "``True`` marks the nozzle at ``position`` (and ``hotend`` on a rack) as needing repair: it stays on the record and Kiln's checks stop counting on it.  ``False`` clears the mark.  Omitted, the mark stays as recorded."
           }
         },
         "required": [
