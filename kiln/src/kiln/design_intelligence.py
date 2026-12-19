@@ -3055,7 +3055,7 @@ def troubleshoot_print_issue(
     material_key = resolve_material_key(material_id, table)
     data = table.get(material_key) if material_key else None
     if data is None:
-        material_key = resolve_material_key(material_id, kb.materials)
+        material_key = resolve_material_key(material_id, load_table_materials())
         if material_key is None:
             return None
         data = {}
@@ -3147,7 +3147,7 @@ def _fixes_not_on_this_computer() -> tuple[str, dict[str, Any]]:
 def list_troubleshooting_materials() -> list[str]:
     """Return every material ID the troubleshooting tools answer for."""
     kb = _get_kb()
-    return sorted(set(kb.troubleshooting) | set(kb.materials))
+    return sorted(set(kb.troubleshooting) | set(load_table_materials()))
 
 
 # ---------------------------------------------------------------------------

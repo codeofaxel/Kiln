@@ -162,3 +162,19 @@ def test_where_the_advice_merged_it_comes_through_unchanged(served_advice):
     lines = [g for g in diag["combined_guidance"] if g.startswith("Storage:")]
     assert lines == ["Storage: A made-up box. Max humidity 11%. Dry at 22C for 3 hours if wet."]
     assert _KEEP_FILAMENT_DRY not in diag["combined_guidance"]
+
+
+def test_placing_a_name_asks_only_for_the_troubleshooting_advice():
+    """A name the advice does not hold is placed against the bundled material
+    list; no other material record is asked for on the way."""
+    asked: list[str] = []
+
+    def overlay(kind):
+        asked.append(kind)
+        return None
+
+    with patch.object(di, "_load_pro_overlay_if_available", side_effect=overlay):
+        assert troubleshoot_print_issue("unobtainium", "stringing") is None
+        assert troubleshoot_print_issue("petg", "stringing") is not None
+        assert "petg" in di.list_troubleshooting_materials()
+    assert set(asked) == {"material_troubleshooting"}
