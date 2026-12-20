@@ -10,8 +10,12 @@ path to geometry on every file here and checks what each reply says against
 the truth. kiln-pro runs its own tools on the same files, read from this
 directory at public Kiln's shipping revision.
 
-All files were made for this corpus and are released with Kiln under its
-license. They are small on purpose (the largest is 183 KB, about 1 MB in all).
+The Blender, Fusion and build123d files were made for this corpus and are
+released with Kiln under its license. The two `nist_` files are test parts
+from the NIST MBE PMI Validation and Conformance Testing Project, which NIST
+publishes for use without restriction; they are here unchanged but for their
+names. All files are small on purpose (the largest is 403 KB, about 1.5 MB
+in all).
 
 ## The files
 
@@ -27,6 +31,8 @@ license. They are small on purpose (the largest is 183 KB, about 1 MB in all).
 | `enclosure_v1.step` | Autodesk Fusion | File > Export > STEP | an electronics enclosure, one solid |
 | `enclosure_v2.step` | Autodesk Fusion | File > Export > STEP | the next revision of it, 8 mm taller |
 | `assembly_3_bodies.step` | build123d 0.11.1 | `export_step` of a three-child compound | a base, a post and a cap, three solids that touch |
+| `nist_ftc_07.step` | a commercial CAD program (the file does not say which) | NIST test case FTC-07, AP203 geometry only | a machined part, one solid with spline, torus, sphere and cone faces, declared in **inches**, partly below the bed |
+| `nist_ftc_11.step` | a commercial CAD program (the file does not say which) | NIST test case FTC-11, AP203 geometry only | a thin ring, one solid, centered on the origin |
 
 The donut is built the way the well-known beginner tutorial builds one: a
 torus at real size, icing made from its top half, given thickness and
