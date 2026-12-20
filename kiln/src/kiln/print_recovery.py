@@ -37,9 +37,30 @@ def _heating_while_off(telemetry: dict[str, Any], heater: str) -> bool:
     return telemetry.get(f"{heater}_state") == "heating_while_off"
 
 
-def _cooling_to_setting(telemetry: dict[str, Any], heater: str) -> bool:
-    """Does the reading say this heater is falling to a lowered setting?"""
-    return telemetry.get(f"{heater}_state") == "cooling"
+#: Readings, the current one last, that must each be no warmer than the one
+#: before for a heater above its setting to count as cooling to it.
+_COOLING_READINGS = 3
+#: The least fall across those readings, in C, so a flat line is not cooling.
+_COOLING_FALL_C = 2.0
+
+
+def _cooling_to_setting(telemetry: dict[str, Any], heater: str, history: list[dict[str, Any]] = ()) -> bool:
+    """Does this heater fall to a lowered setting?  The reading says so
+    (``<heater>_state``), or the readings it was handed show it: the last
+    few, the current one last, each no warmer than the one before and a
+    real fall across them.  A heater out of control never cools."""
+    if telemetry.get(f"{heater}_state") == "cooling":
+        return True
+    key = f"{heater}_temp"
+    temps = [
+        float(reading[key]) for reading in (*(history or ()), telemetry)
+        if isinstance(reading, dict) and isinstance(reading.get(key), (int, float)) and not isinstance(reading.get(key), bool)
+    ][-_COOLING_READINGS:]
+    return (
+        len(temps) == _COOLING_READINGS
+        and all(later <= earlier for earlier, later in zip(temps, temps[1:], strict=False))
+        and temps[0] - temps[-1] >= _COOLING_FALL_C
+    )
 
 
 def _required_monitoring_checks(severity: str | None) -> int:
@@ -719,26 +740,29 @@ class PrintRecovery:
         """Detect thermal runaway from temperature readings."""
         hotend_actual = telemetry.get("hotend_temp")
         hotend_target = telemetry.get("hotend_target")
-
-        if hotend_actual is None:
+        if hotend_actual is None and telemetry.get("bed_temp") is None:
             return None
 
         evidence: list[str] = []
         is_runaway = False
 
-        # Check for temperature exceeding absolute maximum.
-        if hotend_actual > _THERMAL_RUNAWAY_ABS_MAX:
+        # Check for temperature exceeding absolute maximum.  A reading with no
+        # hotend in it is still judged for its bed.
+        if hotend_actual is not None and hotend_actual > _THERMAL_RUNAWAY_ABS_MAX:
             evidence.append(
                 f"Hotend temperature {hotend_actual}C exceeds absolute maximum {_THERMAL_RUNAWAY_ABS_MAX}C"
             )
             is_runaway = True
 
-        if _heating_while_off(telemetry, "hotend"):
+        if hotend_actual is not None and _heating_while_off(telemetry, "hotend"):
             evidence.append(f"Hotend is switched off and has climbed to {hotend_actual}C")
             is_runaway = True
 
         # Check for temperature significantly above target.
-        if hotend_target is not None and hotend_target > 0 and not _cooling_to_setting(telemetry, "hotend"):
+        if (
+            hotend_actual is not None and hotend_target is not None and hotend_target > 0
+            and not _cooling_to_setting(telemetry, "hotend", history)
+        ):
             delta = hotend_actual - hotend_target
             if delta > _THERMAL_RUNAWAY_DELTA:
                 evidence.append(
@@ -756,7 +780,7 @@ class PrintRecovery:
             bed_actual is not None
             and bed_target is not None
             and bed_target > 0
-            and not _cooling_to_setting(telemetry, "bed")
+            and not _cooling_to_setting(telemetry, "bed", history)
         ):
             bed_delta = bed_actual - bed_target
             if bed_delta > _THERMAL_RUNAWAY_DELTA:
