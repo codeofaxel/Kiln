@@ -4166,11 +4166,13 @@ class _SlicerToolsPlugin:
                 from kiln import recorded_version as _recorded
 
                 kept = _recorded.of_version(design_id=design_id, version_id=version_id)
-                declared_material = material
                 named = _recorded.settle_material(material, _recorded.Recorded())
                 loaded_material = _loaded_material_for(printer_name, named.material)
                 made_of = _recorded.settle_material(material, kept, loaded=loaded_material)
                 material = made_of.material
+                # What the slice is told to slice in: the filament named, or
+                # the one on record when no spool answered.
+                declared_material = made_of.for_the_slice
 
                 # --- Calibration overlay ---
                 # Same overlay as reslice_with_overrides: the settings the
@@ -4379,7 +4381,8 @@ class _SlicerToolsPlugin:
                     ),
                 )
                 if slice_err is not None:
-                    return slice_err
+                    # A refusal over a filament nobody named says where it came from.
+                    return _recorded.say(slice_err, made_of)
                 effective_input, place_info = sinfo["effective_input"], sinfo["placement"]
 
                 adapter = _srv._resolve_adapter(printer_name)
@@ -4542,7 +4545,7 @@ class _SlicerToolsPlugin:
                     _here = {"input_path": _multicolor_source, **({"printer_name": printer_name} if printer_name else {})}
                     _mat = {"material": material} if material else {}
                     # A held color is its own refusal: the person is asked.
-                    return _srv._spool_refusal(
+                    return _recorded.say(_srv._spool_refusal(
                         ams_decision, prefix="",
                         print_from=lambda o: (
                             {"tool": "run_reslice_and_print", "arguments": {
@@ -4556,7 +4559,7 @@ class _SlicerToolsPlugin:
                             here={"printer_name": printer_name} if printer_name else None,
                             ids={"version_id": version_id, "design_id": design_id, "branch_id": branch_id},
                         ),
-                    )
+                    ), made_of)
                 # Refuse to silent-route when AMS state is ambiguous
                 # (hardware bits say AMS present but no tray state, or
                 # probe errored out).  Returning an error envelope
@@ -4767,7 +4770,13 @@ class _SlicerToolsPlugin:
                     code="SLICER_NOT_FOUND",
                 )
             except SlicerError as exc:
-                return _srv._error_dict(f"Kiln couldn't slice and print: {_plain_words.said(exc)}.", code=getattr(exc, "code", "SLICER_ERROR"))
+                refused = _srv._error_dict(f"Kiln couldn't slice and print: {_plain_words.said(exc)}.", code=getattr(exc, "code", "SLICER_ERROR"))
+                # A refusal over a filament nobody named says where it came from.
+                if (settled := locals().get("made_of")) is not None:
+                    from kiln import recorded_version as _recorded_said
+
+                    _recorded_said.say(refused, settled)
+                return refused
             except PrinterNotFoundError:
                 return _srv._error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
             except (PrinterError, RuntimeError, FileNotFoundError) as exc:

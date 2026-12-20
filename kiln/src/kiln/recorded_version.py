@@ -65,6 +65,13 @@ class Settled:
         """The filament the caller named, or ``None`` when they named none."""
         return self.material if self.source == STATED else None
 
+    @property
+    def for_the_slice(self) -> str | None:
+        """The filament a slice is told to slice in: the one named or the
+        one on record.  ``None`` when a loaded spool or a fallback decided,
+        which the slice is told its own way."""
+        return self.material if self.source in (STATED, FROM_RECORD) else None
+
     def block(self) -> dict[str, Any]:
         """The :data:`REPLY_KEY` block a reply carries."""
         return {"material": self.material, "source": self.source, "sentence": self.sentence}

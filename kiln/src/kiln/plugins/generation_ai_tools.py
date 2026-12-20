@@ -1040,7 +1040,7 @@ class _GenerationAIToolsPlugin:
                     result.local_path, effective_printer_id=effective_printer_id,
                     printer_name=printer_name, placement=placement,
                     profile_path=effective_profile,
-                    material_id=made_of.material, material=material,
+                    material_id=made_of.material, material=made_of.for_the_slice,
                     loaded_material=loaded_material,
                     **owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
                 )

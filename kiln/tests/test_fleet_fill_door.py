@@ -211,6 +211,23 @@ class TestThePlan:
         assert world.q.list_jobs() == []
 
 
+def test_copies_planned_with_no_filament_named_say_which_one_was_used(world, monkeypatch):
+    """Named, the plan is for that filament and nothing more is said.  With
+    none named it is the filament the kept version was saved as; with none
+    on record it is PLA, and the reply says that was assumed."""
+    from kiln import recorded_version as recorded
+
+    world.answer["value"] = {"success": True, "fill": _fill(A=(24, 10, 1, "clear"), B=(6, 0, 0, "occupied"))}
+    named = world.tools["plan_multi_copy_split"](world.part, 40, material="PETG")
+    assert _asked(world)[-1]["material"] == "PETG" and recorded.REPLY_KEY not in named
+    assumed = world.tools["plan_multi_copy_split"](world.part, 40)
+    assert _asked(world)[-1]["material"] == "pla"
+    assert assumed[recorded.REPLY_KEY]["source"] == "assumed" and "assumed PLA" in assumed[recorded.REPLY_KEY]["sentence"]
+    monkeypatch.setattr(recorded, "of_version", lambda **_k: recorded.Recorded(found=True, material="asa"))
+    kept = world.tools["plan_multi_copy_split"](world.part, 40)
+    assert _asked(world)[-1]["material"] == "asa" and kept[recorded.REPLY_KEY]["source"] == "version_record"
+
+
 class TestTheGo:
     def test_one_pinned_job_per_printer_carrying_the_run(self, world, monkeypatch):
         plan = _plan(world)
