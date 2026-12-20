@@ -228,6 +228,25 @@ class SlicerError(Exception):
     """Raised when slicing fails."""
 
 
+def slicer_stopped(returncode: int, said: str) -> SlicerError:
+    """The slicer stopped and made no file (*returncode* below zero: it
+    crashed; zero: it finished and wrote nothing).  What it printed is said
+    in the sentence when it is plain words ("All objects are outside of the
+    print volume."); a program's own error text never is, and is kept as
+    the failure's ``program_said`` for the reply's ``detail``
+    (:func:`kiln.plain_words.reworded`)."""
+    from kiln.plain_words import technical_words
+
+    said = str(said or "").strip()[:500]
+    what = "crashed" if returncode < 0 else "finished without writing a file" if returncode == 0 else "stopped with an error"
+    lead = f"The slicer {what}" + ("." if returncode == 0 else " and made no file.")
+    if said and not technical_words(said):
+        return SlicerError(f"{lead} It said: {said}")
+    error = SlicerError(f"{lead} Slice again; if it stops the same way, report it with `report_issue`.")
+    error.program_said = said  # type: ignore[attr-defined]
+    return error
+
+
 class SlicerNotFoundError(SlicerError):
     """Raised when no slicer binary is found on the system."""
 
@@ -2598,19 +2617,14 @@ def _slice_with_orca(
             if refusal is not None:
                 raise refusal
             logger.warning("slicer exited %s: %s", result.returncode, stderr_snippet[:500])
-            said = f" It said: {stderr_snippet[:500]}" if stderr_snippet else ""
-            what = "crashed" if result.returncode < 0 else "stopped with an error"
-            raise SlicerError(f"The slicer {what} and made no file.{said}")
+            raise slicer_stopped(result.returncode, stderr_snippet)
 
         if not produced:
             # This CLI reports on stdout, but surface both streams — the
             # Slic3r-family lesson: the reason for a silent exit-0 no-write
             # lives on whichever stream the message omitted.
             reason = (result.stdout or "").strip() or (result.stderr or "").strip()
-            raise SlicerError(
-                f"Slicer completed but wrote no G-code. "
-                f"Slicer said: {reason[:500] if reason else '(no output)'}"
-            )
+            raise slicer_stopped(0, reason)
 
         # One plate, because slice_file promises exactly one file.  The model
         # did not fit on a single plate, and quietly handing back the first
@@ -3280,6 +3294,34 @@ def mixed_size_nozzles(
     return {**nozzles, "preset_extras": served["preset_extras"]}
 
 
+#: A maker's slicer with no settings for this printer's nozzles at different
+#: sizes: it would stop on the file, so nothing is handed to it.
+MIXED_SIZES_NOT_IN_SLICER = "MULTI_NOZZLE_MIXED_SIZES_NOT_IN_SLICER"
+
+
+def _refuse_sizes_the_slicer_has_no_settings_for(nozzles: dict[str, Any], slicer: SlicerInfo) -> None:
+    """Raise :class:`NozzleMapError` (:data:`MIXED_SIZES_NOT_IN_SLICER`)
+    when the maker's slicer about to slice nozzles of different sizes lists
+    the printers it has settings for and this printer, by the name Kiln's
+    servers gave it, is not among them."""
+    from kiln.maker_slicer import said_name, two_size_printers
+
+    named = next(
+        (str(body["printer_model"]) for body in (nozzles.get("preset_extras") or {}).values()
+         if isinstance(body, dict) and body.get("printer_model")),
+        "",
+    )
+    listed = two_size_printers(slicer.path)
+    if named and listed is not None and named not in listed:
+        program = said_name(slicer)
+        raise NozzleMapError(
+            f"The {program} on this computer has no settings for the {named} with nozzles of different sizes, "
+            "so Kiln sliced nothing. Fit nozzles of one size, or slice it with one filament for one nozzle; "
+            f"a newer {program} may add them.",
+            code=MIXED_SIZES_NOT_IN_SLICER,
+        )
+
+
 def _material_on_record(input_path: str) -> str | None:
     """The filament the kept version *input_path* is was saved in, or
     ``None`` (:func:`kiln.recorded_version.of_file`).  Never raises."""
@@ -3523,6 +3565,7 @@ def _slice_file(
             raise NozzleMapError(mixed.message(), code=MIXED_SIZES_CODE, parts=mixed)
         experimental = mixed_size_experiment(nozzles)
         nozzles = mixed_size_nozzles(profile, nozzles, asked_map)
+        _refuse_sizes_the_slicer_has_no_settings_for(nozzles, several.info)
     if ext == ".3mf" and nozzle_bed(nozzles) is not None:
         wider = nozzle_bed_for_slice(input_abs, profile, asked_map, slots=slots_needed, maker_ready=instead is None)
         if wider is not None:
@@ -4525,9 +4568,7 @@ def _slice_with_slic3r(
     if result.returncode != 0 and not crashed_after_finishing:
         stderr_snippet = (result.stderr or "").strip()[:500]
         logger.warning("slicer exited %s: %s", result.returncode, stderr_snippet)
-        said = f" It said: {stderr_snippet}" if stderr_snippet else ""
-        what = "crashed" if result.returncode < 0 else "stopped with an error"
-        raise SlicerError(f"The slicer {what} and made no file.{said}")
+        raise slicer_stopped(result.returncode, stderr_snippet)
 
     # Verify output exists.  PrusaSlicer can exit 0 without writing — e.g.
     # "All objects are outside of the print volume." — and it says why on
@@ -4537,10 +4578,7 @@ def _slice_with_slic3r(
         reason = (result.stderr or "").strip() or (result.stdout or "").strip()
         if dict(_ORCA_REFUSAL_WORDS)[REFUSED_LAYER_TOO_TALL].search(reason):
             raise _layer_too_tall(os.path.basename(slicer.path))
-        raise SlicerError(
-            f"Slicer completed but output file was not created. "
-            f"Slicer said: {reason[:500] if reason else '(no output)'}"
-        )
+        raise slicer_stopped(0, reason)
 
     _record_slice(profile, input_abs, out_file, drawn_as=drawn, figure=filament.figure or None)
 

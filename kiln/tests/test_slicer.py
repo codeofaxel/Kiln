@@ -214,7 +214,7 @@ class TestSliceFile:
                 path="/usr/bin/prusa-slicer", name="prusa-slicer"
             )
             with patch("subprocess.run", return_value=mock_run):
-                with pytest.raises(SlicerError, match="output file was not created"):
+                with pytest.raises(SlicerError, match="finished without writing a file"):
                     slice_file(str(stl), output_dir=str(tmp_path / "nonexistent"))
 
     def test_custom_output_name(self, tmp_path):
@@ -525,7 +525,7 @@ class TestCrashAfterFinishing:
     ):
         """Same leftover, non-signal shape: a slicer that exits 0 without
         writing must not have last run's file vouch for it."""
-        with pytest.raises(SlicerError, match="output file was not created"):
+        with pytest.raises(SlicerError, match="finished without writing a file"):
             self._run(
                 tmp_path, 0, None,
                 stale_body="G1 X9\n; filament used [mm] = 99.00\n; end\n",
@@ -787,3 +787,42 @@ class TestTheSliceNamesTheMeshItStaged:
 
         assert result.stage_mesh_path == str(stl.resolve())
         assert result.to_dict()["stage_mesh_path"] == str(stl.resolve())
+
+
+class TestASlicerStopIsSaidInPlainWords:
+    """A slicer's own error text once went into the person's sentence ("It
+    said: libc++abi: terminating due to uncaught exception of type ...")."""
+
+    CRASH = (
+        "libc++abi: terminating due to uncaught exception of type Slic3r::ConfigurationError: "
+        "printer model Bambu Lab X2D has no multi-diameter rule set."
+    )
+
+    def test_a_programs_error_text_stays_out_of_the_sentence_and_in_the_detail(self):
+        from kiln.slicer import slicer_stopped
+
+        stopped = slicer_stopped(-6, self.CRASH)
+        said = str(stopped)
+        assert said.startswith("The slicer crashed and made no file.")
+        assert "libc++abi" not in said and "Slic3r" not in said and "report_issue" in said
+        assert stopped.program_said == self.CRASH
+
+    def test_the_reply_carries_the_programs_words_as_detail(self):
+        import kiln.server as srv
+        from kiln.slicer import slicer_stopped
+
+        try:
+            raise slicer_stopped(-6, self.CRASH)
+        except SlicerError as exc:
+            reply = srv._error_dict(f"Kiln couldn't slice the model: {exc}.", code="SLICER_ERROR")
+        assert "libc++abi" not in reply["error"]["message"]
+        assert "no multi-diameter rule set" in reply["error"]["detail"]
+        assert reply["error"]["message"].endswith("`report_issue`.")
+
+    def test_a_plain_reason_is_said(self):
+        from kiln.slicer import slicer_stopped
+
+        said = str(slicer_stopped(1, "All objects are outside of the print volume."))
+        assert said == (
+            "The slicer stopped with an error and made no file. It said: All objects are outside of the print volume."
+        )

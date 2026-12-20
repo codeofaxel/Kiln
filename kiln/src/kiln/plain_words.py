@@ -214,6 +214,14 @@ def reworded(message: str, exc: BaseException | None) -> tuple[str, str | None]:
                 message = message.replace(technical, words[:1].upper() + words[1:] + "." if whole else words)
                 detail = detail_of(exc)
                 break
+    if detail is None and exc is not None:
+        # What a program Kiln ran printed, kept out of the sentence by the
+        # failure itself (kiln.slicer.slicer_stopped).
+        program = getattr(exc, "program_said", None)
+        if isinstance(program, str) and program.strip():
+            from kiln.redaction import redact_for_report
+
+            detail = redact_for_report(program.strip())
     return one_full_stop(message), detail
 
 

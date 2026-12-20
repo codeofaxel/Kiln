@@ -594,6 +594,32 @@ def _profile_dirs(slicer_path: str, slicer_id: str) -> list[Path]:
     return places
 
 
+#: The file a maker's slicer lists, beside its program, the printers it has
+#: settings for when their nozzles are of different sizes.
+TWO_SIZE_RULES = Path("info") / "multi_nozzle_rules.json"
+
+
+def two_size_printers(slicer_path: str) -> frozenset[str] | None:
+    """The printers, by the slicer's own names, that the slicer at
+    *slicer_path* has settings for when their nozzles are of different
+    sizes; ``None`` when it keeps no such list Kiln can read, so nothing is
+    known either way.  Never raises."""
+    try:
+        real = Path(os.path.realpath(slicer_path))
+        places = [real.parent / "resources", real.parent.parent / "resources"]
+        at = str(real).find(".app/Contents/MacOS/")
+        if at >= 0:
+            places.insert(0, Path(str(real)[: at + len(".app")]) / "Contents" / "Resources")
+        for place in places:
+            rules = place / TWO_SIZE_RULES
+            if rules.is_file():
+                listed = json.loads(rules.read_text(encoding="utf-8")).get("printer_models")
+                return frozenset(str(name) for name in listed) if isinstance(listed, dict) else None
+    except (OSError, ValueError, AttributeError):
+        logger.debug("the slicer's two-size list was not read", exc_info=True)
+    return None
+
+
 def _vendor_files(slicer_path: str, vendor: str, slicer_id: str) -> list[Path]:
     """Where the slicer *slicer_id* keeps the settings of *vendor*
     (:func:`_profile_dirs`), the ones that exist."""
