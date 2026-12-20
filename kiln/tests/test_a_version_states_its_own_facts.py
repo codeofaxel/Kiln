@@ -197,7 +197,7 @@ def test_a_rollback_restores_the_target_versions_own_facts(home) -> None:
     assert restored["parameters"] == FIRST_OWN
     assert [p["name"] for p in restored["parts"]] == ["body"]
     assert restored["merge_order"] == ["body"]
-    assert restored["provenance"] == {"material": "PETG"}, restored["provenance"]
+    assert {k: v for k, v in restored["provenance"].items() if k != "made_with_app"} == {"material": "PETG"}, restored["provenance"]
 
 
 # ---------------------------------------------------------------------------
@@ -227,7 +227,7 @@ def test_an_edit_keeps_only_its_own_story(home, tmp_path) -> None:
     block = edit_lineage._keep(pending, str(edited))
     kept = _recipe(home, "pot", block["version"])
 
-    assert set(kept["provenance"]) == {"material", "edit"}, kept["provenance"]
+    assert set(kept["provenance"]) - {"made_with_app"} == {"material", "edit"}, kept["provenance"]
     assert kept["parameters"] == FIRST_OWN  # the source is the parent's own
 
 

@@ -238,7 +238,9 @@ class TestALargeModelTravelsPacked:
         (upload,) = servers.uploads
         assert upload["data"][:2] == b"PK"
         assert mine.read_bytes() == b"the person's own file"
-        assert sorted(p.name for p in scratch.iterdir()) == ["lamp.3mf"], "the trip's folder was left behind"
+        # Kiln's own folder for pictures of a part may be made beside it, and is kept.
+        left = sorted(p.name for p in scratch.iterdir() if p.name != "kiln_colored_renders")
+        assert left == ["lamp.3mf"], "the trip's folder was left behind"
 
 
 class TestTheReplyNamesThePersonsOwnFile:

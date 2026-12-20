@@ -2567,7 +2567,9 @@ def _restart_from_outside() -> None:
     import subprocess
     import sys
 
-    subprocess.Popen(  # noqa: S603 — this Python, Kiln's own command
+    from kiln import run_program
+
+    run_program.Popen(  # noqa: S603 — this Python, Kiln's own command
         [sys.executable, "-m", "kiln", "bridge", "restart"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

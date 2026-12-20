@@ -85,10 +85,16 @@ def _offline() -> bool:
     return os.environ.get("KILN_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
+#: The folders an installer puts a package in.  A Kiln running from anywhere
+#: else is a source folder, and an installer does not replace it.
+_PACKAGE_FOLDERS = frozenset({"site-packages", "dist-packages"})
+
+
 def installed_as_a_package() -> bool:
     """Whether the Kiln running here is an installed package that an
     installer can replace: it has package metadata, was not installed as an
-    editable copy of a source folder, and runs from the installed files."""
+    editable copy of a source folder, and runs from an installer's package
+    folder."""
     try:
         import json
         from importlib import metadata
@@ -97,10 +103,16 @@ def installed_as_a_package() -> bool:
         from kiln.self_update import PACKAGE_NAME
 
         dist = metadata.distribution(PACKAGE_NAME)
-        direct = dist.read_text("direct_url.json")
+        direct = ""
+        for entry in dist.files or ():
+            if entry.name == "direct_url.json":
+                direct = Path(str(entry.locate())).read_text(encoding="utf-8")
+                break
         if direct and (json.loads(direct).get("dir_info") or {}).get("editable"):
             return False
         running = Path(kiln.__file__).resolve().parent
+        if not _PACKAGE_FOLDERS.intersection(running.parts):
+            return False  # a source folder, even one with package metadata beside it
         installed = Path(str(dist.locate_file("kiln"))).resolve()
         return running == installed
     except Exception:  # noqa: BLE001 — a copy Kiln cannot place is not replaced

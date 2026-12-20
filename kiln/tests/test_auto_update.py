@@ -337,12 +337,36 @@ def test_a_source_checkout_is_not_an_installed_package(monkeypatch):
         assert auto_update.installed_as_a_package() is False
 
 
+def test_a_source_folder_with_package_metadata_beside_it_is_not_an_installed_package(monkeypatch):
+    """Package metadata sitting next to a source folder (a build leaves it
+    there) names that folder as the package's own.  Kiln running from it is
+    still a source folder: an installer does not replace it."""
+    monkeypatch.undo()  # the real check
+
+    from importlib import metadata
+    from pathlib import Path
+
+    source = Path(kiln.__file__).resolve().parent
+
+    class _BesideTheSource:
+        files = ()
+
+        def locate_file(self, name):
+            return source.parent / name
+
+    assert "site-packages" not in source.parts and "dist-packages" not in source.parts
+    monkeypatch.setattr(metadata, "distribution", lambda name: _BesideTheSource())
+    assert auto_update.installed_as_a_package() is False
+
+
 def test_the_bridge_looks_on_its_own_and_restarts_the_way_the_command_does(installer, monkeypatch):
     from kiln import bridge_client
 
     _servers_require()
     ran: list = []
-    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: ran.append((argv, kw)))
+    from kiln import run_program
+
+    monkeypatch.setattr(run_program, "Popen", lambda argv, **kw: ran.append((argv, kw)))
     monkeypatch.setattr(bridge_client, "_SELF_UPDATE_FIRST_S", 0.01)
 
     stop = bridge_client._start_self_update_watch()

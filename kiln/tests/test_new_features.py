@@ -564,10 +564,11 @@ class TestAdapterSnapshot:
 
         # First _get_json call is the webcams list
         adapter._get_json = MagicMock(return_value=webcam_response.json())
-        adapter._session.get = MagicMock(return_value=snapshot_response)
+        adapter._picture_at = MagicMock(return_value=snapshot_response.content)
 
         result = adapter.get_snapshot()
         assert result == b"\xff\xd8\xff\xe0jpeg\xff\xd9"
+        assert adapter._picture_at.call_args.args == ("http://klipper.local/webcam/snapshot",)
 
     def test_moonraker_no_webcam(self):
         """Moonraker adapter raises PrinterError when no webcams configured."""

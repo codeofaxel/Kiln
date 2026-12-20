@@ -98,6 +98,10 @@ def notes_for(material: str, ironing_type: str, passes: list[tuple[float, float,
     notes: dict[str, Any] = {"says": _sentences(answer.get("cautions")) + _sentences(answer.get("advice"))}
     hint = _plan_named(answer.get("advice_gated"))
     if hint:
+        from kiln.tiers_and_terms import plan_offer
+
+        hint = plan_offer("pro", "What to do about ironing on this part").nudge(hint)
+    if hint:
         notes["upgrade_hint"] = hint
     return notes
 

@@ -714,6 +714,7 @@ class TestAPhotoWhoseCallNamesAColor:
 
 
 class TestWhereAMarkGoesIsTheServers:
+    @needs_openscad
     def test_without_the_servers_part_the_carve_stands_as_planned(self, monkeypatch, plain_install, plate):
         import sys
 

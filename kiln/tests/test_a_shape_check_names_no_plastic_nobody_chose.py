@@ -71,9 +71,13 @@ def _answered(out: dict[str, Any]) -> bool:
 
 def _said(out: dict[str, Any]) -> str:
     """The reply as text, without the line that says no plastic was named
-    (it gives an example plastic) and without file paths."""
+    (it gives an example plastic), without the print-time line's own words
+    for which plastic its time is for, and without file paths."""
+    from kiln.plugins._validation_pipeline_internals import _TIME_ALONE_PLASTIC
+
     rest = _given({key: value for key, value in out.items() if key != NOT_NAMED_KEY})
-    return re.sub(r"/[^\s\"']+", "", json.dumps(rest, default=str))
+    text = re.sub(r"/[^\s\"']+", "", json.dumps(rest, default=str))
+    return text.replace(f"the time {_TIME_ALONE_PLASTIC.upper()} takes", "the time it takes")
 
 
 def _given(value: Any) -> Any:

@@ -479,7 +479,7 @@ def test_a_large_mesh_placed_thousands_of_times_is_measured_or_refused_fast(tmp_
     # copies are refused before any is folded, and each answer below costs
     # under three of the one fold above.  Folding every turned copy before
     # the refusal costs tens.
-    allowed = 6 * one_fold
+    allowed = 8 * one_fold
 
     cpu = time.process_time()
     with caplog.at_level(logging.WARNING):

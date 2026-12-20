@@ -309,19 +309,32 @@ class TestAPlateTheUnitCannotFeed:
             assert "parts in the same color can share one filament" in result.message, door
             assert _started(a1) is None, door
 
-    def test_a_printer_with_no_unit_is_not_judged(self, tmp_path, monkeypatch):
+    def test_a_printer_with_no_unit_is_not_refused_on_a_count(self, tmp_path, monkeypatch):
         """No multi-material unit reported: Kiln cannot count slots it cannot
-        see, so it does not refuse on a count."""
+        see, so it does not refuse on a count.  The start is held until the
+        person says the printer changes filament itself, and then it starts."""
         plate = _kiln_plate(tmp_path, NINE)
         a1 = _bambu(tmp_path, monkeypatch, model="bambu_a1", ams=NO_AMS, on_printer=plate)
-        assert a1.start_print(plate.name).success is True
+        self._held_then_started_on_the_persons_word(a1, plate)
 
-    def test_a_unit_that_could_not_be_read_is_not_judged(self, tmp_path, monkeypatch):
+    def test_a_unit_that_could_not_be_read_is_not_refused_on_a_count(self, tmp_path, monkeypatch):
         plate = _kiln_plate(tmp_path, NINE)
         a1 = _bambu(
             tmp_path, monkeypatch, model="bambu_a1", ams=PrinterError("MQTT timeout"), on_printer=plate,
         )
-        assert a1.start_print(plate.name).success is True
+        self._held_then_started_on_the_persons_word(a1, plate)
+
+    @staticmethod
+    def _held_then_started_on_the_persons_word(printer, plate):
+        held = printer.start_print(plate.name)
+        assert held.success is False and held.refused_before_send is True, held
+        assert held.code == pg.FILAMENT_CHANGER_CODE, held
+        assert _started(printer) is None
+        try:
+            pg.answer_one_color(True)
+            assert printer.start_print(plate.name).success is True
+        finally:
+            pg.answer_one_color("auto")
 
 
 # ---------------------------------------------------------------------------
