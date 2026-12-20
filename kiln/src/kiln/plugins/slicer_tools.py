@@ -4165,7 +4165,7 @@ class _SlicerToolsPlugin:
                 # handled separately by _resolve_use_ams below.)
                 from kiln import recorded_version as _recorded
 
-                kept = _recorded.of_version(design_id=design_id, version_id=version_id)
+                kept = _recorded.of_print(design_id=design_id, version_id=version_id, file_path=input_path)
                 named = _recorded.settle_material(material, _recorded.Recorded())
                 loaded_material = _loaded_material_for(printer_name, named.material)
                 made_of = _recorded.settle_material(material, kept, loaded=loaded_material)

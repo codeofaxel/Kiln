@@ -56,6 +56,9 @@ logger = logging.getLogger(__name__)
 #: Where a slice's density came from, in ladder order.
 SOURCE_DECLARED = "declared"
 SOURCE_LOADED = "loaded"
+#: The kept version the sliced file is was saved in that filament
+#: (:func:`kiln.recorded_version.of_file`).
+SOURCE_RECORD = "version_record"
 SOURCE_PROFILE = "profile"
 SOURCE_DEFAULT = "default"
 
@@ -252,6 +255,7 @@ def resolve_slice_filament(
     loaded_type: str | None = None,
     loaded_determined_by: str = LOADED_OBSERVED,
     settings: dict[str, str] | None = None,
+    recorded: str | None = None,
 ) -> SliceFilament:
     """Decide the filament a slice is told about.  Never raises.
 
@@ -268,6 +272,10 @@ def resolve_slice_filament(
             rung: a stated positive ``filament_density`` is taken as stated,
             else a stated ``filament_type`` is looked up.  A stated
             ``filament_diameter`` is kept whatever the density source.
+        recorded: The filament the kept version being sliced was saved in
+            (:func:`kiln.recorded_version.of_file`): the rung after the
+            printer's spool and before the profile's own, so a saved part is
+            never sliced in a profile's default while its record names one.
     """
     settings = settings or {}
     from kiln.cost_estimator import BUILTIN_MATERIALS
@@ -280,6 +288,7 @@ def resolve_slice_filament(
     ).strip()
     material = str(material).strip() if material is not None else ""
     loaded_type = str(loaded_type).strip() if loaded_type is not None else ""
+    recorded = str(recorded).strip() if recorded is not None else ""
     determined_by = str(loaded_determined_by or "").strip().lower()
     loaded_note = _LOADED_NOTES.get(determined_by, _LOADED_NOTE_FALLBACK)
 
@@ -310,10 +319,12 @@ def resolve_slice_filament(
             as_named=as_given,
         )
 
-    # Rungs one and two: the caller, then the printer.
+    # Rungs one and two: the caller, then the printer; then what the kept
+    # version being sliced was saved in.
     answer = (
         _from_table(material, SOURCE_DECLARED, "the material declared for this slice")
         or _from_table(loaded_type, SOURCE_LOADED, loaded_note)
+        or _from_table(recorded, SOURCE_RECORD, "no filament was named, and this version was saved in it")
     )
     if answer is not None:
         return answer
@@ -442,6 +453,7 @@ def ensure_profile_filament(
     loaded_type: str | None = None,
     loaded_determined_by: str = LOADED_OBSERVED,
     slicer: Any = None,
+    recorded: str | None = None,
 ) -> tuple[str | None, SliceFilament]:
     """Return a profile path that CARRIES the filament identity, and the identity.
 
@@ -466,7 +478,7 @@ def ensure_profile_filament(
 
     if profile and not os.path.isfile(profile):
         return profile, resolve_slice_filament(
-            material, loaded_type=loaded_type, loaded_determined_by=loaded_determined_by,
+            material, loaded_type=loaded_type, loaded_determined_by=loaded_determined_by, recorded=recorded,
         )
 
     settings: dict[str, str] = {}
@@ -481,7 +493,7 @@ def ensure_profile_filament(
             # was not given the density, rather than claiming it was.
             logger.debug("Profile %s could not be read; handed on untouched", profile, exc_info=True)
             filament = resolve_slice_filament(
-                material, loaded_type=loaded_type, loaded_determined_by=loaded_determined_by,
+                material, loaded_type=loaded_type, loaded_determined_by=loaded_determined_by, recorded=recorded,
             )
             return profile, replace(
                 filament,
@@ -495,6 +507,7 @@ def ensure_profile_filament(
         loaded_type=loaded_type,
         loaded_determined_by=loaded_determined_by,
         settings=settings,
+        recorded=recorded,
     )
     material_overrides, report = _material_settings(
         filament, settings, profile, material=material, loaded_type=loaded_type, slicer=slicer,
@@ -575,6 +588,8 @@ def _material_settings(
         word = material
     elif filament.source == SOURCE_LOADED:
         word = loaded_type
+    elif filament.source == SOURCE_RECORD:
+        word = filament.as_named or filament.material
     else:
         word = material or loaded_type or PROFILE_MATERIAL
     # No profile at all is an overrides-only file Kiln writes: Kiln's, with

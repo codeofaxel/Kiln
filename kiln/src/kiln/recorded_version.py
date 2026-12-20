@@ -8,7 +8,8 @@ default while the record sits unread.  This is the one reader every such
 tool calls.
 
 * :func:`of_version` reads the record of the version named, or of the newest
-  version of the design named.  A version this computer does not keep reads
+  version of the design named; :func:`of_print` also traces a file to the
+  kept version it is, for a door handed only the file.  A version this computer does not keep reads
   as one nobody has (``found`` is false and every fact is empty).  Never
   raises, and reads nothing on Kiln's shared servers, where this computer's
   library does not exist.
@@ -156,6 +157,40 @@ def of_version(*, design_id: Any = None, version_id: Any = None) -> Recorded:
     return _read(recipe)
 
 
+def of_file(file_path: Any) -> Recorded:
+    """The record of the one kept version *file_path* is: a model file by
+    its own bytes, a print file through what this computer sliced it from
+    (:func:`kiln.auto_record_hook.version_of_print_file`).  A file that is
+    no kept version, or more than one, reads as one nobody has.  Never
+    raises."""
+    path = _text(file_path)
+    if not path:
+        return Recorded()
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        if is_hosted_multitenant():
+            return Recorded()
+        from kiln.auto_record_hook import version_of_print_file
+
+        version_id = version_of_print_file(path)
+    except Exception:  # noqa: BLE001 -- a file that cannot be traced says nothing
+        logger.debug("recorded version: the file was not traced to a version", exc_info=True)
+        return Recorded()
+    return of_version(version_id=version_id) if version_id else Recorded()
+
+
+def of_print(*, design_id: Any = None, version_id: Any = None, file_path: Any = None) -> Recorded:
+    """The record behind one print: the version the caller named, else the
+    version the file itself is (:func:`of_file`).  Every door that slices or
+    prints a part asks this, so a saved version is never printed in a
+    default filament while its record sits unread.  Never raises."""
+    named = of_version(design_id=design_id, version_id=version_id)
+    if named.found or not _text(file_path):
+        return named
+    return of_file(file_path)
+
+
 def of_goal(goal_id: Any) -> Recorded:
     """The record of the newest version this computer keeps for the saved
     goal named: what the goal's part was last saved as.  Never raises."""
@@ -232,5 +267,5 @@ def settle_material(stated: Any, recorded: Recorded, *, loaded: Any = None, fall
 
 
 __all__ = ["ASSUMED", "FROM_RECORD", "LOADED", "NOT_SAID", "REPLY_KEY", "Recorded", "STATED", "Settled",
-           "head_recipe_for_design", "newest_recipe_for_goal", "of_goal", "of_version", "recipe_for_version", "say",
+           "head_recipe_for_design", "newest_recipe_for_goal", "of_file", "of_goal", "of_print", "of_version", "recipe_for_version", "say",
            "settle_material"]

@@ -2983,6 +2983,50 @@ def _slice_facts(tool_name: str, file_value: str, printer_name: str | None) -> A
         return SliceFacts()
 
 
+def _material_for_the_approval(arguments: dict[str, Any], file_value: str, printer_name: str | None) -> Any:
+    """The filament a print door will slice in, settled the way the door
+    settles it (:func:`kiln.recorded_version.settle_material`): the one
+    named, else the spool the printer reports loaded, else what the kept
+    version the print is (named, or the file itself) was saved with.  So an
+    approval never shows one filament while the slice uses another.  Never
+    raises: an unknown settles to nothing."""
+    from kiln import recorded_version as _recorded
+
+    try:
+        named = arguments.get("material") if isinstance(arguments.get("material"), str) else None
+        kept = _recorded.of_print(
+            design_id=arguments.get("design_id"),
+            version_id=arguments.get("version_id"),
+            file_path=_local_copy_of(file_value) or file_value,
+        )
+        loaded = None
+        if not (named or "").strip():
+            from kiln.plugins.slicer_tools import _loaded_material_for
+
+            loaded = _loaded_material_for(printer_name, None)
+        return _recorded.settle_material(named, kept, loaded=loaded)
+    except Exception:  # noqa: BLE001 -- an approval never fails on the filament
+        logger.debug("approval: the filament was not settled", exc_info=True)
+        return _recorded.Settled(None, _recorded.NOT_SAID)
+
+
+def _approval_material_row(made_of: Any) -> str | None:
+    """The approval's material line: the filament, and where it came from
+    when nobody named it."""
+    from kiln import recorded_version as _recorded
+    from kiln.print_consent import facts_material
+
+    shown = facts_material(getattr(made_of, "material", None) or "")
+    if not shown:
+        return None
+    source = getattr(made_of, "source", "")
+    if source == _recorded.FROM_RECORD:
+        return f"{shown}, what this version was saved in"
+    if source == _recorded.LOADED:
+        return f"{shown}, the spool the printer reports loaded"
+    return shown
+
+
 def _approval_judged_for(arguments: dict[str, Any], printer_name: str | None) -> dict[str, str]:
     """The printer model and plastic a print's approval judges its part for:
     the ones the print door judges it for (the named model, else the model
@@ -3099,17 +3143,20 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     # (kiln.experimental_print).
     from kiln import experimental_print
     from kiln.print_consent import (
-        facts_material,
         facts_printer_model,
         print_rows_of,
         row_label,
         what_the_print_states,
     )
 
+    # The filament the door will slice in, settled once the way it settles it:
+    # the part is judged for it and the question names it.
+    made_of = await asyncio.to_thread(_material_for_the_approval, arguments, file_value, printer_name)
+    judged_for = {**_approval_judged_for(arguments, printer_name), "material": made_of.material or ""}
     states = await asyncio.to_thread(
         functools.partial(
             what_the_print_states, os.path.basename(file_value) or file_value, _local_copy_of(file_value),
-            **_approval_judged_for(arguments, printer_name),
+            **judged_for,
         ),
     )
     about = print_rows_of(states)
@@ -3167,10 +3214,10 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
             # A part the printability verdict asks a check of: the verdict's
             # sentence, word for word.  It still prints on this yes.
             row_label("check"): about.get("check"),
-            # The material a model not sliced yet is asked to be sliced in,
-            # said only as a filament type and only when the print's own
-            # facts name no filament (:func:`_slice_facts`).
-            "material": None if facts.filaments else facts_material(arguments.get("material")),
+            # The filament a model not sliced yet will be sliced in, settled
+            # the way the door settles it, and where it came from; said only
+            # when the print's own facts name no filament (:func:`_slice_facts`).
+            "material": None if facts.filaments else _approval_material_row(made_of),
             "printer model": facts_printer_model(arguments.get("printer_id")) or None,
             # A plate of several colors Kiln sliced in one, for want of the
             # printer's maker's slicer: said as the fact it is.

@@ -124,6 +124,13 @@ class PipelineResult:
             if staged:
                 d["stage_mesh_path"] = staged
                 break
+        # Which filament the print used, and how Kiln knew, at the top of the
+        # reply where every slicing door says it (kiln.recorded_version).
+        for step in self.steps:
+            used = (step.data or {}).get("material_used")
+            if used:
+                d["material_used"] = used
+                break
         return d
 
 
@@ -589,6 +596,7 @@ def _slice_step(
     step_start: float,
     copies: int | None = None,
     spacing_mm: float = 10.0,
+    identity: dict[str, str] | None = None,
     **slice_kwargs: Any,
 ) -> tuple[PipelineStep, str | None]:
     """The slice step every pipeline shares, on the same step every slice
@@ -598,12 +606,24 @@ def _slice_step(
     *copies* and *spacing_mm* go to the plate gate (two or more fill the
     plate; the step's data then carries ``copies``), never the slicer.
 
+    The filament is settled the way every slicing door settles it
+    (:func:`kiln.recorded_version.settle_material`): the one named, else the
+    spool the printer reports loaded, else what the kept version the model
+    is (*identity*, else the model's own bytes) was saved with; the step's
+    data says which under ``material_used``.
+
     Returns ``(step, gcode_path)``; a refused step carries no G-code and,
     being fatal, stops the pipeline.  Raises whatever the slicer raises,
     for the caller's own failed-step wording.
     """
+    from kiln import recorded_version as _recorded
     from kiln.plugins.slicer_tools import _attach_placement, _placed_slice
 
+    ids = identity or {}
+    kept = _recorded.of_print(design_id=ids.get("design_id"), version_id=ids.get("version_id"), file_path=model_path)
+    made_of = _recorded.settle_material(slice_kwargs.get("material"), kept, loaded=slice_kwargs.get("loaded_material"))
+    if made_of.source == _recorded.FROM_RECORD:
+        slice_kwargs["material"] = made_of.material
     result, err, info = _placed_slice(
         model_path, effective_printer_id=effective_pid, printer_name=printer_name,
         placement=placement, profile_path=profile, adapter=adapter,
@@ -613,6 +633,7 @@ def _slice_step(
         return _refused_step("slice", err, step_start), None
     data = _slice_step_data(result)
     _attach_placement(data, info["placement"])
+    _recorded.say(data, made_of)
     # The quiet start's plan and the lift floor ride the step for the
     # upload step to wrap with; every pipeline copies them into its ctx.
     data["quiet_start"] = info.get("quiet_start")
@@ -1373,6 +1394,7 @@ def reslice_and_print(
                 step_start=step_start,
                 copies=copies,
                 spacing_mm=spacing_mm,
+                identity=ctx["identity"],
                 slicer_path=slicer_path,
                 extra_args=extra_args,
                 material=material,

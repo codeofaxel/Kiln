@@ -3250,6 +3250,18 @@ def mixed_size_nozzles(
     return {**nozzles, "preset_extras": served["preset_extras"]}
 
 
+def _material_on_record(input_path: str) -> str | None:
+    """The filament the kept version *input_path* is was saved in, or
+    ``None`` (:func:`kiln.recorded_version.of_file`).  Never raises."""
+    try:
+        from kiln.recorded_version import of_file
+
+        return of_file(input_path).material or None
+    except Exception:  # noqa: BLE001 -- a slice never fails on its record
+        logger.debug("the sliced file's version record was not read", exc_info=True)
+        return None
+
+
 def _slice_file(
     input_path: str,
     *,
@@ -3603,6 +3615,7 @@ def _slice_file(
             loaded_type=loaded_material,
             loaded_determined_by=loaded_determined_by,
             slicer=slicer,
+            recorded=_material_on_record(input_path) if not (material or loaded_material) else None,
         )
     except MaterialRefused as exc:
         raise MaterialNotPrintableError(_plain_words.sentence(exc), code=exc.code, verdict=exc.verdict) from exc

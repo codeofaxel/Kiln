@@ -227,3 +227,54 @@ def test_the_design_to_print_pipeline_uses_the_goals_filament_and_says_so(librar
         assert plain[recorded.REPLY_KEY]["sentence"] == (
             "No filament was named and none is on record, so this assumed PLA. "
             "Name one with `material` to change it.")
+
+
+# ---------------------------------------------------------------------------
+# A file is traced to the kept version it is, and the slicer reads its record
+# ---------------------------------------------------------------------------
+
+
+def test_a_print_with_no_version_named_is_traced_by_its_file(library, monkeypatch):
+    library("v1", material="petg")
+    monkeypatch.setattr("kiln.auto_record_hook.version_of_print_file", lambda path: "v1" if path == "bracket.stl" else None)
+    assert recorded.of_print(file_path="bracket.stl").material == "petg"
+    assert recorded.of_print(file_path="other.stl").found is False
+    # A version named wins over the file.
+    library("v2", material="asa", created_at=2.0)
+    assert recorded.of_print(version_id="v2", file_path="bracket.stl").material == "asa"
+
+
+def test_the_slicers_ladder_slices_a_saved_version_in_its_own_filament():
+    """Named, then the loaded spool, then the kept version's record, then the
+    profile's own filament: a saved part is never sliced in a profile's
+    default while its record names one."""
+    from kiln.slicer_filament import SOURCE_PROFILE, SOURCE_RECORD, resolve_slice_filament
+
+    profile = {"filament_type": "PLA"}
+    kept = resolve_slice_filament(None, settings=profile, recorded="petg")
+    assert kept.source == SOURCE_RECORD and kept.material == "PETG"
+    assert "this version was saved in it" in kept.note
+    assert resolve_slice_filament("ASA", settings=profile, recorded="petg").material == "ASA"
+    assert resolve_slice_filament(None, loaded_type="TPU", settings=profile, recorded="petg").material == "TPU"
+    assert resolve_slice_filament(None, settings=profile).source == SOURCE_PROFILE
+
+
+def test_every_call_into_the_filament_ladder_passes_the_record():
+    """The census: a new way into the ladder that does not pass the record
+    would slice a saved part in a default."""
+    import ast
+    from pathlib import Path
+
+    src = Path(recorded.__file__).resolve().parent
+    missing = []
+    for path in sorted(src.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if name in ("resolve_slice_filament", "ensure_profile_filament") and "recorded" not in {
+                k.arg for k in node.keywords
+            }:
+                missing.append(f"{path.relative_to(src).as_posix()}:{node.lineno}")
+    assert not missing, missing
