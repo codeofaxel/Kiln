@@ -175,3 +175,15 @@ class TestAPrintedListIsNotPlainWords:
 
         exc = ValueError('Declare the driver first: add the joint with mechanism={"driver": true}.')
         assert said(exc) == str(exc)
+
+
+def test_a_doubled_full_stop_is_made_one_and_an_ellipsis_stays():
+    """Every slice door ended a refusal that already ended in a full stop
+    with another ("Kiln made no file..")."""
+    from kiln.plain_words import one_full_stop, reworded
+
+    assert one_full_stop("Kiln couldn't slice the model: Kiln made no file..") == (
+        "Kiln couldn't slice the model: Kiln made no file."
+    )
+    assert one_full_stop("Wait... then try again.") == "Wait... then try again."
+    assert reworded("It stopped..", None) == ("It stopped.", None)

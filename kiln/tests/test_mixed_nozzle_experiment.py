@@ -148,6 +148,29 @@ class TestTheSlice:
         if miss.cause == "refused":
             assert "No settings for that pair yet." in said
 
+    def test_the_servers_question_about_which_filament_goes_where_is_asked_as_a_question(self, tmp_path, served):
+        """Asked for two sizes with no filament map, every door said "Kiln's
+        servers said no", then the servers' question, then a remedy that
+        contradicted it, and the code the agent saw was not the question's."""
+        _, answer = served
+        answer["miss"] = Miss(
+            "refused", "FILAMENT_MAP_NEEDED",
+            "say which nozzle each filament prints from (filament_map, for example [1, 2] for the first "
+            "filament on nozzle 1 and the second on nozzle 2), so each is sliced for its own nozzle's size",
+        )
+        with pytest.raises(NozzleMapError) as asked:
+            _slice(tmp_path, _never_runs, _MIXED, mixed_nozzle_experiment=True)
+        assert asked.value.code == "FILAMENT_MAP_NEEDED"
+        assert str(asked.value) == (
+            "This print would use nozzles of different sizes at once (nozzle 1 is 0.4 mm and nozzle 2 is 0.6 mm), so "
+            "Kiln sliced nothing yet: "
+            "say which nozzle each filament prints from (filament_map, for example [1, 2] for the first filament "
+            "on nozzle 1 and the second on nozzle 2), so each is sliced for its own nozzle's size."
+        )
+        from kiln.failure_kind import named_code
+
+        assert named_code(asked.value) == "FILAMENT_MAP_NEEDED"  # what every door's reply carries
+
     def test_nozzles_of_one_size_never_ask_and_say_nothing(self, tmp_path, served):
         asked, _ = served
         result = _slice(

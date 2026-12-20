@@ -181,13 +181,24 @@ def detail_field(exc: BaseException | None) -> dict[str, str]:
     return {DETAIL_FIELD: detail_of(exc)}
 
 
+_DOUBLED_STOP = re.compile(r"(?<![.])\.\.(?![.])")
+
+
+def one_full_stop(text: str) -> str:
+    """*text* with a doubled full stop made one: a door that ends its own
+    sentence after a failure's words, which end in one already, wrote two.
+    An ellipsis stays."""
+    return _DOUBLED_STOP.sub(".", text) if isinstance(text, str) else text
+
+
 def reworded(message: str, exc: BaseException | None) -> tuple[str, str | None]:
     """``(message, detail)``: *message* as a person reads it, built while
     *exc* was being handled.  Where the message carries the exception's own
     technical text, that text becomes everyday words and is returned as the
     detail (secrets and home folders taken out) for an agent or a developer.
-    A sentence the door wrote is never changed.  ``detail`` is ``None`` when
-    nothing was reworded."""
+    A sentence the door wrote is never changed, past a doubled full stop
+    made one (:func:`one_full_stop`).  ``detail`` is ``None`` when nothing
+    was reworded."""
     if not isinstance(message, str):
         return message, None
     detail: str | None = None
@@ -203,10 +214,10 @@ def reworded(message: str, exc: BaseException | None) -> tuple[str, str | None]:
                 message = message.replace(technical, words[:1].upper() + words[1:] + "." if whole else words)
                 detail = detail_of(exc)
                 break
-    return message, detail
+    return one_full_stop(message), detail
 
 
 __all__ = [
     "CODE_NAME", "DETAIL_FIELD", "PERSON_FIELDS", "detail_field", "detail_of",
-    "listed", "reworded", "said", "sentence", "technical_words",
+    "listed", "one_full_stop", "reworded", "said", "sentence", "technical_words",
 ]

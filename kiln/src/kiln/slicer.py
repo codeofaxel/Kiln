@@ -3227,6 +3227,10 @@ def _supports_plastic(
 #: The code of a slice refused because the settings for nozzles of
 #: different sizes could not be had.
 MIXED_SIZES_UNAVAILABLE = "MULTI_NOZZLE_MIXED_SIZES_UNAVAILABLE"
+#: Kiln's servers asking which nozzle each filament prints from before they
+#: can give the settings for nozzles of different sizes: a question for the
+#: person, said in the servers' own words, never a refusal.
+FILAMENT_MAP_NEEDED = "FILAMENT_MAP_NEEDED"
 
 
 def mixed_size_nozzles(
@@ -3238,7 +3242,9 @@ def mixed_size_nozzles(
 
     Raises :class:`NozzleMapError` (:data:`MIXED_SIZES_UNAVAILABLE`) when
     they cannot be had -- this computer is offline, Kiln is signed out, the
-    servers did not answer, or they said no -- and its ``why`` names which.
+    servers did not answer, or they said no -- and its ``why`` names which;
+    and (:data:`FILAMENT_MAP_NEEDED`) when the servers first need to know
+    which nozzle each filament prints from, asked in their own words.
     Nothing is sliced on a guess.
     """
     from kiln import _pro_catalog_bridge, served_answer
@@ -3249,6 +3255,13 @@ def mixed_size_nozzles(
     served, miss = _pro_catalog_bridge.nozzles_for_sizes(
         printer_id, [n["diameter_mm"] for n in used], filament_map,
     )
+    if served is None and miss is not None and miss.code == FILAMENT_MAP_NEEDED and miss.detail:
+        ask = miss.detail.strip().rstrip(".")
+        raise NozzleMapError(
+            f"This print would use nozzles of different sizes at once ({_sizes_said(used)}), so Kiln sliced "
+            f"nothing yet: {ask[:1].lower() + ask[1:]}.",
+            code=FILAMENT_MAP_NEEDED,
+        )
     if served is None:
         miss = miss or served_answer.Miss("unanswered")
         error = NozzleMapError(
