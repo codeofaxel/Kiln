@@ -678,7 +678,8 @@ def _run_one(printer_name: str | None, *, purpose: str, handed: list[_Source], b
         handed_up = [{"name": h.name, "size": h.size} for h in handed]
         look, miss = bridge.ask("look", handed=handed_up or None, **asked)
         if miss is not None:
-            return _missed(miss, label), None, None
+            several = bool(batch and batch > 1 and _for_every_printer(miss.cause, miss.code))
+            return _missed(miss, label, said_for="each printer" if several else label), None, None
         nothing = look.get("nothing")
         if isinstance(nothing, str) and nothing.strip():
             return _with_say({"success": True, "printer": label, "files": [], "message": nothing.strip()}, _sentences(look)), None, None
@@ -703,12 +704,17 @@ def _run_one(printer_name: str | None, *, purpose: str, handed: list[_Source], b
     return _with_reads(_answer(label, copied, picks, told, say), told), _keep_days(pick), copied.folder
 
 
-def _missed(miss: Any, label: str) -> dict[str, Any]:
+def _missed(miss: Any, label: str, *, said_for: str = "") -> dict[str, Any]:
+    """The reply for a printer whose plan did not come; *said_for* is whose
+    files the sentence names ("each printer" for a miss said once for all)."""
     import kiln.server as _srv
     from kiln import _pro_fetch_bridge as bridge
     from kiln.served_answer import fields
 
-    return _srv._error_dict(bridge.miss_sentence(miss, printer=label), code="FETCH_NOT_PLANNED", extra={"printer": label, **fields(miss)})
+    return _srv._error_dict(
+        bridge.miss_sentence(miss, printer=said_for or label), code="FETCH_NOT_PLANNED",
+        extra={"printer": label, **fields(miss)},
+    )
 
 
 def _with_reads(reply: dict[str, Any], told: list[dict[str, Any]]) -> dict[str, Any]:
@@ -769,6 +775,24 @@ def _printer_list(printer_names: Any) -> list[str] | None:
     return list(dict.fromkeys(names))
 
 
+#: Why Kiln's servers gave no plan, when it holds for every printer in one
+#: call; a refusal does only when it is a plan wall (served_answer.is_plan_wall).
+_WHOLE_CALL_MISSES = frozenset({"offline", "signed_out", "unanswered"})
+
+
+def _for_every_printer(cause: Any, code: Any) -> bool:
+    """Whether a miss (*cause*, *code*) would be the same for every printer
+    in the call: no need to ask for the others, and said once."""
+    from kiln.served_answer import is_plan_wall
+
+    return cause in _WHOLE_CALL_MISSES or (cause == "refused" and is_plan_wall(code))
+
+
+def _holds_for_every_printer(reply: dict[str, Any]) -> bool:
+    error = reply.get("error") if isinstance(reply.get("error"), dict) else {}
+    return error.get("code") == "FETCH_NOT_PLANNED" and _for_every_printer(reply.get("why"), reply.get("why_code"))
+
+
 def run_fetch(*, printer_name: str | None, purpose: str, files: Any, printer_names: Any,
               delete_expired: bool) -> dict[str, Any]:
     """The tool's work: refusals first, then each printer, then the keep period."""
@@ -795,10 +819,15 @@ def run_fetch(*, printer_name: str | None, purpose: str, files: Any, printer_nam
     purpose = " ".join(str(purpose or "").split())[:_PURPOSE_CHARS] or "support"
     batch = len(names) if names is not None else None
     budget = [FETCH_CEILING_BYTES]
-    runs = [
-        _run_one(name, purpose=purpose, handed=handed, batch=batch, root=root, budget=budget)
-        for name in (names if names is not None else [printer_name or None])
-    ]
+    runs: list[tuple[dict[str, Any], int | None, Path | None]] = []
+    for name in (names if names is not None else [printer_name or None]):
+        runs.append(_run_one(name, purpose=purpose, handed=handed, batch=batch, root=root, budget=budget))
+        reply = runs[-1][0]
+        if batch and batch > 1 and _holds_for_every_printer(reply):
+            # Offline, signed out, unanswered, or a plan that does not cover
+            # several printers at once: said once, and no other printer is asked.
+            said = {key: value for key, value in reply.items() if key != "printer"}
+            return {**said, "printers_not_asked": [n for n in names or [] if n != name]}
     keep = [days for _reply, days, _folder in runs if days is not None]
     made = {folder for _reply, _days, folder in runs if folder is not None}
     if names is None:

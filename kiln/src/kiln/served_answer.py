@@ -110,6 +110,13 @@ _PLAN_WALL_CODES = {
     "ENTERPRISE_REQUIRED": "enterprise",
 }
 _PAID_PLANS = ("pro", "business", "enterprise")
+
+
+def is_plan_wall(code: Any) -> bool:
+    """Whether a refusal's *code* is a plan wall from Kiln's servers, as
+    they raised it or as said here (:data:`PLAN_NOT_COUNTED_CODE`): it holds
+    for the whole call, whatever the call was about."""
+    return code in _PLAN_WALL_CODES or code == PLAN_NOT_COUNTED_CODE
 #: The code a plan wall reads as for a caller this computer counts as
 #: holding that plan: the servers and this computer's record disagree, so
 #: the wall's own words (a pitch for a plan the person holds) are not said.

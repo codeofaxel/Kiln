@@ -758,6 +758,25 @@ class TestSeveralPrinters:
         assert first["success"] is False and first["error"]["message"].endswith("One printer at a time on this plan.")
         assert second["success"] is True and Path(second["files"][0]["path"]).read_bytes() == b"from b"
 
+    def test_a_plan_wall_for_several_printers_is_said_once_and_no_other_printer_is_asked(self, bench):
+        """A free account asking for two printers got the plan wall twice,
+        once per printer."""
+        _printer(bench, "a", x_txt=b"from a")
+        _printer(bench, "b", x_txt=b"from b")
+        wall = urllib.error.HTTPError("https://api.kiln3d.com/x", 402, "Payment Required", {}, None)
+        wall.read = lambda: json.dumps({  # type: ignore[method-assign]
+            "status": "error", "code": "TIER_REQUIRED", "required_tier": "business",
+            "error": "Gathering the files of all 2 printers in one go is part of Kiln Business.",
+        }).encode()
+        bench.door.answers["look"] = lambda body: wall
+        answer = _fetch(printer_names=["a", "b"])
+
+        assert answer["success"] is False and "printers" not in answer and "printer" not in answer
+        assert answer["printers_not_asked"] == ["b"]
+        said = answer["error"]["message"]
+        assert said.count("Kiln Business") == 1 and "each printer's files" in said, said
+        assert len(bench.door.asked) == 1
+
     def test_all_means_every_registered_machine(self, bench, monkeypatch):
         _printer(bench, "a", x_txt=b"from a")
         monkeypatch.setattr(srv, "_get_registry", lambda: SimpleNamespace(list_machines=lambda: ["a"]))
