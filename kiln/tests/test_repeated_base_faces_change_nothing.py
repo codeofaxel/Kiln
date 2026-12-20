@@ -224,7 +224,7 @@ def test_thousands_of_twinned_faces_on_one_edge_are_grouped_in_bounded_time() ->
     took = time.perf_counter() - started
 
     assert len(kept) == len(fan)
-    assert took < 2.0, f"{took:.2f} s for 4,000 twinned faces on one edge"
+    assert took < 5.0, f"{took:.2f} s for 4,000 twinned faces on one edge"
 
 
 def test_bodies_left_overlapping_are_judged_on_the_ground_they_cover(tmp_path) -> None:

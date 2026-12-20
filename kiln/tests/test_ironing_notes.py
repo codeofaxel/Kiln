@@ -87,13 +87,25 @@ def test_a_slice_that_irons_carries_the_servers_sentences(tmp_path, monkeypatch)
     assert asked["passes"] == [[5.0, pytest.approx(8.0, abs=0.1), 120.0]]
 
 
+_GATED = {"success": True, "cautions": [], "advice_gated": {"says": "A plan says more.", "upgrade_url": "https://kiln3d.com/pricing"}}
+
+
 def test_a_plan_the_servers_name_is_relayed_once(tmp_path, monkeypatch):
-    monkeypatch.setattr("kiln.server._pro_api_call", lambda tool, **kw: {
-        "success": True, "cautions": [], "advice_gated": {"says": "A plan says more.", "upgrade_url": "https://kiln3d.com/pricing"},
-    })
+    from kiln.tiers_and_terms import PRICING_URL
+
+    monkeypatch.setattr("kiln.server._pro_api_call", lambda tool, **kw: dict(_GATED))
+    monkeypatch.setattr("kiln.licensing.check_tier", lambda _tier, subject="": (False, f"This needs Kiln Pro: {PRICING_URL}"))
     result = _sliced(tmp_path)
     bridge.note_ironing(result)
     assert result.ironing == {"surfaces": "top", "says": [], "upgrade_hint": "A plan says more. https://kiln3d.com/pricing"}
+
+
+def test_a_caller_whose_plan_includes_it_is_not_sold_it(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiln.server._pro_api_call", lambda tool, **kw: dict(_GATED))
+    monkeypatch.setattr("kiln.licensing.check_tier", lambda _tier, subject="": (True, None))
+    result = _sliced(tmp_path)
+    bridge.note_ironing(result)
+    assert result.ironing == {"surfaces": "top", "says": []}
 
 
 def test_a_slice_that_does_not_iron_asks_nothing(tmp_path, monkeypatch):

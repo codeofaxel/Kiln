@@ -177,7 +177,8 @@ def test_a_rollback_to_the_version_that_was_split_does_not_say_the_new_version_w
     out = _tools()["rollback_design_version"](design_id="pot", to_version_id="1")
 
     assert out.get("ok"), out
-    assert _recipe(tmp_path, "pot", out["version"]["version"])["provenance"] == {"material": "PETG"}
+    kept = _recipe(tmp_path, "pot", out["version"]["version"])["provenance"]
+    assert {k: v for k, v in kept.items() if k != "made_with_app"} == {"material": "PETG"}, kept
 
 
 def test_a_rollback_to_a_piece_of_a_split_is_refused_and_the_design_is_untouched(record, tmp_path):
