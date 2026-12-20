@@ -250,6 +250,22 @@ class TestLookPickAndCopy:
         assert reading["read"] == [{"id": 1, "text": "7"}]
         assert all(SENTINEL not in raw for raw in bench.door.raw), "a copied file's contents left the computer"
 
+    def test_the_reason_given_goes_up_without_an_address_or_password_and_the_note_says_it_went(self, bench):
+        """The reason given went to Kiln's servers word for word while the
+        reply said the servers saw only file names and sizes."""
+        _printer(bench, x_txt=b"first", y_bin=SENTINEL, n_txt=b"7\n")
+        _look_and_pick(bench, look=[{"id": 0, "op": "list", "where": {"path": "/a"}}], fetch=[{"from": 0, "entry": 1}])
+        answer = _fetch(purpose="support ticket for my Voron at 192.168.1.50, password: hunter22, in /Users/jane/prints")
+
+        for _url, body in bench.door.asked:
+            sent = body["purpose"]
+            assert sent.startswith("support ticket for my Voron at ")
+            assert "192.168.1.50" not in sent and "hunter22" not in sent and "jane" not in sent, sent
+        assert answer["note"] == (
+            "To choose them, Kiln's servers saw the printer's model, the reason given (with any address or "
+            "password taken out), and file names and sizes."
+        )
+
     def test_a_pick_is_by_index_so_an_entry_the_scrub_renamed_is_still_copied_under_its_own_name(self, bench):
         printer = _StandInMoonraker({"/a/at 192.168.7.21 copy.txt": SENTINEL, "/a/b.txt": b"other"})
         bench.printers["default"] = printer

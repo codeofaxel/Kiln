@@ -8,13 +8,14 @@ found to copy).  This module is the courier: it asks, and says why when no
 answer came.  Nothing here decides which files matter.
 
 What goes up is the printer's catalog model, its kind of connection, the
-purpose in the person's words, and, for ``pick``, what the look found: names,
-sizes and a few short readings (``printer_reading``).  That reading, and the
-names and sizes of files the person handed over, first lose every address,
-serial and code this computer holds for its printers
-(:func:`kiln.outbound_guard.scrub_relayed`), then pass the general scrub
-(:func:`kiln.outbound_guard.scrub`).  A file's contents never leave this
-computer.
+reason given for the copy, and, for ``pick``, what the look found: names,
+sizes and a few short readings (``printer_reading``).  The reason, the
+reading and the names and sizes of files the person handed over first lose
+every address, serial and code this computer holds for its printers
+(:func:`kiln.outbound_guard.scrub_relayed`); the reason and the handed names
+then pass the general scrub (:func:`kiln.outbound_guard.scrub`), which takes
+out addresses, home folders and labelled secrets.  A file's contents never
+leave this computer.
 
 Free on every plan for a signed-in account.  An ask comes back as the
 servers' answer, or as a :class:`kiln.served_answer.Miss` (offline, signed
@@ -34,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 #: The served door that answers which files to copy.
 WIRE_TOOL = "printer_fetch_plan"
+#: What the person reached for, in the sign-in sentence ("... is free to use").
+SIGN_IN_NAME = "Kiln's pick of printer files to copy"
 #: A person is waiting on each ask.
 TIMEOUT_S: float = 30.0
 #: After Kiln's servers leave an ask unanswered, how long they are left alone.
@@ -41,7 +44,7 @@ SERVICE_BACKOFF_S: float = 300.0
 _service_down_until: float = 0.0
 _service_down_miss: served_answer.Miss | None = None
 
-__all__ = ["SERVICE_BACKOFF_S", "TIMEOUT_S", "WIRE_TOOL", "ask", "miss_sentence"]
+__all__ = ["SERVICE_BACKOFF_S", "SIGN_IN_NAME", "TIMEOUT_S", "WIRE_TOOL", "ask", "miss_sentence"]
 
 
 def ask(
@@ -70,7 +73,9 @@ def ask(
         return None, served_answer.Miss("unanswered", detail="the served door could not be opened on this install")
     from kiln.outbound_guard import scrub, scrub_relayed
 
-    kwargs: dict[str, Any] = {"printer_model": printer_model, "backend": backend, "purpose": purpose, "stage": stage}
+    kwargs: dict[str, Any] = {
+        "printer_model": printer_model, "backend": backend, "purpose": scrub(scrub_relayed(purpose)), "stage": stage,
+    }
     if printer_reading is not None:
         kwargs["printer_reading"] = scrub_relayed(printer_reading)
     if handed:
@@ -78,7 +83,7 @@ def ask(
     if batch is not None:
         kwargs["batch"] = int(batch)
     try:
-        answer = _pro_api_call(WIRE_TOOL, _timeout=TIMEOUT_S, _asked_by_user=True, **kwargs)
+        answer = _pro_api_call(WIRE_TOOL, _timeout=TIMEOUT_S, _asked_by_user=True, _feature=SIGN_IN_NAME, **kwargs)
     except Exception as exc:  # noqa: BLE001 -- the network is a miss to word, never a traceback
         logger.debug("%s not served", WIRE_TOOL, exc_info=True)
         return None, _no_answer(served_answer.classify_transport_error(exc))

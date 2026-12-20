@@ -733,7 +733,11 @@ def _answer(label: str, copied: _Copied, picks: list[Any], told: list[dict[str, 
         message += f" {len(copied.skipped)} more could not be copied; each says why under skipped."
     message += " The copies are on this computer only: Kiln sent none of them anywhere."
     sent = sum(1 for read in told if read.get("sent"))
-    seen = f", and {sent} short value{'' if sent == 1 else 's'} read off the printer, one word or number each" if sent else ""
+    seen = [
+        "the printer's model", "the reason given (with any address or password taken out)", "file names and sizes",
+    ]
+    if sent:
+        seen.append(f"{sent} short value{'' if sent == 1 else 's'} read off the printer (one word or number each)")
     reply = {
         "success": True,
         "printer": label,
@@ -741,7 +745,7 @@ def _answer(label: str, copied: _Copied, picks: list[Any], told: list[dict[str, 
         "files": copied.files,
         "skipped": copied.skipped,
         "message": message,
-        "note": f"To choose them, Kiln's servers saw only file names and sizes{seen}.",
+        "note": f"To choose them, Kiln's servers saw {', '.join(seen[:-1])}, and {seen[-1]}.",
     }
     return _with_say(reply, say)
 

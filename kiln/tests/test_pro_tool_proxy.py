@@ -434,7 +434,8 @@ def test_the_wall_carries_the_block_stamped_with_its_moment(tmp_path, monkeypatc
 
 
 def test_a_tool_with_no_copy_reads_exactly_as_it_did(tmp_path, monkeypatch):
-    """The common case, and the one a regression would be invisible in."""
+    """The common case, and the one a regression would be invisible in.  The
+    tool's own name is code, so the sentence says "This"."""
     from kiln import server
     from kiln.tiers_and_terms import account_required_message
 
@@ -444,8 +445,9 @@ def test_a_tool_with_no_copy_reads_exactly_as_it_did(tmp_path, monkeypatch):
     result = _pro_api_call("cloud_remote_list")
 
     assert "upgrade_nudge" not in result
+    assert "cloud_remote_list" not in result["error"]
     assert result["error"] == account_required_message(
-        "cloud_remote_list",
+        "This",
         tier=server._PRO_TOOL_TIERS.get("cloud_remote_list", ""),
         allowance=server._PRO_TOOL_QUOTA.get("cloud_remote_list"),
     )

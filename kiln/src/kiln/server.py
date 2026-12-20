@@ -23204,8 +23204,10 @@ def _pro_api_call(
         # ``kiln.tiers_and_terms`` — the whole tool surface shares one
         # definition of them now, so this refusal cannot drift away from the
         # thirteen others that say the same thing.
+        # A door's name is code, never words a person reads: a call that
+        # names no feature is said as "This".
         wall = account_required_message(
-            _feature or tool_name, tier=required_tier, allowance=allowance,
+            _feature or "This", tier=required_tier, allowance=allowance,
             every_plan=_PRO_TOOL_FLOORS.get(tool_name, ""),
         )
         # Value before the wall.  A person who reached for a paid tool is at

@@ -64,6 +64,7 @@ import pytest  # noqa: E402
 
 from kiln import (  # noqa: E402
     _pro_adaptive_bridge,
+    _pro_fetch_bridge,
     _pro_material_limits_bridge,
     _pro_material_pairing_bridge,
     _pro_material_pick_bridge,
@@ -83,6 +84,9 @@ def _signed_out_misses():
         _pro_material_pick_bridge.FLOOR_WIRE_TOOL: lambda: _pro_material_pick_bridge.pick("a shelf bracket", pick_printer)[1],
         _pro_adaptive_bridge.WIRE_TOOL: lambda: _pro_adaptive_bridge.ask("materials")[1],
         _pro_material_limits_bridge.WIRE_TOOL: lambda: _pro_material_limits_bridge.ask("pla", nozzle_mm=0.4)[1],
+        _pro_fetch_bridge.WIRE_TOOL: lambda: _pro_fetch_bridge.ask(
+            "look", printer_model="voron_2", backend="moonraker", purpose="support",
+        )[1],
     }
 
 
@@ -107,6 +111,7 @@ def _signed_out_plain_install(monkeypatch):
         _pro_material_limits_bridge, "_local", lambda *a, **k: _pro_material_limits_bridge._NOT_HERE
     )
     monkeypatch.setattr(_pro_material_limits_bridge, "_service_down_until", 0.0)
+    monkeypatch.setattr(_pro_fetch_bridge, "_service_down_until", 0.0)
 
 
 @pytest.mark.parametrize("wire", sorted(_signed_out_misses()))
@@ -128,7 +133,21 @@ _SIGN_IN_NAMES = (
     _pro_material_pairing_bridge.SIGN_IN_NAME,
     _pro_material_pairing_bridge.MIX_SIGN_IN_NAME,
     _pro_material_limits_bridge.SIGN_IN_NAME,
+    _pro_fetch_bridge.SIGN_IN_NAME,
 )
+
+
+def test_a_served_call_that_names_no_feature_never_says_its_door(monkeypatch):
+    """The sign-in sentence once named the door itself ("printer_fetch_plan
+    is free to use"): a call with no plain name for what was asked is said
+    as "This"."""
+    import kiln.server as srv
+
+    monkeypatch.setattr(srv, "_served_bearer", lambda: ("", None))
+    answer = srv._pro_api_call("an_internal_served_door", question="x")
+    said = " ".join(str(answer.get(key) or "") for key in ("error", "message", "why_detail"))
+    assert "an_internal_served_door" not in said, said
+    assert "This is free to use" in said, said
 
 
 @pytest.mark.parametrize("name", _SIGN_IN_NAMES)
