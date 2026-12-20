@@ -136,6 +136,30 @@ from kiln.printers.base import (  # noqa: E402
 )
 from kiln.printers.octoprint import OctoPrintAdapter  # noqa: E402
 
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_test_replaces_the_test_process():
+    """Kiln restarts itself by replacing its own process (``os.execve``).
+    Reached in a test, that replaces the test worker, which then reads as a
+    crash naming whatever test happened to be running.  Refused here: the
+    restart's own failure path takes it, and a test that means to exercise
+    the restart stands in for it as before.  A child a test forks (a
+    terminal under test) still runs its own program."""
+    real = os.execve
+    worker = os.getpid()
+
+    def refused(*args, **kwargs):
+        if os.getpid() != worker:
+            return real(*args, **kwargs)
+        raise RuntimeError("a test tried to replace the test process; stand in for the restart")
+
+    os.execve = refused
+    try:
+        yield
+    finally:
+        os.execve = real
+
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
