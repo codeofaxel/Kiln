@@ -425,7 +425,7 @@ class _FleetToolsPlugin:
                     printer_stats.append(stats)
                     total_prints += stats["total_prints"]
                     total_hours += stats["total_print_hours"]
-                    if stats["total_prints"] > 0:
+                    if stats.get("settled_prints", stats["total_prints"]) > 0:
                         success_sum += stats["success_rate"]
                         printers_with_data += 1
 

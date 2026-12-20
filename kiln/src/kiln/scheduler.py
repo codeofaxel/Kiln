@@ -1340,11 +1340,14 @@ class JobScheduler:
 
     def _close_unwatched(self, job: Any, printer_name: str, why: str) -> None:
         """End a job whose ending nobody saw: completed in the queue, its outcome ``unknown`` (the person is asked how it went, the way every unwatched ending is)."""
+        from kiln.printers.base import ENDING_UNKNOWN
+
         if getattr(job.status, "value", "") in ("starting", "paused"):
             self._queue.mark_printing(job.id)
-        self._queue.mark_completed(job.id)
+        self._queue.mark_completed(job.id, ended_as=ENDING_UNKNOWN)
         self._event_bus.publish(
-            EventType.JOB_COMPLETED, {"job_id": job.id, "printer_name": printer_name, "ending": "not_seen"},
+            EventType.JOB_COMPLETED,
+            {"job_id": job.id, "printer_name": printer_name, "ending": "not_seen", "ended_as": ENDING_UNKNOWN},
             source="scheduler",
         )
         self._auto_record_outcome(job.id, printer_name, "unknown", error_msg=why, determined_by="inferred")
@@ -1807,6 +1810,11 @@ class JobScheduler:
 
                 # Printer returned to idle -- the job has ENDED
                 if state.confirmed_state == PrinterStatus.IDLE:
+                    from kiln.printers.base import ENDING_UNKNOWN, ending_on_evidence, ending_the_printer_said
+
+                    # How it ended, on evidence only: an idle printer that
+                    # names no ending is not a finished print.
+                    ended_as = ending_on_evidence(state, job_progress)
                     pre_idle_job = self._queue.get_job(job_id)
                     queue_cancelled = bool(
                         pre_idle_job is not None
@@ -1816,13 +1824,13 @@ class JobScheduler:
                     if not queue_cancelled:
                         if pre_idle_job is not None and pre_idle_job.status == JobStatus.PAUSED:
                             self._queue.mark_printing(job_id)
-                        self._queue.mark_completed(job_id)
+                        self._queue.mark_completed(job_id, ended_as=ended_as)
                     with self._lock:
                         self._active_jobs.pop(job_id, None)
                     if not queue_cancelled:
                         self._event_bus.publish(
                             EventType.JOB_COMPLETED,
-                            {"job_id": job_id, "printer_name": printer_name},
+                            {"job_id": job_id, "printer_name": printer_name, "ended_as": ended_as},
                             source="scheduler",
                         )
                     if queue_cancelled:
@@ -1832,8 +1840,10 @@ class JobScheduler:
                         )
                     elif job_id in self._seen_printing:
                         # IDLE is NOT testimony
-                        ended = getattr(state, "last_job_result", None)
-                        named = getattr(ended, "value", None)
+                        # The ending the printer itself named, when it named one;
+                        # else the evidence rule's reading (a fault code, 100%).
+                        printer_named = ending_the_printer_said(state, job_progress)
+                        named = ended_as
                         if named == "cancelled":
                             self._auto_record_outcome(
                                 job_id, printer_name, "cancelled",
@@ -1845,13 +1855,19 @@ class JobScheduler:
                                 determined_by="observed",
                                 contribute=True,
                             )
-                        elif named is None and (doubt := self._ending_doubt(job_id)):
+                        elif named == ENDING_UNKNOWN or (printer_named is None and self._ending_doubt(job_id)):
+                            doubt = self._ending_doubt(job_id) if printer_named is None else None
                             self._auto_record_outcome(
                                 job_id, printer_name, "unknown",
                                 error_msg=(
                                     f"The printer went idle but {doubt}, so "
                                     f"Kiln did not see how this print ended. "
                                     f"Outcome needs the user's answer."
+                                    if doubt else
+                                    "The printer went idle without saying how this print "
+                                    "ended (a cancel on the printer's own screen looks the "
+                                    "same), so Kiln did not record it as finished. Outcome "
+                                    "needs the user's answer."
                                 ),
                                 determined_by="inferred",
                             )

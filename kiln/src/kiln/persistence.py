@@ -2780,12 +2780,16 @@ class KilnDB:
         """Aggregate statistics for a printer.
 
         Returns dict with ``total_prints``, ``success_rate``,
-        ``avg_duration_seconds``, and ``total_print_hours``.
+        ``settled_prints``, ``avg_duration_seconds``, and ``total_print_hours``.
+        The success rate counts only prints whose ending is known: a print
+        that ended ``unknown`` (the printer went idle and said nothing of how)
+        is neither a success nor a failure.
         """
         row = self._conn.execute(
             """
             SELECT
                 COUNT(*) AS total_prints,
+                SUM(CASE WHEN status = 'unknown' THEN 0 ELSE 1 END) AS settled,
                 SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS successes,
                 AVG(CASE WHEN duration_seconds IS NOT NULL THEN duration_seconds END) AS avg_duration,
                 COALESCE(SUM(duration_seconds), 0.0) AS total_seconds
@@ -2795,13 +2799,15 @@ class KilnDB:
             (printer_name,),
         ).fetchone()
         total = row["total_prints"] if row else 0
+        settled = (row["settled"] or 0) if row else 0
         successes = row["successes"] if row else 0
         avg_dur = row["avg_duration"] if row else None
         total_secs = row["total_seconds"] if row else 0.0
         return {
             "printer_name": printer_name,
             "total_prints": total,
-            "success_rate": round(successes / total, 4) if total > 0 else 0.0,
+            "settled_prints": settled,
+            "success_rate": round(successes / settled, 4) if settled > 0 else 0.0,
             "avg_duration_seconds": round(avg_dur, 1) if avg_dur is not None else None,
             "total_print_hours": round(total_secs / 3600.0, 2),
         }

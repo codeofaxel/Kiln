@@ -338,7 +338,7 @@ class _PrintWatcher:
     # -- internal ----------------------------------------------------------
 
     #: Watch outcomes whose ending can owe the person a question.
-    _ENDINGS_THAT_ASK = frozenset({"failed", "auto_cancelled", "cancelling"})
+    _ENDINGS_THAT_ASK = frozenset({"failed", "auto_cancelled", "cancelling", "unknown"})
 
     def _with_ending_question(self, result: dict) -> dict:
         """*result* with the one question its ending owes the person
@@ -355,7 +355,7 @@ class _PrintWatcher:
 
             ending_question.attach(
                 result, outcome_printer_name(self._adapter),
-                cancelling=not finished and result.get("outcome") != "failed",
+                cancelling=not finished and result.get("outcome") not in ("failed", "unknown"),
                 ending_can_owe=not finished,
             )
         except Exception:  # noqa: BLE001
@@ -562,16 +562,25 @@ class _PrintWatcher:
 
                 # Check terminal states
                 if state.confirmed_state == PrinterStatus.IDLE and elapsed > 30:
+                    from kiln.printers.base import ENDING_UNKNOWN, ending_on_evidence
+
+                    # How it ended, on evidence only (never "completed" for a bare idle).
+                    ended_as = ending_on_evidence(state, job)
                     result = {
                         "success": True,
                         "watch_id": self._watch_id,
-                        "outcome": "completed",
+                        "outcome": ended_as,
                         "elapsed_seconds": round(elapsed, 1),
                         "progress_log": list(self._progress_log[-20:]),
                         "snapshots": list(self._snapshots),
                         "snapshot_failures": self._snapshot_failures,
                         "final_state": state.to_dict(),
                     }
+                    if ended_as == ENDING_UNKNOWN:
+                        result["message"] = (
+                            "The printer went idle without saying how the print ended, so Kiln "
+                            "can't tell whether it finished. Ask the person how it came out."
+                        )
                     if hardware and hardware["stage"] == "after_print":
                         result["hardware"] = hardware
                         result["message"] = hardware["say"]

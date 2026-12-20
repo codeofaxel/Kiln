@@ -377,14 +377,21 @@ class PrintQueue:
         self._update_job_db(job)
         return job
 
-    def mark_completed(self, job_id: str) -> PrintJob:
-        """Mark a job as successfully completed."""
+    def mark_completed(self, job_id: str, *, ended_as: str | None = None) -> PrintJob:
+        """Mark a job as having left the printer.  *ended_as* is how the print
+        ended on evidence (:func:`kiln.printers.base.ending_on_evidence`),
+        kept in the job's metadata so a door reading the job never says a
+        print finished that only went idle."""
         with self._lock:
             job = self._get(job_id)
             JobStateMachine.validate(job.id, job.status, JobStatus.COMPLETED)
             job.status = JobStatus.COMPLETED
             job.completed_at = time.time()
+            if ended_as:
+                job.metadata = {**(job.metadata or {}), "ended_as": ended_as}
         self._update_job_db(job)
+        if ended_as:
+            self._update_metadata_db(job)
         self._forget_if_not_kept(job)
         return job
 

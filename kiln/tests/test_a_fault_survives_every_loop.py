@@ -570,7 +570,8 @@ class TestTheLastLoops:
         assert out["outcome"] not in ("completed", "failed")
 
     def test_the_background_watch_completes_on_a_faulted_idle_machine(self) -> None:
-        """The watch completes on a machine that is idle with a fault latched."""
+        """The watch ends on a machine that is idle with a fault latched, and
+        says the print failed: the fault is the evidence of how it ended."""
         import time
 
         from kiln.plugins.monitoring_tools import _PrintWatcher
@@ -587,7 +588,7 @@ class TestTheLastLoops:
         watcher._start_time = time.time() - 40
         watcher._run()
 
-        assert (watcher._result or {}).get("outcome") == "completed"
+        assert (watcher._result or {}).get("outcome") == "failed"
 
     def test_the_background_watch_does_not_complete_on_a_silent_printer(
         self,

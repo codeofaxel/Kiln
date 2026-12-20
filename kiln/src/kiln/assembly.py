@@ -769,8 +769,8 @@ class JointValidation:
 class Assembly:
     """Top-level assembly container.
 
-    Designed for pro-tier extensibility — tolerance stacking, parametric
-    mates, and BOM can be added by subclassing or composing.
+    Parametric mates and a bill of materials can be added by subclassing
+    or composing.
     """
 
     assembly_id: str

@@ -13,6 +13,7 @@ from click.testing import CliRunner
 from kiln.cli.main import cli
 from kiln.printers.base import (
     JobProgress,
+    JobResult,
     PrinterCapabilities,
     PrinterState,
     PrinterStatus,
@@ -160,7 +161,7 @@ class TestWaitCommand:
         states = [
             PrinterState(connected=True, state=PrinterStatus.PRINTING),
             PrinterState(connected=True, state=PrinterStatus.PRINTING),
-            PrinterState(connected=True, state=PrinterStatus.IDLE),
+            PrinterState(connected=True, state=PrinterStatus.IDLE, last_job_result=JobResult.COMPLETED),
         ]
         adapter.get_state.side_effect = states
         adapter.get_job.return_value = JobProgress(

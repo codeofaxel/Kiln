@@ -1083,6 +1083,37 @@ def reconcile_job_with_state(
     return replace(job, ended_as=ending, active=False)
 
 
+#: How a print ended when the printer went idle and said nothing that shows
+#: how: a cancel pressed on the printer's own screen looks the same.
+ENDING_UNKNOWN = "unknown"
+
+
+def ending_the_printer_said(state: Any, job: Any) -> str | None:
+    """The ending the printer itself named for its last job (``completed`` /
+    ``cancelled`` / ``failed``), or ``None`` when it named none."""
+    named = getattr(job, "ended_as", None) or getattr(state, "last_job_result", None)
+    return named.value if isinstance(named, JobResult) else None
+
+
+def ending_on_evidence(state: Any, job: Any) -> str:
+    """How an idle printer's print ended, on evidence only: the ending the
+    printer named for the job (``completed`` / ``cancelled`` / ``failed``),
+    ``failed`` for a fault code it still shows, ``completed`` for a job it
+    shows at 100%, else :data:`ENDING_UNKNOWN`.  Every door that says or
+    records how a print ended asks this, so an idle printer is never read
+    as a finished print."""
+    named = ending_the_printer_said(state, job)
+    if named is not None:
+        return named
+    fault = getattr(state, "print_error", None)
+    if isinstance(fault, int) and not isinstance(fault, bool) and fault:
+        return JobResult.FAILED.value
+    percent = getattr(job, "completion", None)
+    if isinstance(percent, (int, float)) and not isinstance(percent, bool) and percent >= 100:
+        return JobResult.COMPLETED.value
+    return ENDING_UNKNOWN
+
+
 def stuck_job_note(state: PrinterState, job: JobProgress) -> str | None:
     """Name the held-job condition, and the one thing that clears it."""
     if not isinstance(state, PrinterState) or not isinstance(job, JobProgress):

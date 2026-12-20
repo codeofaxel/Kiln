@@ -299,7 +299,6 @@ from kiln.printers import (
 from kiln.printers import engagement as _engagement
 from kiln.printers.base import (
     CameraStreamError,
-    JobResult,
     PrinterEngagementError,
     PrintResult,
     apply_declared_model,
@@ -8110,6 +8109,18 @@ def _billing_hook(event: Event) -> None:
         )
 
 
+def _history_status(event: Event) -> str:
+    """The print-history word for a queue job's end: how it ended on
+    evidence (``ended_as`` on the event) for a job the queue finished, so a
+    printer that only went idle is kept as ``unknown``, never ``completed``."""
+    if event.type != EventType.JOB_COMPLETED:
+        return "failed"
+    ended = (event.data or {}).get("ended_as")
+    if ended in ("cancelled", "failed", "unknown"):
+        return str(ended)
+    return "completed"
+
+
 def _log_print_completion(event: Event) -> None:
     """EventBus subscriber that logs completed/failed jobs to print_history."""
     if _job_not_kept(event):
@@ -8124,7 +8135,7 @@ def _log_print_completion(event: Event) -> None:
             "job_id": job.id,
             "printer_name": job.printer_name or "unknown",
             "file_name": job.file_name,
-            "status": "completed" if event.type == EventType.JOB_COMPLETED else "failed",
+            "status": _history_status(event),
             "duration_seconds": duration,
             "material_type": event.data.get("material_type"),
             "file_hash": event.data.get("file_hash"),
@@ -18931,6 +18942,19 @@ def await_print_completion(
                     return _error_dict(f"Job {job_id!r} not found.", code="JOB_NOT_FOUND")
 
                 if job.status == JobStatus.COMPLETED:
+                    ended = (job.metadata or {}).get("ended_as")
+                    if ended in ("unknown", "cancelled", "failed"):
+                        return _attach_goal({
+                            "success": True,
+                            "outcome": ended,
+                            "job": job.to_dict(),
+                            "elapsed_seconds": round(elapsed, 1),
+                            "progress_log": progress_log[-20:],
+                            **({"message": (
+                                "The printer went idle without saying how this print ended, so "
+                                "Kiln can't tell whether it finished. Ask the person how it came out."
+                            )} if ended == "unknown" else {}),
+                        })
                     return _attach_goal({
                         "success": True,
                         "outcome": "completed",
@@ -19131,20 +19155,11 @@ _PRINTER_UNREACHABLE_MESSAGE = (
 
 
 def _ending_the_printer_named(state: Any, job: Any) -> str:
-    """How an idle printer's print ended, on evidence only: the ending the
-    printer named for the job (``completed`` / ``cancelled`` / ``failed``),
-    ``failed`` for a fault code it still shows, ``completed`` for a job it
-    shows at 100%, else ``unknown``."""
-    named = getattr(job, "ended_as", None) or getattr(state, "last_job_result", None)
-    if isinstance(named, JobResult):
-        return named.value
-    fault = getattr(state, "print_error", None)
-    if isinstance(fault, int) and not isinstance(fault, bool) and fault:
-        return JobResult.FAILED.value
-    percent = getattr(job, "completion", None)
-    if isinstance(percent, (int, float)) and not isinstance(percent, bool) and percent >= 100:
-        return "completed"
-    return "unknown"
+    """How an idle printer's print ended, on evidence only
+    (:func:`kiln.printers.base.ending_on_evidence`)."""
+    from kiln.printers.base import ending_on_evidence
+
+    return ending_on_evidence(state, job)
 
 
 @mcp.tool(annotations=read_only("Compare print options"))
@@ -21166,7 +21181,9 @@ def print_history(
 
     Args:
         printer_name: Filter by printer name, or all printers if omitted.
-        status: Filter by status (``"completed"`` or ``"failed"``).
+        status: Filter by how the print ended (``"completed"``,
+            ``"failed"``, ``"cancelled"``, or ``"unknown"`` when the printer
+            went idle without saying).
         limit: Maximum records to return (default 20).
 
     The response declares its own SCOPE.  These are the prints THIS

@@ -6162,9 +6162,11 @@ def snapshot(ctx: click.Context, output: str | None, source: str | None, json_mo
 def wait(ctx: click.Context, interval: float, max_timeout: float, json_mode: bool) -> None:
     """Block until the current print finishes.
 
-    Polls printer status at the given interval.  Exits with code 0 on
-    successful completion, 1 on failure/cancellation/error, and 3 when the
-    print has stopped at a planned hardware stop and waits for a person.
+    Polls printer status at the given interval.  Exits with code 0 when the
+    printer says the print finished (or nothing was printing), 1 on
+    failure/cancellation/error, 3 when the print has stopped at a planned
+    hardware stop and waits for a person, and 4 when the printer went idle
+    without saying how the print ended.
     A print carrying a hardware plan also says when a stop is close.
     """
     import time as _time
@@ -6175,10 +6177,13 @@ def wait(ctx: click.Context, interval: float, max_timeout: float, json_mode: boo
     try:
         adapter = _get_adapter_from_ctx(ctx)
         start = _time.time()
+        saw_a_print = False
 
         while True:
             state = adapter.get_state()
             job = adapter.get_job()
+            if state.confirmed_state != PrinterStatus.IDLE:
+                saw_a_print = True
 
             hardware = _observe_hardware(adapter, state, job, announce="chat")
             if hardware and hardware["stage"] == "now":
@@ -6198,14 +6203,39 @@ def wait(ctx: click.Context, interval: float, max_timeout: float, json_mode: boo
 
             # Terminal states
             if state.confirmed_state == PrinterStatus.IDLE:
-                # If we never saw a print, it's already idle
+                from kiln.printers.base import ENDING_UNKNOWN, ending_on_evidence
+
+                # How it ended, on evidence only: an idle printer that names no
+                # ending is not a finished print.
+                ended_as = ending_on_evidence(state, job)
                 data = {
                     "final_state": state.state.value,
+                    "ended_as": ended_as,
                     "file_name": job.file_name,
                     "elapsed_seconds": round(_time.time() - start, 1),
                 }
                 if hardware and hardware["stage"] == "after_print":
                     data["hardware"] = hardware
+                if not saw_a_print:
+                    # Idle at the first look: there was no print to wait for.
+                    data["ended_as"] = None
+                    data["message"] = "Nothing was printing, so there was nothing to wait for."
+                    click.echo(format_response("success", data=data, json_mode=json_mode))
+                    return
+                if ended_as == ENDING_UNKNOWN:
+                    data["message"] = (
+                        "The printer is idle and didn't say how the print ended, "
+                        "so Kiln can't tell whether it finished."
+                    )
+                    click.echo(format_response("unknown", data=data, json_mode=json_mode))
+                    sys.exit(4)
+                if ended_as in ("failed", "cancelled"):
+                    said = "failed" if ended_as == "failed" else "was cancelled"
+                    click.echo(format_response(
+                        "error", data=data, error={"message": f"The printer says the print {said}."},
+                        json_mode=json_mode,
+                    ))
+                    sys.exit(1)
                 click.echo(format_response("success", data=data, json_mode=json_mode))
                 if hardware and hardware["stage"] == "after_print" and not json_mode:
                     click.echo("\n".join(_hardware_lines(hardware)))
