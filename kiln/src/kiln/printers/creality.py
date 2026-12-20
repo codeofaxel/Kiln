@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 from urllib.parse import urlparse, urlunparse
 
 import requests
@@ -15,6 +15,7 @@ from kiln.printers.base import (
     FilamentOpResult,
     FirmwareStatus,
     FirmwareUpdateResult,
+    FolderEntry,
     JobProgress,
     MachineIdentity,
     NozzleSetting,
@@ -821,6 +822,18 @@ class CrealityAdapter(PrinterAdapter):
     def read_machine_identity(self) -> MachineIdentity | None:
         """The host serial Moonraker reports, via the Moonraker backend."""
         return self._backend.read_machine_identity()
+
+    def list_folder(self, where: dict[str, Any]) -> list[FolderEntry] | None:
+        """A folder's entries, via the Moonraker backend."""
+        return self._backend.list_folder(where)
+
+    def read_small_file(self, where: dict[str, Any], max_bytes: int) -> bytes | None:
+        """The start of a file, via the Moonraker backend."""
+        return self._backend.read_small_file(where, max_bytes)
+
+    def fetch_file(self, where: dict[str, Any], out: BinaryIO, max_bytes: int) -> int | None:
+        """A file copied to *out*, via the Moonraker backend."""
+        return self._backend.fetch_file(where, out, max_bytes)
 
     def get_printer_config(self) -> dict | None:
         """Klipper config sections, via the Moonraker backend."""
