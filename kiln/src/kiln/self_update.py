@@ -377,7 +377,75 @@ def perform_upgrade(
                 "restart_required": False,
                 "message": "Another Kiln on this computer is updating it right now, so this one did not start a second update.",
             }
-        return _run_upgrade(before, runner=runner, timeout=timeout)
+        kind = install_kind()
+        line = update_line(kind)
+        argvs = update_argvs(kind=kind)
+        if not argvs:
+            return {
+                "ok": False,
+                "status": "failed",
+                "current": before,
+                "restart_required": False,
+                "command": line,
+                "message": f"This computer has nothing Kiln can update itself with. Update it with: {line}",
+            }
+        run = run_installer(argvs, runner=runner, timeout=timeout)
+        if run.error:
+            return {
+                "ok": False,
+                "status": "failed",
+                "current": before,
+                "restart_required": False,
+                "command": line,
+                "message": (
+                    f"I couldn't run the update here ({run.error}). You can do it in one "
+                    f"line: {line}"
+                ),
+            }
+
+        if not run.ok:
+            return {
+                "ok": False,
+                "status": "failed",
+                "current": before,
+                "restart_required": False,
+                "command": line,
+                "detail": run.tail,
+                "message": (
+                    "I couldn't update automatically"
+                    + (", because this computer couldn't reach the internet" if run.offline else "")
+                    + f". Run this and you're set: {line}"
+                ),
+            }
+
+        installed = _parse_installed_version(run.stdout)
+        if installed is None:
+            # The installer may name nothing it installed; the copy on disk says.
+            from kiln.version_check import installed_version
+
+            on_disk = installed_version()
+            if on_disk and on_disk != before:
+                installed = on_disk
+        if installed is not None and installed == before:
+            # An installer that reinstalls names the version it put back.
+            installed = None
+        if installed is None:
+            # The installer ran clean and changed nothing → already current.
+            return {
+                "ok": True,
+                "status": "already_latest",
+                "current": before,
+                "restart_required": False,
+                "message": f"You're already on the latest Kiln ({before}). Nothing to do.",
+            }
+        return {
+            "ok": True,
+            "status": "updated",
+            "current": before,
+            "installed": installed,
+            "restart_required": True,
+            "message": f"Updated Kiln {before} → {installed}. {RESTART_NOTE}{_bridge_clause()}",
+        }
 
 
 @contextlib.contextmanager
@@ -400,84 +468,6 @@ def _install_lock() -> Iterator[str]:
             yield got
     finally:
         handle.close()
-
-
-def _run_upgrade(
-    before: str,
-    *,
-    runner: Callable[..., subprocess.CompletedProcess] | None,
-    timeout: int,
-) -> dict:
-    """Run the installer and say what happened (see :func:`perform_upgrade`)."""
-    kind = install_kind()
-    line = update_line(kind)
-    argvs = update_argvs(kind=kind)
-    if not argvs:
-        return {
-            "ok": False,
-            "status": "failed",
-            "current": before,
-            "restart_required": False,
-            "command": line,
-            "message": f"This computer has nothing Kiln can update itself with. Update it with: {line}",
-        }
-    run = run_installer(argvs, runner=runner, timeout=timeout)
-    if run.error:
-        return {
-            "ok": False,
-            "status": "failed",
-            "current": before,
-            "restart_required": False,
-            "command": line,
-            "message": (
-                f"I couldn't run the update here ({run.error}). You can do it in one "
-                f"line: {line}"
-            ),
-        }
-
-    if not run.ok:
-        return {
-            "ok": False,
-            "status": "failed",
-            "current": before,
-            "restart_required": False,
-            "command": line,
-            "detail": run.tail,
-            "message": (
-                "I couldn't update automatically"
-                + (", because this computer couldn't reach the internet" if run.offline else "")
-                + f". Run this and you're set: {line}"
-            ),
-        }
-
-    installed = _parse_installed_version(run.stdout)
-    if installed is None:
-        # The installer may name nothing it installed; the copy on disk says.
-        from kiln.version_check import installed_version
-
-        on_disk = installed_version()
-        if on_disk and on_disk != before:
-            installed = on_disk
-    if installed is not None and installed == before:
-        # An installer that reinstalls names the version it put back.
-        installed = None
-    if installed is None:
-        # The installer ran clean and changed nothing → already current.
-        return {
-            "ok": True,
-            "status": "already_latest",
-            "current": before,
-            "restart_required": False,
-            "message": f"You're already on the latest Kiln ({before}). Nothing to do.",
-        }
-    return {
-        "ok": True,
-        "status": "updated",
-        "current": before,
-        "installed": installed,
-        "restart_required": True,
-        "message": f"Updated Kiln {before} → {installed}. {RESTART_NOTE}{_bridge_clause()}",
-    }
 
 
 def _bridge_clause() -> str:

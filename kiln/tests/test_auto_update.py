@@ -417,26 +417,31 @@ def test_two_kilns_never_run_the_installer_at_once(tmp_path, monkeypatch):
     asks while the first holds it runs nothing and says why."""
     import threading
 
+    import subprocess
+
     monkeypatch.setenv("KILN_HOME", str(tmp_path))
     monkeypatch.setattr(self_update, "managed_update_command", lambda: None)
+    monkeypatch.setattr(self_update, "update_argvs", lambda **_kw: [["installer", "kiln3d"]])
     started, release, ran = threading.Event(), threading.Event(), []
 
-    def slow(**_kw):
+    def slow_installer(argv, **_kw):
+        ran.append(argv)
         started.set()
         release.wait(10)
-        return {"ok": True, "status": "already_latest"}
+        return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(self_update, "_run_upgrade", lambda before, **kw: (ran.append(before), slow())[1])
     first: list = []
-    worker = threading.Thread(target=lambda: first.append(self_update.perform_upgrade(force=True)))
+    worker = threading.Thread(
+        target=lambda: first.append(self_update.perform_upgrade(force=True, runner=slow_installer)),
+    )
     worker.start()
     assert started.wait(10)
-    second = self_update.perform_upgrade(force=True)
+    second = self_update.perform_upgrade(force=True, runner=slow_installer)
     release.set()
     worker.join(10)
 
     assert second["status"] == "busy" and "Another Kiln on this computer" in second["message"]
-    assert len(ran) == 1 and first[0]["status"] == "already_latest"
+    assert len(ran) == 1 and first and first[0]["status"] != "busy"
 
 
 def test_the_new_kiln_on_disk_restarts_once_not_twice(installer, restarts, cycles, bridge, monkeypatch):
