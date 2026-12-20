@@ -1657,6 +1657,8 @@ def multicolor_flatten_note(
     evidence: dict[str, Any] | None = None,
     *,
     chosen: bool = False,
+    one_spool: bool = False,
+    made_with: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """``(block, sentence)`` for a 3MF that asks for more filaments than its
     slice prints in, ``(None, None)`` otherwise.
@@ -1666,9 +1668,12 @@ def multicolor_flatten_note(
     highest filament slot (parts on slots 1 and 3 need three); the slice
     prints in as many as *profile* has slots or the G-code at *gcode_path*
     selects tools (:func:`colors_expressed`), and the colors are said lost
-    whenever that is fewer.  *chosen* says the person named the slicer, so
-    the advice is to slice without naming one.  Never raises: the slice
-    already succeeded.
+    whenever that is fewer.  The advice names a slicer only where another
+    one would keep the colors: *one_spool* (the printer holds one spool) and
+    *made_with* (the dialect the slice was made in, :func:`slicer_cli_family`)
+    say when it would not, and *chosen* (the person named the slicer) makes
+    it slicing without naming one.  Never raises: the slice already
+    succeeded.
     """
     try:
         if not str(input_path).lower().endswith(".3mf"):
@@ -1720,7 +1725,15 @@ def multicolor_flatten_note(
                 f"Sliced in {expressed} colors: this file has {colors_needed} ({carries}), so some of its "
                 "colors print together."
             )
-        if chosen:
+        if one_spool:
+            # No slicer prints several filaments at once from one spool; what
+            # this printer can do instead is said by the spool swap plan.
+            fix = "This printer holds one spool, so Kiln sliced it for one filament."
+        elif made_with == _CLI_BAMBU:
+            # Already sliced by a slicer that keeps every color: another
+            # would not help.
+            fix = ""
+        elif chosen:
             fix = (
                 "Slice again without naming a slicer and Kiln uses OrcaSlicer or Bambu Studio when one "
                 "is installed, which keep every color."
@@ -1730,7 +1743,7 @@ def multicolor_flatten_note(
                 "Kiln keeps the colors when it slices with OrcaSlicer or Bambu Studio: install one "
                 "(or point `slicer_path` at it) and slice again."
             )
-        sentence = f"{lost} {fix} Starting this print asks first."
+        sentence = " ".join(part for part in (lost, fix, "Starting this print asks first.") if part)
         return block, sentence
     except Exception:  # noqa: BLE001 -- a note never costs a slice
         logger.debug("multicolor flatten note not made for %s", input_path, exc_info=True)
@@ -1753,13 +1766,17 @@ def _counted_tools(gcode_path: str | None) -> tuple[int, int] | None:
 
 def _say_colors_flattened(
     result: SliceResult, input_path: str, evidence: dict[str, Any] | None, profile: str | None,
-    *, chosen: bool = False,
+    *, chosen: bool = False, one_spool: bool = False, made_with: str | None = None,
 ) -> None:
     """*result* saying, in its message and ``multicolor_flattened``, that
-    the file asks for more filaments than the slice prints in."""
+    the file asks for more filaments than the slice prints in
+    (:func:`multicolor_flatten_note`)."""
     if not result.success or not result.output_path or evidence is None:
         return
-    block, sentence = multicolor_flatten_note(input_path, profile, result.output_path, evidence, chosen=chosen)
+    block, sentence = multicolor_flatten_note(
+        input_path, profile, result.output_path, evidence,
+        chosen=chosen, one_spool=one_spool, made_with=made_with,
+    )
     if block is None or sentence is None:
         return
     result.multicolor_flattened = {**block, "said": sentence}
@@ -3914,7 +3931,10 @@ def _slice_file(
             # (maker_slicer_notes.after_slice), and one made for several
             # nozzles is the maker's slicer's, which keeps every filament;
             # every other slice says here.
-            _say_colors_flattened(result, input_abs, multicolor, slicer_profile, chosen=slicer_path is not None)
+            _say_colors_flattened(
+                result, input_abs, multicolor, slicer_profile, chosen=slicer_path is not None,
+                one_spool=feeds_one is True, made_with=slicer_cli_family(slicer),
+            )
         return maker_slicer_notes.after_slice(
             result, printer=printer, miss=instead.miss if instead else None, nozzles=would_use,
             colors=slots_needed, profile=profile,
