@@ -25,13 +25,14 @@ Three things it gets right:
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -326,9 +327,10 @@ def perform_upgrade(
     default to :func:`subprocess.run` and a best-effort printer-state probe.
 
     Returns a structured result with a ``status`` of:
-      ``managed`` | ``deferred_active_print`` | ``updated`` |
+      ``managed`` | ``deferred_active_print`` | ``busy`` | ``updated`` |
       ``already_latest`` | ``failed`` — each carrying a ``message`` written
-      for the user.  ``managed`` means another program keeps this install up
+      for the user.  ``busy`` means another Kiln process on this computer
+      is running the installer; nothing is run.  ``managed`` means another program keeps this install up
       to date (:func:`managed_update_command`); nothing is run.
     """
     before = current_version()
@@ -366,6 +368,47 @@ def perform_upgrade(
                 ),
             }
 
+    with _install_lock() as got:
+        if got == "busy":
+            return {
+                "ok": False,
+                "status": "busy",
+                "current": before,
+                "restart_required": False,
+                "message": "Another Kiln on this computer is updating it right now, so this one did not start a second update.",
+            }
+        return _run_upgrade(before, runner=runner, timeout=timeout)
+
+
+@contextlib.contextmanager
+def _install_lock() -> Iterator[str]:
+    """One update at a time on this computer: ``"held"`` for this process,
+    ``"busy"`` when another Kiln is updating it, ``"unsupported"`` when no
+    lock can be taken here (the update then goes ahead).  The lock file sits
+    in Kiln's home folder, which every Kiln process on the computer shares."""
+    from kiln.file_lock import UNSUPPORTED, try_exclusive_file_lock
+
+    home = Path(os.environ.get("KILN_HOME", "").strip() or (Path.home() / ".kiln"))
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        handle = open(home / "update.lock", "a+b")  # noqa: SIM115 -- closed below, after the lock is let go
+    except OSError:
+        yield UNSUPPORTED
+        return
+    try:
+        with try_exclusive_file_lock(handle) as got:
+            yield got
+    finally:
+        handle.close()
+
+
+def _run_upgrade(
+    before: str,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess] | None,
+    timeout: int,
+) -> dict:
+    """Run the installer and say what happened (see :func:`perform_upgrade`)."""
     kind = install_kind()
     line = update_line(kind)
     argvs = update_argvs(kind=kind)

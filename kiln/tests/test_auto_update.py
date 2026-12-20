@@ -68,6 +68,8 @@ class _Installer:
             }
         if self.status == "already_latest":
             return {"ok": True, "status": "already_latest", "current": kiln.__version__}
+        if self.status == "busy":
+            return {"ok": False, "status": "busy", "current": kiln.__version__}
         return {"ok": False, "status": "failed", "current": kiln.__version__, "command": "uv tool upgrade kiln3d"}
 
 
@@ -167,10 +169,8 @@ def test_below_the_floor_the_first_reply_updates_and_the_next_restarts(installer
     first = _reply()
 
     assert first and first["automatic"] is True and first["required"] is True
-    assert first["say"] == (
-        f"Kiln {TARGET} is required, so Kiln is updating itself now. It restarts by itself in "
-        "a moment and this chat keeps its connection."
-    )
+    # A restart is said only once the new Kiln is on disk (the second reply).
+    assert first["say"] == f"Kiln {TARGET} is required, so Kiln is updating itself now."
     assert first["why"] == WHY
     assert "action" not in first and "Update now?" not in first["say"], "the person was asked"
     assert restarts == [], "restarted before the new Kiln was on disk"
@@ -380,13 +380,63 @@ def test_the_bridge_looks_on_its_own_and_restarts_the_way_the_command_does(insta
     assert ran[0][1].get("start_new_session") is True, "the restart would end with the bridge it stops"
 
 
-def test_when_nothing_newer_is_published_yet_nothing_is_said(installer, restarts):
+def test_a_required_version_not_yet_published_is_said_once_and_tried_again(installer, restarts):
+    """The servers can require a version before it can be downloaded: the
+    person is told that once, never told a restart is coming, and the
+    install is tried again later."""
     _servers_require()
     installer.status = "already_latest"
 
     _reply_then_install(installer)
+    said = _reply()
 
-    assert _reply() is None and installer.runs == 1 and restarts == []
+    assert said and "isn't available to download yet" in said["say"] and "restart" not in said["say"]
+    assert _reply() is None, "said twice"
+    assert installer.runs == 1 and restarts == []
+    assert auto_update.owns(version_check.required_update()), "another notice asked to update to it"
+
+    auto_update._failed_at -= auto_update._RETRY_S + 1
+    installer.status = "updated"
+    _reply_then_install(installer)
+    assert installer.runs == 2, "never tried again"
+
+
+def test_while_another_kiln_updates_this_one_says_so_and_does_not_run_a_second(installer, restarts):
+    _servers_require()
+    installer.status = "busy"
+
+    _reply_then_install(installer)
+    said = _reply()
+
+    assert said and "another Kiln on this computer is updating it" in said["say"]
+    assert installer.runs == 1 and restarts == []
+
+
+def test_two_kilns_never_run_the_installer_at_once(tmp_path, monkeypatch):
+    """The real install step takes one lock per computer: a second Kiln that
+    asks while the first holds it runs nothing and says why."""
+    import threading
+
+    monkeypatch.setenv("KILN_HOME", str(tmp_path))
+    monkeypatch.setattr(self_update, "managed_update_command", lambda: None)
+    started, release, ran = threading.Event(), threading.Event(), []
+
+    def slow(**_kw):
+        started.set()
+        release.wait(10)
+        return {"ok": True, "status": "already_latest"}
+
+    monkeypatch.setattr(self_update, "_run_upgrade", lambda before, **kw: (ran.append(before), slow())[1])
+    first: list = []
+    worker = threading.Thread(target=lambda: first.append(self_update.perform_upgrade(force=True)))
+    worker.start()
+    assert started.wait(10)
+    second = self_update.perform_upgrade(force=True)
+    release.set()
+    worker.join(10)
+
+    assert second["status"] == "busy" and "Another Kiln on this computer" in second["message"]
+    assert len(ran) == 1 and first[0]["status"] == "already_latest"
 
 
 def test_the_new_kiln_on_disk_restarts_once_not_twice(installer, restarts, cycles, bridge, monkeypatch):

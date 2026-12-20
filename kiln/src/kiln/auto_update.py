@@ -48,6 +48,8 @@ INSTALLING = "installing"
 INSTALLED = "installed"  # on disk; the restart is the next reply's
 DONE = "done"  # said, and restarting or owed (kiln.update_restart)
 FAILED = "failed"
+NOT_PUBLISHED = "not_published"  # required, and not available to download yet
+ANOTHER_KILN = "another_kiln"  # another Kiln process on this computer is updating it
 NOT_HERE = "not_here"  # this copy does not update itself
 
 #: How often a reply asks the printers again while one holds the update.
@@ -148,8 +150,13 @@ def owns(required: dict[str, Any] | None) -> bool:
     with _lock:
         if _state in (WAITING, INSTALLING, INSTALLED, DONE):
             return True  # this process's own update, the restart included
+        state = _state
     if not required or required.get("restart_only"):
+        # A copy on disk that is already the required one (another Kiln on
+        # this computer installed it) is finished by the restart notice.
         return False
+    if state in (NOT_PUBLISHED, ANOTHER_KILN):
+        return True
     return updates_itself_here()
 
 
@@ -167,7 +174,7 @@ def _holding() -> tuple[list[str], list[str]]:
 
 def _install(target: str) -> None:
     """Put the required Kiln on this computer.  Runs on its own thread."""
-    global _state, _result, _failed_at  # noqa: PLW0603
+    global _state, _result, _failed_at, _checked_at  # noqa: PLW0603
     try:
         from kiln.self_update import perform_upgrade
 
@@ -203,8 +210,15 @@ def _install(target: str) -> None:
         elif status == "managed":
             _state = NOT_HERE
         elif status == "already_latest":
-            # Nothing newer is published yet: nothing to say, nothing to do.
-            _state = DONE
+            # The servers require a version the installer could not find:
+            # it is not available to download yet.  Said once, tried again later.
+            _state = NOT_PUBLISHED
+            _failed_at = time.monotonic()
+        elif status == "busy":
+            # Another Kiln on this computer is running the installer; looked
+            # at again shortly, and its finished update is picked up then.
+            _state = ANOTHER_KILN
+            _checked_at = time.monotonic()
         else:
             _state = FAILED
             _failed_at = time.monotonic()
@@ -230,9 +244,9 @@ def begin(*, background: bool = True) -> str:
         with _lock:
             if _state in (INSTALLING, INSTALLED, DONE):
                 return _state
-            if _state == WAITING and now - _checked_at < _RECHECK_S:
+            if _state in (WAITING, ANOTHER_KILN) and now - _checked_at < _RECHECK_S:
                 return _state
-            if _state == FAILED and now - _failed_at < _RETRY_S:
+            if _state in (FAILED, NOT_PUBLISHED) and now - _failed_at < _RETRY_S:
                 return _state
             _checked_at = now
         printing, unread = _holding()
@@ -313,7 +327,7 @@ def _at_reply(inner: Any, ctx: Any, name: str | None) -> None:
             state, result, target = _state, _result, _target
         if required is None and state not in (INSTALLED,):
             return
-        if state in (IDLE, WAITING, FAILED):
+        if state in (IDLE, WAITING, FAILED, NOT_PUBLISHED, ANOTHER_KILN):
             state = begin()
             with _lock:
                 result, target = _result, _target
@@ -324,10 +338,7 @@ def _at_reply(inner: Any, ctx: Any, name: str | None) -> None:
             why = _why(required)
             block = {
                 **base,
-                "say": (
-                    f"Kiln {target} is required, so Kiln is updating itself now. It restarts by "
-                    "itself in a moment and this chat keeps its connection."
-                ),
+                "say": f"Kiln {target} is required, so Kiln is updating itself now.",
                 "note": _SAY_NOTE,
             }
             if why:
@@ -368,6 +379,31 @@ def _at_reply(inner: Any, ctx: Any, name: str | None) -> None:
             _ride(inner, block)
             with _lock:
                 _state = DONE
+            return
+        if state == NOT_PUBLISHED:
+            _say_once(
+                inner,
+                f"not_published:{target}",
+                {
+                    **base,
+                    "say": (
+                        f"Kiln {target} is required, but it isn't available to download yet, so Kiln "
+                        "can't update to it right now. Kiln tries again later by itself."
+                    ),
+                    "note": _SAY_NOTE,
+                },
+            )
+            return
+        if state == ANOTHER_KILN:
+            _say_once(
+                inner,
+                f"another_kiln:{target}",
+                {
+                    **base,
+                    "say": f"Kiln {target} is required, and another Kiln on this computer is updating it now.",
+                    "note": _SAY_NOTE,
+                },
+            )
             return
         if state == FAILED:
             from kiln.self_update import update_line
