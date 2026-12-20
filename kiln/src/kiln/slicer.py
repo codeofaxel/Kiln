@@ -232,15 +232,16 @@ def slicer_stopped(returncode: int, said: str) -> SlicerError:
     """The slicer stopped and made no file (*returncode* below zero: it
     crashed; zero: it finished and wrote nothing).  What it printed is said
     in the sentence when it is plain words ("All objects are outside of the
-    print volume."); a program's own error text never is, and is kept as
-    the failure's ``program_said`` for the reply's ``detail``
-    (:func:`kiln.plain_words.reworded`)."""
-    from kiln.plain_words import technical_words
+    print volume."), the names of the slicer's own settings a refusal points
+    at included; a program's own error text (an exception, a code call)
+    never is, and is kept as the failure's ``program_said`` for the reply's
+    ``detail`` (:func:`kiln.plain_words.reworded`)."""
+    from kiln.plain_words import CODE_NAME, technical_words
 
     said = str(said or "").strip()[:500]
     what = "crashed" if returncode < 0 else "finished without writing a file" if returncode == 0 else "stopped with an error"
     lead = f"The slicer {what}" + ("." if returncode == 0 else " and made no file.")
-    if said and not technical_words(said):
+    if said and not set(technical_words(said)) - {CODE_NAME}:
         return SlicerError(f"{lead} It said: {said}")
     error = SlicerError(f"{lead} Slice again; if it stops the same way, report it with `report_issue`.")
     error.program_said = said  # type: ignore[attr-defined]

@@ -826,3 +826,11 @@ class TestASlicerStopIsSaidInPlainWords:
         assert said == (
             "The slicer stopped with an error and made no file. It said: All objects are outside of the print volume."
         )
+
+    def test_a_slicers_refusal_naming_its_own_settings_is_still_said(self):
+        """PrusaSlicer's own refusals name the setting to change; hiding them
+        would leave the person with no reason at all."""
+        from kiln.slicer import slicer_stopped
+
+        said = str(slicer_stopped(0, "The Wipe Tower currently requires relative extruder addressing (use_relative_e_distances=1)."))
+        assert "relative extruder addressing" in said and "report_issue" not in said
