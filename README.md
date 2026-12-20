@@ -13,6 +13,8 @@
   <a href="https://mcptoplist.com/server/io.github.codeofaxel%2Fkiln"><img src="https://mcptoplist.com/badge/io.github.codeofaxel%2Fkiln.svg" alt="MCP Toplist"></a>
 </p>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-codeofaxel-kiln-b878fcbf/badge.svg)](https://www.tensorblock.co/mcp/servers/github-codeofaxel-kiln-b878fcbf)
+
 ---
 
 **Spawn an object into existence.**

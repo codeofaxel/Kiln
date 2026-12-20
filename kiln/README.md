@@ -1,5 +1,7 @@
 # Kiln
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-codeofaxel-kiln-b878fcbf/badge.svg)](https://www.tensorblock.co/mcp/servers/github-codeofaxel-kiln-b878fcbf)
+
 <!-- mcp-name: io.github.codeofaxel/kiln -->
 
 <!-- kiln-highlights: 1.6.1
