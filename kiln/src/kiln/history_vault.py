@@ -710,6 +710,22 @@ class HistoryVault:
                 return recipe
         return None
 
+    def newest_recipe_for_goal(self, goal_id: str) -> dict[str, Any] | None:
+        """The recipe of the newest version these records keep that names
+        saved goal *goal_id* (its ``brief_id``); ``None`` when none does."""
+        rows = self._conn.execute(
+            "SELECT recipe FROM versions WHERE recipe LIKE ? ORDER BY created_at DESC, rowid DESC",
+            (f"%{goal_id}%",),
+        ).fetchall()
+        for row in rows:
+            try:
+                recipe = json.loads(row["recipe"])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(recipe, dict) and recipe.get("brief_id") == goal_id:
+                return recipe
+        return None
+
     def versions_with_mesh(self, sha: str | None) -> list[dict[str, Any]]:
         """Every version whose model is exactly these bytes: ``version_id`` and
         ``design_id``, newest first.  Empty for a fingerprint no version has."""

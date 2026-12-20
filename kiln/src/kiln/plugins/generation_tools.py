@@ -149,10 +149,15 @@ class _GenerationToolsPlugin:
                 bed = _door_bed(printer_model, build_volume_x, build_volume_y, build_volume_z)
                 build_volume = volume3(bed)
 
+                # Which filament the design is made for: the one named, else
+                # what the goal's part was last saved as.
+                from kiln import recorded_version as _recorded
+
+                made_of = _recorded.settle_material(material, _recorded.of_goal(goal_id))
                 session = _generate_original(
                     requirements,
                     provider=provider,
-                    material=material,
+                    material=made_of.material,
                     printer_model=printer_model,
                     style=style,
                     output_dir=output_dir,
@@ -166,6 +171,7 @@ class _GenerationToolsPlugin:
                 result = session.to_dict()
                 result["status"] = "success"
                 result["message"] = session.summary
+                _recorded.say(result, made_of)
                 best_path = result.get("best_result_path")
                 if best_path:
                     # Which way up it arrived, stood on its base when Kiln is

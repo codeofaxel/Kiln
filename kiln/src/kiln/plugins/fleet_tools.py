@@ -586,6 +586,13 @@ class _FleetToolsPlugin:
                 from kiln.auto_record_hook import version_of_print_file
 
                 version = (version_id or "").strip() or version_of_print_file(file_path)
+                # The filament routed for is the one named.  When this
+                # version's record names another, the reply says so
+                # (kiln.recorded_version).
+                from kiln import recorded_version as _recorded
+
+                made_of = _recorded.settle_material(material, _recorded.of_version(version_id=version))
+                routed_for = str(made_of.material or material).strip()
 
                 # Same candidate builder the CLI's routing path uses —
                 # one engine, two doors — fed from the live registry
@@ -593,7 +600,7 @@ class _FleetToolsPlugin:
                 adapters = {name: registry.get(name) for name in names}
                 candidates = collect_routing_candidates(
                     adapters=adapters,
-                    material=material,
+                    material=routed_for,
                     pending_counts=pending,
                     file_extension=os.path.splitext(file_path)[1],
                     version_id=version,
@@ -615,11 +622,11 @@ class _FleetToolsPlugin:
 
                 if not engine_here:
                     answer = _served_route(
-                        file_path, material.strip(), candidates, adapters,
+                        file_path, routed_for, candidates, adapters,
                         quality_priority=quality_priority, speed_priority=speed_priority,
                         version_id=version,
                     )
-                    return _with_runs_in_fleet(answer, candidates, material.strip())
+                    return _recorded.say(_with_runs_in_fleet(answer, candidates, routed_for), made_of)
 
                 # Each candidate's plate, as it stands: the fleet survey is
                 # kiln-pro's, and the router reads the block it writes.
@@ -638,7 +645,8 @@ class _FleetToolsPlugin:
                     **_version_criteria(RoutingCriteria, version),
                 )
                 result = get_job_router().route_job(criteria, candidates)
-                return _with_runs_in_fleet({"success": True, "routing": result.to_dict()}, candidates, material.strip())
+                return _recorded.say(
+                    _with_runs_in_fleet({"success": True, "routing": result.to_dict()}, candidates, routed_for), made_of)
             except RoutingValidationError as exc:
                 # A recommendation the engine cannot back with scores is
                 # not downgraded to a guess — the refusal carries why.  No

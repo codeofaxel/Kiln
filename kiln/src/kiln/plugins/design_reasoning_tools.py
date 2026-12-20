@@ -1063,6 +1063,11 @@ class _DesignReasoningToolsPlugin:
 
             current_prompt = prompt
             material_basic: dict[str, Any] | None = None
+            # Which filament the design is made for: the one named, else
+            # what the goal's part was last saved as.
+            from kiln import recorded_version as _recorded
+
+            made_of = _recorded.settle_material(material, _recorded.of_goal(goal_id))
 
             # Pre-enrich with design intelligence (skip for OpenSCAD raw code)
             if provider != "openscad":
@@ -1070,7 +1075,7 @@ class _DesignReasoningToolsPlugin:
                     limit = get_provider_prompt_limit(provider)
                     enriched = enhance_prompt_with_design_intelligence(
                         current_prompt,
-                        material=material or None,
+                        material=made_of.material,
                         printer_model=printer_model or None,
                         max_length=limit,
                     )
@@ -1184,6 +1189,7 @@ class _DesignReasoningToolsPlugin:
             if material_basic is not None:
                 # No material was picked for the part the prompt describes.
                 response["material_basic"] = material_basic
+            _recorded.say(response, made_of)
             # The best round is still a make: a piece left in the air is
             # said on it like on every other make door.
             from kiln.fusion_check import attach_fusion_report

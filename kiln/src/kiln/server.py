@@ -9280,9 +9280,14 @@ def monitor_print(
             except Exception:
                 pass  # Fallback to time-based
 
+        # Priced as the file's own filaments when it names them, else as
+        # what the goal's part was last saved as (kiln.recorded_version).
+        from kiln import recorded_version as _recorded
+
         cost_info = _estimate_print_cost(
             elapsed_s,
             remaining_s,
+            material=_recorded.of_goal(goal_id).material or None,
             tool_changes=_tool_changes,
             filaments=_file_filaments,
         )
@@ -20842,7 +20847,7 @@ def search_design_templates(
 def design_to_gcode_pipeline(
     description: str,
     output_dir: str = "",
-    material: str = "PLA",
+    material: str = "",
     printer_model: str = "",
     infill_percent: float = 20.0,
     placement: str | list[float] | None = None,
@@ -20894,6 +20899,12 @@ def design_to_gcode_pipeline(
         the slice step and lists the spots that would work.
     """
     _check_auth("design:generate")
+    # Which filament: the one named, else what the goal's part was last
+    # saved as, else PLA.
+    from kiln import recorded_version as _recorded
+
+    made_of = _recorded.settle_material(material, _recorded.of_goal(goal_id))
+    material = made_of.material or "PLA"
     try:
         from kiln.design_reasoning import design_to_gcode
 
@@ -20921,7 +20932,7 @@ def design_to_gcode_pipeline(
             from kiln.front_door import join_goal
 
             join_goal(goal_id, result_dict, result.stl_file)
-        return result_dict
+        return _recorded.say(result_dict, made_of)
     except Exception as exc:
         return _error_dict(f"Kiln couldn't take the design through to G-code: {_plain_words.said(exc)}.")
 

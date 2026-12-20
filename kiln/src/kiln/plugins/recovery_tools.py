@@ -88,8 +88,6 @@ def _plan_fill(
             "Copies are laid out from the part's mesh: give the STL, 3MF or OBJ, not a sliced file.",
             code="VALIDATION_ERROR",
         )
-    if not material or not str(material).strip():
-        return _srv._error_dict("material is required: the plan only uses printers that can run it.", code="VALIDATION_ERROR")
     registry = _srv._get_registry()
     names = registry.list_names()
     if not names:
@@ -100,6 +98,12 @@ def _plan_fill(
             pending[job.printer_name] = pending.get(job.printer_name, 0) + 1
     adapters = {name: registry.get(name) for name in names}
     version = version_of_print_file(file_path)
+    # Which filament: the one named, else what this version was saved as,
+    # else PLA (kiln.recorded_version).  The reply says which.
+    from kiln import recorded_version as _recorded
+
+    made_of = _recorded.settle_material(material, _recorded.of_version(version_id=version))
+    material = made_of.material or "pla"
     # No file type to match: each printer's plate is sliced for that printer
     # when its turn comes.
     candidates = collect_routing_candidates(
@@ -139,6 +143,7 @@ def _plan_fill(
         if plan.get("now") or plan.get("later") else "Nothing can be queued as the plates stand."
     )
     return {
+        **({_recorded.REPLY_KEY: made_of.block()} if made_of.sentence else {}),
         "success": True,
         "plan_id": plan_id,
         "plan": plan,
@@ -840,7 +845,7 @@ class _RecoveryToolsPlugin:
         def plan_multi_copy_split(
             file_path: str,
             copies: int,
-            material: str = "pla",
+            material: str = "",
             plan_id: str | None = None,
             submit: bool = False,
             preview_token: str | None = None,
@@ -883,7 +888,8 @@ class _RecoveryToolsPlugin:
             Args:
                 file_path: The part, as a mesh (STL, 3MF or OBJ).
                 copies: How many copies in all.
-                material: The filament (default ``"pla"``).
+                material: The filament.  Left empty, the filament the
+                    part was last saved as is used, else ``"pla"``.
                 plan_id: The plan to queue, from the first call.
                 submit: Queue the plan named by ``plan_id``.
                 preview_token: The person's yes for the part, when submitting.

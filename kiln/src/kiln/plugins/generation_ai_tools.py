@@ -854,6 +854,13 @@ class _GenerationAIToolsPlugin:
 
             if err := _srv._check_auth("print"):
                 return err
+            # Which filament: the one named, else the spool the printer
+            # reports loaded, else what the goal's part was last saved as
+            # (kiln.recorded_version).  The reply says which.
+            from kiln import recorded_version as _recorded
+
+            kept = _recorded.of_goal(goal_id)
+            named = _recorded.settle_material(material, kept)
             try:
                 gen, handoff = provider_or_handoff(provider, prompt, printed=True)
                 if handoff is not None:
@@ -951,7 +958,7 @@ class _GenerationAIToolsPlugin:
                             )
 
                     gate = gate_for_print(
-                        result.local_path, printer_id=printer_id or "", material="PLA",
+                        result.local_path, printer_id=printer_id or "", material=named.material or "PLA",
                     )
                     if gate.reason:
                         err_resp = _srv._error_dict(
@@ -999,7 +1006,7 @@ class _GenerationAIToolsPlugin:
 
                     _sg_patch, _sg_reason = start_gcode_override_from_printer(
                         _sg_adapter, effective_printer_id, None,
-                        material=material or _loaded_for(printer_name, material),
+                        material=named.stated or _loaded_for(printer_name, named.stated) or named.material,
                     )
                     if _sg_patch:
                         try:
@@ -1022,6 +1029,9 @@ class _GenerationAIToolsPlugin:
                 )
                 from kiln.slicer import owner_asks
 
+                loaded_material = _loaded_material_for(printer_name, named.stated)
+                made_of = _recorded.settle_material(material, kept, loaded=loaded_material)
+
                 # The plate may still hold the last print: the shared step
                 # slice_model takes (plate gate, slicer, a skirt or brim past
                 # the bed's edge settled, the second verdict).
@@ -1029,8 +1039,8 @@ class _GenerationAIToolsPlugin:
                     result.local_path, effective_printer_id=effective_printer_id,
                     printer_name=printer_name, placement=placement,
                     profile_path=effective_profile,
-                    material=material,
-                    loaded_material=_loaded_material_for(printer_name, material),
+                    material_id=made_of.material, material=material,
+                    loaded_material=loaded_material,
                     **owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
                 )
                 if slice_err is not None:
@@ -1157,6 +1167,7 @@ class _GenerationAIToolsPlugin:
                     auto_printed = True
 
                 resp: dict[str, Any] = {
+                    **({_recorded.REPLY_KEY: made_of.block()} if made_of.sentence else {}),
                     "success": print_verdict.ok if auto_printed else True,
                     "generation": result.to_dict(),
                     # The format-conversion receipt (None when the provider
@@ -1272,7 +1283,7 @@ class _GenerationAIToolsPlugin:
         def smart_generate_from_template(
             template_id: str,
             parameters: dict | None = None,
-            material: str = "PLA",
+            material: str = "",
             auto_reinforce: bool = False,
             printer_id: str | None = None,
             goal_id: str = "",
@@ -1297,7 +1308,8 @@ class _GenerationAIToolsPlugin:
             :param template_id: Template ID from ``list_design_templates``.
             :param parameters: Parameter overrides (e.g., ``{"phone_width": 80}``).
             :param material: Filament type for settings inference and for the
-                reinforcements (PLA, PETG, ABS, etc.).
+                reinforcements (PLA, PETG, ABS, etc.).  Left empty, the filament
+                the goal's part was last saved as is used, else PLA.
             :param auto_reinforce: If True, auto-apply structural reinforcements.
             :param printer_id: The printer the part is for, so the reinforcements
                 are sized for its nozzle and layer height.
@@ -1305,6 +1317,12 @@ class _GenerationAIToolsPlugin:
             """
             if err := _srv._check_auth("generate"):
                 return err
+            # Which filament: the one named, else what the goal's part was
+            # last saved as, else PLA.
+            from kiln import recorded_version as _recorded
+
+            made_of = _recorded.settle_material(material, _recorded.of_goal(goal_id))
+            material = made_of.material or "PLA"
             try:
                 # Step 1: Generate from template.  With a preview attached
                 # that tool answers [Image, payload]; the payload is read here.
@@ -1340,6 +1358,7 @@ class _GenerationAIToolsPlugin:
                 settings = _infer_settings(stl_path, material=material)
 
                 response = {
+                    **({_recorded.REPLY_KEY: made_of.block()} if made_of.sentence else {}),
                     "success": True,
                     "template": template_id,
                     "parameters_used": gen_result.get("parameters_used", {}),

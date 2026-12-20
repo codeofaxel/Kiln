@@ -4153,6 +4153,25 @@ class _SlicerToolsPlugin:
                 except Exception:  # noqa: BLE001 — the note never costs a print
                     _logger.debug("color note not updated for %s", input_path, exc_info=True)
 
+                # --- Which filament ---
+                # The caller's word; else the active tray when the unit names
+                # one, else the first LOADED tray (the one helper every
+                # slicing door uses); else the filament this version was
+                # saved with (kiln.recorded_version).  Settled once, here, so
+                # the calibration, the checks and the slice below all work in
+                # the same one, and the reply says which it was.  Declared
+                # and loaded are kept apart: the slice is told both, and its
+                # response says which one weighed the print.  (Routing is
+                # handled separately by _resolve_use_ams below.)
+                from kiln import recorded_version as _recorded
+
+                kept = _recorded.of_version(design_id=design_id, version_id=version_id)
+                declared_material = material
+                named = _recorded.settle_material(material, _recorded.Recorded())
+                loaded_material = _loaded_material_for(printer_name, named.material)
+                made_of = _recorded.settle_material(material, kept, loaded=loaded_material)
+                material = made_of.material
+
                 # --- Calibration overlay ---
                 # Same overlay as reslice_with_overrides: the settings the
                 # person tuned in their own slicer app for this printer
@@ -4186,24 +4205,6 @@ class _SlicerToolsPlugin:
                                 "Calibration profile re-resolution failed for %s: %s",
                                 effective_printer_id, _exc,
                             )
-
-                # --- Auto-material from AMS if not specified ---
-                # The active tray when the unit names one, else the first
-                # LOADED tray — read through the one helper every slicing
-                # door uses, so the adhesion/validation hint here and the
-                # density the slicer is handed come from the same reading.
-                # Declared and loaded are kept apart: the slice below is
-                # told both, and its response says which one weighed the
-                # print.  (Routing is handled separately by
-                # _resolve_use_ams below — this only sets the material
-                # string.)
-                declared_material = material
-                loaded_material: str | None = None
-                if material is None:
-                    loaded_material = _loaded_material_for(printer_name, material)
-                    if loaded_material:
-                        material = loaded_material
-                        _logger.debug("Auto-detected material from AMS: %s", material)
 
                 # --- Pre-print validation gate ---
                 # Mesh inputs are pre-tested for printability (manifold,
@@ -4255,6 +4256,9 @@ class _SlicerToolsPlugin:
                             input_path,
                             material=material or None,
                             printer_id=effective_printer_id or None,
+                            # The layer this version was drawn for, when its
+                            # record names one.
+                            layer_height=kept.layer_height,
                         )
                     except Exception as exc:  # noqa: BLE001 -- the print stands without it, and says so
                         _logger.debug("Auto-adhesion analysis failed, proceeding without", exc_info=True)
@@ -4694,6 +4698,10 @@ class _SlicerToolsPlugin:
                 _attach_placement(resp, place_info)
                 if hardware_block:
                     resp["hardware"] = hardware_block
+                # Which filament this print was sliced for, when it was not
+                # the caller's own word or this version's record names another.
+                if made_of.sentence:
+                    resp[_recorded.REPLY_KEY] = made_of.block()
 
                 # A multicolor 3MF sliced into fewer filaments, as the slice
                 # said it, at the top of the reply: the print already started

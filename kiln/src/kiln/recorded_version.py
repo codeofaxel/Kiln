@@ -1,0 +1,217 @@
+"""What a kept version's own record says about its part.
+
+A design kept in this computer's library carries a recipe for every version:
+the filament it was saved with, the hardware it is shaped to take, the layer
+it was drawn for (:data:`kiln.design_recipe.PART_FACT_KEYS`).  A tool handed
+that version never has to ask for those again, and never falls back to a
+default while the record sits unread.  This is the one reader every such
+tool calls.
+
+* :func:`of_version` reads the record of the version named, or of the newest
+  version of the design named.  A version this computer does not keep reads
+  as one nobody has (``found`` is false and every fact is empty).  Never
+  raises, and reads nothing on Kiln's shared servers, where this computer's
+  library does not exist.
+* :func:`settle_material` decides which filament a tool works in: the
+  caller's word, else the spool a printer reports loaded, else the record,
+  else whatever the tool falls back to.  The answer says which it was
+  (:meth:`Settled.block`), so a person can correct it.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+STATED = "stated"
+LOADED = "loaded_spool"
+FROM_RECORD = "version_record"
+NOT_SAID = "not_said"
+
+#: The key a reply carries :meth:`Settled.block` under.
+REPLY_KEY = "material_used"
+
+
+@dataclass(frozen=True)
+class Recorded:
+    """One version's own record of its part."""
+
+    found: bool = False
+    material: str = ""
+    #: The hardware the part is shaped to take: ``{kind, size, count}`` each.
+    hardware: tuple[dict[str, Any], ...] = ()
+    layer_height: float | None = None
+    #: Whose record it is, as a sentence names it.
+    named: str = "This version"
+
+
+@dataclass(frozen=True)
+class Settled:
+    """The filament a tool worked in, and how Kiln knew."""
+
+    material: str | None
+    source: str
+    #: What is said beside the answer; empty when there is nothing to add.
+    sentence: str = ""
+
+    @property
+    def stated(self) -> str | None:
+        """The filament the caller named, or ``None`` when they named none."""
+        return self.material if self.source == STATED else None
+
+    def block(self) -> dict[str, Any]:
+        """The :data:`REPLY_KEY` block a reply carries."""
+        return {"material": self.material, "source": self.source, "sentence": self.sentence}
+
+
+def recipe_for_version(version_id: str) -> dict[str, Any] | None:
+    """The recipe this computer keeps for *version_id*, or ``None``."""
+    from kiln.history_vault import HistoryVault
+
+    vault = HistoryVault()
+    try:
+        row = vault.version(version_id)
+    finally:
+        vault.close()
+    recipe = row.get("recipe") if isinstance(row, dict) else None
+    return recipe if isinstance(recipe, dict) else None
+
+
+def head_recipe_for_design(design_id: str) -> dict[str, Any] | None:
+    """The recipe of the newest version this computer keeps for *design_id*."""
+    from kiln.history_vault import HistoryVault
+
+    vault = HistoryVault()
+    try:
+        return vault.current_recipe(design_id)
+    finally:
+        vault.close()
+
+
+def newest_recipe_for_goal(goal_id: str) -> dict[str, Any] | None:
+    """The recipe of the newest version this computer keeps for saved goal
+    *goal_id*."""
+    from kiln.history_vault import HistoryVault
+
+    vault = HistoryVault()
+    try:
+        return vault.newest_recipe_for_goal(goal_id)
+    finally:
+        vault.close()
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _hardware(items: Any) -> tuple[dict[str, Any], ...]:
+    out = []
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict) or not _text(item.get("kind")):
+            continue
+        try:
+            count = max(int(item.get("count") or 1), 1)
+        except (TypeError, ValueError):
+            count = 1
+        out.append({"kind": _text(item.get("kind")), "size": _text(item.get("size")), "count": count})
+    return tuple(out)
+
+
+def _layer(value: Any) -> float | None:
+    try:
+        layer = float(value)
+    except (TypeError, ValueError):
+        return None
+    return layer if 0 < layer < 5 else None
+
+
+def of_version(*, design_id: Any = None, version_id: Any = None) -> Recorded:
+    """The record of the version named, or of the newest version of the
+    design named.  Never raises."""
+    design_id, version_id = _text(design_id), _text(version_id)
+    if not design_id and not version_id:
+        return Recorded()
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        if is_hosted_multitenant():
+            return Recorded()
+        recipe = recipe_for_version(version_id) if version_id else head_recipe_for_design(design_id)
+    except Exception:  # noqa: BLE001 -- a library that cannot be read says nothing
+        logger.debug("recorded version: the record was not read", exc_info=True)
+        return Recorded()
+    return _read(recipe)
+
+
+def of_goal(goal_id: Any) -> Recorded:
+    """The record of the newest version this computer keeps for the saved
+    goal named: what the goal's part was last saved as.  Never raises."""
+    goal_id = _text(goal_id)
+    if not goal_id:
+        return Recorded()
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        if is_hosted_multitenant():
+            return Recorded()
+        recipe = newest_recipe_for_goal(goal_id)
+    except Exception:  # noqa: BLE001 -- a library that cannot be read says nothing
+        logger.debug("recorded version: the goal's newest version was not read", exc_info=True)
+        return Recorded()
+    return _read(recipe, named="The last version kept for this goal")
+
+
+def _read(recipe: Any, *, named: str = "This version") -> Recorded:
+    if not isinstance(recipe, dict):
+        return Recorded()
+    provenance = recipe.get("provenance") if isinstance(recipe.get("provenance"), dict) else {}
+    return Recorded(
+        found=True,
+        material=_text(recipe.get("material")) or _text(provenance.get("material")),
+        hardware=_hardware(provenance.get("designed_hardware")),
+        layer_height=_layer(provenance.get("layer_height")),
+        named=named,
+    )
+
+
+def say(reply: Any, made_of: "Settled") -> Any:
+    """*reply* with the :data:`REPLY_KEY` block, when there is something to
+    say and the reply is a mapping without one."""
+    if isinstance(reply, dict) and made_of.sentence and REPLY_KEY not in reply:
+        reply[REPLY_KEY] = made_of.block()
+    return reply
+
+
+def _same(a: str, b: str) -> bool:
+    return a.strip().casefold() == b.strip().casefold()
+
+
+def settle_material(stated: Any, recorded: Recorded, *, loaded: Any = None) -> Settled:
+    """The filament a tool works in: the caller's word, else the spool a
+    printer reports loaded (*loaded*, for a tool about to print), else the
+    version's record, else nothing (the tool's own fallback then applies,
+    and says so itself).  A record that names another filament than the one
+    used is said beside the answer."""
+    said, spool, kept = _text(stated), _text(loaded), recorded.material
+    saved_as = f" {recorded.named} was saved as {kept.upper()}." if kept else ""
+    if said:
+        differs = bool(kept) and not _same(said, kept)
+        return Settled(said, STATED, f"This used {said.upper()}, as you said.{saved_as}" if differs else "")
+    if spool:
+        differs = bool(kept) and not _same(spool, kept)
+        return Settled(spool, LOADED, (
+            f"No filament was named, so this used {spool.upper()}, the spool the printer reports loaded."
+            f"{saved_as}" if differs else ""))
+    if kept:
+        return Settled(kept, FROM_RECORD, (
+            f"No filament was named, so this used {kept.upper()}: {recorded.named.lower()} was saved as "
+            "that. Name another with `material` to change it."))
+    return Settled(None, NOT_SAID)
+
+
+__all__ = ["FROM_RECORD", "LOADED", "NOT_SAID", "REPLY_KEY", "Recorded", "STATED", "Settled",
+           "head_recipe_for_design", "newest_recipe_for_goal", "of_goal", "of_version", "recipe_for_version", "say",
+           "settle_material"]

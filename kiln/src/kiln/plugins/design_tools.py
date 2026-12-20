@@ -2021,11 +2021,15 @@ class _DesignToolsPlugin:
             if err := _srv._check_auth("generate"):
                 return err
 
+            from kiln import recorded_version as _recorded
             from kiln.parametric import tweak_and_compile
 
+            # Which filament the change is checked against: the one named,
+            # else what the goal's part was last saved as.
+            made_of = _recorded.settle_material(material, _recorded.of_goal(goal_id))
             try:
                 result = tweak_and_compile(
-                    scad_code, parameter_name, new_value, material=material,
+                    scad_code, parameter_name, new_value, material=made_of.material,
                 )
                 warnings = result.get("warnings", [])
                 suffix = f" with {len(warnings)} warnings" if warnings else ""
@@ -2055,6 +2059,7 @@ class _DesignToolsPlugin:
                 from kiln.front_door import join_goal
 
                 join_goal(goal_id, response, response.get("stl_path"))
+                _recorded.say(response, made_of)
                 try:
                     from kiln_pro.plugins.git_render_tools import (
                         attach_inspect_bundle,
