@@ -128,7 +128,10 @@ class TestStartPrint:
         assert "hand_back_printer" in message
         assert "KILN_SKIP_PREFLIGHT" not in message
 
-    def test_a_failed_check_keeps_todays_words(self, bench, monkeypatch):
+    def test_a_check_that_could_not_run_says_why_and_offers_no_bypass(self, bench, monkeypatch):
+        """A printer read that fails inside the check is answered in the
+        check's own words, never as an empty list of failed checks with the
+        bypass offered."""
         _, ender = bench(engaged=False)
 
         def _boom():
@@ -136,10 +139,11 @@ class TestStartPrint:
 
         monkeypatch.setattr(ender, "get_state", _boom)
         result = _start()
-        assert result["error"]["code"] == "PREFLIGHT_FAILED"
-        assert result["error"]["message"] == (
-            "Pre-flight checks failed\n\nTo bypass pre-flight checks (advanced users only), set KILN_SKIP_PREFLIGHT=1."
-        )
+        assert result["success"] is False
+        message = result["error"]["message"]
+        assert message.startswith("Kiln couldn't run the pre-print check"), message
+        assert "socket closed" in message
+        assert "KILN_SKIP_PREFLIGHT" not in message
 
     def test_skipping_preflight_still_refuses_the_second_machine(self, bench, monkeypatch, fired):
         bench()

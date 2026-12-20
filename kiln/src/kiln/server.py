@@ -11271,6 +11271,38 @@ def start_print(
                     start_door_gates_plate=True,
                 )
             )
+            if not pf.get("ready", False) and isinstance(pf.get("error"), dict):
+                # The check itself could not run (a printer that turned down
+                # Kiln's access code, a printer Kiln does not know): its own
+                # sentence and code, with nothing to bypass.
+                return pf
+            unreachable = next(
+                (c for c in pf.get("checks", []) if c.get("name") == "printer_connected" and not c.get("passed", False)),
+                None,
+            )
+            if not pf.get("ready", False) and unreachable is not None:
+                # A printer Kiln cannot reach: said the way every printer door
+                # says it, with the next step, and no list of checks whose
+                # fixes assume a printer that answers.
+                from kiln.printers.base import CAUSE_WRONG_ACCESS_CODE, diagnose_read_failure
+
+                said = str(unreachable.get("message") or "Printer is offline")
+                cause, remedy = unreachable.get("cause"), unreachable.get("remedy")
+                if not (cause and remedy):
+                    reading = diagnose_read_failure(said, **_unreachable_evidence(printer_name))
+                    cause, remedy = cause or reading.cause, remedy or reading.remedy
+                miss = _printer_reach.Miss(
+                    _printer_reach.REFUSED_ACCESS if cause == CAUSE_WRONG_ACCESS_CODE else _printer_reach.DID_NOT_ANSWER,
+                    cause,
+                    str(remedy or ""),
+                )
+                return _printer_reach.reply(
+                    PrinterError(said),
+                    miss,
+                    doing="start the print",
+                    printer=_reported_printer_name(printer_name),
+                    backend=getattr(adapter, "name", None),
+                )
             if not pf.get("ready", False):
                 # Build a detailed remediation message from individual checks
                 failed = [c for c in pf.get("checks", []) if not c.get("passed", False)]
@@ -14019,6 +14051,9 @@ def preflight_check(
                 "name": "printer_connected",
                 "passed": is_connected,
                 "message": "Printer is connected" if is_connected else "Printer is offline",
+                # Why it is not reachable and the next step, as the printer
+                # read said them, so a start door can say it in plain words.
+                **({"cause": state.cause, "remedy": state.remedy} if not is_connected else {}),
             }
         )
         if not is_connected:

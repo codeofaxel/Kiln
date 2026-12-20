@@ -186,6 +186,7 @@ def _doors(tmp_path: Path) -> dict[str, Any]:
         "upload_file_confirm": _confirm,
         "set_temperature": lambda: _tool(srv.set_temperature)(tool_temp=200, printer_name=_NAME),
         "preflight_check": lambda: _tool(srv.preflight_check)(printer_name=_NAME),
+        "start_print": lambda: _tool(srv.start_print)(file_name="gasket.gcode", printer_name=_NAME),
     }
 
 
@@ -196,7 +197,8 @@ def _assert_plain(message: str) -> None:
 
 class TestAPrinterThatDidNotAnswer:
     @pytest.mark.parametrize(
-        "door", ["printer_files", "upload_file", "upload_file_confirm", "set_temperature", "preflight_check"]
+        "door",
+        ["printer_files", "upload_file", "upload_file_confirm", "set_temperature", "preflight_check", "start_print"],
     )
     def test_every_door_names_the_printer_and_the_case(self, printer, tmp_path, door):
         printer.failure = _no_answer()
@@ -285,13 +287,37 @@ class TestAPrinterThatTurnedDownTheAccessCode:
         _assert_plain(answer["error"]["message"])
 
     @pytest.mark.parametrize(
-        "door", ["printer_files", "upload_file", "upload_file_confirm", "set_temperature", "preflight_check"]
+        "door",
+        ["printer_files", "upload_file", "upload_file_confirm", "set_temperature", "preflight_check", "start_print"],
     )
     def test_every_door_carries_the_code(self, printer, tmp_path, door):
         printer.failure = _refused()
         answer = _doors(tmp_path)[door]()
         assert answer["error"]["code"] == "PRINTER_REFUSED_ACCESS", (door, answer["error"])
         _assert_plain(answer["error"]["message"])
+
+
+class TestAPrinterThatReportsItselfUnreachable:
+    """A printer read that comes back saying the printer is unreachable,
+    rather than raising, is said at a start door the way every printer door
+    says it: the case and the next step, never a list of checks whose fixes
+    assume a printer that answers, and never the check bypass."""
+
+    @pytest.mark.parametrize("cause, code", [
+        (CAUSE_POWERED_OFF, "PRINTER_DID_NOT_ANSWER"),
+        (CAUSE_WRONG_ACCESS_CODE, "PRINTER_REFUSED_ACCESS"),
+    ])
+    def test_a_start_says_the_case_and_the_next_step(self, printer, monkeypatch, cause, code):
+        offline = PrinterState(connected=False, state=PrinterStatus.OFFLINE, cause=cause)
+        monkeypatch.setattr(printer, "get_state", lambda: offline)
+        answer = _tool(srv.start_print)(file_name="gasket.gcode", printer_name=_NAME)
+        assert answer["success"] is False
+        assert answer["error"]["code"] == code, answer["error"]
+        message = answer["error"]["message"]
+        assert message.startswith(f"Kiln couldn't start the print: {_NAME} "), message
+        assert "KILN_SKIP_PREFLIGHT" not in message and "()" not in message, message
+        assert "Failed checks" not in message, message
+        _assert_plain(message)
 
 
 class TestAPrinterSetUpWithoutItsKey:
