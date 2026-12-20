@@ -118,7 +118,7 @@
   "all_closed": true,
   "colours": 0,
   "export": "NIST test case FTC-07, AP203 geometry only, declared in inches",
-  "made_by": "a commercial CAD program (NIST removed which)",
+  "made_by": "a commercial CAD program (the file does not say which)",
   "min_z_mm": -111.353,
   "piece_count": 1,
   "pieces": [
@@ -149,7 +149,7 @@
   "all_closed": true,
   "colours": 0,
   "export": "NIST test case FTC-11, AP203 geometry only",
-  "made_by": "a commercial CAD program (NIST removed which)",
+  "made_by": "a commercial CAD program (the file does not say which)",
   "min_z_mm": -1.5,
   "piece_count": 1,
   "pieces": [

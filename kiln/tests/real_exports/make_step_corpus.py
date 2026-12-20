@@ -100,11 +100,11 @@ MADE_BY = {
     "enclosure_v1.step": ("Autodesk Fusion", "File > Export > STEP, revision 1"),
     "enclosure_v2.step": ("Autodesk Fusion", "File > Export > STEP, revision 2"),
     "nist_ftc_07.step": (
-        "a commercial CAD program (NIST removed which)",
+        "a commercial CAD program (the file does not say which)",
         "NIST test case FTC-07, AP203 geometry only, declared in inches",
     ),
     "nist_ftc_11.step": (
-        "a commercial CAD program (NIST removed which)",
+        "a commercial CAD program (the file does not say which)",
         "NIST test case FTC-11, AP203 geometry only",
     ),
 }
