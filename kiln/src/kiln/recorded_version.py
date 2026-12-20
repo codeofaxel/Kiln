@@ -12,6 +12,8 @@ tool calls.
   as one nobody has (``found`` is false and every fact is empty).  Never
   raises, and reads nothing on Kiln's shared servers, where this computer's
   library does not exist.
+  A version in several parts reads as naming no filament: one filament is
+  never claimed for all of its parts.
 * :func:`settle_material` decides which filament a tool works in: the
   caller's word, else the spool a printer reports loaded, else the record,
   else whatever the tool falls back to.  The answer says which it was
@@ -168,9 +170,13 @@ def _read(recipe: Any, *, named: str = "This version") -> Recorded:
     if not isinstance(recipe, dict):
         return Recorded()
     provenance = recipe.get("provenance") if isinstance(recipe.get("provenance"), dict) else {}
+    # A version in several parts names no one filament for all of them: each
+    # part may print in its own, so none is claimed here.
+    parts = recipe.get("parts")
+    several = isinstance(parts, list) and len(parts) > 1
     return Recorded(
         found=True,
-        material=_text(recipe.get("material")) or _text(provenance.get("material")),
+        material="" if several else _text(recipe.get("material")) or _text(provenance.get("material")),
         hardware=_hardware(provenance.get("designed_hardware")),
         layer_height=_layer(provenance.get("layer_height")),
         named=named,

@@ -81,6 +81,25 @@ def test_a_goals_part_is_read_from_the_newest_version_kept_for_it(library):
     assert not recorded.of_goal("a-goal-with-no-version").found
 
 
+def test_a_version_in_several_parts_names_no_one_filament(library):
+    """Each part may print in its own filament, so the version's is never
+    claimed for all of them; its hardware is still read."""
+    library("v1", material="petg", goal=GOAL, designed_hardware=[{"kind": "magnet", "size": "6x3", "count": 2}])
+    from kiln.history_vault import HistoryVault
+
+    vault = HistoryVault()
+    try:
+        recipe = vault.version("v1")["recipe"]
+        recipe["parts"] = [{"name": "base"}, {"name": "lid"}]
+        vault._put_version("bracket", {"version_id": "v1", "created_at": 1.0}, recipe)
+        vault._conn.commit()
+    finally:
+        vault.close()
+    for kept in (recorded.of_version(version_id="v1"), recorded.of_goal(GOAL)):
+        assert kept.found and kept.material == "" and len(kept.hardware) == 1
+        assert recorded.settle_material(None, kept).source == recorded.NOT_SAID
+
+
 def test_nothing_is_read_on_kilns_shared_servers(library, monkeypatch):
     library("v1", material="petg", goal=GOAL)
     monkeypatch.setenv("KILN_HOSTED_MULTITENANT", "1")
