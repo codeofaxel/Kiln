@@ -77,6 +77,11 @@ def _normalize_host(host: str) -> str:
     return text.rstrip("/")
 
 
+#: The registry's name for whichever printer is active.  A saved printer that
+#: is the active one is registered under its own name AND under this one.
+ACTIVE_ALIAS = "default"
+
+
 def machine_fingerprint(adapter: PrinterAdapter) -> str:
     """Return a stable identity for the physical machine behind *adapter*.
 
@@ -87,16 +92,23 @@ def machine_fingerprint(adapter: PrinterAdapter) -> str:
     twice, and corrupts the tier cap's arithmetic — a single-printer free
     user has "used" two of one allowed slot.
 
-    Serial wins when the backend reports one (Bambu): it survives a DHCP
-    lease change.  Otherwise the normalized address identifies the box.
-    An adapter that exposes neither is unidentifiable, so it falls back to
-    its own object identity — distinct by definition, never merged with
-    another machine on a guess.
+    Serial wins when the backend reports one as text (Bambu): it survives a
+    DHCP lease change.  Only text counts as a serial: an attribute holding
+    a connection object is never read, because its printed form changes
+    with every connection.  Otherwise the normalized address identifies the
+    box (a USB printer's address is its port).  An adapter that exposes
+    neither is unidentifiable, so it falls back to its own object identity —
+    distinct by definition, never merged with another machine on a guess.
     """
     family = str(getattr(adapter, "name", "") or type(adapter).__name__).lower()
-    serial = str(
-        getattr(adapter, "serial", None) or getattr(adapter, "_serial", None) or ""
-    ).strip()
+    serial = next(
+        (
+            value.strip()
+            for value in (getattr(adapter, "serial", None), getattr(adapter, "_serial", None))
+            if isinstance(value, str) and value.strip()
+        ),
+        "",
+    )
     if serial:
         return f"{family}:serial:{serial.lower()}"
     host = _normalize_host(
@@ -105,6 +117,41 @@ def machine_fingerprint(adapter: PrinterAdapter) -> str:
     if host:
         return f"{family}:host:{host}"
     return f"{family}:object:{id(adapter):x}"
+
+
+def saved_machine_key(printer_type: str, address: str) -> str:
+    """The machine a printer's settings point at: its type and its address
+    (a USB printer's port), the address compared as :func:`machine_fingerprint`
+    compares it.  Empty when there is no address.
+
+    The doors that put a saved printer in the registry ask this before they
+    open one, so a machine already open in this process is used again rather
+    than opened a second time.
+    """
+    kind = str(printer_type or "").strip().lower()
+    try:
+        from kiln.cli.config import _normalize_printer_type
+
+        kind = _normalize_printer_type(kind)
+    except Exception:  # noqa: BLE001 -- the type as given
+        pass
+    where = _normalize_host(address)
+    return f"{kind}:{where}" if kind and where else ""
+
+
+#: Attribute a door puts on an adapter it opened from settings: the
+#: :func:`saved_machine_key` of those settings.
+MACHINE_KEY_ATTR = "_kiln_machine_key"
+
+
+def mark_machine_key(adapter: Any, key: str) -> None:
+    """Record on *adapter* the machine its settings point at.  Never raises."""
+    if not key:
+        return
+    try:
+        setattr(adapter, MACHINE_KEY_ATTR, key)
+    except Exception:  # noqa: BLE001 -- an adapter that takes no attributes is found by name only
+        logger.debug("machine key not recorded on %r", adapter, exc_info=True)
 
 
 def stable_machine_fingerprint(adapter: PrinterAdapter) -> str | None:
@@ -124,6 +171,12 @@ def stable_machine_fingerprint(adapter: PrinterAdapter) -> str | None:
     if not fp or ":object:" in fp:
         return None
     return fp
+
+
+def same_machine(a: PrinterAdapter, b: PrinterAdapter) -> bool:
+    """Whether two adapters drive one identified machine (never on a guess)."""
+    first = stable_machine_fingerprint(a)
+    return first is not None and first == stable_machine_fingerprint(b)
 
 
 def _disconnect_adapter(adapter: PrinterAdapter, name: str = "") -> None:
@@ -295,6 +348,15 @@ class PrinterRegistry:
     ) -> None:
         """Add or replace a printer in the registry.
 
+        One machine is one live adapter, however many names it has:
+
+        * replacing a name's adapter with another for the same machine
+          replaces it under every name that held it;
+        * an adapter is disconnected only once no name holds it;
+        * the adapter answers to the name a person chose: registering it
+          under :data:`ACTIVE_ALIAS` never renames an adapter that one of
+          their names already holds.
+
         :param name: Unique human-readable name for this printer.
         :param adapter: A fully-configured :class:`PrinterAdapter` instance.
         :param site: Physical site/location name (e.g. ``"Building A"``).
@@ -305,7 +367,14 @@ class PrinterRegistry:
             old_adapter = self._printers.get(name)
             if old_adapter is adapter:
                 old_adapter = None  # Same object, no disconnect needed.
+            following = (
+                [other for other, held in self._printers.items() if held is old_adapter and other != name]
+                if old_adapter is not None and same_machine(old_adapter, adapter)
+                else []
+            )
             self._printers[name] = adapter
+            for other in following:
+                self._printers[other] = adapter
             self._metadata[name] = PrinterMetadata(
                 site=site,
                 tags=dict(tags) if tags else {},
@@ -317,21 +386,37 @@ class PrinterRegistry:
             # table, the cancel intent — otherwise has only ``adapter.name``,
             # which is the backend family and so identical for two printers of
             # one brand.  This is the only place both names are in scope.
-            name_printer_for_outcomes(adapter, name)
+            name_printer_for_outcomes(adapter, self._person_name_locked(adapter, name))
             # A registered printer is one a door will start prints on, so
             # its starts must carry a sign-off — see kiln.print_signoff.
             require_signoff(adapter)
             logger.info("Registered printer %r (%s) at site %r", name, adapter.name, site)
+            if old_adapter is not None and any(held is old_adapter for held in self._printers.values()):
+                old_adapter = None  # Still in use under another name.
         # Disconnect outside the lock to avoid holding it during I/O
         # (MQTT disconnect can block waiting for thread join).
         if old_adapter is not None:
             _disconnect_adapter(old_adapter, name)
 
+    def _person_name_locked(self, adapter: PrinterAdapter, name: str) -> str:
+        """The name *adapter* answers to once registered as *name*: *name*,
+        unless that is :data:`ACTIVE_ALIAS` and the adapter has a name its
+        owner gave it (registered here, or given by the door that opened
+        it).  Caller holds ``_lock``."""
+        if name != ACTIVE_ALIAS:
+            return name
+        chosen = sorted(other for other, held in self._printers.items() if held is adapter and other != ACTIVE_ALIAS)
+        if chosen:
+            return chosen[0]
+        given = getattr(adapter, "_kiln_registered_name", None)
+        return given if isinstance(given, str) and given and given != ACTIVE_ALIAS else name
+
     def unregister(self, name: str) -> None:
         """Remove a printer from the registry.
 
-        Disconnects the adapter before removing it so MQTT/websocket
-        threads are cleanly stopped.
+        Disconnects the adapter once no other name holds it, so MQTT and
+        websocket threads are cleanly stopped and a machine still
+        registered under another name keeps its connection.
 
         Raises:
             PrinterNotFoundError: If *name* is not registered.
@@ -342,8 +427,13 @@ class PrinterRegistry:
             adapter = self._printers.pop(name)
             self._metadata.pop(name, None)
             logger.info("Unregistered printer %r", name)
+            still_held = any(held is adapter for held in self._printers.values())
+            if still_held:
+                # It answers to a name it still has.
+                name_printer_for_outcomes(adapter, self._person_name_locked(adapter, ACTIVE_ALIAS))
         # Disconnect outside the lock to avoid holding it during I/O.
-        _disconnect_adapter(adapter, name)
+        if not still_held:
+            _disconnect_adapter(adapter, name)
 
     def rename(self, old_name: str, new_name: str) -> None:
         """Move a registered printer to *new_name*: the same live adapter,
@@ -664,13 +754,20 @@ class PrinterRegistry:
 
         return self._query_printers_parallel(printers, _query, _error)
 
+    def _one_per_machine(self) -> dict[str, PrinterAdapter]:
+        """``{name: adapter}`` with one name per machine, the one
+        :meth:`list_machines` gives (the name its owner chose)."""
+        canonical = set(self.list_machines())
+        return {n: a for n, a in self.list_all().items() if n in canonical}
+
     def get_idle_printers(self) -> list[str]:
         """Return names of printers that are currently idle and ready.
 
         Useful for job scheduling -- find a printer that can accept work.
+        One name per machine, so a printer with two names is offered once.
         Queries are executed in parallel for speed.
         """
-        printers = self.list_all()
+        printers = self._one_per_machine()
 
         def _query(name: str, adapter: PrinterAdapter) -> tuple[str, bool]:
             state = adapter.get_state()
@@ -683,11 +780,11 @@ class PrinterRegistry:
         return sorted(name for name, is_idle in results if is_idle)
 
     def get_printers_by_status(self, status: PrinterStatus) -> list[str]:
-        """Return names of printers in the given state.
+        """Return names of printers in the given state, one name per machine.
 
         Queries are executed in parallel for speed.
         """
-        printers = self.list_all()
+        printers = self._one_per_machine()
 
         def _query(name: str, adapter: PrinterAdapter) -> tuple[str, bool]:
             state = adapter.get_state()

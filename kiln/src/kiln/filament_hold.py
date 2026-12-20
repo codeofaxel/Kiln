@@ -101,7 +101,11 @@ def hold_for_filament(adapter: Any, *, printer_name: str = "") -> dict[str, Any]
             if seen is None or seen[0] != _key(activity):
                 seen = (_key(activity), now)
                 _first_seen[printer_name] = seen
-        name = printer_name or "The printer"
+        # The sentence names the printer as its owner does, never the
+        # ``default`` alias the registry also knows it by.
+        from kiln.registry import ACTIVE_ALIAS
+
+        name = printer_name if printer_name and printer_name.strip().lower() != ACTIVE_ALIAS else "The printer"
         if person and now - seen[1] >= STUCK_S:
             with _lock:
                 _first_seen.pop(printer_name, None)

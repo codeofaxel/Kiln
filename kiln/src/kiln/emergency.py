@@ -116,6 +116,14 @@ _FDM_EMERGENCY_ACTIONS: list[str] = [
     "steppers_disabled",
 ]
 
+#: What a stop of every printer says when it reached none: nothing was
+#: stopped, so it is never a success.  Every door that stops every printer
+#: says this sentence.
+NO_PRINTER_STOPPED = (
+    "Kiln reached no printer, so nothing was stopped. If a printer is moving or heating, stop it at the "
+    "machine now, with its own screen or its power switch."
+)
+
 
 # ---------------------------------------------------------------------------
 # Enums
@@ -260,6 +268,40 @@ def _engagement_refusal() -> type[BaseException]:
             pass
 
         return _Never
+
+
+def _declined_stop_words(exc: BaseException, printer_id: str) -> str:
+    """What a stop Kiln declined to send says: that Kiln did not stop the
+    machine, the rule's own reason, and the machine's own controls."""
+    reason = _plain_words.said(exc).rstrip(".")
+    verdict = getattr(exc, "verdict", None)
+    suggestions = verdict.get("suggestions") if isinstance(verdict, dict) else None
+    controls = next((str(s).strip() for s in suggestions or () if str(s).strip()), "")
+    if not controls:
+        controls = f"Stop {_person_name(printer_id)} at the machine now, with its own screen or its power switch."
+    return f"Not stopped by Kiln: {reason}. {controls}"
+
+
+def _one_name_per_machine(registry: Any, names: set[str]) -> set[str]:
+    """*names* with every registered name of one machine folded into the
+    name its owner chose (``default`` beside a saved name is the same
+    printer), so a stop of every printer stops each machine once."""
+    canonical: dict[str, str] = {}
+    try:
+        for machine in registry.list_machines():
+            for alias in registry.aliases_of(machine):
+                canonical[alias] = machine
+    except Exception:  # noqa: BLE001 -- unsure: every name is stopped, as named
+        return set(names)
+    return {canonical.get(name, name) for name in names}
+
+
+def _person_name(printer_id: str) -> str:
+    """The name a person gave *printer_id*'s machine, never the ``default``
+    alias; "the printer" when it has no other."""
+    from kiln.registry import ACTIVE_ALIAS
+
+    return next((n for n in _machine_names(printer_id) if n.strip().lower() != ACTIVE_ALIAS), "the printer")
 
 
 class EmergencyCoordinator:
@@ -519,7 +561,7 @@ class EmergencyCoordinator:
                 timestamp=now,
                 actions_taken=[],
                 gcode_sent=[],
-                error=f"Not stopped by Kiln: {_plain_words.said(exc)}.",
+                error=_declined_stop_words(exc, printer_id),
             )
             with self._lock:
                 self._stop_history.append(record)
@@ -528,7 +570,12 @@ class EmergencyCoordinator:
             # Even if G-code delivery fails, we still record the stop
             # and mark the printer as stopped — the physical state is
             # indeterminate and must be treated as halted.
-            error = f"G-code delivery failed: {_plain_words.said(exc)}"
+            error = (
+                f"G-code delivery failed: {_plain_words.said(exc).rstrip('.')}. Kiln could not confirm "
+                f"{_person_name(printer_id)} stopped: stop it at the machine now, with its own screen or its "
+                "power switch. "
+                "Kiln will start nothing on it until the stop is cleared."
+            )
             actions = list(_FDM_EMERGENCY_ACTIONS)
             logger.error(
                 "Failed to deliver emergency G-code to %s: %s",
@@ -544,7 +591,7 @@ class EmergencyCoordinator:
         with self._lock:
             unconfirmed = self._unconfirmed_stops.pop(printer_id, None)
         if unconfirmed is not None:
-            error = unconfirmed if error is None else f"{error}. {unconfirmed}"
+            error = unconfirmed if error is None else f"{error.rstrip('.')}. {unconfirmed}"
 
         # Belt-and-suspenders: an emergency also darkens this printer's AMS
         # dryer(s), scope-matched to the printer stop.  Best-effort and never
@@ -608,8 +655,8 @@ class EmergencyCoordinator:
 
         "Known printers" includes any printer that has registered
         interlocks, has been previously stopped, or is present in the
-        printer registry.  If no printers are known, returns an empty
-        list.
+        printer registry, each machine once under the name its owner
+        chose.  If no printers are known, returns an empty list.
 
         :param reason: Why the stop was triggered.
         :param source: Human/agent/system source label for audit context.
@@ -630,9 +677,10 @@ class EmergencyCoordinator:
             for key in self._interlocks:
                 printer_ids.add(key[0])
 
-        printer_ids.update(_printer_registry().list_names())
+        registry = _printer_registry()
+        printer_ids.update(registry.list_names())
 
-        ordered = sorted(printer_ids)
+        ordered = sorted(_one_name_per_machine(registry, printer_ids))
         if not ordered:
             return []
         # Every printer at once.  Each worker runs in its own copy of the
@@ -985,7 +1033,13 @@ class EmergencyCoordinator:
 
         :returns: Tuple of (gcode_sent, actions_taken).
         :raises RuntimeError: If the printer is not found in the registry.
+        :raises kiln.printers.base.PrinterEngagementError: When Kiln declines
+            to command this machine (the one-printer rule): nothing was sent,
+            no other command is tried, and no print on it is marked cancelled.
         :raises kiln.printers.base.PrinterError: If all delivery methods fail.
+
+        Pinned through this function itself by
+        ``tests/test_every_declined_stop_stays_unlatched.py``.
         """
         # Lazy imports — the registry may not be initialized yet at
         # module load time.
@@ -1002,6 +1056,21 @@ class EmergencyCoordinator:
         unconfirmed: str | None = None
         try:
             result = adapter.emergency_stop()
+        except _engagement_refusal():
+            # Declined before anything went to the printer: the machine is
+            # still running, so nothing more is sent to it and its print is
+            # not marked cancelled.
+            raise
+        except Exception as exc:
+            # Noted AFTER the halt is dispatched, never before it.
+            note_cancel_requested(adapter)
+            logger.warning(
+                "Hardware emergency_stop() raised for %s: %s — falling back to G-code",
+                printer_id,
+                exc,
+            )
+        else:
+            note_cancel_requested(adapter)
             if result.success:
                 logger.info(
                     "Hardware emergency_stop() succeeded for %s",
@@ -1019,16 +1088,6 @@ class EmergencyCoordinator:
             unconfirmed = str(getattr(result, "message", "") or "") or (
                 "The printer did not confirm the emergency stop."
             )
-        except Exception as exc:
-            logger.warning(
-                "Hardware emergency_stop() raised for %s: %s — falling back to G-code",
-                printer_id,
-                exc,
-            )
-        finally:
-            # Noted AFTER the halt is dispatched, never before it, and in
-            # ``finally`` so the G-code fallback below is noted too.
-            note_cancel_requested(adapter)
 
         # Fallback: send G-code commands individually so partial
         # delivery still disables heaters even if a later command fails.
@@ -1052,7 +1111,7 @@ class EmergencyCoordinator:
 
         if last_error is not None:
             raise PrinterError(
-                f"Partial G-code delivery failure for {printer_id}",
+                "Kiln could not send every emergency stop command to the printer",
                 cause=last_error,
             )
 

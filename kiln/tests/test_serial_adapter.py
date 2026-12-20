@@ -906,17 +906,23 @@ class TestEmergencyStop:
         assert adapter._current_file is None
         assert adapter._connected is False
 
-    def test_emergency_stop_succeeds_even_on_read_error(self):
-        """M112 is fire-and-forget; even serial errors don't prevent success."""
+    def test_a_stop_that_could_not_be_written_did_not_go_out(self):
+        """M112 is written without reading an answer, so a failure from the
+        send is a stop that did not go out: it raises, never answers success,
+        and the print it would have stopped keeps its file."""
         mock_ser = _make_mock_serial()
         adapter = _build_adapter(mock_ser)
+        adapter._current_file = "BENCHY.GCO"
 
         with patch.object(
             adapter, "_send_command",
-            side_effect=PrinterError("read fail"),
-        ):
-            result = adapter.emergency_stop()
-            assert result.success is True
+            side_effect=PrinterError("write fail"),
+        ), pytest.raises(PrinterError) as raised:
+            adapter.emergency_stop()
+
+        assert raised.value.code == "EMERGENCY_STOP_NOT_SENT"
+        assert "could not send the emergency stop" in str(raised.value)
+        assert adapter._current_file == "BENCHY.GCO"
 
 
 # ---------------------------------------------------------------------------

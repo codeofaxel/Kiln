@@ -53,6 +53,7 @@ UNGATED_METHODS: dict[str, str] = {
     "enable_push_monitoring": "Kiln's own connection",
     "disable_push_monitoring": "Kiln's own connection",
     "wrap_gcode_as_3mf": "a file on this computer; the color it asks the machine for is gated",
+    "name_on_printer": "a name Kiln kept when it sent a file; no machine is asked",
     # Only through gated methods.
     "async_start_print": "calls start_print",
     "get_status": "calls get_state and get_job",

@@ -1851,6 +1851,15 @@ def _get_adapter() -> PrinterAdapter:
             if _PRINTER_HOST:
                 return _get_adapter()
         raise RuntimeError(NO_PRINTER_CONFIGURED)
+    # The machine this process already opened -- under its saved name, or
+    # by another door -- is the one to use: one machine, one connection.
+    live = _live_adapter_for(_default_machine_key())
+    if live is not None:
+        from kiln.print_signoff import require_signoff
+
+        _adapter = live
+        require_signoff(_adapter)
+        return _adapter
     if printer_type == "octoprint":
         if not api_key:
             raise PrinterSetupIncomplete(
@@ -1911,13 +1920,7 @@ def _get_adapter() -> PrinterAdapter:
     elif printer_type == "prusalink":
         _adapter = PrusaLinkAdapter(host=host, api_key=api_key or None)
     elif printer_type == "usb":
-        active_name, active_entry = _active_config_printer()
-        # A USB port answers one reader at a time, so the printer this
-        # process already opened under its saved name is the one to use.
-        if active_name:
-            with contextlib.suppress(Exception):
-                return _get_registry().get(active_name)
-        port, baudrate = _usb_port_and_baudrate(active_entry, host)
+        port, baudrate = _usb_port_and_baudrate(_active_config_printer()[1], host)
         if not port:
             raise PrinterSetupIncomplete("USB port", backend="usb", setting="the saved printer's port (KILN_PRINTER_PORT)")
         _adapter = SerialPrinterAdapter(port=port, baudrate=baudrate)
@@ -1929,8 +1932,15 @@ def _get_adapter() -> PrinterAdapter:
 
     # The declared model and the user-supplied camera, through the same
     # helpers every other adapter builder uses.
-    from kiln.printers.base import apply_external_camera
+    from kiln.printers.base import apply_external_camera, name_printer_for_outcomes
+    from kiln.registry import mark_machine_key
 
+    mark_machine_key(_adapter, _default_machine_key())
+    # Opened from a saved printer: it answers to the name its owner gave it,
+    # registered or not.
+    saved_name, saved_entry = _active_config_printer()
+    if saved_name and _saved_entry_machine_key(saved_entry) == _default_machine_key():
+        name_printer_for_outcomes(_adapter, saved_name)
     apply_declared_model(_adapter, {"printer_model": _PRINTER_MODEL})
 
     apply_external_camera(
@@ -2562,6 +2572,81 @@ def _usb_port_and_baudrate(entry: dict[str, Any], host: str) -> tuple[str, int]:
     return port, baudrate
 
 
+def _saved_entry_machine_key(entry: dict[str, Any]) -> str:
+    """The machine a saved printer's entry points at
+    (:func:`kiln.registry.saved_machine_key`): a USB printer's port, else its
+    host.  Empty for an entry with neither."""
+    from kiln.registry import saved_machine_key
+
+    host = str(entry.get("host") or "").strip()
+    printer_type = _normalize_printer_type(
+        str(entry.get("type") or entry.get("printer_type") or "").strip().lower()
+    )
+    if printer_type == "usb":
+        host = _usb_port_and_baudrate(entry, host)[0]
+    return saved_machine_key(printer_type, host)
+
+
+def _default_machine_key() -> str:
+    """The machine the default printer's settings point at, read the way
+    :func:`_get_adapter` reads them to open it.  Empty with no printer set."""
+    from kiln.registry import saved_machine_key
+
+    host = _PRINTER_HOST
+    if not host:
+        return ""
+    if _PRINTER_TYPE == "usb":
+        host = _usb_port_and_baudrate(_active_config_printer()[1], host)[0]
+    return saved_machine_key(_PRINTER_TYPE, host)
+
+
+def _live_adapter_for(key: str) -> PrinterAdapter | None:
+    """The adapter this process already has open for the machine *key*
+    names, or ``None``.
+
+    Found by the machine its settings pointed at when a door opened it, or
+    by the saved printer it is registered under.  :func:`_get_adapter` and
+    :func:`_saved_printer_adapter` ask this before they open a printer: a
+    USB port answers one reader at a time, and two connections to one
+    printer are two answers to every question.
+    """
+    if not key:
+        return None
+    from kiln.registry import MACHINE_KEY_ATTR
+
+    try:
+        registered = _get_registry().list_all()
+    except Exception:  # noqa: BLE001 -- no registry yet: only the default can be open
+        registered = {}
+    for adapter in ([_adapter] if _adapter is not None else []) + list(registered.values()):
+        if getattr(adapter, MACHINE_KEY_ATTR, None) == key:
+            return adapter
+    for name, entry in _read_config_printers().items():
+        if name in registered and _saved_entry_machine_key(entry) == key:
+            return registered[name]
+    return None
+
+
+def _saved_printer_adapter(name: str, entry: dict[str, Any]) -> PrinterAdapter:
+    """The live adapter for the saved printer *name*: the one this process
+    already has open for that machine, else a new one.
+
+    Every door that puts a saved printer in the registry asks here, never
+    the builder: one machine is one connection, whichever door reaches it
+    first (a call naming no printer, a call naming it, the startup step).
+    The default printer is opened by :func:`_get_adapter`, so the default
+    printer and its saved name are one adapter.  Pinned by
+    ``tests/test_one_printer_one_connection.py``.
+    """
+    key = _saved_entry_machine_key(entry)
+    live = _live_adapter_for(key)
+    if live is not None:
+        return live
+    if key and key == _default_machine_key() and _adapter is None:
+        return _get_adapter()
+    return _build_adapter_from_config_entry(name, entry)
+
+
 def _read_config_printers() -> dict[str, dict[str, Any]]:
     """Return ``{name: entry}`` for every printer in ``~/.kiln/config.yaml``.
 
@@ -2587,10 +2672,12 @@ def _build_adapter_from_config_entry(name: str, entry: dict[str, Any]) -> Printe
 
     Pure factory — reads only from *entry* and a small set of optional
     environment variables for fields the YAML doesn't model (serial
-    port path, mainboard id).  Does not mutate module globals.  Use
-    this when you need an adapter for a *named* config entry other
-    than the env-resolved default; ``_get_adapter()`` continues to
-    own the env/YAML-resolved default path.
+    port path, mainboard id).  Does not mutate module globals.  Every
+    call opens a new connection, so a door that puts a saved printer in
+    the registry calls :func:`_saved_printer_adapter`, which uses the one
+    this process already has open; ``_get_adapter()`` continues to own
+    the env/YAML-resolved default path.  The adapter carries the machine
+    its entry points at (:func:`kiln.registry.mark_machine_key`).
 
     Raises ``RuntimeError`` when the entry is missing required fields
     or requests an unsupported printer type, so the caller can emit
@@ -2657,7 +2744,9 @@ def _build_adapter_from_config_entry(name: str, entry: dict[str, Any]) -> Printe
         )
 
     from kiln.printers.base import apply_external_camera
+    from kiln.registry import mark_machine_key
 
+    mark_machine_key(adapter, _saved_entry_machine_key(entry))
     apply_declared_model(adapter, entry)
     apply_external_camera(adapter, entry)
 
@@ -2707,9 +2796,7 @@ def _resolve_adapter(printer_name: str | None = None) -> PrinterAdapter:
         adapter = _get_adapter()
     elif printer_name in config_printers:
         try:
-            adapter = _build_adapter_from_config_entry(
-                printer_name, config_printers[printer_name],
-            )
+            adapter = _saved_printer_adapter(printer_name, config_printers[printer_name])
         except Exception as exc:
             logger.warning(
                 "Failed to build adapter for config-listed printer %r: %s",
@@ -12094,8 +12181,11 @@ def emergency_stop(
     stop command was delivered, not that anything was observed.  ``success``
     is False for any printer whose stop failed or could not be confirmed;
     when stopping all printers, ``not_confirmed_stopped`` lists each one with
-    the reason.  Tell the user to stop those at the machine; calling this tool
-    again for them is safe.
+    the reason, and a stop that reached no printer stopped nothing and answers
+    ``NO_PRINTER_REACHED``.  Tell the user to stop those at the machine;
+    calling this tool again for them is safe.  A stop Kiln declines because
+    it is working with another printer sent nothing: its record says so and
+    names the machine's own controls, and it is not latched.
 
     Use only in genuine safety emergencies (thermal runaway, collision,
     spaghetti failure threatening the hotend, etc.).
@@ -12130,7 +12220,7 @@ def emergency_stop(
     ):
         return conf
     try:
-        from kiln.emergency import EmergencyReason, get_emergency_coordinator
+        from kiln.emergency import NO_PRINTER_STOPPED, EmergencyReason, get_emergency_coordinator
 
         try:
             reason_enum = EmergencyReason(str(reason or "user_request").strip().lower())
@@ -12156,6 +12246,15 @@ def emergency_stop(
             results = coord.emergency_stop_all(reason=reason_enum, source=source, note=note)
             _audit("emergency_stop", "executed for ALL printers")
             records = [r.to_dict() for r in results]
+            if not records:
+                # Nothing was stopped, so this is never a success: a caller
+                # told "success" has no reason to walk to the machine.
+                return _error_dict(
+                    NO_PRINTER_STOPPED,
+                    code="NO_PRINTER_REACHED",
+                    retryable=False,
+                    extra={"emergency_stop": [], "not_confirmed_stopped": []},
+                )
             not_confirmed = [
                 {"printer_name": row.get("printer_id"), "error": row.get("error")}
                 for row in records
@@ -14627,6 +14726,12 @@ def preflight_check(
 
         # -- Remote file check (optional) ----------------------------------
         if remote_file is not None:
+            # A file Kiln sent under a name the printer chose (a USB card's
+            # short name) is looked for under that name.
+            with contextlib.suppress(Exception):
+                kept_as = adapter.name_on_printer(remote_file)
+                if isinstance(kept_as, str) and kept_as:
+                    remote_file = kept_as
             try:
                 printer_files = adapter.list_files()
                 remote_lower = remote_file.lower()
@@ -16187,10 +16292,25 @@ def register_printer(
         # object not managed by the registry.  The registry's own
         # register() handles disconnecting its old adapter.
         global _adapter  # noqa: PLW0603
+        from kiln.registry import mark_machine_key, same_machine, saved_machine_key
+
+        registry = _get_registry()
+        mark_machine_key(adapter, saved_machine_key(printer_type, host))
         old_default = _adapter
+        old_default_registered = old_default is not None and any(
+            old_default is held for held in registry.list_all().values()
+        )
         _adapter = adapter  # Update immediately so tools use the new one.
 
-        _get_registry().register(name, adapter)
+        # Set up again for the machine the default printer already drives:
+        # every name the old adapter held moves to this one, so the machine
+        # keeps one connection (the registry closes the old one once no
+        # name holds it).  The given name goes last: it is what the printer
+        # answers to.
+        if old_default is not None and old_default is not adapter and same_machine(old_default, adapter):
+            for alias in sorted(n for n, held in registry.list_all().items() if held is old_default and n != name):
+                registry.register(alias, adapter)
+        registry.register(name, adapter)
         if saved_outcome is not None:
             # The config file now answers for this name.
             _SESSION_PRINTERS.pop(name, None)
@@ -16205,9 +16325,10 @@ def register_printer(
                 camera_stream_url=live_camera[1],
             )
 
-        # If the boot-time adapter was a different object (not in the
-        # registry), disconnect it to stop orphaned MQTT threads.
-        if old_default is not None and old_default is not adapter:
+        # If the boot-time adapter was a different object never in the
+        # registry, disconnect it to stop orphaned MQTT threads.  One the
+        # registry held is the registry's to close.
+        if old_default is not None and old_default is not adapter and not old_default_registered:
             in_registry = any(old_default is a for a in _get_registry().list_all().values())
             if not in_registry:
                 _disc = getattr(old_default, "disconnect", None)
@@ -24246,7 +24367,10 @@ def register_configured_printers() -> None:
     every directory-style read (the fleet view, and the list of printers a
     bridge tells Kiln's servers this computer has), which then says "no
     printers" on a computer that has one until some tool happens to run.
-    Idempotent: a printer already registered is left as it is.
+    Idempotent: a printer already registered is left as it is.  Each
+    machine is opened once, in whatever order the doors reach it: the
+    default printer and its saved name are one adapter, which answers to
+    the saved name (``tests/test_one_printer_one_connection.py``).
     """
     # Auto-register printers so the scheduler can dispatch jobs, fleet
     # queries work, and tools that accept a printer_name argument can
@@ -24283,8 +24407,9 @@ def register_configured_printers() -> None:
         if _name in _registry:
             continue
         try:
-            _adapter = _build_adapter_from_config_entry(_name, _entry)
-            _registry.register(_name, _adapter)
+            # The default printer's own saved name gets the adapter "default"
+            # already holds: one machine, one connection, the person's name.
+            _registry.register(_name, _saved_printer_adapter(_name, _entry))
             logger.info("Auto-registered printer %r from ~/.kiln/config.yaml", _name)
         except Exception as _exc:  # noqa: BLE001 — surface but don't crash
             logger.warning(
