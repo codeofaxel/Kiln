@@ -4054,6 +4054,13 @@ class PrinterAdapter(ABC):
             return own
         return str(getattr(self, "_safety_profile_id", "") or "").strip()
 
+    def name_on_printer(self, file_name: str) -> str:
+        """The name the printer keeps *file_name* under, for a file Kiln sent
+        it.  Most printers keep the name a file was sent with; one that
+        stores it under a name of its own (a USB printer's card) answers that
+        name for the local file's name or path.  Asks the machine nothing."""
+        return file_name
+
     def motion_facts(self) -> Any:
         """The catalog's motion block for the declared model, or ``None``."""
         declared = self.declared_printer_model()

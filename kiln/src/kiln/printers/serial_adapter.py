@@ -99,6 +99,9 @@ _FILE_OPENED_RE = re.compile(r"file opened:\s*(?P<name>\S+)\s+size:\s*(?P<size>\
 _CARD_WRITE_HAZARD_RE = re.compile(r"M2[89](?![0-9])|M110|^N", re.IGNORECASE | re.ASCII)
 #: Marlin's answer when a card write has ended.
 _WRITE_ENDED_MARK = "done saving"
+#: Seconds Kiln reads on after that answer for the ``ok`` newer Marlin sends
+#: after it, so the ``ok`` is never taken as the answer to the next command.
+_SAVED_OK_GRACE_S: float = 1.0
 
 
 def card_file_name(file_name: str) -> str:
@@ -224,6 +227,13 @@ class SerialPrinterAdapter(PrinterAdapter):
     def name(self) -> str:  # noqa: D401
         """Human-readable identifier for this adapter."""
         return self._printer_name
+
+    @property
+    def host(self) -> str:
+        """Where this printer is plugged in: its serial port.  The machine's
+        identity is read from it (:func:`kiln.registry.machine_fingerprint`),
+        so it is the same for every connection to that port."""
+        return self._port
 
     @property
     def capabilities(self) -> PrinterCapabilities:
@@ -701,8 +711,8 @@ class SerialPrinterAdapter(PrinterAdapter):
 
         No file line is sent until the printer says it is writing to the card
         (one not writing runs each line live).  Lines go numbered, one at a
-        time; ``M20`` must then list the file at the size sent.
-        """
+        time; ``M20`` must then list the file at the size sent (``M23``'s size
+        when the list gives none; a size given nowhere keeps the file, said)."""
         abs_path = os.path.abspath(file_path)
         if not os.path.isfile(abs_path):
             raise FileNotFoundError(f"Local file not found: {abs_path}")
@@ -748,7 +758,7 @@ class SerialPrinterAdapter(PrinterAdapter):
                 ) from exc
             elapsed = time.monotonic() - started
             self._close_card_file_locked(filename)
-            self._verify_on_card_locked(filename, commands)
+            size_checked = self._verify_on_card_locked(filename, commands)
 
         logger.info(
             "Wrote %d lines to the card as %s in %.1f s (%.0f lines/s)",
@@ -765,8 +775,30 @@ class SerialPrinterAdapter(PrinterAdapter):
         return UploadResult(
             success=True,
             file_name=filename,
-            message=f"Uploaded {fence(filename)} to the printer's card and checked it arrived whole.",
+            message=(
+                f"Uploaded {fence(filename)} to the printer's card and checked it arrived whole."
+                if size_checked
+                else (
+                    f"Uploaded {fence(filename)} to the printer's card. It is in the card's list of files, but "
+                    "this printer does not say how big its files are, so Kiln could not check that all of it "
+                    "arrived."
+                )
+            ),
         )
+
+    def name_on_printer(self, file_name: str) -> str:
+        """The card name a file this session uploaded is kept under, for the
+        local file's name or path; any other name as given (a card name is
+        its own name on the card)."""
+        given = str(file_name or "")
+        card_names = getattr(self, "_card_names", {})
+        if given.upper() in {name.upper() for name in card_names}:
+            return given
+        wanted = os.path.basename(given)
+        for card_name, local in card_names.items():
+            if given == local or (wanted and wanted == os.path.basename(local)):
+                return card_name
+        return given
 
     def _card_name_for(self, abs_path: str) -> str:
         """The card name for *abs_path*: :func:`card_file_name`, made distinct
@@ -783,12 +815,15 @@ class SerialPrinterAdapter(PrinterAdapter):
                 return candidate
         return name
 
-    def _exchange_locked(self, line: str, timeout: float) -> tuple[list[str], bool]:
+    def _exchange_locked(
+        self, line: str, timeout: float, *, done_mark: str = "", grace_s: float = 0.0,
+    ) -> tuple[list[str], bool]:
         """Send one line and read the answer up to the printer's ``ok``.
 
-        Returns the lines read and whether ``ok`` came; never raises for what
-        the printer says (errors and resend requests are in the lines).
-        """
+        Returns the lines and whether it answered: an ``ok``, or a line holding
+        *done_mark*, after which the read goes on *grace_s* seconds so a
+        trailing ``ok`` is not taken as the next command's answer.  Never
+        raises for what the printer says (errors and resends are in the lines)."""
         assert self._serial is not None
         try:
             self._serial.write((line.strip() + "\n").encode("utf-8"))
@@ -801,6 +836,7 @@ class SerialPrinterAdapter(PrinterAdapter):
             ) from exc
         lines: list[str] = []
         deadline = time.monotonic() + timeout
+        done = False
         while time.monotonic() < deadline:
             try:
                 raw = self._serial.readline()
@@ -820,11 +856,28 @@ class SerialPrinterAdapter(PrinterAdapter):
             lines.append(text)
             if lower.startswith("ok"):
                 return lines, True
-        return lines, False
+            if done_mark and not done and done_mark in lower:
+                done = True
+                deadline = min(deadline, time.monotonic() + grace_s)
+        return lines, done
+
+    def _end_card_write_locked(self) -> tuple[list[str], bool]:
+        """Send ``M29`` and read its answer: ``(lines, answered)``.
+
+        Marlin 1.1 and newer answer ``Done saving file.`` and then ``ok``;
+        Marlin 1.0 answers ``Done saving file.`` alone.  Either is an answer.
+        """
+        return self._exchange_locked(
+            "M29", self._timeout, done_mark=_WRITE_ENDED_MARK, grace_s=_SAVED_OK_GRACE_S,
+        )
 
     def _open_card_file_locked(self, filename: str) -> None:
         """Reset line numbering and ask the printer to open *filename* for
-        writing; raise unless it says it is writing to that file."""
+        writing; raise unless it says it is writing to that file.  Every raise
+        closes the file first (the line saying it writes may be lost, and a
+        printer left writing stores every later command; ``M29`` is ignored by
+        one not writing) and says the printer takes commands only if it
+        answered that ``M29``."""
         assert self._serial is not None
         with contextlib.suppress(Exception):
             self._serial.reset_input_buffer()
@@ -833,16 +886,21 @@ class SerialPrinterAdapter(PrinterAdapter):
         reply = "\n".join(lines)
         if "writing to file" in reply.lower():
             return
-        if not answered:
-            # The answer never came: the file may be open, so close it.
-            # M29 is ignored by a printer that is not writing.
-            with contextlib.suppress(PrinterError):
-                self._exchange_locked("M29", self._timeout)
-        if "open failed" in reply.lower():
+        closed = self._close_after_failed_open_locked(filename)
+        takes_commands = " The printer still takes commands." if closed is not None else ""
+        if closed == "was_writing":
+            message = (
+                f"The printer's answer that it was saving {fence(filename)} did not reach Kiln, so Kiln closed "
+                "the file and sent none of it; nothing was printed. The printer still takes commands. Another "
+                "program connected to this printer's USB port can take its answers: try the upload again, and "
+                "if this happens again, close the other program."
+            )
+            code = "CARD_ANSWER_LOST"
+        elif "open failed" in reply.lower():
             message = (
                 f"The printer could not create {fence(filename)} on its card, so Kiln sent none of the file and "
-                "nothing was printed. The printer still takes commands. Check that the card is not full or "
-                "locked, then try the upload again."
+                f"nothing was printed.{takes_commands} Check that the card is not full or locked, then try the "
+                "upload again."
             )
             code = "CARD_FILE_NOT_OPENED"
         elif not answered:
@@ -855,11 +913,33 @@ class SerialPrinterAdapter(PrinterAdapter):
         else:
             message = (
                 "The printer did not start saving the file to its card, so Kiln sent none of the file and "
-                "nothing was printed. The printer still takes commands. Check that a card is in the "
-                "printer and shows on its screen, then try the upload again."
+                f"nothing was printed.{takes_commands} Check that a card is in the printer and shows on its "
+                "screen, then try the upload again."
             )
             code = "CARD_NOT_WRITING"
+        if closed is None:
+            message += (
+                " If the printer's screen shows it saving a file, turn the printer off and on again before "
+                "using it."
+            )
         raise PrinterError(message, code=code, detail=_card_command("M28", filename) + ": " + reply[:300])
+
+    def _close_after_failed_open_locked(self, filename: str) -> str | None:
+        """Send ``M29`` after an ``M28`` that did not say it was writing.
+
+        ``"was_writing"`` when the printer says it closed a file (the empty
+        file it made is removed), ``"not_writing"`` when it answered
+        otherwise, ``None`` when it did not answer.
+        """
+        try:
+            lines, answered = self._end_card_write_locked()
+        except PrinterError:
+            return None
+        if any(_WRITE_ENDED_MARK in text.lower() for text in lines):
+            with contextlib.suppress(PrinterError):
+                self._exchange_locked(_card_command("M30", filename), self._timeout)
+            return "was_writing"
+        return "not_writing" if answered else None
 
     def _stream_to_card_locked(self, commands: list[str]) -> None:
         """Send *commands* numbered and checksummed, one at a time, honoring
@@ -908,7 +988,7 @@ class SerialPrinterAdapter(PrinterAdapter):
 
     def _close_card_file_locked(self, filename: str) -> None:
         """Close the card file with ``M29`` and reset the line numbering."""
-        lines, answered = self._exchange_locked("M29", self._timeout)
+        lines, answered = self._end_card_write_locked()
         with contextlib.suppress(PrinterError):
             self._exchange_locked("M110 N0", self._timeout)
         if not answered:
@@ -926,26 +1006,33 @@ class SerialPrinterAdapter(PrinterAdapter):
         answered_all = True
         for step in steps:
             try:
-                _lines, answered = self._exchange_locked(step, self._timeout)
+                if step == "M29":
+                    _lines, answered = self._end_card_write_locked()
+                else:
+                    _lines, answered = self._exchange_locked(step, self._timeout)
             except PrinterError:
                 answered = False
             answered_all = answered_all and answered
         return answered_all
 
-    def _verify_on_card_locked(self, filename: str, commands: list[str]) -> None:
-        """Require *filename* in the card's listing, holding what was sent.
-
-        Marlin stores each line as sent with its ending; the size must lie
-        between the lines with one-byte endings and with two-byte endings.
-        """
+    def _verify_on_card_locked(self, filename: str, commands: list[str]) -> bool:
+        """Require *filename* in the card's listing, sized between its lines
+        with one-byte and with two-byte endings (a listing with no sizes,
+        Marlin 1.0, is checked against ``M23``'s size).  Returns whether the
+        size was checked: a size reported nowhere never removes the file, only
+        a size known to be wrong does."""
         least = sum(len(text.encode("utf-8")) + 1 for text in commands)
         most = least + len(commands)
         lines, answered = self._exchange_locked("M20", 15.0)
         files = {f.name.upper(): f for f in self._parse_file_list("\n".join(lines))}
         stored = files.get(filename.upper())
         size = stored.size_bytes if stored is not None else None
+        if stored is not None and size is None:
+            size = self._size_when_opened_locked(filename)
+            if size is None:
+                return False
         if stored is not None and size is not None and least <= size <= most:
-            return
+            return True
         if stored is None:
             reason = "the card's list of files does not show it"
         elif not size:
@@ -965,6 +1052,17 @@ class SerialPrinterAdapter(PrinterAdapter):
             ),
         )
 
+    def _size_when_opened_locked(self, filename: str) -> int | None:
+        """The size the printer reports for *filename* when it opens it
+        (``M23`` answers ``File opened: NAME Size: N``), or ``None`` when it
+        reports none.  Opening a file selects it and starts nothing."""
+        try:
+            lines, _answered = self._exchange_locked(_card_command("M23", filename), self._timeout)
+        except PrinterError:
+            return None
+        opened = _FILE_OPENED_RE.search("\n".join(lines))
+        return int(opened.group("size")) if opened is not None else None
+
     # ------------------------------------------------------------------
     # PrinterAdapter -- file deletion
     # ------------------------------------------------------------------
@@ -983,12 +1081,11 @@ class SerialPrinterAdapter(PrinterAdapter):
     # ------------------------------------------------------------------
 
     def _start_print_impl(self, file_name: str, **_kwargs: Any) -> PrintResult:
-        """Begin printing a file from the card.
-
-        ``M24`` is sent only after the printer's answer to ``M23`` says the
+        """Begin printing a file from the card, a local file by its card name
+        (:meth:`name_on_printer`).  ``M24`` is sent only after ``M23`` says the
         file opened with a size above zero; a file that did not open, or an
-        empty one, is refused and nothing starts.
-        """
+        empty one, is refused and nothing starts."""
+        file_name = self.name_on_printer(file_name)
         reply = self._send_command(_card_command("M23", file_name))
         opened = _FILE_OPENED_RE.search(reply)
         if opened is None or "open failed" in reply.lower():
@@ -1130,28 +1227,29 @@ class SerialPrinterAdapter(PrinterAdapter):
         )
 
     def emergency_stop(self) -> PrintResult:
-        """Perform an immediate emergency stop."""
-        m112_sent = False
+        """Perform an immediate emergency stop: ``M112``, written without
+        waiting for an answer.  A port that could not be opened or written to
+        raises :class:`PrinterError` (``EMERGENCY_STOP_NOT_SENT``): that stop
+        did not go out, and nothing about the print is changed."""
         try:
             self._send_command("M112", wait_for_ok=False)
-            m112_sent = True
         except PrinterError as exc:
-            if "failed to send" in str(exc).lower():
-                logger.error("Emergency stop: M112 write failed: %s", exc)
-            else:
-                # Write succeeded but read failed (expected -- printer halts).
-                m112_sent = True
+            # Nothing is read back, so a failure here is a write that did not happen.
+            self._connected = False
+            raise PrinterError(
+                "Kiln could not send the emergency stop to the printer over USB. Stop it at the machine now, "
+                "with its own screen or its power switch.",
+                cause=exc,
+                code="EMERGENCY_STOP_NOT_SENT",
+                detail=_plain_words.detail_of(exc),
+            ) from exc
 
         self._current_file = None
         self._paused = False
         self._connected = False
         return PrintResult(
-            success=m112_sent,
-            message=(
-                "Emergency stop triggered (M112 sent). Printer will need to be reset."
-                if m112_sent
-                else "Emergency stop failed: could not deliver M112 to printer."
-            ),
+            success=True,
+            message="Emergency stop triggered (M112 sent). Printer will need to be reset.",
         )
 
     # ------------------------------------------------------------------

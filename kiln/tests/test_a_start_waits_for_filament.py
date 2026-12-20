@@ -288,3 +288,16 @@ class TestAPrinterThatNeverReportsIt:
 
         assert filament_hold.hold_for_filament(printer, printer_name=NAME) is None
         assert reads == []
+
+
+class TestTheNameTheHoldSays:
+    def test_a_printer_known_only_by_the_default_alias_is_called_the_printer(self, clock: _Clock) -> None:
+        printer = _Printer(_moving())
+        printer._kiln_registered_name = "default"
+        print_signoff.grant("start_print", FILE, "default", source=print_signoff.SOURCE_ELICITED)
+
+        result = printer.start_print(FILE)
+
+        assert not result.success and printer.sent == 0
+        assert result.message.startswith("The printer is still loading filament from slot A2")
+        assert "default" not in result.message

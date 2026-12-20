@@ -1643,7 +1643,11 @@ class _LearningToolsPlugin:
 
                 # Cross-reference availability from registry
                 try:
-                    idle = set(_registry.get_idle_printers())
+                    # Any name of an idle machine is available, the alias included.
+                    idle = set()
+                    for idle_name in _registry.get_idle_printers():
+                        aliases = _registry.aliases_of(idle_name)
+                        idle.update(aliases if isinstance(aliases, list) and aliases else [idle_name])
                 except Exception as exc:
                     _logger.debug("Failed to get idle printers for ranking: %s", exc)
                     idle = set()

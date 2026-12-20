@@ -871,8 +871,15 @@ def _reach_saved_printers(wanted: dict[str, str | None]) -> None:
     through, the way the server registers them.  *wanted* maps each name to
     register to the saved printer it is (``None``: the active one).  A name
     already registered is left as it is; a printer that cannot be built from
-    its saved settings is left out, and the stop says it was not reached."""
-    from kiln.registry import get_printer_registry
+    its saved settings is left out, and the stop says it was not reached.
+    Each machine is opened once: two names for one printer (the active one
+    and ``default``) share one connection."""
+    from kiln.registry import (
+        MACHINE_KEY_ATTR,
+        get_printer_registry,
+        mark_machine_key,
+        saved_machine_key,
+    )
 
     registry = get_printer_registry()
     for name, saved in wanted.items():
@@ -880,8 +887,19 @@ def _reach_saved_printers(wanted: dict[str, str | None]) -> None:
             continue
         try:
             cfg = load_printer_config(saved)
-            if validate_printer_config(cfg)[0]:
-                registry.register(name, _door_adapter(cfg, name))
+            if not validate_printer_config(cfg)[0]:
+                continue
+            ptype = _normalize_printer_type(str(cfg.get("type") or "octoprint"))
+            address = str(cfg.get("port") or cfg.get("host") or "") if ptype == "usb" else str(cfg.get("host") or "")
+            key = saved_machine_key(ptype, address)
+            adapter = next(
+                (held for held in registry.list_all().values() if key and getattr(held, MACHINE_KEY_ATTR, None) == key),
+                None,
+            )
+            if adapter is None:
+                adapter = _door_adapter(cfg, name)
+                mark_machine_key(adapter, key)
+            registry.register(name, adapter)
         except Exception:  # noqa: BLE001 -- the stop reports the printer it could not reach
             logger.debug("saved printer %r not put in reach of the stop", name, exc_info=True)
 
@@ -4249,24 +4267,42 @@ def resume(ctx: click.Context, json_mode: bool, force: bool, hardware_confirmed:
 # ---------------------------------------------------------------------------
 
 
-def _say_the_stop(data: dict[str, Any], missed: list[str], json_mode: bool) -> None:
+def _say_the_stop(
+    data: dict[str, Any], missed: list[str], json_mode: bool, *, held: set[str] | None = None,
+) -> None:
     """Say how an emergency stop went: success only when every printer it
     was aimed at confirmed it, the records either way.  A stop that did not
-    reach a printer exits 1 and tells the person to stop it at the machine."""
+    reach a printer exits 1 and tells the person to stop it at the machine.
+    Only a printer in *held* (its stop latched) is said to be held; a stop
+    Kiln declined sent nothing, holds nothing, and is said in its record's
+    own words."""
     if not missed:
         click.echo(format_response("success", data=data, json_mode=json_mode))
         return
     from kiln.registry import printer_names
 
-    names = ", ".join(next((n for n in printer_names(m) if n != "default"), m) for m in missed)
-    error = {
-        "code": "EMERGENCY_STOP_NOT_CONFIRMED",
-        "message": (
+    def _name(printer: str) -> str:
+        return next((n for n in printer_names(printer) if n != "default"), "the printer")
+
+    held_names = [m for m in missed if held is None or m in held]
+    sentences: list[str] = []
+    if held_names:
+        names = ", ".join(_name(m) for m in held_names)
+        sentences.append(
             f"Kiln could not confirm the emergency stop reached {names}. Kiln will start nothing on "
-            f"{'it' if len(missed) == 1 else 'them'} until the stop is cleared. If a printer is still "
-            "moving or heating, switch it off at its power switch."
-        ),
-    }
+            f"{'it' if len(held_names) == 1 else 'them'} until the stop is cleared."
+        )
+    records = data.get("results") or ([data["emergency_stop"]] if data.get("emergency_stop") else [])
+    for missed_name in missed:
+        if missed_name in held_names:
+            continue
+        said = next(
+            (str(r.get("error") or "") for r in records if r.get("printer_id") == missed_name and r.get("error")),
+            "",
+        )
+        sentences.append(said or f"Kiln did not stop {_name(missed_name)}.")
+    sentences.append("If a printer is still moving or heating, switch it off at its power switch.")
+    error = {"code": "EMERGENCY_STOP_NOT_CONFIRMED", "message": " ".join(sentences)}
     click.echo(format_response("error", data=data, error=error, json_mode=json_mode))
     sys.exit(1)
 
@@ -4304,7 +4340,7 @@ def emergency_stop_cmd(
         sys.exit(1)
 
     try:
-        from kiln.emergency import EmergencyReason, get_emergency_coordinator
+        from kiln.emergency import NO_PRINTER_STOPPED, EmergencyReason, get_emergency_coordinator
 
         try:
             reason_enum = EmergencyReason(str(reason or "user_request").strip().lower())
@@ -4332,15 +4368,29 @@ def emergency_stop_cmd(
                 "count": len(records),
                 "results": [r.to_dict() for r in records],
             }
+            if not records:
+                click.echo(
+                    format_response(
+                        "error",
+                        data=payload,
+                        error={"code": "NO_PRINTER_REACHED", "message": NO_PRINTER_STOPPED},
+                        json_mode=json_mode,
+                    )
+                )
+                sys.exit(1)
             missed = [r.printer_id for r in records if not r.success]
-            _say_the_stop(payload, missed, json_mode)
+            _say_the_stop(payload, missed, json_mode, held={m for m in missed if coord.is_stopped(m)})
             return
 
         target = _resolve_emergency_printer_name(ctx, printer_name)
         _reach_saved_printers({target: (printer_name or "").strip() or (ctx.obj or {}).get("printer") or None})
         record = coord.emergency_stop(target, reason=reason_enum, source=source, note=note)
+        missed = [] if record.success else [record.printer_id]
         _say_the_stop(
-            {"printer": target, "emergency_stop": record.to_dict()}, [] if record.success else [target], json_mode,
+            {"printer": target, "emergency_stop": record.to_dict()},
+            missed,
+            json_mode,
+            held={m for m in missed if coord.is_stopped(m)},
         )
     except Exception as exc:
         click.echo(

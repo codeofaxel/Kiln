@@ -902,18 +902,17 @@ def _device_platform() -> str:
 # ---------------------------------------------------------------------------
 
 
-#: The registry's name for whichever printer is active (``kiln.registry``).
-_ACTIVE_ALIAS = "default"
-
-
 def _alias_beside_a_saved_name(registry: Any, name: str) -> bool:
-    """True when *name* is the active-printer alias AND the same machine is
-    also registered under a name its owner saved.  Asked of the registry
+    """True when *name* is the active-printer alias
+    (:data:`kiln.registry.ACTIVE_ALIAS`) AND the same machine is also
+    registered under a name its owner saved.  Asked of the registry
     (``aliases_of``), so two different printers are never merged by name."""
-    if name.strip().lower() != _ACTIVE_ALIAS:
+    from kiln.registry import ACTIVE_ALIAS
+
+    if name.strip().lower() != ACTIVE_ALIAS:
         return False
     try:
-        others = [n for n in registry.aliases_of(name) if str(n).strip().lower() != _ACTIVE_ALIAS]
+        others = [n for n in registry.aliases_of(name) if str(n).strip().lower() != ACTIVE_ALIAS]
     except Exception:  # noqa: BLE001 -- unsure: keep the name, routing still works
         return False
     return bool(others)
