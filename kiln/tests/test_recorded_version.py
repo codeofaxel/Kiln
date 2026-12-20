@@ -133,6 +133,8 @@ def test_with_none_named_the_loaded_spool_then_the_record_is_used_and_said(libra
     assert "`material`" in from_record.sentence
     nothing = recorded.settle_material(None, recorded.Recorded())
     assert (nothing.material, nothing.source, nothing.sentence) == (None, recorded.NOT_SAID, "")
+    assumed = recorded.settle_material(None, recorded.Recorded(), fallback="PLA")
+    assert (assumed.material, assumed.source) == ("PLA", recorded.ASSUMED) and "assumed PLA" in assumed.sentence
 
 
 def test_the_reply_carries_the_block_only_when_there_is_something_to_say(library):
@@ -221,4 +223,7 @@ def test_the_design_to_print_pipeline_uses_the_goals_filament_and_says_so(librar
         assert named[recorded.REPLY_KEY]["sentence"] == (
             "This used ABS, as you said. The last version kept for this goal was saved as PETG.")
         plain = signed_off.design_to_gcode_pipeline("a shelf bracket")
-        assert handed[-1] == "PLA" and recorded.REPLY_KEY not in plain
+        assert handed[-1] == "PLA" and plain[recorded.REPLY_KEY]["source"] == "assumed"
+        assert plain[recorded.REPLY_KEY]["sentence"] == (
+            "No filament was named and none is on record, so this assumed PLA. "
+            "Name one with `material` to change it.")

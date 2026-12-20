@@ -958,7 +958,8 @@ class _GenerationAIToolsPlugin:
                             )
 
                     gate = gate_for_print(
-                        result.local_path, printer_id=printer_id or "", material=named.material or "PLA",
+                        result.local_path, printer_id=printer_id or "",
+                        material=_recorded.settle_material(material, kept, fallback="PLA").material,
                     )
                     if gate.reason:
                         err_resp = _srv._error_dict(
@@ -1321,8 +1322,8 @@ class _GenerationAIToolsPlugin:
             # last saved as, else PLA.
             from kiln import recorded_version as _recorded
 
-            made_of = _recorded.settle_material(material, _recorded.of_goal(goal_id))
-            material = made_of.material or "PLA"
+            made_of = _recorded.settle_material(material, _recorded.of_goal(goal_id), fallback="PLA")
+            material = made_of.material
             try:
                 # Step 1: Generate from template.  With a preview attached
                 # that tool answers [Image, payload]; the payload is read here.

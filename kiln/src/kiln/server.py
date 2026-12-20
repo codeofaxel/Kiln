@@ -20903,8 +20903,8 @@ def design_to_gcode_pipeline(
     # saved as, else PLA.
     from kiln import recorded_version as _recorded
 
-    made_of = _recorded.settle_material(material, _recorded.of_goal(goal_id))
-    material = made_of.material or "PLA"
+    made_of = _recorded.settle_material(material, _recorded.of_goal(goal_id), fallback="PLA")
+    material = made_of.material
     try:
         from kiln.design_reasoning import design_to_gcode
 

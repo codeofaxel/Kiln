@@ -16,7 +16,7 @@ tool calls.
   never claimed for all of its parts.
 * :func:`settle_material` decides which filament a tool works in: the
   caller's word, else the spool a printer reports loaded, else the record,
-  else whatever the tool falls back to.  The answer says which it was
+  else a fallback the tool names, said to be assumed.  The answer says which it was
   (:meth:`Settled.block`), so a person can correct it.
 """
 
@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 STATED = "stated"
 LOADED = "loaded_spool"
 FROM_RECORD = "version_record"
+ASSUMED = "assumed"
 NOT_SAID = "not_said"
 
 #: The key a reply carries :meth:`Settled.block` under.
@@ -195,12 +196,12 @@ def _same(a: str, b: str) -> bool:
     return a.strip().casefold() == b.strip().casefold()
 
 
-def settle_material(stated: Any, recorded: Recorded, *, loaded: Any = None) -> Settled:
+def settle_material(stated: Any, recorded: Recorded, *, loaded: Any = None, fallback: Any = None) -> Settled:
     """The filament a tool works in: the caller's word, else the spool a
     printer reports loaded (*loaded*, for a tool about to print), else the
-    version's record, else nothing (the tool's own fallback then applies,
-    and says so itself).  A record that names another filament than the one
-    used is said beside the answer."""
+    version's record, else *fallback*, said to be assumed, else nothing.  A
+    record that names another filament than the one used is said beside the
+    answer."""
     said, spool, kept = _text(stated), _text(loaded), recorded.material
     saved_as = f" {recorded.named} was saved as {kept.upper()}." if kept else ""
     if said:
@@ -215,9 +216,14 @@ def settle_material(stated: Any, recorded: Recorded, *, loaded: Any = None) -> S
         return Settled(kept, FROM_RECORD, (
             f"No filament was named, so this used {kept.upper()}: {recorded.named.lower()} was saved as "
             "that. Name another with `material` to change it."))
+    assumed = _text(fallback)
+    if assumed:
+        return Settled(assumed, ASSUMED, (
+            f"No filament was named and none is on record, so this assumed {assumed.upper()}. "
+            "Name one with `material` to change it."))
     return Settled(None, NOT_SAID)
 
 
-__all__ = ["FROM_RECORD", "LOADED", "NOT_SAID", "REPLY_KEY", "Recorded", "STATED", "Settled",
+__all__ = ["ASSUMED", "FROM_RECORD", "LOADED", "NOT_SAID", "REPLY_KEY", "Recorded", "STATED", "Settled",
            "head_recipe_for_design", "newest_recipe_for_goal", "of_goal", "of_version", "recipe_for_version", "say",
            "settle_material"]

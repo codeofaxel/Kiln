@@ -102,8 +102,8 @@ def _plan_fill(
     # else PLA (kiln.recorded_version).  The reply says which.
     from kiln import recorded_version as _recorded
 
-    made_of = _recorded.settle_material(material, _recorded.of_version(version_id=version))
-    material = made_of.material or "pla"
+    made_of = _recorded.settle_material(material, _recorded.of_version(version_id=version), fallback="pla")
+    material = made_of.material
     # No file type to match: each printer's plate is sliced for that printer
     # when its turn comes.
     candidates = collect_routing_candidates(
