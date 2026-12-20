@@ -185,9 +185,8 @@ def account_row(row: dict[str, Any], sync_id: str) -> dict[str, Any]:
     """*row* as it goes to the account: the named fields, nothing else."""
     from kiln.outbound_guard import machine_code, spool_code
     from kiln.outcome_note import NOTE_BY, clean_note
-    from kiln.print_evidence import wire_firmware
-
     from kiln.print_consent import as_start_event_id
+    from kiln.print_evidence import wire_firmware
 
     out: dict[str, Any] = {
         "source_job_id": sync_id,

@@ -226,7 +226,7 @@ def _read(recipe: Any, *, named: str = "This version") -> Recorded:
     )
 
 
-def say(reply: Any, made_of: "Settled") -> Any:
+def say(reply: Any, made_of: Settled) -> Any:
     """*reply* with the :data:`REPLY_KEY` block, when there is something to
     say and the reply is a mapping without one."""
     if isinstance(reply, dict) and made_of.sentence and REPLY_KEY not in reply:

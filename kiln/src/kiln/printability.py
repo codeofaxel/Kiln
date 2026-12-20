@@ -6899,9 +6899,7 @@ def _estimate_adhesion_force(
     # Model-confidence band: the verdict is marked definitive or
     # approximate, and a geometry-guard upgrade is always marked
     # approximate.
-    if geometry_extreme:
-        model_confidence = "approximate"
-    elif on_the_plate in (MAY, LIKELY) or stands is None or not stands.checked:
+    if geometry_extreme or on_the_plate in (MAY, LIKELY) or stands is None or not stands.checked:
         model_confidence = "approximate"
     elif deciding_ratio > 10.0 or deciding_ratio < 0.5:
         model_confidence = "high"

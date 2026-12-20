@@ -503,9 +503,9 @@ def pieces_printing_said(pieces: list[Any], printing: list[dict[str, Any]] | Non
     opening = f"It comes apart into {n} pieces, printed one at a time"
     if not printing or len(printing) != n:
         return f"It comes apart into {n} pieces, and how each one lies on the plate decides its supports."
-    needing = [f"the {_names(m, k)} ({e['why']})" for k, (m, e) in enumerate(zip(members, printing))
+    needing = [f"the {_names(m, k)} ({e['why']})" for k, (m, e) in enumerate(zip(members, printing, strict=True))
                if e.get("needs_supports") is True]
-    unread = [f"the {_names(m, k)}" for k, (m, e) in enumerate(zip(members, printing))
+    unread = [f"the {_names(m, k)}" for k, (m, e) in enumerate(zip(members, printing, strict=True))
               if e.get("needs_supports") is None]
     fine = n - len(needing) - len(unread)
     if not needing and not unread:

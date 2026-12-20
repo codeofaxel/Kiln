@@ -412,8 +412,8 @@ def connected_app() -> str:
     long after (:data:`_SHELL_WORD_S`).  A server shared by many accounts
     names none."""
     try:
-        from kiln.runtime_env import is_hosted_multitenant
         from kiln import surface
+        from kiln.runtime_env import is_hosted_multitenant
 
         if is_hosted_multitenant():
             return ""
