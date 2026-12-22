@@ -108,12 +108,14 @@ def _m900(gcode: str) -> list[str]:
     return re.findall(r"^(?:M900 K|SET_PRESSURE_ADVANCE ADVANCE=)([0-9.]+)", Path(gcode).read_text(errors="ignore"), re.M)
 
 
-def _reslice(tmp_path: Path, binary: str, overrides: dict, *, printer_id: str | None = "prusa_mk4", out: str = "out") -> dict:
+def _reslice(
+    tmp_path: Path, binary: str, overrides: dict, *, printer_id: str | None = "prusa_mk4", out: str = "out", material: str = "PLA",
+) -> dict:
     from kiln import server
     from tests import _real_exports as rx
 
     args = {
-        "input_path": _cube(tmp_path / f"{out}_cube.stl"), "material": "PLA",
+        "input_path": _cube(tmp_path / f"{out}_cube.stl"), "material": material,
         "output_dir": str(tmp_path / out), "slicer_path": binary, "overrides": overrides,
     }
     if printer_id:
@@ -672,6 +674,48 @@ def test_at_orcaslicer_a_plate_temperature_the_file_carries_differently_is_said_
     assert carried is not None and carried != "130"
     assert reply["overrides_not_applied"]["hot_plate_temp"] == f"The produced file carries {carried} for hot_plate_temp, not 130."
     assert "has no" not in reply["overrides_not_applied"]["hot_plate_temp"]
+
+
+@pytest.mark.parametrize("slicer", ["orcaslicer", "bambustudio"])
+def test_a_bed_temperature_is_read_off_the_plate_the_file_is_for(tmp_path, slicer) -> None:
+    """These slicers write a bed temperature for each plate, and the print is
+    made at the one for the plate the file names.  A stated bed temperature
+    is compared with that one: a plate the filament's maker rules out carries
+    0 and says nothing about the print."""
+    from kiln.slicer_receipt import overrides_in_file
+
+    plates = {
+        "cool_plate_temp": "0", "cool_plate_temp_initial_layer": "0",
+        "textured_plate_temp": "95,95", "textured_plate_temp_initial_layer": "100,100",
+    }
+    stated = {"bed_temperature": "95", "first_layer_bed_temperature": "100"}
+    produced = _gcode_file(tmp_path, {**plates, "curr_bed_type": "Textured PEI Plate"})
+    assert overrides_in_file(stated, produced, slicer) == (stated, {})
+    assert overrides_in_file({"bed_temperature": "70"}, produced, slicer) == (
+        {}, {"bed_temperature": "The produced file carries 95 for bed_temperature, not 70."},
+    )
+    for_the_cool = _gcode_file(tmp_path, {**plates, "curr_bed_type": "Cool Plate"})
+    assert overrides_in_file({"bed_temperature": "95"}, for_the_cool, slicer) == (
+        {}, {"bed_temperature": "The produced file carries 0 for bed_temperature, not 95."},
+    )
+    # A plate's own setting is still read under its own name.
+    assert overrides_in_file({"cool_plate_temp": "0"}, produced, slicer) == ({"cool_plate_temp": "0"}, {})
+
+
+@pytest.mark.parametrize("binary", [
+    pytest.param(_ORCASLICER, marks=needs_orcaslicer, id="orcaslicer"),
+    pytest.param(_BAMBUSTUDIO, marks=needs_bambustudio, id="bambustudio"),
+])
+def test_a_stated_bed_temperature_the_print_is_made_at_is_said_applied(tmp_path, generic_profile, binary) -> None:
+    """A filament its maker keeps off one plate, sliced for another at the bed
+    temperature a person states: the print heats to it and the reply says so."""
+    asked = {"temperature": "250", "first_layer_temperature": "250", "bed_temperature": "95", "first_layer_bed_temperature": "95"}
+    reply = _ok(_reslice(tmp_path, binary, asked, printer_id="bambu_p1s", material="ABS"))
+    gcode = _gcode_of(reply)
+    assert _gcode_setting(gcode, "cool_plate_temp") == "0"
+    assert re.search(r"^M1[49]0 S95\b", Path(gcode).read_text(errors="ignore"), re.M)
+    assert "overrides_not_applied" not in reply
+    assert reply["applied_overrides"] == asked
 
 
 # --- judged settings that are not numbers ------------------------------------

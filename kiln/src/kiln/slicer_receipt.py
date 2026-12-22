@@ -296,21 +296,37 @@ def _prusa_twin(key: str) -> str | None:
         return None
 
 
+def _on_the_files_plate(orca_key: str | None, block: dict[str, str]) -> str | None:
+    """*orca_key* as the setting the print is made at: a bed temperature the
+    translator writes for each plate is read for the plate the file is for
+    (``curr_bed_type``).  Any other key, and a file that names no plate Kiln
+    knows, is answered as given."""
+    from kiln.maker_slicer import PLATES, plate_named
+
+    plate = plate_named(block.get("curr_bed_type"))
+    if orca_key is None or plate is None:
+        return orca_key
+    written = next((known for known in PLATES if orca_key.startswith(f"{known}_temp")), None)
+    return orca_key if written is None else f"{plate}{orca_key[len(written):]}"
+
+
 def _file_value(key: str, block: dict[str, str], slicer_name: str | None) -> str | None:
     """What the produced file carries for a value stated under *key*: under
     the key itself, or an Orca spelling's PrusaSlicer twin, for PrusaSlicer;
     under the key the translator writes it to, else the key itself (a value
     the slicer wrote from elsewhere under that very name), for OrcaSlicer /
-    Bambu Studio; any of them when the slicer is not known.  The maximum
+    Bambu Studio; any of them when the slicer is not known.  A bed
+    temperature is the one of the plate the file is for
+    (:func:`_on_the_files_plate`).  The maximum
     volumetric speed is the one a print runs at: PrusaSlicer takes the lower
     of the filament's and the print's ceiling, so the lower is answered."""
     identity = _canonical(slicer_name)
     if identity in _SLIC3R_DIALECT:
         keys = [key, _prusa_twin(key)]
     elif identity in _ORCA_DIALECT:
-        keys = [_orca_key_for(key), key]
+        keys = [_on_the_files_plate(_orca_key_for(key), block), key]
     else:
-        keys = [key, _prusa_twin(key), _orca_key_for(key)]
+        keys = [key, _prusa_twin(key), _on_the_files_plate(_orca_key_for(key), block)]
     found = next((block[k] for k in keys if k and k in block), None)
     if key == "filament_max_volumetric_speed" and identity not in _ORCA_DIALECT and found is not None:
         limits = [n[0] for n in (_file_numbers(found), _file_numbers(block.get("max_volumetric_speed", ""))) if n and n[0] > 0]
