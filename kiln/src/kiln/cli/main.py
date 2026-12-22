@@ -639,7 +639,10 @@ def _emergency_block_message(printer_name: str, status: dict[str, Any]) -> str:
     message = f"Emergency latch is active for printer '{printer_name}'."
     if blockers:
         message += " Critical interlocks pending: " + ", ".join(str(x) for x in blockers) + "."
-    message += " Resolve hazards, acknowledge, then clear with `kiln emergency-clear`."
+    from kiln.cli_command import kiln_command
+
+    clear = kiln_command('emergency-clear --ack-note "what you checked" --printer', printer_name)
+    message += f" Resolve hazards, then clear it with `{clear}`."
     return message
 
 

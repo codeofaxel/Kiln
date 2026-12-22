@@ -15,7 +15,8 @@ never counts.  A string that names a command without asking anyone to type it
 (a label, a description, the CLI's own words kept outside the CLI) sits in
 ``ALLOWED`` with its count and its reason; an entry the source no longer
 matches fails as stale.  And every line built with ``kiln_command`` has to
-name a command that exists there, with options it takes.
+name a command that exists there, with options it takes and every option it
+will not run without.
 """
 
 from __future__ import annotations
@@ -36,7 +37,8 @@ import pytest
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "kiln"
 
-# Prints the plain-install command tree: path -> group?, options, argument room.
+# Prints the plain-install command tree: path -> group?, options, the options
+# it will not run without, argument room.
 _TREE = r"""
 import json, sys
 sys.modules["kiln_pro"] = None
@@ -44,15 +46,18 @@ import click
 from kiln.cli.main import cli
 
 def walk(cmd, path, out):
-    options = {}
+    options, required = {}, []
     for p in cmd.params:
         if isinstance(p, click.Option):
             for o in p.opts + p.secondary_opts:
                 options[o] = not (p.is_flag or p.count)
+            if p.required:
+                required.append(p.opts)
     nargs = [p.nargs for p in cmd.params if isinstance(p, click.Argument)]
     out[" ".join(path)] = {
         "group": isinstance(cmd, click.Group) and not cmd.invoke_without_command,
         "options": options,
+        "required": required,
         "room": -1 if -1 in nargs else sum(nargs),
     }
     for name, sub in getattr(cmd, "commands", {}).items():
@@ -140,6 +145,18 @@ ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "Start names the door a preview is for, the key _FED_IN_FILE_ORDER uses; never shown or typed",
     ),
+}
+
+
+#: (file, "command") -> why a line that leaves out an option its command needs
+#: is right as it is: the sentence goes on with the rest, or names the command
+#: and says what to give it.
+GOES_ON: dict[tuple[str, str], str] = {
+    ("printers/prusalink.py", "auth"): "the sentence goes on with --type and --api-key",
+    ("cli/history_commands.py", "pr propose"): "the line goes on with the branch and --title",
+    ("camera_find.py", "auth"): "names the command that takes --camera-stream-url",
+    ("cli/main.py", "auth"): "names the command to give the address just read off the printer's screen",
+    ("_pro_order_bridge.py", "order quote"): "names the command that takes a quote, beside the tool that does",
 }
 
 
@@ -281,9 +298,9 @@ def test_kiln_command_output_passes_the_gate_only_through_the_helper(subcommand,
 def _words(node: ast.expr) -> list[str] | None:
     """The words of a literal subcommand; a formatted value reads as ``{}``."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value.split()
+        return shlex.split(node.value)
     if isinstance(node, ast.JoinedStr):
-        return "".join(v.value if isinstance(v, ast.Constant) else " {} " for v in node.values).split()
+        return shlex.split("".join(v.value if isinstance(v, ast.Constant) else " {} " for v in node.values))
     return None
 
 
@@ -293,6 +310,11 @@ def command_line_problem(words: list[str], tree: dict[str, Any]) -> str | None:
     Placeholders (``NAME``, ``<file>``, a formatted ``{}``) count as arguments.
     """
     path: list[str] = []
+    while words and words[0] in tree.get("", {}).get("options", {}):
+        # An option of kiln itself; the command may follow outside the call.
+        words = words[2 if tree[""]["options"][words[0]] else 1:]
+        if not words:
+            return None
     for word in words:
         if " ".join([*path, word]) not in tree:
             break
@@ -303,10 +325,12 @@ def command_line_problem(words: list[str], tree: dict[str, Any]) -> str | None:
         return f"`{said}` has no command {rest[0]!r}" if rest else f"`{said}` needs one of its commands"
     node = tree[" ".join(path)]
     arguments = 0
+    given: set[str] = set()
     tokens = iter(rest)
     for word in tokens:
         if word.startswith("-") and word != "-":
             name = word.split("=", 1)[0]
+            given.add(name)
             if name not in node["options"]:
                 return f"`{said}` has no option {name}"
             if node["options"][name] and "=" not in word:
@@ -315,15 +339,18 @@ def command_line_problem(words: list[str], tree: dict[str, Any]) -> str | None:
             arguments += 1
     if node["room"] != -1 and arguments > node["room"]:
         return f"`{said}` takes {node['room']} argument(s), not {arguments}"
+    left_out = [spellings[0] for spellings in node.get("required", []) if not given.intersection(spellings)]
+    if left_out:
+        return f"`{said}` does not run without {', '.join(left_out)}"
     return None
 
 
 def _named_lines() -> list[tuple[str, int, list[str] | None]]:
-    """Each ``kiln_command(...)`` call outside the CLI: (file, line, its words)."""
+    """Each ``kiln_command(...)`` call, the CLI's own included: (file, line, its words)."""
     found = []
     for path in sorted(SRC.rglob("*.py")):
         rel = path.relative_to(SRC)
-        if rel.parts[0] == "cli" or rel.name == "cli_command.py":
+        if rel.name == "cli_command.py":
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             func = getattr(node, "func", None)
@@ -338,6 +365,14 @@ def _named_lines() -> list[tuple[str, int, list[str] | None]]:
                     words.append(literal if isinstance(literal, str) and literal.startswith("-") else "{}")
             found.append((rel.as_posix(), node.lineno, words))
     return found
+
+
+def _named(words: list[str]) -> str:
+    return " ".join(w for w in words if not w.startswith("-") and w != "{}" and not w.startswith("<"))
+
+
+def _only_goes_on(words: list[str], tree: dict[str, Any]) -> bool:
+    return "does not run without" in (command_line_problem(words, tree) or "")
 
 
 def test_every_named_command_exists_on_a_plain_install():
@@ -355,8 +390,11 @@ def test_every_named_command_exists_on_a_plain_install():
                               else "pass Kiln's own words as a literal, values after them")
         for path, line, words in lines
         if words is None or command_line_problem(words, tree)
+        and not (_only_goes_on(words, tree) and (path, _named(words)) in GOES_ON)
     ]
-    assert not problems, "Name a command a plain install has:\n  " + "\n  ".join(problems)
+    assert not problems, "Name a command that runs as written on a plain install:\n  " + "\n  ".join(problems)
+    going_on = {(path, _named(words)) for path, _line, words in lines if words and _only_goes_on(words, tree)}
+    assert set(GOES_ON) <= going_on, f"delete these GOES_ON rows: {sorted(set(GOES_ON) - going_on)}"
 
 
 def test_the_command_reader_can_fail():
@@ -374,6 +412,34 @@ def test_the_command_reader_can_fail():
     assert command_line_problem(["consent", "window", "--fleet"], tree) == "`kiln consent window` has no option --fleet"
     assert command_line_problem(["consent", "window", "--for", "2h", "--printer", "{}"], tree) is None
     assert command_line_problem(["design", "lock", "{}", "--json"], tree) is None
+    tree["clear"] = {"group": False, "options": {"--note": True, "-n": True}, "required": [["--note", "-n"]], "room": 0}
+    assert command_line_problem(["clear"], tree) == "`kiln clear` does not run without --note"
+    assert command_line_problem(["clear", "-n", "looked"], tree) is None
+
+
+def test_the_line_an_active_stop_prints_clears_that_stop(tmp_path, monkeypatch):
+    """The words a person reads when a command is refused under a stop, run as
+    written, clear the stop on the printer they name."""
+    from click.testing import CliRunner
+
+    import kiln.emergency as emergency
+    from kiln.cli import main as cli_main
+
+    asked: list[tuple[str, str]] = []
+
+    class _Stops:
+        def clear_stop_with_ack(self, printer, *, acknowledged_by, ack_note):
+            asked.append((printer, ack_note))
+            return {"success": True, "status": {}}
+
+    monkeypatch.setenv("KILN_CLI", "kiln")
+    monkeypatch.setattr(emergency, "get_emergency_coordinator", lambda: _Stops())
+    said = cli_main._emergency_block_message("Garage A1", {})
+    line = shlex.split(re.search(r"`([^`]+)`", said).group(1))
+    run = CliRunner().invoke(cli_main.cli, line[1:])
+
+    assert run.exit_code == 0, run.output
+    assert asked == [("Garage A1", "what you checked")]
 
 
 def test_a_name_with_a_space_stays_one_argument(monkeypatch):

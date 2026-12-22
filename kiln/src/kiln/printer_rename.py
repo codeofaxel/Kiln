@@ -337,7 +337,7 @@ def rename_printer(
             raise RenameRefused(
                 "EMERGENCY_STOPPED",
                 f"The printer you are renaming is under an emergency stop, filed as {stopped_as!r}. Clear that "
-                f"stop first ({kiln_command('emergency-clear --printer', stopped_as)}), then rename.",
+                f"stop first ({kiln_command('emergency-clear --ack-note "what you checked" --printer', stopped_as)}), then rename.",
             )
         if _emergency_stopped(old):
             stop_left = (
@@ -352,7 +352,7 @@ def rename_printer(
         # person's act, and the one that keeps the stop a stop.
         raise RenameRefused(
             "EMERGENCY_STOPPED",
-            f"{old!r} is under an emergency stop. Clear the stop first ({kiln_command('emergency-clear')}), then rename.",
+            f"{old!r} is under an emergency stop. Clear the stop first ({kiln_command('emergency-clear --ack-note "what you checked" --printer', old)}), then rename.",
         )
 
     if shares_the_word:
