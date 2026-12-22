@@ -6,26 +6,34 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
-- **Name a color for each word of your text.**
-- **Ironing now works with OrcaSlicer and Bambu Studio, and each slice says how much time it adds; Kiln Pro also says when it won't help (Pro).**
-- **Your agent can send a font file and carve words in a font your Kiln account keeps.**
+- **Multicolor on more printers: the Bambu P3C prints up to five colors from its own slots, and a one-spool printer prints a multicolor file with the swaps planned for you.**
+- **A colored model from Blender or any other app prints in its colors (GLB, glTF, OBJ).**
+- **Ask for a print by name: a saved design, a file in Downloads, or a past print.** Kiln never guesses between two.
+- **Your AI follows a print to the end and reports as it goes.** Ask for fewer reports, or none.
+- **Repair guides in the chat, from assembly to teardown: the maker's pictures beside each step, the exact screw marked, and a screw count so none are left over.**
+- **Fault codes from Prusa, Creality, Klipper and Marlin printers are explained in plain words.**
+- **New printers: the Snapmaker U1, more Klipper tool changers and more cameras.**
+- **Carve words in a font of your own, with a color for each word.**
+- **Ironing works with OrcaSlicer and Bambu Studio, and each slice says how much time it adds.**
+- **A sliced file says which design and version it is.**
+- **Kiln updates itself when it gets too old for Kiln's servers (never mid-print), a printer saved as "default" can take its own name, and you can copy the files a maker's support asks for.**
+- **With sharing on, Kiln sends a cleaned daily status report from your printers.** Nothing that identifies you or your files; `kiln sharing off` stops it.
 
 ### Changed
-- **Kiln now asks your AI to pass along your request when it makes a part.**
-- **Troubleshooting now tells you how to store your plastic and what temperature and how long to dry it.** It comes from Kiln's servers when you're signed in; signed out or offline, you get general keep-it-dry advice.
+- **Before a start, Kiln looks at the bed, shows what will print, and names the design, version, material and colors.** It never starts on a different plastic than the file was sliced for.
+- **The preview always has a way to show: when the 3D view isn't loading, Kiln gives a browser link or still pictures.**
+- **A print is called finished only when Kiln saw it finish, an old reading says how old it is, and reports take material, cost and time from the print file itself.**
+- **Smoother top surfaces in every slicer Kiln drives.**
+- **Troubleshooting says how to store and dry your plastic.**
+- **Terms of Use and Privacy Policy updated.**
 
 ### Fixed
-- **Words on a side face stay where you put them, with no false "crosses an opening" warning.**
-- **Bambu Studio and OrcaSlicer files print the way you set them: one color stays one color, your build plate stays yours, and a print file with no 3D model inside can now be shown and approved.**
-- **Kiln finds your slicer however you installed it.**
-- **Bambu access codes made only of digits now work.**
-- **A printer scan that comes up empty now tells you what it tried and why, and can still spot a Bambu printer when Bambu Studio has the network port to itself.**
-- **Printers that print several filaments by themselves start multicolor files without being held.**
-- **A Prusa with its MMU switched on, and a QIDI with a Box, start multicolor files.**
-- **A Creality with no CFS no longer starts a multicolor file as if it had one.**
-- **A two-nozzle printer's two-color print is not held when Kiln can't reach its servers.**
-- **When Kiln holds a multicolor file, it says what it read and how to go on from where you are.**
-- **A logo saved as an SVG engraves even when your AI calls it a picture.**
+- **Print-in-place parts no longer get supports stuck in the joint, or get stood on their side.**
+- **Two-color files from Bambu Studio and OrcaSlicer print in two colors, multicolor starts are no longer wrongly held on a Prusa MMU, QIDI Box or two-nozzle printer, and a file with no prime tower says so.**
+- **A cancel at the printer is no fault, a start the printer never answered is never called started, and a print that didn't start says why.**
+- **USB printers remember their port and their prints start, and an AMS dryer starts on the printers that have one.**
+- **Kiln finds your slicer however you installed it, digit-only Bambu access codes work, and an empty printer scan says what it tried.**
+- **Parts put together sit mid-bed, the nozzle stays clear of a paused print, words on a side face stay put, SVG logos engrave, a design keeps its name, and repair guides name your printer.**
 
 ## [1.6.1] - 2026-12-10
 
