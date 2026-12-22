@@ -204,11 +204,12 @@ class _Watch:
         self._thread.join(timeout=5)
 
 
-@pytest.mark.parametrize("watched_as", [ACTIVE, "default"])
+@pytest.mark.parametrize("watched_as", [ACTIVE, "default", ACTIVE.upper(), f"my {ACTIVE}"])
 @pytest.mark.parametrize("named", [None, ACTIVE, "default"], ids=["no name", "saved name", "default"])
 def test_a_watch_on_the_printer_is_seen_under_each_of_its_names(two_saved_printers, watched_as, named):
-    """A watch started under one of the printer's names is on the printer:
-    a poll under any of its names says so."""
+    """A watch started under one of the printer's names, or a mention of it
+    as a person types it, is on the printer: a poll under any of its names
+    says so."""
     arguments = {"printer_name": named} if named else {}
     assert _poll(**arguments)["kiln_watch"]["watch"]["active"] is False
 

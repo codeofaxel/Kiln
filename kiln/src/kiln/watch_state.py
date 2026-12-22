@@ -567,7 +567,8 @@ def _names_of(name: str, adapter: Any) -> list[str]:
 
     A printer goes by more than one name (its saved name, and ``default``
     while it is the active one), and a watch is filed under the name the call
-    that started it used.
+    that started it used, which may be a mention of the printer as a person
+    typed it.
     """
     names = [name]
     if adapter is None:
@@ -575,7 +576,8 @@ def _names_of(name: str, adapter: Any) -> list[str]:
     from kiln import server as _srv
 
     try:
-        held = [other for other, one in _srv._get_registry().list_all().items() if one is adapter]
+        registry = _srv._get_registry()
+        held = [other for other, one in registry.list_all().items() if one is adapter]
         with _srv._print_watchdogs_lock:
             held += [
                 other for other, dog in _srv._print_watchdogs.items()
@@ -585,7 +587,33 @@ def _names_of(name: str, adapter: Any) -> list[str]:
         logger.debug("names for %r not resolved", name, exc_info=True)
         return names
     names.extend(other for other in dict.fromkeys(held) if other not in names)
+    # A watch filed under a mention of this printer is a watch on it.
+    for typed in _names_watches_are_filed_under():
+        if typed in names:
+            continue
+        try:
+            if registry.resolve_name(typed) in names:
+                names.append(typed)
+        except Exception:  # noqa: BLE001 — a name that reaches no printer is not this one's
+            continue
     return names
+
+
+def _names_watches_are_filed_under() -> list[str]:
+    """Every name a background watch, a first-layer check or a health
+    session in this process is filed under."""
+    from kiln import server as _srv
+
+    filed: list[Any] = []
+    for store in ("_watchers", "_first_layer_monitors"):
+        filed += [getattr(item, "_printer_name", None) for item in list(getattr(_srv, store, {}).values())]
+    try:
+        from kiln.print_health_monitor import get_print_health_monitor
+
+        filed += [session.printer_name for session in get_print_health_monitor().list_sessions()]
+    except Exception:  # noqa: BLE001 — sessions that cannot be listed add no name
+        logger.debug("health sessions not listed", exc_info=True)
+    return list(dict.fromkeys(n for n in filed if isinstance(n, str) and n))
 
 
 def _across(read: Any, names: list[str], *on: str) -> dict[str, Any]:
