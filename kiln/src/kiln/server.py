@@ -797,6 +797,29 @@ def _build_instructions() -> str:
     except Exception:  # noqa: BLE001 -- instructions must never fail to build
         parts.append(_FRONT_DOOR_LINE)
 
+    # --- Safety summary ---
+    safety_notes: list[str] = []
+    if _AUTO_PRINT_MARKETPLACE:
+        safety_notes.append("auto-print ON for marketplace downloads")
+    if _AUTO_PRINT_GENERATED:
+        safety_notes.append("auto-print ON for generated models")
+    if not safety_notes:
+        safety_notes.append("auto-print OFF (safe default)")
+    parts.append(
+        "SAFETY: Always run `preflight_check` before printing. "
+        + "; ".join(safety_notes)
+        + ". Use `safety_settings` to review."
+    )
+
+    # --- Consent: who says go ---
+    # Before every paragraph whose length depends on the install, so the rule
+    # stands above the cut some clients make whatever else is said.
+    parts.append(
+        "CONSENT: A print starts only when the person says go. Look at the bed yourself "
+        "first (`look_at_plate`); ask them if it is clear only when the picture cannot "
+        "tell you, and say what you could not see."
+    )
+
     # --- Update nudge (non-blocking; reads the cached PyPI check) ---
     # A new-version notice an agent reads on connect, so it can pass the
     # heads-up to the user.  Wrapped defensively: a nudge must never break
@@ -816,22 +839,6 @@ def _build_instructions() -> str:
     except Exception:  # noqa: BLE001 -- nudge is best-effort, never fatal
         pass
 
-    # --- Account nudge (only when signed out) ---
-    # Surfaced once at connect so the agent knows a free account exists and
-    # why it helps, and can offer it at the natural moment (a save / share)
-    # rather than nagging. Reads the same token file the CLI writes; a signed
-    # in user never sees this line. Best-effort — never break the build.
-    try:
-        from kiln.cli.auth_commands import _read_tokens
-
-        if not _read_tokens().get("access_token"):
-            parts.append(f"ACCOUNT: {AGENT_ACCOUNT_NUDGE}")
-            from kiln.daily_stats import record_account_nudge
-
-            record_account_nudge("offered_connect")
-    except Exception:  # noqa: BLE001 -- nudge is best-effort, never fatal
-        pass
-
     # --- Fresh install: first-time setup guidance ---
     if is_fresh:
         parts.append(
@@ -848,7 +855,7 @@ def _build_instructions() -> str:
             "Keep it casual and brief. Most users just need steps 1-4."
             # No printer at all is a real answer to step 1, so the fact is
             # said here, above the cut some clients make; the tools follow
-            # in ORDERING, after CONSENT, so this stays one short sentence.
+            # in ORDERING, further down, so this stays one short sentence.
             + ("" if _CRAFTCLOUD_API_KEY else f"\nNo printer? {ORDERING_LINE}")
         )
     else:
@@ -877,6 +884,22 @@ def _build_instructions() -> str:
                 "`download_and_upload` to send directly to printer."
             )
 
+    # --- Account nudge (only when signed out) ---
+    # Surfaced once at connect so the agent knows a free account exists and
+    # why it helps, and can offer it at the natural moment (a save / share)
+    # rather than nagging. Reads the same token file the CLI writes; a signed
+    # in user never sees this line. Best-effort — never break the build.
+    try:
+        from kiln.cli.auth_commands import _read_tokens
+
+        if not _read_tokens().get("access_token"):
+            parts.append(f"ACCOUNT: {AGENT_ACCOUNT_NUDGE}")
+            from kiln.daily_stats import record_account_nudge
+
+            record_account_nudge("offered_connect")
+    except Exception:  # noqa: BLE001 -- nudge is best-effort, never fatal
+        pass
+
     # --- 3D model generation ---
     gen_providers: list[str] = []
     if _MESHY_API_KEY:
@@ -902,27 +925,12 @@ def _build_instructions() -> str:
     if _CRAFTCLOUD_API_KEY:
         parts.append("FULFILLMENT: Craftcloud connected. Use `fulfillment_quote` to outsource prints.")
 
-    # --- Safety summary ---
-    safety_notes: list[str] = []
-    if _AUTO_PRINT_MARKETPLACE:
-        safety_notes.append("auto-print ON for marketplace downloads")
-    if _AUTO_PRINT_GENERATED:
-        safety_notes.append("auto-print ON for generated models")
-    if not safety_notes:
-        safety_notes.append("auto-print OFF (safe default)")
-    parts.append(
-        "SAFETY: Always run `preflight_check` before printing. "
-        + "; ".join(safety_notes)
-        + ". Use `safety_settings` to review."
-    )
-
-    # --- Consent: who says go, and for how long ---
+    # --- How a yes is given, and for how long ---
     # Said here, once, so an agent knows the shape before the first refusal
     # teaches it: the person answers, the agent relays and closes, never opens.
+    # The rule itself is CONSENT, near the top.
     parts.append(
-        "CONSENT: A print starts only when the person says go. Look at the bed yourself "
-        "first (`look_at_plate`); ask them if it is clear only when the picture cannot "
-        "tell you, and say what you could not see. This app draws an "
+        "HOW THE YES IS GIVEN: This app draws an "
         "approval dialog before every print (you never answer it), and the print "
         "must have been previewed first. In that dialog the person can also allow "
         "prints on a printer for a while (on the "
@@ -947,23 +955,22 @@ def _build_instructions() -> str:
     )
 
     # --- Ordering from a print service, with no key of its own ---
-    # After CONSENT on purpose: it must never push the consent paragraph past
-    # a client's cut.  A fresh install already said the fact in FIRST-TIME
-    # SETUP, so it reads only the tools here; get_started carries the whole
-    # line for clients that cut before this.
+    # A fresh install already said the fact in FIRST-TIME SETUP, so it reads
+    # only the tools here; get_started carries the whole line for clients that
+    # cut before this.
     if not _CRAFTCLOUD_API_KEY:
         parts.append("ORDERING: " + (ORDERING_STEPS if is_fresh else AGENT_ORDERING_LINE))
 
     # --- Getting to know a printer ---
-    # After CONSENT for the same reason; get_started carries it for clients
+    # Down here because it is not a rule; get_started carries it for clients
     # that cut before this.
     from kiln.bench import AGENT_LEARN_LINE
 
     parts.append("PRINTER KNOWLEDGE: " + AGENT_LEARN_LINE)
 
     # --- A part that already exists ---
-    # The make story's follow-on, after CONSENT for the same reason;
-    # get_started carries it for clients that cut before this.
+    # The make story's follow-on, down here for the same reason; get_started
+    # carries it for clients that cut before this.
     parts.append(_BROUGHT_IN_LINE)
 
     # --- Monitoring & reporting ---

@@ -837,18 +837,44 @@ class TestAtATerminal:
 
 
 class TestWhatAnAgentReads:
-    @pytest.mark.parametrize("printers", [[], ["default"]], ids=["fresh", "one_printer"])
-    def test_the_connect_instructions_say_look_first_above_the_cut(self, monkeypatch, printers):
+    @pytest.mark.parametrize("printers", [[], ["default"], ["default", "garage"]], ids=["fresh", "one_printer", "two_printers"])
+    @pytest.mark.parametrize("slicer", [True, False], ids=["slicer", "no_slicer"])
+    @pytest.mark.parametrize("update", [True, False], ids=["update_waiting", "up_to_date"])
+    @pytest.mark.parametrize("signed_in", [True, False], ids=["signed_in", "signed_out"])
+    def test_the_connect_instructions_say_look_first_above_the_cut(self, monkeypatch, printers, slicer, update, signed_in):
+        """An app that cuts at 5,000 characters still shows the rule, whatever
+        else this install is told on connecting."""
         import types
 
+        from kiln import slicer as engine
+        from kiln import version_check
+        from kiln.cli import auth_commands
+
+        def found(*_a, **_k):
+            if not slicer:
+                raise engine.SlicerNotFoundError("none here")
+            return engine.SlicerInfo(path="/fake/PrusaSlicer", name="PrusaSlicer", version="2.9.4")
+
         monkeypatch.setattr(server, "_get_registry", lambda: types.SimpleNamespace(list_names=lambda: printers))
+        monkeypatch.setattr(engine, "find_slicer", found)
+        monkeypatch.setattr(
+            version_check, "update_banner_line",
+            lambda: "Kiln 9.9.9 is available (this install runs 1.0.0). " + "What is new. " * 12 if update else "",
+        )
+        monkeypatch.setattr(auth_commands, "_read_tokens", lambda: {"access_token": "test-token-not-real"} if signed_in else {})
+
         text = server._build_instructions()
-        start = text.index("CONSENT:")
-        block = text[start:text.index("\n\n", start)]
-        look, ask = block.index("look_at_plate"), block.index("ask them if it is clear only when the picture cannot")
-        said = block.index("say what you could not see")
-        assert look < ask < said and start + said < 5000, "an app that cuts at 5,000 characters still shows it"
-        assert "BED_LOOK_FIRST" in block and len(block) <= 1713, "the paragraph is no longer than it was"
+
+        rule = text[text.index("CONSENT:"):text.index("\n\n", text.index("CONSENT:"))]
+        look, ask = rule.index("look_at_plate"), rule.index("ask them if it is clear only when the picture cannot")
+        assert look < ask < rule.index("say what you could not see")
+        assert text.index("SAFETY:") < text.index("CONSENT:")
+        assert text.index("CONSENT:") + len(rule) < 3500
+        how = text[text.index("HOW THE YES IS GIVEN:"):]
+        how = how[:how.index("\n\n")]
+        assert "BED_LOOK_FIRST" in how and "give_print_code" in how
+        assert len(rule) + len(how) <= 1740, "the two together are no longer than the one paragraph was"
+        assert ("UPDATE AVAILABLE" in text, "ACCOUNT:" in text, "SLICER:" in text) == (update, not signed_in, slicer)
 
     def test_the_tools_say_it_too(self):
         server._ensure_internal_tool_plugins_registered()
