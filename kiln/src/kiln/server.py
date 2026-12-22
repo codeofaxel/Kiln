@@ -1463,7 +1463,8 @@ def _held_start_result(tool_mgr: Any, name: str, convert_result: bool) -> Any | 
 
 
 def _refused_input_result(
-    tool_mgr: Any, name: str, exc: BaseException, convert_result: bool
+    tool_mgr: Any, name: str, exc: BaseException, convert_result: bool,
+    arguments: dict[str, Any] | None = None,
 ) -> Any | None:
     """Kiln's refusal for a tool that RAISED over the caller's own file, else
     ``None``.
@@ -1485,6 +1486,7 @@ def _refused_input_result(
     envelope = _error_dict(
         f"{name} could not use the file it was given: {original}", code=code, retryable=False,
     )
+    envelope = _say_where_the_file_is(name, arguments, envelope)
     if not convert_result:
         return envelope
     try:
@@ -1492,6 +1494,19 @@ def _refused_input_result(
         return tool.fn_metadata.convert_result(envelope)
     except Exception:  # noqa: BLE001 — fall back to the raise the caller expects
         return None
+
+
+def _say_where_the_file_is(name: str, arguments: Any, reply: Any) -> Any:
+    """*reply*, and when it is about a file that is not where the call said,
+    where a file of that name is on this computer
+    (:func:`kiln.typed_paths.say_where`).  Unchanged on any trouble looking."""
+    try:
+        from kiln.typed_paths import say_where
+
+        return say_where(name, arguments, reply)
+    except Exception:  # noqa: BLE001 -- the reply stands without the hint
+        logger.warning("could not look for the file %s was asked for", name, exc_info=True)
+        return reply
 
 
 async def _served_or_here(
@@ -1545,6 +1560,8 @@ async def _served_or_here(
     # What the mesh readers noted about the files this call read (a size in
     # the wrong unit, an edit written as STL), said once, whichever door it was.
     answer = _say_the_approval_stands(name, reading_notes.attach(answer))
+    # A file that is not where the call said: which folder one of that name is in.
+    answer = await asyncio.to_thread(_say_where_the_file_is, name, arguments, answer)
     if not convert_result or tool is None:
         return answer
     try:
@@ -1608,6 +1625,12 @@ def _install_mcp_request_context_capture() -> None:
         from kiln.quoted_text import unquote_arguments
 
         arguments = unquote_arguments(arguments)
+        # A path that starts at the person's home folder ("~/Downloads/...")
+        # is written in full here, so every gate and every tool downstream
+        # names the file the same way -- see kiln.typed_paths.
+        from kiln.typed_paths import in_full
+
+        arguments = in_full(arguments, name)
         # A mention of one of the person's own printers ("my bambu") becomes
         # the registered name HERE, at the one door every tool passes, so
         # every gate and every key downstream -- the emergency latch, a
@@ -1700,7 +1723,7 @@ def _install_mcp_request_context_capture() -> None:
                 try:
                     envelope = _invalid_arguments_result(self, name, exc, convert_result)
                     if envelope is None:
-                        envelope = _refused_input_result(self, name, exc, convert_result)
+                        envelope = _refused_input_result(self, name, exc, convert_result, arguments)
                 finally:
                     # A tool that RAISES was invisible to every counter here:
                     # the recorder below only runs on a call that returned, so

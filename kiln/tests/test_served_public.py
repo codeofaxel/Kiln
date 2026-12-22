@@ -472,7 +472,8 @@ class TestCallsThatStayHere:
     def test_a_file_not_on_this_computer_is_left_to_the_tool_to_say(self, servers, monkeypatch, tmp_path):
         _run_here_answers(monkeypatch, "compile_scad", {"success": False, "error": "File not found"})
         result = _call("compile_scad", scad_path=str(tmp_path / "missing.scad"))
-        assert result == {"success": False, "error": "File not found"}
+        assert (result["success"], result["error"]) == (False, "File not found")
+        assert "missing.scad" in result["hint"], "the tool's own answer, and where the file may be"
         assert servers.calls == []
 
 

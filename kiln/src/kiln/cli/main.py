@@ -1875,6 +1875,12 @@ class _DidYouMeanGroup(click.Group):
         and ``--help`` answered during argument parsing.
         """
         _ensure_utf8_streams()
+        if not args and kwargs.get("args") is None:
+            # A home-folder path the shell left as typed (`--output=~/part.gcode`).
+            from kiln.typed_paths import command_words
+
+            if (words := command_words()) is not None:
+                kwargs["args"] = words
         return super().main(*args, **kwargs)
 
     def invoke(self, ctx: click.Context) -> Any:

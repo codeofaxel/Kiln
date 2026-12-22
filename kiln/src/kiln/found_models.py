@@ -21,6 +21,7 @@ reason, so the answer says nothing about what else is on this computer.
 from __future__ import annotations
 
 import base64
+import contextlib
 import logging
 import os
 import re
@@ -74,6 +75,9 @@ _ASK_MARGIN_S = 120.0
 _FILLER = frozenset({
     "a", "again", "an", "another", "file", "model", "my", "our", "print", "reprint", "that", "the", "this",
 })
+
+#: What a browser adds to the name of a file downloaded again.
+_COPY_MARK = re.compile(r"[ _]?\(\d+\)$")
 
 _NOTHING_FOUND = (
     "Kiln found no model file by that name in the places it may look on this computer. "
@@ -130,8 +134,8 @@ def _inside(path: str, root: Path) -> bool:
     return real == top or real.startswith(top + os.sep)
 
 
-def _walk(root: Path, deepest: int, budget: list[int]):
-    """Every model file under *root*: no hidden folder, no link followed."""
+def _walk(root: Path, deepest: int, budget: list[int], kinds: frozenset[str] = MODEL_TYPES):
+    """Every file of *kinds* under *root*: no hidden folder, no link followed."""
     stack = [(str(root), 0)]
     while stack and budget[0] > 0:
         here, depth = stack.pop()
@@ -149,10 +153,47 @@ def _walk(root: Path, deepest: int, budget: list[int]):
                 if entry.is_dir(follow_symlinks=False):
                     if depth < deepest:
                         stack.append((entry.path, depth + 1))
-                elif entry.is_file(follow_symlinks=False) and Path(entry.name).suffix.lower() in MODEL_TYPES:
+                elif entry.is_file(follow_symlinks=False) and Path(entry.name).suffix.lower() in kinds:
                     yield entry.path, entry.name
             except OSError:
                 continue
+
+
+def _same_name(asked: str, held: str) -> bool:
+    """Whether *held* is *asked*, in any case, or a browser's numbered copy."""
+    a, h = Path(asked.lower()), Path(held.lower())
+    return a.suffix == h.suffix and _COPY_MARK.sub("", a.stem) == _COPY_MARK.sub("", h.stem)
+
+
+def files_called(file_name: str) -> tuple[list[str], list[str]]:
+    """The files called *file_name* in the person's Downloads, Desktop and
+    Documents, newest first, and the folders this computer did not let Kiln
+    read.  Names only: no folder inside those three is read and no file is
+    opened."""
+    kinds = frozenset({Path(file_name).suffix.lower()})
+    budget = [MOST_READ]
+    found: list[tuple[float, str]] = []
+    unread: list[str] = []
+    for leaf in NAMED_FOLDERS.values():
+        root = Path.home() / leaf
+        if not root.is_dir():
+            continue
+        if not _can_list(root):
+            unread.append(leaf)
+            continue
+        for path, name in _walk(root, 0, budget, kinds):
+            if _same_name(file_name, name):
+                with contextlib.suppress(OSError):
+                    found.append((os.stat(path).st_mtime, path))
+    return [path for _, path in sorted(found, reverse=True)][:MOST_SHOWN], unread
+
+
+def _can_list(folder: Path) -> bool:
+    try:
+        with os.scandir(folder):
+            return True
+    except OSError:
+        return False
 
 
 def _library() -> list[tuple[str, str]]:
