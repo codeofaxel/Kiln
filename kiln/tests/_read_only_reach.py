@@ -867,7 +867,9 @@ DECIDED: dict[str, str] = {
         "question does not ask the network twice."
     ),
     "kiln.printers.bambu_hms_text._refresh_runner: store write _write_cache": (
-        "a cache of the printer maker's published fault-code wording."
+        "a cache of the printer maker's published fault-code wording, and a "
+        "note of when Kiln last asked for it, so a restart does not ask again "
+        "the same day."
     ),
     "kiln.version_check._refresh_runner: store write _write_cache": (
         "a cache of the newest Kiln version on PyPI."

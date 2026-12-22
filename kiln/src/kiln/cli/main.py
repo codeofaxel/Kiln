@@ -2319,7 +2319,7 @@ def _restart_bridge_after_update() -> None:
 
 @cli.group()
 def sharing() -> None:
-    """Turn anonymous sharing on or off: print results and a daily usage report."""
+    """Turn sharing on or off: anonymous print results, a daily usage report and, while signed in, each printer's cleaned status report."""
 
 
 def _sharing_status_lines() -> list[str]:
@@ -2350,7 +2350,7 @@ def _sharing_confirmable() -> bool:
 
 @sharing.command(name="on")
 def sharing_on() -> None:
-    """Share anonymous print results and a daily usage report (asks you to confirm)."""
+    """Share anonymous print results, a daily usage report and, while signed in, each printer's cleaned status report (asks you to confirm)."""
     from kiln.sharing_consent import record_answer
     from kiln.sharing_nudge import QUESTION
 

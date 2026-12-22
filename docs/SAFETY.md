@@ -256,9 +256,11 @@ you should do next takes the headline, and the fact it displaces is kept.
   printer's own screen spells it (`1200-8001`; an HMS entry as four groups,
   `1200-8000-0002-0001`) with exactly what came over the wire beside it.
   Where the vendor publishes a sentence for the code, it rides along as
-  `screen_text` with its `source` named -- Kiln asks Bambu's own fault-text
-  service for it, the way Bambu's client does, and never ships or invents
-  one; where there is none, the field is absent.  The six digits the screen
+  `screen_text` with its `source` named -- Kiln reads it from the copy of
+  Bambu's own fault-text list kept on this computer, however old, and asks
+  Bambu's service for a new copy only when the printer shows a code the copy
+  has no sentence for, at most once a day per printer line; Kiln never ships
+  or invents one, and where there is none, the field is absent.  The six digits the screen
   shows after the code (`[1200-8001 290420]`) are not part of the code and
   not on the wire, so Kiln does not show one and does not invent one.  Set
   `KILN_OFFLINE=1` (or `KILN_NO_BAMBU_HMS_TEXT=1`) to keep the lookup off

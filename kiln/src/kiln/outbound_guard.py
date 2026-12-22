@@ -674,7 +674,14 @@ SENDERS: dict[str, tuple[str, str]] = {
         "machine's identity under the team's key), the person's name for it through "
         "printer_label() (left out when it holds one of this computer's printer addresses, "
         "serials or codes), its model word and whether it is known by serial or address; "
-        "one taken off goes as that id -- never the serial, the address or the access code",
+        "one taken off goes as that id -- never the serial, the address or the access code; "
+        "and kiln/printer_self_report.py's daily status reports, from a signed-in, sharing "
+        "computer only: each registered printer's own status report, cleaned where it is built "
+        "(as_it_leaves: numbers, yes-or-no values and short code words; never a serial, a tag "
+        "or spool id, a network name or address, a person or account, a file, a folder, a job's "
+        "name or id, or any sentence; an address is cut to its kind and port) and then passed "
+        "through scrub, with the model key, the adapter's kind, the machine's one-way code and "
+        "the firmware version when version_text() accepts it",
     ),
     "kiln/account_plan.py": ("own_schema", "asks which plan the signed-in account holds; sends only the sign-in"),
     "kiln/plugins/spend_cap_tools.py": (

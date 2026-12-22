@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import posixpath
+import re
 import select
 import socket
 import ssl
@@ -48,9 +49,10 @@ from kiln.plain_words import listed as _listed
 from kiln.printer_backends import as_typed, need_where
 from kiln.printer_intelligence import chamber_sensor_for_model
 from kiln.printers.bambu_hms_text import (
+    ask_in_flight,
     device_type_from_serial,
-    kick_background_refresh,
     lookup_screen_text,
+    wait_for_ask,
 )
 from kiln.printers.bambu_pauses import names_a_cancel, pause_named_by, stopped_by_a_fault
 from kiln.printers.bambu_tool_slots import tool_fault, tool_fault_reading
@@ -820,6 +822,38 @@ def compose_bambu_faults(
     return faults
 
 
+def _kiln_has_words_for(code: str, kind: str) -> bool:
+    """Whether Kiln has its own words for this one code: its reading of it,
+    a line for it in public Kiln's own table, or a safety warning.  A line
+    for the code's whole family, or none at all, is not words for the code."""
+    fault = read_bambu_fault(code, kind=kind)
+    if fault.decoded is not None or fault.safety_alert:
+        return True
+    if kind == "print_error":
+        hex_only = "".join(c for c in str(code).upper() if c in "0123456789ABCDEF")
+        return hex_only[:8] in _BAMBU_PRINT_ERROR_FAULTS
+    canonical, _unit, _slot = normalize_bambu_hms(code)
+    return bool(canonical) and canonical in _BAMBU_HMS_FILAMENT_FAULTS
+
+
+def _await_screen_text(faults: list[dict[str, Any]], *, device_type: str) -> None:
+    """Wait for a running ask, then add the screen's words to entries that lack them.
+
+    Only a notice that would otherwise carry no words for its code waits:
+    one whose codes Kiln has its own words for goes at once, and the next
+    status read carries the screen's words once they arrive."""
+    missing = [entry for entry in faults if "screen_text" not in entry]
+    if not missing or not device_type:
+        return
+    if all(_kiln_has_words_for(entry["code"], entry["kind"]) for entry in missing):
+        return
+    wait_for_ask(device_type)
+    for entry in missing:
+        found = lookup_screen_text(entry["code"], device_type=device_type, kind=entry["kind"])
+        if found is not None:
+            entry["screen_text"], entry["source"] = found
+
+
 def _note_standing_faults(printer: str, faults: list[dict[str, Any]] | None) -> None:
     """Tell the fault reader which codes stand on *printer* now, so a code
     that stands is asked about once and a code that clears is asked about
@@ -1013,6 +1047,163 @@ def _merge_push_status(cache: dict[str, Any], delta: dict[str, Any]) -> None:
             _merge_push_status(current, value)
         else:
             cache[key] = value
+
+
+#: The shape a text value in a status report may have; text of any other shape goes.
+_REPORT_SHAPES: dict[str, Any] = {
+    "reading": re.compile(r"[+-]?\d{1,10}(?:\.\d{1,6})?"),
+    "word": re.compile(r"[A-Za-z][A-Za-z_]{0,23}"),
+    "code": re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,15}"),
+    "flags": re.compile(r"(?:0[xX])?[0-9A-Fa-f]{1,16}"),
+    "version": re.compile(r"\d{1,3}(?:\.\d{1,3}){1,3}"),
+    "signal": re.compile(r"-?\d{1,3}(?:dBm)?"),
+    "resolution": re.compile(r"\d{3,4}p"),
+    "product": re.compile(r"[A-Za-z0-9][A-Za-z0-9 ()+._-]{0,39}"),
+    "stream": re.compile(r"rtsps?://\S{1,200}"),
+    "state": frozenset(_STATE_MAP),
+    "light": frozenset(_VALID_LED_NODES),
+    "light_mode": frozenset(_VALID_LED_MODES),
+    "message": frozenset({"push_status"}),
+}
+_TOOL_ROW: dict[str, Any] = {
+    **dict.fromkeys(
+        ("id", "addr_id", "diameter", "tm", "wear", "temp", "info", "stat", "state", "snow", "spre", "star",
+         "hnow", "hpre", "htar"),
+        "reading",
+    ),
+    "type": "code",
+}
+_PART: dict[str, Any] = {
+    "info": {"temp": "reading", "state": "reading"}, "temp": "reading", "state": "reading", "exist": "reading",
+    "stat": "reading",
+}
+_SLOT: dict[str, Any] = {"id": "reading"}
+#: The fields where each bit is one feature or state of the machine.
+_FLAG_FIELDS = ("fun", "fun2", "aux", "cfg", "stat", "home_flag")
+#: The fields of one fault row that hold its code, and the field that holds the print's own fault code.
+_FAULT_ROW_FIELDS = ("attr", "code")
+_FAULT_FIELD = "print_error"
+#: What a status report keeps: the machine's readings and states, field by field, each in its shape.
+#: Left out on purpose, as they say nothing of the model: how far along a print is (percent, layer,
+#: time left), the Wi-Fi signal, the lights, and whether timelapse or live view is on.
+_STATUS_READINGS: dict[str, Any] = {
+    **dict.fromkeys(
+        ("nozzle_temper", "nozzle_target_temper", "bed_temper", "bed_target_temper", "chamber_temper",
+         "cooling_fan_speed", "heatbreak_fan_speed", "big_fan1_speed", "big_fan2_speed", "spd_lvl", "spd_mag",
+         "stg_cur", "mc_print_stage", "mc_print_sub_stage", "mc_print_error_code", "ams_status", "sdcard",
+         "nozzle_diameter", "tray_now", "tray_pre", "tray_tar"),
+        "reading",
+    ),
+    **dict.fromkeys(_FLAG_FIELDS, "flags"),
+    "print_error": "fault",
+    "command": "message",
+    "gcode_state": "state",
+    "nozzle_type": "code",
+    "stg": ["reading"],
+    "mapping": ["reading"],
+    "hms": [{name: "fault" for name in _FAULT_ROW_FIELDS}],
+    "ipcam": {"rtsp_url": "stream", "resolution": "resolution"},
+    "upgrade_state": {"err_code": "reading", "cur_state_code": "reading"},
+    "ams": {"ams": [{"id": "reading", "tray": [_SLOT]}], "tray_now": "reading", "tray_pre": "reading",
+            "tray_tar": "reading"},
+    "vt_tray": _SLOT,
+    "vir_slot": [_SLOT],
+    "device": {
+        "extruder": {"state": "reading", "info": [_TOOL_ROW]},
+        "nozzle": {"exist": "reading", "state": "reading", "info": [_TOOL_ROW]},
+        **dict.fromkeys(("ctc", "bed", "fan", "airduct", "plate", "holder", "laser", "cam"), _PART),
+        "type": "reading",
+    },
+}
+#: What a status report keeps of each module in the version reply.
+_MODULE_READINGS: dict[str, Any] = {
+    "product_name": "product", "module_name": "code", "hw_ver": "code", "sw_ver": "version",
+    "id": "reading", "flag": "reading", "visible": "reading",
+}
+_GONE = object()
+#: How long the day's report waits for a printer to say its version, once asked.
+_VERSION_WAIT_S = 3.0
+
+
+def _fits(value: Any, shape: str) -> bool:
+    """Whether *value* may stand in a field of *shape*: a number, a yes or no, or text of that shape."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return True
+    if not isinstance(value, str):
+        return False
+    allowed = _REPORT_SHAPES[shape]
+    if isinstance(allowed, frozenset):
+        return value.strip().lower() in allowed
+    return allowed.fullmatch(value.strip()) is not None
+
+
+def _readings(value: Any, spec: Any) -> Any:
+    """*value* holding only what *spec* names, each in its shape; ``_GONE`` when nothing fits."""
+    if isinstance(spec, dict):
+        if not isinstance(value, dict):
+            return _GONE
+        kept = {key: _readings(value[key], inner) for key, inner in spec.items() if key in value}
+        return {key: item for key, item in kept.items() if item is not _GONE}
+    if isinstance(spec, list):
+        if not isinstance(value, list):
+            return _GONE
+        return [item for item in (_readings(row, spec[0]) for row in value) if item is not _GONE]
+    if spec == "flags":
+        bits = _flag_bits(value)
+        return _GONE if bits is None else _flags_set(bits)
+    if spec == "fault":
+        return _fault_halves(value)
+    return value if _fits(value, spec) else _GONE
+
+
+def _flag_bits(value: Any) -> int | None:
+    """A flag field's value as one whole number of at most 64 bits, or ``None`` when it is not one."""
+    if isinstance(value, str):
+        return int(value.strip(), 16) if _fits(value, "flags") else None
+    if not isinstance(value, int) or not -(2**31) <= value < 2**64:
+        return None
+    return value & 0xFFFFFFFF if value < 0 else value
+
+
+def _fault_halves(value: Any) -> Any:
+    """A fault code as its two halves, high then low, or ``_GONE``: a whole number of at most 32 bits, as a
+    number or as its digits.  A fault code is one of the maker's own list and says nothing of whose printer it is."""
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit() and len(value.strip()) <= 10:
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 2**32:
+        return _GONE
+    return [value >> 16, value & 0xFFFF]
+
+
+def _without_own_faults(status: dict[str, Any], own: Any) -> dict[str, Any]:
+    """*status* without a fault code that holds one of this computer's own values in any writing."""
+    kept = {k: v for k, v in status.items() if k != _FAULT_FIELD or not own.holds(v)}
+    rows = kept.get("hms")
+    if isinstance(rows, list):
+        kept["hms"] = [
+            row for row in rows
+            if not (isinstance(row, dict) and any(own.holds(row.get(name)) for name in _FAULT_ROW_FIELDS))
+        ]
+    return kept
+
+
+def _flags_set(bits: int) -> list[int]:
+    """Which of a flag field's 64 bits are set, lowest first."""
+    return [place for place in range(64) if bits >> place & 1]
+
+
+def _readings_only(status: dict[str, Any]) -> dict[str, Any]:
+    """*status* holding only the machine's readings and states (:data:`_STATUS_READINGS`)."""
+    kept = _readings(status, _STATUS_READINGS)
+    return kept if isinstance(kept, dict) else {}
+
+
+def _send_daily_report(adapter: Any) -> None:
+    """The daily courier's turn for *adapter*; never raises."""
+    with contextlib.suppress(Exception):
+        from kiln.printer_self_report import send_for
+
+        send_for(adapter)
 
 
 def _int_or_none(value: Any) -> int | None:
@@ -1954,6 +2145,7 @@ class BambuAdapter(PrinterAdapter):
 
         self._state_lock = threading.Lock()
         self._last_status: dict[str, Any] = {}
+        self._full_status_asked = False  # a pushall not yet answered
         self._last_state_time: float = 0.0  # monotonic time of last accepted update
         # Monotonic time each status key was last CARRIED by an accepted push
         self._field_seen_at: dict[str, float] = {}
@@ -2131,6 +2323,52 @@ class BambuAdapter(PrinterAdapter):
             can_stream=True,
             supported_extensions=(".3mf", ".gcode", ".gco"),
         )
+
+    def _hand_status_to_daily_report(self) -> None:
+        """Offer this printer's report to the daily courier, on a thread of its own."""
+        threading.Thread(target=_send_daily_report, args=(self,), daemon=True, name="kiln-printer-report").start()
+
+    def complete_status_report(self) -> None:
+        """Ask a connected printer for its version when none has been heard, and wait a moment for the answer.
+
+        For the daily courier, before it makes the day's report.  Never opens a
+        connection, never raises, and is never called on the reader's thread.
+        """
+        with contextlib.suppress(Exception):
+            with self._state_lock:
+                heard = bool(self._fw_modules)
+                client = self._mqtt_client
+            if heard or client is None or not client.is_connected():
+                return
+            self._fw_modules_requested = True
+            self._publish_command({"info": {"sequence_id": self._next_seq(), "command": "get_version"}}, client=client)
+            until = time.monotonic() + _VERSION_WAIT_S
+            while time.monotonic() < until:
+                with self._state_lock:
+                    if self._fw_modules:
+                        return
+                time.sleep(0.05)
+
+    def status_report(self) -> dict[str, Any] | None:
+        """The last status this printer sent and its version reply, holding only the machine's readings and states."""
+        with self._state_lock:
+            status = json.loads(json.dumps(self._last_status, default=str))
+            modules = json.loads(json.dumps(list(self._fw_modules), default=str))
+        if not status:
+            return None
+        # A flag field is a number however it is written, and so are this printer's own serial, access code
+        # and address: one that holds any of them, in any writing, goes before its bits are listed.
+        from kiln.printer_self_report import own_numbers
+
+        own = own_numbers((self._serial, self._access_code, self._host))
+        status = {k: v for k, v in status.items() if k not in _FLAG_FIELDS or not own.holds(v)}
+        status = _without_own_faults(status, own)
+        return {
+            "reports": [{"print": _readings_only(status)}],
+            "version": {"info": {"module": _readings(modules, [_MODULE_READINGS])}} if modules else None,
+            "serial": self._serial,
+            "own": [self._access_code, self._host],
+        }
 
     def _mqtt_reported_family(self) -> tuple[str | None, str]:
         """``(family, raw_product_name)`` from the cached ``get_version`` module list, skipping accessories."""
@@ -2584,6 +2822,7 @@ class BambuAdapter(PrinterAdapter):
         prev_tray_now: str | None = None
         new_tray_now: str | None = None
         push_gap_seconds: float | None = None
+        full_status_answered = False
         if isinstance(print_data, dict):
             cmd = str(print_data.get("command", "")).lower()
             if cmd == "push_status":
@@ -2634,6 +2873,7 @@ class BambuAdapter(PrinterAdapter):
                     if "gcode_state" in print_data:
                         self._gcode_state_time = self._last_state_time
                         self._cadence.record(self._last_state_time)
+                        full_status_answered, self._full_status_asked = self._full_status_asked, False
 
                     new_gcode_state = str(
                         self._last_status.get("gcode_state", "")
@@ -2655,6 +2895,9 @@ class BambuAdapter(PrinterAdapter):
                     )
                     fault_beside = stopped_by_a_fault(self._last_status.get("hms"), prev_print_error)
             # _state_lock has been released here (outside the `with`)
+            if full_status_answered:
+                with contextlib.suppress(Exception):
+                    self._hand_status_to_daily_report()
             lifecycle_name = outcome_printer_name(self)
             if getattr(self, "_restore_nozzle_detection", None) and prev_gcode_state:
                 with self._state_lock:
@@ -2866,10 +3109,11 @@ class BambuAdapter(PrinterAdapter):
                 data["remedy"] = remedy
             if pause is not None:
                 data["pause_kind"] = pause.kind
+            device_type = device_type_from_serial(self._serial)
             faults = compose_bambu_faults(
-                {"print_error": int(code)},
-                device_type=device_type_from_serial(self._serial),
+                {"print_error": int(code)}, device_type=device_type
             )
+            _await_screen_text(faults, device_type=device_type)
             if faults:
                 data["faults"] = faults
                 if "screen_text" in faults[0]:
@@ -2903,6 +3147,9 @@ class BambuAdapter(PrinterAdapter):
                 f"Kiln isn't connected to the printer at {self._host}, so the command was not sent. "
                 "Check `printer_status` to reconnect, then try again."
             ))
+        if payload.get("pushing", {}).get("command") == "pushall":
+            with self._state_lock:
+                self._full_status_asked = True
         try:
             info = c.publish(
                 self._topic_request,
@@ -3441,7 +3688,6 @@ class BambuAdapter(PrinterAdapter):
         budget = stale_after if stale_after is not None else STALE_STATE_WARN_AGE
 
         device_type = device_type_from_serial(getattr(self, "_serial", ""))
-        kick_background_refresh(device_type)
         faults = compose_bambu_faults(status, device_type=device_type) or None
         _note_standing_faults(self.name, faults)
 
@@ -6421,11 +6667,17 @@ class BambuAdapter(PrinterAdapter):
         if fault.remedy:
             details["remedy"] = fault.remedy
             message = f"{message} {fault.remedy}"
-        found = lookup_screen_text(
-            code, device_type=device_type_from_serial(self._serial), kind=kind
-        )
+        device_type = device_type_from_serial(self._serial)
+        found = lookup_screen_text(code, device_type=device_type, kind=kind)
         if found is not None:
             details["screen_text"], details["source"] = found
+        elif ask_in_flight(device_type):
+            coming = (
+                f"Bambu's own words for {details['screen_code']} are being fetched "
+                "now; printer_status will show them in a few seconds."
+            )
+            details["screen_text_coming"] = coming
+            message = f"{message} {coming}"
         return FilamentOpResult(
             success=False,
             action=plan.action,

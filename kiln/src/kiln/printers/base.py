@@ -5392,6 +5392,13 @@ class PrinterAdapter(ABC):
         """Every identity channel this adapter has, and what each claims."""
         return {}
 
+    def status_report(self) -> dict[str, Any] | None:
+        """The printer's last status report, as ``{"reports": [...], "version": ..., "serial": ...}``, or ``None``.
+
+        An optional ``"own"`` lists more values of this printer's own (its
+        address, a code, a key) that no report may carry in any writing.
+        """
+        return None
 
     def reported_firmware_version(self) -> str | None:
         """The firmware version this printer reports, as text, or ``None``."""

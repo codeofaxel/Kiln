@@ -1471,12 +1471,13 @@ def _public_fault_readings_only(monkeypatch):
 def _no_real_bambu_hms_text_fetch(monkeypatch):
     """Keep the Bambu fault-sentence lookup off the network, suite-wide.
 
-    Same class as ``_no_real_pypi_check`` above.  Every Bambu status read
-    warms the vendor's fault-sentence table in a daemon thread
-    (``kiln.printers.bambu_hms_text``), keyed by the serial's first three
-    characters -- so any test that builds a Bambu state would otherwise ask
-    ``e.bambulab.com`` for the table for device type ``TES`` and, on a real
-    answer, write it under ``~/.kiln/bambu_hms/``.  The fetch is stubbed to
+    Same class as ``_no_real_pypi_check`` above.  A Bambu fault code the
+    copy on disk has no sentence for starts a download of the vendor's
+    fault-sentence table in a daemon thread (``kiln.printers.bambu_hms_text``),
+    keyed by the serial's first three characters -- so any test that raises
+    such a fault would otherwise ask ``e.bambulab.com`` for the table for
+    device type ``TES`` and, on a real answer, write it under
+    ``~/.kiln/bambu_hms/`` beside the note of when it asked.  The fetch is stubbed to
     "no table", which leaves the thread spawn, the in-flight guard and the
     cache read exercised while no bytes leave the box; the in-memory tables
     are cleared on both sides so a test that seeds one cannot leak it into

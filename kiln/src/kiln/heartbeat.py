@@ -754,6 +754,11 @@ def _send_heartbeat(also_model: str = "") -> bool:
             from kiln.bench import send_after_heartbeat as _send_observations
 
             _send_observations(_SUPABASE_URL, _SUPABASE_ANON_KEY)
+            # And each printer's own status report, cleaned
+            # (kiln.printer_self_report): signed in and sharing only.
+            from kiln.printer_self_report import send_after_heartbeat as _send_self_reports
+
+            _send_self_reports()
 
     except Exception as exc:
         _logger.debug("Heartbeat failed (non-fatal): %s", exc)
