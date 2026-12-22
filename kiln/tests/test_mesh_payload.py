@@ -311,8 +311,8 @@ class TestPaintedFileColorsSurvive:
     def _painted_cube(self, tmp_path, transform=None):
         from kiln.multicolor_3mf import compose_painted_3mf
 
-        # On the plate (positive coords), so compose_painted_3mf keeps the
-        # identity build transform and the transform-replace below works.
+        # The composer puts the cube in the middle of the plate; *transform*
+        # takes the place of the one it wrote.
         mesh = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
         mesh.apply_translation((100.0, 100.0, 5.0))
         tris = [tuple(map(tuple, mesh.vertices[f])) for f in mesh.faces]
@@ -323,6 +323,7 @@ class TestPaintedFileColorsSurvive:
         out = tmp_path / "painted.3mf"
         compose_painted_3mf(tris, colors, output_path=str(out))
         if transform is not None:
+            import re
             import zipfile as z
 
             moved = tmp_path / "moved.3mf"
@@ -330,10 +331,8 @@ class TestPaintedFileColorsSurvive:
                 for n in src.namelist():
                     data = src.read(n)
                     if n == "3D/3dmodel.model":
-                        data = data.replace(
-                            b'transform="1 0 0 0 1 0 0 0 1 0.000000 0.000000 0.000000"',
-                            transform.encode(),
-                        )
+                        data, found = re.subn(rb'transform="[^"]*"', transform.encode(), data)
+                        assert found == 1, "the painted file states one place"
                     dst.writestr(n, data)
             return moved
         return out
