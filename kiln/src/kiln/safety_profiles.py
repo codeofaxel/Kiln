@@ -971,6 +971,57 @@ def resolve_limits(printer_id: str | None = None) -> tuple:
         return _UNKNOWN_PRINTER_MAX_HOTEND_C, _UNKNOWN_PRINTER_MAX_BED_C
 
 
+def held_limits(printer_id: Any) -> tuple[float, float] | None:
+    """``(max_hotend, max_bed)`` of a printer whose record this install holds, or ``None``.
+
+    For a reader that says a heater is hotter than its printer is made for:
+    the generic floor is no printer's own limit, so it is never returned, and
+    a record that is not held is not fetched, because a status read never
+    waits on the network.
+    """
+    if not isinstance(printer_id, str) or not printer_id.strip():
+        return None
+    _load()
+    if not any(candidate in _cache for candidate in (_normalize(printer_id), *printer_key_candidates(printer_id))):
+        return None
+    profile = get_profile(printer_id)
+    return None if profile.id == "default" else (profile.max_hotend_temp, profile.max_bed_temp)
+
+
+#: Degrees around its setting that are only a heater's ordinary swing.
+_ORDINARY_SWING_C = {"tool": 10.0, "bed": 5.0}
+
+
+def hotter_than_made_for(reading: dict[str, Any], adapter: Any) -> str:
+    """The sentence for each heater hotter than its printer is made to run it, or "".
+
+    *reading* is a printer state's fields and *adapter* the printer it was
+    read from.  It is judged whatever the printer is doing, its own start-up
+    and a tool change included; while the nozzle reading is not plainly the
+    tool in use, the setting beside it is not its own and is left out.  A
+    reading in the ordinary swing of a setting the limit allows is not past
+    it.  A printer that names no model, or whose record this install does not
+    hold, has no limit to pass.
+    """
+    limits = held_limits(getattr(adapter, "declared_printer_model", str)())
+    if limits is None:
+        return ""
+    said = []
+    for key, name, limit in (("tool", "nozzle", limits[0]), ("bed", "bed", limits[1])):
+        actual, target = reading.get(f"{key}_temp_actual"), reading.get(f"{key}_temp_target")
+        if key == "tool" and (reading.get("changing_tool") or reading.get("tool_temp_note")):
+            target = None
+        if not isinstance(actual, (int, float)) or actual <= limit:
+            continue
+        if target and target <= limit and actual - target <= _ORDINARY_SWING_C[key]:
+            continue
+        said.append(
+            f"The {name} is at {actual:.0f}°C, hotter than the {limit:.0f}°C this printer is made for. "
+            "Go and look at the printer now, and turn it off at its power switch if it keeps getting hotter."
+        )
+    return " ".join(said)
+
+
 # ---------------------------------------------------------------------------
 # Setup: fetch the record once, and say what an install without it is told
 # ---------------------------------------------------------------------------

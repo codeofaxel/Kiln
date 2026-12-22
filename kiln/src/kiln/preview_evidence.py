@@ -9,9 +9,12 @@ below is enforced:
   geometry rode the result to a host that draws it).
 * ``url`` — a hosted stage link the person can open.  Evidence: a link was
   issued for the file's bytes and has not expired.
-* ``png`` — static renders.  The floor.  Evidence: a render happened, AND
-  the stage was unavailable for a reason the server can name, AND the
-  link door refused for a reason it recorded itself.
+* ``png`` — Kiln's own still pictures, in the stage's look.  Where no
+  panel can be shown to the caller (:func:`no_panel_reason`) they are a
+  look beside the link.  Evidence: such a picture of these bytes is on
+  record.  Everywhere else they are the last resort: a picture, AND the
+  stage unavailable for a reason the server can name, AND the link door
+  refused for a reason it recorded itself.
 
 Every fact here is written by the door that did the thing (the panel's
 fetch verb, the link issuer, the renderer), never by the caller of
@@ -304,8 +307,8 @@ def record_url_refusal(
 ) -> None:
     """The link door tried and could not: say why, in its own words.
 
-    This is what lets a PNG-only sign-off be honest — the caller cannot
-    assert "the link failed"; the link door has to have said so."""
+    In an app that draws panels a PNG sign-off rests on this — the caller
+    cannot assert "the link failed"; the link door has to have said so."""
     if _shared_disk():
         return
     try:
@@ -352,28 +355,62 @@ def design_mesh_for(file_path: str | os.PathLike[str]) -> str | None:
 def design_entry_for(file_path: str | os.PathLike[str]) -> tuple[str | None, str | None]:
     """``(mesh, cad_file)``: :func:`design_mesh_for`'s mesh, and -- when
     that mesh is Kiln's mesh of a STEP file the slicer read -- that STEP
-    file.  Each is ``None`` when the ledger has none or it is no longer on
-    disk."""
+    file.  Each is ``None`` when the ledger has none, when it is no longer on
+    disk, or when it has been changed since the slice: what it holds now is
+    not what this file prints."""
+    mesh, source = (
+        value if value and os.path.isfile(value) and _file_hash(value) == held else None
+        for value, held in _sliced_from(file_path)
+    )
+    return mesh, source
+
+
+def _sliced_from(file_path: str | os.PathLike[str]) -> tuple[tuple[str | None, str | None], ...]:
+    """The mesh this machine sliced *file_path* from, then the STEP file
+    behind it, each as ``(path, fingerprint)``: what the slice ledger says it
+    held when it was sliced, else (a slice noted without one) what it holds
+    now.  ``(None, None)`` for one the ledger does not know, or that is
+    *file_path* itself, and both for another file that only has the name."""
+    unknown = ((None, None), (None, None))
     if _shared_disk():
-        return None, None
+        return unknown
     try:
         from kiln.monitor_twin import sliced_entry_for
 
-        entry = sliced_entry_for(os.path.basename(str(file_path)))
-        if not entry:
-            return None, None
+        entry = sliced_entry_for(os.path.basename(str(file_path))) or {}
         here = os.path.abspath(str(file_path))
+        if not _is_the_slice(here, entry):
+            return unknown
 
-        def _on_disk(value: Any) -> str | None:
-            if not (isinstance(value, str) and value and os.path.isfile(value)):
-                return None
-            found = os.path.abspath(value)
-            return found if found != here else None
+        def _one(key: str) -> tuple[str | None, str | None]:
+            value = entry.get(key)
+            if not isinstance(value, str) or not value or os.path.abspath(value) == here:
+                return None, None
+            held = entry.get(f"{key}_hash")
+            return os.path.abspath(value), held if isinstance(held, str) and held else _file_hash(value)
 
-        return _on_disk(entry.get("input")), _on_disk(entry.get("source"))
+        return _one("input"), _one("source")
     except Exception:  # noqa: BLE001
         logger.debug("design mesh not resolved", exc_info=True)
-    return None, None
+    return unknown
+
+
+def _is_the_slice(here: str, entry: dict[str, Any]) -> bool:
+    """Whether the file at *here* is the sliced file *entry* is about, or a
+    copy of it.  A name with no file here is a printer's own, and the name
+    is all there is to go by."""
+    if not os.path.isfile(here):
+        return True
+    made = [os.path.abspath(p) for p in (entry.get("output"), entry.get("wrapped")) if isinstance(p, str) and p]
+    return here in made or _file_hash(here) in {entry.get("output_hash"), *map(_file_hash, made)}
+
+
+def _part_changed_since(file_path: str | os.PathLike[str]) -> bool:
+    """Whether the part this machine sliced *file_path* from is still here
+    and no longer what it was then."""
+    return any(
+        bool(value) and os.path.isfile(value) and _file_hash(value) != held for value, held in _sliced_from(file_path)
+    )
 
 
 def _extras_clause(staged: str) -> str:
@@ -588,10 +625,11 @@ def evidence_for(
     from kiln.print_plate import FIRST_PLATE, plate_that_prints
 
     path = str(file_path)
-    design_mesh, design_source = design_entry_for(path)
+    design_mesh, _cad_file = design_entry_for(path)
+    designs = [held for _path, held in _sliced_from(path)]
     if plate_that_prints(path, plate_number) not in (None, FIRST_PLATE):
         # A mesh on record says nothing about another plate of the archive.
-        design_mesh = design_source = None
+        design_mesh, designs = None, []
     out: dict[str, Any] = {
         "file": os.path.basename(path),
         "file_hash": _file_hash(path),
@@ -610,11 +648,9 @@ def evidence_for(
     if own:
         sources.append(own)
     # The STEP file a slice was read from counts as well as Kiln's mesh of
-    # it: a look at either was a look at the part.
-    for design in (design_mesh, design_source):
-        if not design:
-            continue
-        design_hash = _file_hash(design)
+    # it: a look at either was a look at the part.  Each as it was sliced: a
+    # look at a part changed since is no look at what this file prints.
+    for design_hash in designs:
         design_entry = _entry(design_hash) if design_hash else None
         if design_entry:
             sources.append(design_entry)
@@ -650,24 +686,18 @@ def still_shown_in_an_app(file_path: str | os.PathLike[str], plate_number: int |
     return None
 
 
-def stage_unavailable_reason(
-    file_path: str | os.PathLike[str], *, host_renders: bool | None,
-    panel_proven: bool | None = None, plate_number: int | None = None,
-) -> str | None:
-    """Why the inline stage cannot show *file_path* right now — or ``None``
-    when it can, which is the answer that refuses a PNG-only sign-off.
+def no_panel_reason(*, host_renders: bool | None, panel_stalled: bool = False) -> str | None:
+    """Why no panel can be shown to this caller at all, or ``None`` when one
+    can or might be.
 
-    *host_renders* is what the connected host declared (or proved by
-    reading the stage document).  ``None`` means nobody asked — a CLI
-    process, say — and reads as "no panel", because there is none.
-
-    *panel_proven* is whether a panel has actually fetched geometry from
-    this server since it started (:func:`kiln.local_stage.panel_proven`).
-    ``False`` reads as no panel, whatever the host declared; ``None``
-    means the caller did not look, and the declaration stands.
-
-    Whether the stage can draw the file at all is :func:`stage_file_for`'s
-    answer, the one the stage door itself acts on.
+    Read by this server, never taken from the caller: this install's own
+    switch; *host_renders*, what the connected app declared when it
+    connected or proved by reading the stage document (``None`` or
+    ``False`` with no app connected, as in a terminal command); and
+    *panel_stalled*, a panel this server expected to hear from and did not
+    (:func:`kiln.local_stage.panel_fetches_stalled`).  An app that declared
+    a panel and has not opened one yet answers ``None``: a panel not tried
+    is not a panel that cannot be shown.
     """
     try:
         from kiln import local_stage
@@ -678,6 +708,31 @@ def stage_unavailable_reason(
         return "the inline stage is not installed here"
     if not host_renders:
         return "this host draws no MCP Apps panel"
+    if panel_stalled:
+        return "this app's 3D panel is not loading right now"
+    return None
+
+
+def stage_unavailable_reason(
+    file_path: str | os.PathLike[str], *, host_renders: bool | None,
+    panel_proven: bool | None = None, plate_number: int | None = None, panel_stalled: bool = False,
+) -> str | None:
+    """Why the inline stage cannot show *file_path* right now — or ``None``
+    when it can, which is the answer that refuses a PNG-only sign-off.
+
+    *host_renders* and *panel_stalled* are :func:`no_panel_reason`'s.
+
+    *panel_proven* is whether a panel has actually fetched geometry from
+    this server since it started (:func:`kiln.local_stage.panel_proven`).
+    ``False`` reads as no panel, whatever the host declared; ``None``
+    means the caller did not look, and the declaration stands.
+
+    Whether the stage can draw the file at all is :func:`stage_file_for`'s
+    answer, the one the stage door itself acts on.
+    """
+    no_panel = no_panel_reason(host_renders=host_renders, panel_stalled=panel_stalled)
+    if no_panel is not None:
+        return no_panel
     if panel_proven is False:
         return (
             "this host declared the MCP Apps panel, but no panel has fetched "
@@ -708,16 +763,18 @@ def _age(facts: dict[str, Any]) -> str:
 
 def judge(
     file_path: str | os.PathLike[str], door: str, *, host_renders: bool | None,
-    panel_proven: bool | None = None, plate_number: int | None = None,
+    panel_proven: bool | None = None, plate_number: int | None = None, panel_stalled: bool = False,
 ) -> tuple[dict[str, str] | None, dict[str, Any]]:
     """Check a caller's claim that *door* previewed *file_path*, or plate
-    *plate_number* of an archive that holds several.
+    *plate_number* of an archive that holds several.  *host_renders*,
+    *panel_proven* and *panel_stalled* are what this server read of the
+    caller's panel (:func:`stage_unavailable_reason`).
 
     Returns ``(refusal, verdict)``.  ``refusal`` is ``None`` when the claim
     holds; otherwise a ``{message, code}`` whose message tells an agent,
     in one sentence, what to do next.  ``verdict`` carries the door, the
-    evidence relied on, and — for a PNG sign-off — why each better door
-    was unavailable, in the server's words.
+    evidence relied on, and — for a PNG sign-off — why the stage was not
+    the look and what became of the link, in the server's words.
     """
     path = str(file_path)
     name = os.path.basename(path) or path
@@ -725,8 +782,8 @@ def judge(
     if door not in DOORS:
         return _refusal(
             "issue_preview_token needs door='stage', 'url' or 'png': the inline stage "
-            "first, the viewer link (url) if this host draws no panel, and PNG renders "
-            "only when neither is possible.",
+            "first; where this host draws no panel, the viewer link (url) or Kiln's own "
+            "still pictures (png).",
             CODE_UNKNOWN_DOOR,
         ), verdict
 
@@ -759,6 +816,12 @@ def judge(
     # Said here, so no door's refusal points at one that refuses in turn.
     _staged, _why, no_model = _resolve_stage_file(path, plate)
     if no_model and ev[DOOR_STAGE] is None and ev[DOOR_URL] is None and ev[DOOR_PNG] is None:
+        if _part_changed_since(path):
+            return _refusal(
+                f"{name} can't be approved for printing: the part it was sliced from has been changed since, so "
+                "that part is no longer what this file prints. Slice it again, then show the user the new file.",
+                CODE_NOT_STAGEABLE,
+            ), verdict
         return _refusal(f"{name} can't be approved for printing: {NO_MODEL_REMEDY}.", CODE_NOT_STAGEABLE), verdict
 
     # A sliced file drawn from its own lines is shown on the panel, through
@@ -774,6 +837,7 @@ def judge(
         and not _live_link(ev[DOOR_URL])
         and stage_unavailable_reason(
             path, host_renders=host_renders, panel_proven=panel_proven, plate_number=plate,
+            panel_stalled=panel_stalled,
         ) is not None
     ):
         from kiln.stage_link import refusal_sentence
@@ -839,7 +903,38 @@ def judge(
         verdict["evidence"][DOOR_URL] = link
         return None, verdict
 
-    # door == DOOR_PNG — the floor, and only when the floor is all there is.
+    # door == DOOR_PNG.  Where no panel can be shown to this caller, Kiln's
+    # own pictures of these bytes are a look, whatever became of a link.
+    # What another app's panel drew does not take their place; what this
+    # app's own panel drew is signed off as drawn, below.
+    still = ev[DOOR_PNG]
+    raw_line = (
+        f"The render on record for {name} is the raw {(still or {}).get('renderer') or 'unknown'} "
+        "render, which is inspection-only: the sign-off still is the stage's own look, so "
+        "re-run visualize_model where the stage document is cached and a browser or the "
+        f"painter is available, or hand the user a link: {url_line}."
+    )
+    no_panel = no_panel_reason(host_renders=host_renders, panel_stalled=panel_stalled)
+    if no_panel is not None and not (host_renders and ev[DOOR_STAGE] is not None):
+        if still is not None and still.get("renderer") in STAGE_RENDERERS:
+            verdict["skipped"] = {DOOR_STAGE: no_panel, DOOR_URL: _what_became_of_the_link(ev)}
+            verdict["evidence"][DOOR_PNG] = still
+            return None, verdict
+        if ev[DOOR_STAGE] is None:
+            if still is not None:
+                return _refusal(raw_line, CODE_NOT_USED), verdict
+            linked = (
+                f"; its viewer link is live too: hand the user the viewer_url and use {with_plate}door='url'"
+                if _live_link(ev[DOOR_URL]) else ""
+            )
+            return _refusal(
+                f"No picture of {name} is on record{_stale_note(path, DOOR_PNG, plate)}: call "
+                f"visualize_model(file_path{of_plate}) and show the "
+                f"user the pictures, then call issue_preview_token again with {with_plate}door='png'{linked}.",
+                CODE_NOT_USED,
+            ), verdict
+
+    # Everywhere else: the floor, and only when the floor is all there is.
     if ev[DOOR_STAGE] is not None:
         return _refusal(
             f"The inline stage was already served for {name} ({_age(ev[DOOR_STAGE])}); "
@@ -849,17 +944,14 @@ def judge(
             "and the panel's fetch stops counting for this file.",
             CODE_SKIPPED,
         ), verdict
-    link = ev[DOOR_URL]
-    if link is not None and (
-        not isinstance(link.get("expires_at"), (int, float)) or link["expires_at"] > time.time()
-    ):
+    if _live_link(ev[DOOR_URL]):
         return _refusal(
             f"A viewer link is live for {name}; hand the user its viewer_url and call "
             f"issue_preview_token again with {with_plate}door='url'.",
             CODE_SKIPPED,
         ), verdict
     no_stage = stage_unavailable_reason(
-        path, host_renders=host_renders, panel_proven=panel_proven, plate_number=plate,
+        path, host_renders=host_renders, panel_proven=panel_proven, plate_number=plate, panel_stalled=panel_stalled,
     )
     if no_stage is None:
         return _refusal(
@@ -874,28 +966,35 @@ def judge(
             "viewer_url the reason is recorded and door='png' is then accepted.",
             CODE_SKIPPED,
         ), verdict
-    if ev[DOOR_PNG] is None:
+    if still is None:
         return _refusal(
             f"No PNG render is on record for {name}: call visualize_model(file_path{of_plate}) and "
             f"show the user the renders, then call issue_preview_token again with {with_plate}door='png'.",
             CODE_NOT_USED,
         ), verdict
-    if ev[DOOR_PNG].get("renderer") not in STAGE_RENDERERS:
-        return _refusal(
-            f"The render on record for {name} is the raw {ev[DOOR_PNG].get('renderer') or 'unknown'} "
-            "render, which is inspection-only: the sign-off still is the stage's own look, so "
-            "re-run visualize_model where the stage document is cached and a browser or the "
-            "painter is available, or hand the user a link (door='url').",
-            CODE_NOT_USED,
-        ), verdict
+    if still.get("renderer") not in STAGE_RENDERERS:
+        return _refusal(raw_line, CODE_NOT_USED), verdict
     from kiln.stage_link import refusal_sentence
 
     verdict["skipped"] = {
         DOOR_STAGE: no_stage,
         DOOR_URL: refusal_sentence(refusal.get("reason")),
     }
-    verdict["evidence"][DOOR_PNG] = ev[DOOR_PNG]
+    verdict["evidence"][DOOR_PNG] = still
     return None, verdict
+
+
+def _what_became_of_the_link(ev: dict[str, Any]) -> str:
+    """The browser link's side of a sign-off by picture, as a clause: live as
+    well, run out, or why the link door gave none."""
+    from kiln.stage_link import refusal_sentence
+
+    link, refusal = ev[DOOR_URL], ev["url_refusal"]
+    if _live_link(link):
+        return "a browser link was issued for it too"
+    if link is not None and (refusal is None or link["at"] >= refusal["at"]):
+        return "the browser link issued for it has run out"
+    return refusal_sentence((refusal or {}).get("reason"))
 
 
 def _live_link(link: dict[str, Any] | None) -> bool:

@@ -82,6 +82,7 @@ from kiln import tool_context as _tool_context
 from kiln.cli_command import kiln_command
 from kiln.mcp_compat import (
     FastMCP,
+    an_app_is_calling,
     ask_user_to_confirm,
     client_info,
     host_can_ask_the_user,
@@ -9321,8 +9322,9 @@ _LITE_PRINTER_KEYS = (
     # The step the printer itself states it is on, as its own number, and
     # the plan it sent.  Absent when the printer states none.
     "reported_stage",
-    # Whether the printer is changing tools, and why the tool temperatures
-    # are not plainly the tool in use.
+    # Which tool the tool temperatures belong to, whether the printer is
+    # changing tools, and why they are not plainly the tool in use.
+    "active_tool",
     "changing_tool",
     "tool_temp_note",
 )
@@ -9383,6 +9385,8 @@ def printer_status(
       (``print_time_from: "kiln"`` when the elapsed time is Kiln's record of the
       start and not the printer's own figure)
     - ``capabilities``: what this printer backend supports (``full`` only)
+    - ``temp_limits``: the hottest this printer is made to run its nozzle and
+      its bed (``tool_c``, ``bed_c``), when Kiln holds the printer's record
     - ``known_printers``: the printers set up here, by name and model, so
       this read also answers "which printers do I have?" on every plan
 
@@ -9530,6 +9534,12 @@ def printer_status(
         resolved_model = _resolve_printer_model_live(printer_name)
         if resolved_model:
             response["printer_model"] = resolved_model
+            # The hottest this machine is made to run, from its own record, so
+            # a reader can say a heater is past it.  Absent without one.
+            from kiln.safety_profiles import held_limits
+
+            if made_for := held_limits(resolved_model):
+                response["temp_limits"] = {"tool_c": made_for[0], "bed_c": made_for[1]}
         # Which machine this describes.  Omitted rather than guessed when the
         # config carries no name for it, so a reader can tell "unnamed" from
         # "named something we did not bother to pass on".  Reported at BOTH
@@ -10257,6 +10267,11 @@ def monitor_print(
             changing_tool=bool(sd.get("changing_tool")),
             starting_up=in_own_start_up(state, job),
         )
+        # Whatever else is said of the print, a heater past its limit is said first.
+        from kiln.safety_profiles import hotter_than_made_for
+
+        if _too_hot := hotter_than_made_for(sd, adapter):
+            comment = f"{_too_hot} {comment}".removesuffix(" Print progressing normally.")
         if _stale_warning:
             # A printer not heard from is said once, not again as its state.
             _state_only = _unread and comment.startswith("Printer state:")
@@ -16531,12 +16546,12 @@ def issue_preview_token(
        carries one on a host that draws no panel, while the machine is
        signed in).
     3. ``door="png"`` — the stage's own still (``visualize_model`` with
-       ``renderer`` ``stage`` or ``stage_paint``).  The total fallback.
-       Accepted only when such a render is on record AND the stage is
-       unavailable for a reason the server can name AND the link door
-       refused for a reason it recorded.  A raw ``openscad`` render is
-       inspection-only and is refused; a PNG claim on a host that draws
-       the stage is refused and told to open the stage.
+       ``renderer`` ``stage`` or ``stage_paint``), for a user you showed
+       the pictures.  Where no panel can be shown (this host draws none,
+       as in a terminal, or its panel is not loading) such pictures of
+       this file count whether or not a viewer link also exists.  A host
+       that can show the panel is told to open the stage.  A raw
+       ``openscad`` render is inspection-only and is refused.
 
     The user approves → you call this tool → you pass the returned token as
     ``preview_token`` to ``start_print`` (or any other tool that starts a
@@ -16577,18 +16592,26 @@ def issue_preview_token(
         from kiln import local_stage, preview_evidence
         from kiln.preview_gate import get_preview_gate
 
-        # What this host declared (or proved, by reading the stage
-        # document) decides whether "the stage was unavailable" is true.
-        # Read by the server, not asserted by the caller.
+        # What this host declared when it connected (or proved, by reading
+        # the stage document) decides whether "the stage was unavailable" is
+        # true.  Read by the server, not asserted by the caller, and read
+        # from this call's own connection: without it an app that did
+        # declare a panel reads as one that draws none.  With no app on the
+        # other end, as in a terminal command, there is no panel; an app
+        # that cannot be read is not taken to have none.
+        ctx = _current_mcp_request_context.get()
         try:
-            renders = local_stage.host_renders_apps(mcp)
-        except Exception:  # noqa: BLE001 — no session reads as no panel
-            renders = False
-        # ...and whether that panel has ever fetched from this server: a
-        # declared panel that never has is a stale host, not a stage.
+            renders = local_stage.host_renders_apps(mcp, ctx if an_app_is_calling(ctx) else None)
+        except Exception:  # noqa: BLE001
+            renders = True
+        # ...whether a panel this server expected to hear from never did,
+        # and whether one has ever fetched from it: a declared panel that
+        # never has is a stale host, not a stage.  In that order, since the
+        # first can take back the second.
+        stalled = local_stage.panel_fetches_stalled()
         refusal, verdict = preview_evidence.judge(
             file_path, door, host_renders=renders, panel_proven=local_stage.panel_proven(),
-            plate_number=plate_number,
+            plate_number=plate_number, panel_stalled=stalled,
         )
         if refusal is not None:
             _audit(

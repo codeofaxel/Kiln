@@ -449,7 +449,9 @@ class _MaterialToolsPlugin:
                 heaters = {
                     m.metric_name: m
                     for m in get_print_health_monitor().judge_heaters(
-                        _srv._resolve_effective_printer_name(printer_name), state
+                        _srv._resolve_effective_printer_name(printer_name), state,
+                        # Read for the heaters only from a printer that states the step it is on.
+                        job=adapter.get_job() if state.reported_stage else None,
                     )
                 }
                 temp_parts: list[str] = []

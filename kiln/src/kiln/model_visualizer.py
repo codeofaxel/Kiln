@@ -1479,7 +1479,7 @@ def _shown_by_the_still_door(result: dict, file_path: str) -> dict[str, str]:
     elif renderer in STAGE_RENDERERS:
         reason = (
             f"static renders in the stage's own look ({renderer}); they sign "
-            "off a print only when neither the panel nor a link is possible"
+            "off a print where no 3D panel can be shown to the person"
         )
     else:
         reason = (

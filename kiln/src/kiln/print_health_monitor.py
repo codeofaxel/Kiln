@@ -23,7 +23,7 @@ from kiln.print_watchdog import (
     REACHED_MARGIN_C,
     new_heater_watch,
 )
-from kiln.printers.progress_motion import ProgressClock, ProgressSample, sample_from
+from kiln.printers.progress_motion import ProgressClock, ProgressSample, in_own_start_up, sample_from
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +133,8 @@ class HealthMetric:
     severity: HealthSeverity = HealthSeverity.OK
     unit: str = ""
     detail: str | None = None
-    # A heater's state: off, heating_while_off, heating, cooling, at_target, drifted or not_heating.
+    # A heater's state: off, heating_while_off, heating, cooling, at_target, drifted, not_heating, or
+    # changing_tool for a hotend read while the printer changes tools.
     heater_state: str | None = None
     # The tool a hotend reading belongs to, counted from 0, when the printer says which.
     tool: int | None = None
@@ -363,6 +364,9 @@ class _HeaterMemory:
     tool: int | None = None
     last_target: float | None = None
     settled: bool = False
+    # Whether the last look found it above its setting, and whether it had climbed since the look before.
+    above: bool = False
+    climbed: bool = False
     # The setting a running job last asked for.
     on_target: float | None = None
     # Warm-up: its last real rise, the most the heater has held, and whether it was seen to warm.
@@ -379,9 +383,14 @@ class _HeaterMemory:
     off_rose_from: float | None = None
     off_rose_at: float | None = None
 
-    def warmed_while_off(self, actual: float, now: float, *, threshold: float) -> tuple[float, float, float]:
-        """Take in an off reading; how far the heater has risen while off, the reading it rose from, and when."""
-        if not self.off_seen and self.last_target is not None and not self.settled:
+    def warmed_while_off(
+        self, actual: float, now: float, *, threshold: float, cut_unseen: bool = False
+    ) -> tuple[float, float, float]:
+        """Take in an off reading; how far the heater has risen while off, the reading it rose from, and when.
+
+        A warm-up that was cut coasts on for a while.  *cut_unseen* is a heater that may have been cut from
+        one this monitor did not see."""
+        if not self.off_seen and (cut_unseen or (self.last_target is not None and not self.settled)):
             self.off_coast_until = now + DEFAULT_NO_RISE_TIMEOUT_S
         self.off_seen.append((now, actual))
         while self.off_seen[0][0] < now - DEFAULT_NO_RISE_TIMEOUT_S:
@@ -392,6 +401,12 @@ class _HeaterMemory:
             low_at, low = self.off_rose_at, self.off_rose_from
         coasting = self.off_coast_until is not None and now < self.off_coast_until
         return actual - low - (threshold * 2 if coasting else 0.0), low, low_at
+
+    def came_hot(self, actual: float) -> None:
+        """The heater is hot from a setting this monitor did not see: it is judged as one cooling to the
+        setting it has now, so it still has to fall, and a climb is still a fault."""
+        self.last_target = self.fall_ref = None
+        self.heat_from = actual
 
     def switched_on(self) -> None:
         """Forget the off readings: the heater has a setting again."""
@@ -543,15 +558,22 @@ class PrintHealthMonitor:
 
         with internal_read():
             state = adapter.get_state()
+        progress: Any = None
+        progress_error: Exception | None = None
+        try:
+            with internal_read():
+                progress = adapter.get_job()
+        except Exception as exc:  # noqa: BLE001 -- the heaters are judged whether or not the job was read
+            progress_error = exc
 
-        metrics.extend(self.judge_heaters(printer_name, state, policy=policy))
+        metrics.extend(self.judge_heaters(printer_name, state, policy=policy, job=progress))
 
         # --- Print progress (layer completion rate) ---
         progress_sample: ProgressSample | None = None
         completion_for_phase: float | None = None
         try:
-            with internal_read():
-                progress = adapter.get_job()
+            if progress_error is not None:
+                raise progress_error
             progress_sample = sample_from(state, progress)
             completion_for_phase = progress_sample.percent
             completion = completion_for_phase if completion_for_phase is not None else 0.0
@@ -634,9 +656,17 @@ class PrintHealthMonitor:
         return report
 
     def judge_heaters(
-        self, printer_name: str, state: Any, *, policy: MonitorPolicy | None = None
+        self, printer_name: str, state: Any, *, policy: MonitorPolicy | None = None, job: Any = None
     ) -> list[HealthMetric]:
-        """The hotend and bed readings in *state*, each judged by the shared heater rule."""
+        """The hotend and bed readings in *state*, each judged by the shared heater rule.
+
+        *job* is the printer's job, for a printer that states the steps of
+        its own start-up: a heater that comes to a look hot in one of them,
+        or a hotend on a tool that has just come on the head, was heated for
+        a setting this monitor did not see, and is given the time any
+        cooling heater has.  While the printer changes tools the hotend is
+        not judged against its setting at all.
+        """
         from kiln.printers.base import PrinterStatus, active_tool_of
 
         threshold = (policy or MonitorPolicy.from_env()).temp_drift_threshold
@@ -645,19 +675,27 @@ class PrintHealthMonitor:
         metrics: list[HealthMetric] = []
         chamber = getattr(state, "chamber_temp_actual", None)
         tool = active_tool_of(state)
+        starting_up = job is not None and in_own_start_up(state, job)
+        changing_tool = getattr(state, "changing_tool", None) is True
         # What can warm a heater that is off: the bed and the chamber under a hotend, the chamber around a bed.
         for key, actual, target, around, which in (
             ("hotend", state.tool_temp_actual, state.tool_temp_target, (state.bed_temp_actual, chamber), tool),
             ("bed", state.bed_temp_actual, state.bed_temp_target, (chamber,), None),
         ):
-            if actual is not None and target is not None:
-                metrics.append(
-                    self._judge_heater(
-                        printer_name, key, actual, target,
-                        threshold=threshold, job_running=job_running, now=now,
-                        around=[reading for reading in around if reading is not None], tool=which,
-                    )
+            if actual is None or target is None:
+                continue
+            if key == "hotend" and changing_tool:
+                said = f"The printer is changing tools, so its {actual:.0f} °C hotend is not judged until it is done."
+                metrics.append(_heater_metric(key, actual, target, "changing_tool", HealthSeverity.OK, said, tool=which))
+                continue
+            metrics.append(
+                self._judge_heater(
+                    printer_name, key, actual, target,
+                    threshold=threshold, job_running=job_running, now=now,
+                    around=[reading for reading in around if reading is not None], tool=which,
+                    starting_up=starting_up,
                 )
+            )
         return metrics
 
     def _judge_heater(
@@ -672,6 +710,7 @@ class PrintHealthMonitor:
         now: float,
         around: list[float] | None = None,
         tool: int | None = None,
+        starting_up: bool = False,
     ) -> HealthMetric:
         """One heater's metric: its reading against what this monitor remembers of it."""
         ok, warning, critical = HealthSeverity.OK, HealthSeverity.WARNING, HealthSeverity.CRITICAL
@@ -683,7 +722,8 @@ class PrintHealthMonitor:
         with self._lock:
             mem = self._heaters.get((printer_name, key))
             # A reading too old, or one from another tool, says nothing about this heater now.
-            first_look = mem is None or now - mem.seen_at > DEFAULT_WARMUP_TIMEOUT_S or mem.tool != tool
+            new_tool = mem is not None and mem.tool != tool
+            first_look = mem is None or now - mem.seen_at > DEFAULT_WARMUP_TIMEOUT_S or new_tool
             if mem is None or first_look:
                 watch = new_heater_watch(prefix=key, label=key.capitalize(), drop_c=threshold * 2)
                 mem = self._heaters[(printer_name, key)] = _HeaterMemory(
@@ -692,8 +732,16 @@ class PrintHealthMonitor:
             mem.seen_at = now
             verdict = mem.watch.evaluate(actual, target, now)
 
+            # In a printer's own start-up a whole change of setting and back can lie between two
+            # looks, so one climb there is that, and a second one in a row is the heater.
             if verdict.phase == "off":
-                risen, low, low_at = mem.warmed_while_off(actual, now, threshold=threshold)
+                climbed = bool(mem.off_seen) and actual - mem.off_seen[-1][1] > threshold * 2
+                if starting_up and climbed and not mem.climbed:
+                    mem.off_seen.clear()
+                mem.above, mem.climbed = False, climbed
+                risen, low, low_at = mem.warmed_while_off(
+                    actual, now, threshold=threshold, cut_unseen=new_tool or starting_up,
+                )
                 was = mem.switched_off(job_running=job_running)
                 # A heater no warmer than what is around it is being warmed by it.
                 if risen <= threshold or any(actual <= reading + threshold for reading in around or ()):
@@ -712,7 +760,7 @@ class PrintHealthMonitor:
                         "can a pause. If you did not expect this, turn the printer off at its power switch.",
                         risen=risen,
                     )
-                if was is None:
+                if was is None or starting_up:
                     return metric("off", ok, f"The {name} heater is off. It reads {actual:.0f} °C.")
                 return metric(
                     "off", warning,
@@ -724,6 +772,11 @@ class PrintHealthMonitor:
             mem.switched_on()
             if job_running:
                 mem.on_target = target
+            above = actual - target > threshold
+            climbed = mem.above and actual - mem.last_actual > threshold
+            if above and (new_tool or (starting_up and (not mem.above or (climbed and not mem.climbed)))):
+                mem.came_hot(actual)
+            mem.above, mem.climbed = above, climbed
             arrived = mem.has_arrived(actual, target, threshold=threshold)
             gap, below = abs(actual - target), actual < target
             # Still warming, or in the last degrees before a setting it has not reached.

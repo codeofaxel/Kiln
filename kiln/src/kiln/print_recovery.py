@@ -48,8 +48,10 @@ def _cooling_to_setting(telemetry: dict[str, Any], heater: str, history: list[di
     """Does this heater fall to a lowered setting?  The reading says so
     (``<heater>_state``), or the readings it was handed show it: the last
     few, the current one last, each no warmer than the one before and a
-    real fall across them.  A heater out of control never cools."""
-    if telemetry.get(f"{heater}_state") == "cooling":
+    real fall across them.  A heater out of control never cools.  A hotend
+    read while the printer changes tools stands beside another tool's
+    setting, so its distance from it says nothing either."""
+    if telemetry.get(f"{heater}_state") in ("cooling", "changing_tool"):
         return True
     key = f"{heater}_temp"
     temps = [

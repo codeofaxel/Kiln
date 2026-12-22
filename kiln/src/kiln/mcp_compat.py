@@ -69,6 +69,7 @@ __all__ = [
     "RESTART_HANDSHAKE_ENV",
     "RESTART_MARKER_ENV",
     "ToolError",
+    "an_app_is_calling",
     "ask_user_to_confirm",
     "capture_request_context",
     "client_capabilities",
@@ -210,6 +211,25 @@ def lowlevel_server(mcp: Any) -> Any:
     if server is None:
         server = mcp._mcp_server
     return server
+
+
+def an_app_is_calling(ctx: Any) -> bool:
+    """Whether the call *ctx* was made for came from a connected app.
+
+    False for a tool run inside this process with no app on the other end (a
+    terminal command, Kiln's own agent in a terminal, a local script): such a
+    call has no ctx, or one with no request behind it, which the SDK says by
+    raising ``ValueError`` when the request is asked for.  A ctx that fails in
+    any other way is an app this cannot read, and still an app.
+    """
+    if ctx is None:
+        return False
+    try:
+        return getattr(ctx, "request_context", ctx) is not None
+    except ValueError:
+        return False
+    except Exception:  # noqa: BLE001 -- unreadable is not absent
+        return True
 
 
 def client_capabilities(mcp: Any, ctx: Any = None) -> Any | None:

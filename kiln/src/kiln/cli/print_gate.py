@@ -363,8 +363,8 @@ def confirm_print_at_terminal(
 
     The yes is the person's — the SAID GO half.  The SAW half is still
     judged: a rendered file gets a token through the same judge the tools
-    face (a link beats a PNG; a PNG is accepted only when the link door
-    said why it could not); a token handed in on the command line is the
+    face (a link shown here first, else the pictures shown here, link or no
+    link anywhere else); a token handed in on the command line is the
     saw half already and is not re-rendered; a file nothing can draw is
     described, the person is told so, and the record says ``described``.
     Both halves then go through the one gate every door uses.  *spools* are

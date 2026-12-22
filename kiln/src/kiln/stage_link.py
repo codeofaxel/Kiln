@@ -380,8 +380,8 @@ def _issued(path: Path, url: str, expires_at: float) -> None:
 
 
 def _refused(path: Path, reason: str, evidence: bool = True) -> None:
-    """No link, and this door says why — the record a PNG-only sign-off
-    needs, written by the door and never by the caller.
+    """No link, and this door says why — the record a PNG sign-off needs in
+    an app that draws panels, written by the door and never by the caller.
 
     The one place a refusal is said: every early return in
     :func:`stage_link_for` comes through here, so the log names every

@@ -1944,8 +1944,8 @@ class _MeshToolsPlugin:
             ``door="png"``.  ``shown`` says which door this result took.
 
             ``visualize_model`` is the still-picture door: renders to check
-            yourself, and the sign-off only when neither this panel nor a
-            link is possible.
+            yourself, and a sign-off (``door="png"``) only where this host
+            can show no panel.
 
             A slice result that opened the stage has already drawn its print,
             from the mesh the slicer was handed, and the print gate counts

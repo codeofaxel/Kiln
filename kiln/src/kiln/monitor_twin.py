@@ -136,12 +136,16 @@ def _release(entries: list[Any], key: str, path: str) -> list[Any]:
 def note_sliced(input_path: str, output_path: str, *, source: str | None = None) -> None:
     """Remember that ``input_path`` was just sliced to ``output_path``.
 
-    Paths only — nothing is copied until a print actually starts, so a
-    slice that never prints costs a ledger line, not a file copy.
+    Paths and fingerprints only — nothing is copied until a print actually
+    starts, so a slice that never prints costs a ledger line, not a file
+    copy.
 
     ``input`` is the mesh the slice is drawn as, and every reader of this
     ledger draws it.  For a STEP file that is Kiln's mesh of it, and
-    ``source`` keeps the file the slicer actually read.
+    ``source`` keeps the file the slicer actually read.  ``input_hash``,
+    ``source_hash`` and ``output_hash`` are what each file held then, so
+    neither a part changed since nor another file of the same name is taken
+    for the one of this slice.
 
     Every file path belongs to the newest row that wrote it.  The slicer
     writes a model to a path fixed by its name (``kiln_sliced/<stem>.gcode``
@@ -167,6 +171,11 @@ def note_sliced(input_path: str, output_path: str, *, source: str | None = None)
         }
         if source:
             entry["source"] = os.path.abspath(source)
+        from kiln.preview_gate import hash_file
+
+        for key in ("input", "source", "output"):
+            if os.path.isfile(entry.get(key) or ""):
+                entry[f"{key}_hash"] = hash_file(entry[key])
         entries.append(entry)
         _write_json(_SLICES_FILE, entries[-_MAX_SLICE_ENTRIES:])
     except Exception:  # noqa: BLE001 — bookkeeping never blocks a slice

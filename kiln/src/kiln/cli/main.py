@@ -3350,6 +3350,10 @@ def report(
                 changing_tool=bool(sd.get("changing_tool")),
                 starting_up=in_own_start_up(sd, jd),
             )
+            from kiln.safety_profiles import hotter_than_made_for
+
+            if too_hot := hotter_than_made_for(sd, adapter):
+                comment = f"{too_hot} {comment}".removesuffix(" Print progressing normally.")
             if unread is not None:
                 comment = unread if comment.startswith("Printer state:") else f"{unread} {comment}"
 
