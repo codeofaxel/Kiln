@@ -1079,18 +1079,10 @@ def compose_multicolor_3mf(
 ) -> dict[str, Any]:
     """Compose a multi-color / multi-material .3mf from multiple STL files.
 
-    Parts that print as one object and were given no position
-    (:func:`_nobody_placed`) sit in the middle of the plate.  Any other
-    layout that fits the plate is kept where it was put.
-
-    With no *output_path*, the file is saved in Kiln's own folder under
-    *design_name* (left out, the first part's file name), and the message
-    says where.
-
-    *color_only* is the caller's word that the parts' colors ARE the look
-    (a mark set flush, a color picture split into pieces, color bands):
-    the file then says so (:mod:`kiln.color_only`), with extruder 1 as the
-    part, and a print that would put it in one filament is held."""
+    Parts printing as one object with no position given (:func:`_nobody_placed`) go
+    mid-plate; any other layout that fits is kept.  With no *output_path* it is saved in
+    Kiln's folder under *design_name*, and the message says where.  *color_only* says the
+    colors ARE the look (:mod:`kiln.color_only`): a print in one filament is held."""
     if not parts:
         return {"success": False, "error": "No parts provided — need at least one ColorPart."}
 

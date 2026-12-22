@@ -336,11 +336,17 @@ class TestTheFetch:
 
 def _plain_context() -> type:
     """A stand-in for the encryption: what these tests measure is the bytes."""
+    import ssl
+
     class Plain(socket.socket):
         def do_handshake(self) -> None:
             pass
 
     class Context:
+        # Python 3.11 reads these two when an https connection is made.
+        verify_mode = ssl.CERT_REQUIRED
+        check_hostname = True
+
         def wrap_socket(self, sock, **_kwargs):
             plain = Plain(fileno=sock.detach())
             plain.settimeout(0.5)

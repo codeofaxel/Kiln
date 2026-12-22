@@ -112,6 +112,7 @@ GATED_ACTIONS = frozenset(
         "keeps_job_inside",
         # Acts on the machine
         "start_print",
+        "will_record",  # a step of start_print, judged as the start is
         "upload_file",
         "delete_file",
         "pause_print",

@@ -4614,6 +4614,7 @@ class TestMultiCopyPrint:
             result = multi_copy_print(model_path=stl, copies=2)
         assert result["success"] is False
         assert "No slicer" in result["error"]["message"]
+        assert result["error"]["code"] == "SLICER_NOT_FOUND", "every slicing door's code for a missing slicer"
 
     def test_valid_overrides_passed_to_pipeline(self, tmp_path):
         stl = os.path.join(str(tmp_path), "model.stl")

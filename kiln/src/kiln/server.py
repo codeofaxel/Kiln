@@ -792,9 +792,9 @@ def _build_instructions() -> str:
     try:
         from kiln.front_door import front_door_line, front_door_present
 
-        parts.append(f"{front_door_line(front_door_present(mcp))} {_BROUGHT_IN_LINE}")
+        parts.append(front_door_line(front_door_present(mcp)))
     except Exception:  # noqa: BLE001 -- instructions must never fail to build
-        parts.append(f"{_FRONT_DOOR_LINE} {_BROUGHT_IN_LINE}")
+        parts.append(_FRONT_DOOR_LINE)
 
     # --- Update nudge (non-blocking; reads the cached PyPI check) ---
     # A new-version notice an agent reads on connect, so it can pass the
@@ -959,6 +959,11 @@ def _build_instructions() -> str:
     from kiln.bench import AGENT_LEARN_LINE
 
     parts.append("PRINTER KNOWLEDGE: " + AGENT_LEARN_LINE)
+
+    # --- A part that already exists ---
+    # The make story's follow-on, after CONSENT for the same reason;
+    # get_started carries it for clients that cut before this.
+    parts.append(_BROUGHT_IN_LINE)
 
     # --- Monitoring & reporting ---
     parts.append(
@@ -24079,6 +24084,7 @@ def multi_copy_print(
     if block := _preview_gate_error("multi_copy_print", model_path, preview_token, printer_name=printer_name):
         return block
     from kiln import print_signoff
+    from kiln.slicer import SlicerNotFoundError
 
     # Copies of the previewed mesh: the clearance rides the pipeline as
     # data and is re-granted for the plate it actually starts.
@@ -24234,6 +24240,8 @@ def multi_copy_print(
         summary["strategy"] = "prusaslicer_duplicate" if use_duplicate_flag else "stl_mesh_duplication"
         return summary
 
+    except SlicerNotFoundError as exc:
+        return _error_dict(f"Kiln couldn't set up the copies: {_plain_words.said(exc)}", code="SLICER_NOT_FOUND")
     except ValueError as exc:
         return _error_dict(_plain_words.sentence(exc), code="VALIDATION_ERROR")
     except Exception as exc:

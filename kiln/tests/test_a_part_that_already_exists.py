@@ -68,13 +68,12 @@ class TestTheWords:
 
 
 class TestConnectInstructions:
-    def test_the_brought_in_line_follows_the_make_story_once(self, install):
+    def test_the_brought_in_line_is_said_once_after_consent(self, install):
         text = install._build_instructions()
         assert text.count(BROUGHT_IN_LINE) == 1
-        make = text.index("MAKE:")
         at = text.index(BROUGHT_IN_LINE)
-        assert make < at < text.index("CONSENT:")
-        assert "\n\n" not in text[make:at], "it is part of the make paragraph"
+        assert text.index("MAKE:") < text.index("CONSENT:") < at, "it must never push consent down"
+        assert f"\n\n{BROUGHT_IN_LINE}\n\n" in text, "it is a paragraph of its own"
 
     def test_the_question_line_is_said_once_after_consent(self, install):
         text = install._build_instructions()
@@ -110,7 +109,7 @@ class TestTheMaps:
     def test_the_skill_manifest_rules_say_what_kiln_answers_for_any_part(self):
         """The rule sits right after the one it qualifies.  The brought-in
         sentence is not a rule: an install's instructions carry the rules,
-        and it is already said there, in the make paragraph."""
+        and it is already said there, in its own paragraph after consent."""
         from kiln.skill_manifest import SkillManifest
 
         rules = SkillManifest().agent_rules

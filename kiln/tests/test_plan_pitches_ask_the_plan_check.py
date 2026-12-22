@@ -52,6 +52,10 @@ INFORMS: dict[str, str] = {
         "resolved; a plain install has no note to carry.  Every door that turns a part by "
         "find_optimal_orientation says it through here."
     ),
+    "print_video_outside.py::_readers": (
+        "The shape a served reply is checked against, not a pitch: the plan line it accepts is the "
+        "servers' own, worded for the caller they resolved, and add_the_look passes it on as served."
+    ),
     "plugins/utility_tools.py::_UtilityToolsPlugin.register.get_started": (
         "Orientation for the agent: it describes what each plan includes, and says a lapsed "
         "sign-in needs signing back in before anything else."

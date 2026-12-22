@@ -23,6 +23,7 @@ SHORT_FILES = (
     "printers/bambu_3mf.py",
     "printers/bambu_file_tunnel.py",
     "printers/bambu_hms_text.py",
+    "printers/bambu_own_video.py",
     "printers/bambu_pauses.py",
     "printers/bambu_tool_slots.py",
     "printers/base.py",

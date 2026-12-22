@@ -313,6 +313,8 @@ class TestAPanelThatCannotFetchFallsBackToTheLink:
         calls = _wire_link(monkeypatch)
         _make(_apps_host(), _real_cube(tmp_path / "a.stl"))
         clock.advance(local_stage._FETCH_GRACE_S + 1.0)
+        # A panel that is not loading is sent a part again only after a while.
+        clock.advance(local_stage._PANEL_RETRY_S)
         second = _make(_apps_host(), _real_cube(tmp_path / "b.stl"))
         assert "viewer_url" in second and local_stage.panel_fetches_stalled() is True
 

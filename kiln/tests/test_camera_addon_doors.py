@@ -629,6 +629,9 @@ SNAPSHOT_DOORS: dict[tuple[str, str], str] = {
     ("local_monitor.py", "_camera_frame"): "the panel's sentence; the payload carries camera_addon",
     ("plate_state.py", "look"): "the refusal's own sentence, inside the look's reason",
     ("print_monitor.py", "FirstLayerMonitor._capture_snapshot"): "logged; the snapshot is missing",
+    ("print_videos.py", "Capture.take"): (
+        "a missed picture, tried again at the next look; asking to film tells the servers the add-on is needed"
+    ),
     (
         "plugins/gcode_validation_tools.py",
         "_GcodeValidationToolsPlugin.register.validate_print_quality",

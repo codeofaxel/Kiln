@@ -312,10 +312,10 @@ FRONT_DOOR_LINE = (
     "downloaded part included."
 )
 
-#: What an agent does with a part that already exists.  Said after the make
-#: story in an install's instructions and in ``get_started``.  It is its own
-#: sentence, never part of :data:`FRONT_DOOR_LINE`, so a surface that reads
-#: only the make story says what it said before.
+#: What an agent does with a part that already exists.  Said in an install's
+#: instructions after the consent paragraph, and in ``get_started``.  It is
+#: its own sentence, never part of :data:`FRONT_DOOR_LINE`, so a surface that
+#: reads only the make story says what it said before.
 BROUGHT_IN_LINE = (
     "A part that already exists, made in another app or tool, is not made "
     "again and needs no goal first: `import_external_mesh` brings its file in "

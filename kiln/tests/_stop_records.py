@@ -34,7 +34,7 @@ class StopRecords:
     ) -> None:
         written = time.time() - age_s
         with patch.object(self.recorder.time, "time", return_value=written):
-            self.recorder.record(
+            self.recorder._record_for_tests(
                 printer, job, layer=layer, z_mm=z_mm, file=file,
                 next_z_mm=round(z_mm + 0.2, 4) if next_z_mm is None else next_z_mm,
                 layers=layer + 50 if layers is None else layers,

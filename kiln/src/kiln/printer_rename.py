@@ -54,7 +54,6 @@ from __future__ import annotations
 import contextlib
 import importlib.metadata
 import logging
-import shlex
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -338,7 +337,7 @@ def rename_printer(
             raise RenameRefused(
                 "EMERGENCY_STOPPED",
                 f"The printer you are renaming is under an emergency stop, filed as {stopped_as!r}. Clear that "
-                f"stop first ({kiln_command('emergency-clear --printer ' + shlex.quote(stopped_as))}), then rename.",
+                f"stop first ({kiln_command('emergency-clear --printer', stopped_as)}), then rename.",
             )
         if _emergency_stopped(old):
             stop_left = (

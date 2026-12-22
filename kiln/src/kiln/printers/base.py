@@ -54,12 +54,9 @@ def _own_recording_kwargs(
 ) -> dict[str, Any]:
     """The start's switches with the printer's own recording settled.
 
-    ``timelapse`` given as yes or no is the caller's word and stands.  Left
-    unsaid, the printer records its own video when the person said yes to
-    videos on this printer, Kiln's servers said that yes covers it
-    (:func:`kiln.print_videos.printer_records_too`) and the printer says this
-    print is one it can record (:meth:`PrinterAdapter.will_record`); never
-    for a print that is not *kept*.
+    A ``timelapse`` yes or no from the caller stands.  Left unsaid, it is turned on only
+    for a *kept* print, when :func:`kiln.print_videos.printer_records_too` says the
+    person's yes covers it and :meth:`PrinterAdapter.will_record` says the printer can.
     """
     if isinstance(kwargs.get("timelapse"), bool):
         return kwargs

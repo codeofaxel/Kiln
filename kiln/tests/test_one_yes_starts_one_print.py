@@ -573,7 +573,7 @@ class TestTheHostedServer:
 @pytest.fixture
 def model(shop, monkeypatch, tmp_path):
     from kiln.monitor_twin import note_sliced
-    from kiln.slicer import SliceResult
+    from kiln.slicer import SliceResult, SlicerInfo
     from tests.test_plate_placement_doors import _cube
 
     def _slice(path, **kw):
@@ -583,6 +583,12 @@ def model(shop, monkeypatch, tmp_path):
         return SliceResult(success=True, output_path=str(out), slicer="bench", message="sliced")
 
     monkeypatch.setattr("kiln.slicer.slice_file", _slice)
+    # A door that asks which slicer is installed finds the stand-in, on a
+    # computer with no slicer too.
+    monkeypatch.setattr(
+        "kiln.slicer.find_slicer",
+        lambda *a, **k: SlicerInfo(path="/bench/prusa-slicer", name="prusa-slicer", version="PrusaSlicer-2.8.1"),
+    )
     monkeypatch.setattr("kiln.slicer_profiles.resolve_slicer_profile", lambda *a, **k: None)
     return _cube(tmp_path / "bracket.stl", off=(100.0, 100.0, 0.0))
 
