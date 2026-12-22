@@ -39,6 +39,14 @@ it would split that record in two.
 applies (:mod:`kiln.printer_names`): a new name that carries the printer's
 address, serial or a code is refused with a clean one suggested, and a
 name another printer already has is refused.
+
+**A printer saved as ``default``.**  ``default`` is Kiln's word for
+whichever printer is active, and is never given as a new name.  A printer
+saved under that word is still a printer, and takes a name of its own here.
+When it is the only saved printer, everything under the word is its own and
+moves with it.  When other printers are saved beside it, the saved entry
+moves and what is filed under the word stays where it is, because the word
+goes on standing for the active printer; the reply names what stayed.
 """
 
 from __future__ import annotations
@@ -190,33 +198,48 @@ def rename_printer(
             "NAME_RESERVED",
             f"{DEFAULT_ALIAS!r} is the name Kiln uses for whichever printer is active; pick a name of your own.",
         )
-    if old.lower() == DEFAULT_ALIAS:
-        raise RenameRefused(
-            "NAME_RESERVED",
-            f"{DEFAULT_ALIAS!r} is Kiln's own alias for whichever printer is active, not a printer's name; "
-            f"rename the printer by its saved name ({kiln_command('printers')} lists them).",
-        )
 
     from kiln.cli.config import _read_config_file, get_config_path
 
     path = config_path or get_config_path()
     try:
-        saved = _read_config_file(path).get("printers") or {}
+        raw = _read_config_file(path)
+        saved = raw.get("printers") or {}
     except Exception:  # noqa: BLE001 -- no config yet is no saved printers
-        saved = {}
+        raw, saved = {}, {}
     if not isinstance(saved, dict):
         saved = {}
     entry = saved.get(old) if isinstance(saved.get(old), dict) else None
+    # A printer saved under the word itself is a printer, and is renamed like
+    # one.  While other printers are saved beside it the word also stands
+    # for whichever of them is active, so only what is this printer's moves.
+    shares_the_word = False
+    if old.lower() == DEFAULT_ALIAS:
+        if entry is None:
+            raise RenameRefused(
+                "NAME_RESERVED",
+                f"{DEFAULT_ALIAS!r} is Kiln's own alias for whichever printer is active, not a printer's name; "
+                f"rename the printer by its saved name ({kiln_command('printers')} lists them).",
+            )
+        shares_the_word = sum(isinstance(e, dict) for e in saved.values()) > 1
     if entry is None:
         # Registered this session without saving: its entry is the server's.
         entry = _session_entry(old)
 
-    # Resolving the machine builds the adapter from config where this
-    # process has not registered it yet (a terminal command), so every check
-    # below sees a live adapter whichever door it came through.
-    machine = _machine_under(old)
     registry = _registry()
-    registered = registry is not None and old in registry
+    saved_adapter, opened_here = (None, False)
+    if shares_the_word:
+        # The saved printer's own machine, never the active one the word
+        # reaches in the registry.
+        saved_adapter, opened_here = _saved_printer_itself(old, entry or {})
+        machine = _machine_of(saved_adapter)
+        registered = False
+    else:
+        # Resolving the machine builds the adapter from config where this
+        # process has not registered it yet (a terminal command), so every
+        # check below sees a live adapter whichever door it came through.
+        machine = _machine_under(old)
+        registered = registry is not None and old in registry
     if entry is None and not registered:
         known = sorted(n for n in {*saved, *(registry.list_names() if registry is not None else [])} if n)
         raise RenameRefused(
@@ -230,7 +253,7 @@ def rename_printer(
     # mention with two answers.
     taken = [n for n in saved if n != old and n.lower() == new.lower()]
     if registry is not None:
-        mine = registry.get(old) if registered else None
+        mine = saved_adapter if shares_the_word else registry.get(old) if registered else None
         taken += [
             n for n in registry.list_names() if n != old and n.lower() == new.lower() and registry.get(n) is not mine
         ]
@@ -291,10 +314,16 @@ def rename_printer(
     _check_name(new, entry or {})
 
     if check_busy:
-        reason = _busy_reason(old, registry if registered else None, busy)
+        if shares_the_word:
+            active = str(raw.get("active_printer") or DEFAULT_ALIAS) == old
+            reason = _busy_reason(old, None, busy, adapter=saved_adapter, asked=True, by_name=active)
+        else:
+            reason = _busy_reason(old, registry if registered else None, busy)
         if reason:
+            _let_go(saved_adapter, opened_here)
             raise RenameRefused("PRINTER_BUSY", reason)
     if _emergency_stopped(old):
+        _let_go(saved_adapter, opened_here)
         # A latch is kept by name in every Kiln process that holds one; a
         # name that changed under a running process would leave its latch
         # on the old name and the new name open.  Clearing first is the
@@ -303,6 +332,9 @@ def rename_printer(
             "EMERGENCY_STOPPED",
             f"{old!r} is under an emergency stop. Clear the stop first ({kiln_command('emergency-clear')}), then rename.",
         )
+
+    if shares_the_word:
+        return _move_the_saved_entry(old, new, path, machine, registry, saved_adapter, opened_here)
 
     context = RenameContext(machine=machine, entry=dict(entry or {}))
     carried: list[Carried] = []
@@ -441,6 +473,48 @@ def _machine_under(name: str) -> str:
         return ""
 
 
+def _saved_printer_itself(name: str, entry: dict[str, Any]) -> tuple[Any | None, bool]:
+    """``(adapter, opened_here)`` for the machine the saved printer *name*
+    points at: the one this process already has open for that machine, else
+    a new one from its saved entry.  ``(None, False)`` when it cannot be
+    opened.  Found by the machine, never by the name: under this name the
+    registry holds whichever printer is active."""
+    try:
+        from kiln import server as _srv
+        from kiln.registry import MACHINE_KEY_ATTR
+
+        key = _srv._saved_entry_machine_key(entry)
+        held = [_srv._adapter] if _srv._adapter is not None else []
+        held += list(_srv._get_registry().list_all().values())
+        for adapter in held:
+            if key and getattr(adapter, MACHINE_KEY_ATTR, None) == key:
+                return adapter, False
+        return _srv._build_adapter_from_config_entry(name, entry), True
+    except Exception:  # noqa: BLE001 -- a printer that cannot be opened is renamed unasked, as a terminal's is
+        logger.debug("saved printer %r could not be opened", name, exc_info=True)
+        return None, False
+
+
+def _machine_of(adapter: Any | None) -> str:
+    """The machine *adapter* reaches (serial, else address), or ``""``."""
+    if adapter is None:
+        return ""
+    try:
+        from kiln.printers.engagement import machine_id
+
+        return str(machine_id(adapter) or "")
+    except Exception:  # noqa: BLE001 -- an unidentifiable machine is no machine
+        return ""
+
+
+def _let_go(adapter: Any | None, opened_here: bool) -> None:
+    """Close a connection this rename opened and no name will hold."""
+    if adapter is None or not opened_here:
+        return
+    with contextlib.suppress(Exception):
+        adapter.disconnect()
+
+
 def _records_under(name: str) -> list[str]:
     """The stores already holding records under *name*: the name-keyed
     tables in kiln.db, and the queue's jobs."""
@@ -563,17 +637,31 @@ def _check_name(new: str, entry: dict[str, Any]) -> None:
         raise RenameRefused("NAME_HAS_IDENTIFIER", advice.sentence, suggested_name=advice.suggested_name)
 
 
-def _busy_reason(old: str, registry: Any | None, busy: Callable[[str], str | None] | None) -> str | None:
-    adapter = None
-    with contextlib.suppress(Exception):
-        from kiln import server as _srv
+def _busy_reason(
+    old: str,
+    registry: Any | None,
+    busy: Callable[[str], str | None] | None,
+    *,
+    adapter: Any | None = None,
+    asked: bool = False,
+    by_name: bool = True,
+) -> str | None:
+    """Why *old* cannot be renamed right now, or ``None``.
 
-        # Builds the adapter from config when this process has not
-        # registered it (a terminal command), so the printer IS asked.
-        adapter = _srv._resolve_adapter(old)
-    if adapter is None and registry is not None:
+    With *asked*, *adapter* is the machine to ask and the name is not looked
+    up.  Without *by_name*, what is filed under the name itself (a watch, a
+    waiting approval) is not read: it is about another machine.
+    """
+    if not asked:
         with contextlib.suppress(Exception):
-            adapter = registry.get(old)
+            from kiln import server as _srv
+
+            # Builds the adapter from config when this process has not
+            # registered it (a terminal command), so the printer IS asked.
+            adapter = _srv._resolve_adapter(old)
+        if adapter is None and registry is not None:
+            with contextlib.suppress(Exception):
+                adapter = registry.get(old)
     if adapter is not None:
         from kiln.printers.routine_ledger import machine_is_printing
 
@@ -589,6 +677,8 @@ def _busy_reason(old: str, registry: Any | None, busy: Callable[[str], str | Non
             if hold is not None and hold.get("session") != _this_session:
                 who = str(hold.get("holder") or "another Kiln session")
                 return f"{old!r} is reserved by {who} right now. Rename it once that reservation ends."
+    if not by_name:
+        return None
     with contextlib.suppress(Exception):
         from kiln.ending_watch import _watcher_running
 
@@ -616,6 +706,72 @@ def _carry_config(old: str, new: str, path: Path) -> tuple[int, Callable[[], Non
 
     _rename_entry(old, new, config_path=path)
     return 1, lambda: _rename_entry(new, old, config_path=path)
+
+
+def _move_the_saved_entry(
+    old: str,
+    new: str,
+    path: Path,
+    machine: str,
+    registry: Any | None,
+    adapter: Any | None,
+    opened_here: bool,
+) -> dict[str, Any]:
+    """Rename a printer saved under Kiln's own word for the active printer,
+    while other printers are saved beside it.
+
+    The saved entry moves, and this process reaches the machine by its new
+    name.  What is filed under the old word stays there: the word goes on
+    standing for the active printer, and nothing says which of those
+    records are this machine's.  The reply names what was left.
+    """
+    left = _records_under(old)
+    undo: list[tuple[str, Callable[[], None]]] = []
+    warnings: list[str] = []
+    try:
+        _moved, back = _carry_config(old, new, path)
+        undo.append(("config", back))
+        if registry is not None and adapter is not None and new not in registry:
+            registry.register(new, adapter)
+            opened_here = False  # the new name holds it now
+    except Exception as exc:
+        _put_back(undo, warnings)
+        _let_go(adapter, opened_here)
+        logger.warning("rename %r -> %r failed: %s", old, new, exc, exc_info=True)
+        raise RenameRefused(
+            "RENAME_FAILED",
+            f"Kiln could not rename {old!r}: {_plain_words.said(exc)}. "
+            + (
+                f"Everything was put back, so it is still {old!r}."
+                if not warnings
+                else "Some of it could not be put back: " + "; ".join(warnings)
+            ),
+        ) from exc
+    _let_go(adapter, opened_here)
+    kept = (
+        f"What is filed under {old!r} on this computer ({', '.join(left)}) was left where it is"
+        if left
+        else f"Anything filed under {old!r} was left where it is"
+    )
+    return {
+        "success": True,
+        "old_name": old,
+        "new_name": new,
+        "machine": machine,
+        "carried": [{"store": "config", "moved": 1}],
+        "left_under_old_name": left,
+        "permissions": {},
+        "formerly": [],
+        "warnings": [],
+        "message": (
+            f"Renamed the printer saved as {old!r} to {new!r}. {old!r} is also Kiln's word for whichever "
+            f"printer is active, and other printers are saved here, so Kiln cannot tell which records under "
+            f"{old!r} are this printer's. {kept}, standing permissions that name {old!r} still name it, and "
+            f"nothing on your Kiln account was renamed. From now on this printer's records are filed under "
+            f"{new!r}. Kiln running elsewhere on this computer (another app, the bridge) learns the new name "
+            "when it next starts."
+        ),
+    }
 
 
 def _carry_records(old: str, new: str, machine: str, source: str) -> tuple[int, Callable[[], None]]:
