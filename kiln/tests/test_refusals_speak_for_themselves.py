@@ -149,6 +149,9 @@ def bench(monkeypatch, tmp_path):
         monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
         monkeypatch.setattr(srv, "_tool_limiter", srv._ToolRateLimiter())
+        # The queue is the bench's own: a finished job another test kept is an
+        # answer a door that reads the last print would give instead.
+        monkeypatch.setattr(srv, "_queue", srv.PrintQueue(db_path=str(tmp_path / "queue.db")))
         if engaged:
             engagement.engage(voron, voron.get_job(), reason="started", label="voron")
         return voron, ender
