@@ -562,6 +562,55 @@ def _vision_state() -> dict[str, Any]:
     return {"armed": armed}
 
 
+def _names_of(name: str, adapter: Any) -> list[str]:
+    """Every name this process holds *adapter*'s printer under, *name* first.
+
+    A printer goes by more than one name (its saved name, and ``default``
+    while it is the active one), and a watch is filed under the name the call
+    that started it used.
+    """
+    names = [name]
+    if adapter is None:
+        return names
+    from kiln import server as _srv
+
+    try:
+        held = [other for other, one in _srv._get_registry().list_all().items() if one is adapter]
+        with _srv._print_watchdogs_lock:
+            held += [
+                other for other, dog in _srv._print_watchdogs.items()
+                if getattr(dog, "_adapter", None) is adapter
+            ]
+    except Exception:  # noqa: BLE001 — the name as given still gets an answer
+        logger.debug("names for %r not resolved", name, exc_info=True)
+        return names
+    names.extend(other for other in dict.fromkeys(held) if other not in names)
+    return names
+
+
+def _across(read: Any, names: list[str], *on: str) -> dict[str, Any]:
+    """*read*'s block for the printer that goes by *names*.
+
+    The block of the first name with something on (each key of *on* in
+    turn), its ``count`` the total over the names; the first name's block
+    when nothing is on under any of them.
+    """
+    blocks = [read(names[0])]
+    for name in names[1:]:
+        try:
+            blocks.append(read(name))
+        except Exception:  # noqa: BLE001 — one name's failure costs that name only
+            logger.debug("watch reader failed for %r", name, exc_info=True)
+    for key in on:
+        found = [block for block in blocks if block.get(key)]
+        if found:
+            block = dict(found[0])
+            if "count" in block:
+                block["count"] = sum(int(b.get("count") or 0) for b in found)
+            return block
+    return blocks[0]
+
+
 def kiln_watch_state(
     printer_name: str | None, *, adapter: Any = None, state_word: str | None = None
 ) -> dict[str, Any]:
@@ -587,6 +636,7 @@ def kiln_watch_state(
     except Exception:  # noqa: BLE001 — an unresolvable name still gets a state, keyed as given
         name = printer_name or ""
 
+    names = _names_of(name, adapter)
     state: dict[str, Any] = {
         "kind": WATCH_STATE_KIND,
         "printer_name": name,
@@ -595,10 +645,14 @@ def kiln_watch_state(
     readers = (
         ("connection", lambda: _connection_state(adapter), {"live": False}),
         ("camera", lambda: _camera_state(adapter), {"readable": False, "source": None}),
-        ("watchdog", lambda: _watchdog_state(name), {"attached": False, "running": False}),
-        ("health", lambda: _health_state(name), {"active": False}),
-        ("watch", lambda: _watch_state(name), {"active": False, "count": 0}),
-        ("first_layer", lambda: _first_layer_state(name), {"active": False, "count": 0}),
+        (
+            "watchdog",
+            lambda: _across(_watchdog_state, names, "running", "attached"),
+            {"attached": False, "running": False},
+        ),
+        ("health", lambda: _across(_health_state, names, "active"), {"active": False}),
+        ("watch", lambda: _across(_watch_state, names, "active"), {"active": False, "count": 0}),
+        ("first_layer", lambda: _across(_first_layer_state, names, "active"), {"active": False, "count": 0}),
         ("vision", _vision_state, {"armed": False}),
         ("watchers", _watcher_words, {}),
     )

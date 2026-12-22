@@ -9339,6 +9339,33 @@ def _engagement_machine(adapter: Any) -> str:
         return ""
 
 
+def _reading_times(state: Any) -> dict[str, str]:
+    """When a status answer was read, and when the printer last reported what is in it.
+
+    ``read_at`` is when Kiln took the reading.  ``printer_reported_at`` is
+    the printer's own last report: earlier than ``read_at`` by the age the
+    reading carries, and the same moment for a printer asked on every read.
+    It is absent when the printer did not answer, and when the reading is a
+    kept report whose time is not known.  Both are ISO 8601 times in UTC, so
+    a reader on another computer can say how old the reading is.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    read_at = datetime.now(tz=timezone.utc)
+    times = {"read_at": read_at.isoformat(timespec="milliseconds")}
+    if not getattr(state, "connected", False):
+        return times
+    age = getattr(state, "state_age_seconds", None)
+    if isinstance(age, (int, float)) and not isinstance(age, bool) and age >= 0:
+        reported_at = read_at - timedelta(seconds=age)
+    elif getattr(state, "state_stale_after_seconds", None) is None:
+        reported_at = read_at
+    else:
+        return times
+    times["printer_reported_at"] = reported_at.isoformat(timespec="milliseconds")
+    return times
+
+
 @mcp.tool(annotations=read_only("Printer status"))
 def printer_status(
     printer_name: str | None = None,
@@ -9422,6 +9449,9 @@ def printer_status(
             "success": True,
             "printer": printer_block,
             "job": job.to_dict(),
+            # When this reading was taken and when the printer last reported,
+            # at both detail levels: a reader shows a reading's age from these.
+            **_reading_times(state),
         }
         # When the print should really end, from this printer's own prints,
         # beside the printer's countdown.  See kiln.learned_print_time.
@@ -9641,6 +9671,7 @@ def printer_status(
                 "job": {},
                 "offline_reason": str(exc),
                 "remedy": diagnosis.remedy,
+                **_reading_times(None),
             }
             _offline_name = _reported_printer_name(printer_name)
             if _offline_name:
