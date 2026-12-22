@@ -57,6 +57,7 @@ from kiln.printers.base import (
     status_is_occupied,
     status_is_unreachable,
     stuck_job_note,
+    unread_note,
 )
 from kiln.printers.progress_motion import (
     Motion,
@@ -156,5 +157,6 @@ __all__ = [
     "status_is_occupied",
     "status_is_unreachable",
     "stuck_job_note",
+    "unread_note",
     "diagnosed_state",
 ]

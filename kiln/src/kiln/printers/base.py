@@ -1267,24 +1267,59 @@ def ending_on_evidence(state: Any, job: Any) -> str:
     return ENDING_UNKNOWN
 
 
-def stuck_job_note(state: PrinterState, job: JobProgress) -> str | None:
-    """Name the held-job condition, and the one thing that clears it."""
-    if not isinstance(state, PrinterState) or not isinstance(job, JobProgress):
-        return None
-    if state.state is not PrinterStatus.STALE:
-        return None
-    if not job.file_name or job.is_active:
+def silence_in_words(seconds: float) -> str:
+    """A length of silence as a person says it: ``about 5 hours 42 minutes``."""
+    whole = max(0, int(seconds))
+    if whole < 90:
+        return f"{whole} seconds"
+    minutes = int(whole / 60 + 0.5)
+    if minutes < 90:
+        return f"about {minutes} minutes"
+    if minutes >= 48 * 60:
+        return f"about {minutes // (24 * 60)} days"
+    hours, left = divmod(minutes, 60)
+    hour_word = "hour" if hours == 1 else "hours"
+    if not left:
+        return f"about {hours} {hour_word}"
+    return f"about {hours} {hour_word} {left} {'minute' if left == 1 else 'minutes'}"
+
+
+def describe_unread_printer(heard: str, *, last_heard: str = "") -> str:
+    """What Kiln says of a printer it has no current reading of: *heard* is
+    the silence, *last_heard* what the last reading held.  The power-cycle
+    step is given only as a check the person makes at the printer's screen."""
+    return (
+        f"{heard}, so Kiln cannot tell what the printer is doing now: it may "
+        f"be idle, holding its last job, or running a print started somewhere "
+        f"else. {last_heard}Look at the printer's screen before doing "
+        f"anything. If the screen shows the last print still held, Load and "
+        f"Unload grayed out, and nothing printing, then power-cycling the "
+        f"printer (off, wait about ten seconds, on) clears it; clearing the "
+        f"error code from Kiln does not. Do not power-cycle it on this "
+        f"reading alone."
+    )
+
+
+def unread_note(state: Any, *, last_heard: str = "") -> str | None:
+    """:func:`describe_unread_printer` for a stale *state*; ``None`` for any
+    other reading.  The one freshness check the doors that act share."""
+    if not isinstance(state, PrinterState) or state.state is not PrinterStatus.STALE:
         return None
     age = state.state_age_seconds
-    aged = f"{age:.0f}s" if isinstance(age, (int, float)) else "some time"
+    known = isinstance(age, (int, float)) and math.isfinite(age)
+    aged = silence_in_words(age) if known else "some time"
+    return describe_unread_printer(
+        f"Kiln has not heard from the printer for {aged}", last_heard=last_heard
+    )
+
+
+def stuck_job_note(state: PrinterState, job: JobProgress) -> str | None:
+    """What Kiln can say of a stale reading whose last job had ended."""
+    if not isinstance(job, JobProgress) or not job.file_name or job.is_active:
+        return None
     ended = f" ({job.ended_as.value})" if job.ended_as is not None else ""
-    return (
-        f"The printer is still holding a job it already finished"
-        f"{ended} and has sent no update for {aged}. On the "
-        f"machine itself this is what grays out Load and Unload, so filament "
-        f"cannot be changed by hand. Power-cycle the printer — switch it off, "
-        f"wait about ten seconds, switch it on — and the held job clears. "
-        f"Clearing the error code from here does not release it."
+    return unread_note(
+        state, last_heard=f"When Kiln last heard, its last job had ended{ended}. "
     )
 
 
@@ -1405,12 +1440,9 @@ def diagnose_read_failure(
         return ReadDiagnosis(
             state=PrinterStatus.STALE,
             cause=CAUSE_SILENT,
-            remedy=(
-                "The printer is on the network and accepting connections but "
-                "is not reporting anything, so Kiln has nothing current to "
-                "show. Check its screen: a printer sitting on a finished or "
-                "cancelled job stops publishing until it is power-cycled — "
-                "switch it off, wait about ten seconds, switch it on."
+            remedy=describe_unread_printer(
+                "The printer is on the network and accepting connections, "
+                "but Kiln is getting no reports from it"
             ),
         )
 

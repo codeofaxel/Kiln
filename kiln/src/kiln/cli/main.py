@@ -1079,6 +1079,32 @@ def _with_window(started: dict[str, Any], window: dict[str, Any] | None) -> dict
     return {**started, "standing_window": window} if window else started
 
 
+def _unwatched_start(ctx: click.Context, started: Any) -> dict[str, Any] | None:
+    """The ``monitor`` block a print this command started carries, or ``None``
+    when the printer did not take it: Kiln is not watching a print a
+    terminal command starts, and the block says where to watch it."""
+    if not getattr(started, "success", False):
+        return None
+    from kiln.cli.config import configured_printer_name
+    from kiln.local_monitor import WEB_MONITOR_URL
+
+    name = configured_printer_name((ctx.obj or {}).get("printer"))
+    name = name if name and name != "default" else None
+    arg = f"(printer_name={json.dumps(name)})" if name else "()"
+    command = f"kiln --printer {shlex.quote(name)} monitor" if name else "kiln monitor"
+    note = (
+        "Kiln is not watching this print: its watchdog stays with prints a running Kiln starts, "
+        f"and this command ends here. In an AI app, open Kiln's live monitor with `monitor_print{arg}` "
+        f"(it shows the live panel and the report), start a background watch with `watch_print{arg}`, "
+        "and report the print's progress in that report's format. At a terminal, watch it with "
+        f"`{command}`, or open the live monitor at {WEB_MONITOR_URL}."
+    )
+    return {
+        "watched_by_kiln": False, "tools": ["monitor_print", "watch_print"], "printer_name": name,
+        "command": command, "web": WEB_MONITOR_URL, "note": note,
+    }
+
+
 
 def _list_configured_printer_names() -> list[str]:
     """Return configured printer names in stable order."""
@@ -4081,7 +4107,11 @@ def print_cmd(
 
             with _goal_door(via="cli") as goal_ask, terminal_asks():
                 result = adapter.start_print(file_name, **print_kwargs)
-            click.echo(format_action("start", _with_window(result.to_dict(), window), json_mode=json_mode))
+            started = _with_window(result.to_dict(), window)
+            monitor = _unwatched_start(ctx, result)
+            click.echo(format_action("start", {**started, "monitor": monitor} if monitor else started, json_mode=json_mode))
+            if monitor and not json_mode:
+                click.echo(monitor["note"])
             if getattr(result, "success", False):
                 from kiln.cli.printer_added_terminal import say_before_print
 
@@ -6027,6 +6057,7 @@ def slice(
 
         with terminal_asks():
             print_result = adapter.start_print(file_name, **print_kwargs)
+        monitor = _unwatched_start(ctx, print_result)
 
         if json_mode:
             import json as _json
@@ -6038,7 +6069,10 @@ def slice(
                         "data": {
                             "slice": result.to_dict(),
                             "upload": upload_result.to_dict(),
-                            "print": _with_window(print_result.to_dict(), window),
+                            "print": {
+                                **_with_window(print_result.to_dict(), window),
+                                **({"monitor": monitor} if monitor else {}),
+                            },
                             # How many copies went on the plate, beside the
                             # print, as the slice-only output says it.
                             **(
@@ -6053,6 +6087,8 @@ def slice(
             )
         else:
             click.echo(format_action("start", print_result.to_dict(), json_mode=False))
+            if monitor:
+                click.echo(monitor["note"])
         if getattr(print_result, "success", False):
             from kiln.cli.printer_added_terminal import say_before_print
 
@@ -11927,7 +11963,7 @@ def generate_and_print_cmd(
             sys.exit(1)
 
         # --- Step 5: Optionally start print ---
-        window = None
+        window = monitor = None
         if auto_print:
             remote = upload_result.remote_name or os.path.basename(slice_result.output_path)
             # The object did not exist when the command was typed, so the
@@ -11969,8 +12005,11 @@ def generate_and_print_cmd(
                     remote,
                     **({"local_file_path": os.path.abspath(_local)} if str(_local).lower().endswith(".3mf") and os.path.isfile(_local) else {}),
                 )
+            monitor = _unwatched_start(ctx, started)
             if not json_mode:
                 click.echo(f"Printing started: {remote}")
+                if monitor:
+                    click.echo(monitor["note"])
             if getattr(started, "success", False):
                 from kiln.cli.printer_added_terminal import say_before_print
 
@@ -11997,6 +12036,7 @@ def generate_and_print_cmd(
                             "upload": upload_result.to_dict(),
                             "printing": auto_print,
                             **({"standing_window": window} if auto_print and window else {}),
+                            **({"monitor": monitor} if monitor else {}),
                         },
                     },
                     indent=2,

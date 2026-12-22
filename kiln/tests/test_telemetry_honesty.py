@@ -7,6 +7,7 @@ printer's last push, on the tool surface as on the web Monitor.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 from unittest import mock
 
@@ -348,12 +349,33 @@ class TestJobBlockHonesty:
 
 
 # ---------------------------------------------------------------------------
-# 4. The held job, and the one thing that clears it
+# 4. A stale reading whose last job had ended
 # ---------------------------------------------------------------------------
 
 
+def _sentences(text: str) -> list[str]:
+    return [part.strip() for part in re.split(r"(?<=[.!?])\s+", text) if part.strip()]
+
+
+def _power_step_only_as_a_screen_check(text: str) -> bool:
+    """Every sentence naming the power step is the check made at the screen,
+    or the line saying not to do it on this reading."""
+    named = [s for s in _sentences(text) if re.search(r"power-cycl|switch (it|the printer) off", s, re.I)]
+    return bool(named) and all(
+        s.startswith("If the screen shows") or s.startswith("Do not power-cycle") for s in named
+    )
+
+
+def _claims_to_know_the_printer_now(text: str) -> bool:
+    low = text.lower()
+    return any(
+        claim in low
+        for claim in ("is still holding", "already finished", "stops publishing", "the held job clears")
+    )
+
+
 class TestStuckJob:
-    """Frozen telemetry plus a finished job has a name and a fix."""
+    """A stale reading whose last job had ended: what Kiln can and cannot say."""
 
     def test_the_condition_is_detected_and_the_remedy_named(self) -> None:
         state = PrinterState(
@@ -368,9 +390,48 @@ class TestStuckJob:
         note = stuck_job_note(state, job)
 
         assert note is not None
-        assert "power-cycle" in note.lower()
+        assert "cannot tell" in note
         assert "load" in note.lower() and "unload" in note.lower()
-        assert "1396s" in note
+        assert "about 23 minutes" in note
+        assert "(cancelled)" in note
+        assert _power_step_only_as_a_screen_check(note)
+
+    def test_five_hours_of_silence_never_orders_a_power_cycle(self) -> None:
+        state = PrinterState(
+            connected=True,
+            state=PrinterStatus.STALE,
+            last_known_state=PrinterStatus.IDLE,
+            last_job_result=JobResult.COMPLETED,
+            state_age_seconds=20535.0,
+            cause=CAUSE_SILENT,
+        )
+        job = JobProgress(file_name="lid.3mf", ended_as=JobResult.COMPLETED)
+
+        note = stuck_job_note(state, job)
+
+        assert note is not None
+        assert note.startswith("Kiln has not heard from the printer for about 5 hours 42 minutes")
+        assert "cannot tell what the printer is doing now" in note
+        assert "running a print started somewhere else" in note
+        assert "Look at the printer's screen before doing anything." in note
+        assert not _claims_to_know_the_printer_now(note)
+        assert _power_step_only_as_a_screen_check(note)
+        assert not any(s.lower().startswith(("power-cycle", "switch")) for s in _sentences(note))
+
+    @pytest.mark.parametrize(
+        ("seconds", "words"),
+        [
+            (45.0, "45 seconds"),
+            (1396.0, "about 23 minutes"),
+            (7200.0, "about 2 hours"),
+            (20535.0, "about 5 hours 42 minutes"),
+            (3 * 86400.0, "about 3 days"),
+        ],
+    )
+    def test_the_silence_is_said_in_words(self, seconds: float, words: str) -> None:
+        from kiln.printers.base import silence_in_words
+
+        assert silence_in_words(seconds) == words
 
     def test_a_fresh_reading_of_a_finished_job_is_not_stuck(self) -> None:
         """A printer that just finished and is still talking is fine."""
@@ -466,7 +527,10 @@ class TestUnreachableCauses:
         d = diagnose_read_failure("mqtt disconnected", reachable=True)
         assert d.state is PrinterStatus.STALE
         assert d.cause == CAUSE_SILENT
-        assert "power-cycle" in d.remedy.lower()
+        assert "cannot tell what the printer is doing now" in d.remedy
+        assert "Look at the printer's screen before doing anything." in d.remedy
+        assert not _claims_to_know_the_printer_now(d.remedy)
+        assert _power_step_only_as_a_screen_check(d.remedy)
 
     def test_credentials_beat_every_other_signal(self) -> None:
         """A refused access code needs no reachability probe to explain it."""
@@ -584,8 +648,77 @@ class TestPrinterStatusTool:
         assert out["job"]["active"] is False
         assert out["job"]["ended_as"] == "cancelled"
         assert "print_time_left_seconds" not in out["job"]
-        # The condition, and the only thing that clears it.
-        assert "power-cycle" in out["stuck_job_warning"].lower()
+        # What Kiln cannot tell, and the power step only as a screen check.
+        assert "cannot tell" in out["stuck_job_warning"]
+        assert not _claims_to_know_the_printer_now(out["stuck_job_warning"])
+        assert _power_step_only_as_a_screen_check(out["stuck_job_warning"])
+
+    def test_the_text_report_never_orders_a_power_cycle_on_a_stale_reading(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from kiln import server
+
+        adapter = MagicMock()
+        adapter.get_state.return_value = PrinterState(
+            connected=True,
+            state=PrinterStatus.STALE,
+            last_known_state=PrinterStatus.IDLE,
+            last_job_result=JobResult.COMPLETED,
+            state_age_seconds=20535.0,
+            state_stale_after_seconds=STALE_STATE_WARN_AGE,
+        )
+        adapter.get_job.return_value = JobProgress(
+            file_name="lid.3mf", completion=100.0, ended_as=JobResult.COMPLETED
+        )
+        adapter.get_snapshot.return_value = None
+        with patch.object(server, "_get_adapter", return_value=adapter), patch.object(
+            server, "_pro_bridge", return_value=None
+        ):
+            report = server.monitor_print(include_snapshot=False)
+
+        text = report if isinstance(report, str) else str(report)
+        assert "Kiln has not heard from the printer for about 5 hours 42 minutes" in text
+        assert not _claims_to_know_the_printer_now(text)
+        assert "Power-cycle the printer" not in text
+
+    def test_a_start_refused_on_a_stale_reading_says_only_what_kiln_cannot_tell(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No cancel advice and no way round the check, from a reading hours old."""
+        from unittest.mock import MagicMock, patch
+
+        from kiln import server
+        from kiln.printers.octoprint import OctoPrintAdapter
+
+        monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
+        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter.name = "octoprint"
+        adapter.get_state.return_value = PrinterState(
+            connected=True,
+            state=PrinterStatus.IDLE,
+            last_job_result=JobResult.COMPLETED,
+            state_age_seconds=20535.0,
+            state_stale_after_seconds=STALE_STATE_WARN_AGE,
+        )
+        adapter.get_job.return_value = JobProgress(
+            file_name="lid.3mf", completion=100.0, ended_as=JobResult.COMPLETED
+        )
+        adapter.capabilities.can_detect_filament = False
+        with patch.object(server, "_get_adapter", return_value=adapter), patch.object(
+            server, "_resolve_adapter", return_value=adapter
+        ), patch.object(
+            server, "_resolve_control_target", return_value=(adapter, "default")
+        ), patch.object(server, "_pro_bridge", return_value=None):
+            out = server.start_print("lid.3mf")
+
+        assert out["success"] is False
+        said = out["error"]["message"]
+        assert "cannot tell" in said
+        assert "about 5 hours 42 minutes" in said
+        assert "cancel_print" not in said
+        assert "KILN_SKIP_PREFLIGHT" not in said
+        assert _power_step_only_as_a_screen_check(said)
+        adapter.start_print.assert_not_called()
 
     def test_a_healthy_printer_gets_no_warnings(self) -> None:
         out = self._tool(

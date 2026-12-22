@@ -305,6 +305,7 @@ from kiln.printers import (
     status_is_occupied,
     status_is_unreachable,
     stuck_job_note,
+    unread_note,
 )
 from kiln.printers import engagement as _engagement
 from kiln.printers.base import (
@@ -9426,9 +9427,9 @@ def printer_status(
                 response["fault_reading_note"], why = said
                 if why:
                     response["fault_reading_why"] = why
-        # A printer holding a job it already finished, which is also what
-        # grays out Load and Unload on its own screen.  Named with its
-        # remedy, because no amount of retrying from here clears it.
+        # A stale reading whose last job had ended: Kiln says it cannot tell
+        # what the printer is doing now, and gives the power-cycle step only
+        # as a check made at the printer's screen.
         try:
             held = stuck_job_note(state, job)
         except Exception:  # noqa: BLE001 — never break a status read
@@ -9962,10 +9963,8 @@ def monitor_print(
             sd.get("last_known_state", state_str),
             sd.get("state_stale_after_seconds") or STALE_STATE_WARN_AGE,
         ) or ""
-        # A held job — finished, still being served, still graying out Load
-        # and Unload on the printer's screen — with the one fix that clears
-        # it.  Sits with the staleness sentence because that is the reading
-        # it is a consequence of.
+        # The same sentence printer_status gives for a stale reading whose
+        # last job had ended, beside the staleness sentence it follows from.
         try:
             _held_note = stuck_job_note(state, job)
         except Exception:  # noqa: BLE001 — never break a monitor read
@@ -12302,6 +12301,7 @@ def start_print(
             if not pf.get("ready", False):
                 # Build a detailed remediation message from individual checks
                 failed = [c for c in pf.get("checks", []) if not c.get("passed", False)]
+                unread = next((c["unread"] for c in failed if c.get("unread")), None)
                 remediation_lines = []
                 for chk in failed:
                     name = chk.get("name", "unknown")
@@ -12311,7 +12311,11 @@ def start_print(
 
                 detail_text = "\n".join(remediation_lines) if remediation_lines else ""
                 summary = pf.get("summary", "Pre-flight checks failed")
-                if pf.get("refusal"):
+                if unread:
+                    # A reading too old to vouch for: what Kiln cannot tell,
+                    # and nothing that acts on the printer or skips the check.
+                    full_message = unread
+                elif pf.get("refusal"):
                     # Kiln is working with another printer: a rule, not a
                     # failed check, so there is nothing to bypass.  Its own
                     # words, unchanged.
@@ -13219,7 +13223,8 @@ def clear_printer_error(printer_name: str | None = None) -> dict:
     What it does NOT do is fix the cause.  A printer that halted for a real
     fault will halt again the moment it retries, which is the honest outcome:
     this reconciles Kiln with the machine, it does not overrule the machine.
-    Nothing is cleared while a print is running.
+    Nothing is sent while a print is running, on a reading too old to vouch
+    for, or to a printer whose current reading is idle with no error.
 
     :param printer_name: Target printer.  Omit for the default printer.
     :returns: Whether the acknowledgement was sent, plus the printer state
@@ -13236,13 +13241,16 @@ def clear_printer_error(printer_name: str | None = None) -> dict:
         # acknowledgement that resets a board would end it far less gracefully
         # than cancel_print would.
         state = adapter.get_state()
+        # A reading too old to vouch for shows neither a fault nor a clear
+        # bed, so nothing is sent on it.
+        unread = unread_note(state)
+        if unread:
+            return _error_dict(unread, code=_printer_reach.DID_NOT_ANSWER)
         # ``effective_state``: a fault takes the headline while the machine
         # goes on doing what it was doing, and this asks what it is doing.
         # The bare state word would read a faulted live print as not-live and
         # let an acknowledgement through mid-job, which is the exact thing
-        # this refusal exists to prevent.  It reads through staleness too,
-        # which is the conservative direction here: a reading Kiln cannot
-        # vouch for cannot show the bed is clear either.
+        # this refusal exists to prevent.
         if state.effective_state in (PrinterStatus.PRINTING, PrinterStatus.PAUSED):
             return _error_dict(
                 f"Kiln won't clear anything while a print is "
@@ -13250,12 +13258,21 @@ def clear_printer_error(printer_name: str | None = None) -> dict:
                 "Use `cancel_print` first if you mean to stop it.",
                 code="PRINTER_BUSY",
             )
+        # A current reading of a ready printer has no fault to clear (a
+        # latched one would read as an error).  Other words, Klipper's
+        # shutdown among them, still reach the firmware's own clear.
+        if state.connected and state.state is PrinterStatus.IDLE:
+            return _error_dict(
+                "The printer reports no error, so there is nothing to clear "
+                "and Kiln sent nothing.",
+                code="NOTHING_TO_CLEAR",
+            )
 
         if not adapter.capabilities.can_clear_error:
             return _error_dict(
                 f"{adapter.name} has no known way to clear a firmware error "
-                "from Kiln. Clear it on the printer's own screen, or power-"
-                "cycle the machine.",
+                "from Kiln. Clear it on the printer's own screen, and power-"
+                "cycle the machine only if the screen still shows the error.",
                 code="NOT_SUPPORTED",
             )
 
@@ -13267,7 +13284,8 @@ def clear_printer_error(printer_name: str | None = None) -> dict:
             # Read back rather than claimed: some firmware takes a moment, so
             # a caller that needs certainty polls printer_status again.
             "printer_state": after.state.value,
-            "cleared": after.state is not PrinterStatus.ERROR,
+            # Not known from a read-back too old to vouch for.
+            "cleared": None if unread_note(after) else after.state is not PrinterStatus.ERROR,
             "printer_name": _reported_printer_name(printer_name),
         }
     except PrinterNotFoundError:
@@ -15089,11 +15107,15 @@ def preflight_check(
         idle_states = {PrinterStatus.PAUSED} if accept_paused else {PrinterStatus.IDLE}
         is_idle = state.state in idle_states
         msg_suffix = " (a resume needs a paused printer)" if accept_paused else ""
+        # A reading too old to vouch for carries what Kiln cannot tell, so
+        # no door answers it with a fix that assumes a printer it can see.
+        unread = unread_note(state)
         checks.append(
             {
                 "name": "printer_idle",
                 "passed": is_idle,
                 "message": f"Printer state: {state.state.value}{msg_suffix}",
+                **({"unread": unread} if unread else {}),
             }
         )
         if not is_idle:
