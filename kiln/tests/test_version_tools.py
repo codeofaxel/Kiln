@@ -6,6 +6,15 @@ import pytest
 
 from kiln.plugins.version_tools import _design_dir, _ensure_design_dir, _parse_version_ref
 
+
+@pytest.fixture(autouse=True)
+def _own_history(tmp_path, monkeypatch):
+    """This file's designs keep their history in the test's own folder, so a
+    design another test kept under the same name never adds to their count."""
+    import kiln.history_vault as history_vault
+
+    monkeypatch.setattr(history_vault, "_kiln_home", lambda: tmp_path / ".kiln")
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
