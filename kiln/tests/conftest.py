@@ -893,6 +893,21 @@ def _isolate_version_store(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_design_history(tmp_path, monkeypatch):
+    """No test may read a design another test kept.
+
+    The design history lives in one folder under ``~/.kiln``, and _TEST_HOME
+    is one directory for the whole session, so two tests that save a design of
+    one name would read each other's versions.  The folder is moved, not only
+    the store opened in it, because its readers look for the store by its path
+    (``kiln.held_versions``).
+    """
+    from kiln import history_vault
+
+    monkeypatch.setattr(history_vault, "_kiln_home", lambda: tmp_path / ".kiln")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_signin_offers(tmp_path):
     """No test may inherit a sign-in offer an earlier test made.
 
