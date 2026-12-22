@@ -1,8 +1,8 @@
 """A print in several colors starts on a printer whose filament slots each feed
 a tool of their own.
 
-The report has five spools loaded, and :data:`PRINTERS_ECHO` is the start
-Kiln is expected to send for the five-color file.
+The report has five spools loaded, and :data:`FIVE_SLOTS` is where the
+five-color file's filaments come from.
 Everything here goes through the registered tools or the terminal: the
 slots Kiln picks by itself, the start it sends, every refusal before anything
 is sent, the words the person reads, and the starts nobody is there for.
@@ -53,18 +53,35 @@ from tests.test_bambu_one_color_start_by_slot import (
 #: The colors of the five-color file, in its own filament order: not the slots' order, nor its reverse.
 FIVE = [WHITE, BLACK, ORANGE, RED, GRAY]
 
-#: The start Kiln is expected to send for that file.
-PRINTERS_ECHO = {
+#: The slots that file's filaments are loaded in, as a start names them.
+FIVE_SLOTS = {
     "ams_mapping": [133, 134, 132, 136, 135],
     "ams_mapping2": [
         {"ams_id": 33, "slot_id": 1}, {"ams_id": 33, "slot_id": 2}, {"ams_id": 33, "slot_id": 0},
         {"ams_id": 33, "slot_id": 4}, {"ams_id": 33, "slot_id": 3},
     ],
-    "bed_leveling": True, "bed_type": "auto", "command": "project_file", "flow_cali": False,
-    "layer_inspect": False, "nozzle_offset_cali": 2, "param": "Metadata/plate_1.gcode", "profile_id": "0",
-    "project_id": "0", "subtask_id": "0", "task_id": "0", "timelapse": False, "use_ams": True,
-    "vibration_cali": False,
 }
+#: What names one job: a start's own number, and its file.
+ONE_JOBS_OWN = {"sequence_id", "subtask_name", "file", "url", "md5"}
+
+
+def _is_the_five_color_start(sent: dict[str, Any], folder: Path) -> None:
+    """*sent* takes the five slots, carries Kiln's recorded start options, and
+    is otherwise the start the same printer gets for one color."""
+    from kiln.printers import bambu, print_gate
+
+    assert {key: sent.get(key) for key in FIVE_SLOTS} == FIVE_SLOTS
+    recorded = {name: on for name, on in print_gate._START_FLAG_DEFAULTS.items() if name in sent}
+    assert recorded and {name: sent[name] for name in recorded} == recorded
+    assert [v for v in sent.values() if v == bambu._NOZZLE_OFFSET_AUTO] == [bambu._NOZZLE_OFFSET_AUTO]
+    adapter = _adapter(report())
+    result = _start(plate(folder / "one.gcode.3mf", [WHITE]), adapter)
+    assert result.get("success"), result
+    [one] = starts(adapter)
+    assert set(sent) == set(one)
+    shared = set(sent) - set(FIVE_SLOTS) - ONE_JOBS_OWN
+    assert {key: sent[key] for key in shared} == {key: one[key] for key in shared}
+    assert sent["use_ams"] is True and sent["param"] == "Metadata/plate_1.gcode"
 
 
 def _push(adapter: BambuAdapter, status: dict[str, Any]) -> None:
@@ -116,13 +133,12 @@ def _code(result: dict[str, Any]) -> str:
 
 
 class TestTheStart:
-    def test_the_five_color_start_is_the_one_the_printer_took(self, port, tmp_path: Path) -> None:
+    def test_the_five_color_start_is_a_one_color_start_with_five_slots(self, port, tmp_path: Path) -> None:
         adapter = _adapter(report())
         result = _start(plate(tmp_path / "test2.gcode.3mf", FIVE), adapter)
         assert result.get("success"), result
         [sent] = starts(adapter)
-        assert {key: sent.get(key) for key in PRINTERS_ECHO} == PRINTERS_ECHO
-        assert set(sent) - set(PRINTERS_ECHO) == {"sequence_id", "subtask_name", "file", "url", "md5"}
+        _is_the_five_color_start(sent, tmp_path)
         assert sent["url"] == "brtc://emmc/test2.gcode.3mf" and sent["file"] == "test2.gcode.3mf"
 
     @pytest.mark.parametrize("colors, slots", [
@@ -322,7 +338,7 @@ class TestTheTerminal:
         assert said.exit_code == 0, said.output
         assert "Plate 1" in said.output
         [sent] = starts(adapter)
-        assert {key: sent.get(key) for key in PRINTERS_ECHO} == PRINTERS_ECHO
+        _is_the_five_color_start(sent, tmp_path)
 
     def test_it_asks_before_it_sends_the_file(self, port, tmp_path) -> None:
         adapter = _adapter(report(s4=_UNPICKED_SLOT))
@@ -615,7 +631,7 @@ class TestThePersonIsAsked:
                       "red PLA from slot 5", "gray PLA from slot 4"):
             assert spool in question, question
         assert "no loaded slot" not in question
-        assert [s["ams_mapping"] for s in starts(self.adapter)] == [PRINTERS_ECHO["ams_mapping"]]
+        assert [s["ams_mapping"] for s in starts(self.adapter)] == [FIVE_SLOTS["ams_mapping"]]
 
     @pytest.mark.parametrize("colors", [[WHITE, BLACK], [WHITE]], ids=["two-colors", "one-color"])
     def test_a_standing_window_asks_about_a_plate_of_several_colors_only(

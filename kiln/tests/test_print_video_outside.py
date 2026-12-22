@@ -30,7 +30,8 @@ W, H, RATE, FRAMES = 320, 180, 24, 12
 #: Where the plan puts the corner, on a canvas twice the video's size.
 CANVAS = {"width": 2 * W, "height": 2 * H}
 CORNER_AT = (500, 280)
-CARD_FRAMES = 30
+#: A made-up timeline: its frames a second, and how many of them the card fills.
+TIMELINE, CARD_FRAMES = 20, 20
 HOLD_SECONDS = 0.5
 
 
@@ -43,31 +44,31 @@ def _png(color, size=(4, 4), mode="RGBA") -> str:
 
 
 def _reply(**over):
+    """A made-up plan in the contract's shape."""
     reply = {
         "success": True, "status": "ok", "step": "outside", "make_video": True,
-        "frame_count": FRAMES, "file_frame_rate": float(RATE), "timeline_rate": 30, "hold_seconds": HOLD_SECONDS,
-        "size": {"name": "wide", "width": W, "height": H, "file_name": "{design}, {date}.mp4",
-                 "file_name_if_taken": "{design}, {date}, {time}.mp4",
-                 "file_name_if_both_taken": "{design}, {date}, {time} ({n}).mp4"},
+        "frame_count": FRAMES, "file_frame_rate": float(RATE), "timeline_rate": TIMELINE, "hold_seconds": HOLD_SECONDS,
+        "size": {"name": "example", "width": W, "height": H, "file_name": "first {design}.mp4",
+                 "file_name_if_taken": "second {design}.mp4", "file_name_if_both_taken": "more {design} {n}.mp4"},
         "canvas": dict(CANVAS),
-        # Hidden for the first ten timeline frames (a third of a second), then shown.
-        "corner": {"picture": "corner", "x": CORNER_AT[0], "y": CORNER_AT[1], "opacity": [0.0] * 10 + [1.0]},
+        # Hidden for the first five timeline frames (a quarter of a second), then shown.
+        "corner": {"picture": "corner", "x": CORNER_AT[0], "y": CORNER_AT[1], "opacity": [0.0] * 5 + [1.0]},
         "ending": {
-            "frames": CARD_FRAMES, "background": "#1A1A1A", "grain": "grain",
+            "frames": CARD_FRAMES, "background": "#202020", "grain": "grain",
             "sweep": {"picture": "line", "y": [300.0, 200.0, 100.0]},
             "layers": [{"picture": "dot", "x": 300, "y": 150, "opacity": [1.0]}],
             "shift_without_part": 0,
         },
         "pictures": {
             "corner": _png((255, 255, 255, 255), (40, 20)), "dot": _png((255, 0, 0, 255), (20, 20)),
-            "line": _png((255, 107, 43, 255), (4, 2)), "grain": _png(128, mode="L"),
+            "line": _png((0, 0, 255, 255), (4, 2)), "grain": _png(128, mode="L"),
         },
-        "encode": {"codec": "h264", "profile": "high", "level": "4.1", "pixel_format": "yuv420p", "crf": 21,
-                   "preset": "veryfast", "max_rate_kbps": 10000, "buffer_kbits": 20000, "keyframe_seconds": 2,
-                   "faststart": True, "audio": False},
-        "folder": ["Kiln", "Print videos", "{design}"],
-        "names": {"date": {"pattern": "MMM D YYYY"}, "time": {"pattern": "h.mm A"}, "count_from": 2,
-                  "replace": '<>:"/\\|?*', "replace_with": "-", "trim": " .", "longest": 80},
+        "encode": {"codec": "h264", "profile": "main", "level": "3.0", "pixel_format": "yuv420p", "crf": 11,
+                   "preset": "ultrafast", "max_rate_kbps": 3000, "buffer_kbits": 3000, "keyframe_seconds": 1,
+                   "faststart": False, "audio": False},
+        "folder": [*pv.SERVED_ROOT, "{design}"],
+        "names": {"date": {"pattern": "YYYY"}, "time": {"pattern": "mm"}, "count_from": 5,
+                  "replace": "/", "replace_with": "+", "trim": " ", "longest": 33},
         "ready": "Saved: {path}",
     }
     reply.update(over)
@@ -170,11 +171,11 @@ def test_a_real_video_comes_out_with_every_frame_then_the_card(home, served, sou
     out = _tool()(video_path=str(source))
     assert out["success"] is True, out
     made = Path(out["path"])
-    assert made.parent == home / "Kiln" / "Print videos" / "IMG_0001"
+    assert made == home.joinpath(*pv.SERVED_ROOT, "IMG_0001", "first IMG_0001.mp4")
     assert out["said"] == f"Saved: {made}"
     frames = _frames_of(made)
     hold = round(HOLD_SECONDS * RATE)
-    card = -(-CARD_FRAMES * RATE // 30)
+    card = -(-CARD_FRAMES * RATE // TIMELINE)
     assert len(frames) == FRAMES + hold + card
     # The person's file is untouched, and stays where it was.
     assert _sha(source) == before
@@ -210,7 +211,11 @@ def test_an_existing_video_of_the_same_name_is_never_replaced(home, served, sour
     first = Path(_tool()(video_path=str(source))["path"])
     kept = _sha(first)
     second = Path(_tool()(video_path=str(source))["path"])
-    assert second != first and _sha(first) == kept
+    third = Path(_tool()(video_path=str(source))["path"])
+    assert [p.name for p in (first, second, third)] == [
+        "first IMG_0001.mp4", "second IMG_0001.mp4", "more IMG_0001 5.mp4",
+    ]
+    assert _sha(first) == kept
 
 
 @needs_ffmpeg
@@ -278,9 +283,9 @@ def test_a_file_that_is_not_there_or_not_a_video_is_refused(home, served, tmp_pa
     assert served.asks == []
 
 
-@pytest.mark.parametrize(("frame", "rate", "index"), [(0, 24, 0), (23, 24, 28), (24, 24, 30), (12, 30, 12), (59, 60, 29)])
+@pytest.mark.parametrize(("frame", "rate", "index"), [(0, 24, 0), (23, 24, 19), (24, 24, 20), (12, 20, 12), (59, 60, 19)])
 def test_a_frame_reads_the_timeline_by_time(frame, rate, index):
-    assert outside.timeline_index(frame, rate, 30) == index
+    assert outside.timeline_index(frame, rate, TIMELINE) == index
 
 
 @needs_ffmpeg
@@ -352,7 +357,7 @@ def test_the_card_sits_over_the_videos_own_last_frame_without_the_mark(home, ser
     served.reply["ending"].update(last_picture={"shown": 0.5, "blur": 0})
     made = Path(_tool()(video_path=str(source))["path"])
     last = _frames_of(made)[-1]
-    # Halfway between the card's #1A1A1A and the footage's #404040.
-    assert all(abs(c - 0x2D) <= 4 for c in _pixel(last, 20, 20))
+    # Halfway between the card's #202020 and the footage's #404040.
+    assert all(abs(c - 0x30) <= 4 for c in _pixel(last, 20, 20))
     x, y = CORNER_AT[0] // 2 + 5, CORNER_AT[1] // 2 + 4
     assert max(_pixel(last, x, y)) < 0x40, "the corner mark shows through the card"

@@ -38,10 +38,15 @@ def _jpeg(color=(200, 80, 40), size=(64, 48)) -> bytes:
     return out.getvalue()
 
 
+#: A made-up time between pictures, in seconds.
+EVERY_S = 5
+
+
 def _capture(**over):
+    """A made-up picture schedule in the contract's shape."""
     block = {
-        "each_layer": True, "poll_seconds": 1.5, "every_seconds_without_layers": 20, "most_pictures": 500,
-        "keep_one_in": 2, "color_at": [2, 6], "least_free_mb": 1, "said_when_disk_low": "The disk is nearly full.",
+        "each_layer": True, "poll_seconds": 1, "every_seconds_without_layers": EVERY_S, "most_pictures": 40,
+        "keep_one_in": 7, "color_at": [1, 3], "least_free_mb": 1, "said_when_disk_low": "The disk is nearly full.",
     }
     block.update(over)
     return block
@@ -680,7 +685,7 @@ def _record(capture=None, **over):
     record = {
         "schema": 1, "state": "capturing", "printer_name": "desk-a1", "unit": UNIT_LIKE, "camera": "built_in",
         "printer_model": "bambu_a1", "file_name": "part.3mf", "started_at": 1000.0, "taker_pid": os.getpid(),
-        "capture": capture or _capture(), "stride": 1, "interval_s": 30.0, "next_index": 1, "pictures": [],
+        "capture": capture or _capture(), "stride": 1, "interval_s": float(EVERY_S), "next_index": 1, "pictures": [],
     }
     record.update(over)
     return record
@@ -882,7 +887,7 @@ class TestTakingThePictures:
         printer = FakePrinter(_layers(1, 2, 3, 4, 5, 6, 7, 8))
         started_here.engage(printer)
         folder = pv.work_root() / "c"
-        capture = _capture_run(printer, _record(capture=_capture(most_pictures=4)), folder)
+        capture = _capture_run(printer, _record(capture=_capture(most_pictures=4, keep_one_in=3)), folder)
         kept = capture.record["pictures"]
         assert 2 <= len(kept) <= 4 and kept[0]["layer"] == 1 and kept[-1]["layer"] == 9
         on_disk = sorted(p.name for p in folder.iterdir() if pv.PICTURE_NAME.fullmatch(p.name))
@@ -890,7 +895,7 @@ class TestTakingThePictures:
 
     def test_how_far_the_kept_set_is_reduced_is_the_served_number(self, home):
         kept, spacing = {}, {}
-        for served in (2, 5):
+        for served in (3, 7):
             folder = pv.work_root() / f"served-{served}"
             folder.mkdir(parents=True)
             pictures = []
@@ -902,8 +907,8 @@ class TestTakingThePictures:
             kept[served], spacing[served] = capture.record["pictures"], capture.record["interval_s"]
             assert kept[served][0]["index"] == 1 and kept[served][-1]["index"] == 12
             assert sorted(p.name for p in folder.glob("*.jpg")) == [p["file"] for p in kept[served]]
-        assert len(kept[5]) < len(kept[2]) < 12
-        assert spacing[5] > spacing[2] > 30.0
+        assert len(kept[7]) < len(kept[3]) < 12
+        assert spacing[7] > spacing[3] > EVERY_S
 
     def test_below_the_served_disk_floor_no_picture_is_taken_and_it_is_said(self, home, started_here, monkeypatch):
         from kiln import bench
@@ -911,7 +916,7 @@ class TestTakingThePictures:
         monkeypatch.setattr(pv.shutil, "disk_usage", lambda path: SimpleNamespace(free=10 * 1024 * 1024))
         printer = FakePrinter(_layers(1, 2, 3))
         started_here.engage(printer)
-        capture = _capture_run(printer, _record(capture=_capture(least_free_mb=512)), pv.work_root() / "d")
+        capture = _capture_run(printer, _record(capture=_capture(least_free_mb=11)), pv.work_root() / "d")
         assert capture.record["pictures"] == [] and capture.record["disk_low"] is True
         assert "get_snapshot" not in printer.reads
         said = [p["served"]["say"] for p in bench._read_pending() if "served" in p]

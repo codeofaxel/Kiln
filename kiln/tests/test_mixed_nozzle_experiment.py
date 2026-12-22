@@ -170,43 +170,45 @@ class TestTheSlice:
 
         assert named_code(asked.value) == "FILAMENT_MAP_NEEDED"  # what every door's reply carries
 
-    def test_two_sizes_the_makers_slicer_has_no_settings_for_are_refused_before_it_runs(self, tmp_path):
+    @staticmethod
+    def _slice_for(tmp_path, answer, monkeypatch, run, *, model: str, supported):
+        """Slice for *model* on a slicer that supports *supported*; returns
+        the result and the slicers that were asked."""
+        answer["record"] = {**_SERVED, "preset_extras": {
+            **_SERVED["preset_extras"], "machine": {"printer_model": model},
+        }}
+        looked_at: list[str] = []
+        monkeypatch.setattr("kiln.maker_slicer.two_size_printers", lambda path: looked_at.append(path) or supported)
+        result = _slice(tmp_path, run, _MIXED, mixed_nozzle_experiment=True, filament_map=[1, 2])
+        return result, looked_at
+
+    def test_two_sizes_the_makers_slicer_has_no_settings_for_are_refused_before_it_runs(
+        self, tmp_path, served, monkeypatch,
+    ):
         """A printer the installed slicer has no two-size settings for is
         refused with ``MIXED_SIZES_NOT_IN_SLICER`` before anything is sliced."""
-        import json
+        from kiln.slicer import MIXED_SIZES_NOT_IN_SLICER
 
-        from kiln.slicer import MIXED_SIZES_NOT_IN_SLICER, SlicerInfo, _refuse_sizes_the_slicer_has_no_settings_for
-
-        program = tmp_path / "BambuStudio.app" / "Contents" / "MacOS" / "BambuStudio"
-        program.parent.mkdir(parents=True)
-        program.write_text("")
-        rules = tmp_path / "BambuStudio.app" / "Contents" / "Resources" / "info" / "multi_nozzle_rules.json"
-        rules.parent.mkdir(parents=True)
-        rules.write_text(json.dumps({"printer_models": {"Bambu Lab H2D": {}}}))
-        slicer = SlicerInfo(path=str(program), name="BambuStudio")
-
-        def extras(model: str) -> dict:
-            return {"preset_extras": {"machine": {"printer_model": model}}}
-
-        _refuse_sizes_the_slicer_has_no_settings_for(extras("Bambu Lab H2D"), slicer)
+        assert MIXED_SIZES_NOT_IN_SLICER == "MULTI_NOZZLE_MIXED_SIZES_NOT_IN_SLICER"
         with pytest.raises(NozzleMapError) as refused:
-            _refuse_sizes_the_slicer_has_no_settings_for(extras("Bambu Lab X2D"), slicer)
+            self._slice_for(
+                tmp_path, served[1], monkeypatch, _never_runs, model="Invented Two", supported=frozenset({"Invented One"}),
+            )
         assert refused.value.code == MIXED_SIZES_NOT_IN_SLICER
         assert str(refused.value).startswith(
-            "The Bambu Studio on this computer has no settings for the Bambu Lab X2D with nozzles of different sizes"
+            "The Bambu Studio on this computer has no settings for the Invented Two with nozzles of different sizes"
         )
-        rules.unlink()
-        _refuse_sizes_the_slicer_has_no_settings_for(extras("Bambu Lab X2D"), slicer)  # nothing known: not refused
 
-    def test_the_slice_asks_the_makers_slicer_list_before_it_runs(self, tmp_path, served):
-        _, answer = served
-        answer["record"] = {**_SERVED, "preset_extras": {
-            **_SERVED["preset_extras"], "machine": {"printer_model": "Bambu Lab X2D"},
-        }}
-        with patch("kiln.maker_slicer.two_size_printers", return_value=frozenset({"Bambu Lab H2D"})):
-            with pytest.raises(NozzleMapError) as refused:
-                _slice(tmp_path, _never_runs, _MIXED, mixed_nozzle_experiment=True, filament_map=[1, 2])
-        assert refused.value.code == "MULTI_NOZZLE_MIXED_SIZES_NOT_IN_SLICER"
+    @pytest.mark.parametrize("supported", [frozenset({"Invented One", "Invented Two"}), None], ids=["listed", "unknown"])
+    def test_a_printer_the_slicer_supports_or_says_nothing_about_is_sliced(
+        self, tmp_path, served, monkeypatch, supported,
+    ):
+        result, looked_at = self._slice_for(
+            tmp_path, served[1], monkeypatch, _slicer_that_writes("; filament_map = 1,2\n", {}),
+            model="Invented Two", supported=supported,
+        )
+        assert result.to_dict()["experimental"]["experiment"] == "mixed_nozzle_sizes"
+        assert looked_at == [_studio().path]
 
     def test_nozzles_of_one_size_never_ask_and_say_nothing(self, tmp_path, served):
         asked, _ = served
