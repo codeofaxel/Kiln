@@ -82,12 +82,24 @@ from kiln.slicer_supports import (
     PAINTED_ONLY_KEY,
     STAND_OFF_STYLE,
     STYLE_KEY,
+    SUPPORT_KEY,
     SliceSupports,
     asked_under_input,
     ensure_profile_supports,
     kept_off_input,
+    opening_with,
     placed_for_reading,
+    without_supports,
     witnessed,
+)
+
+#: Said when a file sliced again with no supports still carries some.
+SUPPORTS_STAYED_SAID = (
+    "Kiln didn't make a print file. This file's parts print in place apart from each other, the slicer "
+    "put supports between them, where they can join the parts, and slicing it again with supports off "
+    "still left some in. Nothing was sent to a printer, and the model is unchanged. Open it in your slicer, "
+    "turn supports off there and slice it, or save it as a plain STL or 3MF with no slicer settings in it "
+    "and slice that."
 )
 
 logger = logging.getLogger(__name__)
@@ -362,6 +374,12 @@ class SlicerRefusal(SlicerError):
         self.code = code
         self.slicer = slicer
         self.objects = objects
+        #: Where the refused slice's prime tower stood, ``(x, y, width)``.
+        self.tower: tuple[float, float, float] | None = None
+        #: For ``NO_ROOM_FOR_PRIME_TOWER``: why there is no place (``why``),
+        #: the tower's size (``need_mm``) and, when measured, the most room
+        #: beside the parts (``most_mm`` and its ``side``), mm.
+        self.room: dict[str, Any] | None = None
 
 
 class ColorSwapRefusal(SlicerError):
@@ -515,6 +533,11 @@ class SliceResult:
     #: slice was made for (:func:`kiln.material_safety.handling_note`).
     #: ``None`` for a material the catalog holds no warning for.
     handling: dict[str, str] | None = None
+    #: Set when a slice of several filaments was made with no prime tower
+    #: because Kiln had no place for one: ``placed`` false, ``why``
+    #: (:data:`_NO_TOWER_WHY`) and the sentence, also in :attr:`message`
+    #: (:func:`_say_no_tower`).  ``None`` for every other slice.
+    prime_tower: dict[str, Any] | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -567,6 +590,8 @@ class SliceResult:
             d["color_swaps"] = self.color_swaps
         if self.handling is not None:
             d["handling"] = self.handling
+        if self.prime_tower is not None:
+            d["prime_tower"] = self.prime_tower
         if self.stderr:
             d["stderr"] = self.stderr[:500]
         return d
@@ -1974,12 +1999,61 @@ def _bed_xy_bounds_from_profile(
 # Clearance kept between the prime tower and both the bed edge and the
 # model's footprint (its brim included).
 _PRIME_TOWER_MARGIN_MM = 5.0
+#: Room allowed for supports standing outside the outline of the part they
+#: hold up, mm.  Allowances, not limits: tree supports lean out from under an
+#: edge (6.5 mm was measured round one 92 mm part), the other styles stay
+#: close to it.  A part whose supports reach further is what the further
+#: placements after a refusal are for.
+_TREE_SUPPORT_REACH_MM = 8.0
+_SUPPORT_REACH_MM = 3.0
+_TREE_SUPPORT_STYLES = frozenset({"organic", "tree"})
+#: How much further from the part the tower is placed each time the slicer
+#: refuses a slice because the tower's paths and a part's would collide.
+_TOWER_RETRY_STEPS_MM = (10.0, 20.0)
+_TOWER_NAMES = re.compile(r"wipe\s*tower|prime\s*tower", re.IGNORECASE)
+
+
+def _tower_clearance_mm(settings: dict[str, str], extra_mm: float = 0.0) -> float:
+    """The gap kept between the part's outline and the prime tower, mm.
+
+    What is printed around the part stands in that gap: its brim, and the
+    supports under its edges when the settings turn them on.  The margin
+    itself leaves room for the tower's own brim.  *extra_mm* widens the gap
+    further.
+    """
+    gap = _PRIME_TOWER_MARGIN_MM + outside_brim_mm(settings) + max(0.0, extra_mm)
+    if str(settings.get("support_material", "0")).strip() == "1":
+        style = str(settings.get("support_material_style", "")).strip().lower()
+        gap += _TREE_SUPPORT_REACH_MM if style in _TREE_SUPPORT_STYLES else _SUPPORT_REACH_MM
+    return gap
+
+
+def _tower_collided(refusal: SlicerRefusal) -> bool:
+    """Whether *refusal* is the slicer saying the tower and a part collide."""
+    return refusal.kind == REFUSED_PATHS_COLLIDE and any(_TOWER_NAMES.search(name) for name in refusal.objects)
+
+
+class _TowerHasNowhereFurther(SlicerError):
+    """A further placement of the tower is no placement: there is no room for
+    it that much further out, or it lands where an earlier one stood."""
+
+
+def _tower_refusal(refusal: SlicerRefusal) -> SlicerRefusal:
+    """*refusal* of a tower collision, said about the tower Kiln placed."""
+    return SlicerRefusal(
+        f"{refusal.slicer} refused to slice: the prime tower, where Kiln placed it, would collide "
+        f"with what is printed round a part (its supports or brim), and the bed has no clear place for the "
+        f"tower further from the part. Move the part toward one side of the bed, or slice it without "
+        f"supports if it can print without them, and slice again.",
+        kind=refusal.kind, code=refusal.code, slicer=refusal.slicer, objects=refusal.objects,
+    )
 
 
 def _wipe_tower_position(
     settings: dict[str, str],
     input_abs: str,
     tower_width_mm: float,
+    extra_mm: float = 0.0,
 ) -> tuple[float, float] | None:
     """A prime-tower corner position on the bed, clear of the model.
 
@@ -2028,9 +2102,9 @@ def _wipe_tower_position(
     if not bbox:
         return corner
 
-    # The model's brim is part of what its first layer prints, so the tower
-    # keeps its margin from the brim's outside edge.
-    gap = m + outside_brim_mm(settings)
+    # The model's brim and its supports are printed in the gap between the
+    # two, so the gap allows for each.
+    gap = _tower_clearance_mm(settings, extra_mm)
     cx = (bbox["x_min"] + bbox["x_max"]) / 2.0 - w / 2.0
     cy = (bbox["y_min"] + bbox["y_max"]) / 2.0 - w / 2.0
     candidates = [
@@ -2078,8 +2152,14 @@ def _wipe_tower_placement(
     settings: dict[str, str],
     input_abs: str,
     slots: int,
+    extra_mm: float = 0.0,
+    room: dict[str, Any] | None = None,
 ) -> tuple[float, float, float] | None:
     """Where the prime tower goes and how wide it is: ``(x, y, width)``.
+
+    With no place, *room*, when given, is filled with the tower's size
+    (``need_mm``) and, when measured, the largest free strip beside the
+    model (``most_mm`` and its ``side``).
 
     The Orca dialect purges each change of filament into the tower, so the
     tower's footprint is the purge volume spread one layer thick, and its
@@ -2104,8 +2184,10 @@ def _wipe_tower_placement(
         None if purge is None or layer is None
         else _TOWER_ALLOWANCE * max(1, slots - 1) * (purge + PRIME_VOLUME_MM3) / layer
     )
+    if room is not None:
+        room["need_mm"] = [width, width if area is None or area <= width * width else area / width]
     if area is None or area <= width * width:
-        xy = _wipe_tower_position(settings, input_abs, width)
+        xy = _wipe_tower_position(settings, input_abs, width, extra_mm)
         return None if xy is None else (xy[0], xy[1], width)
 
     bed = _parse_bed_shape(str(settings.get("bed_shape", "")))
@@ -2123,7 +2205,7 @@ def _wipe_tower_placement(
         logger.debug("wipe tower bbox read failed for %s", input_abs, exc_info=True)
     if not bbox:
         return None
-    gap = m + outside_brim_mm(settings)
+    gap = _tower_clearance_mm(settings, extra_mm)
     cx, cy = (bbox["x_min"] + bbox["x_max"]) / 2.0, (bbox["y_min"] + bbox["y_max"]) / 2.0
 
     def clamp(v: float, lo: float, hi: float) -> float:
@@ -2146,14 +2228,24 @@ def _wipe_tower_placement(
             return None
         return clamp(cx - wide / 2.0, x0, x1 - wide), at_y(area / wide), wide
 
+    free = {
+        "right": x1 - (bbox["x_max"] + gap), "left": (bbox["x_min"] - gap) - x0,
+        "back": y1 - (bbox["y_max"] + gap), "front": (bbox["y_min"] - gap) - y0,
+    }
     for placed in (
-        beside(x1 - (bbox["x_max"] + gap), lambda _wide: bbox["x_max"] + gap),
-        beside((bbox["x_min"] - gap) - x0, lambda wide: bbox["x_min"] - gap - wide),
-        across(y1 - (bbox["y_max"] + gap), lambda _deep: bbox["y_max"] + gap),
-        across((bbox["y_min"] - gap) - y0, lambda deep: bbox["y_min"] - gap - deep),
+        beside(free["right"], lambda _wide: bbox["x_max"] + gap),
+        beside(free["left"], lambda wide: bbox["x_min"] - gap - wide),
+        across(free["back"], lambda _deep: bbox["y_max"] + gap),
+        across(free["front"], lambda deep: bbox["y_min"] - gap - deep),
     ):
         if placed is not None:
             return placed
+    strips = {
+        side: (mm, y1 - y0) if side in ("right", "left") else (x1 - x0, mm) for side, mm in free.items() if mm > 0
+    }
+    if room is not None and strips:
+        room["side"] = max(strips, key=lambda side: strips[side][0] * strips[side][1])
+        room["most_mm"] = list(strips[room["side"]])
     logger.info(
         "No side of the model has room for a prime tower of %.0f mm^2; slicing multicolor without one.", area,
     )
@@ -2387,8 +2479,16 @@ def _slice_with_orca(
     plate: Any = None,
     figure: str | None = None,
     whole_file: bool = False,
+    tower_extra_mm: float = 0.0,
+    towers_tried: list[tuple[float, float, float] | None] | None = None,
 ) -> SliceResult:
     """Slice through the BambuStudio/OrcaSlicer command line.
+
+    *tower_extra_mm* places a multicolor slice's prime tower that much
+    further from the part than the settings alone ask for.  *towers_tried*
+    is where earlier tries of this slice placed it: a further placement that
+    is none, or that lands where one of them stood, is not sliced
+    (:class:`_TowerHasNowhereFurther`).
 
     *whole_file* says the slicer writes the whole print, its start and end
     included (:func:`kiln.maker_slicer.slicer_for_file_routines`): the print
@@ -2491,7 +2591,17 @@ def _slice_with_orca(
             # Every nozzle prints the tower, so it stands where all reach.
             shared = shared_reach(nozzles) if nozzles else None
             tower_settings = settings if shared is None else {**settings, "bed_shape": rect_polygon(shared)}
-            tower = _wipe_tower_placement(tower_settings, input_abs, slots)
+            room: dict[str, Any] = {}
+            tower = _wipe_tower_placement(tower_settings, input_abs, slots, tower_extra_mm, room)
+            # A slice that collided with its tower is never made again with
+            # no tower, or with the tower back where it was.
+            if towers_tried is not None and (tower is None or tower in towers_tried):
+                raise _TowerHasNowhereFurther()
+            # A printer whose maker's print settings turn on the wipe on the
+            # tower's side at a change of tool is not sliced without one.
+            if tower is None and whole_file and _wipes_on_tower(_whole_file_process_facts(slicer, profile, filaments=slots)):
+                room["why"] = _no_tower_why(tower_settings, input_abs)
+                raise _no_room_for_tower(slicer.name, room)
             wipe_xy = None if tower is None else tower[:2]
             logger.info(
                 "Multicolor 3MF: emitting %d filament presets "
@@ -2654,6 +2764,7 @@ def _slice_with_orca(
                 raise SlicerError(CREALITY_PROJECT_REFUSED_SAID)
             refusal = _orca_refusal(os.path.basename(slicer.path), result.returncode, stderr_snippet)
             if refusal is not None:
+                refusal.tower = tower
                 raise refusal
             logger.warning("slicer exited %s: %s", result.returncode, stderr_snippet[:500])
             raise slicer_stopped(result.returncode, stderr_snippet)
@@ -2735,6 +2846,10 @@ def _slice_with_orca(
         filament_map=used_map,
         plate_placed=placed,
         slot_colors=sources,
+        prime_tower=(
+            {"placed": False, "why": _no_tower_why(tower_settings, input_abs)}
+            if slots >= 2 and tower is None else None
+        ),
     )
 
 
@@ -3219,13 +3334,14 @@ def _several_nozzle_ini(
 
 
 def _stand_the_tower(
-    slic3r_input: str, slicer_profile: str | None, input_abs: str, scratch: str,
+    slic3r_input: str, slicer_profile: str | None, input_abs: str, scratch: str, no_tower: list[str],
 ) -> tuple[str, str | None]:
     """*slic3r_input* and *slicer_profile* with the purge tower stood clear
     of the parts, for a slice whose settings ask for one: a copy of the 3MF
     naming the place (:func:`kiln.maker_slicer.with_tower_position`).  With
     no clear place on the bed, or a file that cannot carry one, the slice is
-    made without a tower.  Anything else is returned as it was."""
+    made without a tower, and *no_tower* is set to why
+    (:func:`_say_no_tower`).  Anything else is returned as it was."""
     if not slicer_profile or not slic3r_input.lower().endswith(".3mf"):
         return slic3r_input, slicer_profile
     settings = ini_to_settings(slicer_profile)
@@ -3243,6 +3359,7 @@ def _stand_the_tower(
     if xy is not None and with_tower_position(slic3r_input, placed, xy):
         return placed, slicer_profile
     logger.info("No clear place for a purge tower; slicing for more than one nozzle without one.")
+    no_tower[:] = [_no_tower_why(settings, input_abs, width) if xy is None else "file_unmarked"]
     return slic3r_input, profile_with_overrides(
         slicer_profile, {"wipe_tower": "0"}, prefix=f"{Path(slicer_profile).stem}_", stated=False,
     )
@@ -3995,6 +4112,26 @@ def _slice_file(
                 made = _sliced()
             finally:
                 _unrecorded.reset(quiet)
+        # A sliced file read as carrying support between parts that print in
+        # place apart is made again with none, and the answer says so; the
+        # first run is the one counted.
+        if made.supports is not None and made.supports.between_parts:
+            slicer_profile = profile_with_overrides(
+                slicer_profile, {SUPPORT_KEY: "0"},
+                prefix=f"{Path(slicer_profile).stem}_" if slicer_profile else None, stated=False,
+            )
+            supports = without_supports(supports)
+            quiet = _unrecorded.set(True)
+            try:
+                made = _sliced()
+            finally:
+                _unrecorded.reset(quiet)
+            # The second file is read too: one that still carries support
+            # is not handed back.
+            if made.supports is not None and made.supports.still_carries:
+                with contextlib.suppress(OSError):
+                    os.unlink(made.output_path or out_file)
+                raise SlicerError(SUPPORTS_STAYED_SAID)
         # A brim that joins two pieces of a part printed in place is read
         # from the first layer: a profile Kiln wrote is sliced once more with
         # a brim that keeps the pieces apart; a person's own profile is left
@@ -4054,10 +4191,14 @@ def _slice_file(
                 result, input_abs, multicolor, slicer_profile, chosen=slicer_path is not None,
                 one_spool=feeds_one is True, made_with=slicer_cli_family(slicer),
             )
-        return maker_slicer_notes.after_slice(
+        result = maker_slicer_notes.after_slice(
             result, printer=printer, miss=instead.miss if instead else None, nozzles=would_use,
             colors=slots_needed, profile=profile,
         )
+        # What the slice did about supports that changes what prints opens
+        # the message, once.
+        result.message = opening_with(result.message, result.supports)
+        return result
     finally:
         for scratch in (layer_scratch, kept_off_scratch):
             if scratch is not None:
@@ -4464,27 +4605,49 @@ def _slice_decided(
     if slicer_cli_family(slicer) == _CLI_BAMBU:
         prepared_dir = tempfile.mkdtemp(prefix="kiln_prepared_") if prepare is not None else None
         try:
-            result = _slice_with_orca(
-                slicer,
-                sliced_input if prepare is None else prepare(sliced_input, prepared_dir),
-                out_file,
-                profile=slicer_profile,
-                extra_args=extra_args,
-                timeout=timeout,
-                multicolor=multicolor,
-                drawn_as=drawn,
-                # Named only for a slice for more than one nozzle, and for one
-                # carrying the printer's own routines read from its maker's slicer.
-                **({"nozzles": nozzles, "filament_map": filament_map} if nozzles else {}),
-                **(
-                    {"routines": {**getattr(chosen, "routines", {}), **getattr(whole_file, "routines", {})}}
-                    if chosen is not None or whole_file is not None else {}
-                ),
-                **({"whole_file": True} if whole_file is not None else {}),
-                **({"part_path": sliced_input} if prepare is not None else {}),
-                **({"plate": plate} if plate is not None else {}),
-                figure=filament.figure or None,
-            )
+            handed = sliced_input if prepare is None else prepare(sliced_input, prepared_dir)
+            # A tower the slicer says would collide with a part is placed
+            # further from it and the slice made again, before the refusal
+            # is passed on.
+            towers_tried: list[tuple[float, float, float] | None] = []
+            collided: SlicerRefusal | None = None
+            for tower_extra_mm in (0.0, *_TOWER_RETRY_STEPS_MM):
+                try:
+                    result = _slice_with_orca(
+                        slicer,
+                        handed,
+                        out_file,
+                        profile=slicer_profile,
+                        extra_args=extra_args,
+                        timeout=timeout,
+                        multicolor=multicolor,
+                        drawn_as=drawn,
+                        # Named only for a slice for more than one nozzle, and for one
+                        # carrying the printer's own routines read from its maker's slicer.
+                        **({"nozzles": nozzles, "filament_map": filament_map} if nozzles else {}),
+                        **(
+                            {"routines": {**getattr(chosen, "routines", {}), **getattr(whole_file, "routines", {})}}
+                            if chosen is not None or whole_file is not None else {}
+                        ),
+                        **({"whole_file": True} if whole_file is not None else {}),
+                        **({"part_path": sliced_input} if prepare is not None else {}),
+                        **({"plate": plate} if plate is not None else {}),
+                        figure=filament.figure or None,
+                        **({"tower_extra_mm": tower_extra_mm, "towers_tried": towers_tried} if tower_extra_mm else {}),
+                    )
+                    break
+                except _TowerHasNowhereFurther:
+                    raise _tower_refusal(collided) from collided
+                except SlicerRefusal as refusal:
+                    if not _tower_collided(refusal):
+                        raise
+                    if tower_extra_mm == _TOWER_RETRY_STEPS_MM[-1]:
+                        raise _tower_refusal(refusal) from refusal
+                    collided = refusal
+                    towers_tried.append(refusal.tower)
+                    logger.info(
+                        "The slicer says the prime tower would collide with a part; placing it further away."
+                    )
         finally:
             if prepared_dir is not None:
                 shutil.rmtree(prepared_dir, ignore_errors=True)
@@ -4503,6 +4666,7 @@ def _slice_decided(
                 f" This file prints in {changer_needed} filaments: it needs a printer that changes filament "
                 "itself. A printer that holds one spool cannot print it as sliced."
             )
+        _say_no_tower(result)
         plate_said = _plate_swap_said(slicer_profile, plate, slicer)
         if plate_said:
             result.message += f" {plate_said}"
@@ -4518,6 +4682,7 @@ def _slice_decided(
     # PrusaSlicer's own multi-part form (one object, one volume per part).
     slic3r_input = sliced_input
     parts_dir: str | None = None
+    no_tower: list[str] = []
     if ext == ".3mf":
         from kiln.multicolor_3mf import prusa_multipart_copy
 
@@ -4526,7 +4691,9 @@ def _slice_decided(
         if prusa_multipart_copy(sliced_input, joined_copy):
             slic3r_input = joined_copy
         if several is not None:
-            slic3r_input, slicer_profile = _stand_the_tower(slic3r_input, slicer_profile, input_abs, parts_dir)
+            slic3r_input, slicer_profile = _stand_the_tower(
+                slic3r_input, slicer_profile, input_abs, parts_dir, no_tower,
+            )
     if prepare is not None and parts_dir is None:
         parts_dir = tempfile.mkdtemp(prefix="kiln_prusa_parts_")
     try:
@@ -4550,6 +4717,9 @@ def _slice_decided(
             input_path=input_path,
         )
         result.layer = layer_witnessed(layer, result.output_path)
+        if no_tower:
+            result.prime_tower = {"placed": False, "why": no_tower[0]}
+        _say_no_tower(result)
         if several is not None:
             # Each filament printed from the nozzle of its own number.
             slots = max(int((multicolor or {}).get("filament_slots_needed", 0)), 1)
@@ -4560,6 +4730,102 @@ def _slice_decided(
     finally:
         if parts_dir is not None:
             shutil.rmtree(parts_dir, ignore_errors=True)
+
+
+#: Why a slice of several filaments has no prime tower, and what to do.
+_NO_TOWER_WHY: dict[str, tuple[str, str]] = {
+    "no_clear_place": (
+        "the bed has no clear place for one beside the parts",
+        " Move the parts to leave room at one side of the bed, or put fewer parts on the plate, and slice again.",
+    ),
+    "parts_unread": (
+        "Kiln could not tell where the parts stand on the bed",
+        " Check the file opens and shows its parts on the bed, and slice again.",
+    ),
+    "bed_unknown": (
+        "the settings do not state the bed's size",
+        " Use this printer's own profile, which states its bed, and slice again.",
+    ),
+    "bed_too_small": ("the bed is too small to hold a prime tower", ""),
+    "file_unmarked": (
+        "Kiln could not mark the tower's place in this file",
+        " Save the file again from the program that made it, and slice again.",
+    ),
+}
+
+
+def _no_tower_why(settings: dict[str, str], input_abs: str, width: float = PRIME_TOWER_WIDTH_MM) -> str:
+    """Which of :data:`_NO_TOWER_WHY` kept the prime tower off a slice
+    made with *settings* of *input_abs*: the bed's size unstated, the bed
+    too small for a tower *width* wide, the parts' place unread, else no
+    clear place beside the parts."""
+    bed = _parse_bed_shape(str(settings.get("bed_shape", "")))
+    if bed is None:
+        return "bed_unknown"
+    if min(bed[2] - bed[0], bed[3] - bed[1]) < width + 2 * _PRIME_TOWER_MARGIN_MM:
+        return "bed_too_small"
+    try:
+        from kiln.printers.bed_fit import compute_3mf_geometry_bbox
+
+        if not compute_3mf_geometry_bbox(input_abs):
+            return "parts_unread"
+    except Exception:  # noqa: BLE001 -- the same read the placement makes
+        return "parts_unread"
+    return "no_clear_place"
+
+
+#: The maker's print setting that wipes the nozzle on the side of the prime
+#: tower at a change of tool, as the maker's slicer states it for the printer
+#: (:func:`kiln.maker_slicer.whole_file_process_facts`).
+_TOWER_SCRAPE_KEY = "prime_tower_side_scrape"
+
+
+def _wipes_on_tower(process_facts: Mapping[str, Any]) -> bool:
+    """Whether the maker's print settings for the printer turn on the wipe on
+    the side of the prime tower at a change of tool."""
+    return str(process_facts.get(_TOWER_SCRAPE_KEY, "")).strip().lower() not in ("", "0", "false", "off", "none")
+
+
+def _no_room_for_tower(slicer_name: str, room: dict[str, Any]) -> SlicerRefusal:
+    """The refusal of a slice for a printer whose tool change wipes on the
+    prime tower, with no place for one; *room* says why (:data:`_NO_TOWER_WHY`),
+    the tower's size and, when measured, the most room beside the parts."""
+    reason, remedy = _NO_TOWER_WHY[room["why"]]
+    need, most = room.get("need_mm"), room.get("most_mm")
+    sizes = ""
+    if room["why"] == "no_clear_place" and need:
+        sizes = f" The tower needs about {need[0]:.0f} x {need[1]:.0f} mm"
+        if most:
+            sizes += f"; the most room beside the parts is {most[0]:.0f} x {most[1]:.0f} mm, at the {room['side']} of the bed"
+        remedy = (
+            f". Move or turn the parts to leave {'that much' if most else 'room'} at one side, put fewer parts on the "
+            "plate, or make them smaller, and slice again."
+        )
+    refusal = SlicerRefusal(
+        "Kiln did not slice this: this printer's tool change wipes the nozzle on the side of the prime tower, and "
+        f"{reason}.{sizes}{remedy}",
+        kind="no_room_for_prime_tower", code="NO_ROOM_FOR_PRIME_TOWER", slicer=slicer_name,
+    )
+    refusal.room = room
+    return refusal
+
+
+def _say_no_tower(result: SliceResult) -> None:
+    """*result*'s message and ``prime_tower`` block saying that its slice of
+    several filaments was made with no prime tower, why and what to do.
+    Said in :func:`_slice_decided`, which every slicing door reaches, for
+    both slicer dialects."""
+    block = result.prime_tower
+    if not result.success or block is None or block.get("placed"):
+        return
+    reason, remedy = _NO_TOWER_WHY[block["why"]]
+    said = (
+        f"This print was sliced with no prime tower: {reason}. Each change of filament or tool goes back to the "
+        f"part with no tower to steady the flow on first, so blobs or smeared color can show where colors "
+        f"change.{remedy}"
+    )
+    result.prime_tower = {**block, "said": said}
+    result.message = f"{result.message} {said}".strip()
 
 
 def _say_material(result: SliceResult, filament: SliceFilament | None) -> SliceResult:

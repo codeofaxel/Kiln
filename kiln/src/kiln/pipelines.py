@@ -125,6 +125,15 @@ class PipelineResult:
             if staged:
                 d["stage_mesh_path"] = staged
                 break
+        # What the slice did about supports that changes what prints opens
+        # the reply, once.
+        for step in self.steps:
+            supports = (step.data or {}).get("supports")
+            first = supports.get("said_first") if isinstance(supports, dict) else None
+            if first:
+                if first not in d["message"]:
+                    d["message"] = f"{first} {d['message']}".strip()
+                break
         # Which filament the print used, and how Kiln knew, at the top of the
         # reply where every slicing door says it (kiln.recorded_version).
         for step in self.steps:
@@ -507,6 +516,9 @@ def _slice_step_data(result: Any) -> dict[str, Any]:
     sources = getattr(result, "slot_colors", None)
     if isinstance(sources, list):
         data["slot_colors"] = sources
+    tower = getattr(result, "prime_tower", None)
+    if isinstance(tower, dict):
+        data["prime_tower"] = tower
     return data
 
 

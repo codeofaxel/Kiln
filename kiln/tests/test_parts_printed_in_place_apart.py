@@ -12,10 +12,9 @@ by the figure; parts closer than a printer keeps apart are said to print
 stuck together, and are never called loose.
 
 The supports.  A file whose parts print in place a clearance apart gets its
-supports from the plate alone wherever the plate serves every point that
-needs one, so none stands on one part to hold up another.  Where the plate
-does not serve them all the supports stand on the model, and the answer
-says to break out any that stands between two parts.  The read of the
+supports from the plate alone, so none stands on one part to hold up
+another.  Where the plate does not serve every point that needs one, the
+answer says what is left without.  The read of the
 plate's reach counts its work before doing any: a face or a boundary of any
 size, or with a corner that is not a number, is refused at once.  The
 slicing half reads the G-code of every slicer installed and skips without
@@ -227,11 +226,14 @@ class TestWhereTheSupportsStand:
         assert judged.bridging.needs_supports_for_bridges
         assert (judged.parts_apart, judged.plate_reaches_supports) == (True, True)
 
-    def test_supports_stay_on_the_model_where_the_plate_cannot_serve(self, tmp_path):
+    def test_supports_come_from_the_plate_where_it_cannot_serve_them_all_too(self, tmp_path):
         path = str(_lid_over_a_block(tmp_path / "lid.stl"))
         decision = decide_supports(path, material="PLA")
-        assert decision.enabled and decision.settings[PLATE_ONLY_KEY] == "0"
-        assert decision.note.endswith("break out any support that stands on one part to hold up another")
+        assert decision.enabled and decision.settings[PLATE_ONLY_KEY] == "1"
+        assert decision.note.endswith(
+            "asked for from the plate only, as its parts print in place apart from each other; "
+            "what the plate cannot reach gets none and may sag"
+        )
         judged = judge_supports(path, material="pla")
         assert (judged.parts_apart, judged.plate_reaches_supports) == (True, False)
 
@@ -258,8 +260,8 @@ class TestWhereTheSupportsStand:
         lid = analyze_printability(str(_lid_over_a_block(tmp_path / "lid.stl"))).recommendations
         told = [line for line in lid if "print in place apart" in line]
         assert len(told) == 1 and told[0].endswith(
-            "some of these supports have to stand on the model: break out any that stands on one part to hold "
-            "up another, or the two stay locked together."
+            "so use supports from the build plate only: one that stands on a part to hold up another locks the "
+            "two together. What the plate cannot reach gets none and may sag."
         ), lid
         alone = analyze_printability(str(_cap_over_its_own_base(tmp_path / "cap.stl"))).recommendations
         assert not any("print in place apart" in line for line in alone), alone
@@ -277,17 +279,14 @@ class TestWhereTheSupportsStand:
             "Use supports from the build plate only: one that stands on a part to hold up another locks the "
             "two together."
         )
-        break_out = (
-            "Some of its supports have to stand on the model: break out any that stands on one part to hold up "
-            "another, or the two stay locked together."
-        )
+        left_without = f"{from_the_plate} What the plate cannot reach gets none and may sag."
         assert _said(Path(deck)).endswith(f"fine for a designed clearance. If they were meant to be one solid, "
                                           f"sink them at least 0.4 mm into each other. {from_the_plate}")
-        assert _said(Path(lid)).endswith(break_out)
+        assert _said(Path(lid)).endswith(left_without)
         assert "locked together" not in _said(Path(cap)) and "locks the two" not in _said(Path(cap))
         assert any(line.endswith(f"so u{from_the_plate[1:]}")
                    for line in assess_support_feasibility(stl_path=deck, material="pla").recommendations)
-        assert any("break out any that stands on one part to hold up another" in line
+        assert any(line.endswith(f"so u{left_without[1:]}")
                    for line in assess_support_feasibility(stl_path=lid, material="pla").recommendations)
         assert not any("print in place apart" in line
                        for line in assess_support_feasibility(stl_path=cap, material="pla").recommendations)
@@ -484,11 +483,10 @@ class TestWhatTheSlicerLaysDown:
         assert int(held.sum()) > 1000, f"{slicer}: almost no support under the deck ({int(held.sum())} samples)"
         assert "from the plate only" in result.supports.note
 
-    def test_a_slab_only_the_other_part_can_hold_up_keeps_its_supports(self, tmp_path, _slice, slicer):
+    def test_a_slab_only_the_other_part_could_hold_up_gets_no_support_on_it(self, tmp_path, _slice, slicer):
         result, points = _slice(_lid_over_a_block(tmp_path / "lid.stl"), slicer)
-        assert result.supports.enabled, result.supports.note
         (x0, x1), (y0, y1), bottom, top = _UNDER_THE_LID
         under_the_slab = ((points[:, 0] > x0) & (points[:, 0] < x1) & (points[:, 1] > y0) & (points[:, 1] < y1)
-                          & (points[:, 2] > bottom) & (points[:, 2] < top))
-        assert int(under_the_slab.sum()) > 1000, f"{slicer}: the slab is left on nothing"
-        assert "break out any support that stands on one part to hold up another" in result.supports.note
+                          & (points[:, 2] > bottom) & (points[:, 2] < top)) if len(points) else np.zeros(0, dtype=bool)
+        assert int(under_the_slab.sum()) == 0, f"{slicer}: {int(under_the_slab.sum())} support samples on the block"
+        assert "what the plate cannot reach" in result.supports.note, result.supports.note

@@ -4663,6 +4663,9 @@ class _SlicerToolsPlugin:
                         f"not start it. {verdict.message}"
                     )
 
+                from kiln.slicer_supports import opening_with
+
+                outer_message = opening_with(outer_message, getattr(result, "supports", None))
                 resp: dict[str, Any] = {
                     "success": verdict.ok,
                     "print_start": verdict.state,

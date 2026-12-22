@@ -897,3 +897,356 @@ class TestTheOpeningFilamentIsStated:
 
         state_first_filament(str(path))
         assert loads(path.read_text()) == ["S1A", "S0A"]
+
+
+# ---------------------------------------------------------------------------
+# The tower keeps clear of what is printed around the part
+# ---------------------------------------------------------------------------
+
+
+def _gap(xy: tuple[float, float], threemf: str, width: float = 30.0) -> float:
+    """The clear distance from the part's outline to a tower at *xy*."""
+    from kiln.printers.bed_fit import compute_3mf_geometry_bbox
+
+    bbox = compute_3mf_geometry_bbox(threemf)
+    x, y = xy
+    return max(x - bbox["x_max"], bbox["x_min"] - (x + width), y - bbox["y_max"], bbox["y_min"] - (y + width))
+
+
+class TestTowerClearOfSupports:
+    """Supports stand outside the outline of the part they hold up, so a
+    tower one margin from the part is drawn through them (under a 92 mm
+    round part, tree supports reached 6.5 mm past its outline)."""
+
+    def test_tree_supports_move_the_tower_out(self, tmp_path):
+        threemf = _painted_3mf(tmp_path, at=(100.0, 100.0))
+        plain = _gap(_wipe_tower_position(_SETTINGS, threemf, 30.0), threemf)
+        trees = {**_SETTINGS, "support_material": "1", "support_material_style": "organic"}
+        with_trees = _gap(_wipe_tower_position(trees, threemf, 30.0), threemf)
+        # 6.5 mm of support was measured in the gap; the margin stays clear of it.
+        assert with_trees >= 5.0 + 6.5, with_trees
+        assert with_trees > plain
+
+    def test_other_supports_move_it_out_less(self, tmp_path):
+        threemf = _painted_3mf(tmp_path, at=(100.0, 100.0))
+        grid = _gap(_wipe_tower_position({**_SETTINGS, "support_material": "1"}, threemf, 30.0), threemf)
+        trees = _gap(
+            _wipe_tower_position(
+                {**_SETTINGS, "support_material": "1", "support_material_style": "organic"}, threemf, 30.0,
+            ),
+            threemf,
+        )
+        plain = _gap(_wipe_tower_position(_SETTINGS, threemf, 30.0), threemf)
+        assert plain < grid < trees
+
+    def test_the_wider_gap_still_lands_on_the_bed(self, tmp_path):
+        trees = {**_SETTINGS, "support_material": "1", "support_material_style": "organic"}
+        for at in ((100.0, 100.0), (200.0, 110.0), (20.0, 110.0), (110.0, 200.0)):
+            threemf = _painted_3mf(tmp_path, at=at)
+            x, y = _wipe_tower_position(trees, threemf, 30.0)
+            assert 0 <= x and x + 30 <= 256 and 0 <= y and y + 30 <= 256, (at, x, y)
+
+
+class TestTowerCollisionIsRetried:
+    def _run(self, tmp_path, refusals: int, *, at=(100.0, 100.0), bbox=None, purge=None, settings=None, monkeypatch=None):
+        threemf = _painted_3mf(tmp_path, at=at)
+        if purge is not None:
+            _with_purge(threemf, purge)
+        if bbox is not None:
+            import kiln.printers.bed_fit as bed_fit
+
+            monkeypatch.setattr(bed_fit, "compute_3mf_geometry_bbox", lambda _path: dict(bbox))
+        towers: list = []
+        runs = {"n": 0}
+
+        def fake_run(cmd, *, timeout, retryable_returncodes,
+                     remove_partial_output, output_is_complete, cwd=None):
+            runs["n"] += 1
+            work_dir = cmd[cmd.index("--outputdir") + 1]
+            if runs["n"] <= refusals:
+                return SimpleNamespace(
+                    returncode=155, stdout="", stderr="Path conflicts found between WipeTower and part\n",
+                )
+            Path(work_dir, "plate_1.gcode").write_text("T0\nT1\nT2\n; filament used [mm] = 1.0\n")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        import kiln.slicer as slicer_module
+
+        real = slicer_module._wipe_tower_placement
+
+        def watched(settings, input_abs, slots, extra_mm=0.0, room=None):
+            placed = real(settings, input_abs, slots, extra_mm, room)
+            towers.append((extra_mm, placed))
+            return placed
+
+        ini = tmp_path / "profile.ini"
+        ini.write_text("".join(f"{k} = {v}\n" for k, v in {**_SETTINGS, **(settings or {})}.items()))
+        self.towers, self.runs, self.threemf = towers, runs, threemf
+        with (
+            patch("kiln.slicer.find_slicer", return_value=_orca_info()),
+            patch("kiln.slicer._run_slicer_with_startup_retry", fake_run),
+            patch("kiln.slicer._wipe_tower_placement", watched),
+        ):
+            return slice_file(threemf, output_dir=str(tmp_path / "out"), profile=str(ini))
+
+    def test_a_tower_collision_places_the_tower_further_and_slices_again(self, tmp_path):
+        result = self._run(tmp_path, refusals=1)
+        assert result.success
+        assert [extra for extra, _ in self.towers] == [0.0, 10.0] and self.runs["n"] == 2
+        first, second = (_gap(placed[:2], self.threemf) for _, placed in self.towers)
+        assert second - first == pytest.approx(10.0)
+
+    def test_the_tower_is_placed_further_twice_and_no_more(self, tmp_path):
+        from kiln.slicer import SlicerRefusal
+
+        with pytest.raises(SlicerRefusal) as refused:
+            self._run(tmp_path, refusals=99)
+        assert refused.value.code == "OBJECTS_COLLIDE"
+        assert [extra for extra, _ in self.towers] == [0.0, 10.0, 20.0] and self.runs["n"] == 3
+        gaps = [_gap(placed[:2], self.threemf) for _, placed in self.towers]
+        assert gaps[1] - gaps[0] == pytest.approx(10.0) and gaps[2] - gaps[0] == pytest.approx(20.0)
+
+    def test_the_refusal_is_said_about_the_tower_kiln_placed(self, tmp_path):
+        from kiln.slicer import SlicerRefusal
+
+        with pytest.raises(SlicerRefusal) as refused:
+            self._run(tmp_path, refusals=99)
+        said = str(refused.value)
+        assert "prime tower" in said and "Move the part" in said
+        assert "join them into one object" not in said
+
+    #: A plate with room behind the parts for a tower sized for three
+    #: filaments' purge, and none once it must stand 10 mm further from them.
+    _FULL = {"x_min": 22.7, "x_max": 236.2, "y_min": 24.3, "y_max": 205.0, "z_min": 0.0, "z_max": 85.0}
+
+    def test_a_collided_slice_is_never_made_again_with_no_tower(self, tmp_path, monkeypatch):
+        """With no room further out the next try has no tower at all: that is
+        not sliced, and the refusal stands."""
+        from kiln.slicer import SlicerRefusal
+
+        with pytest.raises(SlicerRefusal) as refused:
+            self._run(tmp_path, refusals=1, bbox=self._FULL, purge=["0", "196", "641", "0"], monkeypatch=monkeypatch)
+        assert refused.value.code == "OBJECTS_COLLIDE" and "prime tower" in str(refused.value)
+        assert self.towers[0][1] is not None, "the first try had a tower"
+        assert self.towers[1] == (10.0, None), "further out there is no room for one"
+        assert self.runs["n"] == 1, "the slicer is not run again without a tower"
+
+    def test_a_tower_with_nowhere_else_to_go_is_not_sliced_again_where_it_stood(self, tmp_path, monkeypatch):
+        """No side of the part has room, so the tower stands in the bed's
+        corner however far out it is asked to go: one slice, one refusal."""
+        from kiln.slicer import SlicerRefusal
+
+        wide = {"x_min": 20.0, "x_max": 236.0, "y_min": 20.0, "y_max": 236.0, "z_min": 0.0, "z_max": 10.0}
+        with pytest.raises(SlicerRefusal):
+            self._run(tmp_path, refusals=99, bbox=wide, monkeypatch=monkeypatch)
+        assert self.towers[0][1] == self.towers[1][1], "the corner, both times"
+        assert self.runs["n"] == 1
+
+    def test_two_parts_colliding_are_not_retried(self, tmp_path):
+        from kiln.slicer import SlicerRefusal, _tower_collided
+
+        parts = SlicerRefusal("x", kind="paths_collide", code="OBJECTS_COLLIDE", slicer="s", objects=("lid", "box"))
+        tower = SlicerRefusal("x", kind="paths_collide", code="OBJECTS_COLLIDE", slicer="s", objects=("WipeTower", "box"))
+        assert not _tower_collided(parts)
+        assert _tower_collided(tower)
+
+
+class TestAShapedTowerKeepsClearOfSupportsToo:
+    """The tower sized for a file's purge is placed by its own code: it
+    allows for the supports round the part as the square one does."""
+
+    _PLATE = {"x_min": 20.0, "x_max": 120.0, "y_min": 20.0, "y_max": 120.0, "z_min": 0.0, "z_max": 85.0}
+
+    def _x(self, tmp_path, monkeypatch, settings):
+        import kiln.printers.bed_fit as bed_fit
+
+        monkeypatch.setattr(bed_fit, "compute_3mf_geometry_bbox", lambda _path: dict(self._PLATE))
+        threemf = _painted_3mf(tmp_path)
+        _with_purge(threemf, ["0", "196", "641", "0"])
+        x, _y, _wide = _wipe_tower_placement({**_SETTINGS, **settings}, threemf, 2)
+        return x - self._PLATE["x_max"]
+
+    def test_it_stands_further_from_a_part_with_tree_supports(self, tmp_path, monkeypatch):
+        assert self._x(tmp_path, monkeypatch, {}) == pytest.approx(5.0)
+        trees = {"support_material": "1", "support_material_style": "organic"}
+        assert self._x(tmp_path, monkeypatch, trees) == pytest.approx(13.0)
+        assert self._x(tmp_path, monkeypatch, {"support_material": "1"}) == pytest.approx(8.0)
+
+
+class TestNoPlaceForATowerIsSaid:
+    """A slice of several filaments with no place on the bed for a prime
+    tower is made without one, and says so."""
+
+    #: Parts filling the plate: no side has room for a tower shaped for this
+    #: file's purge.
+    _FULL = {"x_min": 6.0, "x_max": 250.0, "y_min": 6.0, "y_max": 250.0, "z_min": 0.0, "z_max": 24.0}
+    #: The same parts with the right half of the bed free.
+    _ROOM = {**_FULL, "x_max": 120.0}
+
+    def _run(self, tmp_path, monkeypatch, bbox, *, source=None, tool=None):
+        import kiln.printers.bed_fit as bed_fit
+
+        monkeypatch.setattr(bed_fit, "compute_3mf_geometry_bbox", lambda _path: dict(bbox) if bbox else None)
+        if source is None:
+            source = _with_purge(_painted_3mf(tmp_path), ["0", "196", "641", "0"])
+        seen: dict = {}
+
+        def fake_run(cmd, *, timeout, retryable_returncodes, remove_partial_output, output_is_complete, cwd=None):
+            work_dir = cmd[cmd.index("--outputdir") + 1]
+            settings = cmd[cmd.index("--load-settings") + 1].split(";")[1]
+            seen["process"] = Path(settings).read_text()
+            Path(work_dir, "plate_1.gcode").write_text("T0\nT1\nT2\n; filament used [mm] = 1.0\n")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        self.seen = seen
+        with (
+            patch("kiln.slicer.find_slicer", return_value=_orca_info()),
+            patch("kiln.slicer._run_slicer_with_startup_retry", fake_run),
+        ):
+            if tool is not None:
+                return tool(
+                    input_path=source, output_dir=str(tmp_path / "out"), printer_id=None,
+                    profile=_profile_ini(tmp_path),
+                )
+            return slice_file(source, output_dir=str(tmp_path / "out"), profile=_profile_ini(tmp_path))
+
+    def test_a_full_plate_is_sliced_without_a_tower_and_says_so(self, tmp_path, monkeypatch):
+        result = self._run(tmp_path, monkeypatch, self._FULL)
+        assert result.success
+        assert "enable_prime_tower" not in self.seen["process"], "control: really no tower"
+        block = result.to_dict()["prime_tower"]
+        assert {k: block[k] for k in ("placed", "why")} == {"placed": False, "why": "no_clear_place"}
+        said = block["said"]
+        assert result.message.endswith(said)
+        assert said.startswith("This print was sliced with no prime tower: the bed has no clear place for one")
+        assert "change of filament or tool" in said and "put fewer parts on the plate" in said
+
+    def test_parts_kiln_cannot_place_are_not_called_a_full_bed(self, tmp_path, monkeypatch):
+        result = self._run(tmp_path, monkeypatch, None)
+        assert result.prime_tower["why"] == "parts_unread"
+        assert "could not tell where the parts stand" in result.message
+        assert "no clear place" not in result.message
+
+    def test_a_plate_with_room_says_nothing_new(self, tmp_path, monkeypatch):
+        result = self._run(tmp_path, monkeypatch, self._ROOM)
+        assert result.success
+        assert '"enable_prime_tower": "1"' in self.seen["process"], "control: the tower was placed"
+        assert result.prime_tower is None and "prime_tower" not in result.to_dict()
+        assert "prime tower" not in result.message
+
+    def test_one_filament_says_nothing(self, tmp_path, monkeypatch):
+        cube = _write_cube_stl(tmp_path / "cube.stl")
+        result = self._run(tmp_path, monkeypatch, self._FULL, source=cube)
+        assert result.success
+        assert result.prime_tower is None and "prime tower" not in result.message
+
+    def test_the_note_reaches_the_slice_model_reply(self, tmp_path, monkeypatch):
+        from kiln import monitor_twin
+        from kiln.plugins.slicer_tools import _SlicerToolsPlugin
+
+        monkeypatch.setenv("KILN_HOME", str(tmp_path / "home"))
+        twin = tmp_path / "twin"
+        monkeypatch.setattr(monitor_twin, "_TWIN_DIR", twin)
+        monkeypatch.setattr(monitor_twin, "_SLICES_FILE", twin / "slices.json")
+        monkeypatch.setattr(monitor_twin, "_ACTIVE_FILE", twin / "active.json")
+        tools: dict = {}
+
+        class _FakeMcp:
+            def tool(self, name=None, **_kwargs):
+                def decorator(fn):
+                    tools[name or fn.__name__] = fn
+                    return fn
+
+                return decorator
+
+        _SlicerToolsPlugin().register(_FakeMcp())
+        with patch("kiln.server._check_auth", return_value=None):
+            reply = self._run(tmp_path, monkeypatch, self._FULL, tool=tools["slice_model"])
+        assert reply["success"], reply
+        assert reply["prime_tower"]["placed"] is False
+        assert reply["prime_tower"]["said"] in reply["message"]
+
+    def test_the_quick_print_step_carries_the_block(self, tmp_path, monkeypatch):
+        from kiln.pipelines import _slice_step_data
+
+        result = self._run(tmp_path, monkeypatch, self._FULL)
+        assert _slice_step_data(result)["prime_tower"] == result.prime_tower
+
+
+class TestWhyThereIsNoTower:
+    @pytest.mark.parametrize(
+        ("bed", "why"),
+        [("", "bed_unknown"), ("0x0,35x0,35x35,0x35", "bed_too_small"), (_SETTINGS["bed_shape"], "no_clear_place")],
+    )
+    def test_each_cause_is_named(self, tmp_path, bed, why):
+        from kiln.slicer import _no_tower_why
+
+        assert _no_tower_why({**_SETTINGS, "bed_shape": bed}, _painted_3mf(tmp_path)) == why
+
+    def test_each_cause_is_said_in_its_own_words(self):
+        from kiln.slicer import SliceResult, _say_no_tower
+
+        for why, words in (
+            ("bed_unknown", "do not state the bed's size"),
+            ("bed_too_small", "too small to hold a prime tower"),
+            ("file_unmarked", "could not mark the tower's place"),
+        ):
+            result = SliceResult(success=True, message="Sliced.", prime_tower={"placed": False, "why": why})
+            _say_no_tower(result)
+            assert words in result.message and "no clear place" not in result.message
+
+
+class TestATowerThePrinterWipesOnIsNeverLeftOut:
+    """A printer whose maker's print settings wipe the nozzle on the side of
+    the prime tower at each change of tool is not sliced without a tower."""
+
+    _FULL = TestNoPlaceForATowerIsSaid._FULL
+    #: Free strips on the left (7 mm) and right (11 mm) of the usable bed,
+    #: both too narrow for the tower; nothing behind or in front.
+    _TWO_STRIPS = {"x_min": 20.0, "x_max": 232.0, "y_min": 10.0, "y_max": 246.0, "z_min": 0.0, "z_max": 24.0}
+
+    def _slice(self, tmp_path, monkeypatch, scrape, bbox=None):
+        import kiln.printers.bed_fit as bed_fit
+        import kiln.slicer as slicer_module
+
+        monkeypatch.setattr(bed_fit, "compute_3mf_geometry_bbox", lambda _path: dict(bbox or self._FULL))
+        monkeypatch.setattr(
+            slicer_module, "_whole_file_process_facts",
+            lambda *_a, **_k: {} if scrape is None else {"prime_tower_side_scrape": scrape},
+        )
+        runs = {"n": 0}
+
+        def fake_run(cmd, **_kwargs):
+            runs["n"] += 1
+            Path(cmd[cmd.index("--outputdir") + 1], "plate_1.gcode").write_text("T0\nT1\nT2\n; filament used [mm] = 1.0\n")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        self.runs = runs
+        source = _with_purge(_painted_3mf(tmp_path), ["0", "196", "641", "0"])
+        with patch("kiln.slicer._run_slicer_with_startup_retry", fake_run):
+            return slicer_module._slice_with_orca(
+                _orca_info(), source, str(tmp_path / "out.gcode"), profile=_profile_ini(tmp_path), extra_args=None,
+                timeout=60, multicolor=detect_3mf_multicolor(source), whole_file=True,
+            )
+
+    def test_it_is_refused_before_the_slicer_runs_with_the_room_it_needs(self, tmp_path, monkeypatch):
+        from kiln.slicer import SlicerRefusal
+
+        with pytest.raises(SlicerRefusal) as refused:
+            self._slice(tmp_path, monkeypatch, "1", bbox=self._TWO_STRIPS)
+        said = str(refused.value)
+        assert refused.value.code == "NO_ROOM_FOR_PRIME_TOWER" and self.runs["n"] == 0
+        assert said.startswith("Kiln did not slice this: this printer's tool change wipes the nozzle on the side")
+        # 1.25 x (641 + 30) mm^3 a change x 2 changes / 0.2 mm layers = 8388 mm^2, at 30 mm wide.
+        assert "The tower needs about 30 x 280 mm" in said
+        # The larger of the two strips, never the smaller (7 x 240, on the left).
+        assert "the most room beside the parts is 11 x 240 mm, at the right of the bed" in said
+        assert refused.value.room["side"] == "right" and refused.value.room["why"] == "no_clear_place"
+
+    @pytest.mark.parametrize("scrape", [None, "0"])
+    def test_with_the_wipe_unstated_or_off_it_slices_and_says_so(self, tmp_path, monkeypatch, scrape):
+        result = self._slice(tmp_path, monkeypatch, scrape)
+        assert result.success and self.runs["n"] == 1
+        assert result.prime_tower["placed"] is False
+
+

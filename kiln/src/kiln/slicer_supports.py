@@ -12,7 +12,9 @@ same answer and the returned estimate is of the supported file.
   (:func:`kiln.printability.support_verdict`) decides, and the sliced file
   is read back so the answer says what the file really carries;
 * a part the engine cannot read is sliced as it was, and the answer says
-  the check was not made.
+  the check was not made;
+* parts that print in place apart get supports from the plate alone, and a
+  sliced file read as carrying support between them is made again with none.
 
 Every result carries the answer (:class:`SliceSupports`, on
 ``SliceResult.supports``) so a door's reply says whether supports are in
@@ -160,6 +162,62 @@ class SliceSupports:
     #: Whether a sliced file was read for support standing on one part
     #: under another: a slice of parts printed in place apart, placed.
     parts_read: bool = field(default=False, repr=False)
+    #: For parts that print in place apart: whether supports from the plate
+    #: alone serve everything that needs one
+    #: (:attr:`kiln.printability.SupportJudgement.plate_reaches_supports`).
+    #: Never served: the sentence says it.
+    plate_reaches: bool = field(default=True, repr=False)
+    #: Whether the slice was made again with no supports, because the first
+    #: one carried some between parts that print in place apart.  Never
+    #: served: the sentence says it.
+    taken_out: bool = field(default=False, repr=False)
+    #: How many support features the file made again with no supports
+    #: still carries; ``None`` until that file has been read, or when it
+    #: cannot be read.  Never served: the door refuses a file that has any.
+    left_in: int | None = field(default=None, repr=False)
+
+    @property
+    def still_carries(self) -> bool:
+        """Whether the file made again with no supports was read and is not
+        shown to carry none: it still has support, or could not be read."""
+        return self.taken_out and self.left_in != 0
+
+    @property
+    def said_first(self) -> str:
+        """The sentence a reply opens with when what the slice did about
+        supports changes what prints; ``""`` for every other slice."""
+        if self.taken_out:
+            asked = "the project has supports on" if self.decided_by == DECIDED_PROJECT else "the part needs supports"
+            return (
+                f"Kiln sliced this with no supports: {asked}, but the slicer put some between its parts, which "
+                "print in place apart from each other, where they can join the parts. What they were for may "
+                f"sag ({self.reason})."
+            )
+        if not self.parts_apart:
+            return ""
+        if self.decided_by == DECIDED_STATED:
+            return (
+                "You set supports on, and this file's parts print in place apart from each other: supports "
+                "set this way can stand between the parts and join them. Kiln left your setting as it is."
+            )
+        if self.placed_none and self._plate_only:
+            return (
+                "This prints with no supports: its parts print in place apart from each other, so supports "
+                "were asked for from the plate only, and the slicer placed none. What the plate cannot reach "
+                "may sag."
+            )
+        if self.enabled and self._plate_only and not self.plate_reaches:
+            return (
+                "Supports come from the plate only, as this file's parts print in place apart from each "
+                "other: what the plate cannot reach gets none and may sag."
+            )
+        return ""
+
+    @property
+    def between_parts(self) -> bool:
+        """Whether the sliced file was read and carries support between
+        parts that print in place apart: inside a joint, or on a part."""
+        return self.enabled and self.parts_apart and bool(self.on_joints or self.on_parts)
 
     @property
     def _plate_only(self) -> bool:
@@ -174,7 +232,11 @@ class SliceSupports:
         if not self.parts_apart:
             return ""
         if self._plate_only:
-            return f"; asked for from the plate only, as its parts print in place apart from each other{self._joints_clause}"
+            unheld = "" if self.plate_reaches else "; what the plate cannot reach gets none and may sag"
+            return (
+                "; asked for from the plate only, as its parts print in place apart from each other"
+                f"{unheld}{self._joints_clause}"
+            )
         return (
             "; its parts print in place apart from each other, so break out any support that stands on one "
             f"part to hold up another{self._joints_clause}"
@@ -236,18 +298,38 @@ class SliceSupports:
             if placed_none:
                 return f"supports asked for, but the slicer placed none ({asked_for})"
             state = "on" if self.enabled else "off"
-            return f"supports {state}, as stated ({self.reason})"
+            between = (
+                "; its parts print in place apart from each other, and supports set this way can stand "
+                "between them and join them"
+            ) if self.enabled and self.parts_apart else ""
+            return f"supports {state}, as stated ({self.reason}){between}"
+        if self.taken_out:
+            asked = "the project has supports on, but" if self.decided_by == DECIDED_PROJECT else "the part needs supports, but"
+            return (
+                f"no supports: {asked} the slicer put some between its parts, which print in place apart "
+                "from each other, where they can join the parts, so this was sliced again with none; "
+                f"what they were for may sag ({self.reason})"
+            )
         if self.decided_by == DECIDED_PROJECT:
             if placed_none and self.kept_off_painted:
                 return ("no supports placed: the project has them on, and Kiln kept them off the faces it "
                         "measured as printing on their own")
             if placed_none:
                 return f"supports asked for, {asked_for}, but the slicer placed none"
+            unheld = (
+                "; what the plate cannot reach gets none and may sag"
+                if self.enabled and self.parts_apart and not self.plate_reaches else ""
+            )
             if self.enabled and self.kept_off_painted:
-                return f"supports on, {self.reason}; {self._kept_clear_clause}"
-            return f"{'supports on' if self.enabled else 'no supports'}, {self.reason}"
+                return f"supports on, {self.reason}{unheld}; {self._kept_clear_clause}"
+            return f"{'supports on' if self.enabled else 'no supports'}, {self.reason}{unheld}"
         if self.decided_by == DECIDED_NOT_CHECKED:
             return f"no supports; whether the part needs them was {self.reason}"
+        if placed_none and self._plate_only and self.parts_apart:
+            return (
+                "no supports: its parts print in place apart from each other, so supports were asked for from "
+                f"the plate only, and the slicer placed none; what the plate cannot reach may sag ({asked_for})"
+            )
         if placed_none and self._plate_only:
             return f"the part needs supports but the slicer placed none: {asked_for}"
         if placed_none:
@@ -273,9 +355,11 @@ class SliceSupports:
         for bookkeeping in (
             "kept_off", "under", "under_painted", "own_angle", "kept_clear", "on_kept_off", "joined", "parts_apart",
             "in_joints", "joints_clear", "placed_box", "on_joints", "joints_read", "parts_clear", "on_parts",
-            "parts_read",
+            "parts_read", "plate_reaches", "taken_out", "left_in",
         ):
             d.pop(bookkeeping)
+        if self.said_first:
+            d["said_first"] = self.said_first
         if self.own_angle:
             d["settings"] = {k: v for k, v in d["settings"].items() if k != "support_material_threshold"}
         d["note"] = self.note
@@ -331,6 +415,28 @@ def gcode_support_lines(gcode_path: str) -> int:
         return 0
 
 
+def _support_lines_read(gcode_path: str | None) -> int | None:
+    """:func:`gcode_support_lines`, or ``None`` for a file that cannot be read."""
+    if not gcode_path or not os.path.isfile(gcode_path):
+        return None
+    try:
+        with open(gcode_path, "rb") as fh:
+            fh.read(1)
+    except OSError:
+        return None
+    return gcode_support_lines(gcode_path)
+
+
+def opening_with(message: str, supports: SliceSupports | None) -> str:
+    """*message* opening with what the slice did about supports
+    (:attr:`SliceSupports.said_first`), said once; *message* as it is for a
+    slice with nothing to say first."""
+    first = supports.said_first if isinstance(supports, SliceSupports) else ""
+    if not first or first in (message or ""):
+        return message
+    return f"{first} {message}".strip()
+
+
 def witnessed(decision: SliceSupports, gcode_path: str | None) -> SliceSupports:
     """*decision* checked against the file the slicer wrote.
 
@@ -350,7 +456,12 @@ def witnessed(decision: SliceSupports, gcode_path: str | None) -> SliceSupports:
     (:attr:`SliceSupports.placed_box`) are read where the file's own
     footprint of the part puts them; a file whose footprint is not that
     box's size is not read for them.
+
+    A slice made again with no supports is read for any support feature
+    (:attr:`SliceSupports.left_in`).
     """
+    if decision.taken_out:
+        return replace(decision, left_in=_support_lines_read(gcode_path))
     if not decision.enabled or not gcode_path:
         return decision
     if gcode_support_lines(gcode_path) == 0:
@@ -1193,15 +1304,14 @@ def _decide_supports(
     reason = support_verdict(judged)
     if reason:
         # Parts that print in place apart get their supports from the plate
-        # alone wherever the plate reaches everything that needs one, so
-        # none stands on one part to hold up another, and none inside the
-        # joints between them.
+        # alone, so none stands on one part to hold up another, and none
+        # inside the joints between them.
         parts_apart = bool(getattr(judged, "parts_apart", False))
-        from_plate = parts_apart and bool(getattr(judged, "plate_reaches_supports", False))
         return SliceSupports(
             enabled=True, decided_by=DECIDED_ANALYSIS, reason=reason,
-            settings=support_settings(judged.overhang_threshold_deg, build_plate_only=from_plate),
+            settings=support_settings(judged.overhang_threshold_deg, build_plate_only=parts_apart),
             parts_apart=parts_apart,
+            plate_reaches=not parts_apart or bool(getattr(judged, "plate_reaches_supports", False)),
             in_joints=faces_in_joints(input_path, judged) if parts_apart else (),
             kept_off=tuple(judged.support_kept_off_faces),
             under=tuple(getattr(judged, "support_under_faces", ())),
@@ -1214,7 +1324,20 @@ def _decide_supports(
     return SliceSupports(
         enabled=False, decided_by=DECIDED_ANALYSIS, reason="no overhang or bridge needs them",
         kept_off=tuple(judged.support_kept_off_faces) if on_anyway else (),
+        parts_apart=on_anyway and _stand_apart(input_path),
     )
+
+
+def _stand_apart(input_path: str) -> bool:
+    """Whether the separate parts of *input_path* print in place apart
+    (:func:`kiln.printability._parts_stand_apart`); ``False`` unread."""
+    from kiln.printability import _mesh_path_for_analysis, _parse_mesh, _parts_stand_apart
+
+    try:
+        return _parts_stand_apart(_parse_mesh(_mesh_path_for_analysis(input_path, None))[0])
+    except (OSError, ValueError, MemoryError):
+        logger.debug("parts not read for %s", input_path, exc_info=True)
+        return False
 
 
 def ensure_profile_supports(
@@ -1266,16 +1389,15 @@ def ensure_profile_supports(
                 reason="not checked, because the profile file couldn't be read",
             )
 
-    if profile and not origin.kiln:
-        # The caller's own file: every value in it is theirs.
+    if (profile and not origin.kiln) or SUPPORT_KEY in origin.stated:
+        # The caller's own file or key: every value in it is theirs, and
+        # the answer says when supports set this way may stand between
+        # parts that print in place apart.
+        on = settings.get(SUPPORT_KEY, "0").strip() == "1"
         return profile, SliceSupports(
-            enabled=settings.get(SUPPORT_KEY, "0").strip() == "1",
-            decided_by=DECIDED_STATED, reason="your own profile decides",
-        )
-    if SUPPORT_KEY in origin.stated:
-        return profile, SliceSupports(
-            enabled=settings.get(SUPPORT_KEY, "0").strip() == "1",
-            decided_by=DECIDED_STATED, reason="you set `support_material`",
+            enabled=on, decided_by=DECIDED_STATED,
+            reason="your own profile decides" if profile and not origin.kiln else "you set `support_material`",
+            parts_apart=on and settings.get(PLATE_ONLY_KEY, "0").strip() != "1" and _stand_apart(input_path),
         )
 
     nozzle = _first_number(settings.get("nozzle_diameter"))
@@ -1325,16 +1447,32 @@ def _as_the_project_saved(project: dict[str, str], own: SliceSupports) -> SliceS
     enabled = project[SUPPORT_KEY] == "1"
     reason = "as the project saved them"
     kept_off: tuple[int, ...] = ()
+    settings = dict(project)
+    apart = False
     if own.decided_by == DECIDED_ANALYSIS:
         if enabled:
             kept_off = own.kept_off
             if not own.enabled:
                 reason += "; Kiln's own check reads this plate as needing none"
+            # Supports a project has on stand on the plate alone where its
+            # parts print in place apart.
+            apart = own.parts_apart
+            if apart:
+                settings[PLATE_ONLY_KEY] = "1"
+                reason += "; from the plate only, as its parts print in place apart from each other"
         elif own.enabled:
             reason += f"; Kiln's own check reads this plate as needing them ({own.reason})"
     return SliceSupports(
-        enabled=enabled, decided_by=DECIDED_PROJECT, reason=reason, settings=dict(project), kept_off=kept_off,
+        enabled=enabled, decided_by=DECIDED_PROJECT, reason=reason, settings=settings, kept_off=kept_off,
+        parts_apart=apart, in_joints=own.in_joints if apart and own.enabled else (),
+        plate_reaches=own.plate_reaches if apart and own.enabled else True,
     )
+
+
+def without_supports(decision: SliceSupports) -> SliceSupports:
+    """*decision* for the slice made again with no supports, after the first
+    carried some between parts that print in place apart."""
+    return replace(decision, enabled=False, settings={SUPPORT_KEY: "0"}, taken_out=True)
 
 
 def _first_number(value: str | None) -> float | None:

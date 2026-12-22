@@ -7379,24 +7379,17 @@ def supports_between_parts_advice(judged: SupportJudgement, *, beside_the_pieces
     ``""`` for every other file.
 
     A support that stands on one part to hold up another ties the two
-    together until it is broken out.  Where the plate serves every point
-    that needs a support the advice is supports from the plate alone;
-    otherwise it is to break out any that stands between two parts.
+    together, so the advice is supports from the plate alone, and it says
+    when the plate does not serve every point that needs one.
     *beside_the_pieces* is the wording that follows the sentence saying the
     parts print in place apart.
     """
     if not judged.parts_apart:
         return ""
-    if judged.plate_reaches_supports:
-        told = "use supports from the build plate only: one that stands on a part to hold up another locks the two together."
-        return f"U{told[1:]}" if beside_the_pieces else f"Its parts print in place apart from each other, so {told}"
-    told = (
-        "have to stand on the model: break out any that stands on one part to hold up another, or the two "
-        "stay locked together."
-    )
-    if beside_the_pieces:
-        return f"Some of its supports {told}"
-    return f"Its parts print in place apart from each other, and some of these supports {told}"
+    told = "use supports from the build plate only: one that stands on a part to hold up another locks the two together."
+    if not judged.plate_reaches_supports:
+        told += " What the plate cannot reach gets none and may sag."
+    return f"U{told[1:]}" if beside_the_pieces else f"Its parts print in place apart from each other, so {told}"
 
 
 def _build_recommendations(

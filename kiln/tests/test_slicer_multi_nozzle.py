@@ -2198,3 +2198,33 @@ class TestTheTerminalTakesTheOwnersWord:
         out, seen = self._run(tmp_path, monkeypatch, "--soft-nozzle-confirmed")
         assert out.exit_code == 0, out.output
         assert "mixed_nozzle_experiment" not in seen
+
+
+class TestNoPlaceForThePrimeTowerIsSaid:
+    """A slice for more than one nozzle with no place for its prime tower is
+    made without one, and says so, in both slicer dialects."""
+
+    def test_the_bambu_dialect_says_so(self, tmp_path, monkeypatch):
+        import kiln.printers.bed_fit as bed_fit
+        import kiln.project_plates as project_plates
+
+        bbox = {"x_min": 10.0, "x_max": 180.0, "y_min": 10.0, "y_max": 190.0, "z_min": 0.0, "z_max": 10.0}
+        monkeypatch.setattr(bed_fit, "compute_3mf_geometry_bbox", lambda _path: dict(bbox))
+        monkeypatch.setattr(project_plates, "saved_purge_mm3", lambda _path: 641.0)
+        seen: dict = {}
+        result = TestTheSlice()._slice(tmp_path, _slicer_that_writes("; filament_map = 1,2\n", seen))
+        assert result.success and "enable_prime_tower" not in seen["process"]
+        assert result.prime_tower["why"] == "no_clear_place"
+        assert result.prime_tower["said"] in result.message
+
+    def test_the_slic3r_dialect_slices_without_one_and_says_why(self, tmp_path):
+        from kiln.slicer import _stand_the_tower
+
+        profile = tmp_path / "p.ini"
+        profile.write_text("wipe_tower = 1\nbed_shape = 0x0,20x0,20x20,0x20\n")
+        plate = _plate(tmp_path)
+        no_tower: list = []
+        _sliced, off = _stand_the_tower(plate, str(profile), plate, str(tmp_path), no_tower)
+        assert "wipe_tower = 0" in Path(off).read_text()
+        assert no_tower == ["bed_too_small"]
+

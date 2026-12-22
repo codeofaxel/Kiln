@@ -432,8 +432,11 @@ def test_no_support_stands_inside_a_joint(tmp_path, monkeypatch, slice_model, sl
     stl, axes = _two_pins(tmp_path / "pins.stl")
     result = slice_model(stl, slicer, printer)
     supports = result["supports"]
-    assert supports["enabled"], supports["note"]
     raw = result.get("raw_gcode_path") or result["output_path"]
+    if not supports["enabled"]:
+        # The slicer laid some between the parts, so the file was made again with none.
+        assert "sliced again with none" in supports["note"] and not len(_extrusion(raw)[0]), supports["note"]
+        return
     points = _in_the_part_frame(stl, *_extrusion(raw))
     in_a_bore = sum(int((np.hypot(points[:, 0] - x, points[:, 1] - y) < _IN_A_BORE_MM).sum()) for x, y in axes)
     assert in_a_bore == 0, f"{slicer}: {in_a_bore} support samples inside the bores; {supports['note']}"
@@ -454,8 +457,10 @@ def test_no_support_rests_on_one_part_under_another(tmp_path, slice_model, slice
     stl, axes = _two_pins(tmp_path / "pins.stl")
     result = slice_model(stl, slicer, printer)
     supports = result["supports"]
-    assert supports["enabled"], supports["note"]
     raw = result.get("raw_gcode_path") or result["output_path"]
+    if not supports["enabled"]:
+        assert "sliced again with none" in supports["note"] and not len(_extrusion(raw)[0]), supports["note"]
+        return
     points = _in_the_part_frame(stl, *_extrusion(raw))
     over_an_eye = np.zeros(len(points), dtype=bool)
     for x, y in axes:

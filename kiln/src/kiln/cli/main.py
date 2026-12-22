@@ -258,7 +258,12 @@ def _supports_said(plan: dict[str, Any], result: Any) -> tuple[str | None, str |
 
 
 def _echo_supports(plan: dict[str, Any], result: Any) -> None:
-    """One line on supports: the stated mode, or what the slice decided."""
+    """One line on supports: the stated mode, or what the slice decided.
+    What the slice did that changes what prints is said first, unless the
+    slice's own message, printed above, already says it."""
+    first = getattr(getattr(result, "supports", None), "said_first", "")
+    if first and first not in (getattr(result, "message", "") or ""):
+        click.echo(first)
     support_style, support_reason = _supports_said(plan, result)
     if support_style:
         note = f" ({support_reason})" if support_reason else ""

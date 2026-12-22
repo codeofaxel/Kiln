@@ -529,6 +529,16 @@ class TestTheSlice:
         assert x >= 120.0 or y >= 110.0 or x + 60.0 <= 40.0 or y + 60.0 <= 90.0
         assert 0 <= x <= 240.0 and 0 <= y <= 240.0
 
+    def test_with_no_place_for_the_tower_it_slices_without_one_and_says_so(self, tmp_path):
+        seen: dict = {}
+        with patch("kiln.slicer._wipe_tower_position", return_value=None):
+            result = self._slice(tmp_path, _slicer_that_writes(seen))
+        assert result.success and not seen["tower"] and seen["settings"]["wipe_tower"] == "0"
+        assert result.prime_tower["placed"] is False and result.prime_tower["why"] == "no_clear_place"
+        assert result.prime_tower["said"].startswith("This print was sliced with no prime tower")
+        assert result.prime_tower["said"] in result.message
+        assert result.to_dict()["prime_tower"] == result.prime_tower
+
     def test_the_result_and_the_files_record_say_which_slicer_made_it(self, tmp_path):
         noted: dict = {}
         with patch.object(print_lineage, "note_sliced_with", lambda path, said: noted.update(path=path, said=said)):
