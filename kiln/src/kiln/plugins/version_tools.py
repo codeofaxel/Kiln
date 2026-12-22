@@ -452,16 +452,12 @@ class _VersionToolsPlugin:
                     # pulled design, or one whose record outlived its
                     # folder, already holds numbers.  This version takes
                     # the next one, never 1 over a kept file.
-                    from kiln.held_versions import versions_of
                     from kiln.version_numbers import numbers_on_record, reserve_version_number
 
                     recipe.version = reserve_version_number(
                         design_directory, also=lambda: numbers_on_record(design_id)
                     )
-                    # It goes on under the name the design already has.
-                    kept_before = versions_of(design_id)
-                    if kept_before and kept_before[0].name:
-                        recipe.name = kept_before[0].name
+                    # save_recipe gives it the name the design already has.
                     recipe.prompt = prompt or None
                     recipe.provenance = provenance or None
                     recipe.stl_path = stl_path or None

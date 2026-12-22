@@ -271,6 +271,13 @@ def save_recipe(recipe: DesignRecipe, directory: str) -> str:
     recipe.provenance = keep_on_record(recipe.provenance, recipe.stl_path)
     from kiln.version_numbers import library_design_id, number_to_write, numbers_lock, numbers_on_record
 
+    # A version saved without a name takes the one its design already has.
+    library_id = library_design_id(directory)
+    if library_id is not None:
+        from kiln.design_names import name_for
+
+        recipe.name = name_for(library_id, recipe) or recipe.name
+
     path = os.path.join(directory, _RECIPE_FILENAME)
     # Checked and written under the design's numbers lock: a kept file that
     # holds this number for another version (a pull laid it down after this
@@ -463,6 +470,12 @@ def create_new_version(
         # nothing written beside it.
         elsewhere = numbers_from_library(folder, _library_folder(design_id)) if design_id else set()
         new.version = next_version_number(folder, [*taken, *recorded(), *elsewhere])
+    if library_id is not None and not is_a_piece(new):
+        # The design's name goes on: a parent kept without one, or under an
+        # older one, never takes it away.
+        from kiln.design_names import kept_name
+
+        new.name = kept_name(library_id) or new.name
     new.parent_version = os.path.abspath(parent_path)
     new.changes = changes
     new.created = datetime.now(timezone.utc).isoformat()

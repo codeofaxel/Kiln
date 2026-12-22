@@ -617,6 +617,54 @@ def _from_stored(stored: Any) -> HeldVersion:
     )
 
 
+def name_on_this_computer(design_id: str) -> str | None:
+    """The newest real name any version of *design_id* kept here carries
+    (:func:`kiln.design_names.newest_name`): its library folder's versions
+    first, then its history's.  ``None`` for a design with no name."""
+    if not _here():
+        return None
+    from kiln.design_names import newest_name
+    from kiln.history_vault import _design_folder
+
+    try:
+        folder = _design_folder(design_id)
+        name = newest_name(library_versions(folder), design_id) if folder is not None and folder.is_dir() else None
+        if name is not None:
+            return name
+    except Exception:  # noqa: BLE001 -- one place unread never hides the other
+        logger.debug("design library not read", exc_info=True)
+    try:
+        vault = _history()
+        if vault is None:
+            return None
+        try:
+            rows = [vault.version(v) for v in vault.version_ids(design_id)]
+        finally:
+            vault.close()
+        return newest_name([_from_history(row) for row in rows if row], design_id)
+    except Exception:  # noqa: BLE001
+        logger.debug("design history not read", exc_info=True)
+        return None
+
+
+def _under_its_name(versions: list[HeldVersion]) -> list[HeldVersion]:
+    """*versions* with each one that was kept without a name carrying its
+    design's, where the design has one."""
+    from kiln.design_names import newest_name, own_name
+    from kiln.design_recipe import is_a_piece
+
+    of: dict[str, list[HeldVersion]] = {}
+    for held in versions:
+        of.setdefault(held.design_id, []).append(held)
+    names = {design_id: newest_name(own, design_id) for design_id, own in of.items()}
+    return [
+        replace(held, name=names[held.design_id])
+        if names[held.design_id] and own_name(held.name, held.design_id) is None and not is_a_piece(held.recipe)
+        else held
+        for held in versions
+    ]
+
+
 def _each_once(versions: Iterable[HeldVersion]) -> list[HeldVersion]:
     """*versions* with each kept once, the first place that has it answering.
     A design gives each number once, so one number of a design is one version."""
@@ -669,7 +717,7 @@ def versions_of(design_id: Any) -> list[HeldVersion]:
                 store.close()
     except Exception:  # noqa: BLE001
         logger.debug("version store not read", exc_info=True)
-    return sorted(_each_once(found), key=lambda h: (h.number, h.created_at), reverse=True)
+    return sorted(_under_its_name(_each_once(found)), key=lambda h: (h.number, h.created_at), reverse=True)
 
 
 #: More versions than any computer keeps: a read with a limit, asked for all.
@@ -709,7 +757,7 @@ def search(words: str) -> list[HeldVersion]:
         logger.debug("version store not read", exc_info=True)
     wanted = str(words or "").lower()
     said = (
-        h for h in _each_once(found)
+        h for h in _under_its_name(_each_once(found))
         if wanted in " ".join(str(t) for t in (h.name, h.recipe.get("prompt"), h.recipe.get("notes")) if t).lower()
     )
     return sorted(said, key=lambda h: h.created_at, reverse=True)
