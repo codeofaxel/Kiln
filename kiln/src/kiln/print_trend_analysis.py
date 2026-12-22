@@ -221,7 +221,7 @@ def _material_stats(outcomes: list[dict[str, Any]]) -> dict[str, dict[str, Any]]
 
 
 def _about_the_print(outcomes: list[dict[str, Any]], db: Any) -> list[dict[str, Any]]:
-    """*outcomes* less those the repair record sets aside."""
+    """The *outcomes* the trends are read from."""
     from kiln.failure_vocabulary import excused_by_repair
 
     try:

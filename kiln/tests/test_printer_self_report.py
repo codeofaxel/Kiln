@@ -368,9 +368,14 @@ def _with_printers(monkeypatch, printers):
     monkeypatch.setattr("kiln.registry.get_registry", lambda: _Registry(printers))
 
 
+def _each_body() -> list[dict]:
+    """What each registered printer would send, one body each."""
+    return [made[1] for adapter in report._registered() if (made := report._body_for(adapter)) is not None]
+
+
 def test_one_body_a_printer_that_hands_a_report_over(monkeypatch):
     _with_printers(monkeypatch, {"p3c": _Printer(_status()), "quiet": _Printer(None)})
-    bodies = report.gather()
+    bodies = _each_body()
     assert len(bodies) == 1
     body = bodies[0]
     assert (body["format"], body["model"], body["family"]) == (report.PUSH_FORMAT, "bambu_p3c", "bambu")
@@ -378,11 +383,12 @@ def test_one_body_a_printer_that_hands_a_report_over(monkeypatch):
     assert body["reports"][0]["print"]["layer_num"] == 12
 
 
-def test_a_signed_out_computer_gathers_and_sends_nothing(monkeypatch):
-    asked = []
+def test_a_signed_out_computer_reads_and_sends_nothing(monkeypatch):
+    asked, read = [], report._body_for
+    _with_printers(monkeypatch, {"p3c": _Printer(_status())})
     monkeypatch.setattr(report, "_signed_in_and_sharing", lambda: False)
-    monkeypatch.setattr(report, "gather", lambda: asked.append("gathered") or [])
-    monkeypatch.setattr(report, "push", lambda body: asked.append("pushed") or True)
+    monkeypatch.setattr(report, "_body_for", lambda adapter: asked.append("read") or read(adapter))
+    monkeypatch.setattr("kiln.history_courier._request", lambda *a, **k: asked.append("sent") or {"success": True, "send": True})
     assert report.send_after_heartbeat() == 0 and asked == []
 
 
@@ -395,21 +401,31 @@ def test_a_signed_in_sharing_computer_sends_each_report_once(monkeypatch):
     assert SERIAL not in json.dumps(sent[0]) and ADDRESS not in json.dumps(sent[0])
 
 
-def test_a_refusal_or_a_failure_is_not_a_sent_report(monkeypatch):
-    monkeypatch.setattr("kiln.history_courier._request", lambda *a, **k: {"success": False, "code": "RATE_LIMITED"})
-    assert report.push({"format": report.PUSH_FORMAT}) is False
+def test_a_refusal_is_not_a_sent_report(monkeypatch):
+    seen = []
+    _with_printers(monkeypatch, {"p3c": _Printer(_status())})
+    monkeypatch.setattr(report, "_signed_in_and_sharing", lambda: True)
+    _kilns_servers(monkeypatch, seen.append, to_a_report={"success": False, "code": "RATE_LIMITED"})
+    assert report.send_after_heartbeat() == 0 and len(seen) == 1
+
+
+def test_servers_that_cannot_be_reached_take_no_report(monkeypatch):
+    asked = []
 
     def broken(*a, **k):
+        asked.append("asked")
         raise OSError("offline")
 
+    _with_printers(monkeypatch, {"p3c": _Printer(_status())})
+    monkeypatch.setattr(report, "_signed_in_and_sharing", lambda: True)
     monkeypatch.setattr("kiln.history_courier._request", broken)
-    assert report.push({"format": report.PUSH_FORMAT}) is False
+    assert report.send_after_heartbeat() == 0 and asked == ["asked"]
 
 
 def test_a_report_too_large_to_send_is_left_out(monkeypatch):
     big = {"print": {f"k{i}": list(range(60)) for i in range(2000)}}
     _with_printers(monkeypatch, {"p3c": _Printer(big)})
-    assert report.gather() == []
+    assert _each_body() == []
 
 
 #: Five spools: (slot, color, material, brand, grams, percent left, length left, tag).
@@ -543,7 +559,7 @@ def test_a_bambu_printer_hands_over_where_filament_comes_from_never_what_it_is(m
     }
 
     _with_printers(monkeypatch, {"h2d": adapter})
-    [body] = report.gather()
+    [body] = _each_body()
     text = json.dumps(body)
     assert _what_is_loaded_shows(text) == [] and SERIAL not in text
     assert [m["product_name"] for m in body["version"]["info"]["module"]] == ["Bambu Lab H2D", "AMS 2 Pro", "AMS HT"]
@@ -600,7 +616,7 @@ def test_a_name_or_a_network_name_under_any_field_never_leaves_a_bambu_report(mo
     adapter = _bambu_with(_planted())
     adapter._fw_modules = [dict(module, who=PERSON) for module in _units_version()["info"]["module"]]
     _with_printers(monkeypatch, {"h2d": adapter})
-    [body] = report.gather()
+    [body] = _each_body()
     text = json.dumps(body).lower()
     for kept_home in (PERSON, WIFI_NAME, "vase", "plate_1", "metadata", "makerworld", "990017", "44871", "55102",
                       "us2bb73", "8812", "2734794944", "16777215", ADDRESS, "24681357", "streaming"):
@@ -651,7 +667,7 @@ def test_a_bambu_printers_feature_flags_leave_as_which_are_set(monkeypatch):
     # Long mixed text and numbers this large go when they arrive as they are.
     status.update({"fun": "1000100000000005", "cfg": "100000000000003", "home_flag": -(2**31) + 1, "aux": "0"})
     _with_printers(monkeypatch, {"h2d": _bambu_with(status)})
-    [body] = report.gather()
+    [body] = _each_body()
     sent = body["reports"][0]["print"]
     assert (sent["fun"], sent["cfg"], sent["home_flag"], sent["aux"]) == ([0, 2, 44, 60], [0, 1, 56], [0, 31], [])
     for odd in (float("nan"), 1.5, None, [1], "no flags"):
@@ -720,7 +736,7 @@ def test_how_far_a_print_is_the_wifi_signal_the_lights_and_the_camera_switches_n
                   "timelapse": "enable", "liveview": {"local": "enable"}},
     })
     _with_printers(monkeypatch, {"h2d": _bambu_with(status)})
-    [body] = report.gather()
+    [body] = _each_body()
     sent = body["reports"][0]["print"]
     for gone in ("mc_percent", "layer_num", "total_layer_num", "mc_remaining_time", "wifi_signal", "lights_report"):
         assert gone not in sent, gone
@@ -732,7 +748,7 @@ def test_the_lights_never_leave_even_as_a_built_in_part(monkeypatch):
     status = _five_colors_loaded()["print"]
     status["device"]["lights"] = {"state": 1, "temp": 31, "info": {"state": 1, "temp": 31}}
     _with_printers(monkeypatch, {"h2d": _bambu_with(status)})
-    [body] = report.gather()
+    [body] = _each_body()
     device = body["reports"][0]["print"]["device"]
     assert "lights" not in device
     assert device["ctc"] == {"info": {"temp": 29}}
@@ -746,7 +762,7 @@ def test_a_parts_own_version_holding_three_numbers_of_this_computers_address_nev
         {"name": "ams/128", "product_name": "AMS HT", "sw_ver": "00.07.02"},
     ]
     _with_printers(monkeypatch, {"h2d": adapter})
-    [body] = report.gather()
+    [body] = _each_body()
     parts = body["version"]["info"]["module"]
     assert [(part["product_name"], part.get("sw_ver")) for part in parts] == [
         ("AMS 2 Pro", None), ("AMS HT", "00.07.02"),
@@ -760,7 +776,7 @@ def test_a_real_fault_code_leaves_as_its_two_halves(monkeypatch):
     status.update({"print_error": 0x2A02C006, "mc_print_error_code": "49158",
                    "hms": [{"attr": 0x2A004200, "code": 0x20002, "ts_boot": 11828180, "ts_unix": "20261221122845"}]})
     _with_printers(monkeypatch, {"h2d": adapter})
-    [body] = report.gather()
+    [body] = _each_body()
     sent = body["reports"][0]["print"]
     assert sent["print_error"] == [0x2A02, 0xC006] and sent["mc_print_error_code"] == "49158"
     assert sent["hms"] == [{"attr": [0x2A00, 0x4200], "code": [2, 2]}]
@@ -807,7 +823,7 @@ def test_a_fault_field_holding_the_printers_own_serial_code_or_address_goes(monk
             own_row[field] = value
         status["hms"] = [own_row, {"attr": 0x05000200, "code": 0x30007}]
         _with_printers(monkeypatch, {"h2d": adapter})
-        [body] = report.gather()
+        [body] = _each_body()
         sent = body["reports"][0]["print"]
         assert "print_error" not in sent or field != "print_error", (form, field)
         expected = [{"attr": [0x0500, 0x0200], "code": [3, 7]}]
@@ -839,7 +855,7 @@ def test_a_reading_that_is_the_printers_own_code_written_another_way_never_leave
     status.update({"ams_status": 0x1234567, "mc_print_sub_stage": int.from_bytes(small_address, "little"),
                    "mapping": [0, 1, 0x1234567], "spd_lvl": "1234567", "spd_mag": 220})
     _with_printers(monkeypatch, {"h2d": adapter})
-    [body] = report.gather()
+    [body] = _each_body()
     sent = body["reports"][0]["print"]
     assert [field for field in ("ams_status", "mc_print_sub_stage", "mapping", "spd_lvl") if field in sent] == []
     text = json.dumps(body)
@@ -902,7 +918,7 @@ def test_a_model_that_holds_an_address_a_serial_or_a_sentence_is_not_sent(monkey
         "a": _Named("p1s at 192.168.7.44", _status()), "b": _Named(f"p1s {SERIAL}", _status()),
         "c": _Named("Morgan's P1S, upstairs", _status()), "d": _Named("creality_k1_max", _status()),
     })
-    assert [body["model"] for body in report.gather()] == ["k1_max"]
+    assert [body["model"] for body in _each_body()] == ["k1_max"]
 
 
 def test_a_printer_whose_network_name_spells_its_model_still_sends_its_report(monkeypatch):
@@ -910,7 +926,7 @@ def test_a_printer_whose_network_name_spells_its_model_still_sends_its_report(mo
     handed = printer.status_report()
     printer.status_report = lambda: {**handed, "own": ["bambu-p3c", "bambu-p3c.local"]}
     _with_printers(monkeypatch, {"p3c": printer})
-    assert [body["model"] for body in report.gather()] == ["bambu_p3c"]
+    assert [body["model"] for body in _each_body()] == ["bambu_p3c"]
 
 
 def test_a_model_the_catalog_does_not_list_sends_no_report(monkeypatch):
@@ -918,7 +934,7 @@ def test_a_model_the_catalog_does_not_list_sends_no_report(monkeypatch):
         "a": _Named("morgans garage x1c", _status()), "b": _Named("smith family printer 2", _status()),
         "c": _Named("Bambu P3C", _status()),
     })
-    assert [body["model"] for body in report.gather()] == ["bambu_p3c"]
+    assert [body["model"] for body in _each_body()] == ["bambu_p3c"]
 
 
 def _switches(monkeypatch, tmp_path, *, telemetry=None, community=None, answer=None, token="session-token"):
@@ -1416,7 +1432,7 @@ def test_a_firmware_version_with_anything_but_its_numbers_and_build_is_not_sent(
     handed = printer.status_report()
     printer.status_report = lambda: {**handed, "own": [ADDRESS]}
     _with_printers(monkeypatch, {"p3c": printer})
-    [body] = report.gather()
+    [body] = _each_body()
     assert body["firmware"] is None
 
 
@@ -1425,7 +1441,7 @@ def test_a_firmware_version_in_its_own_form_is_sent(monkeypatch, stated):
     printer = _Printer(_status())
     printer.reported_firmware_version = lambda: stated
     _with_printers(monkeypatch, {"p3c": printer})
-    [body] = report.gather()
+    [body] = _each_body()
     assert body["firmware"] == stated
 
 
@@ -1504,7 +1520,7 @@ def test_a_firmware_version_that_spells_an_own_address_or_key_another_way_is_not
     handed = printer.status_report()
     printer.status_report = lambda: {**handed, "own": [ADDRESS, "11223344"]}
     _with_printers(monkeypatch, {"p3c": printer})
-    [body] = report.gather()
+    [body] = _each_body()
     assert body["firmware"] is None
 
 

@@ -31,7 +31,8 @@ def test_a_flag_on_a_motion_does_not_stand_in_for_the_look(shop, monkeypatch, mo
     shop.call(motion, printer_name=PRINTER, plate_clear=True)
     state = plate_state.read(shop.printer)
     assert state.source not in plate_state.PERSON_SOURCES, state.to_dict()
-    assert plate_state.assistant_said_clear(shop.printer) is not None
+    kept = plate_state._read_store()[plate_state._ASSISTANT_SAID]
+    assert kept[plate_state.machine_id(shop.printer)]["at"]
 
     out = _start_from_an_app(token)
     assert shop.printer.fetched == 1, "the start took its own picture"

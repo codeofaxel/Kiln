@@ -391,12 +391,6 @@ def _mint(entry: dict[str, Any]) -> str:
     return token
 
 
-def redeem(token: str) -> str | None:
-    """The address a window token stands for, or ``None``."""
-    held = _tokens.get(str(token or ""))
-    return held["url"] if held else None
-
-
 def as_shown(entry: dict[str, Any], data: bytes, mime: str) -> tuple[bytes, str, bool | None]:
     """The picture as the person sees it: ``(bytes, mime type, marks drawn)``.
 

@@ -730,11 +730,11 @@ def _no_print_report_is_owed_from_another_test():
     (``kiln.report_clock``); a test starts and ends with none."""
     clock = sys.modules.get("kiln.report_clock")
     if clock is not None:
-        clock.reset()
+        clock._reset_for_tests()
     yield
     clock = sys.modules.get("kiln.report_clock")
     if clock is not None:
-        clock.reset()
+        clock._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)

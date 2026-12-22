@@ -201,8 +201,8 @@ _OWN_NUMBER_FLOOR = 10_000
 _OWN_RUN = 4
 
 __all__ = [
-    "MAX_BYTES", "MAX_PRINTERS", "PUSH_FORMAT", "PUSH_PATH", "OwnNumbers", "as_it_leaves", "gather", "own_numbers",
-    "push", "send_after_heartbeat", "send_for",
+    "MAX_BYTES", "MAX_PRINTERS", "PUSH_FORMAT", "PUSH_PATH", "OwnNumbers", "as_it_leaves", "own_numbers",
+    "send_after_heartbeat", "send_for",
 ]
 
 _DROP = object()
@@ -278,11 +278,6 @@ def _own_raw(also: Any = ()) -> list[str]:
 
 def _compacted(values: list[str]) -> list[str]:
     return sorted({c for c in map(_compact, values) if len(c) >= 5})
-
-
-def _own_values(also: Any = ()) -> list[str]:
-    """:func:`_own_raw`, compacted."""
-    return _compacted(_own_raw(also))
 
 
 def _number_readings(value: Any) -> set[int]:
@@ -625,23 +620,6 @@ def _registered() -> list[Any]:
         return []
 
 
-def gather() -> list[dict[str, Any]]:
-    """One body per registered printer that hands over a status report
-    (:meth:`kiln.printers.base.PrinterAdapter.status_report`), as it leaves.
-    Never raises."""
-    bodies: list[dict[str, Any]] = []
-    for adapter in _registered():
-        if len(bodies) >= MAX_PRINTERS:
-            break
-        try:
-            made = _body_for(adapter)
-        except Exception:  # noqa: BLE001 -- a machine that cannot be asked sends nothing
-            continue
-        if made is not None:
-            bodies.append(made[1])
-    return bodies
-
-
 def _today() -> str:
     return str(date.today())
 
@@ -769,13 +747,6 @@ def _answer(body: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(answer, dict) or answer.get("code") in _NO_ANSWER:
         return None
     return answer
-
-
-def push(body: dict[str, Any]) -> bool:
-    """One body to Kiln's API as the signed-in person; whether it was taken.
-    Never raises."""
-    answer = _answer(body)
-    return answer is not None and answer.get("success") is True
 
 
 def _servers_say_send() -> bool:

@@ -46,9 +46,9 @@ def clock(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     monkeypatch.setattr(report_clock, "_now", c)
     monkeypatch.setattr(_tool_limiter, "check", lambda *a, **kw: None)
     config._write_config_file(config.get_config_path(), SAVED)
-    report_clock.reset()
+    report_clock._reset_for_tests()
     yield c
-    report_clock.reset()
+    report_clock._reset_for_tests()
 
 
 def _state(run: PrinterStatus = PrinterStatus.PRINTING, **kw: Any) -> PrinterState:
@@ -180,7 +180,7 @@ class TestOnlyAtKeyMoments:
     def test_a_report_in_between_has_no_picture_and_the_same_words(self) -> None:
         before = _in_between()
         _choose("key_moments")
-        report_clock.reset()
+        report_clock._reset_for_tests()
         after = _in_between()
         assert after["report"] == before["report"]
         assert "snapshot_file" not in after["live_monitor"] and "snapshot_note" not in after["live_monitor"]

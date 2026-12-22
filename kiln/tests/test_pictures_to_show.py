@@ -103,7 +103,7 @@ class TestThroughTheRealHandler:
         sc = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None)
         picture = sc[pts.PICTURES_KEY][0]
         assert picture["url"] == "https://maker.example/a.png"
-        assert pts.redeem(picture["window_token"]) == "https://maker.example/a.png"
+        assert pts._tokens[picture["window_token"]]["url"] == "https://maker.example/a.png"
 
     def test_a_picture_that_does_not_arrive_stays_a_link(self, monkeypatch):
         monkeypatch.setattr(pts, "fetch", lambda url: None)

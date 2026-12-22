@@ -1227,14 +1227,6 @@ def say_clear(adapter: Any, *, words: str | None = None, note: str = "") -> str:
     return ASSISTANT_ONLY
 
 
-def assistant_said_clear(adapter: Any) -> dict[str, Any] | None:
-    """When an assistant last said this plate is empty on a flag of its own,
-    and what it was doing, or ``None``."""
-    said = (_read_store() or {}).get(_ASSISTANT_SAID) or {}
-    found = said.get(machine_id(adapter)) if isinstance(said, dict) else None
-    return dict(found) if isinstance(found, dict) else None
-
-
 def only_the_person_can(adapter: Any) -> str:
     """Why this call's claim that the plate is clear is not taken: a person
     said it is not, and this call does not carry their own answer.  ``""``

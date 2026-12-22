@@ -27,7 +27,8 @@ from pathlib import Path
 import pytest
 
 from kiln import print_progress
-from kiln.print_progress import StopPoint, clear, last, record, stopped
+from kiln.print_progress import StopPoint, clear, last, stopped
+from kiln.print_progress import _record_for_tests as record
 from kiln.registry import get_printer_registry
 from kiln.runtime_env import hosted_multitenant
 
@@ -517,7 +518,7 @@ class TestAWriteCutOffBeforeItLands:
                 os._exit(0)
 
             print_progress.os.replace = die
-            print_progress.record("ender", "CUBE.GCO", layer=21, z_mm=4.4)
+            print_progress._record_for_tests("ender", "CUBE.GCO", layer=21, z_mm=4.4)
             """
         )
 

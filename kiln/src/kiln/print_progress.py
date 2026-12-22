@@ -4,7 +4,7 @@ One record per MACHINE, :class:`StopPoint`: the print (as the printer names
 it), the layer it has reached, the height the sliced file lays that layer at,
 the heights of the next layer and of the last one, the file's count of
 layers, when Kiln last saw the print, when Kiln saw it stop, and whether a
-resume began to set, or set, the printer's height from it.  :func:`record`
+resume began to set, or set, the printer's height from it.  :func:`observe`
 keeps it, :func:`last` reads it back (in this process or any later one),
 :func:`clear` removes it.  Each machine's record is its own small file under Kiln's folder
 (``~/.kiln/print_progress``, or ``$KILN_HOME/print_progress``).
@@ -415,8 +415,16 @@ def _keep(
     machine: str, name: str, job: Any, layer: Any, z_mm: Any, file: Any,
     *, next_z_mm: Any = None, layers: Any = None, top_z_mm: Any = None, read_at: float | None = None,
 ) -> None:
-    """Write where *job* on *machine* has got to, from a reading begun at
-    *read_at* (now when not given); see :func:`record`."""
+    """Write where *job* on *machine* (called *name*) has got to, from a
+    reading begun at *read_at* (now when not given): *layer*, laid at *z_mm*
+    (millimeters), read from *file* on this computer when there is one, whose
+    next layer is laid at *next_z_mm*, which has *layers* layers and lays its
+    last one at *top_z_mm*, when known.
+
+    Replaces the machine's record, unless that one holds the same print at
+    the same place and is still fresh, a higher layer of the same print
+    written moments ago, or a stop Kiln saw after this reading began.  A
+    value a record cannot hold writes nothing.  Never raises."""
     point = _point(
         name, job, layer, z_mm, file, time.time() if read_at is None else read_at,
         next_z_mm=next_z_mm, layers=layers, top_z_mm=top_z_mm,
@@ -468,22 +476,11 @@ def _forget(machine: str, job: str | None = None) -> None:
         logger.warning("A print's progress could not be removed", exc_info=True)
 
 
-def record(
+def _record_for_tests(
     printer: Any, job: str, *, layer: int, z_mm: float, file: str | None = None,
     next_z_mm: float | None = None, layers: int | None = None, top_z_mm: float | None = None,
 ) -> None:
-    """Keep where *job* on *printer* (a name the printer registry knows, or
-    an adapter) has got to: *layer*, laid at *z_mm* (millimeters), read from
-    *file* on this computer when there is one, whose next layer is laid at
-    *next_z_mm*, which has *layers* layers and lays its last one at
-    *top_z_mm*, when known.
-
-    Replaces the machine's record, unless it holds the same print at the
-    same place, written less than :data:`REFRESH_S` ago, a higher layer of
-    the same print written within :data:`_LATE_READING_S` seconds, or a
-    stop Kiln saw after this reading began.  The print is running, so the
-    new record says Kiln has not seen it stop.  A value a record cannot
-    hold, and a printer that names no machine, write nothing.  Never raises."""
+    """Keep where *job* on *printer* has got to, as :func:`_keep` does."""
     if _hosted():
         return
     try:

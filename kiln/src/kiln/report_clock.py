@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "Look", "Wait", "begin", "changed", "changes", "enter_wait", "leave_wait", "longest_wait", "look", "name_to_call",
-    "overdue", "reset", "shown", "stop", "superseded", "wait_key",
+    "overdue", "shown", "stop", "superseded", "wait_key",
 ]
 
 #: How long after a start command the printer may still describe the job
@@ -481,8 +481,8 @@ def stop(adapter: Any) -> bool:
         return False
 
 
-def reset() -> None:
-    """Forget every print and every wait (tests)."""
+def _reset_for_tests() -> None:
+    """Forget every print and every wait."""
     with _lock:
         _prints.clear()
         _waits.clear()
