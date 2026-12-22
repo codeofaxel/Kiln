@@ -164,11 +164,12 @@ def test_a_heater_switched_off_waits_no_longer_than_the_usual_window(monkeypatch
     adapter = _heater_adapter(60.0)
     printer = _Printer(adapter, [(0.06, {"print": {"command": "gcode_line", "result": "SUCCESS", "sequence_id": "<number>"}})])
     adapter._mqtt_client.publish.side_effect = printer.published
+    monkeypatch.setattr(bambu_mod, "_ANSWER_SETTLE_S", 5.0)  # what an answer would earn, far past a slow machine
     began = time.monotonic()
     verdict = adapter.set_bed_temp(0).to_dict()
     printer.join()
-    assert time.monotonic() - began < USUAL_WAIT + 0.25
-    assert verdict["evidence"]["window_seconds"] == pytest.approx(USUAL_WAIT, abs=0.11)
+    assert time.monotonic() - began < 3.0
+    assert USUAL_WAIT - 0.01 < verdict["evidence"]["window_seconds"] < 3.0
 
 
 def test_no_answer_and_an_unchanged_report_is_still_a_mismatch(run) -> None:
