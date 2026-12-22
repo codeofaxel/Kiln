@@ -51,11 +51,11 @@ def test_fires_success_on_printing_to_finish(mock_record):
 
 
 def test_fires_failed_with_hms_inferred_mode(mock_record):
-    # HMS family 0x07 → filament_runout
+    # 0700-8011: the AMS filament ran out.
     result = hook.fire_terminal_state_hook(
         prev_state="running",
         new_state="failed",
-        print_error_code=0x07_00_02_00,
+        print_error_code=0x0700_8011,
         printer_name="bambu-a1",
         job_id="job-456",
     )
@@ -236,29 +236,28 @@ def test_observe_state_tracks_previous():
     assert hook.observe_state("bambu-x1c", "running") is None
 
 
-def test_hms_family_0xc_is_adhesion(mock_record):
-    # Bambu HMS codes are 32-bit; 0x0C000100 is family 0x0C (adhesion)
-    hook.fire_terminal_state_hook(
-        prev_state="running",
-        new_state="failed",
-        print_error_code=0x0C_00_01_00,
-        printer_name="bambu-a1",
-        job_id="hms-0c",
-    )
-    kwargs = mock_record.call_args.kwargs
-    assert kwargs["failure_mode"] == "adhesion"
+@pytest.mark.parametrize("code", [0x0300_8004, 0x0300_8015, 0x0700_8011, 0x07FF_801A, 0x07FF_C030, 0x1200_8011])
+def test_a_code_that_says_the_filament_ran_out_is_a_runout(code):
+    assert hook._failure_mode_from_code(code) == "filament_runout"
 
 
-def test_hms_family_0x5_is_mechanical(mock_record):
+@pytest.mark.parametrize(
+    "code",
+    [
+        0x0700_8003,  # the filament would not come back out of the extruder
+        0x0700_8030,  # a hotend check failed
+        0x0500_4001,  # no connection to the maker's cloud
+        0x0C00_8017,  # something left on the plate
+        0x0C00_4026,  # the camera gave no picture
+    ],
+)
+def test_sharing_first_digits_with_a_cause_is_not_a_cause(mock_record, code):
     hook.fire_terminal_state_hook(
-        prev_state="running",
-        new_state="failed",
-        print_error_code=0x05_04_00_00,
-        printer_name="bambu-a1",
-        job_id="hms-05",
+        prev_state="running", new_state="failed", print_error_code=code,
+        printer_name="bambu-a1", job_id=f"job-{code:08x}",
     )
     kwargs = mock_record.call_args.kwargs
-    assert kwargs["failure_mode"] == "mechanical"
+    assert (kwargs["failure_mode"], kwargs["print_error"]) == ("other", code)
 
 
 def test_expired_cancel_intent_does_not_leak_past_ttl():

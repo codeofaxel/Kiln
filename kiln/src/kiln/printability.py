@@ -10900,7 +10900,9 @@ def collect_failure_signals(
         signals["tool_temp_target"] = state.tool_temp_target
         signals["bed_temp_actual"] = state.bed_temp_actual
         signals["bed_temp_target"] = state.bed_temp_target
-        if state.print_error:
+        from kiln.printers.bambu_pauses import pause_kind_of
+
+        if state.print_error and not pause_kind_of(state):
             signals["print_error"] = state.print_error
     if report is not None:
         signals["adhesion_risk"] = report.bed_adhesion.adhesion_risk

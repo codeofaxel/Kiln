@@ -1259,13 +1259,11 @@ class OctoPrintAdapter(PrinterAdapter):
         return None if size is None and stamp is None else (size, stamp)
 
     def print_history(self, file_name: str) -> PrintHistory | None:
-        """OctoPrint's own history of *file_name* in its uploads folder (when
-        the file last changed, when its last print ended and whether it
-        finished) and of the last print it logged of any file there.  Each
-        time is on this computer's clock, at or after the moment it names.
-        ``held`` is ``False`` when OctoPrint holds no print file by that
-        name.  Raises :class:`PrinterError` when OctoPrint does not answer,
-        or its clock or its list of files cannot be read."""
+        """OctoPrint's history of *file_name* in its uploads folder, and of the
+        last print it logged of any file there.  Times are on this computer's
+        clock, at or after the moment they name.  ``held`` is ``False`` when
+        OctoPrint holds no such file.  Raises :class:`PrinterError` when it
+        does not answer, or its clock or file list cannot be read."""
         offset = self._clock_offset()
         payload = self._get_json(f"/api/files/{_UPLOADS}", params={"recursive": "true"})
         listed = payload.get("files") if isinstance(payload, dict) else None

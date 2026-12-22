@@ -11,6 +11,7 @@ __all__ = [
     "EXTERNAL_SPOOL_TRAY",
     "KIND_AMS_3P",
     "PROVEN_AMS_3P_SLOTS",
+    "UNPICKED_COLOR",
     "KIND_UNKNOWN",
     "NO_TRAY",
     "TRAYS_PER_UNIT",
@@ -46,7 +47,9 @@ KIND_UNKNOWN = "unknown"
 #: Bits 0-3 of a unit's ``info`` word in the printer's report, for an AMS 3P.
 _AMS_3P_INFO_TYPE = 7
 #: The AMS 3P slots, counted from 0, that a start names by tray id.
-PROVEN_AMS_3P_SLOTS: frozenset[int] = frozenset({0})
+PROVEN_AMS_3P_SLOTS: frozenset[int] = frozenset(range(5))
+#: The color an AMS 3P slot reports until somebody picks one on the printer.
+UNPICKED_COLOR = "474747"
 #: ``ams_mapping2`` for a filament no tray feeds.
 _NO_PAIR = {"ams_id": NO_TRAY, "slot_id": NO_TRAY}
 

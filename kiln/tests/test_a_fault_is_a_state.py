@@ -768,15 +768,16 @@ class TestTheReadingNamesTheCodeOnce:
         assert "0502" not in reading
         assert "no reading" in reading
 
-    def test_a_family_fallback_is_not_restated_either(self) -> None:
+    def test_a_group_line_is_not_restated_and_names_no_cause(self) -> None:
         from kiln.printers.bambu import describe_bambu_filament_fault
 
         reading, _url = describe_bambu_filament_fault(
-            "0300-400C", kind="print_error"
+            "0300-4005", kind="print_error"
         )
 
         assert "0300" not in reading
-        assert "extruder" in reading
+        assert "no reading for this code" in reading
+        assert "doors and covers" in reading and "doesn't say what happened" in reading
 
     def test_the_composed_note_names_it_exactly_once(self) -> None:
         state = PrinterState(

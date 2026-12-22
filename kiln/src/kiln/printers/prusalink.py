@@ -957,7 +957,7 @@ class PrusaLinkAdapter(PrinterAdapter):
             root_list = ", ".join(roots)
             detail = f" Last error: {last_fallback_error}" if last_fallback_error else ""
             refused = PrinterError(
-                f"Kiln couldn't start the print for '{file_name}' from Prusa storage roots "
+                f"Kiln couldn't start the print for {fence(file_name)} from Prusa storage roots "
                 f"({root_list}). The file may require its API path/8.3 name.{detail}",
             )
             # Every storage answered its own request with a refusal.

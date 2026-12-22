@@ -30,6 +30,7 @@ from kiln.printers.progress_motion import (
 )
 from kiln.queue import JobStatus, PrintQueue
 from kiln.registry import PrinterNotFoundError, PrinterRegistry
+from kiln.several_filaments import ASK_CODE, ATTENDED_CODE, SHORT_CODE, SLOT_CODE
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,12 @@ TURN_RECHECK_S = 300.0
 _TURN_CODES = frozenset({"TIER_CONCURRENT_PRINT_LIMIT", "TIER_SINGLE_PRINTER_LIMIT"})
 #: Refusals the start step gives for what the person said about the printer,
 #: after which a queued job waits in line rather than failing.
-_START_RULE_CODES = frozenset({RECORDED_DIFFERS_CODE, LEVELING_DUE_CODE, LATCHED_CODE})
+_START_RULE_CODES = frozenset({
+    RECORDED_DIFFERS_CODE, LEVELING_DUE_CODE, LATCHED_CODE,
+    # A print in several colors: nobody there for the first one, or a slot
+    # that is not ready, not told apart, or too low for its color.
+    ATTENDED_CODE, ASK_CODE, SLOT_CODE, SHORT_CODE,
+})
 #: Every refusal from the start step after which a print nobody is watching
 #: waits for its printer instead of failing: the queue's, and the folder
 #: watcher's.

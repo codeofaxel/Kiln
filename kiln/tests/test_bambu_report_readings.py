@@ -123,19 +123,20 @@ def _two_extruders(report: dict[str, Any], words: list[Any], state: int | None) 
 
 
 class TestToolInUse:
-    def test_a_tool_rack_with_one_extruder_keeps_the_top_level_figure(self):
-        """On a real rack printer the extruder's word and the top-level figure part for minutes at a time; the top-level one stands."""
+    def test_a_tool_rack_reads_the_tool_on_its_head_not_the_top_level_figure(self):
+        """On a real rack printer the two part for minutes at a time; the tool on the head is the one in use."""
         report = _report()
-        report["device"]["extruder"]["info"][0]["temp"] = _packed(34, 140)
         report["nozzle_temper"], report["nozzle_target_temper"] = 31.0, 0.0
         state = _state(report)
-        assert (state.tool_temp_actual, state.tool_temp_target) == (31.0, 0.0)
-        assert state.tool_temp_note is None and state.reported_nozzle_temp_actual is None
+        assert (state.tool_temp_actual, state.tool_temp_target, state.active_tool) == (41, 0, 3)
+        assert state.tool_temp_note is None
 
     def test_a_printer_with_one_hotend_keeps_its_top_level_reading(self):
         report = _report()
         report["nozzle_temper"], report["nozzle_target_temper"] = 219.6, 220.0
-        report["device"]["nozzle"]["info"] = report["device"]["nozzle"]["info"][:1]
+        nozzle = report["device"]["nozzle"]
+        nozzle["info"] = [{**nozzle["info"][0], "id": 0}]
+        del nozzle["src_id"], nozzle["tar_id"]
         state = _state(report)
         assert (state.tool_temp_actual, state.tool_temp_target) == (219.6, 220.0)
         assert state.reported_nozzle_temp_actual is None and state.tool_temp_note is None

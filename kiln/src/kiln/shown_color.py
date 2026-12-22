@@ -65,22 +65,25 @@ def _spool_words(tray: Any) -> str:
     return f"the {_color_name(str(tray.hex6).lstrip('#').upper())} {material} loaded in {tray.where}"
 
 
-def _feed(wanted: list[Any], printer_name: str | None) -> list[Any]:
-    """The loaded spool each of *wanted* prints from, asked of the printer;
-    ``None`` for a filament whose spool Kiln cannot tell."""
-    from kiln.ams_routing import Filament, loaded_trays, plan_ams_mapping
-    from kiln.server import _resolve_adapter
+@dataclass(frozen=True)
+class Start:
+    """The start a preview is for: the door that would make it, and the feed,
+    trays and plate it names (``use_ams``, ``ams_mapping``,
+    ``plate_number``)."""
 
-    adapter = _resolve_adapter(printer_name)
-    trays = loaded_trays(adapter.get_ams_status()) if hasattr(adapter, "get_ams_status") else []
-    if not trays:
-        return []
-    plan = plan_ams_mapping(wanted or [Filament(hex6=None)], trays)
-    by_id = {t.tray_id: t for t in trays}
-    fed = [by_id.get(m.get("slot")) if m.get("slot") is not None else None for m in plan.matches]
-    if len(fed) == 1 and fed[0] is None and len(trays) == 1:
-        fed = [trays[0]]
-    return fed
+    tool: str
+    spools: dict[str, Any] = field(default_factory=dict)
+
+
+def _feed(file_path: str, wanted: list[Any], printer_name: str | None, start: Start, *, chosen: bool) -> list[Any]:
+    """The loaded spool each of *wanted* prints from in *start*, by the rule
+    the approval names it by; ``None`` for one Kiln cannot tell.  *chosen*
+    when someone asked for the color."""
+    from kiln.server import _spools_for_the_start
+
+    return _spools_for_the_start(
+        start.tool, wanted, file_path, printer_name, start.spools, held_to_color=chosen,
+    ).trays
 
 
 def _asked_in_time(ask: Any, wait_s: float) -> list[Any]:
@@ -127,20 +130,25 @@ def _filaments_that_print(file_path: str, count: int) -> list[int]:
 
 def for_print(
     file_path: str, printer_name: str | None = None, *, read_printer: bool = True,
-    wait_s: float = SPOOL_READ_WAIT_S, plate: str | None = None,
+    wait_s: float = SPOOL_READ_WAIT_S, plate: str | None = None, start: Start | None = None,
 ) -> ShownIn:
-    """What the print file at *file_path* is shown in (see the module).
-    *plate* is the G-code of the plate that prints, for an archive of
-    several."""
+    """What the print at *file_path* is shown in (see the module): a print
+    file, or a model about to be sliced for *start*.  *plate* is the G-code
+    of the plate that prints, for an archive of several."""
     try:
-        from kiln.ams_routing import read_file_filaments
+        from kiln.ams_routing import Filament, read_file_filaments
         from kiln.declared_color import read as read_color
 
         wanted = list(read_file_filaments(plate or file_path).filaments)
         prints = _filaments_that_print(plate or file_path, len(wanted))
         stated = [_hex(f.hex6) for f in wanted]
         asked = read_color(file_path)
-        fed = _asked_in_time(lambda: _feed(wanted, printer_name), wait_s) if read_printer else []
+        chosen = asked is not None and bool(asked.hex6) and len(wanted) <= 1
+        if chosen:
+            wanted = [Filament(hex6=asked.hex6.lstrip("#"), material=wanted[0].material if wanted else None)]
+        fed = _asked_in_time(
+            lambda: _feed(file_path, wanted, printer_name, start or Start("kiln print"), chosen=chosen), wait_s,
+        ) if read_printer else []
         unread = (
             "Kiln could not read the loaded spool" if read_printer
             else "no printer was asked which spool is loaded"

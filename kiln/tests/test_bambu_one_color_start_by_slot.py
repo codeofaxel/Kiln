@@ -302,7 +302,7 @@ class TestRefusalsSayWhy:
         for asked in ({}, {"use_ams": True, "ams_mapping": [132, 133]}, {"use_ams": True, "ams_mapping": [132]}):
             by_adapter = adapter.start_print(NAME, local_file_path=str(two), **asked)
             assert not by_adapter.success and by_adapter.refused_before_send, asked
-            assert "more than one filament" in by_adapter.message, asked
+            assert "prints in several colors, and Kiln could not read which ones" in by_adapter.message, asked
         assert _starts(adapter) == []
 
     def test_filament_in_a_unit_of_unknown_kind_is_not_started_on_a_guess(self, port, plate: Path) -> None:
@@ -431,25 +431,35 @@ def _loaded_in(slot: int) -> dict[str, Any]:
 
 
 class TestOnlyTheProvenSlotIsNamed:
-    @pytest.mark.parametrize("slot", [1, 4, 6])
+    @pytest.mark.parametrize("slot", [1, 2, 3, 4])
+    def test_a_spool_in_a_proven_slot_is_started_on_its_tray_id(self, port, plate: Path, slot: int) -> None:
+        adapter = _rack(_loaded_in(slot))
+        assert adapter.upload_file(str(plate)).success
+        result = adapter.start_print(NAME, local_file_path=str(plate))
+        assert not result.refused_before_send, result.message
+        (start,) = _starts(adapter)
+        assert start["ams_mapping"] == [132 + slot]
+        assert start["ams_mapping2"] == [{"ams_id": 33, "slot_id": slot}]
+
+    @pytest.mark.parametrize("slot", [5, 6])
     def test_a_spool_in_another_slot_is_not_started_on_its_tray_id(self, port, plate: Path, slot: int) -> None:
         adapter = _rack(_loaded_in(slot))
         assert adapter.upload_file(str(plate)).success
         result = adapter.start_print(NAME, local_file_path=str(plate))
         assert not result.success and result.refused_before_send
-        assert f"slot {slot + 1}" in result.message and "only proven slot 1" in result.message
-        assert "Move the spool to slot 1" in result.message and "own screen" in result.message
+        assert f"slot {slot + 1}" in result.message and "only proven slots 1 to 5" in result.message
+        assert "Move the spool to one of those slots" in result.message and "own screen" in result.message
         assert _starts(adapter) == []
 
     def test_a_tray_the_caller_names_in_another_slot_is_refused_the_same_way(self, port, plate: Path) -> None:
-        adapter = _rack(_loaded_in(1))
+        adapter = _rack(_loaded_in(5))
         assert adapter.upload_file(str(plate)).success
-        result = adapter.start_print(NAME, local_file_path=str(plate), use_ams=True, ams_mapping=[133])
-        assert not result.success and "only proven slot 1" in result.message
+        result = adapter.start_print(NAME, local_file_path=str(plate), use_ams=True, ams_mapping=[137])
+        assert not result.success and "only proven slots 1 to 5" in result.message
         assert _starts(adapter) == []
 
     def test_the_proven_slots_are_held_in_one_place(self) -> None:
-        assert frozenset({0}) == bambu_trays.PROVEN_AMS_3P_SLOTS
+        assert frozenset(range(5)) == bambu_trays.PROVEN_AMS_3P_SLOTS
 
 
 class TestRefusalsSayWhatWorks:
@@ -482,7 +492,7 @@ class TestRefusalsSayWhatWorks:
     def test_on_the_ams_3p_the_one_filament_door_is_still_offered(self, port, tmp_path: Path) -> None:
         two = _plate(tmp_path / NAME, colors=["#F99963", "#000000"])
         result = _rack().start_print(NAME, local_file_path=str(two))
-        assert "one-filament version through Kiln" in result.message
+        assert "Slice it again through Kiln" in result.message
 
 
 def test_a_units_info_word_reads_the_same_as_a_number_or_as_text() -> None:

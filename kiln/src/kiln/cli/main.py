@@ -487,6 +487,36 @@ def _cli_placed_slice(
     return result, placement_info
 
 
+def _cli_slots_refusal(
+    adapter: Any, json_mode: bool, path: str, *, use_ams: bool | None = None, ams_mapping: str | list[int] | None = None,
+    plate_number: int | None = None,
+) -> None:
+    """Exit with what holds a print its loaded slots cannot feed, before
+    anyone is asked about it and before the file is sent."""
+    from kiln.server import _tool_slots_first
+
+    if isinstance(ams_mapping, str):
+        try:
+            ams_mapping = [int(x) for x in ams_mapping.split(",") if x.strip()]
+        except ValueError:
+            return
+    held = _tool_slots_first(
+        adapter, path, use_ams=use_ams, ams_mapping=ams_mapping or None,
+        plate_number=plate_number if plate_number != 1 else None,
+    )
+    if held is None:
+        return
+    said = " ".join(held.get("warnings") or [])
+    trays = ", ".join(
+        f"slot {o['slot']} is {o['tray_id']}" for o in {o.get("tray_id"): o for o in held.get("options") or []}.values()
+        if o.get("tray_id") is not None
+    )
+    if trays:
+        said += f" To name slots yourself, give `--ams-mapping` one tray id per color, in the file's order: {trays}."
+    click.echo(format_error(said, code=str(held.get("code") or ""), json_mode=json_mode))
+    sys.exit(1)
+
+
 def _cli_start_refusal(
     adapter: Any, json_mode: bool, *, file_name: str | None = None, local_path: str | None = None,
 ) -> None:
@@ -1058,7 +1088,7 @@ def _watch_hold_released(adapter: Any, printer_name: str, hold: tuple[Path, str,
     printer again: the rule that held it, asked the way the start step asks
     it, no longer refuses; for a hold with no such rule, once the queue's
     hold time has passed.  Nothing is sent to the printer to find out."""
-    from kiln import bed_leveling, loaded_plastic, nozzle_size_check
+    from kiln import bed_leveling, loaded_plastic, nozzle_size_check, several_filaments
     from kiln.emergency_start import LATCHED_CODE
     from kiln.machine_repairs import NEEDS_REPAIR_CODE, unattended_refusal
     from kiln.scheduler import _RULE_HOLD_S
@@ -1073,6 +1103,9 @@ def _watch_hold_released(adapter: Any, printer_name: str, hold: tuple[Path, str,
             adapter, remote_name, str(local_path), False,
         ),
         bed_leveling.LEVELING_DUE_CODE: lambda: bed_leveling.unattended_refusal(adapter, False),
+        several_filaments.ATTENDED_CODE: lambda: several_filaments.unattended_refusal(
+            adapter, remote_name, str(local_path), False,
+        ),
         LATCHED_CODE: lambda: (_emergency_latch_status(printer_name) or {}).get("latched") or None,
     }
     ask = asks.get(code)
@@ -3116,8 +3149,14 @@ def _generate_print_comment_cli(
     bed_actual: float | None,
     bed_target: float | None,
     print_error: int | None,
+    pause: str | None = None,
+    changing_tool: bool = False,
 ) -> str:
-    """Generate a health observation comment about the print."""
+    """Generate a health observation comment about the print; *pause* is the
+    sentence for a pause the printer's own code names, and *changing_tool*
+    whether the printer is changing tools."""
+    if pause:
+        return pause
     if print_error and print_error > 0:
         return f"Error detected (code {print_error}). Check printer."
     if state_str == "paused":
@@ -3126,7 +3165,11 @@ def _generate_print_comment_cli(
         return f"Printer state: {state_str}."
 
     comments: list[str] = []
-    if tool_actual is not None and tool_target is not None and tool_target > 0 and abs(tool_actual - tool_target) > 10:
+    if changing_tool:
+        comments.append("Changing tools.")
+    elif (
+        tool_actual is not None and tool_target is not None and tool_target > 0 and abs(tool_actual - tool_target) > 10
+    ):
         comments.append(
             "Nozzle still heating up."
             if tool_actual < tool_target
@@ -3201,6 +3244,10 @@ def report(
             speed_profile = sd.get("speed_profile")
             speed_magnitude = sd.get("speed_magnitude")
             print_error = sd.get("print_error", 0)
+            pause_said = (
+                " ".join(t for t in (sd.get("fault_note"), sd.get("fault_remedy")) if t)
+                if sd.get("pause_kind") else None
+            )
 
             # Snapshot
             snapshot_line = "Skipped"
@@ -3238,6 +3285,8 @@ def report(
                 bed_actual=bed_actual,
                 bed_target=bed_target,
                 print_error=print_error,
+                pause=pause_said,
+                changing_tool=bool(sd.get("changing_tool")),
             )
 
             if json_mode:
@@ -3275,7 +3324,7 @@ def report(
                 nozzle_str = (
                     f"{tool_actual:.0f}\u00b0C \u2192 {tool_target:.0f}\u00b0C target"
                     if tool_actual is not None and tool_target is not None
-                    else "N/A"
+                    else (sd.get("tool_temp_note") or "N/A")
                 )
                 bed_str = (
                     f"{bed_actual:.0f}\u00b0C \u2192 {bed_target:.0f}\u00b0C target"
@@ -3287,7 +3336,7 @@ def report(
                     if speed_profile is not None and speed_magnitude is not None
                     else "N/A"
                 )
-                error_str = f"Code {print_error}" if print_error and print_error > 0 else "None"
+                error_str = f"Code {print_error}" if print_error and print_error > 0 and not pause_said else "None"
 
                 lines = [
                     f"Print Status \u2014 {progress_str}% complete",
@@ -3981,6 +4030,10 @@ def print_cmd(
 
         for i, f in enumerate(expanded):
             file_name = f
+            if os.path.isfile(f):
+                _cli_slots_refusal(
+                    adapter, json_mode, f, use_ams=use_ams, ams_mapping=ams_mapping, plate_number=plate_number,
+                )
             # Shown before it starts.  One token per file, in order; the
             # clearance it grants covers this file's start below.
             window = cli_gate(
@@ -5967,6 +6020,7 @@ def slice(
         # the upload; the slice on disk is kept.  A file wrapped with the
         # quiet-start plan for this plate passes to the gate.
         _cli_start_refusal(adapter, json_mode, file_name=os.path.basename(upload_path), local_path=upload_path)
+        _cli_slots_refusal(adapter, json_mode, upload_path, use_ams=use_ams, ams_mapping=parsed_ams_mapping)
 
         if not json_mode:
             click.echo(f"Uploading {upload_path}...")
@@ -14640,7 +14694,7 @@ def ams(ctx: click.Context, json_mode: bool) -> None:
             if not ams_units:
                 click.echo("No AMS units detected.")
             else:
-                from kiln.bambu_trays import describe_tray_id, tray_name, unit_name
+                from kiln.bambu_trays import KIND_AMS_3P, UNPICKED_COLOR, describe_tray_id, tray_name, unit_name
                 from kiln.bambu_trays import tray_id as _tray_id
 
                 untracked = False
@@ -14648,7 +14702,9 @@ def ams(ctx: click.Context, json_mode: bool) -> None:
                     raw_unit = unit.get("unit_id", unit.get("id", position))
                     try:
                         unit_id = int(raw_unit)
-                        click.echo(f"AMS {unit_name(unit_id)}:")
+                        # A unit whose slots each feed a tool of their own goes by its own name.
+                        own_name = unit.get("name") if unit.get("kind") == KIND_AMS_3P else None
+                        click.echo(f"{own_name}:" if own_name else f"AMS {unit_name(unit_id)}:")
                     except (TypeError, ValueError):
                         unit_id = None
                         click.echo(f"AMS #{raw_unit}:")
@@ -14658,11 +14714,17 @@ def ams(ctx: click.Context, json_mode: bool) -> None:
                         # for the tray -- the number ams_mapping and
                         # load_filament take -- beside it.
                         try:
-                            slot = f"{tray_name(unit_id, int(raw_slot))} (tray {_tray_id(unit_id, int(raw_slot))})"
+                            kind = unit.get("kind")
+                            slot = (
+                                f"{tray['name']} (tray {tray['tray_id']})" if kind == KIND_AMS_3P and tray.get("tray_id")
+                                else f"{tray_name(unit_id, int(raw_slot))} (tray {_tray_id(unit_id, int(raw_slot))})"
+                            )
                         except (TypeError, ValueError):
                             slot = str(raw_slot)
                         raw_color = tray.get("tray_color", tray.get("color", ""))
                         color = f"#{raw_color[:6]}" if isinstance(raw_color, str) and len(raw_color) >= 6 else (raw_color or "unknown")
+                        if unit.get("kind") == KIND_AMS_3P and str(raw_color)[:6].upper() == UNPICKED_COLOR:
+                            color = "no color picked on the printer yet"
                         material = tray.get("tray_type", tray.get("type", "unknown")) or "unknown"
                         # `remaining_known` (set by the adapter) is False when
                         # a spool has no RFID tag — Bambu's AMS has no scale, so

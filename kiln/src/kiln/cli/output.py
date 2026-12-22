@@ -269,6 +269,8 @@ def format_status(
     # Present only when the printer is reporting a fault nobody has cleared.
     fault_note = state.get("fault_note")
     fault_remedy = state.get("fault_remedy")
+    # A pause the printer's own code names is no fault, and is not shown as one.
+    paused = bool(state.get("pause_kind"))
     # What the printer's own screen shows for it: every code in the
     # screen's spelling, with the vendor's sentence where one is on record.
     from kiln.printers.base import describe_screen_faults
@@ -298,7 +300,7 @@ def format_status(
         # Directly under the red State row it explains.  A bare "error" sends
         # the reader to the machine with no idea what they are looking for.
         if fault_note:
-            table.add_row("Fault", f"[red]{fault_note}[/red]")
+            table.add_row(*(("Paused", fault_note) if paused else ("Fault", f"[red]{fault_note}[/red]")))
         if fault_remedy:
             table.add_row("", fault_remedy)
         for i, line in enumerate(screen_lines):
@@ -329,7 +331,7 @@ def format_status(
     if temperature_note:
         lines.append(f"Temps:     {temperature_note}")
     if fault_note:
-        lines.append(f"Fault:     {fault_note}")
+        lines.append(f"{'Paused:' if paused else 'Fault:':<11}{fault_note}")
     if fault_remedy:
         lines.append(f"           {fault_remedy}")
     for i, line in enumerate(screen_lines):

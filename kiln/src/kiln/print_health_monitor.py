@@ -23,6 +23,7 @@ from kiln.print_watchdog import (
     REACHED_MARGIN_C,
     new_heater_watch,
 )
+from kiln.printers.progress_motion import ProgressClock, ProgressSample, sample_from
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +155,8 @@ class PrinterHealthReport:
     checked_at: float
     phase: PrintPhase = PrintPhase.UNKNOWN
     session_id: str | None = None
+    #: The reading the progress in this report came from; not in :meth:`to_dict`.
+    progress_sample: ProgressSample | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serialisable dictionary."""
@@ -277,6 +280,14 @@ class MonitorSession:
     ended_at: float | None = None
     latest_risk_assessment: dict[str, Any] | None = None
 
+    @property
+    def is_watching(self) -> bool:
+        """Is this session still checking its printer?  A print that stopped
+        moving is still watched."""
+        return self.status == MonitorStatus.MONITORING or (
+            self.status == MonitorStatus.STALLED and self.ended_at is None
+        )
+
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serialisable dictionary."""
         return {
@@ -306,6 +317,8 @@ class _StallTracker:
     last_progress: float | None = None
     last_progress_time: float = field(default_factory=time.time)
     stalled: bool = False
+    #: This session's clock over the printer's own readings.
+    clock: ProgressClock = field(default_factory=ProgressClock)
 
 
 # ---------------------------------------------------------------------------
@@ -534,9 +547,14 @@ class PrintHealthMonitor:
         metrics.extend(self.judge_heaters(printer_name, state, policy=policy))
 
         # --- Print progress (layer completion rate) ---
+        progress_sample: ProgressSample | None = None
+        completion_for_phase: float | None = None
         try:
-            progress = adapter.get_job_progress()
-            completion = progress.completion if progress.completion is not None else 0.0
+            with internal_read():
+                progress = adapter.get_job()
+            progress_sample = sample_from(state, progress)
+            completion_for_phase = progress_sample.percent
+            completion = completion_for_phase if completion_for_phase is not None else 0.0
             metrics.append(
                 HealthMetric(
                     metric_name="print_progress",
@@ -599,12 +617,6 @@ class PrintHealthMonitor:
         is_heating = any(
             m.metric_name == "hotend_temperature" and m.heater_state == "heating" for m in metrics
         )
-        completion_for_phase: float | None = None
-        try:
-            progress = adapter.get_job_progress()
-            completion_for_phase = progress.completion
-        except Exception as exc:
-            logger.debug("Failed to get job progress for phase detection: %s", exc)
         phase = detect_print_phase(completion_for_phase, is_heating=is_heating)
 
         report = PrinterHealthReport(
@@ -613,6 +625,7 @@ class PrintHealthMonitor:
             overall_status=overall,
             checked_at=now,
             phase=phase,
+            progress_sample=progress_sample,
         )
 
         # Store in history
@@ -842,9 +855,8 @@ class PrintHealthMonitor:
         bg.thread.join(timeout=bg.interval_seconds + 5)
 
         session = self._sessions.get(bg.session_id)
-        if session is not None and session.status == MonitorStatus.MONITORING:
-            session.status = MonitorStatus.COMPLETED
-            session.ended_at = time.time()
+        if session is not None:
+            self._end_session(session)
 
         if bg.report_queue is not None:
             bg.report_queue.put(None)
@@ -917,13 +929,17 @@ class PrintHealthMonitor:
         *,
         printer_name: str | None = None,
         status: MonitorStatus | None = None,
+        watching: bool | None = None,
     ) -> list[MonitorSession]:
-        """List monitoring sessions, optionally filtered."""
+        """List monitoring sessions, optionally filtered; *watching* keeps
+        those still checking their printer (:attr:`MonitorSession.is_watching`)."""
         results: list[MonitorSession] = []
         for session in self._sessions.values():
             if printer_name is not None and session.printer_name != printer_name:
                 continue
             if status is not None and session.status != status:
+                continue
+            if watching is not None and session.is_watching != watching:
                 continue
             results.append(session)
         return results
@@ -1133,9 +1149,7 @@ class PrintHealthMonitor:
         while not stop_event.is_set() and checks_remaining > 0:
             if session_timeout > 0 and (time.time() - loop_started_at) >= session_timeout:
                 with self._lock:
-                    if session.status == MonitorStatus.MONITORING:
-                        session.status = MonitorStatus.COMPLETED
-                        session.ended_at = time.time()
+                    self._end_session(session)
                 logger.info(
                     "Session %s timed out after %.0fs — stopping monitor loop",
                     session_id,
@@ -1163,9 +1177,7 @@ class PrintHealthMonitor:
                 # Stall detection from health report progress metric
                 for m in report.metrics:
                     if m.metric_name == "print_progress":
-                        stall_result = self._check_stall(session_id, m.current_value)
-                        if stall_result is not None:
-                            self._publish_stall_event(stall_result)
+                        self._check_stall(session_id, m.current_value, sample=report.progress_sample)
                         break
 
                 # Auto-pause on critical health
@@ -1216,7 +1228,7 @@ class PrintHealthMonitor:
                     printer_name,
                 )
                 with self._lock:
-                    if session.status == MonitorStatus.MONITORING:
+                    if session.is_watching:
                         session.status = MonitorStatus.FAILED
                         session.ended_at = time.time()
                 break
@@ -1232,9 +1244,7 @@ class PrintHealthMonitor:
                 stop_event.wait(timeout=interval_seconds)
 
         with self._lock:
-            if session.status == MonitorStatus.MONITORING:
-                session.status = MonitorStatus.COMPLETED
-                session.ended_at = time.time()
+            self._end_session(session)
             bg = self._background_monitors.pop(printer_name, None)
             self._stall_state.pop(session_id, None)
             self._emergency_state.pop(session_id, None)
@@ -1525,16 +1535,33 @@ class PrintHealthMonitor:
             logger.debug("Webcam quality check failed for %s: %s", printer_name, exc)
             return None
 
+    @staticmethod
+    def _end_session(session: MonitorSession) -> None:
+        """Mark a session that is still watching as over; one that saw a
+        stall it never saw clear keeps that word."""
+        if not session.is_watching:
+            return
+        if session.status == MonitorStatus.MONITORING:
+            session.status = MonitorStatus.COMPLETED
+        session.ended_at = time.time()
+
     # -- stall detection ---------------------------------------------------
 
     def _check_stall(
         self,
         session_id: str,
         completion_pct: float,
+        *,
+        sample: ProgressSample | None = None,
     ) -> dict[str, Any] | None:
-        """Check whether a session's print progress has stalled."""
+        """Check whether a session's print has stopped showing any work.
+
+        *sample* is the printer's own reading, judged by the shared stall rule;
+        without one only the percent is judged.  A stall is reported once and
+        ends nothing: the session reads as stalled until work shows again.
+        """
         tracker = self._stall_state.get(session_id)
-        if tracker is None or tracker.stalled:
+        if tracker is None:
             return None
 
         session = self._sessions.get(session_id)
@@ -1546,22 +1573,31 @@ class PrintHealthMonitor:
             return None  # stall detection disabled
 
         now = time.time()
-
-        if tracker.last_progress is None or abs(completion_pct - tracker.last_progress) > 0.1:
+        stuck_at = f"{completion_pct:.0f}%"
+        if sample is not None:
+            verdict = tracker.clock.judge(sample, window=stall_timeout)
+            if not verdict.stalled:
+                if tracker.stalled and verdict.restarts_the_clock:
+                    tracker.stalled = False
+                    if session.status == MonitorStatus.STALLED:
+                        session.status = MonitorStatus.MONITORING
+                return None
+            stall_duration, stuck_at = float(verdict.frozen_for_seconds or 0.0), verdict.stuck_at()
+        elif not tracker.stalled and (
+            tracker.last_progress is None or abs(completion_pct - tracker.last_progress) > 0.1
+        ):
             tracker.last_progress = completion_pct
             tracker.last_progress_time = now
             return None
-
-        stall_duration = now - tracker.last_progress_time
-        if stall_duration <= stall_timeout:
+        else:
+            stall_duration = now - tracker.last_progress_time
+        if tracker.stalled or stall_duration <= stall_timeout:
             return None
 
         # Stall detected
         tracker.stalled = True
         stall_duration_rounded = round(stall_duration, 1)
-
         session.status = MonitorStatus.STALLED
-        session.ended_at = now
 
         alert_data: dict[str, Any] = {
             "alert_type": "stall",
@@ -1571,10 +1607,10 @@ class PrintHealthMonitor:
             "stall_duration_seconds": stall_duration_rounded,
             "stall_timeout": stall_timeout,
             "message": (
-                f"Print job appears stalled at {completion_pct:.1f}% "
-                f"for {stall_duration_rounded:.0f}s on printer "
-                f"{session.printer_name!r}. "
-                "Consider checking the printer or cancelling the job."
+                f"The print on {session.printer_name!r} has shown no progress for "
+                f"{stall_duration / 60:.0f} minutes: still {stuck_at}. Look at the "
+                "printer and its own screen. Kiln is still checking its heaters "
+                "and its connection."
             ),
         }
 
@@ -1585,7 +1621,7 @@ class PrintHealthMonitor:
                 "issue_type": "stall_detected",
                 "confidence": 1.0,
                 "detail": alert_data["message"],
-                "auto_pause_triggered": session.policy.auto_pause_on_failure,
+                "auto_pause_triggered": False,
                 "reported_at": now,
                 "snapshot_count": len(session.snapshots),
             }
@@ -1671,7 +1707,7 @@ class PrintHealthMonitor:
     def _get_active_session(self, session_id: str) -> MonitorSession:
         """Retrieve a session and verify it is actively monitoring."""
         session = self.get_session(session_id)
-        if session.status != MonitorStatus.MONITORING:
+        if not session.is_watching:
             raise ValueError(f"Session {session_id!r} is not actively monitoring (status={session.status.value})")
         return session
 
@@ -1848,7 +1884,7 @@ class PrintHealthMonitor:
         now = time.time()
         active_sessions = self.list_sessions(
             printer_name=printer_name,
-            status=MonitorStatus.MONITORING,
+            watching=True,
         )
         if not active_sessions:
             return {

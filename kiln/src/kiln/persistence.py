@@ -3754,6 +3754,30 @@ class KilnDB:
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
 
+    def finished_filament_weights(self, printer_names: list[str], machine_fingerprint: str | None) -> list[str]:
+        """What each filament used (``material_grams_by_extruder``, as stored)
+        in the newest prints Kiln started on one machine that came out: their
+        ending was seen, or a person said so."""
+        names = [n for n in printer_names if n]
+        clauses, params = [], []
+        if machine_fingerprint:
+            clauses.append("machine_fingerprint = ?")
+            params.append(machine_fingerprint)
+        if names:
+            named = f"printer_name IN ({', '.join('?' for _ in names)})"
+            # A row that names its machine is that machine's, whatever it is called.
+            clauses.append(f"({named} AND machine_fingerprint IS NULL)" if machine_fingerprint else named)
+            params.extend(names)
+        if not clauses:
+            return []
+        rows = self._conn.execute(
+            f"SELECT material_grams_by_extruder FROM print_outcomes WHERE ({' OR '.join(clauses)}) "
+            "AND outcome = 'success' AND determined_by IN ('observed', 'user_reported') "
+            "AND material_grams_by_extruder IS NOT NULL ORDER BY id DESC LIMIT 200",
+            params,
+        ).fetchall()
+        return [str(row["material_grams_by_extruder"]) for row in rows]
+
     #: How long before a history entry's start its print's row may have
     #: opened, and how long after its start the row may open when the entry
     #: has no end (seconds).

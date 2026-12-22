@@ -1848,10 +1848,9 @@ def carries_placeholder_model(path: str | os.PathLike[str]) -> bool:
     return max(h - lo for h, lo in zip(highs, lows, strict=True)) <= _PLACEHOLDER_EXTENT_MM + 1e-6
 
 
-#: How far the height of the model an archive carries may sit from the height
-#: its plate prints to, before that model is not taken as a picture of the
-#: print: this many millimeters, or this share of the model's height,
-#: whichever is larger.
+#: How far an archive's model may differ in height from what its plate prints
+#: and still be a picture of the print: the larger of these millimeters and
+#: this share of the model's height.
 _MODEL_HEIGHT_SLACK_MM = 1.0
 _MODEL_HEIGHT_SLACK_SHARE = 0.10
 

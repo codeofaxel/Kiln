@@ -486,7 +486,13 @@ class _MaterialToolsPlugin:
                 }
 
                 # Error state check
-                if state.print_error is not None and state.print_error != 0:
+                from kiln.printers.bambu_pauses import pause_kind_of
+
+                if pause_kind_of(state):
+                    paused_for = f"{state.fault_note} {state.fault_remedy}"
+                    checks["error_state"] = {"status": "warning", "detail": paused_for}
+                    anomalies.append(paused_for)
+                elif state.print_error is not None and state.print_error != 0:
                     checks["error_state"] = {
                         "status": "critical",
                         "detail": f"Firmware error code: {state.print_error}.",

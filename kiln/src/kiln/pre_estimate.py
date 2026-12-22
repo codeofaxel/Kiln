@@ -205,9 +205,11 @@ def _get_printer_tool_change(
         hardware_unverified (bool): True when Kiln has no hardware-validated
             active slot-control path for this changer: ``True`` for every
             automatic changer outside
-            :data:`kiln.multi_material.KILN_DRIVEN_CHANGERS`.  A row may
-            still say ``true`` itself; it can never say ``false`` for a
-            changer Kiln does not drive.
+            :data:`kiln.multi_material.KILN_DRIVEN_CHANGERS`, except on a
+            printer Kiln starts prints in several filaments on
+            (:data:`kiln.several_filaments.MODELS`).  A row may still say
+            ``true`` itself; it can never say ``false`` for a changer Kiln
+            does not drive.
         warnings (list[str]): Runtime warnings callers should surface.
     """
     profiles = _load_slicer_profiles()
@@ -232,7 +234,7 @@ def _get_printer_tool_change(
                 "addon": None,
                 "addon_display_name": None,
                 "max_colors": None,
-                "hardware_unverified": _hardware_unverified(changer, tc),
+                "hardware_unverified": _hardware_unverified(changer, tc) and not _starts_in_several_colors(printer_id),
                 "control_mode": tc.get("control_mode"),
                 "warnings": list(tc.get("warnings", [])),
             }
@@ -324,6 +326,13 @@ def _hardware_unverified(changer: str | None, row: dict[str, Any]) -> bool:
     if bool(row.get("hardware_unverified", False)):
         return True
     return kind != "none" and kind not in KILN_DRIVEN_CHANGERS
+
+
+def _starts_in_several_colors(printer_id: str) -> bool:
+    """Whether Kiln starts prints in several filaments on this printer's own tool slots."""
+    from kiln.several_filaments import MODELS
+
+    return str(printer_id).strip().lower() in MODELS
 
 
 def _get_klipper_printer_ids(profiles: dict[str, Any]) -> set[str]:

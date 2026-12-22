@@ -57,6 +57,7 @@ from kiln.print_consent import (
     SOURCE_ALWAYS,
     SOURCE_CI_BYPASS,
     SOURCE_CODE,
+    SOURCE_DERIVED,
     SOURCE_ELICITED,
     SOURCE_HOSTED_APPROVAL,
     SOURCE_PREVIEW_TOKEN,
@@ -117,7 +118,8 @@ SOURCE_RESUME = "resume"
 #: plate derived from another yes, a delegation, the CI bypass) starts a
 #: print nobody is asked about at that moment, and so does any yes a door
 #: stored and granted again later (:func:`grant_from_record`).  A source not
-#: named here counts as nobody asking.
+#: named here counts as nobody asking (:func:`a_person_asked_now` says when
+#: a derived plate is the asked-for print itself).
 PERSON_NOW_SOURCES = frozenset({
     SOURCE_ELICITED,
     SOURCE_TERMINAL,
@@ -490,6 +492,8 @@ def grant(
         from_record=bool(from_record), approval_id=str(approval_id or ""),
     )
     _current.set(clearance)
+    if source in PERSON_NOW_SOURCES and not from_record:
+        _mark("asked")
     return clearance
 
 
@@ -499,13 +503,14 @@ def current() -> Clearance | None:
 
 def a_person_asked_now(clearance: Clearance | None) -> bool:
     """Whether *clearance* is a person's yes for this print, given in the
-    call that starts it: a source in :data:`PERSON_NOW_SOURCES`, not granted
-    again from a stored record."""
-    return (
-        clearance is not None
-        and clearance.source in PERSON_NOW_SOURCES
-        and not clearance.from_record
-    )
+    call that starts it: a source in :data:`PERSON_NOW_SOURCES`, or a plate
+    this same call built from the part it got such a yes for, and in either
+    case not granted again from a stored record."""
+    if clearance is None or clearance.from_record:
+        return False
+    if clearance.source in PERSON_NOW_SOURCES:
+        return True
+    return clearance.source == SOURCE_DERIVED and bool((_start_marks.get() or {}).get("asked"))
 
 
 def clear() -> None:
@@ -518,7 +523,7 @@ def clear() -> None:
 #: left behind for a later start (a queued job).  One dict the tool wrapper
 #: puts in place before the tool runs, so a mark made anywhere under the call
 #: (another thread included) is read back where the call ends.
-_start_marks: ContextVar[dict[str, int] | None] = ContextVar("kiln_start_marks", default=None)
+_start_marks: ContextVar[dict[str, Any] | None] = ContextVar("kiln_start_marks", default=None)
 
 #: The preview tokens this call holds (:meth:`kiln.preview_gate.PreviewGate.hold`):
 #: used or let go when the call ends.
@@ -555,6 +560,12 @@ def stop_watching(token: Any, *, unused: bool = False) -> None:
             outer["sent"] = int(outer.get("sent") or 0) + 1
         if ended.get("stored"):
             outer["stored"] = 1
+
+
+def _this_call() -> str:
+    """A name for the call now being served; ``""`` when none is watched."""
+    marks = _start_marks.get()
+    return "" if marks is None else str(marks.setdefault("call", f"call_{uuid.uuid4().hex}"))
 
 
 def _mark(name: str) -> None:
@@ -712,6 +723,7 @@ def record_for(clearance: Clearance | None) -> dict[str, Any] | None:
         "yes_sha256": clearance.yes_sha256,
         "preview_sha256": clearance.preview_sha256,
         **({"approval_id": clearance.approval_id} if clearance.approval_id else {}),
+        **({"given_in": call} if not clearance.from_record and (call := _this_call()) else {}),
     }
 
 
@@ -721,9 +733,9 @@ def handed_to_the_queue(record: dict[str, Any] | None) -> dict[str, Any] | None:
     ties the yes to a single start is left off and the call that queued the
     job has used it."""
     note_left_for_later()
-    if not isinstance(record, dict) or "approval_id" not in record:
+    if not isinstance(record, dict):
         return record
-    return {k: v for k, v in record.items() if k != "approval_id"}
+    return {k: v for k, v in record.items() if k not in ("approval_id", "given_in")}
 
 
 def covered_printers(record: dict[str, Any] | None) -> list[str] | None:
@@ -859,7 +871,9 @@ def grant_from_record(
     """Re-grant a clearance a door stored earlier — a queued job, a paused
     pipeline — for the start that door is about to make now.  The record
     was written by a gate that passed; it is trusted for what it says and
-    aimed at the file actually being started."""
+    aimed at the file actually being started.  A yes given in the call that is
+    still running (a door that slices and starts in one go) is that call's own;
+    one stored for a later call is not a person asking now."""
     if not isinstance(record, dict):
         return None
     # A stored yes is asked again at every re-grant, whichever door stored
@@ -885,7 +899,7 @@ def grant_from_record(
         identity=str(record.get("identity") or ""),
         yes_sha256=str(record.get("yes_sha256") or ""),
         preview_sha256=str(record.get("preview_sha256") or ""),
-        from_record=True,
+        from_record=not record.get("given_in") or record.get("given_in") != _this_call(),
         approval_id=str(record.get("approval_id") or ""),
     )
 

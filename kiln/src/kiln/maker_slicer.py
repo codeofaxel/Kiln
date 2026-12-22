@@ -43,6 +43,8 @@ logger = logging.getLogger(__name__)
 
 #: The refusal's code at every door.
 NEEDS_MAKER_SLICER = "MULTI_NOZZLE_NEEDS_MAKER_SLICER"
+#: The code of a print that uses more filaments than the printer has tools.
+MORE_FILAMENTS_THAN_TOOLS = "MORE_FILAMENTS_THAN_NOZZLES"
 
 
 @dataclass(frozen=True)
@@ -362,14 +364,15 @@ def slicer_for_several_nozzles(
 
 
 def _one_nozzle_routines(
-    nozzles: Any, current: Any, profile: str | None, which: str,
+    nozzles: Any, current: Any, profile: str | None, which: str, *, filaments: int = 1,
 ) -> SeveralNozzleSlicer | Miss | None:
     """The routines the record *nozzles* lists under *which* for a slice for
     one nozzle, read from its maker's slicer when *current* is that slicer:
-    what :func:`slicer_for_layer_routines` returns.  Never raises."""
+    what :func:`slicer_for_layer_routines` returns.  *filaments* is how many
+    filaments the slice prints (:func:`_whole_file_asked`).  Never raises."""
     try:
         raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
-        asked = raw.get("routines") if isinstance(raw, Mapping) else None
+        asked = _whole_file_asked(nozzles, filaments)
         if not isinstance(asked, Mapping) or asked.get(which) is None or raw.get("name") not in _KNOWN:
             return None
         slicer_id = raw["name"]
@@ -433,56 +436,96 @@ FILAMENT_KEYS = "filament_keys"
 #: maker's slicer writes whole is handed as the maker states them.
 MACHINE_KEYS = "machine_keys"
 
+#: The record's key for what a file the maker's slicer writes whole takes
+#: when it prints more than one filament: lists under the record's own names
+#: (:data:`FILE_KEYS`, :data:`FILAMENT_KEYS`, :data:`MACHINE_KEYS`), each read
+#: along with the list of that name.
+SEVERAL_FILAMENTS = "several_filaments"
+
+#: The record's keys, under :data:`SEVERAL_FILAMENTS`, for the settings of
+#: the print itself such a file is handed as the maker states them: their
+#: names, and the maker's print preset they are read from.
+PROCESS_KEYS = "process_keys"
+PROCESS_PRESET = "process_preset"
+
 _SETTING_NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
-def slicer_for_file_routines(
-    nozzles: Any, current: Any, *, profile: str | None = None,
-) -> SeveralNozzleSlicer | Miss | None:
-    """The routines a slice for one nozzle and one filament carries when the
-    slicer making it writes the whole file, read from the maker's slicer.
-
-    The record's :data:`FILE_KEYS` name them: the routine the print opens
-    with, the routine it ends with, or both.  They are read only when
-    *current*, the slicer making the slice, is the maker's: Kiln never
-    changes slicer for them, and a slice any other slicer makes keeps the
-    start Kiln writes (:func:`kiln.slicer_profiles.start_floor`) and that
-    slicer's own ending.  Returns what :func:`slicer_for_layer_routines`
-    does; ``None`` when the record names no such routines.  Never raises.
-    """
-    return _one_nozzle_routines(nozzles, current, profile, FILE_KEYS)
-
-
-def maker_writes_whole_file(nozzles: Any, slicer_id: str) -> bool:
-    """Whether the record *nozzles* says a slice made with the slicer
-    *slicer_id* is one that slicer writes whole: it is the maker's slicer the
-    record names, and the record names the routines the file opens or ends
-    with (:data:`FILE_KEYS`).  Never raises."""
+def _whole_file_asked(nozzles: Any, filaments: int = 1) -> Mapping[str, Any] | None:
+    """What the record *nozzles* names for a slice that prints *filaments*
+    filaments: its ``routines``, and for more than one filament the same with
+    each list of :data:`SEVERAL_FILAMENTS` added to the list of its name.
+    ``None`` when the record names no routines, or none for that many
+    filaments."""
     raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
     asked = raw.get("routines") if isinstance(raw, Mapping) else None
+    if not isinstance(asked, Mapping) or filaments < 2:
+        return asked if isinstance(asked, Mapping) else None
+    more = asked.get(SEVERAL_FILAMENTS)
+    if not isinstance(more, Mapping) or asked.get(FILE_KEYS) is None:
+        return None
+    merged = dict(asked)
+    for name in (FILE_KEYS, FILAMENT_KEYS, MACHINE_KEYS):
+        base, added = asked.get(name), more.get(name)
+        if isinstance(added, (list, tuple)):
+            merged[name] = [*(base if isinstance(base, (list, tuple)) else ()), *added]
+    return merged
+
+
+def slicer_for_file_routines(
+    nozzles: Any, current: Any, *, profile: str | None = None, filaments: int = 1,
+) -> SeveralNozzleSlicer | Miss | None:
+    """The routines a slice for one nozzle carries when the slicer making it
+    writes the whole file, read from the maker's slicer.
+
+    The record's :data:`FILE_KEYS` name them: the routine the print opens
+    with, the routine it ends with, or both; for a slice of more than one
+    filament (*filaments*), those and the ones the record names for such a
+    file (:data:`SEVERAL_FILAMENTS`).  They are read only when *current*,
+    the slicer making the slice, is the maker's: Kiln never changes slicer
+    for them, and a slice any other slicer makes keeps the start Kiln writes
+    (:func:`kiln.slicer_profiles.start_floor`) and that slicer's own ending.
+    Returns what :func:`slicer_for_layer_routines` does; ``None`` when the
+    record names no such routines.  Never raises.
+    """
+    return _one_nozzle_routines(nozzles, current, profile, FILE_KEYS, filaments=filaments)
+
+
+def maker_writes_whole_file(nozzles: Any, slicer_id: str, *, filaments: int = 1) -> bool:
+    """Whether the record *nozzles* says a slice of *filaments* filaments
+    made with the slicer *slicer_id* is one that slicer writes whole: it is
+    the maker's slicer the record names, and the record names the routines
+    the file opens or ends with (:data:`FILE_KEYS`; for more than one
+    filament, :data:`SEVERAL_FILAMENTS` too).  Never raises."""
+    raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
+    asked = _whole_file_asked(nozzles, filaments)
     return isinstance(asked, Mapping) and asked.get(FILE_KEYS) is not None and raw.get("name") == slicer_id
 
 
-def whole_file_filament_keys(nozzles: Any, slicer_id: str) -> tuple[str, ...]:
-    """The filament settings the record *nozzles* names for a file the slicer
-    *slicer_id* writes whole (:data:`FILAMENT_KEYS`); none when it writes no
-    such file or the record names none.  Never raises."""
-    if not maker_writes_whole_file(nozzles, slicer_id):
+def whole_file_filament_keys(nozzles: Any, slicer_id: str, *, filaments: int = 1) -> tuple[str, ...]:
+    """The filament settings the record *nozzles* names for a file of
+    *filaments* filaments the slicer *slicer_id* writes whole
+    (:data:`FILAMENT_KEYS`); none when it writes no such file or the record
+    names none.  Never raises."""
+    if not maker_writes_whole_file(nozzles, slicer_id, filaments=filaments):
         return ()
-    named = nozzles["maker_slicer"]["routines"].get(FILAMENT_KEYS)
+    named = (_whole_file_asked(nozzles, filaments) or {}).get(FILAMENT_KEYS)
     return tuple(key for key in named if isinstance(key, str)) if isinstance(named, (list, tuple)) else ()
 
 
-def whole_file_machine_facts(nozzles: Any, slicer: Any, *, profile: str | None = None) -> dict[str, Any]:
-    """The settings of the printer the record *nozzles* names for a file the
-    slicer *slicer* writes whole (:data:`MACHINE_KEYS`), each as that
-    slicer's own settings for the printer state it.  Empty when it writes no
-    such file, the record names none, or they cannot be read.  Never raises."""
+def whole_file_machine_facts(
+    nozzles: Any, slicer: Any, *, profile: str | None = None, filaments: int = 1,
+) -> dict[str, Any]:
+    """The settings of the printer the record *nozzles* names for a file of
+    *filaments* filaments the slicer *slicer* writes whole
+    (:data:`MACHINE_KEYS`), each as that slicer's own settings for the
+    printer state it.  Empty when it writes no such file, the record names
+    none, or they cannot be read.  Never raises."""
     try:
         slicer_id = next((sid for sid in _KNOWN if is_slicer(sid, slicer)), None)
-        if slicer_id is None or not maker_writes_whole_file(nozzles, slicer_id):
+        if slicer_id is None or not maker_writes_whole_file(nozzles, slicer_id, filaments=filaments):
             return {}
-        asked = nozzles["maker_slicer"]["routines"]
+        asked = _whole_file_asked(nozzles, filaments) or {}
         keys = asked.get(MACHINE_KEYS)
         if not isinstance(keys, (list, tuple)):
             return {}
@@ -496,6 +539,49 @@ def whole_file_machine_facts(nozzles: Any, slicer: Any, *, profile: str | None =
     except Exception:  # noqa: BLE001 -- facts that cannot be read are facts not handed over
         logger.debug("maker's printer settings for the whole file not read", exc_info=True)
         return {}
+
+
+def whole_file_process_facts(nozzles: Any, slicer: Any, *, filaments: int = 1) -> dict[str, Any]:
+    """The settings of the print the record *nozzles* names for a file of
+    more than one filament the slicer *slicer* writes whole
+    (:data:`PROCESS_KEYS`), each as that slicer's own print preset
+    (:data:`PROCESS_PRESET`) states it.  Empty for any other slice, when the
+    record names none, or when they cannot be read.  Never raises."""
+    try:
+        slicer_id = next((sid for sid in _KNOWN if is_slicer(sid, slicer)), None)
+        if filaments < 2 or slicer_id is None or not maker_writes_whole_file(nozzles, slicer_id, filaments=filaments):
+            return {}
+        asked = nozzles["maker_slicer"]["routines"]
+        more = asked[SEVERAL_FILAMENTS]
+        keys, preset, vendor = more.get(PROCESS_KEYS), more.get(PROCESS_PRESET), asked.get("vendor")
+        if not (isinstance(keys, (list, tuple)) and isinstance(preset, str) and isinstance(vendor, str)):
+            return {}
+        bundle = _maker_bundles(slicer.path, slicer_id).get(vendor)
+        if bundle is None:
+            return {}
+        resolved = _resolve_in([bundle], "processes", preset)
+        return {
+            key: resolved[key] for key in keys
+            if isinstance(key, str) and _SETTING_NAME.fullmatch(key) and not key.endswith("_gcode")
+            and isinstance(resolved.get(key), str)
+        }
+    except Exception:  # noqa: BLE001 -- facts that cannot be read are facts not handed over
+        logger.debug("maker's print settings for the whole file not read", exc_info=True)
+        return {}
+
+
+def _states_every_setting(nozzles: Any, slicer: Any, profile: str | None, filaments: int) -> bool:
+    """Whether the maker's slicer *slicer* states every setting of the
+    printer and of the print the record *nozzles* names for a file of
+    *filaments* filaments."""
+    asked = _whole_file_asked(nozzles, filaments) or {}
+    more = asked.get(SEVERAL_FILAMENTS)
+    machine = [key for key in asked.get(MACHINE_KEYS) or () if isinstance(key, str)]
+    process = [key for key in (more.get(PROCESS_KEYS) if isinstance(more, Mapping) else None) or () if isinstance(key, str)]
+    return (
+        set(machine) <= set(whole_file_machine_facts(nozzles, slicer, profile=profile, filaments=filaments))
+        and set(process) <= set(whole_file_process_facts(nozzles, slicer, filaments=filaments))
+    )
 
 
 def own_start_from_maker(nozzles: Any, printer: str | None) -> bool:
@@ -530,6 +616,124 @@ def maker_slicer_for_own_start(nozzles: Any, current: Any, *, printer: str | Non
     except Exception:  # noqa: BLE001 -- a slicer that cannot be judged is never swapped in
         logger.debug("maker's slicer for the printer's own start not judged", exc_info=True)
         return None
+
+
+def slicer_for_several_filaments(
+    nozzles: Any, current: Any, *, chosen: bool, profile: str | None = None, filaments: int = 2,
+    printer: str | None = None, colors: int | None = None,
+) -> SeveralNozzleSlicer | None:
+    """The maker's slicer that writes, whole, a print of *filaments*
+    filaments for the printer whose record is *nozzles*, with the routines
+    the record names for such a file (:data:`SEVERAL_FILAMENTS`).
+
+    ``None`` when the record names none and Kiln holds a start of the
+    printer's own: the slice is made as any other.  *current* is the slicer
+    the slice would otherwise use, and *chosen* says the caller named it: a
+    named slicer is never swapped for another.  *profile* is the slice's
+    settings file, whose nozzle size picks the maker's preset.  *colors* is
+    how many filaments the print uses (*filaments* when not given).
+
+    Raises :class:`kiln.slicer.NozzleMapError` (``MORE_FILAMENTS_THAN_NOZZLES``),
+    before anything is sliced, when the print uses more filaments than the
+    tools the record says the printer holds (:func:`tools_held`).
+
+    Raises :class:`kiln.slicer.NozzleMapError` (:data:`NEEDS_MAKER_SLICER`),
+    before anything is sliced, when the maker's slicer is not installed, is
+    older than the record accepts, does not state the routines and settings
+    the record names, or another slicer was named; and when the record names
+    no routines for such
+    a file while only the maker's slicer writes this printer's print file
+    (:func:`own_start_from_maker`).
+    """
+    raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
+    slicer_id = raw.get("name") if isinstance(raw, Mapping) else None
+    if slicer_id not in _KNOWN:
+        return None
+    only_maker = own_start_from_maker(nozzles, printer)
+    if not maker_writes_whole_file(nozzles, slicer_id, filaments=filaments):
+        if only_maker:
+            raise _several_filaments_refusal(
+                "Kiln can't make a print file in more than one color for this printer yet",
+                fix="Print each color as a print of its own for now",
+            )
+        return None
+    held, used = tools_held(nozzles), colors or filaments
+    if held is not None and used > held:
+        raise _several_filaments_refusal(
+            f"this printer's rack holds {held} tools and this print uses {used} colors",
+            still=f"; a print of {held} colors or fewer still slices",
+            fix=f"Use {held} colors or fewer and slice again",
+            code=MORE_FILAMENTS_THAN_TOOLS,
+        )
+    said, where = _KNOWN[slicer_id].said, _KNOWN[slicer_id].download
+    # Said of a printer Kiln holds a start for: what still slices without the maker's slicer.
+    still = "" if only_maker else f"; a print in one color still slices without {said}"
+    info = current if is_slicer(slicer_id, current) else _find(slicer_id)
+    if info is not None and info is not current and chosen:
+        raise _several_filaments_refusal(
+            f"{said_name(current)} was named for this print, and {said} is the slicer that writes this "
+            "printer's print file in more than one color",
+            fix=f"{said} is installed, so leave the slicer unnamed, or name {said}, and slice again",
+        )
+    if info is None:
+        miss: Miss = Miss(slicer=slicer_id, need=INSTALL)
+    else:
+        found = slicer_for_file_routines(nozzles, info, profile=profile, filaments=filaments)
+        if isinstance(found, SeveralNozzleSlicer) and _states_every_setting(nozzles, info, profile, filaments):
+            return found
+        miss = found if isinstance(found, Miss) else Miss(
+            slicer=slicer_id, need=None, why=f"the {said} installed does not state every setting this printer needs",
+        )
+    if _on_shared_server():
+        raise _several_filaments_refusal(
+            f"{said} writes this printer's print file in more than one color, and it runs on a person's own computer",
+            fix=f"Slice this print with Kiln on your own computer, with {said} installed there",
+        )
+    if miss.need == INSTALL:
+        why = f"{said} writes this printer's print file in more than one color, and it isn't installed on this computer"
+        fix = f"Install {said} (free) from {where} and slice again"
+    elif miss.need == UPDATE:
+        floor = f" to {miss.floor} or newer" if miss.floor else ""
+        why = miss.why or f"the {said} on this computer is {miss.have or 'an older one'}, older than Kiln needs for this printer"
+        fix = f"Update {said}{floor} (free) from {where} and slice again"
+    else:
+        why = miss.why or f"the {said} on this computer does not hold this printer's settings where Kiln can read them"
+        fix = f"Install {said} again from {where} and slice again"
+    raise _several_filaments_refusal(why, fix=fix, still=still)
+
+
+def _on_shared_server() -> bool:
+    """Whether this is Kiln's shared server, where no slicer is the
+    person's to install.  An unknown posture is the person's own computer."""
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        return bool(is_hosted_multitenant())
+    except Exception:  # noqa: BLE001 -- an unknown posture names the slicer to install
+        return False
+
+
+def tools_held(nozzles: Any) -> int | None:
+    """How many tools the printer whose record is *nozzles* holds: the
+    hotends its nozzle positions state, added up.  ``None`` when no position
+    states its hotends."""
+    positions = nozzles.get("positions") if isinstance(nozzles, Mapping) else None
+    counts = [p.get("hotends") for p in positions or () if isinstance(p, Mapping)]
+    counts = [c for c in counts if isinstance(c, int) and not isinstance(c, bool) and c > 0]
+    return sum(counts) if counts else None
+
+
+def _several_filaments_refusal(
+    why: str, *, fix: str, still: str = "", code: str = NEEDS_MAKER_SLICER,
+) -> Exception:
+    """The refusal of a print in more than one color that the maker's slicer
+    cannot write here: what happened (*why*), what still works (*still*),
+    and what to do (*fix*)."""
+    from kiln.slicer import NozzleMapError
+
+    return NozzleMapError(
+        f"{why[:1].upper()}{why[1:]}, so nothing was sliced{still}. {fix}.", code=code,
+    )
 
 
 def with_file_routines(profile: str | None, routines: Mapping[str, str]) -> str | None:
@@ -930,6 +1134,7 @@ class _Presets:
     models: dict[str, str]
     machines: dict[str, str]
     filaments: dict[str, str]
+    processes: dict[str, str] = field(default_factory=dict)
     _read: dict[str, Mapping[str, Any]] = field(default_factory=dict)
     _by_type: dict[str, list[tuple[str, dict[str, Any]]]] | None = None
     _printers: dict[tuple[str, str | None], tuple[set[str], str | None]] = field(default_factory=dict)
@@ -967,6 +1172,7 @@ def _presets_index(path: Path) -> _Presets:
         models=listed("machine_model_list"),
         machines=listed("machine_list"),
         filaments=listed("filament_list"),
+        processes=listed("process_list"),
     )
 
 
@@ -1000,7 +1206,7 @@ def _maker_bundles(slicer_path: str, slicer_id: str) -> dict[str, _Presets]:
 
 
 def _resolve_in(bundles: list[_Presets], kind: str, name: str) -> dict[str, Any]:
-    """The preset *name* of *kind* (``machines``, ``filaments``) with what it
+    """The preset *name* of *kind* (``machines``, ``filaments``, ``processes``) with what it
     inherits, looked for in *bundles* in order (:func:`_resolved`)."""
 
     def preset(wanted: str) -> Mapping[str, Any]:

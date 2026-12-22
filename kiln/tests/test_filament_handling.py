@@ -911,7 +911,8 @@ class TestBambuFaultReadings:
         from kiln.printers.bambu import describe_bambu_filament_fault
 
         text, url = describe_bambu_filament_fault("0700_7000_0009_0009")
-        assert "load / unload path" in text
+        assert "no reading for this exact code" in text
+        assert "loading and unloading AMS filament" in text
         assert url == "https://wiki.bambulab.com/en/hms/home"
 
     def test_every_tabulated_page_path_is_one_of_the_real_model_segments(self):

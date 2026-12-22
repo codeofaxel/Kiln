@@ -451,14 +451,19 @@ class SliceResult:
     #: ``maker_slicer`` (:func:`kiln.maker_slicer_notes.after_layer_routines`).
     #: ``None`` for any other slice.
     time_lapse: dict[str, Any] | None = None
-    #: A slice for one nozzle and one filament of a printer whose record
-    #: names its maker's own routines for the whole file: ``in_file`` says
+    #: A slice for one nozzle of a printer whose record names its maker's own
+    #: routines for the whole file: ``in_file`` says
     #: whether the file carries them; with them, the maker's slicer and the
     #: settings bundle they were read from; without, ``maker_slicer`` when
     #: the reply says what adds them
     #: (:func:`kiln.maker_slicer_notes.after_file_routines`).  ``None`` for
     #: any other slice.
     start_routine: dict[str, Any] | None = None
+    #: A print of more than one filament the maker's slicer wrote whole for a
+    #: printer whose record says it is not proven on hardware
+    #: (:func:`kiln.maker_slicer_notes.after_several_filaments`).  ``None``
+    #: for any other slice.
+    tool_changes: dict[str, Any] | None = None
     #: A print Kiln would slice for more than one nozzle, sliced for one
     #: because the printer's maker's slicer is missing or too old here:
     #: ``filament_swaps``, read from the sliced file, and when the reply names
@@ -540,6 +545,8 @@ class SliceResult:
             d["time_lapse"] = self.time_lapse
         if self.start_routine is not None:
             d["start_routine"] = self.start_routine
+        if self.tool_changes is not None:
+            d["tool_changes"] = self.tool_changes
         if self.soft_nozzle is not None:
             d["soft_nozzle"] = self.soft_nozzle
         if self.experimental is not None:
@@ -1057,10 +1064,26 @@ def _layer_too_tall(slicer_name: str) -> SlicerRefusal:
 _SLICER_PACKAGE_NAME = "kiln_print_package.3mf"
 
 
-def _keep_print_package(made_path: str, out_file: str) -> None:
+def _package_holding(gcode_path: str | None) -> str | None:
+    """The print package kept beside the sliced file at *gcode_path*, when it
+    holds exactly that file; ``None`` otherwise.  Never raises."""
+    from kiln.printers.bambu_3mf import _package_plate, print_package_path_for
+
+    if not gcode_path or not str(gcode_path).lower().endswith(".gcode"):
+        return None
+    package = print_package_path_for(gcode_path)
+    try:
+        held = _package_plate(package)[0] if os.path.isfile(package) else None
+        return package if held is not None and held == Path(gcode_path).read_bytes() else None
+    except OSError:
+        return None
+
+
+def _keep_print_package(made_path: str, out_file: str, *, kept: bool = False) -> None:
     """Keep the print package the slicer wrote with the slice at *out_file*
     beside it, holding that file as it now stands
-    (:func:`kiln.printers.bambu_3mf.keep_slicer_package`).  A package that
+    (:func:`kiln.printers.bambu_3mf.keep_slicer_package`); *kept* when
+    *made_path* is that package already.  A package that
     cannot be kept is logged and left out: the door that sends the file
     then says no package was made.  Never raises."""
     try:
@@ -1070,8 +1093,9 @@ def _keep_print_package(made_path: str, out_file: str) -> None:
     except Exception:  # noqa: BLE001 -- a package that cannot be kept costs the package, never the slice
         logger.warning("The slicer's print package for %s was not kept", out_file, exc_info=True)
     finally:
-        with contextlib.suppress(OSError):
-            os.remove(made_path)
+        if not kept:
+            with contextlib.suppress(OSError):
+                os.remove(made_path)
 
 
 def nozzle_bed_for_slice(
@@ -1480,13 +1504,23 @@ def _printer_name_of(profile: str | None) -> str | None:
     return str(name) if name else None
 
 
-def _whole_file_machine_facts(slicer: SlicerInfo, profile: str | None) -> dict[str, Any]:
-    """The maker's settings of the printer for a file its slicer writes whole
+def _whole_file_machine_facts(slicer: SlicerInfo, profile: str | None, *, filaments: int = 1) -> dict[str, Any]:
+    """The maker's settings of the printer for a file of *filaments*
+    filaments its slicer writes whole
     (:func:`kiln.maker_slicer.whole_file_machine_facts`)."""
     from kiln.maker_slicer import whole_file_machine_facts
     from kiln.slicer_profiles import nozzle_record_of
 
-    return whole_file_machine_facts(nozzle_record_of(profile), slicer, profile=profile)
+    return whole_file_machine_facts(nozzle_record_of(profile), slicer, profile=profile, filaments=filaments)
+
+
+def _whole_file_process_facts(slicer: SlicerInfo, profile: str | None, *, filaments: int) -> dict[str, Any]:
+    """The maker's settings of the print for a file of *filaments* filaments
+    its slicer writes whole (:func:`kiln.maker_slicer.whole_file_process_facts`)."""
+    from kiln.maker_slicer import whole_file_process_facts
+    from kiln.slicer_profiles import nozzle_record_of
+
+    return whole_file_process_facts(nozzle_record_of(profile), slicer, filaments=filaments)
 
 
 def _plate_the_profile_names(profile: str | None) -> str | None:
@@ -1574,6 +1608,7 @@ def _plate_for_slice(
             # What the maker's routines read about the filament, for a file its slicer writes whole.
             keys=whole_file_filament_keys(
                 nozzle_record_of(profile), "bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer",
+                filaments=slots,
             ),
         )
     except PlateRefused as exc:
@@ -1684,10 +1719,11 @@ def multicolor_flatten_note(
     slice prints in, ``(None, None)`` otherwise.
 
     *evidence* is :func:`kiln.multicolor_3mf.detect_3mf_multicolor` of
-    *input_path*, read here when not handed in.  The file asks for its
-    highest filament slot (parts on slots 1 and 3 need three); the slice
-    prints in as many as *profile* has slots or the G-code at *gcode_path*
-    selects tools (:func:`colors_expressed`), and the colors are said lost
+    *input_path*, read here when not handed in.  The file asks for the
+    filaments its parts and painting use (parts on slots 1 and 3 use two),
+    else for its highest filament slot; the slice prints in as many as
+    *profile* has slots or the G-code at *gcode_path* selects tools
+    (:func:`colors_expressed`), and the colors are said lost
     whenever that is fewer.  The advice names a slicer only where another
     one would keep the colors: *one_spool* (the printer holds one spool) and
     *made_with* (the dialect the slice was made in, :func:`slicer_cli_family`)
@@ -1705,7 +1741,8 @@ def multicolor_flatten_note(
         if evidence is None:
             return None, None
         colors_needed = int(
-            evidence.get("filament_slots_needed")
+            evidence.get("filaments_used")
+            or evidence.get("filament_slots_needed")
             or max(
                 len(evidence.get("extruders") or ()),
                 int(evidence.get("paint_filaments") or 0),
@@ -2475,7 +2512,8 @@ def _slice_with_orca(
             makers=getattr(plate, "makers", None),
             # The maker's slicer writes this whole file: its plates' temperatures are the maker's too.
             maker_plate_values=whole_file,
-            machine_facts=_whole_file_machine_facts(slicer, profile) if whole_file else None,
+            machine_facts=_whole_file_machine_facts(slicer, profile, filaments=max(slots, 1)) if whole_file else None,
+            process_facts=_whole_file_process_facts(slicer, profile, filaments=slots) if whole_file else None,
             bed_type_name=(
                 plate.setting_name("bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer")
                 if plate is not None else None
@@ -2770,6 +2808,7 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
         if swaps is not None:
             kwargs["one_feed"] = True
         result = _slice_file(input_path, **kwargs)
+        packaged = _package_holding(result.output_path) if result.success else None
         if result.success and result.output_path:
             # A look made only of color says so in the G-code too, so the
             # print step can see it (kiln.color_only); a filament change the
@@ -2810,6 +2849,10 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
                     "in the sliced file, so the print runs in one filament from start to end: add the "
                     "change in your slicer, or make the part again."
                 ).lstrip(". ")
+        if packaged is not None and _package_holding(result.output_path) is None:
+            # A note went into the file since the slicer packaged it: the
+            # package is the one that prints, so it holds the same file.
+            _keep_print_package(packaged, str(result.output_path), kept=True)
         return result
     except SpeedByHeightError:
         raise
@@ -3599,6 +3642,22 @@ def _slice_file(
         if nozzles_of(profile) is not None:
             # A printer sliced with more than one nozzle feeds more than one.
             feeds_one = False
+    # A print of more than one filament for a printer whose record names
+    # what its maker's slicer writes such a file with is made by that
+    # slicer, whole, or refused here.
+    whole_several = None
+    if several is None and instead is None and slots_needed >= 2:
+        from kiln.maker_slicer import slicer_for_several_filaments
+
+        whole_several = slicer_for_several_filaments(
+            nozzle_record_of(profile), slicer, chosen=slicer_path is not None, profile=profile,
+            filaments=slots_needed, printer=_printer_id_of(profile),
+            colors=int((multicolor or {}).get("filaments_used") or slots_needed),
+        )
+        if whole_several is not None:
+            slicer = whole_several.info
+            # Its record says it feeds a tool per filament.
+            feeds_one = False
     if (
         slicer_path is None
         and slots_needed >= 2
@@ -3697,13 +3756,14 @@ def _slice_file(
     # writes opens and ends with the printer's own routines its record
     # names, when the slicer making it is the printer's maker's; made by any
     # other it keeps the start Kiln writes, and the reply says what adds them.
+    # One of more than one filament carries the routines read for it above.
     file_routines = None
     without_file_routines = None
-    if several is None and instead is None and slots_needed < 2:
+    if several is None and instead is None and (slots_needed < 2 or whole_several is not None):
         from kiln.maker_slicer import Miss as _RoutineMiss
         from kiln.maker_slicer import slicer_for_file_routines, with_file_routines
 
-        named = slicer_for_file_routines(nozzle_record_of(profile), slicer, profile=slicer_profile)
+        named = whole_several or slicer_for_file_routines(nozzle_record_of(profile), slicer, profile=slicer_profile)
         if isinstance(named, _RoutineMiss):
             without_file_routines = named
         elif named is not None and slicer_cli_family(slicer) == _CLI_PRUSA:
@@ -3979,6 +4039,8 @@ def _slice_file(
             )
         if file_routines is not None:
             result.start_routine = {"in_file": True, **file_routines.sliced_with}
+            if whole_several is not None:
+                maker_slicer_notes.after_several_filaments(result, nozzle_record_of(profile))
         elif without_file_routines is not None:
             maker_slicer_notes.after_file_routines(
                 result, printer=_printer_id_of(profile), miss=without_file_routines, made_with=slicer,

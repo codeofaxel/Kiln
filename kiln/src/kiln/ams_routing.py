@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from kiln.bambu_trays import KIND_AMS_3P, PROVEN_AMS_3P_SLOTS, UNPICKED_COLOR
 from kiln.bambu_trays import TRAYS_PER_UNIT as _TRAYS_PER_UNIT
 from kiln.bambu_trays import reading_slots as _reading_slots
 from kiln.bambu_trays import tray_id as _bambu_tray_id
@@ -43,6 +44,8 @@ MATCH_DELTA_E = 28.0
 _UNREAD_SENTINEL = "000000"
 
 _RE_COLOR_LINE = re.compile(r";\s*filament_colou?r\s*=\s*(.+)", re.IGNORECASE)
+#: A Bambu Studio file's own line for the filaments it prints with, counted from 1.
+_RE_USED_LINE = re.compile(r";\s*filament:\s*(\d+(?:\s*,\s*\d+)*)\s*$")
 
 # : How much of a G-code file to read from each end
 _HEAD_BYTES = 64 * 1024
@@ -105,6 +108,8 @@ class Filament:
 
     hex6: str | None
     material: str | None = None
+    #: ``False`` for a filament the file lists and lays no plastic with.
+    used: bool = True
 
     @property
     def label(self) -> str:
@@ -140,9 +145,12 @@ def _split_list(raw: str) -> list[str]:
 
 def _filaments_from_gcode_text(text: str) -> list[Filament]:
     colors: list[str] | None = None
+    used: set[int] = set()
     for line in text.splitlines():
         s = line.strip()
         if s.startswith(";"):
+            if not used and (lays := _RE_USED_LINE.match(s)):
+                used = {int(n) for n in lays.group(1).split(",")}
             m = _RE_COLOR_LINE.match(s)
             if m:
                 colors = _split_list(m.group(1))
@@ -160,7 +168,10 @@ def _filaments_from_gcode_text(text: str) -> list[Filament]:
     for i, c in enumerate(colors):
         mat = types[i] if types and i < len(types) and types[i] else None
         unstated = i < len(sources) and sources[i] == "not_stated"
-        out.append(Filament(hex6=None if unstated else normalize_hex(c), material=mat.upper() if mat else None))
+        out.append(Filament(
+            hex6=None if unstated else normalize_hex(c), material=mat.upper() if mat else None,
+            used=not used or i + 1 in used,
+        ))
     return out
 
 
@@ -260,6 +271,11 @@ class Tray:
     name: str | None = None
     #: The id a start names the tray by, where the reading gave one.
     start_id: int | None = None
+    #: A slot that feeds one tool of its own (:data:`kiln.bambu_trays.KIND_AMS_3P`).
+    own_tool: bool = False
+    #: The color the slot reports is the one every new slot starts with, so
+    #: it says nothing about the spool.
+    unlabeled: bool = False
 
     @property
     def tray_id(self) -> int:
@@ -277,6 +293,8 @@ class Tray:
     def label(self) -> str:
         # "red UNKNOWN in slot 1" reads like a material called UNKNOWN
         material = "filament" if self.material == UNREAD_MATERIAL else self.material
+        if self.unlabeled:
+            return f"{material} in {self.where} (no color picked on the printer yet)"
         return f"{_color_name(self.hex6)} {material} in {self.where}"
 
 
@@ -303,6 +321,8 @@ def loaded_trays(ams_info: dict[str, Any] | None) -> list[Tray]:
             Tray(
                 slot=found.slot, material=material.upper(), hex6=hex6, remain=remain, unit=found.unit,
                 name=found.name, start_id=found.tray_id if found.kind is not None else None,
+                own_tool=found.kind == KIND_AMS_3P,
+                unlabeled=found.kind == KIND_AMS_3P and hex6 == UNPICKED_COLOR,
             )
         )
     out.sort(key=lambda t: (t.unit, t.slot))
@@ -371,6 +391,39 @@ def same_plastic(wanted: str | None, loaded: str | None) -> bool | None:
 # ---------------------------------------------------------------------------
 
 
+#: Two slots whose distances from a color differ by less than this are equally
+#: close to it, or by less than this share of the nearer distance.
+EQUALLY_CLOSE_DELTA_E = 3.0
+EQUALLY_CLOSE_SHARE = 0.25
+
+#: Why no slot can be told for a filament (:attr:`SlotAsk.why`).
+ASK_NONE_CLOSE = "none_close"
+ASK_EQUALLY_CLOSE = "equally_close"
+ASK_SAME_SLOT = "same_slot"
+ASK_NO_COLOR = "no_color"
+ASK_NO_PLASTIC = "no_plastic"
+
+
+@dataclass(frozen=True)
+class SlotAsk:
+    """One filament the person is asked to name a slot for."""
+
+    #: The filament, counted from 0.
+    extruder: int
+    why: str
+    #: The slots the question is about, nearest first.
+    trays: tuple[Tray, ...] = ()
+    #: Loaded slots of the plastic whose color nobody picked on the printer.
+    unlabeled: tuple[Tray, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "filament": self.extruder + 1,
+            "why": self.why,
+            "slots": [{"slot": t.name, "tray_id": t.tray_id, "holds": t.label} for t in self.trays],
+        }
+
+
 @dataclass
 class AmsPlan:
     """Which AMS slot feeds each extruder, and what could not be decided."""
@@ -380,6 +433,9 @@ class AmsPlan:
     #: Extruders (0-indexed) that no loaded tray can honestly stand in for.
     unmatched: list[int] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    #: On a printer whose slots each feed a tool of their own: what the person
+    #: is asked about each filament no slot can be told for.
+    asks: list[SlotAsk] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -390,6 +446,8 @@ class AmsPlan:
         """``white → slot A1, red → slot B1, black → slot A2``; unmatched named."""
         parts: list[str] = []
         for m in self.matches:
+            if m.get("unused"):
+                continue
             if m["slot"] is None:
                 parts.append(f"{m['wanted']} → no spool loaded")
             else:
@@ -404,6 +462,7 @@ class AmsPlan:
             "matches": list(self.matches),
             "unmatched": list(self.unmatched),
             "warnings": list(self.warnings),
+            **({"asks": [a.to_dict() for a in self.asks]} if self.asks else {}),
         }
 
 
@@ -413,10 +472,16 @@ def plan_ams_mapping(
     *,
     tolerance: float = MATCH_DELTA_E,
 ) -> AmsPlan:
-    """Map each wanted filament to a distinct loaded tray."""
+    """Map each wanted filament to a distinct loaded tray.
+
+    On a printer whose slots each feed a tool of their own, a print in
+    several filaments takes, for each, the one loaded slot plainly nearest
+    its color; where there is none the plan carries what to ask."""
     plan = AmsPlan(mapping=None)
     if not wanted:
         return plan
+    if len(wanted) >= 2 and any(t.own_tool for t in trays):
+        return _plan_own_tools(wanted, [t for t in trays if t.own_tool], tolerance)
     if not trays:
         plan.unmatched = list(range(len(wanted)))
         plan.warnings.append("No AMS trays report loaded filament.")
@@ -516,6 +581,83 @@ def plan_ams_mapping(
     return plan
 
 
+def _plan_own_tools(wanted: list[Filament], trays: list[Tray], tolerance: float) -> AmsPlan:
+    """The slot of each filament a print uses, where every slot feeds one
+    tool: never one slot twice, never a guess between two."""
+    plan = AmsPlan(mapping=None)
+    usable = [t for t in trays if t.slot in PROVEN_AMS_3P_SLOTS]
+    picked: dict[int, tuple[Tray, float | None]] = {}
+    asks: dict[int, SlotAsk] = {}
+    for i, f in enumerate(wanted):
+        if not f.used:
+            continue
+        found = _own_slot(i, f, usable, tolerance)
+        if isinstance(found, SlotAsk):
+            asks[i] = found
+        else:
+            picked[i] = found
+    by_slot: dict[int, list[int]] = {}
+    for i, (tray, _de) in picked.items():
+        by_slot.setdefault(tray.tray_id, []).append(i)
+    for sharers in by_slot.values():
+        for i in sharers if len(sharers) >= 2 else ():
+            asks[i] = SlotAsk(i, ASK_SAME_SLOT, (picked.pop(i)[0],))
+    mapping: list[int] = []
+    for i, f in enumerate(wanted):
+        entry: dict[str, Any] = {
+            "extruder": i, "wanted": f.label, "slot": None, "name": None, "tray": None,
+            "delta_e": None, "exact": False, "warning": None,
+        }
+        if not f.used:
+            entry["unused"] = True
+            mapping.append(-1)
+        elif i in picked:
+            tray, de = picked[i]
+            entry.update({
+                "slot": tray.tray_id, "name": tray.name, "tray": tray.label,
+                "delta_e": round(de, 1) if de is not None else None, "exact": de is not None and de < 1.0,
+            })
+            mapping.append(tray.tray_id)
+        else:
+            entry["warning"] = f"no loaded slot can be told for {f.label}"
+            plan.unmatched.append(i)
+            plan.warnings.append(entry["warning"])
+        plan.matches.append(entry)
+    plan.asks = [asks[i] for i in sorted(asks)]
+    if not plan.unmatched:
+        plan.mapping = mapping
+    return plan
+
+
+def _own_slot(i: int, f: Filament, trays: list[Tray], tolerance: float) -> tuple[Tray, float | None] | SlotAsk:
+    """The one slot filament *i* plainly prints from, or what to ask."""
+    fits = [t for t in trays if f.material is None or same_plastic(f.material, t.material) is True]
+    if not fits:
+        return SlotAsk(i, ASK_NO_PLASTIC)
+    unlabeled = tuple(t for t in fits if t.unlabeled or t.hex6 is None)
+    if f.hex6 is None:
+        return (fits[0], None) if len(fits) == 1 else SlotAsk(i, ASK_NO_COLOR, tuple(fits), unlabeled)
+    near = sorted(
+        ((_delta_e(f.hex6, t.hex6), t) for t in fits if t.hex6 and not t.unlabeled), key=lambda d: (d[0], d[1].slot),
+    )
+    if not near:
+        return SlotAsk(i, ASK_NONE_CLOSE, (), unlabeled)
+    best, tray = near[0]
+    others = [d for d, _t in near[1:]]
+    if others and others[0] - best < max(EQUALLY_CLOSE_DELTA_E, best * EQUALLY_CLOSE_SHARE):
+        if best <= tolerance:
+            tied = tuple(t for d, t in near if d - best < max(EQUALLY_CLOSE_DELTA_E, best * EQUALLY_CLOSE_SHARE))
+            return SlotAsk(i, ASK_EQUALLY_CLOSE, tied, unlabeled)
+        return SlotAsk(i, ASK_NONE_CLOSE, (tray,), unlabeled)
+    if best > tolerance:
+        # Another shade of the same color, held by one slot only, still names that slot.
+        word = _color_name(f.hex6)
+        same = [t for _d, t in near if _color_name(t.hex6) == word]
+        if unlabeled or same != [tray]:
+            return SlotAsk(i, ASK_NONE_CLOSE, (tray,), unlabeled)
+    return tray, best
+
+
 @dataclass(frozen=True)
 class Feed:
     """Which loaded tray each filament of a start prints from."""
@@ -541,12 +683,9 @@ def trays_that_feed(
 ) -> Feed:
     """The loaded tray each of *wanted* prints from.
 
-    With *mapping* (tray ids in filament order) each filament's tray is the
-    one it names.  Without, it is the start's own choice: the tray each
-    filament's color and plastic matches, and for one filament whose color
-    matches none and was not chosen by anyone (*held_to_color*), the loaded
-    spool of *material*, else the first one loaded.  A tray that cannot be
-    told is ``None``, never a guess."""
+    With *mapping* (tray ids in filament order), the tray it names; without,
+    the tray the start itself would choose.  *held_to_color* says a color was
+    chosen, not only stated by a slicer.  A tray that cannot be told is ``None``."""
     if not wanted:
         return Feed()
     unknown: list[Tray | None] = [None] * len(wanted)
@@ -555,7 +694,7 @@ def trays_that_feed(
     by_id = {t.tray_id: t for t in trays}
     no_such_plastic = [
         i for i, f in enumerate(wanted)
-        if f.material and all(same_plastic(f.material, t.material) is False for t in trays)
+        if f.used and f.material and all(same_plastic(f.material, t.material) is False for t in trays)
     ]
     if mapping is not None:
         fed = [by_id.get(v) for v in mapping[: len(wanted)]] if len(mapping) >= len(wanted) else unknown

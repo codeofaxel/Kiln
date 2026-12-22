@@ -25,6 +25,7 @@ from kiln import plain_words as _plain_words
 from kiln import run_program
 from kiln.cli_command import kiln_command
 from kiln.printer_backends import need_where
+from kiln.printers.bambu_pauses import names_a_cancel, pause_kind_of, pause_named_by
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
 
@@ -32,6 +33,20 @@ logger = logging.getLogger(__name__)
 
 # Guards the one-time, per-instance setup of the idle-release bookkeeping
 _IDLE_SETUP_LOCK = threading.Lock()
+
+
+def _copy_on_this_computer(adapter: Any, file_name: str, kwargs: dict[str, Any]) -> str | None:
+    """The file on this computer a start sent, when Kiln can name it."""
+    named = kwargs.get("local_file_path")
+    if isinstance(named, str) and named:
+        return named
+    try:
+        from kiln.resume_provenance import sent_file
+
+        found = sent_file(adapter, file_name)
+        return str(found) if found else None
+    except Exception:  # noqa: BLE001 -- a record is kept without it
+        return None
 
 
 def _quiet_start_contract(file_name: str, kwargs: dict[str, Any]) -> dict[str, str] | None:
@@ -569,19 +584,36 @@ def describe_unacknowledged_fault(
     )
 
 
-def describe_fault_remedy(fix: str | None = None) -> str:
-    """What CLEARS a latched fault, in one sentence -- after the fix, if any."""
-    clear = (
-        "Clear it on the printer's own screen, or with clear_printer_error. "
-        "Until it is cleared Kiln reports this machine as faulted rather "
-        "than ready."
-    )
-    if not fix or not fix.strip():
-        return clear
+def describe_pause(code: str | None, reading: str, *, paused: bool = True) -> str:
+    """A pause the printer's own code names, said as a pause.
+
+    *paused* is whether the printer has stopped yet; it can say why a moment
+    before it does.
+    """
+    shown = f" ({code})" if code else ""
+    did = "paused" if paused else "is pausing"
+    return f"The printer {did} this print{shown}. {reading.strip()}"
+
+
+def describe_fault_remedy(fix: str | None = None, *, doing: Any = None) -> str:
+    """What to do about a fault, in words that work for what the printer is
+    *doing*: a paused print is resumed or stopped, and only a printer with no
+    print on it can be cleared from here."""
+    first = f"{fix.strip()} Once that is done, " if fix and fix.strip() else ""
+    status = as_status(doing)
+    if status is PrinterStatus.PAUSED:
+        return (
+            f"{first or 'Put right what the printer names, then '}tap Resume on the printer's screen or use "
+            "resume_print. To stop the print instead, use cancel_print."
+        )
+    if status in (PrinterStatus.PRINTING, PrinterStatus.BUSY):
+        return (
+            f"{first + 'clear' if first else 'Clear'} it on the printer's own screen. "
+            "The print is still going; to stop it, use cancel_print."
+        )
     return (
-        f"{fix.strip()} Once that is done, clear the fault on the printer's "
-        "own screen, or with clear_printer_error. Until it is cleared Kiln "
-        "reports this machine as faulted rather than ready."
+        f"{first + 'clear the fault' if first else 'Clear it'} on the printer's own screen, or with "
+        "clear_printer_error. Until it is cleared Kiln reports this machine as faulted rather than ready."
     )
 
 
@@ -644,6 +676,7 @@ def fault_banner(
         run = effective_state_of(reading)
     run_word = str(getattr(run, "value", run) or "").lower() or None
     stopped = run_word in _FAULT_STOPPED_STATES
+    pause_kind = pause_kind_of(reading)
 
     lead = faults[0]
     code = str(lead.get("code"))
@@ -659,12 +692,14 @@ def fault_banner(
     remedy = _reading_field(reading, "fault_remedy")
     if not (isinstance(remedy, str) and remedy.strip()):
         own = lead.get("remedy")
-        remedy = describe_fault_remedy(own if isinstance(own, str) else None)
+        remedy = describe_fault_remedy(own if isinstance(own, str) else None, doing=run_word)
     what_to_do = str(remedy).strip()
 
     where = f" on {printer_name}" if printer_name else ""
     headline = f"{code}: {screen_text}" if screen_text else code
-    if stopped:
+    if pause_kind:
+        note = f"PRINT PAUSED{where}: {what_happened} {what_to_do} Tell the person now."
+    elif stopped:
         acted = "paused" if run_word == "paused" else "stopped"
         note = (
             f"PRINTER FAULT{where}: {headline}. The printer has {acted} for it "
@@ -687,6 +722,7 @@ def fault_banner(
         "what_to_do": what_to_do,
         "lines": describe_screen_faults(faults),
         "note": note,
+        **({"pause_kind": pause_kind} if pause_kind else {}),
     }
 
 
@@ -911,6 +947,10 @@ class PrinterState:
     fault_note: str | None = None
     # What CLEARS the fault above
     fault_remedy: str | None = None
+    # Set when the printer's own code names a pause and not a fault (a door
+    # open, a person, the file): the state stays the run state, and the two
+    # sentences above say what happened and how to go on.
+    pause_kind: str | None = None
     faults: list[dict[str, Any]] | None = None
     chamber_sensor: bool | None = None
     chamber_note: str | None = None
@@ -920,11 +960,15 @@ class PrinterState:
     # The step the printer itself states it is on, as its own number, with the
     # plan of steps it sent for the job when it sent one: ``{"number", "plan"}``.
     reported_stage: dict[str, Any] | None = None
+    # Set while the printer is changing the tool on its head: a temperature
+    # away from its setting then is the change, not a fault.
+    changing_tool: bool | None = None
     # What a person needs told about the tool temperatures above, when they
     # are not plainly the nozzle in use.
     tool_temp_note: str | None = None
-    # The printer's overall nozzle figure, kept only where the tool in use is
-    # read from its own record instead; never in :meth:`to_dict`.
+    # A second nozzle figure for the heater checks, kept only where the tool
+    # in use is read from its own record: the printer's overall figure, or with
+    # nothing printing the parked tool set hottest.  Never in :meth:`to_dict`.
     reported_nozzle_temp_actual: float | None = None
     reported_nozzle_temp_target: float | None = None
 
@@ -954,6 +998,7 @@ class PrinterState:
 
         if (
             self.print_error_code is not None
+            and self.pause_kind is None
             and self.connected
             and self.state is not PrinterStatus.STALE
             and self.state is not PrinterStatus.ERROR
@@ -972,7 +1017,7 @@ class PrinterState:
             and self.fault_note is not None
             and self.fault_remedy is None
         ):
-            self.fault_remedy = describe_fault_remedy()
+            self.fault_remedy = describe_fault_remedy(doing=self.effective_state)
 
         # Filament activity is said only beside a current, idle headline.
         if self.filament_activity is not None and (
@@ -1044,9 +1089,9 @@ class PrinterState:
             "nozzle_type", "speed_profile", "speed_magnitude", "print_error",
             "state_age_seconds", "last_job_result", "last_known_state",
             "state_stale_after_seconds", "cause", "remedy",
-            "temperature_note", "fault_note", "fault_remedy", "faults",
+            "temperature_note", "fault_note", "fault_remedy", "pause_kind", "faults",
             "chamber_sensor", "chamber_note", "active_tool",
-            "filament_activity", "reported_stage", "tool_temp_note",
+            "filament_activity", "reported_stage", "changing_tool", "tool_temp_note",
         )
         for key in _EXTENDED:
             if data.get(key) is None:
@@ -1186,16 +1231,15 @@ def ending_the_printer_said(state: Any, job: Any) -> str | None:
 
 def ending_on_evidence(state: Any, job: Any) -> str:
     """How an idle printer's print ended, on evidence only: the ending the
-    printer named for the job (``completed`` / ``cancelled`` / ``failed``),
-    ``failed`` for a fault code it still shows, ``completed`` for a job it
-    shows at 100%, else :data:`ENDING_UNKNOWN`.  Every door that says or
-    records how a print ended asks this, so an idle printer is never read
-    as a finished print."""
+    printer named, ``failed`` for a fault code it still shows (one that names
+    a pause is no fault), ``completed`` for a job it shows at 100%, else
+    :data:`ENDING_UNKNOWN`.  Every door that says or records an ending asks
+    this, so an idle printer is never read as a finished print."""
     named = ending_the_printer_said(state, job)
     if named is not None:
         return named
     fault = getattr(state, "print_error", None)
-    if isinstance(fault, int) and not isinstance(fault, bool) and fault:
+    if isinstance(fault, int) and not isinstance(fault, bool) and fault and pause_named_by(fault) is None:
         return JobResult.FAILED.value
     percent = getattr(job, "completion", None)
     if isinstance(percent, (int, float)) and not isinstance(percent, bool) and percent >= 100:
@@ -3106,10 +3150,11 @@ class PrinterAdapter(ABC):
                 )
             return PrintResult(success=False, message=unsigned["reason"], refused_before_send=True)
         # What the person said about this printer holds for a print nobody
-        # asked for in this call: repair, plastic, nozzle, leveling; and a
-        # file that stops for spool swaps waits for a person.
+        # asked for in this call: repair, plastic, nozzle, leveling; a file
+        # that stops for spool swaps, and a tool-slot printer's first print in
+        # several colors, wait for a person.
         try:
-            from kiln import bed_leveling, filament_change, loaded_plastic, nozzle_size_check
+            from kiln import bed_leveling, filament_change, loaded_plastic, nozzle_size_check, several_filaments
             from kiln.machine_repairs import unattended_refusal
             from kiln.print_signoff import signoff_required, verified_resume
             from kiln.printers.print_gate import _resolve_local_job
@@ -3129,6 +3174,9 @@ class PrinterAdapter(ABC):
                     or loaded_plastic.unattended_refusal(self, file_name, local_copy, person_asked)
                     or nozzle_size_check.recorded_size_refusal(self, file_name, local_copy, person_asked)
                     or filament_change.unattended_refusal(
+                        self, file_name, local_copy, person_asked, plate_number=plate_number,
+                    )
+                    or several_filaments.unattended_refusal(
                         self, file_name, local_copy, person_asked, plate_number=plate_number,
                     )
                     or bed_leveling.unattended_refusal(
@@ -3378,7 +3426,9 @@ class PrinterAdapter(ABC):
                 from kiln.printers.print_gate import _plate_number
 
                 # The plate the printer prints: the one named, else plate 1.
-                note_start_estimate(opened, file_name, plate_number=_plate_number(kwargs))
+                note_start_estimate(
+                    opened, file_name, plate_number=_plate_number(kwargs), local_copy=_copy_on_this_computer(self, file_name, kwargs),
+                )
                 from kiln.print_evidence import note_start_firmware
 
                 note_start_firmware(opened, self)
@@ -5670,6 +5720,8 @@ def _feed_outcome_lifecycle(
 
     name = outcome_printer_name(adapter)
     fault_code = _fault_code_of(state)
+    # The adapter calls a canceled job failed only where a fault showed with it.
+    fault_beside = names_a_cancel(fault_code) and value != JobResult.CANCELLED.value
     if no_reading(value):
         # The printer could not be reached or read.  Whatever is still open
         # is settled by the next reading that can say something.
@@ -5698,6 +5750,7 @@ def _feed_outcome_lifecycle(
                 print_error_code=fault_code,
                 current_job_label=_current_job_label(adapter),
                 legacy_printer_name=family or None,
+                fault_beside=fault_beside,
             )
 
     prev = observe_state(name, value, read_at=read_at, adapter=adapter)
@@ -5731,6 +5784,7 @@ def _feed_outcome_lifecycle(
                 job_id=label,
                 file_name=label,
                 job=job,
+                fault_beside=fault_beside,
             )
             if not banked:
                 _record_progress_at_end(**progress, settled=True)
@@ -5755,6 +5809,7 @@ def _feed_outcome_lifecycle(
                 print_error_code=fault_code,
                 legacy_printer_name=(getattr(adapter, "name", "") or None),
                 watched=True,
+                fault_beside=fault_beside,
             )
             if len(settled) == 1:
                 note_plastic_for_settled(name, settled[0], prev, job)

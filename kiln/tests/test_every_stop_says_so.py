@@ -427,7 +427,7 @@ def test_a_spontaneous_fault_still_records_failed(_no_db_writes, monkeypatch):
             "gcode_state": "FAILED",
             "subtask_name": "bracket",
             "gcode_file": "/sdcard/bracket.3mf",
-            "print_error": 50348044,
+            "print_error": 50348032,  # 0300-4000: Z axis homing failed
         }
     }
     adapter._on_message(

@@ -3107,6 +3107,9 @@ def _spools_for_the_start(
         if len(trays) == 1 and (not material or same_plastic(material, trays[0].material) is not False):
             return Feed([trays[0]])
         return unknown
+    if mapping is None and len(wanted) >= 2 and any(t.own_tool for t in trays):
+        # Slots that each feed a tool of their own: the start matches every color itself.
+        return trays_that_feed(wanted, trays, material=material, held_to_color=held_to_color)
     if mapping is None and (tool_name in _FED_IN_FILE_ORDER or use is True):
         if len(wanted) == 1:
             mapping = [trays[0].tray_id if trays and use is None else 0]
@@ -3161,6 +3164,8 @@ def _slice_facts(
         filaments: list[tuple[Any, Any, Any]] = []
         for i in range(max(len(wanted), len(fed))):
             want = wanted[i] if i < len(wanted) else None
+            if want is not None and not want.used and len(wanted) >= 2:
+                continue
             tray = fed[i] if i < len(fed) else None
             material = want.material if want is not None else None
             if tray is None:
@@ -3168,7 +3173,7 @@ def _slice_facts(
                 continue
             if tray.material != UNREAD_MATERIAL:
                 material = tray.material
-            filaments.append((tray.hex6, material, tray.where))
+            filaments.append((None if tray.unlabeled else tray.hex6, material, tray.where))
         missing = [
             (wanted[i].hex6 if by_color else None, wanted[i].material) for i in unheld
             if i < len(wanted) and ((by_color and wanted[i].hex6) or wanted[i].material)
@@ -3389,7 +3394,8 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
         print_signoff.verified_resume, file_value, arguments, printer_name=arguments.get("printer_name"),
     ):
         return None  # already running, already approved
-    note_window_outcome(None)  # nothing from an earlier call rides this result
+    _held_slots.set(None)  # nothing from an earlier call rides this result
+    note_window_outcome(None)
     note_alerted_devices(None)
     printer_name = arguments.get("printer_name")
     # The one machine this print is aimed at — the name a window is
@@ -3425,6 +3431,13 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     if looked and await _look_before_asking(tool_name, file_value, printer_name, aimed, ctx):
         return None
     await _learn_the_local_copy(file_value, arguments)
+    # A print its loaded slots already hold is not asked about: the call
+    # answers with what is missing, or with the question only the person can answer.
+    if tool_name in _PRINTS_A_FILE or tool_name in _SLICES_A_MODEL:
+        held = await asyncio.to_thread(_slots_that_hold, tool_name, file_value, arguments)
+        if held is not None:
+            _held_slots.set(held)
+            return None
     await _offer_to_finish_the_file(tool_name, file_value, arguments)
     # A recovery onto the part still on the plate is asked about every time:
     # a part can lift off the bed as it cools, so no standing window answers
@@ -5445,6 +5458,9 @@ def _no_yes_error(tool_name: str, file_name: str, preview_token: str | None, aim
     show them while their yes is asked for at the screen or the account."""
     from kiln import print_signoff
 
+    # Nobody was asked for a yes to a print its loaded slots already hold.
+    if (held := _held_slots.get()) is not None:
+        return _tool_slots_refusal(held, file_name, None if aimed == "default" else aimed)
     if block := _changed_part_error(tool_name, file_name):
         return block
     if preview_token:
@@ -9017,6 +9033,9 @@ _LITE_PRINTER_KEYS = (
     # ...and what clears it, as its own key.  A poller with one line of room
     # renders what happened; a surface with more renders both.
     "fault_remedy",
+    # Set when the printer's code names a pause and not a fault, so a poller
+    # says "paused" and never offers to clear anything.
+    "pause_kind",
     # Every code the firmware is reporting, spelled as the printer's own
     # screen spells it, with the vendor's sentence where one is published.
     # `print_error_code` above is only the latched one; a Bambu publishes
@@ -9042,7 +9061,9 @@ _LITE_PRINTER_KEYS = (
     # The step the printer itself states it is on, as its own number, and
     # the plan it sent.  Absent when the printer states none.
     "reported_stage",
-    # Why the tool temperatures are the printer's overall nozzle figure.
+    # Whether the printer is changing tools, and why the tool temperatures
+    # are not plainly the tool in use.
+    "changing_tool",
     "tool_temp_note",
 )
 
@@ -9494,8 +9515,17 @@ def _generate_print_comment(
     bed_actual: float | None,
     bed_target: float | None,
     print_error: int | None,
+    pause: str | None = None,
+    changing_tool: bool = False,
 ) -> str:
-    """Generate an auto-observation comment about print health."""
+    """Generate an auto-observation comment about print health.
+
+    *pause* is the sentence for a pause the printer's own code names, which
+    is said in place of an error.  *changing_tool* is whether the printer is
+    changing tools, when the nozzle's distance from its setting says nothing.
+    """
+    if pause:
+        return pause
     if print_error and print_error > 0:
         # The form the printer's own screen and Bambu's HMS pages use, so
         # the number in the report is one a user can actually look up; the
@@ -9518,7 +9548,9 @@ def _generate_print_comment(
     comments: list[str] = []
 
     # Temperature deviations
-    if tool_actual is not None and tool_target is not None and tool_target > 0:
+    if changing_tool:
+        comments.append("Changing tools.")
+    elif tool_actual is not None and tool_target is not None and tool_target > 0:
         diff = abs(tool_actual - tool_target)
         if diff > 10:
             if tool_actual < tool_target:
@@ -9735,7 +9767,7 @@ def monitor_print(
         nozzle_str = (
             f"{tool_actual:.0f}°C → {tool_target:.0f}°C target"
             if tool_actual is not None and tool_target is not None
-            else _no_reading
+            else (sd.get("tool_temp_note") or _no_reading)
         )
         bed_str = (
             f"{bed_actual:.0f}°C → {bed_target:.0f}°C target"
@@ -9748,17 +9780,27 @@ def monitor_print(
             speed_str = "N/A"
         from kiln.printers.base import format_error_code as _fmt_err
 
-        _pretty_err = _fmt_err(print_error)
+        # A pause the printer's own code names is said on its own line; the
+        # error line then carries only what else the printer reports.
+        _pause_said = ""
+        _faults_said = sd.get("faults")
+        from kiln.printers.bambu_pauses import pause_kind_of, pause_named_by
+
+        if pause_kind_of(sd):
+            _pause_said = " ".join(t for t in (sd.get("fault_note"), sd.get("fault_remedy")) if t)
+            _faults_said = [f for f in _faults_said or [] if pause_named_by(f.get("code")) is None]
+        _shown_error = 0 if _pause_said else print_error
+        _pretty_err = _fmt_err(_shown_error)
         error_str = (
-            f"Code {_pretty_err} (raw {print_error})"
+            f"Code {_pretty_err} (raw {_shown_error})"
             if _pretty_err
-            else ("None" if not print_error else f"Code {print_error}")
+            else ("None" if not _shown_error else f"Code {_shown_error}")
         )
         # A code on its own is a number to go and search for.  The adapter
         # has already looked it up; carrying its reading here is what makes
         # the line answerable without leaving the report.
         _fault_note = sd.get("fault_note")
-        if _fault_note:
+        if _fault_note and not _pause_said:
             error_str = f"{error_str} — {_fault_note}"
         # What the printer's own screen is showing for it, in the vendor's
         # words where the vendor has any, and every further code the report
@@ -9766,7 +9808,7 @@ def monitor_print(
         # that screen; the line should match what they see.
         from kiln.printers.base import describe_screen_faults as _screen_faults
 
-        _screen_lines = _screen_faults(sd.get("faults"))
+        _screen_lines = _screen_faults(_faults_said)
         if _screen_lines:
             error_str = f"{error_str} — Screen: " + "; ".join(_screen_lines)
 
@@ -9826,7 +9868,10 @@ def monitor_print(
         _motion_note = progress_stall_note(adapter, state, job)
         if _motion_note:
             _stale_warning = f"{_stale_warning} {_motion_note}".strip()
-        if elapsed_s is not None and state_str == "printing":
+        # A printer whose own print clock has not begun is starting up, not lagging.
+        if not elapsed_s:
+            _MONITOR_ELAPSED_HISTORY.pop(_resolved_printer, None)
+        elif state_str == "printing":
             _prev, _prev_ts = _MONITOR_ELAPSED_HISTORY.get(
                 _resolved_printer, (None, None)
             )
@@ -9945,6 +9990,8 @@ def monitor_print(
             bed_actual=bed_actual,
             bed_target=bed_target,
             print_error=print_error,
+            pause=_pause_said or None,
+            changing_tool=bool(sd.get("changing_tool")),
         )
         if _stale_warning:
             comment = f"{_stale_warning} {comment}"
@@ -11134,6 +11181,7 @@ def _resolve_use_ams(
     sliced: bool = True,
     noun: str = "part",
     reslice: bool = True,
+    plate_number: int | None = None,
 ) -> dict[str, Any]:
     """The spool decision every print door makes (:func:`_resolve_spools`),
     held when the file's look is made only of color and this print would
@@ -11143,6 +11191,7 @@ def _resolve_use_ams(
     decision = _resolve_spools(
         use_ams, ams_mapping, adapter, material,
         file_path=file_path, wanted=wanted, goal=goal, sliced=sliced, noun=noun, reslice=reslice,
+        plate_number=plate_number,
     )
     # An explicit false is the person's word to print in one feed: a file of
     # several colors sliced into fewer prints as it was sliced.
@@ -11247,6 +11296,110 @@ def _color_only_hold(
         return decision
 
 
+def _tool_slots_decision(
+    wanted: list[Any], ams_info: dict[str, Any], ams_mapping: list[int] | None,
+    *, file_path: str | None, sliced: bool, material: str | None, plate_number: int | None, in_order: bool,
+) -> dict[str, Any]:
+    """The spool decision for a print in several filaments on a printer whose
+    slots each feed a tool of their own (:func:`kiln.several_filaments.decide`):
+    the slot of each filament, or the sentence and choices that hold it.
+    *in_order* says *wanted* is in the filament order the print will use;
+    without it no choice carries a whole list of slots."""
+    from kiln import several_filaments
+    from kiln.ams_routing import Filament as _Filament
+
+    name = os.path.basename(str(file_path)) if file_path else "this print"
+    job = several_filaments.job_of_file(file_path, plate_number) if sliced else None
+    if job is None and not sliced and not in_order:
+        job = several_filaments.job_of_model(file_path, material)
+        in_order = job is not None
+    if job is None:
+        job = several_filaments.job_of_wanted([
+            _Filament(f.hex6, f.material or (material or None), used=f.used) for f in wanted
+        ])
+    decision = several_filaments.decide(job, ams_info, mapping=ams_mapping, name=name)
+    if not in_order:
+        decision.options = [{k: v for k, v in o.items() if k != "mapping"} | (
+            {"action": "name_slot"} if o.get("action") == "print_from_slot" else {}
+        ) for o in decision.options]
+    out: dict[str, Any] = {"use_ams": True, "ams_mapping": decision.mapping, "warnings": list(decision.notes)}
+    if decision.plan is not None:
+        out["plan"] = decision.plan.to_dict()
+    if decision.refused:
+        logger.info("start held: %s", decision.message)
+        return {**out, "ams_mapping": None, "warnings": [decision.message], "selection": None, "blocked": True,
+                "code": decision.code, "options": decision.options or [{"action": "load_spool", "slot": None}]}
+    first = next((t for t in decision.mapping or [] if t != -1), None)
+    from kiln.ams_routing import loaded_trays as _loaded_trays
+
+    held = next((t for t in _loaded_trays(ams_info) if t.tray_id == first), None)
+    out["selection"] = _ams_selection_record(first, held.material if held else "", ams_info)
+    out["spools"] = list(decision.spools)
+    return out
+
+
+#: The spool decision that already holds the print this call is for, found
+#: before anyone was asked about it.
+_held_slots: ContextVar[dict[str, Any] | None] = ContextVar("kiln_held_slots", default=None)
+
+
+def _slots_that_hold(tool_name: str, file_value: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+    """:func:`_tool_slots_first` for a start tool's own arguments.  Never raises."""
+    try:
+        use, mapping = _asked_feeds(arguments)
+        plate, material = arguments.get("plate_number"), arguments.get("material")
+        named = {k: arguments[k] for k in ("printer_name", "printer_id", "material") if arguments.get(k)}
+        model = tool_name in _SLICES_A_MODEL
+        held = _tool_slots_first(
+            _resolve_adapter(arguments.get("printer_name")), _local_copy_of(file_value),
+            material=material if isinstance(material, str) else None, sliced=not model,
+            use_ams=use, ams_mapping=mapping, plate_number=plate if isinstance(plate, int) else None,
+        )
+        if held is not None and model:
+            held["call"] = {"tool": "run_reslice_and_print", "arguments": {"model_path": file_value, **named}}
+        return held
+    except Exception:  # noqa: BLE001 -- the start itself judges the print again
+        logger.debug("filament slots not judged before asking", exc_info=True)
+        return None
+
+
+def _tool_slots_refusal(decision: dict[str, Any], file_name: str, printer_name: str | None) -> dict[str, Any]:
+    """The answer for a print its loaded slots hold, each choice carrying the call that takes it."""
+    call = decision.get("call") or {"tool": "start_print", "arguments": {
+        "file_name": file_name, **({"printer_name": printer_name} if printer_name else {}),
+    }}
+    return _spool_refusal(
+        decision, prefix="",
+        print_from=lambda o: {**call, "arguments": {**call["arguments"], "ams_mapping": _mapping_of(o)}},
+    )
+
+
+def _tool_slots_first(
+    adapter: Any, file_path: str | None, *, material: str | None = None, plate_number: int | None = None,
+    sliced: bool = True,
+    use_ams: str | bool | None = "auto", ams_mapping: list[int] | None = None,
+) -> dict[str, Any] | None:
+    """The spool decision for the sliced file at *file_path* (or, with
+    *sliced* false, the model it will be sliced from), asked before the file is sent, on a printer whose slots each feed a tool of their own;
+    ``None`` on any other printer, or when nothing holds the print."""
+    try:
+        from kiln.several_filaments import has_tool_slots
+
+        if not hasattr(adapter, "get_ams_status") or not has_tool_slots(adapter.get_ams_status()):
+            return None
+        wanted_auto = use_ams is None or use_ams is True or str(use_ams).lower().strip() in ("auto", "", "true", "1", "yes")
+        if not wanted_auto:
+            return None
+        decision = _resolve_use_ams(
+            "auto", ams_mapping, adapter, material=material, file_path=file_path, plate_number=plate_number,
+            sliced=sliced,
+        )
+    except Exception:  # noqa: BLE001 -- the start step judges the print again before anything prints
+        logger.debug("filament slots not judged before sending", exc_info=True)
+        return None
+    return decision if decision.get("blocked") else None
+
+
 def _resolve_spools(
     use_ams: str | bool,
     ams_mapping: list[int] | None,
@@ -11259,6 +11412,7 @@ def _resolve_spools(
     sliced: bool = True,
     noun: str = "part",
     reslice: bool = True,
+    plate_number: int | None = None,
 ) -> dict[str, Any]:
     """Resolve tri-state use_ams into a concrete routing decision.
 
@@ -11286,6 +11440,7 @@ def _resolve_spools(
         re-slice offer).
     :param noun: What one filament of a multi-filament job is called.
     :param reslice: Whether the door can take a re-slice for another plastic.
+    :param plate_number: The plate of a sliced 3MF that prints, when the door names one.
     :returns: Dict with ``use_ams`` (bool), optional ``ams_mapping`` (list),
         optional ``warnings`` (list of human-readable strings), and — when
         the file's filaments were known — ``plan`` (see
@@ -11446,8 +11601,9 @@ def _resolve_spools(
     # Color-aware routing: when the file says which filaments it wants,
     # match each to the loaded tray that is actually that color.  The
     # legacy single-tray pick below is the N=1 case with no color to go on.
+    named_here = wanted is not None
     if wanted is None and file_path:
-        wanted = read_file_filaments(file_path).filaments
+        wanted = read_file_filaments(file_path, plate_number=plate_number).filaments
     # The color the part was ASKED for (kiln.declared_color, the note the
     # make left and the slicer carried).  A one-filament file then wants that
     # color -- not the slicer's default white -- and a miss is a HOLD, not a
@@ -11458,6 +11614,11 @@ def _resolve_spools(
 
         kept_material = wanted[0].material if wanted else None
         wanted = [_Filament(hex6=asked.hex6.lstrip("#"), material=kept_material or (material or None))]
+    if len(wanted or []) >= 2 and any(t.own_tool for t in trays):
+        return _tool_slots_decision(
+            list(wanted), ams_info, ams_mapping, file_path=file_path, sliced=sliced, material=material,
+            plate_number=plate_number, in_order=sliced or named_here,
+        )
     if wanted and any(getattr(f, "hex6", None) for f in wanted):
         plan = plan_ams_mapping(list(wanted), trays)
         if plan.ok:
@@ -12091,6 +12252,7 @@ def start_print(
         # colors it wants, so the mapping is by color, not by slot number.
         _ams_decision = _resolve_use_ams(
             use_ams, ams_mapping, adapter, file_path=_local_copy_of(file_name),
+            plate_number=plate_number if plate_number != 1 else None,
             goal={"version_id": version_id} if isinstance(version_id, str) and version_id.strip() else None,
         )
         if _ams_decision.get("blocked"):

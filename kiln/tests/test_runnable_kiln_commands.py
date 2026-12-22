@@ -65,6 +65,18 @@ print(json.dumps(out))
 
 #: (file under kiln/src/kiln, "kiln <command>") -> (how many, why it stays literal).
 ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
+    ("server.py", "kiln generate-and-print"): (
+        1,
+        "_FED_IN_FILE_ORDER names the start doors as the approval records them; a key, never shown or typed",
+    ),
+    ("server.py", "kiln print"): (
+        1,
+        "_FED_IN_FILE_ORDER names the start doors as the approval records them; a key, never shown or typed",
+    ),
+    ("server.py", "kiln slice"): (
+        1,
+        "_FED_IN_FILE_ORDER names the start doors as the approval records them; a key, never shown or typed",
+    ),
     ("filament_change.py", "kiln filament"): (
         1,
         "_MARK is the comment line Kiln writes into a print's G-code to open a filament change, "

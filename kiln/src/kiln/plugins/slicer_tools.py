@@ -4488,6 +4488,15 @@ class _SlicerToolsPlugin:
                     "slice_and_print", input_path, preview_token, printer_name=printer_name,
                 ):
                     return block
+                # A print its loaded slots cannot feed is not sent either.
+                if (held := _srv._tool_slots_first(adapter, upload_path, material=material)) is not None:
+                    return _recorded.say(_srv._spool_refusal(
+                        held, prefix="",
+                        print_from=lambda o: {"tool": "run_reslice_and_print", "arguments": {
+                            "model_path": _multicolor_source, **({"material": material} if material else {}),
+                            "ams_mapping": o["mapping"], **({"printer_name": printer_name} if printer_name else {}),
+                        }} if o.get("mapping") else None,
+                    ), made_of)
                 upload = adapter.upload_file(upload_path)
                 file_name = upload.file_name or os.path.basename(upload_path)
 

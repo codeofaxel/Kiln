@@ -48,7 +48,8 @@ Yellow flags (logged and passed to ``on_anomaly``, no e-stop):
 * Chamber fan stalled (speed reported as 0 while printing)
 * The print has stopped moving -- judged by
   :mod:`kiln.printers.progress_motion`, the one stall detector every
-  surface reads (held quiet while the printer's own countdown still moves)
+  surface reads (held quiet while the printer works through its own start-up
+  steps, warms a heater or counts its own time down)
 
 A stall is not a red flag: it is reported to a person, and only the
 machine's own faults and its temperatures stop a print.
@@ -94,6 +95,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiln import plain_words as _plain_words
 from kiln.auto_record_hook import cancel_intent_pending, note_cancel_requested
+from kiln.printers.bambu_pauses import pause_kind_of
 
 if TYPE_CHECKING:
     from kiln.printers.job_identity import JobIdentity
@@ -899,7 +901,7 @@ class PrintWatchdog:
         # is cancelling -- and the fault is for the person it stopped for.
         print_error = _getattr(state, "print_error")
         code = _as_code(print_error)
-        if code and _confirmed_state_word(state) == "printing":
+        if code and _confirmed_state_word(state) == "printing" and pause_kind_of(state) is None:
             streak = self._error_streak
             if streak is None or streak[0] != code:
                 self._error_streak = (code, now)
@@ -1039,9 +1041,9 @@ class PrintWatchdog:
         # --- Stopped moving ------------------------------------------
         # The shared detector's verdict; this watchdog keeps no progress
         # ledger of its own.  Reported once per stall episode: the
-        # ``_yellow_seen`` mark is dropped the moment a primary axis moves,
+        # ``_yellow_seen`` mark is dropped the moment the printer shows work,
         # so a second stall on the same print is reported again.
-        from kiln.printers.progress_motion import Motion, observe_progress
+        from kiln.printers.progress_motion import observe_progress, sample_from
 
         verdict = observe_progress(self._adapter, state, job, now=now)
         if verdict.stalled:
@@ -1058,7 +1060,7 @@ class PrintWatchdog:
                     },
                 )
             )
-        elif verdict.motion is Motion.MOVING:
+        elif verdict.working:
             self._yellow_seen.discard("stalled")
 
         # --- WiFi signal ----------------------------------------------
@@ -1078,10 +1080,11 @@ class PrintWatchdog:
 
         # --- Chamber fan stalled -------------------------------------
         # Only flag if the printer is printing — a 0-speed chamber fan on
-        # an idle printer is normal.  A printer with no chamber fan reports
+        # an idle printer is normal, and so is one the start-up has not
+        # switched on yet.  A printer with no chamber fan reports
         # no reading here (the adapter drops the field), so it is never
         # flagged for one.
-        if _is_printing(state):
+        if _is_printing(state) and not sample_from(state, job).before_first_layer:
             chamber_fan = _getattr(state, "chamber_fan_speed")
             if chamber_fan is not None and int(chamber_fan) == 0:
                 flags.append(

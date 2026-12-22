@@ -2508,6 +2508,11 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
             palette_colors,
         )
         evidence["filament_slots_needed"] = min(slots, _MAX_FILAMENT_SLOTS)
+        # The filaments the parts and the painting print in, counted once each.
+        used = extruders | {state for state in paint_states if state > 0}
+        if len(used) >= 2:
+            evidence["filaments_used"] = len(used)
+            evidence["filament_numbers"] = sorted(used)
         return evidence
     except Exception:  # noqa: BLE001 — advisory only, never break slicing
         return None

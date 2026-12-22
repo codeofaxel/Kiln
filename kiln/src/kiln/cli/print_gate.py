@@ -136,14 +136,17 @@ def _live_link_on_record(file_path: str) -> str | None:
 
 def show_at_terminal(
     file_path: str, *, issue: bool = True, printer_name: str | None = None, plate_number: int = 1,
+    start: Any = None,
 ) -> Shown:
     """Show the person at this terminal the part *file_path* prints, the way
     Kiln shows everything: the browser link to Kiln's 3D stage when one can be
     issued, and pictures in the stage's own look.  Settled BEFORE the
     question: which of them counts as a look at this part, with the preview
     token for it (*issue*), or that it is described.  An archive of several
-    plates is shown as plate *plate_number*, the one that prints.  Never
-    raises."""
+    plates is shown as plate *plate_number*, the one that prints.  *start*
+    (:class:`kiln.shown_color.Start`) is the start the look is for: the part,
+    or the model it will be sliced from, is drawn in the spool that start
+    prints it from.  Never raises."""
     name = os.path.basename(file_path or "") or (file_path or "this file")
     described = (
         f"No preview could be rendered for {name} — Kiln is describing this "
@@ -164,11 +167,11 @@ def show_at_terminal(
     try:
         several = is_print and file_path.lower().endswith(".3mf") and _holds_plates(file_path) > 1
         plate = plate_gcode(file_path, plate_number, work) if several else None
-        shown_in = for_print(file_path, printer_name, plate=plate) if is_print else None
+        shown_in = for_print(file_path, printer_name, plate=plate, start=start) if is_print or start else None
         try:
             result = visualize_model(
                 file_path, share_link=False, shown_in=shown_in, patient=True, plate_number=plate_number,
-                **({"angles": list(_PRINT_FILE_ANGLES)} if shown_in is not None else {}),
+                **({"angles": list(_PRINT_FILE_ANGLES)} if is_print else {}),
             )
         except Exception as exc:  # noqa: BLE001 -- described, not shown
             logger.debug("preview render failed for %s: %s", file_path, exc)
@@ -373,7 +376,13 @@ def confirm_print_at_terminal(
             )
             token = None
     if not token:
-        shown = show_at_terminal(file_path, printer_name=printer_name)
+        from kiln.shown_color import Start
+
+        named = (spools or {}).get("plate_number")
+        shown = show_at_terminal(
+            file_path, printer_name=printer_name, start=Start(tool, dict(spools or {})),
+            plate_number=named if isinstance(named, int) and named >= 1 else 1,
+        )
         for line in shown.lines:
             if line:
                 click.echo(line)

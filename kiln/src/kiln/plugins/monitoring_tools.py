@@ -36,7 +36,9 @@ from kiln.tool_results import unwrap_tool_result
 _logger = logging.getLogger(__name__)
 
 # Raised when Kiln is asked to command a machine it is not driving.
+from kiln.printers.bambu_pauses import pause_kind_of  # noqa: E402
 from kiln.printers.base import PrinterEngagementError  # noqa: E402
+from kiln.printers.progress_motion import COUNTERS_STILL_SECONDS, ProgressClock, sample_from  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Timelapse frame store — ~/.kiln/timelapses/<watch_id>/
@@ -362,8 +364,35 @@ class _PrintWatcher:
             _logger.debug("watch: ending question not attached", exc_info=True)
         return result
 
+    #: Endings of the PRINT, or on their way to one: nothing is left to watch.
+    _PRINT_IS_OVER = frozenset({"completed", "cancelled", "auto_cancelled", "cancelling", "unknown"})
+
+    def _nobody_watching(self, result: dict) -> str | None:
+        """What a watch that ends before its print does has to say: that it
+        has ended, what else in Kiln is still watching, and how to watch
+        again.  ``None`` when the print itself is over."""
+        outcome = result.get("outcome")
+        if outcome in self._PRINT_IS_OVER or (outcome == "failed" and not result.get("out_of_contact")):
+            return None
+        try:
+            from kiln.watch_state import still_watching
+
+            others = still_watching(self._printer_name, adapter=self._adapter, besides=self)
+        except Exception:  # noqa: BLE001 — a reader that fails claims no watcher
+            _logger.debug("watch: other watchers not read", exc_info=True)
+            others = []
+        again = "Call `watch_print` to start watching again."
+        if others:
+            return f"This watch has ended; Kiln still has {' and '.join(others)} on this printer. {again}"
+        return f"This watch has ended, so nobody is watching this print now. {again}"
+
     def _finish(self, result: dict) -> None:
         """Store the final result and publish a completion event."""
+        ended = self._nobody_watching(result)
+        if ended is not None:
+            result["watch_ended"] = ended
+            result["message"] = f"{result['message']} {ended}" if result.get("message") else ended
+            _logger.info("[watch %s] %s: %s", self._watch_id, result.get("outcome"), ended)
         with self._lock:
             self._result = result
             self._outcome = result.get("outcome", "unknown")
@@ -376,6 +405,7 @@ class _PrintWatcher:
                         "printer_name": self._printer_name,
                         "outcome": result.get("outcome"),
                         "elapsed_seconds": result.get("elapsed_seconds"),
+                        **({"message": result["message"]} if ended is not None else {}),
                     },
                     source="watch_print",
                 )
@@ -428,9 +458,8 @@ class _PrintWatcher:
         can_snap = adapter_has_camera(adapter)
         last_snapshot_time = 0.0
 
-        # Stall detection state
-        _last_completion: float | None = None
-        _last_progress_time: float = time.time()
+        # How long the print has shown no work, by the rule every stall check shares.
+        clock = ProgressClock()
 
         try:
             while not self._stop_event.is_set():
@@ -518,47 +547,50 @@ class _PrintWatcher:
                     self._finish(result)
                     return
 
-                # Stall detection — check if completion has changed
-                if job.completion is not None:
-                    if _last_completion is None or abs(job.completion - _last_completion) > 0.1:
-                        _last_completion = job.completion
-                        _last_progress_time = time.time()
-                    elif self._stall_timeout > 0 and (time.time() - _last_progress_time) > self._stall_timeout:
-                        stall_duration = round(time.time() - _last_progress_time, 1)
-                        if self._event_bus is not None:
-                            try:
-                                self._event_bus.publish(
-                                    EventType.VISION_ALERT,
-                                    {
-                                        "printer_name": self._printer_name,
-                                        "alert_type": "stall",
-                                        "completion": job.completion,
-                                        "stall_duration_seconds": stall_duration,
-                                        "elapsed_seconds": round(elapsed, 1),
-                                    },
-                                    source="watch_print",
-                                )
-                            except Exception as exc:
-                                _logger.debug("Failed to publish stall vision alert: %s", exc)
-                        result = {
-                            "success": True,
-                            "watch_id": self._watch_id,
-                            "outcome": "stalled",
-                            "elapsed_seconds": round(elapsed, 1),
-                            "stall_duration_seconds": stall_duration,
-                            "stalled_at_completion": job.completion,
-                            "progress_log": list(self._progress_log[-20:]),
-                            "snapshots": list(self._snapshots),
-                            "snapshot_failures": self._snapshot_failures,
-                            "final_state": state.to_dict(),
-                            "message": (
-                                f"Print appears stalled at {job.completion:.1f}% "
-                                f"for {stall_duration:.0f} seconds. "
-                                "Consider checking the printer or cancelling the print."
-                            ),
-                        }
-                        self._finish(result)
-                        return
+                # Stall detection
+                sample = sample_from(state, job)
+                verdict = clock.judge(sample, window=self._stall_timeout)
+                quiet_for = verdict.quiet_for_seconds
+                before_first_layer = sample.before_first_layer
+                if verdict.stalled:
+                    stall_duration = round(verdict.frozen_for_seconds or 0.0, 1)
+                    message = (
+                        f"The printer has shown no progress for {stall_duration / 60:.0f} minutes: "
+                        f"still {verdict.stuck_at()}. That can be a print that has stopped, or a long step "
+                        "the printer doesn't describe, so look at the printer and its own screen."
+                    )
+                    if verdict.status in ("stale", "unknown"):
+                        message += " Kiln has also had no fresh report from it."
+                    if self._event_bus is not None:
+                        try:
+                            self._event_bus.publish(
+                                EventType.VISION_ALERT,
+                                {
+                                    "printer_name": self._printer_name,
+                                    "alert_type": "stall",
+                                    "completion": job.completion,
+                                    "stall_duration_seconds": stall_duration,
+                                    "elapsed_seconds": round(elapsed, 1),
+                                    "message": message,
+                                },
+                                source="watch_print",
+                            )
+                        except Exception as exc:
+                            _logger.debug("Failed to publish stall vision alert: %s", exc)
+                    self._finish({
+                        "success": True,
+                        "watch_id": self._watch_id,
+                        "outcome": "stalled",
+                        "elapsed_seconds": round(elapsed, 1),
+                        "stall_duration_seconds": stall_duration,
+                        "stalled_at_completion": job.completion,
+                        "progress_log": list(self._progress_log[-20:]),
+                        "snapshots": list(self._snapshots),
+                        "snapshot_failures": self._snapshot_failures,
+                        "final_state": state.to_dict(),
+                        "message": message,
+                    })
+                    return
 
                 # Check terminal states
                 if state.confirmed_state == PrinterStatus.IDLE and elapsed > 30:
@@ -624,6 +656,7 @@ class _PrintWatcher:
                         "snapshot_failures": self._snapshot_failures,
                         "final_state": state.to_dict(),
                         "error": f"Printer entered {state.state.value} state",
+                        **({} if state.confirmed_state == PrinterStatus.ERROR else {"out_of_contact": True}),
                     }
                     self._finish(result)
                     return
@@ -638,7 +671,10 @@ class _PrintWatcher:
                         "snapshots": list(self._snapshots),
                         "snapshot_failures": self._snapshot_failures,
                         "final_state": state.to_dict(),
-                        "message": ("Print is paused. Call `resume_print` to continue, or `cancel_print` to abort."),
+                        "message": (
+                            f"{state.fault_note} {state.fault_remedy}" if pause_kind_of(state)
+                            else "Print is paused. Call `resume_print` to continue, or `cancel_print` to abort."
+                        ),
                     }
                     if hardware and hardware["stage"] == "now":
                         # Stopped for hardware: what goes in, never an
@@ -703,10 +739,9 @@ class _PrintWatcher:
                             telemetry_mismatch = False
                             if (
                                 camera_changed
-                                and _last_completion is not None
                                 and job.completion is not None
-                                and abs(job.completion - _last_completion) < 0.1
-                                and (time.time() - _last_progress_time) > self._poll_interval * 3
+                                and not before_first_layer
+                                and quiet_for > max(COUNTERS_STILL_SECONDS, self._poll_interval * 3)
                             ):
                                 telemetry_mismatch = True
                                 _logger.warning(
@@ -715,7 +750,7 @@ class _PrintWatcher:
                                     "for %.0fs. Telemetry may be unreliable.",
                                     self._watch_id,
                                     job.completion,
-                                    time.time() - _last_progress_time,
+                                    quiet_for,
                                 )
 
                             snap = {
@@ -820,9 +855,11 @@ class _PrintWatcher:
                                             "consecutive_static_frames": (
                                                 self._consecutive_static_frames
                                             ),
-                                            "time_since_last_progress_seconds": round(
-                                                time.time() - _last_progress_time, 1
-                                            ),
+                                            "time_since_last_progress_seconds": round(quiet_for, 1),
+                                            # Nothing has been printed yet, so
+                                            # a moving picture beside a still
+                                            # counter is the start-up.
+                                            "before_first_layer": before_first_layer,
                                         },
                                         source="vision",
                                     )
@@ -853,8 +890,7 @@ class _PrintWatcher:
                         "message": (
                             f"Captured {snap_count} snapshots. "
                             "Review them for print quality issues. "
-                            "Call `pause_print` or `cancel_print` if problems are detected, "
-                            "then call `watch_print` again to continue monitoring."
+                            "Call `pause_print` or `cancel_print` if problems are detected."
                         ),
                     }
                     self._finish(result)
@@ -1189,11 +1225,15 @@ class _MonitoringToolsPlugin:
             1. **Print terminal state** -- completed, failed, cancelled, or offline.
             2. **Snapshot batch ready** -- *max_snapshots* images collected.
             3. **Timeout** -- the print has not finished within *timeout* seconds.
-            4. **cancel_at_percent** -- if set (> 0), auto-cancels when completion
+            4. **Stalled** -- nothing about the print has changed for
+               *stall_timeout* seconds: no layer, percent, countdown or step,
+               and no heater on its way.  A printer working through its own
+               start-up steps is not stalled.
+            5. **cancel_at_percent** -- if set (> 0), auto-cancels when completion
                reaches or exceeds this percentage.  Use this for test prints,
                calibration runs, or any case where you want to stop at a specific
                progress point without writing a polling script.
-            5. **Hardware stop** -- the print carries a hardware plan (pauses
+            6. **Hardware stop** -- the print carries a hardware plan (pauses
                written in for nuts, magnets or bearings) and a stop is a few
                minutes away, the printer has stopped for the parts, or it went
                past a stop without stopping: ``outcome: "hardware_stop"`` with a
@@ -1201,11 +1241,14 @@ class _MonitoringToolsPlugin:
                stop itself, resume only on their word that every piece is in
                (``resume_print(hardware_confirmed=true)``).  Then watch again.
 
+            A watch that ends before the print does says so in ``watch_ended``:
+            what else is still watching, or that nobody is, and how to watch
+            again.  Tell the person, or start the watch again.
+
             **Camera ground-truth**: each captured snapshot is hashed and compared to
             the previous frame.  If the camera shows the print bed changing but
-            telemetry reports zero progress, the snapshot is flagged with
-            ``telemetry_mismatch: true`` so agents can detect broken monitoring
-            scripts and fall back to visual inspection.
+            nothing about the print has counted on for five minutes, the snapshot
+            is flagged with ``telemetry_mismatch: true``: look at the picture.
 
             Args:
                 printer_name: Target printer.  Omit for the default printer.
@@ -1213,8 +1256,10 @@ class _MonitoringToolsPlugin:
                 max_snapshots: Return after this many snapshots (default 5).
                 timeout: Maximum seconds to monitor (default 7200 = 2 hours).
                 poll_interval: Seconds between state polls (default 15).
-                stall_timeout: Seconds of zero progress before declaring stall
-                    (default 600 = 10 min).  Set to 0 to disable stall detection.
+                stall_timeout: Seconds without any sign of work before the
+                    watch ends as stalled (default 600 = 10 min).  One step of
+                    the printer's own start-up is given 30 minutes.  Set to 0
+                    to disable stall detection.
                 save_to_disk: Save snapshots as JPEG files to
                     ``~/.kiln/timelapses/<watch_id>/`` and persist metadata to the
                     database.  Use ``list_snapshots`` to query saved frames after

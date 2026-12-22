@@ -150,7 +150,8 @@ def test_a_project_that_lists_four_filaments_and_prints_one_is_one_color(tmp_pat
     )
     trays = [dict(_ORANGE, slot=i, tray_color=c + "FF") for i, c in enumerate(("FF0000", "00FF00", "0000FF", "FFFFFF"))]
     _loaded(monkeypatch, trays)
-    shown = shown_color.for_print(str(gcode), "p3c")
+    each_its_own = shown_color.Start("kiln print", {"use_ams": True, "ams_mapping": "[0,1,2,3]"})
+    shown = shown_color.for_print(str(gcode), "p3c", start=each_its_own)
     assert shown.one and shown.color == "#00FF00"
     assert shown.said == "shown in the green PLA loaded in slot A2"
 

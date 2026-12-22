@@ -377,10 +377,10 @@ def _first_layer_state(printer_name: str) -> dict[str, Any]:
 
 
 def _health_state(printer_name: str) -> dict[str, Any]:
-    from kiln.print_health_monitor import MonitorStatus, get_print_health_monitor
+    from kiln.print_health_monitor import get_print_health_monitor
 
     monitor = get_print_health_monitor()
-    sessions = monitor.list_sessions(printer_name=printer_name, status=MonitorStatus.MONITORING)
+    sessions = monitor.list_sessions(printer_name=printer_name, watching=True)
     if not sessions:
         return {"active": False}
     policy = sessions[-1].policy
@@ -416,6 +416,53 @@ def _watch_state(printer_name: str) -> dict[str, Any]:
         ) or None,
         "stall_seconds": min(int(getattr(w, "_stall_timeout", 0) or 0) for w in live) or None,
     }
+
+
+def still_watching(printer_name: str, *, adapter: Any = None, besides: Any = None) -> list[str]:
+    """What in this process is watching *printer_name* right now, in words,
+    leaving out the background watch *besides*.
+
+    A printer goes by more than one name (its own, and ``default``), so every
+    name this one answers to is read, and any watchdog holding *adapter*.
+    Only what is seen running is named; a reader that fails names nothing.
+    """
+    from kiln import server as _srv
+
+    names = {printer_name}
+    try:
+        names.add(_srv._resolve_effective_printer_name(printer_name))
+        with _srv._print_watchdogs_lock:
+            names.update(
+                name for name, dog in _srv._print_watchdogs.items()
+                if adapter is not None and getattr(dog, "_adapter", None) is adapter
+            )
+    except Exception:  # noqa: BLE001 — the name as given still gets an answer
+        logger.debug("names for %r not resolved", printer_name, exc_info=True)
+
+    def _another_watch() -> bool:
+        return any(
+            watcher is not besides
+            and getattr(watcher, "_printer_name", None) in names
+            and getattr(watcher, "_result", None) is None
+            and getattr(watcher, "_thread", None) is not None
+            and watcher._thread.is_alive()
+            for watcher in list(getattr(_srv, "_watchers", {}).values())
+        )
+
+    readers = (
+        ("its print watchdog", lambda: any(_watchdog_state(n).get("running") for n in names)),
+        ("a health session", lambda: any(_health_state(n).get("active") for n in names)),
+        ("another background watch", _another_watch),
+        ("its first-layer check", lambda: any(_first_layer_state(n).get("active") for n in names)),
+    )
+    seen = []
+    for words, read in readers:
+        try:
+            if read():
+                seen.append(words)
+        except Exception:  # noqa: BLE001 — what cannot be read is not claimed
+            logger.debug("watch reader failed for %r", printer_name, exc_info=True)
+    return seen
 
 
 def printers_watched_here() -> list[str]:

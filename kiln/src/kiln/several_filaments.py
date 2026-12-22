@@ -1,0 +1,644 @@
+"""Starting a print in several filaments on a printer whose filament slots each
+feed a tool of their own.
+
+One answer for every place such a start is judged: the doors, before a person
+is asked and before anything is sent, and the printer's own start step.  Given
+what the print uses and what the printer reports, :func:`decide` returns the
+slot each filament prints from, or a refusal: one sentence saying what
+happened, what Kiln can print instead and what to do next.
+
+What starts: one plastic in up to five colors, each color in a loaded slot of
+its own, on tools with the one nozzle size and the one plastic such prints have
+come out in (:data:`PLASTIC`, :data:`NOZZLE_MM`).  Anything Kiln cannot read is
+a refusal.  Until the printer has finished one such print it starts only with a
+person there (:func:`unattended_refusal`).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from kiln.ams_routing import (
+    ASK_EQUALLY_CLOSE,
+    ASK_NO_COLOR,
+    ASK_NO_PLASTIC,
+    ASK_SAME_SLOT,
+    AmsPlan,
+    Filament,
+    SlotAsk,
+    Tray,
+    _color_name,
+    _count,
+    _listed,
+    _option,
+    loaded_trays,
+    plan_ams_mapping,
+    plastic_words,
+    same_plastic,
+)
+from kiln.bambu_trays import KIND_AMS_3P, NO_TRAY, PROVEN_AMS_3P_SLOTS, ReadingSlot, reading_slots
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "ASK_CODE",
+    "ATTENDED_CODE",
+    "CODES",
+    "Decision",
+    "Job",
+    "MODELS",
+    "MOST_COLORS",
+    "NOT_YET_CODE",
+    "NOZZLE_MM",
+    "PLASTIC",
+    "SHORT_CODE",
+    "SLOT_CODE",
+    "decide",
+    "finished_one",
+    "has_tool_slots",
+    "job_of_file",
+    "job_of_model",
+    "job_of_wanted",
+    "start_up_words",
+    "unattended_refusal",
+]
+
+#: The printers Kiln starts such a print on.
+MODELS = frozenset({"bambu_p3c"})
+PLASTIC = "PLA"
+NOZZLE_MM = 0.4
+#: The most colors in one print: the slots a start can name.
+MOST_COLORS = len(PROVEN_AMS_3P_SLOTS)
+
+#: A color no slot can be told for: the person names the slot.
+ASK_CODE = "COLOR_SLOT_UNCLEAR"
+#: A slot the print needs that is not ready to print from.
+SLOT_CODE = "COLOR_SLOT_NOT_READY"
+#: A slot that holds less than its color needs.
+SHORT_CODE = "COLOR_SLOT_RUNS_SHORT"
+#: Something about the print Kiln does not start on such a printer yet.
+NOT_YET_CODE = "SEVERAL_FILAMENTS_NOT_YET"
+#: A start nobody asked for, before the printer has finished one such print.
+ATTENDED_CODE = "FIRST_SEVERAL_COLORS_NEEDS_A_PERSON"
+
+CODES = frozenset({ASK_CODE, SLOT_CODE, SHORT_CODE, NOT_YET_CODE, ATTENDED_CODE})
+
+
+@dataclass(frozen=True)
+class Job:
+    """What a print uses, by filament counted from 0."""
+
+    filaments: tuple[Filament, ...]
+    #: The filaments the print lays plastic with.
+    used: frozenset[int]
+    #: Grams per filament, where the file states them.
+    grams: dict[int, float] = field(default_factory=dict)
+    nozzle_mm: float | None = None
+    #: Read from a sliced file; ``False`` for a print not sliced yet.
+    sliced: bool = False
+
+    @property
+    def several(self) -> bool:
+        return len(self.used) >= 2
+
+
+@dataclass
+class Decision:
+    """Where each filament prints from, or why the print does not start."""
+
+    #: One tray id per filament the file lists, ``-1`` for one it does not use.
+    mapping: list[int] | None = None
+    code: str = ""
+    message: str = ""
+    options: list[dict[str, Any]] = field(default_factory=list)
+    plan: AmsPlan | None = None
+    #: ``orange PLA from slot 1``, one per filament used.
+    spools: list[str] = field(default_factory=list)
+    #: What the person is told about a start that goes ahead.
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def refused(self) -> bool:
+        return bool(self.message)
+
+
+def has_tool_slots(reading: Any) -> bool:
+    """Whether a ``get_ams_status`` reading lists slots that each feed a tool of their own."""
+    return any(found.kind == KIND_AMS_3P for found in reading_slots(reading))
+
+
+# ---------------------------------------------------------------------------
+# What the print uses
+# ---------------------------------------------------------------------------
+
+
+def job_of_wanted(wanted: Sequence[Filament]) -> Job:
+    """The print a door names filament by filament, before it is sliced."""
+    return Job(tuple(wanted), frozenset(i for i, f in enumerate(wanted) if f.used))
+
+
+def job_of_model(path: str | None, material: str | None = None) -> Job | None:
+    """What a 3MF not sliced yet will print with, its colors in the filament
+    order the slice gives them; ``None`` for a file that is no such 3MF, or
+    prints in one color."""
+    if not path or not str(path).lower().endswith(".3mf") or not os.path.isfile(path):
+        return None
+    try:
+        from kiln.ams_routing import normalize_hex
+        from kiln.multicolor_3mf import detect_3mf_multicolor, multicolor_filament_colors
+
+        evidence = detect_3mf_multicolor(path) or {}
+        used = {int(n) - 1 for n in evidence.get("filament_numbers") or ()}
+        if len(used) < 2 or min(used) < 0:
+            return None
+        colors = multicolor_filament_colors(evidence, max(max(used) + 1, int(evidence.get("filament_slots_needed") or 0)))
+        return Job(
+            tuple(Filament(normalize_hex(c), material, used=i in used) for i, c in enumerate(colors)), frozenset(used),
+        )
+    except Exception:  # noqa: BLE001 -- a model that cannot be read is judged once it is sliced
+        logger.debug("colors of the model %s not read", path, exc_info=True)
+        return None
+
+
+def job_of_file(path: str | None, plate_number: int | None = None) -> Job | None:
+    """What the sliced file at *path* prints with; ``None`` when that cannot be read."""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        from kiln.ams_routing import read_file_filaments
+        from kiln.printers.print_gate import _filaments_printed_with
+
+        plate = plate_number or 1
+        sliced = str(path).lower().endswith(".3mf")
+        listed = tuple(read_file_filaments(path, plate_number=plate if sliced else None).filaments)
+        used = frozenset(_filaments_printed_with(path, plate))
+        if not used or not listed or max(used) >= len(listed):
+            return None
+        return Job(listed, used, _grams(path, plate, listed, used), _nozzle_of(path, plate), sliced=True)
+    except Exception:  # noqa: BLE001 -- a file that cannot be read is said as that
+        logger.debug("filaments of %s not read", path, exc_info=True)
+        return None
+
+
+def _grams(path: str, plate: int, listed: tuple[Filament, ...], used: frozenset[int]) -> dict[int, float]:
+    """Grams per filament used, where the file gives one figure for each."""
+    try:
+        from kiln.file_metadata import printed_gcode_lines
+        from kiln.gcode import slicer_filament_totals
+
+        stated = [float(g) for g in slicer_filament_totals("\n".join(printed_gcode_lines(path, plate) or [])).grams or ()]
+    except Exception:  # noqa: BLE001 -- unknown grams are left unknown
+        logger.debug("grams per filament not read", exc_info=True)
+        return {}
+    if len(stated) == len(listed):
+        return {i: g for i, g in enumerate(stated) if i in used and g > 0}
+    if len(stated) == len(used):
+        return {i: g for i, g in zip(sorted(used), stated, strict=True) if g > 0}
+    return {}
+
+
+def _nozzle_of(path: str, plate: int) -> float | None:
+    try:
+        from kiln.nozzle_size_check import file_nozzle_mm
+
+        return file_nozzle_mm(path, plate if str(path).lower().endswith(".3mf") else None)
+    except Exception:  # noqa: BLE001 -- an unread size is said as that
+        logger.debug("nozzle size of %s not read", path, exc_info=True)
+        return None
+
+
+# ---------------------------------------------------------------------------
+# The decision
+# ---------------------------------------------------------------------------
+
+
+def decide(job: Job, reading: Any, *, mapping: Sequence[int] | None = None, name: str = "this print") -> Decision:
+    """Where each filament of *job* prints from on the printer that gave *reading*.
+
+    *mapping* is the slots the person named, one tray id per filament in the
+    file's order; without it each filament takes the slot plainly nearest its
+    color.  A slot the person named stands even where its color differs or it
+    holds less than the print needs, and the notes say so.
+    """
+    slots = {found.tray_id: found for found in reading_slots(reading) if found.tray_id is not None}
+    if refusal := _not_yet(job, reading, name):
+        return refusal
+    trays = loaded_trays(reading)
+    by_id = {t.tray_id: t for t in trays}
+    plan: AmsPlan | None = None
+    if mapping is None:
+        wanted = [
+            Filament(f.hex6, f.material or (PLASTIC if not job.sliced else None), used=i in job.used)
+            for i, f in enumerate(job.filaments)
+        ]
+        plan = plan_ams_mapping(wanted, trays)
+        if not plan.ok:
+            return _ask(job, plan, trays, name)
+        chosen = list(plan.mapping or [])
+    else:
+        named = _named(job, mapping, slots, name)
+        if isinstance(named, Decision):
+            return named
+        chosen = named
+    for i in sorted(job.used):
+        if refusal := _slot_refusal(job, i, slots.get(chosen[i]), by_id, name):
+            refusal.plan = plan
+            return refusal
+    refusal = _runs_short(job, chosen, slots, by_id, name, named=mapping is not None)
+    if refusal is not None and refusal.refused:
+        refusal.plan = plan
+        return refusal
+    decision = Decision(mapping=chosen, plan=plan)
+    decision.spools = [f"{_holds(by_id[chosen[i]])} from {by_id[chosen[i]].where}" for i in sorted(job.used)]
+    if refusal is not None:
+        decision.notes.extend(refusal.notes)
+    if mapping is not None:
+        decision.notes.extend(_differs(job, chosen, by_id))
+    return decision
+
+
+def _refuse(code: str, message: str, **more: Any) -> Decision:
+    return Decision(code=code, message=message, **more)
+
+
+def _lead(name: str) -> str:
+    return f"Kiln did not start {name}"
+
+
+def _not_yet(job: Job, reading: Any, name: str) -> Decision | None:
+    """What this print or this printer has that such a start does not cover yet."""
+    found = reading_slots(reading)
+    units = {(s.unit, s.kind) for s in found}
+    if len(units) > 1:
+        return _refuse(NOT_YET_CODE, (
+            f"{_lead(name)}: this printer has another filament unit beside its AMS 3P, and Kiln prints in "
+            "several colors here only with the AMS 3P alone for now. Unplug the other unit and start again, "
+            "or print it in one color through Kiln."
+        ))
+    if not job.several:
+        return None
+    if len(job.used) > MOST_COLORS:
+        return _refuse(NOT_YET_CODE, (
+            f"{_lead(name)}: it prints in {_count(len(job.used))} colors, and Kiln prints up to "
+            f"{_count(MOST_COLORS)} at once on this printer, one from each of slots 1 to {MOST_COLORS}. "
+            f"Let some parts share a color, or split it into plates of {_count(MOST_COLORS)} colors or fewer, "
+            "and Kiln prints each one."
+        ))
+    kinds: list[str] = []
+    unnamed = False
+    for i in sorted(job.used):
+        material = job.filaments[i].material if i < len(job.filaments) else None
+        if not material:
+            unnamed = True
+        elif same_plastic(material, PLASTIC) is not True and same_plastic(PLASTIC, material) is not True:
+            kinds.append(plastic_words(material))
+    if kinds:
+        others = sorted(set(kinds))
+        mixed = len(kinds) + int(unnamed) < len(job.used)
+        what = f"it mixes {PLASTIC} with {_listed(others)}" if mixed else f"it prints in {_listed(others)}"
+        return _refuse(NOT_YET_CODE, (
+            f"{_lead(name)}: {what}, and on this printer Kiln prints in several colors with {PLASTIC} only for "
+            f"now. Slice it with every color in {PLASTIC}, or print each plastic's parts as a print of their own."
+        ))
+    if unnamed and job.sliced:
+        return _refuse(NOT_YET_CODE, (
+            f"{_lead(name)}: the file doesn't say which plastic each of its colors is, so Kiln can't check it "
+            "against the loaded spools. Slice it again through Kiln and start the new file."
+        ))
+    if job.sliced and (job.nozzle_mm is None or abs(job.nozzle_mm - NOZZLE_MM) > 0.001):
+        size = f"it was sliced for a {job.nozzle_mm:g} mm nozzle" if job.nozzle_mm else "the file states no one nozzle size"
+        return _refuse(NOT_YET_CODE, (
+            f"{_lead(name)}: {size}, and on this printer Kiln prints in several colors with {NOZZLE_MM:g} mm "
+            f"nozzles only for now. Slice it again for {NOZZLE_MM:g} mm nozzles with those fitted, or print it in "
+            "one color through Kiln."
+        ))
+    return None
+
+
+def _named(job: Job, mapping: Sequence[int], slots: dict[int, ReadingSlot], name: str) -> list[int] | Decision:
+    """The person's own slots as a start sends them, or why they cannot be."""
+    need = max(job.used) + 1
+    listed = _loaded_line(slots.values())
+    if len(mapping) < need:
+        return _refuse(ASK_CODE, (
+            f"{_lead(name)}: it prints with {_count(len(job.used))} filaments and the start names "
+            f"{_count(len(mapping))} {'slot' if len(mapping) == 1 else 'slots'}. Name one slot for each, in the "
+            f"file's order. {listed}"
+        ))
+    chosen = [int(mapping[i]) if i in job.used else -1 for i in range(max(len(job.filaments), need))]
+    for i in sorted(job.used):
+        if chosen[i] not in slots:
+            return _refuse(ASK_CODE, (
+                f"{_lead(name)}: {_part(job, i)} is sent to tray {chosen[i]}, which is not a slot this printer "
+                f"reports. {listed}"
+            ))
+    for i in sorted(job.used):
+        twin = next((k for k in sorted(job.used) if k < i and chosen[k] == chosen[i]), None)
+        if twin is not None:
+            return _refuse(ASK_CODE, (
+                f"{_lead(name)}: {_part(job, twin)} and {_part(job, i)} are both sent to slot "
+                f"{slots[chosen[i]].name}, and one slot can't print two colors. Name a slot for each. {listed}"
+            ))
+    return chosen
+
+
+def _slot_refusal(
+    job: Job, i: int, found: ReadingSlot | None, by_id: dict[int, Tray], name: str,
+) -> Decision | None:
+    """Why filament *i* cannot print from its slot as the printer reports it."""
+    part = _part(job, i)
+    if found is None:
+        return _refuse(SLOT_CODE, f"{_lead(name)}: the printer doesn't report the slot {part} would print from.")
+    slot = f"slot {found.name}"
+    ready = "Then start it again."
+    if found.slot not in PROVEN_AMS_3P_SLOTS:
+        return _refuse(SLOT_CODE, (
+            f"{_lead(name)}: {part} would print from {slot}, and Kiln prints several colors from slots 1 to "
+            f"{MOST_COLORS} only for now. Move that spool to one of those slots. {ready}"
+        ))
+    if not found.loaded or found.tray_id not in by_id:
+        return _refuse(SLOT_CODE, (
+            f"{_lead(name)}: {part} would print from {slot}, and the printer reports nothing loaded there. Load "
+            f"it, or name another slot. {ready}"
+        ))
+    holds = str(found.tray.get("tray_type") or "").strip()
+    wants = PLASTIC if job.several else job.filaments[i].material or PLASTIC
+    if same_plastic(wants, holds) is not True:
+        only = f", and on this printer Kiln prints in several colors with {PLASTIC} only for now" if job.several else ""
+        return _refuse(SLOT_CODE, (
+            f"{_lead(name)}: {part} would print from {slot}, which holds {plastic_words(holds)}{only}. Load "
+            f"{plastic_words(wants)} there, or name another slot. {ready}"
+        ))
+    if found.tray.get("tool_fitted") is not True:
+        return _refuse(SLOT_CODE, (
+            f"{_lead(name)}: {part} would print from {slot}, and the printer reports no tool in the place that "
+            f"slot feeds. Fit one there, or move the spool to a slot whose tool is fitted. {ready}"
+        ))
+    size = found.tray.get("tool_nozzle_mm")
+    want = job.nozzle_mm or NOZZLE_MM
+    if not isinstance(size, (int, float)) or abs(float(size) - want) > 0.001:
+        has = f"has a {float(size):g} mm nozzle" if isinstance(size, (int, float)) and size else "states no nozzle size"
+        return _refuse(SLOT_CODE, (
+            f"{_lead(name)}: the tool {slot} feeds {has}, and this print needs {want:g} mm. Fit a {want:g} mm "
+            f"tool there, or move the spool to a slot whose tool has one. {ready}"
+        ))
+    if found.tray.get("loaded_in_tool") is not True:
+        return _refuse(SLOT_CODE, (
+            f"{_lead(name)}: {slot} has a spool set for {part}, and its filament isn't in the tool yet. Push it "
+            f"in until the printer takes it, as its screen shows. {ready}"
+        ))
+    return None
+
+
+def _runs_short(
+    job: Job, chosen: list[int], slots: dict[int, ReadingSlot], by_id: dict[int, Tray], name: str, *, named: bool,
+) -> Decision | None:
+    """The slots that hold less than their color needs, where both are known:
+    a refusal, or for slots the person named a note on a print that goes ahead."""
+    short: list[tuple[int, float, float]] = []
+    for i in sorted(job.used):
+        left = slots[chosen[i]].tray.get("remaining_grams")
+        needs = job.grams.get(i)
+        if isinstance(left, (int, float)) and needs and needs > left:
+            short.append((i, needs, float(left)))
+    if not short:
+        return None
+    said = _listed([
+        f"slot {slots[chosen[i]].name} has about {left:.0f} g left and its {_word(by_id[chosen[i]])} needs {needs:.0f} g"
+        for i, needs, left in short
+    ])
+    if named:
+        return Decision(notes=[f"{said[:1].upper()}{said[1:]}: the printer asks for more filament if it runs out."])
+    options = [_option("print_from_slot", tray=by_id[chosen[i]], part=i, material=by_id[chosen[i]].material,
+                       color=_color_name(by_id[chosen[i]].hex6), hex6=by_id[chosen[i]].hex6, mapping=list(chosen))
+               for i, _needs, _left in short[:1]]
+    options.append({"action": "load_spool", "slot": slots[chosen[short[0][0]]].name})
+    return _refuse(SHORT_CODE, (
+        f"{_lead(name)}: {said}. Load a fuller spool and start again, or say to print it anyway: the printer asks "
+        "for more filament if that slot runs out."
+    ), options=options)
+
+
+def _differs(job: Job, chosen: list[int], by_id: dict[int, Tray]) -> list[str]:
+    """What is said of a slot the person named whose color is not the file's."""
+    from kiln.ams_routing import _close
+
+    notes = []
+    for i in sorted(job.used):
+        tray, want = by_id[chosen[i]], job.filaments[i]
+        if want.hex6 and not tray.unlabeled and tray.hex6 and not _close(want.hex6, tray):
+            notes.append(f"The file's {_color_name(want.hex6)} prints in the {_holds(tray)} of {tray.where}, as named.")
+        elif tray.unlabeled:
+            notes.append(f"Nobody has picked a color for {tray.where} on the printer, so Kiln can't say what color it is.")
+    return notes
+
+
+# ---------------------------------------------------------------------------
+# The question
+# ---------------------------------------------------------------------------
+
+
+def _ask(job: Job, plan: AmsPlan, trays: Sequence[Tray], name: str) -> Decision:
+    """What the person is asked when a slot cannot be told for a color."""
+    said: list[str] = []
+    shared: dict[str, list[SlotAsk]] = {}
+    for ask in plan.asks:
+        if ask.why == ASK_SAME_SLOT:
+            shared.setdefault(ask.trays[0].where, []).append(ask)
+    for ask in plan.asks:
+        part = _part(job, ask.extruder)
+        if ask.why == ASK_NO_PLASTIC:
+            said.append(f"no slot from 1 to {MOST_COLORS} holds {PLASTIC} for {part}")
+        elif ask.why == ASK_NO_COLOR:
+            said.append(f"no color was given for {part}")
+        elif ask.why == ASK_EQUALLY_CLOSE:
+            said.append(f"{_listed([t.where for t in ask.trays])} are equally close to {part}")
+        elif ask.why == ASK_SAME_SLOT:
+            group = shared.pop(ask.trays[0].where, None)
+            if group:
+                parts = _listed([_part(job, a.extruder) for a in group])
+                said.append(f"{parts} both match only {ask.trays[0].where}" if len(group) == 2
+                            else f"{parts} all match only {ask.trays[0].where}")
+        elif ask.trays and not ask.unlabeled:
+            said.append(f"no loaded color is close to {part}; the nearest is the {_holds(ask.trays[0])} in {ask.trays[0].where}")
+        else:
+            said.append(f"no loaded color is close to {part}")
+    unlabeled = sorted({t.name or "" for ask in plan.asks for t in ask.unlabeled} - {""})
+    message = f"{_lead(name)}: {'; '.join(said)}. {_loaded_said(trays)}"
+    if unlabeled:
+        some = len(unlabeled) > 1
+        message += (
+            f" Nobody has picked a color for slot{'s' if some else ''} {_listed(unlabeled)} on the printer yet, so "
+            f"{'one of them' if some else 'it'} may be the right spool: set its color on the printer's screen."
+        )
+    asks = plan.asks
+    if any(a.why == ASK_NO_PLASTIC for a in asks):
+        message += f" Load {PLASTIC} in one of those slots and start again."
+    else:
+        message += (
+            " Which slot should it print from? Tell me, or load the right color and start again." if len(asks) == 1
+            else " Which slot should each one print from? Tell me, or load the right colors and start again."
+        )
+    return Decision(code=ASK_CODE, message=message, options=_choices(job, plan, trays), plan=plan)
+
+
+def _choices(job: Job, plan: AmsPlan, trays: Sequence[Tray]) -> list[dict[str, Any]]:
+    """The slots the person can name.  With one color open, each choice
+    carries the whole start; with several, each says what it holds."""
+    taken = {m["slot"] for m in plan.matches if m.get("slot") is not None}
+    free = [t for t in trays if t.own_tool and t.slot in PROVEN_AMS_3P_SLOTS and t.tray_id not in taken]
+    out: list[dict[str, Any]] = []
+    for ask in plan.asks:
+        want = job.filaments[ask.extruder]
+        first = [*ask.trays, *(t for t in free if t not in ask.trays)]
+        for tray in first:
+            if tray not in free or same_plastic(PLASTIC, tray.material) is not True:
+                continue
+            whole = None
+            if len(plan.asks) == 1:
+                whole = [
+                    tray.tray_id if m["extruder"] == ask.extruder else -1 if m.get("unused") else m["slot"]
+                    for m in plan.matches
+                ]
+            out.append(_option(
+                "print_from_slot" if whole else "name_slot", tray=tray, part=ask.extruder, material=tray.material,
+                color=None if tray.unlabeled or not tray.hex6 else _color_name(tray.hex6),
+                hex6=None if tray.unlabeled else tray.hex6, **({"mapping": whole} if whole else {}),
+            ))
+        out.append(_option("load_spool", part=ask.extruder, material=PLASTIC,
+                           color=_color_name(want.hex6) if want.hex6 else None, hex6=want.hex6))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Words
+# ---------------------------------------------------------------------------
+
+
+def _part(job: Job, i: int) -> str:
+    """A filament as a sentence names it: ``the file's red``, with its number
+    where another filament goes by the same word."""
+    want = job.filaments[i] if i < len(job.filaments) else None
+    owner = "the file's" if job.sliced else "the print's"
+    if want is None or not want.hex6:
+        return f"{owner} filament {i + 1}"
+    word = _color_name(want.hex6)
+    twins = [k for k in job.used if job.filaments[k].hex6 and _color_name(job.filaments[k].hex6) == word]
+    return f"{owner} {word}" + (f" (filament {i + 1})" if len(twins) > 1 else "")
+
+
+def _word(tray: Tray) -> str:
+    return "color" if tray.unlabeled or not tray.hex6 else _color_name(tray.hex6)
+
+
+def _holds(tray: Tray) -> str:
+    """``orange PLA``; the plastic alone where nobody picked a color."""
+    plastic = plastic_words(tray.material)
+    return plastic if tray.unlabeled or not tray.hex6 else f"{_color_name(tray.hex6)} {plastic}"
+
+
+def _loaded_said(trays: Sequence[Tray]) -> str:
+    if not trays:
+        return "The printer reports nothing loaded."
+    return "Loaded now: " + ", ".join(
+        f"{t.where} {_holds(t)}" + (" (no color picked)" if t.unlabeled else "") for t in trays
+    ) + "."
+
+
+def _loaded_line(slots: Any) -> str:
+    """The loaded slots with the tray id a start names each by."""
+    listed = [f"slot {s.name} is tray {s.tray_id}" for s in slots if s.loaded and s.tray_id not in (None, NO_TRAY)]
+    return f"The loaded ones: {', '.join(listed)}." if listed else "The printer reports nothing loaded."
+
+
+def start_up_words(colors: int) -> str:
+    """What a person sees before the first layer of a print in *colors* colors."""
+    return (
+        f"Before the first layer the printer lines up each of the {_count(colors)} tools it will use, one after "
+        f"another. That takes about two minutes a tool on top of its usual start-up, all of it at 0%, and it is "
+        "not stuck. The first change to each color takes a minute or two and later ones a few seconds. Opening "
+        "the front door pauses the print."
+    )
+
+
+# ---------------------------------------------------------------------------
+# A start with nobody there
+# ---------------------------------------------------------------------------
+
+
+def finished_one(adapter: Any, *, db: Any = None) -> bool:
+    """Whether this printer has finished a print in several filaments that
+    Kiln started, seen ending or said by a person.  Never raises."""
+    try:
+        from kiln.persistence import get_db
+        from kiln.registry import printer_names, stable_machine_fingerprint
+
+        rows = (db or get_db()).finished_filament_weights(
+            printer_names(adapter) or [], stable_machine_fingerprint(adapter) or None,
+        )
+        return any(sum(1 for g in _figures(row) if g > 0) >= 2 for row in rows)
+    except Exception:  # noqa: BLE001 -- a record that cannot be read has finished nothing
+        logger.debug("finished prints in several filaments not read", exc_info=True)
+        return False
+
+
+def _figures(raw: Any) -> list[float]:
+    try:
+        said = json.loads(raw) if isinstance(raw, str) else raw
+        return [float(g) for g in said or [] if isinstance(g, (int, float)) and not isinstance(g, bool)]
+    except (TypeError, ValueError):
+        return []
+
+
+def unattended_refusal(
+    adapter: Any, file_name: str, local_copy: str | None, a_person_asked: bool, *, plate_number: int | None = None,
+    db: Any = None,
+) -> dict[str, str] | None:
+    """The refusal for a start no person asked for in the call making it, of a
+    print in several filaments on a printer whose slots each feed a tool of
+    their own, until that printer has finished one; ``None`` otherwise.
+    A file that cannot be read is refused as such a print is.  Never raises."""
+    if a_person_asked:
+        return None
+    try:
+        reading = adapter.get_ams_status() if hasattr(adapter, "get_ams_status") else None
+        if not has_tool_slots(reading):
+            return None
+    except Exception:  # noqa: BLE001 -- a printer that cannot be read is judged by its own start step
+        logger.debug("filament slots not read for an unattended start", exc_info=True)
+        return None
+    job = job_of_file(local_copy, plate_number)
+    if (job is not None and not job.several) or finished_one(adapter, db=db):
+        return None
+    if job is None and _one_filament(local_copy, plate_number):
+        return None
+    from kiln.quoted_text import fence
+
+    base = str(file_name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    shown = fence(base) if base else "this print"
+    where = getattr(adapter, "_kiln_registered_name", None) or "this printer"
+    return {
+        "reason": (
+            f"{shown} prints in several colors, and {where} hasn't finished one of those through Kiln yet, so Kiln "
+            "did not start it without you. Start this one yourself and watch the first color change; once one has "
+            "finished, Kiln can start them on its own."
+        ),
+        "code": ATTENDED_CODE,
+    }
+
+
+def _one_filament(path: str | None, plate_number: int | None) -> bool:
+    """Whether a file whose filaments could not all be read lists no more
+    than one: a print in one color starts as it always has."""
+    try:
+        from kiln.printers.bambu import BambuAdapter
+
+        count = BambuAdapter.filament_count_3mf(path, plate_number or 1) if path else None
+        return count is None or count < 2
+    except Exception:  # noqa: BLE001
+        return False

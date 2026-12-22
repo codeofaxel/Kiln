@@ -572,6 +572,23 @@ def _spool_step(
     )
 
 
+def _held_by_its_slots(
+    adapter: Any, sliced_path: str, step_start: float, *, model_path: str, printer_name: str | None,
+    material: str | None, use_ams: bool | None, ams_mapping: list[int] | None, identity: dict[str, str] | None = None,
+) -> PipelineStep | None:
+    """The start step of a print its loaded slots cannot feed, answered
+    before the file is sent (:func:`kiln.server._tool_slots_first`); ``None``
+    when nothing holds it."""
+    from kiln.server import _tool_slots_first
+
+    held = _tool_slots_first(adapter, sliced_path, material=material, use_ams=use_ams, ams_mapping=ams_mapping)
+    if held is None:
+        return None
+    return _spool_step(
+        held, step_start, model_path=model_path, printer_name=printer_name, material=material, identity=identity,
+    )
+
+
 def _start_refused_step(
     adapter: Any, step_start: float, *, file_name: str | None = None, local_path: str | None = None,
 ) -> PipelineStep | None:
@@ -989,6 +1006,11 @@ def quick_print(
                 adapter = _resolve_pipeline_adapter(printer_name)
                 ctx["adapter"] = adapter
                 upload_path, wrapped = _prepare(adapter)
+            if held := _held_by_its_slots(
+                adapter, upload_path, step_start, model_path=model_path, printer_name=printer_name,
+                material=material, use_ams=use_ams, ams_mapping=ams_mapping,
+            ):
+                return held
             upload_result = adapter.upload_file(upload_path)
             remote_name = getattr(upload_result, "file_name", None) or os.path.basename(upload_path)
             ctx["remote_name"] = remote_name
@@ -1469,6 +1491,11 @@ def reslice_and_print(
                 ctx["adapter"] = adapter
                 upload_path, wrapped_3mf = _prepare(adapter)
 
+            if held := _held_by_its_slots(
+                adapter, upload_path, step_start, model_path=model_path, printer_name=printer_name,
+                material=material, use_ams=use_ams, ams_mapping=ams_mapping, identity=ctx.get("identity"),
+            ):
+                return held
             upload_result = adapter.upload_file(upload_path)
             remote_name = getattr(upload_result, "file_name", None) or os.path.basename(upload_path)
             ctx["remote_name"] = remote_name

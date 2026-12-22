@@ -288,7 +288,7 @@ class TestReconcileFederation:
         hook.reconcile_pending_outcomes(
             printer_name="bambu-a1",
             gcode_state="failed",
-            print_error_code=0x07_00_02_00,
+            print_error_code=0x0700_8011,
             current_job_label="vase",
         )
         assert len(calls) == 1
@@ -334,7 +334,7 @@ class TestReconnectReconciliation:
         hook.reconcile_pending_outcomes(
             printer_name="bambu-a1",
             gcode_state="failed",
-            print_error_code=0x07_00_02_00,
+            print_error_code=0x0700_8011,
             current_job_label="vase",
         )
         # A run-out spool is recorded with its cause.

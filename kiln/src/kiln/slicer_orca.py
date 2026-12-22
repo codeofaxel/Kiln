@@ -77,7 +77,21 @@ _MACHINE_PER_EXTRUDER: dict[str, str] = {
     "retract_speed": "retraction_speed",
     "deretract_speed": "deretraction_speed",
     "retract_lift": "z_hop",
+    "retract_lift_above": "retract_lift_above",
+    "retract_layer_change": "retract_when_changing_layer",
+    "retract_before_travel": "retraction_minimum_travel",
+    "wipe": "wipe",
+    "retract_before_wipe": "retract_before_wipe",
 }
+
+# The highest layer the nozzle lifts on, spelled the same on both sides and
+# written by :func:`_lift_ceiling_mm`, never copied across: PrusaSlicer's 0
+# means every layer, and Bambu Studio's means none.
+_LIFT_BELOW = "retract_lift_below"
+#: How far the nozzle wipes along the line it just laid, in mm: Orca's alone.
+_WIPE_LENGTH = "wipe_distance"
+#: The lift ceiling, in mm, for settings that state no printer height.
+_EVERY_LAYER_MM = 10000.0
 
 # Machine keys carrying G-code, which needs its escaped newlines turned real.
 _MACHINE_GCODE: dict[str, str] = {
@@ -186,6 +200,9 @@ _PROCESS_SCALAR: dict[str, str] = {
     # (kiln.slicer_profiles.SLICE_CLOSING_RADIUS_MM), mapped so a stated
     # value reaches the slice.
     "slice_closing_radius": "slice_closing_radius",
+    # The pattern of the top and bottom faces; unstated, ``_FACE_PATTERNS``.
+    "top_fill_pattern": "top_surface_pattern",
+    "bottom_fill_pattern": "bottom_surface_pattern",
     # How far the first layer's outline is pulled in against its spread on
     # the bed, in mm; the same name and meaning in all three slicers.
     "elefant_foot_compensation": "elefant_foot_compensation",
@@ -276,6 +293,9 @@ _NATIVE_HOME: dict[str, tuple[str, str]] = {
     # Orca's process-level flow ratio and its own spelling of the retraction
     # a filament carries.
     "print_flow_ratio": ("process", _NATIVE_SCALAR),
+    # How the nozzle lifts, and how far it wipes along the line it just laid.
+    "z_hop_types": ("machine", _NATIVE_LIST),
+    _WIPE_LENGTH: ("machine", _NATIVE_LIST),
     # The first layer's infill, which Orca states apart from its walls.
     "initial_layer_infill_speed": ("process", _NATIVE_SCALAR),
     "filament_retraction_length": ("filament", _NATIVE_LIST),
@@ -289,7 +309,7 @@ _TRANSLATED_KEYS: frozenset[str] = frozenset(
         *_MACHINE_SCALAR, *_MACHINE_PER_EXTRUDER, *_MACHINE_GCODE, *_MACHINE_LIMITS,
         *_PROCESS_SCALAR, *_PROCESS_SPEED, *_PROCESS_ACCELERATION, *_FILAMENT_PER_EXTRUDER,
         "filament_max_volumetric_speed", "max_volumetric_speed", "default_acceleration",
-        "first_layer_extrusion_width",
+        "first_layer_extrusion_width", _LIFT_BELOW,
     }
 )
 
@@ -387,6 +407,9 @@ def in_prusaslicer_spelling(settings: Mapping[str, str]) -> dict[str, str]:
         if home not in out:
             spelled[home] = key
             out[home] = value
+    for key in _PATTERN_KEYS:
+        if key in out:
+            out[key] = _PRUSA_PATTERNS.get(str(out[key]).strip().lower(), out[key])
     return _ironing_in_prusaslicer_spelling(out)
 
 
@@ -441,13 +464,23 @@ def _ironing_type(settings: Mapping[str, str]) -> str | None:
 # PrusaSlicer has one bed (:func:`plate_temperatures`).
 _PLATE_TYPES = ORCA_PLATE_TYPES
 
-# The only two infill patterns the slicers spell differently.  Everything else
+# The infill patterns the slicers spell differently.  Everything else
 # passes through unchanged — they share the rest of the vocabulary (gyroid,
-# grid, cubic, triangles, honeycomb, concentric), and Kiln's bundled profiles
-# use only gyroid.
+# grid, cubic, triangles, honeycomb, concentric, monotonic).
 _FILL_PATTERN_ALIASES: dict[str, str] = {
     "rectilinear": "zig-zag",
     "stars": "grid",
+    "monotoniclines": "monotonicline",
+}
+#: Orca's spelling of a pattern -> PrusaSlicer's, for a caller who states one.
+_PRUSA_PATTERNS: dict[str, str] = {"zig-zag": "rectilinear", "monotonicline": "monotoniclines"}
+_PATTERN_KEYS: tuple[str, ...] = ("fill_pattern", "top_fill_pattern", "bottom_fill_pattern")
+
+#: The pattern of a flat top and a flat bottom when the settings state none,
+#: so every slicer of the family lays them alike.
+_FACE_PATTERNS: dict[str, str] = {
+    "top_surface_pattern": "monotonicline",
+    "bottom_surface_pattern": "monotonic",
 }
 
 # PrusaSlicer's brim types.  Any other value, Orca's
@@ -627,6 +660,25 @@ def _positive(value: str) -> float | None:
     return number if number > 0 else None
 
 
+def _lift_ceiling_mm(settings: Mapping[str, Any]) -> float | None:
+    """The highest layer, in mm, the nozzle lifts on for *settings*, or
+    ``None`` when they ask for no lift.
+
+    The stated ``retract_lift_below``, where 0 and unstated both mean every
+    layer; never so high that a lift would take the nozzle past the
+    printer's own height.
+    """
+    lift = _positive(_as_list(str(settings.get("retract_lift") or settings.get("z_hop") or "0"))[0])
+    if lift is None:
+        return None
+    stated = _positive(_as_list(str(settings.get(_LIFT_BELOW, "0")))[0])
+    height = _positive(_as_list(str(settings.get("max_print_height", "0")))[0])
+    if height is not None and height <= lift:
+        return 0.0
+    reach = height - lift if height is not None else None
+    return min(value for value in (stated, reach, _EVERY_LAYER_MM) if value is not None)
+
+
 def drawn_brim_type(settings: dict[str, str]) -> str:
     """The ``brim_type`` that draws what PrusaSlicer would draw for *settings*.
 
@@ -730,10 +782,14 @@ def _preset_extras(nozzles: Mapping[str, Any] | None) -> dict[str, dict[str, Any
     return extras
 
 
+#: Every machine setting Orca keeps one entry of per nozzle.
+_PER_NOZZLE_KEYS: tuple[str, ...] = (*_MACHINE_PER_EXTRUDER.values(), _LIFT_BELOW, "z_hop_types", _WIPE_LENGTH)
+
+
 def _for_nozzle_positions(machine: dict[str, Any], positions: int) -> None:
     """Widen, in place, each per-extruder value of *machine* that holds one
     entry to *positions* entries of it."""
-    for key in _MACHINE_PER_EXTRUDER.values():
+    for key in _PER_NOZZLE_KEYS:
         value = machine.get(key)
         if isinstance(value, list) and len(value) == 1:
             machine[key] = value * positions
@@ -822,6 +878,7 @@ def settings_to_orca_presets(
     bed_type_name: str | None = None,
     maker_plate_values: bool = False,
     machine_facts: Mapping[str, Any] | None = None,
+    process_facts: Mapping[str, Any] | None = None,
 ) -> OrcaPresets:
     """Translate Kiln's flat PrusaSlicer settings into Orca presets.
 
@@ -862,6 +919,10 @@ def settings_to_orca_presets(
             (:data:`kiln.maker_slicer.PLATE_SETTING_NAMES`); written as the
             process preset's ``curr_bed_type``.  ``None`` leaves the
             slicer's own default plate.
+        process_facts: The maker's own settings of the print, for a file of
+            more than one filament its slicer writes whole
+            (:func:`kiln.maker_slicer.whole_file_process_facts`); a setting
+            the caller states by that name is the caller's.
 
     Returns:
         An :class:`OrcaPresets` with the preset bodies filled in.
@@ -899,6 +960,19 @@ def settings_to_orca_presets(
     for src, dst in _MACHINE_GCODE.items():
         if src in settings:
             machine[dst] = _unescape_gcode(str(settings[src]))
+
+    # A stated wipe length is a wipe asked for; PrusaSlicer has no length to
+    # state.
+    if _positive(_as_list(str(settings.get(_WIPE_LENGTH, "0")))[0]) is not None:
+        machine.setdefault("wipe", ["1"])
+    below = _lift_ceiling_mm(settings)
+    if below == 0:
+        machine["z_hop"] = ["0"]
+    elif below is not None:
+        machine[_LIFT_BELOW] = [f"{below:g}"]
+        # A lift the settings ask for is one between layers too, unless they
+        # say otherwise.
+        machine.setdefault(_MACHINE_PER_EXTRUDER["retract_layer_change"], ["1"])
 
     # Stated either way, so both slicers read a profile that never
     # mentioned it alike.
@@ -989,9 +1063,11 @@ def settings_to_orca_presets(
     if ironing is not None:
         process[_IRONING_TYPE] = ironing
 
-    if "sparse_infill_pattern" in process:
-        pattern = process["sparse_infill_pattern"]
-        process["sparse_infill_pattern"] = _FILL_PATTERN_ALIASES.get(pattern, pattern)
+    for key, pattern in _FACE_PATTERNS.items():
+        process.setdefault(key, pattern)
+    for key in ("sparse_infill_pattern", *_FACE_PATTERNS):
+        if key in process:
+            process[key] = _FILL_PATTERN_ALIASES.get(process[key], process[key])
 
     # PrusaSlicer's single XY compensation, as Orca's pair, unless the
     # settings state the pair themselves (see _XY_SIZE_COMPENSATION).
@@ -1117,6 +1193,9 @@ def settings_to_orca_presets(
     if machine_facts:
         refuse_unsafe_settings(dict.fromkeys(machine_facts, ""))
         machine.update({key: value for key, value in machine_facts.items() if key not in settings})
+    if process_facts:
+        refuse_unsafe_settings(dict.fromkeys(process_facts, ""))
+        process.update({key: value for key, value in process_facts.items() if key not in settings})
 
     if not multicolor:
         return OrcaPresets(machine=machine, process=process, filament=filament)
@@ -1182,6 +1261,7 @@ def write_orca_presets(
     bed_type_name: str | None = None,
     maker_plate_values: bool = False,
     machine_facts: Mapping[str, Any] | None = None,
+    process_facts: Mapping[str, Any] | None = None,
 ) -> OrcaPresets:
     """Serialize *settings* to preset files in *out_dir*.
 
@@ -1202,6 +1282,7 @@ def write_orca_presets(
         bed_type_name=bed_type_name,
         maker_plate_values=maker_plate_values,
         machine_facts=machine_facts,
+        process_facts=process_facts,
     )
     os.makedirs(out_dir, mode=0o700, exist_ok=True)
 

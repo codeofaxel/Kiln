@@ -83,6 +83,8 @@ import threading
 import time
 from typing import Any
 
+from kiln.printers.bambu_pauses import names_a_cancel, pause_named_by
+
 _logger = logging.getLogger(__name__)
 
 # Debounce window for firmware state flicker: a brief idle during a
@@ -149,6 +151,10 @@ _NO_READING_STATES: frozenset[str] = frozenset(
 _UNNAMED_ENDING_NOTE = (
     "the printer stopped printing and did not say how the print ended; "
     "ask the person, who has the part"
+)
+_CANCEL_BESIDE_A_FAULT_NOTE = (
+    "the printer said the print was canceled while it was showing a fault, so "
+    "whether a person or the fault ended it is not known; ask the person"
 )
 
 
@@ -356,24 +362,27 @@ def cancel_intent_pending(printer_name: str) -> bool:
         return False
 
 
-def _failure_mode_from_code(print_error_code: int) -> str:
-    """Map a firmware HMS error code to a canonical failure_mode.
+#: Screen codes whose own sentence is that the filament ran out: two of the
+#: printer's own, and the endings that say it for any unit feeding filament.
+_RAN_OUT_CODES: frozenset[int] = frozenset({0x03008004, 0x03008015})
+_FEEDING_UNITS: frozenset[int] = frozenset({0x07, 0x12, 0x18, 0x2A})
+_RAN_OUT_ENDINGS: frozenset[int] = frozenset({0x8011, 0x801A, 0xC030})
 
-    Unrecognised codes fall back to the generic "other"; the operator
-    can refine via a manual record_print_outcome call with a specific
+
+def _failure_mode_from_code(print_error_code: int) -> str:
+    """Map a firmware error code to a canonical failure_mode.
+
+    Only a code that says a mode outright gives one.  Codes that merely share
+    their first digits are about many different things, so everything else is
+    "other": the code itself is kept on the record, and the operator can
+    refine via a manual record_print_outcome call with a specific
     failure_mode.
     """
     code = int(print_error_code or 0)
-    if code == 0:
-        return "other"
-    # The higher bits name the code's family.
-    family = (code >> 24) & 0xFF
-    if family == 0x07:
+    if code in _RAN_OUT_CODES or (
+        (code >> 24) & 0xFF in _FEEDING_UNITS and code & 0xFFFF in _RAN_OUT_ENDINGS
+    ):
         return "filament_runout"
-    if family == 0x0C:
-        return "adhesion"
-    if family == 0x05:
-        return "mechanical"
     return "other"
 
 
@@ -381,6 +390,8 @@ def _infer_outcome(
     new_state: str,
     print_error_code: int,
     printer_name: str,
+    *,
+    fault_beside: bool = False,
 ) -> tuple[str, str | None] | None:
     """Map a printer state + print_error_code to (outcome,
     failure_mode).  Returns ``None`` when the new state isn't a
@@ -389,9 +400,11 @@ def _infer_outcome(
     :param new_state: Lower-cased ``gcode_state`` after transition.
     :param print_error_code: Firmware-reported HMS code (0 = none).
     :param printer_name: For cancel-intent lookup.
+    :param fault_beside: Whether a fault was showing as the print ended.
     :returns: ``("success", None)``, ``("failed", <mode>)``,
         ``("cancelled", None)``, ``("unknown", None)`` for an idle that
-        names no ending, or ``None`` if not a terminal transition.
+        names no ending or a cancel with a fault beside it, or ``None`` if
+        not a terminal transition.
     """
     state = new_state.lower().strip()
     # Every terminal transition spends the intent, including the ones that
@@ -402,6 +415,8 @@ def _infer_outcome(
         # the row through record_print_outcome.
         if _HOOK_STATE.consume_cancel_intent(printer_name):
             return ("cancelled", None)
+        if names_a_cancel(print_error_code):
+            return ("unknown" if fault_beside else "cancelled", None)
         return ("failed", _failure_mode_from_code(print_error_code))
     if state in _FINISH_STATES:
         _HOOK_STATE.consume_cancel_intent(printer_name)
@@ -417,7 +432,10 @@ def _infer_outcome(
         # known from the state alone.
         if _HOOK_STATE.consume_cancel_intent(printer_name):
             return ("cancelled", None)
-        if int(print_error_code or 0):
+        if names_a_cancel(print_error_code):
+            return ("unknown" if fault_beside else "cancelled", None)
+        # A code that only names a pause (a door open) is no failure.
+        if int(print_error_code or 0) and pause_named_by(int(print_error_code)) is None:
             return ("failed", _failure_mode_from_code(print_error_code))
         return ("unknown", None)
     return None
@@ -499,6 +517,7 @@ def fire_terminal_state_hook(
     file_name: str | None = None,
     material_type: str | None = None,
     job: Any = None,
+    fault_beside: bool = False,
 ) -> dict[str, Any] | None:
     """Fire the auto-record hook if ``(prev_state, new_state)`` is a
     terminal transition from an actively-printing state.
@@ -509,7 +528,8 @@ def fire_terminal_state_hook(
     *job* is the printer's progress reading at the ending (a
     :class:`kiln.printers.base.JobProgress`), when the caller has one.  It
     is the only thing that turns an idle naming no ending into a success,
-    and it says whether any plastic was laid.
+    and it says whether any plastic was laid.  *fault_beside* is whether a
+    fault was showing as the print ended, which leaves a cancel unexplained.
 
     :returns: The structured record payload on first call, or None
         when the transition isn't a terminal-after-active edge or when
@@ -530,7 +550,7 @@ def fire_terminal_state_hook(
     if prev_lc not in _ACTIVE_STATES:
         return None
 
-    outcome_info = _infer_outcome(new_lc, print_error_code, printer_name)
+    outcome_info = _infer_outcome(new_lc, print_error_code, printer_name, fault_beside=fault_beside)
     if outcome_info is None:
         return None
 
@@ -546,7 +566,7 @@ def fire_terminal_state_hook(
             # A job that was CANCELLING and then settled was cancelled, with
             # or without a registered intent.
             outcome = "cancelled"
-        elif (_reading_at_end(job)[0] or 0.0) >= 1.0:
+        elif new_lc in _IDLE_STATES and (_reading_at_end(job)[0] or 0.0) >= 1.0:
             # The printer's own reading shows the whole job done: a success
             # Kiln reasoned from that reading, not one the printer named.
             outcome, determined_by = "success", "inferred"
@@ -558,6 +578,7 @@ def fire_terminal_state_hook(
         result = _record_unnamed_ending(
             printer_name=printer_name, job_id=job_id, file_name=file_name,
             material_type=material_type, prev_state=prev_lc,
+            print_error=print_error_code if names_a_cancel(print_error_code) else 0,
         )
         if result is not None and not reached_written:
             _note_reached_plastic(printer_name, file_name or job_id, reached, settled=True)
@@ -648,8 +669,10 @@ def _record_unnamed_ending(
     file_name: str | None,
     material_type: str | None,
     prev_state: str,
+    print_error: int = 0,
 ) -> dict[str, Any] | None:
-    """Record an ending the printer did not name as ``unknown``.
+    """Record an ending the printer did not name as ``unknown``; a cancel
+    beside a fault (*print_error* names it) is one, and keeps its code.
 
     Written straight to the store: ``unknown`` is not a word a caller of the
     record tool may say.  The row keeps the time the printer was seen to
@@ -661,9 +684,11 @@ def _record_unnamed_ending(
         "outcome": "unknown",
         "agent_id": "auto",
         "determined_by": "inferred",
-        "notes": _UNNAMED_ENDING_NOTE,
+        "notes": _CANCEL_BESIDE_A_FAULT_NOTE if print_error else _UNNAMED_ENDING_NOTE,
         "ended_at": time.time(),
     }
+    if print_error:
+        row["print_error"] = print_error
     if file_name is not None:
         row["file_name"] = file_name
     if material_type is not None:
@@ -1045,6 +1070,7 @@ def reconcile_pending_outcomes(
     current_job_label: str | None = None,
     legacy_printer_name: str | None = None,
     watched: bool = False,
+    fault_beside: bool = False,
 ) -> list[dict[str, Any]]:
     """Settle pending outcome rows with what a reconnected printer can say.
 
@@ -1054,7 +1080,9 @@ def reconcile_pending_outcomes(
     resolves only as far as the printer's current state says:
 
     - the printer still shows a TERMINAL state for the matching job →
-      ``success`` / ``failed`` (``determined_by='inferred'``);
+      ``success`` / ``failed`` (``determined_by='inferred'``), or
+      ``cancelled`` when its code says so and no fault was showing with it
+      (*fault_beside*);
     - the printer is actively printing → every pending row is left
       alone (the live terminal-state hook owns the ending);
     - the printer could not be reached or read → every pending row is
@@ -1117,6 +1145,12 @@ def reconcile_pending_outcomes(
             outcome = "success"
             row_error = print_error_code
             note = f"{how}: printer reported this job finished cleanly"
+        elif state in _FAILED_STATES and (matches or lone_unlabelled) and names_a_cancel(print_error_code):
+            outcome = "unknown" if fault_beside else "cancelled"
+            row_error = print_error_code
+            note = f"{how}: " + (
+                _CANCEL_BESIDE_A_FAULT_NOTE if fault_beside else "printer reported this job as canceled"
+            )
         elif state in _FAILED_STATES and (matches or lone_unlabelled):
             outcome = "failed"
             failure_mode = _failure_mode_from_code(print_error_code)
