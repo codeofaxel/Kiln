@@ -224,6 +224,24 @@ def test_a_watch_on_the_printer_is_seen_under_each_of_its_names(two_saved_printe
     assert seen["count"] == 1
 
 
+@pytest.mark.parametrize("typed", ["GARAGE", "my garage"])
+def test_a_mention_of_another_printer_never_shows_on_this_one(two_saved_printers, typed):
+    from kiln.watch_state import kiln_watch_state
+
+    garage = _StandIn(OTHER_HOST)
+    server._get_registry().register("garage", garage)
+    watch = _Watch(typed)
+    server._watchers["w1"] = watch
+    try:
+        here = [_poll()["kiln_watch"]["watch"], _poll(printer_name=ACTIVE)["kiln_watch"]["watch"]]
+        there = kiln_watch_state("garage", adapter=garage)["watch"]
+    finally:
+        watch.stop()
+
+    assert here == [{"active": False, "count": 0}] * 2
+    assert there["active"] is True
+
+
 def test_a_watch_on_another_printer_is_not_counted(two_saved_printers):
     watch = _Watch("another printer")
     server._watchers["w1"] = watch

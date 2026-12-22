@@ -54,6 +54,7 @@ from __future__ import annotations
 import contextlib
 import importlib.metadata
 import logging
+import shlex
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -221,7 +222,11 @@ def rename_printer(
                 f"{DEFAULT_ALIAS!r} is Kiln's own alias for whichever printer is active, not a printer's name; "
                 f"rename the printer by its saved name ({kiln_command('printers')} lists them).",
             )
-        shares_the_word = sum(isinstance(e, dict) for e in saved.values()) > 1
+        shares_the_word = sum(isinstance(e, dict) for e in saved.values()) > 1 or _another_machine_holds_the_word(
+            entry
+        )
+    # Saved under the word with no active printer named: it is the active one.
+    unnamed_active = old == DEFAULT_ALIAS and entry is not None and not raw.get("active_printer")
     if entry is None:
         # Registered this session without saving: its entry is the server's.
         entry = _session_entry(old)
@@ -322,8 +327,26 @@ def rename_printer(
         if reason:
             _let_go(saved_adapter, opened_here)
             raise RenameRefused("PRINTER_BUSY", reason)
-    if _emergency_stopped(old):
-        _let_go(saved_adapter, opened_here)
+    stop_left = ""
+    if shares_the_word:
+        # A stop under the word is the active printer's to clear, and stays
+        # with the word; only a stop on the saved printer's own machine
+        # holds the rename.
+        stopped_as = _stop_on_this_machine(registry, saved_adapter)
+        if stopped_as:
+            _let_go(saved_adapter, opened_here)
+            raise RenameRefused(
+                "EMERGENCY_STOPPED",
+                f"The printer you are renaming is under an emergency stop, filed as {stopped_as!r}. Clear that "
+                f"stop first ({kiln_command('emergency-clear --printer ' + shlex.quote(stopped_as))}), then rename.",
+            )
+        if _emergency_stopped(old):
+            stop_left = (
+                f"An emergency stop is in force under {old!r}, the word for the active printer. It was left as "
+                f"it is and does not cover {new!r}; if it was meant for this printer, stop it again under its "
+                "new name."
+            )
+    elif _emergency_stopped(old):
         # A latch is kept by name in every Kiln process that holds one; a
         # name that changed under a running process would leave its latch
         # on the old name and the new name open.  Clearing first is the
@@ -334,7 +357,10 @@ def rename_printer(
         )
 
     if shares_the_word:
-        return _move_the_saved_entry(old, new, path, machine, registry, saved_adapter, opened_here)
+        return _move_the_saved_entry(
+            old, new, path, machine, registry, saved_adapter, opened_here,
+            make_active=unnamed_active, warnings=[stop_left] if stop_left else [],
+        )
 
     context = RenameContext(machine=machine, entry=dict(entry or {}))
     carried: list[Carried] = []
@@ -352,7 +378,7 @@ def rename_printer(
 
     try:
         if entry is not None:
-            _step("config", lambda: _carry_config(old, new, path))
+            _step("config", lambda: _carry_config(old, new, path, make_active=unnamed_active))
         _step("records", lambda: _carry_records(old, new, machine, source))
         _step("queue", lambda: _carry_queue(old, new))
         _step("emergency_stop", lambda: _carry_emergency(old, new))
@@ -493,6 +519,38 @@ def _saved_printer_itself(name: str, entry: dict[str, Any]) -> tuple[Any | None,
     except Exception:  # noqa: BLE001 -- a printer that cannot be opened is renamed unasked, as a terminal's is
         logger.debug("saved printer %r could not be opened", name, exc_info=True)
         return None, False
+
+
+def _another_machine_holds_the_word(entry: dict[str, Any]) -> bool:
+    """Whether this process reaches, under Kiln's word for the active
+    printer, a machine other than the one *entry* is saved for (a printer
+    set up outside the saved list).  ``False`` when it cannot be told."""
+    try:
+        from kiln import server as _srv
+        from kiln.registry import MACHINE_KEY_ATTR
+
+        own = _srv._saved_entry_machine_key(entry)
+        held = [_srv._adapter, _srv._get_registry().list_all().get(DEFAULT_ALIAS)]
+        return any(a is not None and getattr(a, MACHINE_KEY_ATTR, None) not in (None, "", own) for a in held)
+    except Exception:  # noqa: BLE001 -- no live printers is no other holder
+        return False
+
+
+def _stop_on_this_machine(registry: Any | None, adapter: Any | None) -> str | None:
+    """The name *adapter*'s machine is under an emergency stop as, or
+    ``None``.  Only names this process holds that machine under are read."""
+    if registry is None or adapter is None:
+        return None
+    try:
+        from kiln.emergency import get_emergency_coordinator
+
+        coordinator = get_emergency_coordinator()
+        for name, held in registry.list_all().items():
+            if held is adapter and coordinator.is_stopped(name):
+                return name
+    except Exception:  # noqa: BLE001 -- no coordinator is no stop
+        return None
+    return None
 
 
 def _machine_of(adapter: Any | None) -> str:
@@ -701,11 +759,26 @@ def _busy_reason(
 # ---------------------------------------------------------------------------
 
 
-def _carry_config(old: str, new: str, path: Path) -> tuple[int, Callable[[], None]]:
+def _carry_config(old: str, new: str, path: Path, *, make_active: bool = False) -> tuple[int, Callable[[], None]]:
+    """Move the saved entry.  With *make_active*, the printer was the active
+    one with no active printer named, so the file now names it."""
+    from kiln.cli.config import _read_config_file, _write_config_file
     from kiln.cli.config import rename_printer as _rename_entry
 
     _rename_entry(old, new, config_path=path)
-    return 1, lambda: _rename_entry(new, old, config_path=path)
+    if make_active:
+        raw = _read_config_file(path)
+        raw["active_printer"] = new
+        _write_config_file(path, raw)
+
+    def _back() -> None:
+        _rename_entry(new, old, config_path=path)
+        if make_active:
+            raw = _read_config_file(path)
+            raw.pop("active_printer", None)
+            _write_config_file(path, raw)
+
+    return 1, _back
 
 
 def _move_the_saved_entry(
@@ -716,6 +789,9 @@ def _move_the_saved_entry(
     registry: Any | None,
     adapter: Any | None,
     opened_here: bool,
+    *,
+    make_active: bool = False,
+    warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     """Rename a printer saved under Kiln's own word for the active printer,
     while other printers are saved beside it.
@@ -727,9 +803,10 @@ def _move_the_saved_entry(
     """
     left = _records_under(old)
     undo: list[tuple[str, Callable[[], None]]] = []
-    warnings: list[str] = []
+    said = list(warnings or [])
+    warnings = []
     try:
-        _moved, back = _carry_config(old, new, path)
+        _moved, back = _carry_config(old, new, path, make_active=make_active)
         undo.append(("config", back))
         if registry is not None and adapter is not None and new not in registry:
             registry.register(new, adapter)
@@ -748,9 +825,17 @@ def _move_the_saved_entry(
             ),
         ) from exc
     _let_go(adapter, opened_here)
+    kinds = [
+        words
+        for words, there in (
+            ("print history and records", any(store != "queue" for store in left)),
+            ("queued jobs", "queue" in left),
+        )
+        if there
+    ]
     kept = (
-        f"What is filed under {old!r} on this computer ({', '.join(left)}) was left where it is"
-        if left
+        f"What is filed under {old!r} on this computer ({' and '.join(kinds)}) was left where it is"
+        if kinds
         else f"Anything filed under {old!r} was left where it is"
     )
     return {
@@ -762,7 +847,7 @@ def _move_the_saved_entry(
         "left_under_old_name": left,
         "permissions": {},
         "formerly": [],
-        "warnings": [],
+        "warnings": said,
         "message": (
             f"Renamed the printer saved as {old!r} to {new!r}. {old!r} is also Kiln's word for whichever "
             f"printer is active, and other printers are saved here, so Kiln cannot tell which records under "
@@ -770,7 +855,8 @@ def _move_the_saved_entry(
             f"nothing on your Kiln account was renamed. From now on this printer's records are filed under "
             f"{new!r}. Kiln running elsewhere on this computer (another app, the bridge) learns the new name "
             "when it next starts."
-        ),
+        )
+        + "".join(" " + w for w in said),
     }
 
 

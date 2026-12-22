@@ -405,6 +405,8 @@ class TestAPrinterSavedAsDefault:
         assert scopes["w_word"] == (WORD,)
         assert set(result["left_under_old_name"]) >= {"print_history", "queue"}
         assert "left where it is" in result["message"]
+        assert "print history and records and queued jobs" in result["message"]
+        assert "print_history" not in result["message"]
 
     def test_no_other_kiln_is_told_the_word_was_renamed(self, shared_word):
         """A running Kiln follows the rename record by renaming what it holds
@@ -458,6 +460,99 @@ class TestAPrinterSavedAsDefault:
         assert db.rows_under_printer_name(WORD)["print_history"] == 0
         assert GARAGE in bench["registry"] and WORD not in bench["registry"]
         assert db.printer_renames(GARAGE)[0]["old_name"] == WORD
+
+    def _stop(self, coordinator, name):
+        with coordinator._lock:
+            coordinator._ensure_latch_locked(name).latched = True
+            coordinator._persist_state_locked()
+        assert coordinator.is_stopped(name)
+
+    def _make_it_the_active_printer(self, shared_word, *, named: bool):
+        """The saved ``default`` printer is the active one, live under the word."""
+        from kiln.registry import mark_machine_key
+
+        saved = _saved(shared_word["config"])
+        if named:
+            saved["active_printer"] = WORD
+        else:
+            saved.pop("active_printer", None)
+        cli_config._write_config_file(shared_word["config"], saved)
+        mark_machine_key(shared_word["other"], srv._saved_entry_machine_key(saved["printers"][WORD]))
+        shared_word["registry"].register(WORD, shared_word["other"])
+
+    def test_a_stop_on_the_active_printer_does_not_hold_it(self, shared_word):
+        """The stop is on another machine: it stays, and nobody is told to clear it."""
+        self._stop(shared_word["coordinator"], OLD)
+
+        result = rename_printer(WORD, GARAGE)
+
+        assert result["success"] and GARAGE in _saved(shared_word["config"])["printers"]
+        assert shared_word["coordinator"].is_stopped(OLD)
+        assert not shared_word["coordinator"].is_stopped(GARAGE)
+        assert any("left as it is" in w for w in result["warnings"])
+        assert "emergency-clear" not in result["message"]
+
+    def test_a_stop_on_the_printer_being_renamed_is_refused_by_name(self, shared_word):
+        self._make_it_the_active_printer(shared_word, named=True)
+        self._stop(shared_word["coordinator"], WORD)
+
+        with pytest.raises(RenameRefused) as caught:
+            rename_printer(WORD, GARAGE)
+
+        assert caught.value.code == "EMERGENCY_STOPPED"
+        assert "The printer you are renaming" in caught.value.message
+        assert f"--printer {WORD}" in caught.value.message
+        assert WORD in _saved(shared_word["config"])["printers"]
+
+    def test_the_active_printer_with_no_active_name_saved_stays_the_active_one(self, shared_word):
+        self._make_it_the_active_printer(shared_word, named=False)
+
+        assert rename_printer(WORD, GARAGE)["success"]
+
+        assert _saved(shared_word["config"])["active_printer"] == GARAGE
+
+    def test_another_machine_holding_the_word_keeps_what_is_filed_under_it(self, bench, monkeypatch):
+        """One saved printer, and a printer set up outside the saved list
+        answering to the word: the records under the word are not all the
+        saved printer's, so they stay."""
+        from kiln.registry import mark_machine_key
+
+        saved = _saved(bench["config"])
+        saved["printers"] = {WORD: {"type": "bambu", "host": "10.0.0.7", "serial": "DDD444",
+                                    "access_code": "87654321", "printer_model": "A1"}}
+        saved["active_printer"] = WORD
+        cli_config._write_config_file(bench["config"], saved)
+        bench["registry"].unregister("ender")
+        bench["registry"].rename(OLD, WORD)
+        mark_machine_key(bench["printer"], "another machine")
+        other = _Printer("DDD444", PrinterStatus.IDLE, file=None)
+        monkeypatch.setattr(srv, "_build_adapter_from_config_entry", lambda name, entry: other)
+        db = bench["db"]
+        db._conn.execute(
+            "INSERT INTO print_history (job_id, printer_name, file_name, status, created_at) VALUES (?, ?, ?, ?, ?)",
+            ("d1", WORD, "hook.gcode", "completed", time.time()),
+        )
+        db._conn.commit()
+
+        result = rename_printer(WORD, GARAGE)
+
+        assert result["success"] and result["left_under_old_name"]
+        assert db.rows_under_printer_name(WORD)["print_history"] == 1
+        assert db.printer_renames(GARAGE) == []
+        assert bench["registry"].get(WORD) is bench["printer"]
+        assert bench["registry"].get(GARAGE) is other
+
+    def test_the_only_saved_printer_with_no_active_name_saved_stays_the_active_one(self, bench):
+        saved = _saved(bench["config"])
+        saved["printers"] = {WORD: saved["printers"][OLD]}
+        saved.pop("active_printer", None)
+        cli_config._write_config_file(bench["config"], saved)
+        bench["registry"].unregister("ender")
+        bench["registry"].rename(OLD, WORD)
+
+        assert rename_printer(WORD, GARAGE)["success"]
+
+        assert _saved(bench["config"])["active_printer"] == GARAGE
 
     def test_the_command_renames_it(self, shared_word):
         out = CliRunner().invoke(cli, ["rename-printer", WORD, GARAGE])
