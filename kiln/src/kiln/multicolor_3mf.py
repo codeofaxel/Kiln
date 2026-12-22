@@ -321,6 +321,17 @@ class ColorPart:
     x: float = 0.0
     y: float = 0.0
     z: float = 0.0
+    #: The name was read from a model file, so its author wrote it: a
+    #: sentence that carries it fences it (:mod:`kiln.quoted_text`).
+    name_from_file: bool = False
+
+    def said(self) -> str:
+        """The part as one of Kiln's sentences names it."""
+        if self.name and self.name_from_file:
+            from kiln.quoted_text import fence
+
+            return fence(self.name)
+        return f"'{self.name or self.stl_path}'"
 
 
 # ---------------------------------------------------------------------------
@@ -1032,8 +1043,13 @@ def compose_multicolor_3mf(
     plate_depth: float = 256.0,
     printer_id: str | None = None,
     color_only: bool = False,
+    design_name: str = "",
 ) -> dict[str, Any]:
     """Compose a multi-color / multi-material .3mf from multiple STL files.
+
+    With no *output_path*, the file is saved in Kiln's own folder under
+    *design_name* (left out, the first part's file name), and the message
+    says where.
 
     *color_only* is the caller's word that the parts' colors ARE the look
     (a mark set flush, a color picture split into pieces, color bands):
@@ -1098,7 +1114,7 @@ def compose_multicolor_3mf(
             if not triangles:
                 return {
                     "success": False,
-                    "error": f"STL for part '{part.name or part.stl_path}' contains no triangles.",
+                    "error": f"STL for part {part.said()} contains no triangles.",
                 }
             kept = [t for t in triangles if len(set(t)) == 3]
             part_degenerate = len(triangles) - len(kept)
@@ -1113,7 +1129,7 @@ def compose_multicolor_3mf(
                 return {
                     "success": False,
                     "error": (
-                        f"STL for part '{part.name or part.stl_path}' "
+                        f"STL for part {part.said()} "
                         "contains only degenerate triangles."
                     ),
                 }
@@ -1128,7 +1144,7 @@ def compose_multicolor_3mf(
         except Exception as exc:
             return {
                 "success": False,
-                "error": f"Kiln couldn't read the STL for part '{part.name or part.stl_path}': {_plain_words.said(exc)}.",
+                "error": f"Kiln couldn't read the STL for part {part.said()}: {_plain_words.said(exc)}.",
                 **_plain_words.detail_field(exc),
             }
 
@@ -1179,9 +1195,11 @@ def compose_multicolor_3mf(
     # -----------------------------------------------------------------------
     # Resolve output path
     # -----------------------------------------------------------------------
+    place_picked = output_path is None
     if output_path is None:
-        fd, output_path = tempfile.mkstemp(suffix=".3mf", prefix="kiln_multicolor_")
-        os.close(fd)
+        from kiln.output_paths import new_file_named_for
+
+        output_path = new_file_named_for(design_name or Path(parts[0].stl_path).stem, "kiln_multicolor", ".3mf")
 
     # -----------------------------------------------------------------------
     # Generate plate thumbnail (best-effort, non-blocking)
@@ -1213,6 +1231,9 @@ def compose_multicolor_3mf(
                 ))
                 _write_archive(output_path, members)
     except Exception as exc:
+        if place_picked:
+            with contextlib.suppress(OSError):
+                os.unlink(output_path)
         return {"success": False, "error": f"Kiln couldn't write the 3MF archive: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc)}
 
     total_v = sum(len(v) for _, v, _ in parsed)
@@ -1281,6 +1302,10 @@ def compose_multicolor_3mf(
             f" {pieces} parts touch, so they print as {objects}; where two "
             "overlap, the smaller one is printed in the space they share."
         )
+    saved_note = (
+        f" Saved at {output_path}, a temporary folder: pass `output_path` to keep it somewhere of your own."
+        if place_picked else ""
+    )
     colors = len(slot_lines)
     result["message"] = (
         f"Created a {colors}-color 3MF ({total_t:,} triangles): "
@@ -1288,6 +1313,7 @@ def compose_multicolor_3mf(
         f"Compatible with BambuStudio (AMS), PrusaSlicer (MMU), and Cura."
         + (" Flush matrix embedded for purge tower sizing." if flush_matrix_str else "")
         + safety_note
+        + saved_note
         + next_step
     )
     if color_only:
@@ -1321,16 +1347,24 @@ _NAME_NUMBERING_RE = re.compile(r"(?:[ ._-]*\d+|\s*\(\d+\))$")
 def _slot_label(parts: list[ColorPart], names: list[str]) -> str:
     """How one extruder slot's parts are named to a person."""
     materials = {(p.material or "").strip() for p in parts}
+    quote = _fence_names if any(p.name_from_file for p in parts) else str
     if len(materials) == 1 and "" not in materials:
         label = materials.pop()
     elif len(names) == 1:
-        return names[0]
+        return quote(names[0])
     else:
         stems = {_NAME_NUMBERING_RE.sub("", n).strip() for n in names}
         if len(stems) != 1 or not next(iter(stems)):
-            return f"{names[0]} and {len(names) - 1} more"
-        label = stems.pop()
+            return f"{quote(names[0])} and {len(names) - 1} more"
+        label = quote(stems.pop())
     return label if len(parts) == 1 else f"{label} ({len(parts)} pieces)"
+
+
+def _fence_names(name: str) -> str:
+    """A part name its file's author wrote, as a sentence carries it."""
+    from kiln.quoted_text import fence
+
+    return fence(name)
 
 
 def _slot_summary(parsed: list[_ParsedPart]) -> list[str]:

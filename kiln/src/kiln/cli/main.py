@@ -5820,6 +5820,12 @@ def slice(
         raise click.UsageError(
             "--plate does not combine with --print-after: slice the plate, then print the file that slice names"
         )
+    # A file that carries material colors is sliced as one shape: say so,
+    # beside the output rather than in it.
+    from kiln.colored_model import colors_sentence
+
+    if seen_colors := colors_sentence(input_file):
+        click.echo(seen_colors, err=True)
     # A project of several plates is sliced one plate at a time: the plate
     # named is taken out as a file of its own before anything reads the
     # model, so the plan, the checks and the slicer all meet that plate.

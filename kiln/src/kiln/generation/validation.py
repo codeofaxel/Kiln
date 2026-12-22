@@ -687,7 +687,12 @@ def _parse_obj(
     path: Path,
     errors: list[str],
 ) -> tuple[list[tuple[tuple[float, ...], ...]], list[tuple[float, ...]]]:
-    """Parse a Wavefront OBJ file (vertices and faces only)."""
+    """Parse a Wavefront OBJ file (vertices and faces only).  The colors
+    its materials carry are noted for the reply of the tool call that read
+    it (:func:`kiln.colored_model.note_colors`)."""
+    from kiln.colored_model import note_colors
+
+    note_colors(path)
     vertices: list[tuple[float, ...]] = []
     triangles: list[tuple[tuple[float, ...], ...]] = []
 

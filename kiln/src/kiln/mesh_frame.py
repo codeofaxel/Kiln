@@ -757,6 +757,12 @@ def load_mesh(source: Any, **kwargs: Any) -> Any:
     refuse_an_oversized_mesh(source, kwargs.get("file_type"))
     if is_3mf(source, kwargs.get("file_type")):
         return _load_3mf(source, kwargs)
+    if isinstance(source, (str, os.PathLike)):
+        # A file that carries material colors: the reply of whichever door
+        # read it says they were seen (:mod:`kiln.colored_model`).
+        from kiln.colored_model import note_colors
+
+        note_colors(source)
     if "resolver" not in kwargs:
         resolver = _confined_resolver(source)
         if resolver is not None:

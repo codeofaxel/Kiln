@@ -248,6 +248,20 @@ class TestWrapGcodeFidelity:
         assert want["depth"] == pytest.approx(20.0)
         assert want["z_max"] == pytest.approx(3.0)
 
+    def test_wrap_refuses_missing_gcode(self, tmp_path: Path):
+        from kiln.printers.bambu import BambuAdapter
+
+        adapter = BambuAdapter("192.0.2.1", "code", "serial", printer_model="bambu_a1")
+        with patch("kiln.server._check_auth", side_effect=_no_auth), \
+                patch("kiln.server._check_rate_limit", return_value=None), \
+                patch("kiln.server._get_adapter", return_value=adapter):
+            from kiln.server import wrap_gcode_as_3mf
+
+            result = wrap_gcode_as_3mf(gcode_path=str(tmp_path / "ghost.gcode"))
+        assert result.get("success") is not True
+
+
+class TestComposeMulticolorFidelity:
     def test_compose_tool_places_parts_where_the_caller_said(self, tmp_path: Path):
         """The registered compose_multicolor_3mf TOOL (server.py), not just
         the engine underneath: caller-supplied x offsets land in the build
@@ -299,6 +313,49 @@ class TestWrapGcodeFidelity:
         # Disjoint 10 mm boxes at 0 and 25: a 35 mm union, not 10.
         assert pytest.approx(35.0) == 25.0 + 10.0
 
+    def test_one_colored_file_keeps_its_places_sizes_and_filaments(self, tmp_path: Path):
+        """The same tool handed ONE colored model file: each material's body
+        is its own object of the emitted 3MF, at its modelled size, where the
+        file placed it, on the filament the reply names."""
+        import numpy as np
+        import trimesh
+        from trimesh.visual.material import PBRMaterial
+
+        def body(name: str, size: tuple, center: tuple, linear: list) -> trimesh.Trimesh:
+            mesh = trimesh.creation.box(extents=size)
+            mesh.apply_translation(center)
+            mesh.visual = trimesh.visual.TextureVisuals(material=PBRMaterial(name=name, baseColorFactor=linear))
+            return mesh
+
+        # A glTF is in meters with +Y up: 20 x 10 x 5 mm at the left, and a
+        # 10 x 10 x 30 mm post 40 mm to its right and 6 mm behind it.
+        scene = trimesh.Scene()
+        scene.add_geometry(body("Base", (0.020, 0.005, 0.010), (0.0, 0.0025, 0.0), [1.0, 0.0, 0.0, 1.0]))
+        scene.add_geometry(body("Post", (0.010, 0.030, 0.010), (0.040, 0.015, -0.006), [0.0, 0.0, 1.0, 1.0]))
+        model = tmp_path / "pair.glb"
+        scene.export(str(model))
+
+        with patch("kiln.server._check_auth", side_effect=_no_auth):
+            from kiln.server import compose_multicolor_3mf
+
+            result = compose_multicolor_3mf(
+                model_path=str(model), output_path=str(tmp_path / "pair.3mf"), plate_width=200, plate_depth=200,
+            )
+        assert result.get("success") is True, result.get("error")
+
+        placed = _placed_bodies(result["output_path"])
+        assert [(p["filament"], p["triangles"]) for p in placed] == [(1, 12), (2, 12)]
+        base, post = placed
+        assert base["hi"] - base["lo"] == pytest.approx([20.0, 10.0, 5.0], abs=0.01)
+        assert post["hi"] - post["lo"] == pytest.approx([10.0, 10.0, 30.0], abs=0.01)
+        assert base["lo"][2] == pytest.approx(0.0, abs=0.01)
+        assert post["lo"][2] == pytest.approx(0.0, abs=0.01)
+        apart = (post["lo"] + post["hi"] - base["lo"] - base["hi"]) / 2
+        assert apart[:2] == pytest.approx([40.0, 6.0], abs=0.01)
+        # The pair, 55 x 16 mm, stands in the middle of the 200 mm plate.
+        low, high = np.minimum(base["lo"], post["lo"]), np.maximum(base["hi"], post["hi"])
+        assert ((low + high) / 2)[:2] == pytest.approx([100.0, 100.0], abs=0.01)
+
     def test_compose_tool_refuses_coincident_distinct_parts(self, tmp_path: Path):
         """Two DIFFERENT parts at the same position is the stacking class —
         the tool must refuse, not emit."""
@@ -316,18 +373,6 @@ class TestWrapGcodeFidelity:
                 )
         finally:
             os.unlink(a)
-        assert result.get("success") is not True
-
-    def test_wrap_refuses_missing_gcode(self, tmp_path: Path):
-        from kiln.printers.bambu import BambuAdapter
-
-        adapter = BambuAdapter("192.0.2.1", "code", "serial", printer_model="bambu_a1")
-        with patch("kiln.server._check_auth", side_effect=_no_auth), \
-                patch("kiln.server._check_rate_limit", return_value=None), \
-                patch("kiln.server._get_adapter", return_value=adapter):
-            from kiln.server import wrap_gcode_as_3mf
-
-            result = wrap_gcode_as_3mf(gcode_path=str(tmp_path / "ghost.gcode"))
         assert result.get("success") is not True
 
 
@@ -424,6 +469,37 @@ class TestMergeMulticolorGcodeFidelity:
                 ]),
             )
         assert result.get("success") is not True
+
+
+def _placed_bodies(path_3mf: str) -> list[dict[str, Any]]:
+    """Each build item of a 3MF, read from its own bytes: the corners of its
+    box on the plate, its triangle count and the filament it prints from."""
+    import xml.etree.ElementTree as ET
+
+    import numpy as np
+
+    core = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
+    slic3r = "{http://schemas.slic3r.org/3mf/2017/06}extruder"
+    with zipfile.ZipFile(path_3mf) as zf:
+        root = ET.fromstring(zf.read("3D/3dmodel.model"))
+        settings = ET.fromstring(zf.read("Metadata/model_settings.config"))
+    stated = {
+        obj.get("id"): int(md.get("value"))
+        for obj in settings.findall("object") for md in obj.iter("metadata") if md.get("key") == "extruder"
+    }
+    objects = {obj.get("id"): obj for obj in root.iter(f"{core}object")}
+    out = []
+    for item in root.iter(f"{core}item"):
+        obj = objects[item.get("objectid")]
+        points = np.array([[float(v.get(a)) for a in "xyz"] for v in obj.iter(f"{core}vertex")])
+        matrix = np.array([float(n) for n in item.get("transform").split()]).reshape(4, 3)
+        world = points @ matrix[:3] + matrix[3]
+        assert stated[obj.get("id")] == int(item.get(slic3r)), "the two slicer dialects name different filaments"
+        out.append({
+            "lo": world.min(axis=0), "hi": world.max(axis=0),
+            "triangles": len(list(obj.iter(f"{core}triangle"))), "filament": int(item.get(slic3r)),
+        })
+    return out
 
 
 # ---------------------------------------------------------------------------

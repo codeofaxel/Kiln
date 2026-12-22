@@ -116,6 +116,9 @@ TOOL_FIELDS: dict[str, tuple[str, ...]] = {
         "arrival.name", "arrival.creator", "arrival.license",
     ),
     "list_plate_objects": ("objects[].name",),
+    # One colored model file split by material: the file's own name and the
+    # names its author gave the materials (:mod:`kiln.colored_model`).
+    "compose_multicolor_3mf": ("model_colors.file", "model_colors.materials[].name"),
     "step_file_info": ("products[]", "description", "author", "original_file_name", "originating_system"),
     "extract_file_metadata": ("metadata.*",),
     # The files on the printer: names and paths, and what each file's header

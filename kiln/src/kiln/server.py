@@ -22659,14 +22659,33 @@ def merge_stl(
 
 @mcp.tool(annotations=creates("Compose multicolor 3MF"))
 def compose_multicolor_3mf(
-    parts: list[dict],
+    parts: list[dict] | None = None,
     output_path: str = "",
     plate_width: float | None = None,
     plate_depth: float | None = None,
     printer_id: str = "",
     material: str = "",
+    model_path: str = "",
+    units: str = "",
+    up_axis: str = "",
+    max_filaments: int | None = None,
+    material_filaments: dict[str, int] | None = None,
 ) -> dict:
-    """Compose a multi-color / multi-material .3mf from multiple STL files.
+    """Compose a multi-color / multi-material .3mf from one colored model
+    file, or from one STL file per color.
+
+    **One colored file** (``model_path``): a GLB or glTF, or an OBJ with its
+    MTL file beside it, as a modelling program saves a multi-color object.
+    Each material in the file becomes a part in its own color, named as the
+    file names it, at the size and standing the way it was modelled; one
+    filament per distinct color, in the file's order.  Nothing is exported
+    by hand.  The result's ``model_colors`` says which material prints from
+    which filament; relay its ``say``.  A material colored by a picture
+    wrapped on the surface, or colors stored on the points, are not printed
+    by this tool, and it says so rather than guess a color.  ``say`` also
+    gives the size the file came out at and how many filaments it needs: a
+    file too small to print, one with more than 64 colors, or a value that
+    is not a color is refused with what to change.
 
     Creates a **single .3mf, ready to slice**, containing all parts with
     per-part AMS/extruder slot assignments.  This is the correct way to hand
@@ -22700,7 +22719,8 @@ def compose_multicolor_3mf(
         slice_and_print(result["output_path"])
 
     Args:
-        parts: List of part dicts.  Each dict requires:
+        parts: List of part dicts (left out when ``model_path`` is given).
+            Each dict requires:
 
             * ``stl_path`` (str) — absolute path to the STL for this part
             * ``extruder`` (int) — 1-indexed AMS slot (1 = AMS tray 1 on
@@ -22712,8 +22732,9 @@ def compose_multicolor_3mf(
             * ``color`` (str) — hex preview color e.g. ``"#AAAAAA"`` (display only)
             * ``material`` (str) — filament label e.g. ``"PLA Gray"`` (display only)
 
-        output_path: Where to write the .3mf.  Defaults to a temp file whose
-            path is returned in the result.
+        output_path: Where to write the .3mf.  Left out, Kiln saves it in
+            its own temporary folder under the design's name, never over
+            another file, and the message says where.
         plate_width: Print plate X dimension in mm.  Used when no printer is
             on record for this person, or when smaller than that printer's
             bed; with neither, a 256 mm plate is used and ``bed_used`` says
@@ -22722,6 +22743,20 @@ def compose_multicolor_3mf(
         material: Optional material the parts will be printed in (e.g.
             ``"PETG"``).  A spool on record in a clearly different
             material is then not named as one to load.
+        model_path: One colored model file (``.glb``, ``.gltf``, or ``.obj``
+            with its ``.mtl`` beside it) in place of ``parts``.
+        units: For an OBJ only, the unit it was saved in (``"millimeters"``,
+            ``"centimeters"``, ``"meters"``, ``"inches"``): an OBJ names
+            none.  Left out, a size that reads as a printable part is kept,
+            and one that does not is asked about, never guessed.  A glTF
+            states meters itself.
+        up_axis: For an OBJ only, ``"y"`` or ``"z"``: which axis was up
+            when it was saved.  Left out, the result says how it was read.
+        max_filaments: How many filaments the print may use, when you know.
+            A file with more colors is refused and nothing is merged.
+        material_filaments: For ``model_path``, your own choice of filament
+            number for each material name in the file (every material
+            named), instead of one per distinct color.
         printer_id: Optional supported printer model id.  When it resolves,
             its build volume overrides ``plate_width`` / ``plate_depth``.
             The composer centers an off-plate group on THIS plate, so name
@@ -22746,10 +22781,57 @@ def compose_multicolor_3mf(
     _check_auth("design:compose")
 
     try:
-        from kiln.multicolor_3mf import ColorPart
-        from kiln.multicolor_3mf import compose_multicolor_3mf as _compose
+        import kiln.multicolor_3mf  # noqa: F401 -- the composer, asked for before any work
     except ImportError as exc:
         return {"success": False, "error": f"`multicolor_3mf` module unavailable: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc)}
+
+    split_dir: str | None = None
+    split = None
+    if model_path:
+        if parts:
+            return {
+                "success": False,
+                "error": "Pass either `model_path` (one colored file) or `parts` (one STL per color), not both.",
+            }
+        from kiln.colored_model import ColoredModelError, split_by_material
+        from kiln.output_paths import kiln_temp_dir
+
+        split_dir = tempfile.mkdtemp(prefix="kiln_colors_", dir=kiln_temp_dir())
+        try:
+            split = split_by_material(
+                model_path, split_dir, units=units, up_axis=up_axis,
+                max_filaments=max_filaments, material_filaments=material_filaments,
+            )
+        except ColoredModelError as exc:
+            shutil.rmtree(split_dir, ignore_errors=True)
+            refused = {"success": False, "error": _plain_words.sentence(exc)}
+            return {**refused, "detail": exc.detail} if exc.detail else refused
+        parts = split.compose_parts(material=material or None)
+    try:
+        return _compose_color_parts(
+            parts or [], split,
+            output_path=output_path, plate_width=plate_width, plate_depth=plate_depth,
+            printer_id=printer_id, material=material,
+        )
+    finally:
+        if split_dir is not None:
+            shutil.rmtree(split_dir, ignore_errors=True)
+
+
+def _compose_color_parts(
+    parts: list[dict],
+    split: Any,
+    *,
+    output_path: str,
+    plate_width: float | None,
+    plate_depth: float | None,
+    printer_id: str,
+    material: str,
+) -> dict:
+    """The body of :func:`compose_multicolor_3mf` once its parts are known:
+    listed by the caller, or split from one colored file (*split*)."""
+    from kiln.multicolor_3mf import ColorPart
+    from kiln.multicolor_3mf import compose_multicolor_3mf as _compose
 
     color_parts = []
     for i, p in enumerate(parts):
@@ -22771,6 +22853,8 @@ def compose_multicolor_3mf(
                 x=float(p.get("x", 0.0)),
                 y=float(p.get("y", 0.0)),
                 z=float(p.get("z", 0.0)),
+                # A name split from a model file is its author's words.
+                name_from_file=split is not None,
             )
         )
 
@@ -22794,6 +22878,8 @@ def compose_multicolor_3mf(
         plate_width=plate_width,
         plate_depth=plate_depth,
         printer_id=plate_printer,
+        # Parts split from one file are named for that file, not for the pieces.
+        design_name=Path(split.source).stem if split is not None else "",
     )
     if isinstance(result, dict):
         result[REPLY_KEY] = bed.to_dict()
@@ -22807,6 +22893,11 @@ def compose_multicolor_3mf(
             result, [p.get("color") for p in parts], printer_name=printer_id or None,
             material=material or None,
         )
+    if split is not None and isinstance(result, dict) and result.get("success"):
+        from kiln.colored_model import COMPOSED_KEY
+
+        result[COMPOSED_KEY] = split.to_dict()
+        result["message"] = f"{result[COMPOSED_KEY]['say']} {result.get('message', '')}".strip()
     return result
 
 

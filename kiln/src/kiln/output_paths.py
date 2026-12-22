@@ -84,6 +84,30 @@ def kiln_output_dir(name: str) -> str:
     os.makedirs(path, mode=0o700, exist_ok=True)
     return path
 
+
+#: The most characters of a design's name kept in a file Kiln names after it.
+_MAX_STEM_CHARS = 64
+
+
+def new_file_named_for(design: str, folder: str, suffix: str) -> str:
+    """A new, empty file for a result nobody named a place for, in Kiln's
+    own *folder* (:func:`kiln_output_dir`) and named for its *design*:
+    ``donut.3mf``, or ``donut_2.3mf`` when that one is taken.  A file already
+    there is never the one handed back.  The design's name is reduced to
+    letters, digits, ``-`` and ``_``."""
+    words = "".join(c if c.isalnum() or c in "-_" else " " for c in design).split()
+    stem = "_".join(words)[:_MAX_STEM_CHARS] or "design"
+    where = kiln_output_dir(folder)
+    number = 1
+    while True:
+        path = os.path.join(where, f"{stem}{'' if number == 1 else f'_{number}'}{suffix}")
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            number += 1
+            continue
+        return path
+
 #: Environment variable that, when set, confines every caller-named output
 #: location to one folder (plus the system temp folder).
 OUTPUT_DIR_ENV = "KILN_OUTPUT_DIR"
