@@ -236,6 +236,7 @@ try:
 except ImportError:
     PaymentManager = None  # Available in kiln-pro
 from kiln import printer_reach as _printer_reach
+from kiln.front_door import BROUGHT_IN_LINE as _BROUGHT_IN_LINE
 from kiln.front_door import FRONT_DOOR_LINE as _FRONT_DOOR_LINE
 from kiln.hotend_safety import MOLTEN_FILAMENT_WARNING, needs_burn_warning
 from kiln.persistence import get_db
@@ -789,9 +790,9 @@ def _build_instructions() -> str:
     try:
         from kiln.front_door import front_door_line, front_door_present
 
-        parts.append(front_door_line(front_door_present(mcp)))
+        parts.append(f"{front_door_line(front_door_present(mcp))} {_BROUGHT_IN_LINE}")
     except Exception:  # noqa: BLE001 -- instructions must never fail to build
-        parts.append(_FRONT_DOOR_LINE)
+        parts.append(f"{_FRONT_DOOR_LINE} {_BROUGHT_IN_LINE}")
 
     # --- Update nudge (non-blocking; reads the cached PyPI check) ---
     # A new-version notice an agent reads on connect, so it can pass the
@@ -1127,7 +1128,7 @@ mcp = FastMCP(
         "hundreds of tools — use `ToolSearch(keyword)` to load schemas "
         "on demand instead of guessing names. Kiln — AI agent "
         "infrastructure for 3D printing.\n\n" + _TIERS_AND_TERMS
-        + "\n\n" + _FRONT_DOOR_LINE
+        + "\n\n" + _FRONT_DOOR_LINE + " " + _BROUGHT_IN_LINE
         + "\n\n" + NO_REVERSE_ENGINEERING_LINE
     ),
 )

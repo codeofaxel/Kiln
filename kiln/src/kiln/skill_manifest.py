@@ -18,7 +18,7 @@ from kiln import plain_words as _plain_words
 from kiln.bench import AGENT_LEARN_LINE
 from kiln.cli_command import kiln_command
 from kiln.curve_resolution import AGENT_ADVICE
-from kiln.front_door import KEYLESS_MAKE_LINE
+from kiln.front_door import ANY_PART_LINE, KEYLESS_MAKE_LINE
 from kiln.tiers_and_terms import ORDERING_LINE
 
 
@@ -202,6 +202,7 @@ class SkillManifest:
             "After generating a model, ALWAYS call preview_generated_model() to render multi-angle previews BEFORE printing.",
             "Check the bottom view in previews for bed adhesion issues (elephant's foot, insufficient contact).",
             "Use design_session(verb=\"start\", idea=\"...\") as the FIRST step for any new design — captures the user's saved goal at the duty / environment / materials / safety layer and drives generation, the audit, and the post-print review.",
+            ANY_PART_LINE,
             "Saving something reusable has three kinds with different homes: a whole printable object is a design, a reusable mechanical edit or attachable part is a feature, a reusable visual layer (logo / photo / pattern) is a decoration — choose the kind before saving and ask the user if it's ambiguous.",
             "Use recommend_design_material() for material selection. When a user wants a FUNCTIONAL PART to their own dimensions, call find_design_templates(use_case) FIRST and offer a match unprompted — the parametric parts render locally for free through generate_from_template, no AI provider needed, and beat writing OpenSCAD from scratch.",
             "Before every print, look at the bed yourself: look_at_plate() hands you a picture. Ask the user whether the bed is clear only when the picture cannot tell you, and say what you could not see.",

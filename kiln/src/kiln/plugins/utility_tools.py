@@ -22,6 +22,15 @@ from kiln.tool_annotations import destructive, read_only
 
 _logger = logging.getLogger(__name__)
 
+def _existing_part_lines() -> str:
+    """What an agent does with a part that already exists, and what Kiln
+    answers about any part, in the one wording every map uses
+    (``kiln.front_door``)."""
+    from kiln.front_door import ANY_PART_LINE, BROUGHT_IN_LINE
+
+    return f"{BROUGHT_IN_LINE} {ANY_PART_LINE}"
+
+
 def _keyless_make_line() -> str:
     """The keyless make, in the one wording every map uses
     (``kiln.front_door.KEYLESS_MAKE_LINE``)."""
@@ -1254,6 +1263,7 @@ class _UtilityToolsPlugin:
                     ),
                 },
                 "creating_models": {
+                    "a_part_that_already_exists": _existing_part_lines(),
                     "front_door": (
                         "When the user wants to MAKE an object, the flow is "
                         "always the same: understand what they want → make it → "

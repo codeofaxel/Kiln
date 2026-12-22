@@ -312,6 +312,25 @@ FRONT_DOOR_LINE = (
     "downloaded part included."
 )
 
+#: What an agent does with a part that already exists.  Said after the make
+#: story in an install's instructions and in ``get_started``.  It is its own
+#: sentence, never part of :data:`FRONT_DOOR_LINE`, so a surface that reads
+#: only the make story says what it said before.
+BROUGHT_IN_LINE = (
+    "A part that already exists, made in another app or tool, is not made "
+    "again and needs no goal first: `import_external_mesh` brings its file in "
+    "as a design version, the check, slice and print tools take the file as "
+    "it is, and a changed file comes in again as that design's next version."
+)
+
+#: The questions Kiln answers about a part whoever designed it: one of the
+#: skill manifest's rules, which an install's instructions carry, and said
+#: in ``get_started``.
+ANY_PART_LINE = (
+    "Kiln's material, hardware, magnet, glue and chemical tools answer for a "
+    "part designed in any app: they take the question, not a Kiln design."
+)
+
 #: The keyless make, in one place: what an agent does after starting a goal
 #: when it writes the design itself, and what it does on an install without
 #: the front door.  The skill manifest, get_started and the photo door's
