@@ -80,6 +80,7 @@ from kiln import print_figures as _print_figures
 from kiln import recovery_floor as _recovery_floor
 from kiln import tool_context as _tool_context
 from kiln.cli_command import kiln_command
+from kiln.cost_estimator import PRINTER_WATTS, USD_PER_KWH
 from kiln.mcp_compat import (
     FastMCP,
     an_app_is_calling,
@@ -20837,8 +20838,8 @@ def compare_print_options(
     material: str = "",
     fulfillment_material_id: str | None = None,
     quantity: int = 1,
-    electricity_rate: float = 0.12,
-    printer_wattage: float = 200.0,
+    electricity_rate: float = USD_PER_KWH,
+    printer_wattage: float = PRINTER_WATTS,
     shipping_country: str = "US",
     printer_id: str = "",
 ) -> dict:
@@ -20868,8 +20869,8 @@ def compare_print_options(
             (never the file itself); ``fulfillment.pose`` says so, and its
             ``said`` line is for the person.
         quantity: Number of copies for fulfillment (default 1).
-        electricity_rate: Cost per kWh in USD (default 0.12).
-        printer_wattage: Printer power consumption in watts (default 200).
+        electricity_rate: Cost per kWh in USD (default: the US average).
+        printer_wattage: Printer power consumption in watts (default 120).
         shipping_country: ISO country code for fulfillment shipping.
         printer_id: Optional registered printer the local print is for;
             passed on with the file when kiln-pro is asked.

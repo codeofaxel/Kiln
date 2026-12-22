@@ -15,6 +15,7 @@ import logging
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln.cost_estimator import PRINTER_WATTS, USD_PER_KWH
 from kiln.tool_annotations import creates, read_only
 
 _logger = logging.getLogger(__name__)
@@ -1456,8 +1457,8 @@ class _DesignToolsPlugin:
             include_supports: bool = False,
             support_density: float = 15.0,
             adhesion_type: str = "none",
-            electricity_rate: float = 0.12,
-            printer_wattage: float = 200.0,
+            electricity_rate: float = USD_PER_KWH,
+            printer_wattage: float = PRINTER_WATTS,
         ) -> dict:
             """Estimate total print cost from a 3D model file.
 
@@ -1481,8 +1482,8 @@ class _DesignToolsPlugin:
                 include_supports: Estimate support material cost (default False).
                 support_density: Support infill percentage (default 15).
                 adhesion_type: Bed adhesion type: "none", "brim", or "raft".
-                electricity_rate: Electricity cost in $/kWh (default 0.12).
-                printer_wattage: Printer power consumption in watts (default 200).
+                electricity_rate: Electricity cost in $/kWh (default: the US average).
+                printer_wattage: Printer power consumption in watts (default 120).
             """
             from kiln.named_plastic import ask_when_unnamed
 

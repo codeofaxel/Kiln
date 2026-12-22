@@ -23,6 +23,8 @@ import os
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from kiln.cost_estimator import PRINTER_WATTS, USD_PER_KWH
+
 _logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -609,8 +611,8 @@ def estimate_from_dimensions(
     wall_layers: int = 3,
     printer_id: str | None = None,
     tool_changer_addon: str | None = None,
-    electricity_rate: float = 0.12,
-    printer_wattage: float = 200.0,
+    electricity_rate: float = USD_PER_KWH,
+    printer_wattage: float = PRINTER_WATTS,
     filament_map: list[int] | None = None,
     fitted_positions: list[dict[str, Any]] | None = None,
 ) -> PreEstimate:
@@ -649,8 +651,8 @@ def estimate_from_dimensions(
             ``"coprint_kcm"`` (Klipper printers), ``"chameleon_mk4"``
             (universal), ``"elegoo_canvas"`` (Centauri Carbon 2).
             See :func:`list_addons` for the full catalog.
-        electricity_rate: Cost per kWh in USD (default 0.12).
-        printer_wattage: Printer power draw in watts (default 200).
+        electricity_rate: Cost per kWh in USD (default: the US average).
+        printer_wattage: Printer power draw in watts (default 120).
         filament_map: On a printer with more than one nozzle, the nozzle
             (1 for the first) each material prints from, in material order.
             A move between nozzles is charged at the printer record's switch
@@ -1001,8 +1003,8 @@ def estimate_from_template(
     wall_layers: int = 3,
     printer_id: str | None = None,
     tool_changer_addon: str | None = None,
-    electricity_rate: float = 0.12,
-    printer_wattage: float = 200.0,
+    electricity_rate: float = USD_PER_KWH,
+    printer_wattage: float = PRINTER_WATTS,
     filament_map: list[int] | None = None,
     fitted_positions: list[dict[str, Any]] | None = None,
 ) -> PreEstimate:

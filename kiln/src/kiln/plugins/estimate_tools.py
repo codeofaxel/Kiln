@@ -20,6 +20,7 @@ import os
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln.cost_estimator import PRINTER_WATTS, USD_PER_KWH
 from kiln.tool_annotations import read_only
 
 _logger = logging.getLogger(__name__)
@@ -507,8 +508,8 @@ class _EstimateToolsPlugin:
         def estimate_cost(
             file_path: str,
             material: str = "",
-            electricity_rate: float = 0.12,
-            printer_wattage: float = 200.0,
+            electricity_rate: float = USD_PER_KWH,
+            printer_wattage: float = PRINTER_WATTS,
             printer_id: str = "",
             plate_number: int | None = None,
         ) -> dict:
@@ -536,8 +537,8 @@ class _EstimateToolsPlugin:
                     PC, …).  Leave empty to use what the file was sliced
                     for, PLA when it names nothing; a named material prices
                     every filament.
-                electricity_rate: Cost per kWh in USD (default 0.12).
-                printer_wattage: Printer power consumption in watts (default 200).
+                electricity_rate: Cost per kWh in USD (default: the US average).
+                printer_wattage: Printer power consumption in watts (default 120).
                 printer_id: Optional registered printer the print is for;
                     passed on with the file when kiln-pro is asked.
                 plate_number: For a sliced 3MF of several plates, the plate to
@@ -861,8 +862,8 @@ class _EstimateToolsPlugin:
             wall_layers: int = 3,
             printer_id: str = "",
             tool_changer_addon: str = "",
-            electricity_rate: float = 0.12,
-            printer_wattage: float = 200.0,
+            electricity_rate: float = USD_PER_KWH,
+            printer_wattage: float = PRINTER_WATTS,
             filament_map: list[int] | None = None,
         ) -> dict:
             """Estimate print time, cost, and filament usage BEFORE generating a model.
@@ -919,8 +920,8 @@ class _EstimateToolsPlugin:
                 (Klipper printers), ``"chameleon_mk4"`` (universal),
                 ``"elegoo_canvas"`` (Centauri Carbon 2).
                 Use ``list_multi_material_addons`` to see all options.
-            :param electricity_rate: Cost per kWh in USD (default 0.12).
-            :param printer_wattage: Printer power in watts (default 200).
+            :param electricity_rate: Cost per kWh in USD (default: the US average).
+            :param printer_wattage: Printer power in watts (default 120).
             :param filament_map: Only for a printer with more than one nozzle:
                 the nozzle (1 for the first) each material prints from, in
                 material order.  The estimate then times moves between

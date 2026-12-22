@@ -34,6 +34,7 @@ from kiln import plain_words as _plain_words
 from kiln import run_program
 from kiln._pro_order_bridge import ServedRefusal as _ServedOrderRefusal
 from kiln.auto_record_hook import note_cancel_requested
+from kiln.cost_estimator import PRINTER_WATTS, USD_PER_KWH
 from kiln.print_start_verdict import resolve_print_start
 from kiln.printer_backends import (
     DEFAULT_SERIAL_BAUDRATE,
@@ -9140,8 +9141,8 @@ def ingest_service_status_cmd(config_path: str | None, tail_lines: int, json_mod
     default=None,
     help="Filament material. Default: what the file was sliced for, else PLA.",
 )
-@click.option("--electricity-rate", default=0.12, type=float, help="USD per kWh.")
-@click.option("--printer-wattage", default=200.0, type=float, help="Printer watts.")
+@click.option("--electricity-rate", default=USD_PER_KWH, type=float, help="USD per kWh.")
+@click.option("--printer-wattage", default=PRINTER_WATTS, type=float, help="Printer watts.")
 @click.option(
     "--plate", "plate_number", default=None, type=click.IntRange(min=1),
     help="For a sliced 3MF of several plates, the plate to price. Default: every plate together.",
@@ -9230,8 +9231,8 @@ def cost(
 @click.option("--nozzle", type=float, default=0.4, help="Nozzle diameter in mm.")
 @click.option("--walls", type=int, default=3, help="Number of perimeter shells.")
 @click.option("--printer", "printer_id", default="", help='Printer model ID (e.g. "bambu_a1").')
-@click.option("--electricity-rate", type=float, default=0.12, help="USD per kWh.")
-@click.option("--printer-wattage", type=float, default=200.0, help="Printer power in watts.")
+@click.option("--electricity-rate", type=float, default=USD_PER_KWH, help="USD per kWh.")
+@click.option("--printer-wattage", type=float, default=PRINTER_WATTS, help="Printer power in watts.")
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 @click.pass_context
 def estimate_before_design_cmd(
@@ -9381,8 +9382,8 @@ def estimate_before_design_cmd(
 )
 @click.option("--fulfillment-material", default=None, help="Material ID for fulfillment quote.")
 @click.option("--quantity", "-q", default=1, type=int, help="Quantity for fulfillment.")
-@click.option("--electricity-rate", default=0.12, type=float, help="USD per kWh.")
-@click.option("--printer-wattage", default=200.0, type=float, help="Printer watts.")
+@click.option("--electricity-rate", default=USD_PER_KWH, type=float, help="USD per kWh.")
+@click.option("--printer-wattage", default=PRINTER_WATTS, type=float, help="Printer watts.")
 @click.option("--country", default="US", help="Shipping country code.")
 @click.option(
     "--provider",

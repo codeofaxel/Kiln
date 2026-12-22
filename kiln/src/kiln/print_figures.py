@@ -35,6 +35,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from kiln.cost_estimator import PRINTER_WATTS, USD_PER_KWH
 from kiln.ran_as_sliced import EDITED, FLOW_CHANGED, OBJECTS_SKIPPED, RESUMED, START_FILE_EDITED, reasons_of
 
 logger = logging.getLogger(__name__)
@@ -43,11 +44,6 @@ logger = logging.getLogger(__name__)
 NOT_KNOWN = "not known"
 #: The key a structured reply carries :meth:`PrintReport.to_dict` under.
 REPLY_KEY = "print_figures"
-
-#: What a desktop printer draws while it prints, and what a kilowatt hour
-#: costs in the US.
-PRINTER_WATTS = 120.0
-USD_PER_KWH = 0.12
 
 #: The largest G-code file read whole for a weight its slicer did not state.
 _COUNT_MOVES_BYTES = 4 * 1024 * 1024
@@ -703,7 +699,7 @@ def _cost_words(
     said += covers or (" total" if power is not None else "")
     said += f", priced as {whole.priced_as}" if whole.priced_as else ""
     if power is not None:
-        said += f" (electricity estimated for a {PRINTER_WATTS:g} W printer at ${USD_PER_KWH:.2f} per kWh)"
+        said += f" (electricity at the US average, about ${USD_PER_KWH:.2f} per kWh; yours may differ)"
     return said, filament, power
 
 
