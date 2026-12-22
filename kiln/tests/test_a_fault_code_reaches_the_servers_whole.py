@@ -20,9 +20,12 @@ import pytest
 import kiln._pro_fault_bridge as fault_bridge
 import kiln.server as srv
 from kiln.outbound_guard import scrub
+from kiln.printers.base import describe_notices
 from tests.test_served_fault_and_guide import _push, adapter, plain_install  # noqa: F401
 
 SCREEN_CODE = 0x2A008012
+#: No storage in the printer: the person is told it as a notice, never a fault.
+NOTICE_CODE = "0500-0100-0003-0007"
 HEALTH_CODES = {
     "2A00-7000-0002-0008": {"attr": 0x2A007000, "code": 0x00020008},
     "0500-0100-0003-0007": {"attr": 0x05000100, "code": 0x00030007},
@@ -70,11 +73,18 @@ def asked(plain_install, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]
 
 def test_each_code_a_printer_reports_is_read(asked, adapter):  # noqa: F811
     _push(adapter, gcode_state="pause", print_error=SCREEN_CODE, hms=list(HEALTH_CODES.values()))
-    faults = {f["code"]: f for f in adapter.get_state().faults}
-    assert set(faults) == {"2A00-8012", *HEALTH_CODES}
-    for code, entry in faults.items():
+    state = adapter.get_state()
+    faults = {f["code"]: f for f in state.faults}
+    notices = {n["code"]: n for n in state.notices}
+    assert set(faults) == {"2A00-8012", *HEALTH_CODES} - {NOTICE_CODE}
+    assert set(notices) == {NOTICE_CODE}
+    for code, entry in {**faults, **notices}.items():
         assert entry["reading"] == f"Read {code.replace('-', '')}.", code
         assert entry["remedy"] == "Do this.", code
+    # The notice reaches the person with its own words and what they mean.
+    told = describe_notices(state.notices)
+    assert told.startswith(f"{NOTICE_CODE}: ") and "storage" in told
+    assert "Read 0500010000030007." in told and "Do this." in told
     assert not [a for a in asked if "[" in a["code"]]
 
 
