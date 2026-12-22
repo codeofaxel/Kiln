@@ -77,6 +77,10 @@ _WORD = re.compile(r"^[a-z_]{1,40}$")
 
 _lock = threading.Lock()
 _timer: threading.Timer | None = None
+#: Set while a sync is on the wire, and when a mark was offered during
+#: it: that sync may have read its marks already, so one more follows it.
+_syncing = threading.Event()
+_offered_while_syncing = False
 #: The open questions the account last handed this computer, by the
 #: machine code of the printer here they are about.  Read by the tool and
 #: the host dialog; filled only by :func:`sync`.
@@ -107,11 +111,13 @@ def _enabled() -> bool:
 
 def push_soon() -> None:
     """Send the owed marks a moment from now, on one background thread."""
-    global _timer
+    global _timer, _offered_while_syncing
     if not _enabled():
         return
     with _lock:
         if _timer is not None and _timer.is_alive():
+            if _syncing.is_set():
+                _offered_while_syncing = True
             return
         _timer = threading.Timer(_GATHER_S, _sync_quietly)
         _timer.daemon = True
@@ -119,14 +125,19 @@ def push_soon() -> None:
 
 
 def _sync_quietly() -> None:
-    global _timer
+    global _timer, _offered_while_syncing
+    _syncing.set()
     try:
         sync()
     except Exception:  # noqa: BLE001 -- the next mark tries again
         logger.debug("printer repair courier sync failed", exc_info=True)
     finally:
+        _syncing.clear()
         with _lock:
             _timer = None
+            again, _offered_while_syncing = _offered_while_syncing, False
+        if again:
+            push_soon()
 
 
 def _cancel_pending() -> None:

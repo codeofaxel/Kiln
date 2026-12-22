@@ -93,6 +93,9 @@ _timer: threading.Timer | None = None
 #: Set while a push is on the wire, so an exit waits for it rather than
 #: sending the same rows a second time.
 _pushing = threading.Event()
+#: Set when a row was offered while a push was on the wire: that push may
+#: have read its rows already, so one more follows it.
+_offered_while_pushing = False
 _exit_hook_set = False
 
 
@@ -120,7 +123,7 @@ def _enabled() -> bool:
 
 def push_soon() -> None:
     """Send the owed rows a moment from now, on one background thread."""
-    global _timer
+    global _timer, _offered_while_pushing
     if not _enabled():
         return
     global _exit_hook_set
@@ -129,6 +132,8 @@ def push_soon() -> None:
             atexit.register(flush)
             _exit_hook_set = True
         if _timer is not None and _timer.is_alive():
+            if _pushing.is_set():
+                _offered_while_pushing = True
             return
         _timer = threading.Timer(_GATHER_S, _push_quietly)
         _timer.daemon = True
@@ -136,7 +141,7 @@ def push_soon() -> None:
 
 
 def _push_quietly(wait: float = _WAIT_S) -> None:
-    global _timer
+    global _timer, _offered_while_pushing
     _pushing.set()
     try:
         # A forgotten print is forgotten on the account whatever the
@@ -149,6 +154,9 @@ def _push_quietly(wait: float = _WAIT_S) -> None:
         _pushing.clear()
         with _lock:
             _timer = None
+            again, _offered_while_pushing = _offered_while_pushing, False
+        if again:
+            push_soon()
 
 
 def flush(wait: float = _EXIT_WAIT_S) -> bool:
@@ -167,6 +175,11 @@ def flush(wait: float = _EXIT_WAIT_S) -> bool:
             return False
         if _pushing.is_set():
             timer.join(wait)
+            # A row offered during that push is gathered again: send it too.
+            with _lock:
+                follow_up = _timer
+            if follow_up is not None and follow_up is not timer and follow_up.is_alive():
+                flush(wait)
             return True
         timer.cancel()
         with _lock:

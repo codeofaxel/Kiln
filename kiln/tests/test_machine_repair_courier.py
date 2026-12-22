@@ -655,3 +655,34 @@ class TestTheSwitchIsOneDoor:
             if any(route in p.read_text(encoding="utf-8", errors="replace") for route in routes)
         )
         assert [Path(h).name for h in hits] == ["machine_repair_courier.py"], hits
+
+
+def test_a_mark_made_while_a_sync_is_on_the_wire_is_sent_after_it(monkeypatch):
+    import threading
+    import time
+
+    def wait_for(done):
+        end = time.monotonic() + 5.0
+        while time.monotonic() < end and not done():
+            time.sleep(0.01)
+        return done()
+
+    monkeypatch.setenv(courier.TEST_OPT_IN_ENV, "1")
+    monkeypatch.setattr(courier, "_GATHER_S", 0.01)
+    on_the_wire, let_go, syncs = threading.Event(), threading.Event(), []
+
+    def slow_sync(**_):
+        syncs.append(1)
+        on_the_wire.set()
+        let_go.wait(5)
+        return {}
+
+    monkeypatch.setattr(courier, "sync", slow_sync)
+    courier.push_soon()
+    assert on_the_wire.wait(5)
+    courier.push_soon()
+    assert len(syncs) == 1, "one sync at a time"
+    let_go.set()
+    assert wait_for(lambda: len(syncs) == 2), "the mark offered mid-sync was never sent"
+    assert wait_for(lambda: courier._timer is None)
+    assert len(syncs) == 2

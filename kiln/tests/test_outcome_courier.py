@@ -380,3 +380,39 @@ def test_an_account_choice_that_cannot_be_read_sends_nothing(db, signed_in, monk
     assert outcome_courier.push_owed(db=db)["why"] == "choice_unread"
     assert outcome_courier.PUSH_PATH not in sent
     assert len(db.outcomes_owed_to_account()) == 1
+
+
+def _wait_for(done, seconds=5.0):
+    import time
+
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if done():
+            return True
+        time.sleep(0.01)
+    return done()
+
+
+def test_an_ending_saved_while_a_push_is_on_the_wire_is_sent_after_it(monkeypatch):
+    import threading
+
+    monkeypatch.setenv(outcome_courier.TEST_OPT_IN_ENV, "1")
+    monkeypatch.setattr(outcome_courier, "_GATHER_S", 0.01)
+    on_the_wire, let_go, pushes = threading.Event(), threading.Event(), []
+
+    def slow_push(**_):
+        pushes.append(1)
+        on_the_wire.set()
+        let_go.wait(5)
+        return {}
+
+    monkeypatch.setattr(outcome_courier, "push_owed", slow_push)
+    monkeypatch.setattr(outcome_courier, "forget_owed", lambda **_: {})
+    outcome_courier.push_soon()
+    assert on_the_wire.wait(5)
+    outcome_courier.push_soon()
+    assert len(pushes) == 1, "one push at a time"
+    let_go.set()
+    assert _wait_for(lambda: len(pushes) == 2), "the ending offered mid-push was never sent"
+    assert _wait_for(lambda: outcome_courier._timer is None)
+    assert len(pushes) == 2, "and nothing is sent a third time"
