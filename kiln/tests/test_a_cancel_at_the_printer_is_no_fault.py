@@ -95,6 +95,17 @@ def test_the_code_can_still_be_cleared_from_kiln(printer, monkeypatch):
     answer = _tool("clear_printer_error", printer_name="shelf")
     assert answer["success"] and sent[0]["print"]["print_error"] == CANCELED
     assert answer["cleared"] is False, "the printer still holds it"
+    # Only a notice was showing: the answer says so, in no words for a fault.
+    assert "not a fault" in answer["message"] and "does not hold the next print" in answer["message"]
+    assert "power-cycle" not in answer["message"] and "bed levelling" not in answer["message"]
+    assert technical_words(answer["message"]) == []
+
+
+def test_clearing_a_real_fault_keeps_the_printers_own_answer(printer, monkeypatch):
+    _cancel(printer, code=Z_HOMING_FAILED)
+    monkeypatch.setattr(printer, "_publish_command", lambda payload, **_k: None)
+    answer = _tool("clear_printer_error", printer_name="shelf")
+    assert answer["success"] and "not a fault" not in answer["message"]
 
 
 class TestARealFaultStaysAFault:

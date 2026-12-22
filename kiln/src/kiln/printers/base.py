@@ -616,6 +616,11 @@ def describe_unacknowledged_fault(
 #: Said of a printer whose code says only that its last print was canceled.
 #: It names no place: the printer's screen, its app and Kiln can each cancel.
 PRINT_CANCELED_NOTE = "The printer says its last print was canceled. That is not a fault."
+#: What a person is told when they ask Kiln to clear a printer that shows only that notice.
+CANCEL_NOTICE_CLEAR_NOTE = (
+    "The printer shows only a notice that its last print was canceled. That is not a fault, and it does not hold "
+    "the next print. Kiln asked the printer to drop the notice; the printer may go on showing it."
+)
 #: The same code on a printer that has a print on it.
 CANCEL_STILL_SHOWN_NOTE = "The printer still shows a notice that a print was canceled. That is not a fault."
 #: The same code on a print that goes on, beside a list of faults Kiln cannot read.

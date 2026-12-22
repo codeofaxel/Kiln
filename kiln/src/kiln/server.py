@@ -310,6 +310,7 @@ from kiln.printers import (
 )
 from kiln.printers import engagement as _engagement
 from kiln.printers.base import (
+    CANCEL_NOTICE_CLEAR_NOTE,
     CameraStreamError,
     PrinterEngagementError,
     PrintResult,
@@ -13496,9 +13497,11 @@ def clear_printer_error(printer_name: str | None = None) -> dict:
 
         result = adapter.clear_error()
         after = adapter.get_state()
+        # Only a cancel notice was showing: say that, never the words for a fault.
+        only_a_notice = held_cancel and state.state is PrinterStatus.IDLE and bool(result.success)
         return {
             "success": bool(result.success),
-            "message": result.message,
+            "message": CANCEL_NOTICE_CLEAR_NOTE if only_a_notice else result.message,
             # Read back rather than claimed: some firmware takes a moment, so
             # a caller that needs certainty polls printer_status again.
             "printer_state": after.state.value,
