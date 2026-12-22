@@ -39,6 +39,7 @@ from kiln.printers.base import (
     may_send_again,
     not_sent_again,
     over_cap,
+    reported_bytes,
     where_parts,
     write_capped,
 )
@@ -765,6 +766,8 @@ class DuetAdapter(PrinterAdapter):
             print_time_left_seconds=int(remaining) if remaining is not None else None,
             current_layer=layer if isinstance(layer, int) else None,
             total_layers=num_layers if isinstance(num_layers, int) else None,
+            file_position=reported_bytes(position),
+            file_size=reported_bytes(size),
         )
 
     def _job_rrf2(self) -> JobProgress:

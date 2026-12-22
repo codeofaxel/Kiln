@@ -43,6 +43,7 @@ UNGATED_METHODS: dict[str, str] = {
     "camera_addon_parts": "which part of Kiln's camera add-on the camera needs, a fact about the camera",
     "homed_axes_field": "a field name, not a reading",
     "purge_station": "where the model purges, from the catalog",
+    "firmware_resume_lines": "the lines a firmware resume would send, worked out here; no machine is asked",
     # Kiln's own plumbing: connections, credentials, local settings and files.
     "connect": "Kiln's own connection",
     "disconnect": "Kiln's own connection",
@@ -79,6 +80,7 @@ GATED_ACTIONS = frozenset(
         "list_files",
         "read_print_file",
         "print_file_identity",
+        "print_history",
         "list_folder",
         "read_small_file",
         "read_status_value",
@@ -958,6 +960,7 @@ _READ_ACTIONS = frozenset(
         "list_files",
         "read_print_file",
         "print_file_identity",
+        "print_history",
         "list_folder",
         "read_small_file",
         "read_status_value",

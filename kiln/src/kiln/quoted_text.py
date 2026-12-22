@@ -122,6 +122,8 @@ TOOL_FIELDS: dict[str, tuple[str, ...]] = {
     # says made it.
     "printer_files": ("files[].name", "files[].path", "files[].slicer", "files[].material"),
     "analyze_print_file": ("path", "metadata.*", *PRINTER_FILE_FIELDS),
+    # The print's file name, as the printer and the call name it.
+    "firmware_resume_print": ("file", "stopped_at.file"),
     **{tool: PRINTER_FILE_FIELDS for tool in _PRINTER_FILE_TOOLS},
 }
 

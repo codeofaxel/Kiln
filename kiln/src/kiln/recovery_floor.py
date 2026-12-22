@@ -136,8 +136,8 @@ SESSION_PRO_ADDS: dict[str, str] = {
         "material needs, instead of starting over."
     ),
     "power_loss": (
-        "Kiln Pro can resume this print from the layer the power went out on, including a "
-        "print the printer can't resume itself."
+        "When Kiln was watching this print as the power went out, Kiln Pro can resume it "
+        "from the layer it stopped on, including a print the printer can't resume itself."
     ),
     "nozzle_clog": "Kiln Pro walks you through clearing the clog and carrying on with the print.",
     "adhesion_failure": "Kiln Pro gives the bed temperature, first-layer speed and brim to change before you reprint.",

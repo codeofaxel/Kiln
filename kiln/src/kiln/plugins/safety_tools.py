@@ -851,10 +851,14 @@ class _SafetyToolsPlugin:
                         if issued.tool == screen_code.LIMITS_TOOL
                         else "Call set_printer_model again with the same arguments; this yes covers it."
                         if issued.tool == screen_code.MODEL_TOOL
+                        else "Call firmware_resume_print again with the same arguments; this yes covers it."
+                        if issued.tool == screen_code.STOP_TOOL
                         else f"Call the tool that starts the print again ({issued.tool}); this yes covers it."
                     ),
                 }
-                for_a_print = issued.tool not in (screen_code.LIMITS_TOOL, screen_code.MODEL_TOOL)
+                for_a_print = issued.tool not in (
+                    screen_code.LIMITS_TOOL, screen_code.MODEL_TOOL, screen_code.STOP_TOOL,
+                )
                 if for_a_print and rec.answer.opens_window:
                     # The window opens where the dialog's does: when the print
                     # starts, in the wrapper — never from a tool.
@@ -905,6 +909,12 @@ class _SafetyToolsPlugin:
                     f"opened at a terminal (`{kiln_command('consent window --for 2h --fleet')}`) "
                     "or on the account page.",
                     code="NOT_HERE",
+                )
+            if out.get("one_yes") and out.get("tool") == screen_code.STOP_TOOL:
+                return _srv._error_dict(
+                    "That code says one thing: the person looked, and the part matches Kiln's notes. If they mean "
+                    "yes, pass the four-digit code alone. If they said anything else, do not go on with the resume.",
+                    code="VALIDATION_ERROR",
                 )
             if out.get("one_yes"):
                 return _srv._error_dict(

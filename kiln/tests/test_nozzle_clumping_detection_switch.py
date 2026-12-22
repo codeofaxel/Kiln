@@ -711,7 +711,8 @@ class TestNoSwitchAndAutoWhereAUserMeetsThem:
             out = server.printer_status()
         block = out["nozzle_clumping_detection"]
         assert block["supported"] is False and block["enabled"] is None
-        assert "no nozzle clumping detection" in block["statement"]
+        assert "no nozzle clumping probe" in block["statement"]
+        assert "no nozzle clumping detection" not in block["statement"]
 
     def test_auto_is_said_as_automatic_with_the_tower_warning(self):
         from kiln import server

@@ -11,6 +11,7 @@ import time
 from typing import Any, ClassVar
 
 from kiln import plain_words as _plain_words
+from kiln.print_progress import card_line
 from kiln.printers.base import (
     CAUSE_WAITING_FOR_USER,
     DEFAULT_LOAD_LENGTH_MM,
@@ -135,7 +136,7 @@ def _card_commands(path: str) -> list[str]:
     commands: list[str] = []
     with open(path, encoding="utf-8", errors="replace") as fh:
         for raw in fh:
-            text = raw.split(";", 1)[0].strip()
+            text = card_line(raw)
             if not text:
                 continue
             if not text.isascii():
@@ -642,9 +643,14 @@ class SerialPrinterAdapter(PrinterAdapter):
             current = int(sd_match.group("current"))
             total = int(sd_match.group("total"))
             completion = round((current / total) * 100.0, 2) if total > 0 else 0.0
+            # How far into the card file the printer has read, and the file's
+            # size on the card: kiln.print_progress maps them to a layer of
+            # the file Kiln wrote there.
             return JobProgress(
                 file_name=self._current_file,
                 completion=completion,
+                file_position=current if total > 0 else None,
+                file_size=total if total > 0 else None,
             )
 
         return JobProgress(

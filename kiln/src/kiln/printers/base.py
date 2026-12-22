@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import enum
 import logging
+import math
 import os
 import re
 import subprocess
@@ -132,6 +133,20 @@ def sending_a_stop():
         _SENDING_A_STOP.reset(token)
 
 
+def never_connected(cause: BaseException | None) -> bool:
+    """Whether *cause*, the failure of a request, shows its connection was
+    never made, so none of the request left this computer."""
+    from requests.exceptions import ConnectionError as ReqConnectionError
+    from requests.exceptions import ConnectTimeout
+    from urllib3.exceptions import NewConnectionError
+
+    if isinstance(cause, ConnectTimeout):
+        return True
+    return isinstance(cause, ReqConnectionError) and bool(cause.args) and isinstance(
+        getattr(cause.args[0], "reason", None), NewConnectionError,
+    )
+
+
 def may_send_again(method: str, cause: BaseException | None, *, acts: bool | None = None) -> bool:
     """Whether a request that failed with *cause* may be sent again.
 
@@ -142,15 +157,7 @@ def may_send_again(method: str, cause: BaseException | None, *, acts: bool | Non
         return True
     if not (method.upper() not in _READ_METHODS if acts is None else acts):
         return True
-    from requests.exceptions import ConnectionError as ReqConnectionError
-    from requests.exceptions import ConnectTimeout
-    from urllib3.exceptions import NewConnectionError
-
-    if isinstance(cause, ConnectTimeout):
-        return True
-    if isinstance(cause, ReqConnectionError) and cause.args:
-        return isinstance(getattr(cause.args[0], "reason", None), NewConnectionError)
-    return False
+    return never_connected(cause)
 
 
 def not_sent_again(error: PrinterError) -> PrinterError:
@@ -1013,6 +1020,11 @@ class JobProgress:
     ended_as: JobResult | None = None
     # Whether this job is the one the machine is running NOW
     active: bool | None = None
+    # Bytes into the print's file the printer (or the host feeding it) has
+    # read, and that file's size as the printer holds it, for an adapter
+    # whose printer reports them (read by kiln.print_progress; not in to_dict).
+    file_position: int | None = None
+    file_size: int | None = None
 
     @property
     def is_active(self) -> bool:
@@ -1036,6 +1048,8 @@ class JobProgress:
         data = asdict(self)
         data.pop("ended_as", None)
         data.pop("active", None)
+        data.pop("file_position", None)
+        data.pop("file_size", None)
         if self.file_name and not self.is_active:
             data["active"] = False
             data.pop("print_time_left_seconds", None)
@@ -1047,6 +1061,16 @@ class JobProgress:
         if self.progress_pending:
             data["progress_pending"] = True
         return data
+
+
+def reported_bytes(value: Any) -> int | None:
+    """A byte count a printer reported (a position in a file, a file's
+    size) as an int; ``None`` unless the value is a whole number of bytes."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0 or value != int(value):
+        return None
+    return int(value)
 
 
 def hardware_stop_waiting(adapter: Any) -> dict[str, Any] | None:
@@ -1282,6 +1306,28 @@ def diagnosed_state(diagnosis: ReadDiagnosis) -> PrinterState:
         cause=diagnosis.cause,
         remedy=diagnosis.remedy,
     )
+
+
+@dataclass(frozen=True)
+class PrintHistory:
+    """What a printer's own history says of one file, and of the last print
+    it logged of any file, every time on this computer's clock (seconds since
+    the epoch), each ``None`` when the printer does not say."""
+
+    #: Whether the printer holds a file by that name.
+    held: bool
+    #: When the file the printer holds was last changed.
+    changed_at: float | None = None
+    #: When the printer last logged a print of it ending.
+    last_ended_at: float | None = None
+    #: Whether that print finished.
+    last_finished: bool | None = None
+    #: When the printer last logged a print of any file ending, and that file.
+    latest_ended_at: float | None = None
+    latest_name: str | None = None
+    #: Whether a print it logged, or that file, carries a time Kiln cannot
+    #: read.
+    undated: bool = False
 
 
 @dataclass
@@ -1821,6 +1867,15 @@ def _wrap_cancel_gives_back(cls: type) -> None:
                 _logging.getLogger(__name__).debug(
                     "spool give-back failed", exc_info=True
                 )
+        if getattr(result, "success", False):
+            try:
+                from kiln.print_progress import cancelled
+
+                cancelled(self)
+            except Exception:  # noqa: BLE001 — bookkeeping never changes a result
+                import logging as _logging
+
+                _logging.getLogger(__name__).debug("print progress not cleared on cancel", exc_info=True)
         return result
 
     _cancel_and_give_back._kiln_spool_wrapped = True  # type: ignore[attr-defined]
@@ -2616,6 +2671,29 @@ class PrinterAdapter(ABC):
             _observed_get_state._kiln_outcome_wrapped = True  # type: ignore[attr-defined]
             cls.get_state = _observed_get_state
 
+        # Every job reading, from every door, is handed to the record of where
+        # the print has got to, which outlasts a power cut (kiln.print_progress).
+        job_original = cls.__dict__.get("get_job")
+        if job_original is not None and not getattr(job_original, "_kiln_progress_wrapped", False):
+            import functools
+
+            @functools.wraps(job_original)
+            def _recorded_get_job(self):
+                began = time.time()
+                job = job_original(self)
+                try:
+                    from kiln.print_progress import observe
+
+                    observe(self, job, read_at=began)
+                except Exception:  # noqa: BLE001 — bookkeeping never breaks a status read
+                    import logging as _logging
+
+                    _logging.getLogger(__name__).debug("print progress not observed", exc_info=True)
+                return job
+
+            _recorded_get_job._kiln_progress_wrapped = True  # type: ignore[attr-defined]
+            cls.get_job = _recorded_get_job
+
         # ------------------------------------------------------------------
         # ------------------------------------------------------------------
         _wrap_cancel_gives_back(cls)
@@ -2975,6 +3053,16 @@ class PrinterAdapter(ABC):
                 import logging as _logging
 
                 _logging.getLogger(__name__).debug("repair warning not read", exc_info=True)
+            # Another print is on this machine now: where the last one had got
+            # to no longer says what stands on the plate (kiln.print_progress).
+            try:
+                from kiln.print_progress import forget_printer
+
+                forget_printer(self)
+            except Exception:  # noqa: BLE001 — bookkeeping never blocks a print
+                import logging as _logging
+
+                _logging.getLogger(__name__).debug("print progress not cleared at start", exc_info=True)
         if getattr(result, "success", False) and not is_resume_mode_3mf(file_name):
             try:
                 from kiln.ran_as_sliced import started as _as_sliced_started
@@ -5091,6 +5179,12 @@ class PrinterAdapter(ABC):
         reported; ``None`` when the printer cannot say."""
         return None
 
+    def print_history(self, file_name: str) -> PrintHistory | None:
+        """The printer's own history of *file_name* (:class:`PrintHistory`),
+        or ``None`` when this printer keeps none Kiln reads.  Raises
+        :class:`PrinterError` when it cannot be read."""
+        return None
+
     # -- copying the printer's own files to this computer (read-only) -----
 
     def list_folder(self, where: dict[str, Any]) -> list[FolderEntry] | None:
@@ -5452,7 +5546,7 @@ def _feed_outcome_lifecycle(
                 legacy_printer_name=family or None,
             )
 
-    prev = observe_state(name, value, read_at=read_at)
+    prev = observe_state(name, value, read_at=read_at, adapter=adapter)
     if is_terminal_transition(prev, value):
         job = _current_job(adapter)
         label = _job_label(job)

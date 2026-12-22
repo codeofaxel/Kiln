@@ -91,6 +91,10 @@ LIMITS_TOOL = "add_safety_profile"
 #: says (:func:`kiln.printer_setup.set_printer_model`).  Each banner names
 #: its own question; a code shown for one never answers another.
 MODEL_TOOL = "set_printer_model"
+#: The door that shows a code for the person's own look at a stopped print
+#: (:mod:`kiln.look_first`).  The code alone is the answer: with any other
+#: word after it, it is not one.
+STOP_TOOL = "firmware_resume_print"
 
 #: The doors that show a code for a yes Kiln's servers wait for: the tool,
 #: and what typing the code does, as the banner says it.
@@ -261,6 +265,12 @@ def banner_text(issued: Issued) -> tuple[str, str, str]:
             f"Kiln code {issued.code}",
             _one_line(issued.subject),
             "Only if that is true: type the code in your chat to record that you say so.",
+        )
+    if issued.tool == STOP_TOOL:
+        return (
+            f"Kiln code {issued.code}",
+            _one_line(issued.subject),
+            f"Look at it first. Only if yes, type the code in your chat. {_one_line(issued.detail)}".strip(),
         )
     # What the print itself is comes first, in the words the approval
     # dialog and the terminal use, so it is read before the code is typed.
@@ -625,6 +635,8 @@ def issue(
         return {"outcome": UNAVAILABLE, "reason": "no_screen"}
     if tool in ACTION_TOOLS and not subject_fits(subject, detail, whole=whole):
         return {"outcome": UNAVAILABLE, "reason": "question_too_long"}
+    if tool == STOP_TOOL and not subject_fits(subject):
+        return {"outcome": UNAVAILABLE, "reason": "question_too_long"}
     now = time.time()
     key = _key(file_name, printer_name)
     pkey = _printer_key(printer_name)
@@ -633,6 +645,9 @@ def issue(
         until = _cooldown_until.get(pkey, 0.0)
         if until > now:
             return {"outcome": COOLDOWN, "seconds_left": int(until - now) + 1}
+        if tool == STOP_TOOL and key in _live and _live[key].file_sha256 != file_sha256:
+            # The question changed under a live code: the person is shown the new one.
+            del _live[key]
         current = _live.get(key)
         if current is not None and current.tool != tool:
             # One key, two doors: the code shown for the other is not this one's.
@@ -653,7 +668,7 @@ def issue(
             _issued_times[pkey] = times
             return {"outcome": COOLDOWN, "seconds_left": int(COOLDOWN_S)}
         named = missing = facts = ""
-        if tool not in ACTION_TOOLS and tool not in (LIMITS_TOOL, MODEL_TOOL):
+        if _door(tool) == "print":
             with contextlib.suppress(Exception):
                 from kiln.print_consent import display_name, missing_words, slice_facts_words
 
@@ -743,9 +758,9 @@ def answer(words: str, *, host: str = "") -> dict[str, Any]:
         )
         if not parsed_answer.accepted:
             return {"outcome": NOT_A_CODE, "detail": parsed_answer.detail}
-        if issued.tool in ACTION_TOOLS and (choice != "this_print" or typed):
-            # An order or a publish is one yes; there is no "for a while".
-            return {"outcome": NOT_A_CODE, "one_yes": True}
+        if (issued.tool in ACTION_TOOLS or issued.tool == STOP_TOOL) and (choice != "this_print" or typed):
+            # An order, a publish or a look is one yes; there is no "for a while".
+            return {"outcome": NOT_A_CODE, "one_yes": True, "tool": issued.tool}
         del _live[key]
         record = Answered(
             issued=issued, words=str(words).strip(), answered_at=now,
@@ -759,6 +774,8 @@ def answer(words: str, *, host: str = "") -> dict[str, Any]:
 def _door(tool: str | None) -> str:
     """Which door a code belongs to: the limits door, one action's, or a
     print's (every tool that starts one is the same door)."""
+    if tool == STOP_TOOL:
+        return tool
     return tool if tool in (LIMITS_TOOL, MODEL_TOOL) or tool in ACTION_TOOLS else "print"
 
 

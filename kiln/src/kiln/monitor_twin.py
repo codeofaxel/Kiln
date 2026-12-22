@@ -413,6 +413,163 @@ def active_records() -> list[dict[str, Any]]:
     return sorted(records, key=lambda r: str(r.get("started_at") or ""), reverse=True)
 
 
+def _machines_named(printer_name: str) -> tuple[str | None, set[str]]:
+    """The machine *printer_name* stands for in this process's printer
+    registry (:func:`kiln.registry.stable_machine_fingerprint`), and every
+    other machine registered beside it.  ``(None, set())`` when the name
+    stands for no machine the registry can tell apart."""
+    try:
+        from kiln.registry import get_printer_registry, stable_machine_fingerprint
+
+        registry = get_printer_registry()
+        machine = stable_machine_fingerprint(registry.get(printer_name))
+        if machine is None:
+            return None, set()
+        others = {stable_machine_fingerprint(adapter) for adapter in registry.list_all().values()}
+    except Exception:  # noqa: BLE001 -- a name the registry cannot place stands for no machine
+        return None, set()
+    return machine, {other for other in others if other and other != machine}
+
+
+def _identifies(machine: Any) -> bool:
+    """Whether *machine* (:func:`kiln.registry.machine_fingerprint`) names a
+    machine every process knows it by, not an object of one process."""
+    return bool(machine) and ":object:" not in str(machine)
+
+
+def _held_key(active: dict[str, Any], printer_name: str, known: str = "") -> str | None:
+    """The key in *active* of the record held for *printer_name*, or ``None``:
+    the newest print on the machine the name stands for, whichever of the
+    machine's names it was filed under.  The record filed under the name
+    itself counts too, unless it is another registered printer's; when the
+    name stands for no machine the registry can tell apart, it alone answers.
+
+    *known* is the printer's own machine, for a caller that has the printer:
+    it is the machine asked about, whatever the name stands for.
+    """
+    slug = _slug(printer_name)
+    machine, others = _machines_named(printer_name)
+    if _identifies(known) and known != machine:
+        machine, others = known, others | ({machine} if machine else set())
+
+    def _answers(key: str, record: Any) -> bool:
+        if not isinstance(record, dict):
+            return False
+        held = str(record.get("machine") or "")
+        if machine is not None and held == machine:
+            return True
+        return key == slug and held not in others
+
+    keys = [key for key, record in active.items() if _answers(key, record)]
+    return max(keys, key=lambda key: str(active[key].get("started_at") or ""), default=None)
+
+
+def _records_by_key() -> dict[str, Any]:
+    """``active.json``: every retained record by its key."""
+    active = _read_json(_ACTIVE_FILE, {})
+    return active if isinstance(active, dict) else {}
+
+
+def _not_kept(record: Any) -> bool:
+    """Whether *record* is of a print the person asked not to keep."""
+    from kiln.print_keeping import NONE
+
+    return isinstance(record, dict) and record.get("kept") == NONE
+
+
+def _not_kept_on(active: dict[str, Any], machine: Any) -> list[str]:
+    """The keys in *active* of the prints not kept on *machine*; none when
+    it names no machine (:func:`_identifies`)."""
+    if not _identifies(machine):
+        return []
+    return [key for key, record in active.items() if _not_kept(record) and record.get("machine") == machine]
+
+
+def _keep_mark(kept: str | None, held: dict[str, Any] | None) -> str | None:
+    """How the record of a print starting now is marked: ``none`` when the
+    person asked not to keep it (*kept*), ``local`` while their account keeps
+    print history on this computer only, else ``None``.  A print that carries
+    on the one *held* is marked at least as private as that print."""
+    from kiln import print_keeping
+
+    marks = {str(kept or ""), str((held or {}).get("kept") or "")}
+    if print_keeping.account_choice() == print_keeping.COMPUTER:
+        marks.add(print_keeping.LOCAL)
+    return next((mark for mark in (print_keeping.NONE, print_keeping.LOCAL) if mark in marks), None)
+
+
+def _may_leave(record: dict[str, Any]) -> bool:
+    """Whether the print *record* holds may be sent to the person's account:
+    never one whose record is marked, and none while the account keeps print
+    history on this computer only."""
+    from kiln import print_keeping
+
+    return record.get("kept") in (None, print_keeping.KEPT) and print_keeping.may_leave()
+
+
+def _prints_of(record: Any) -> list[dict[str, Any]]:
+    """The prints *record* holds: its own, and those not kept that it carries
+    on, each with its ``file_name`` and ``started_at``."""
+    if not isinstance(record, dict):
+        return []
+    return [record, *(p for p in record.get("carries") or () if isinstance(p, dict))]
+
+
+def _names(prints: list[dict[str, Any]]) -> set[str]:
+    """The printer-side names *prints* were started under."""
+    return {os.path.basename(str(p["file_name"])) for p in prints if p.get("file_name")}
+
+
+def _row_names(row: Any) -> set[str]:
+    """Every name the slice in ledger *row* can be started under."""
+    if not isinstance(row, dict):
+        return set()
+    return {os.path.basename(str(row[key])) for key in ("output", "wrapped", "uploaded") if row.get(key)}
+
+
+def _started_from(prints: list[dict[str, Any]], row: Any) -> bool:
+    """Whether one of *prints* was started from the slice in ledger *row*: by
+    its name, and not before it was sliced."""
+    return any(
+        _names([p]) & _row_names(row)
+        and (not p.get("started_at") or str(row.get("at") or "") <= str(p["started_at"]))
+        for p in prints
+    )
+
+
+def _delete_prints(ended: dict[str, Any], left: dict[str, Any]) -> None:
+    """Delete what is kept of the prints whose records, by key, are *ended*
+    (already out of ``active.json``): the copies beside each record, and the
+    slice records they were started from.  A copy or a slice that a record in
+    *left* is of stays."""
+    from kiln.print_keeping import remove_kilns_own
+
+    copies = ("gcode", "mesh", "original")
+    in_use = {str(r[k]) for r in left.values() if isinstance(r, dict) for k in copies if r.get(k)}
+    for key, record in ended.items():
+        # Kiln's own copies only, by the names this module gives them.
+        paths = [_TWIN_DIR / f"{key}-current.gcode", _TWIN_DIR / f"{key}-original.gcode"]
+        paths += _TWIN_DIR.glob(f"{key}-mesh.*")
+        paths += [record[k] for k in copies if record.get(k)] if isinstance(record, dict) else []
+        for path in paths:
+            if str(path) not in in_use:
+                remove_kilns_own(str(path), (str(_TWIN_DIR),))
+
+    over = [p for record in ended.values() for p in _prints_of(record)]
+    others = [p for record in left.values() for p in _prints_of(record)]
+    rows = _read_json(_SLICES_FILE, [])
+    rows = rows if isinstance(rows, list) else []
+    gone = [row for row in rows if _started_from(over, row) and not _started_from(others, row)]
+    stay = [row for row in rows if row not in gone]
+    if gone:
+        _write_json(_SLICES_FILE, stay)
+    names = _names(over).union(*map(_row_names, gone)) - _names(others).union(*map(_row_names, stay))
+    if names:
+        from kiln.print_lineage import forget_files
+
+        forget_files(names)
+
+
 def _epoch(stamp: Any) -> float | None:
     """An ISO start stamp as epoch seconds, or ``None``."""
     try:
@@ -477,26 +634,41 @@ def note_print_started(
 
     *kept* is ``"none"`` for a print the person asked not to keep
     (:mod:`kiln.print_keeping`): the record is the running print's safety
-    record and is deleted when the print ends (:func:`forget_print`).
+    record, and is deleted when the print ends (:func:`forget_print`) or
+    another starts on its printer.  A record is marked ``"local"`` for a
+    print started while the account keeps print history on this computer
+    only.  A marked print is never sent (:func:`publish`), and one that
+    carries on the print held is marked at least as private as that print.
     """
     try:
         base = os.path.basename(str(file_name or ""))
         match = sliced_entry_for(file_name)
 
         slug = _slug(printer_name)
-        carried = _carry_original(slug, continues)
+        before = _records_by_key()
+        held = None
+        if continues and continues[1]:
+            key = _held_key(before, printer_name or "default", str(machine or ""))
+            held = before[key] if key is not None else None
         record: dict[str, Any] = {
             "file_name": base,
             "printer_name": printer_name or "default",
             "machine": str(machine or ""),
-            "printer_model": _model_at_start(printer_name, slug, continues, printer_model),
+            "printer_model": _model_at_start(printer_name, held, continues, printer_model),
             "started_at": _now_iso(),
             "gcode": None,
             "gcode_sha256": None,
             "mesh": None,
         }
-        if kept:
-            record["kept"] = str(kept)
+        mark = _keep_mark(kept, held)
+        if mark:
+            record["kept"] = mark
+            if _not_kept(held):
+                record["carries"] = [{k: p.get(k) for k in ("file_name", "started_at")} for p in _prints_of(held)]
+            # Before any copy is made: no byte of a marked print is ever
+            # reached through the record it replaces.
+            _write_json(_ACTIVE_FILE, {**_records_by_key(), slug: record})
+        carried = _carry_original(slug, continues, held)
 
         if match is not None:
             src_gcode = str(match.get("output") or "")
@@ -546,25 +718,28 @@ def note_print_started(
         if not record.get("original"):
             (_TWIN_DIR / f"{slug}-original.gcode").unlink(missing_ok=True)
 
-        active = _read_json(_ACTIVE_FILE, {})
-        if not isinstance(active, dict):
-            active = {}
+        # A print not kept is over once another starts on its printer.
+        active = _records_by_key()
+        active.pop(slug, None)
+        ended = {key: active.pop(key) for key in _not_kept_on(active, record["machine"])}
+        if _not_kept(before.get(slug)):
+            ended[slug] = before[slug]
         active[slug] = record
         _write_json(_ACTIVE_FILE, active)
+        if ended:
+            _delete_prints(ended, active)
     except Exception:  # noqa: BLE001 — retention never blocks a print
         logger.debug("monitor_twin.note_print_started failed", exc_info=True)
 
 
 def _model_at_start(
-    printer_name: str, slug: str, continues: tuple[str, str] | None, stated: str | None = None,
+    printer_name: str, held: dict[str, Any] | None, continues: tuple[str, str] | None, stated: str | None = None,
 ) -> str | None:
     """The model of *printer_name* for a print starting now.  A print that
-    carries on the one already held for this printer keeps that record's
-    model; otherwise it is the model the caller *stated*, else the one the
-    printer's setup states."""
+    carries on the one already held for this printer (*held*) keeps that
+    record's model; otherwise it is the model the caller *stated*, else the
+    one the printer's setup states."""
     if continues and continues[1]:
-        active = _read_json(_ACTIVE_FILE, {})
-        held = active.get(slug) if isinstance(active, dict) else None
         kept = str(held.get("printer_model") or "").strip() if isinstance(held, dict) else ""
         if kept:
             return kept
@@ -579,9 +754,12 @@ def _model_at_start(
         return None
 
 
-def _carry_original(slug: str, continues: tuple[str, str] | None) -> dict[str, Any] | None:
-    """Set aside the toolpath of the print the record for *slug* holds, when
-    *continues* says the file being started carries that very print on.
+def _carry_original(
+    slug: str, continues: tuple[str, str] | None, held: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Set aside, as *slug*'s, the toolpath and model of the print *held*
+    (the record held for the printer) when *continues* says the file being
+    started carries that very print on.
 
     Returns ``{"original": path, "mesh": path or None}``, or ``None`` when
     there is nothing to carry: no such claim, no record, a record of another
@@ -589,8 +767,6 @@ def _carry_original(slug: str, continues: tuple[str, str] | None) -> dict[str, A
     """
     if not continues or not continues[1]:
         return None
-    active = _read_json(_ACTIVE_FILE, {})
-    held = active.get(slug) if isinstance(active, dict) else None
     if not isinstance(held, dict) or held.get("original"):
         return None
     kept = str(held.get("gcode") or "")
@@ -599,7 +775,12 @@ def _carry_original(slug: str, continues: tuple[str, str] | None) -> dict[str, A
     original = _TWIN_DIR / f"{slug}-original.gcode"
     shutil.copy2(kept, original)
     mesh = str(held.get("mesh") or "")
-    return {"original": str(original), "mesh": mesh if mesh and os.path.isfile(mesh) else None}
+    if not mesh or not os.path.isfile(mesh):
+        return {"original": str(original), "mesh": None}
+    own = _TWIN_DIR / f"{slug}-mesh{os.path.splitext(mesh)[1].lower()}"
+    if Path(mesh) != own:
+        shutil.copy2(mesh, own)
+    return {"original": str(original), "mesh": str(own)}
 
 
 # ---------------------------------------------------------------------------
@@ -703,46 +884,28 @@ def rename_printer(old_name: str, new_name: str) -> bool:
 
 
 def forget_print(printer_name: str) -> bool:
-    """Delete the start record held for *printer_name*, the toolpath, model
-    and original kept beside it, and every slice-ledger row that names one
-    of the print's files.  ``True`` when a record was deleted.  Never raises.
+    """Delete every start record marked not kept on the machine
+    *printer_name* stands for, under whichever name each was filed; with
+    each, the toolpath, model and original kept beside it and the slice
+    records its print was started from.  A record that is not marked so is
+    never deleted, nor its copies, nor a slice it was started from.  ``True``
+    when a record was deleted.  Never raises.
 
     For a print the person asked not to keep, once it ends: nothing of it
     stays on this computer (:func:`kiln.print_keeping.print_ended`).
     """
     try:
-        slug = _slug(printer_name)
-        active = _read_json(_ACTIVE_FILE, {})
-        if not isinstance(active, dict) or slug not in active:
+        active = _records_by_key()
+        held = _held_key(active, printer_name)
+        machine = _machines_named(printer_name)[0] or (active[held].get("machine") if held is not None else None)
+        keys = set(_not_kept_on(active, machine))
+        if held is not None and _not_kept(active[held]):
+            keys.add(held)
+        if not keys:
             return False
-        record = active.pop(slug)
+        ended = {key: active.pop(key) for key in keys}
         _write_json(_ACTIVE_FILE, active)
-        names: set[str] = set()
-        if isinstance(record, dict):
-            if record.get("file_name"):
-                names.add(os.path.basename(str(record["file_name"])))
-            from kiln.print_keeping import remove_kilns_own
-
-            for key in ("gcode", "mesh", "original"):
-                # Only Kiln's own copies beside the record, never a file elsewhere.
-                remove_kilns_own(record.get(key), (str(_TWIN_DIR),))
-        for old in _TWIN_DIR.glob(f"{slug}-*"):
-            old.unlink(missing_ok=True)
-        entries = _read_json(_SLICES_FILE, [])
-        if isinstance(entries, list) and names:
-            def _names(entry: dict[str, Any]) -> set[str]:
-                return {
-                    os.path.basename(str(entry.get(k)))
-                    for k in ("output", "wrapped")
-                    if entry.get(k)
-                }
-
-            kept_entries = [
-                e for e in entries
-                if not (isinstance(e, dict) and _names(e) & names)
-            ]
-            if len(kept_entries) != len(entries):
-                _write_json(_SLICES_FILE, kept_entries)
+        _delete_prints(ended, active)
         return True
     except Exception:  # noqa: BLE001 -- a cleanup never raises into a status read
         logger.debug("monitor_twin.forget_print failed", exc_info=True)
@@ -760,14 +923,16 @@ def active_twin(printer_name: str | None = None) -> dict[str, Any] | None:
     Monitor watches "the default printer" without knowing its registry
     name; refusing whenever a second printer had EVER printed (the old
     exactly-one rule) turned owning two machines into a dead twin.  When
-    the caller does name a printer, only that printer's record answers.
+    the caller does name a printer, only that printer's record answers: the
+    newest print on the machine the name stands for, under whichever of its
+    names the print was started (:func:`_held_key`).
     """
     active = _read_json(_ACTIVE_FILE, {})
     if not isinstance(active, dict) or not active:
         return None
     if printer_name:
-        rec = active.get(_slug(printer_name))
-        return rec if isinstance(rec, dict) else None
+        key = _held_key(active, printer_name)
+        return active[key] if key is not None else None
     records = [r for r in active.values() if isinstance(r, dict)]
     if not records:
         return None
@@ -810,17 +975,18 @@ def publish(printer_name: str | None = None) -> dict[str, Any]:
     honest — every ``success: False`` carries a ``code`` and a sentence a
     person can act on.  Network cost is paid only when someone is watching;
     nothing here runs ambiently.
+
+    Whether the print may leave this computer is read off the very record
+    that is published, whatever name it was asked by.  Nothing is sent when
+    another record answers by the time its files have been read.
     """
     rec = active_twin(printer_name)
-    if rec is not None:
-        from kiln import print_keeping
-
-        if not print_keeping.may_leave(printer_name=rec.get("printer_name"), file_name=rec.get("file_name")):
-            return {
-                "success": False,
-                "code": "PRINT_NOT_SENT",
-                "message": "This print is not kept in your Kiln account, so its toolpath stays on this computer.",
-            }
+    if rec is not None and not _may_leave(rec):
+        return {
+            "success": False,
+            "code": "PRINT_NOT_SENT",
+            "message": "This print is not kept in your Kiln account, so its toolpath stays on this computer.",
+        }
     if rec is None:
         return {
             "success": False,
@@ -915,6 +1081,15 @@ def publish(printer_name: str | None = None) -> dict[str, Any]:
             )
 
         body, content_type = _multipart(fields)
+        if active_twin(printer_name) != rec:
+            return {
+                "success": False,
+                "code": "PUBLISH_FAILED",
+                "message": (
+                    "Another print started while Kiln was reading the last one's file, so nothing "
+                    "was sent. Try again in a moment."
+                ),
+            }
         import urllib.request
 
         request = urllib.request.Request(

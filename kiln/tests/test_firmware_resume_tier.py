@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 import kiln.server as srv
+from tests._the_persons_look import after_a_yes, the_screen
 
 _ARGS = {
     "printer_name": "ender", "job_id": "j1", "z_height_mm": 12.0,
@@ -31,11 +32,33 @@ def _plan(monkeypatch, paid: bool) -> None:
 
 class _Printer:
     name = "octoprint"
+    host = "ender.local"
 
     def __init__(self) -> None:
         self.resumed: list[dict] = []
 
-    def firmware_resume_print(self, **kwargs):
+    def get_state(self):
+        """Back on after the cut, with no print on it."""
+        from kiln.printers.base import PrinterState, PrinterStatus
+
+        return PrinterState(connected=True, state=PrinterStatus.IDLE)
+
+    def get_job(self):
+        """No print selected."""
+        from kiln.printers.base import JobProgress
+
+        return JobProgress()
+
+    def print_history(self, _file_name):
+        """No history Kiln reads."""
+        return None
+
+    def firmware_resume_lines(self, **_numbers):
+        return ["G92 Z14"]
+
+    def firmware_resume_print(self, *, before_send=None, **kwargs):
+        if before_send is not None:
+            before_send()
         self.resumed.append(kwargs)
         return SimpleNamespace(message="positioned")
 
@@ -43,7 +66,7 @@ class _Printer:
 @pytest.fixture
 def printer(monkeypatch):
     printer = _Printer()
-    monkeypatch.setattr(srv, "_get_registry", lambda: SimpleNamespace(get=lambda _name: printer))
+    monkeypatch.setattr(srv, "_get_registry", lambda: SimpleNamespace(get=lambda _name: printer, list_machines=lambda: ["ender"]))
     monkeypatch.setattr(srv, "_check_auth", lambda _scope: None)
     monkeypatch.setattr(srv, "_emergency_latch_error", lambda *_a, **_k: None)
     return printer
@@ -62,8 +85,13 @@ def test_a_free_plan_is_refused_and_told_what_its_printer_can_do(monkeypatch, pr
 
 
 def test_a_pro_plan_resumes(monkeypatch, printer):
+    """A print Kiln has its own record of: the resume starts from there."""
+    from tests._stop_records import stop_records
+
+    stop_records(monkeypatch).stopped(printer, "part.gcode", layer=60, z_mm=12.0, file="part.gcode")
     _plan(monkeypatch, True)
-    out = srv.firmware_resume_print(**_ARGS)
+    the_screen(monkeypatch)
+    out = after_a_yes(lambda: srv.firmware_resume_print(**_ARGS))
     assert out["success"] is True and out["resumed_at_z"] == 12.0
     assert printer.resumed and printer.resumed[0]["z_height_mm"] == 12.0
     assert "without_it" not in out

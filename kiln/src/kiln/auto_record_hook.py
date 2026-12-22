@@ -463,6 +463,14 @@ def no_reading(state: Any) -> bool:
     return str(getattr(state, "value", state) or "").lower().strip() in _NO_READING_STATES
 
 
+def job_on_printer(printer_name: str) -> bool:
+    """Whether the last state this process filed for *printer_name*
+    (:func:`observe_state`) shows a job on the printer: printing, paused, or
+    getting ready to print.  ``False`` when none was filed."""
+    filed = _HOOK_STATE.previous_state(printer_name)
+    return bool(filed) and str(filed).lower().strip() in _ACTIVE_STATES
+
+
 def is_terminal_transition(prev_state: str | None, new_state: str | None) -> bool:
     """Cheap predicate: could this edge produce an outcome record?
 
@@ -675,7 +683,7 @@ def _record_unnamed_ending(
 
 
 def observe_state(
-    printer_name: str, current_state: str, *, read_at: float | None = None
+    printer_name: str, current_state: str, *, read_at: float | None = None, adapter: Any = None
 ) -> str | None:
     """Track the previous state for ``printer_name`` and return it.
 
@@ -693,6 +701,11 @@ def observe_state(
     door filing what it has just received leaves it out.  A reading older
     than the one the table holds changes nothing (no write, no clear, no
     announcement) and reports no previous state.
+
+    The record of where the print has got to (:mod:`kiln.print_progress`)
+    is told about an ending here: removed for a finish the printer named,
+    and marked as a stop Kiln saw for a printer that went dark or stopped
+    without one.  *adapter*, when the filing door has it, names the machine.
     """
     taken = time.monotonic() if read_at is None else read_at
     filed, prev = _HOOK_STATE.advance(printer_name, current_state, taken)
@@ -706,9 +719,58 @@ def observe_state(
     ):
         clear_cancel_intent(printer_name)
         _HOOK_STATE.forget_recorded(printer_name)
+    printer = adapter if adapter is not None else printer_name
     if is_terminal_transition(prev, current_state):
         _announce_print_ended(printer_name)
+        if ending_is_a_finish(current_state):
+            _forget_progress(printer)
+    if stopped_without_finishing(prev, current_state):
+        # When the reading was taken, on the wall clock the record keeps.
+        _progress_stop_seen(printer, time.time() - max(0.0, time.monotonic() - taken))
     return prev
+
+
+#: Readings that say the printer went dark: it cannot be reached, or its own
+#: readings stopped coming.
+_DARK_STATES: frozenset[str] = frozenset({"offline", "stale"})
+
+
+def stopped_without_finishing(prev_state: str | None, new_state: str | None) -> bool:
+    """Whether a printer that had a job on it went dark or stopped without a
+    finish it named: offline or silent, a fault, a cancel, or an idle that
+    names no ending."""
+    if not prev_state or not new_state:
+        return False
+    prev, new = prev_state.lower().strip(), new_state.lower().strip()
+    if prev not in _ACTIVE_STATES or new in _ACTIVE_STATES or new in _FINISH_STATES:
+        return False
+    return new in _DARK_STATES or new in _FAILED_STATES or new in _CANCELLED_STATES or new in _IDLE_STATES
+
+
+def _forget_progress(printer: Any) -> None:
+    """The printer said its print finished: where it had got to is no longer
+    kept (:mod:`kiln.print_progress`).  Only a finish the printer named does
+    this: a fault, a lost connection and an idle it explains no further can
+    each be a power cut, and keep the record.  Never raises into a read."""
+    try:
+        from kiln.print_progress import clear
+
+        clear(printer)
+    except Exception:  # noqa: BLE001 -- bookkeeping never breaks a status read
+        _logger.debug("print progress not cleared for %r", printer, exc_info=True)
+
+
+def _progress_stop_seen(printer: Any, read_at: float) -> None:
+    """The printer went dark or stopped without a finish, seen in a reading
+    taken at *read_at* (wall clock): the record of where its print had got
+    to says Kiln saw it stop, when Kiln was watching right up to it.  Never
+    raises into a read."""
+    try:
+        from kiln.print_progress import stopped
+
+        stopped(printer, read_at=read_at)
+    except Exception:  # noqa: BLE001 -- bookkeeping never breaks a status read
+        _logger.debug("print progress stop not noted for %r", printer, exc_info=True)
 
 
 def _announce_print_ended(printer_name: str) -> None:

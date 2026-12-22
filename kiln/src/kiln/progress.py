@@ -7,6 +7,9 @@ durations and an overall completion timestamp.
 Historical actuals are recorded to improve future estimates via a simple
 moving average.
 
+Not the record of where a running print has got to, kept for a resume after
+a power cut: that is :mod:`kiln.print_progress`.
+
 Example::
 
     estimator = get_estimator()

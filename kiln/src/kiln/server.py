@@ -1647,9 +1647,9 @@ def _install_mcp_request_context_capture() -> None:
             # kiln.tool_args.  Everything else pydantic still judges.
             arguments = _coerce_arguments(self, name, arguments or {})
             try:
-                result = await _served_or_here(
-                    self, original_call_tool, name, arguments, context, convert_result,
-                )
+                result = await _with_the_persons_look(name, context, functools.partial(
+                    _served_or_here, self, original_call_tool, name, arguments, context, convert_result,
+                ))
             except Exception as exc:
                 # An ARGUMENT validation error becomes Kiln's own failure
                 # envelope naming the bad fields and the accepted ones, and a
@@ -3571,6 +3571,44 @@ async def _ask_the_person_about_the_model(tool_name: str, arguments: dict | None
     else:
         owner_model.note_answer(owner_model.ANSWER_UNAVAILABLE)
     _audit("printer_bench", "model_question_answered", details={"printer": target_name, "answer": answer})
+
+
+async def _with_the_persons_look(tool_name: str, ctx: Any, run: Callable[[], Any]) -> Any:
+    """Run a tool call; every tool but one runs as it is.
+
+    A ``firmware_resume_print`` that waits for the person's own look at the
+    part moves nothing and leaves the question for them
+    (:mod:`kiln.look_first`).  Where the connected app can draw a dialog, the
+    person is asked in it, a dialog the assistant does not hold, and the tool
+    runs once more with their answer.  A question that could not be put is no
+    answer: the tool runs once more and shows the code on this computer's
+    screen instead.
+    """
+    if tool_name != "firmware_resume_print":
+        return await run()
+    from kiln import look_first
+    from kiln.mcp_compat import ASKED_NO, ASKED_YES, ask_user_yes_or_no
+
+    dialog = False
+    with contextlib.suppress(Exception):  # cannot ask is not asked
+        dialog = (
+            ctx is not None and not _hosted_now() and bool(host_can_ask_the_user(mcp, ctx))
+            and not screen_code.host_dialog_hook(_host_client_name(ctx))
+        )
+    with look_first.one_call(dialog=dialog) as call:
+        result = await run()
+        question = call.question
+        if question is None:
+            return result
+        answer = await ask_user_yes_or_no(
+            ctx, question.for_the_person, title=look_first.DIALOG_TITLE, yes=question.yes, no=look_first.NO_WORDS,
+        )
+        if answer in (ASKED_YES, ASKED_NO):
+            call.answered(question, yes=answer == ASKED_YES)
+        else:
+            call.dialog = False
+        _audit(tool_name, "look_first_question_put", details={"about": question.filed_as, "answer": answer})
+        return await run()
 
 
 def _host_client_name(ctx: Any) -> str:
@@ -11884,6 +11922,15 @@ def _cancel_print_on(
     except Exception as exc:  # noqa: BLE001 — never block a cancel
         logger.debug("cancel_print: window check skipped: %s", exc)
 
+    # A cancel that keeps the heaters on is how a resume begins: one more
+    # reading of the print, just before it stops, so its record says where
+    # Kiln stopped it (kiln.print_progress).
+    if preserve_temperatures:
+        try:
+            adapter.get_job()
+        except Exception as exc:  # noqa: BLE001 — never block a cancel
+            logger.debug("cancel_print: last reading before a resume skipped: %s", exc)
+
     # THE INVARIANT, for anyone adding a stop path anywhere in Kiln: file
     # the intent IMMEDIATELY BEFORE the command, and AFTER every read.
     # Both halves are load-bearing and each was learned by breaking it.
@@ -11911,7 +11958,12 @@ def _cancel_print_on(
     except Exception as exc:  # pragma: no cover — best-effort
         logger.debug("cancel_print: note_cancel_requested failed: %s", exc)
 
-    result = adapter.cancel_print()
+    # A cancel that keeps the heaters on is how a resume begins: where the
+    # print had got to stays on record for it (kiln.print_progress).
+    from kiln.print_progress import kept_through_cancel
+
+    with kept_through_cancel() if preserve_temperatures else contextlib.nullcontext():
+        result = adapter.cancel_print()
 
     if not result.success:
         # The print did not end: the adapter says so (a firmware with no
@@ -27346,6 +27398,13 @@ _FIRMWARE_RESUME_WITHOUT_PRO = (
     "A print OctoPrint sent over USB can't be continued by the printer itself, so clear the bed and reprint"
 )
 
+#: What still works when Kiln has no stopping point of its own for a firmware
+#: resume, said after the refusal (:mod:`kiln.known_stop`).
+_FIRMWARE_RESUME_WHAT_WORKS = (
+    "Clear the bed and start the print again, or, if it ran from the printer's own memory card with its "
+    f"power-loss recovery on, continue it from the printer's own screen, but {_recovery_floor.CHECK_THE_PART_FIRST}"
+)
+
 
 def _says_what_to_do_without(alternative: str):
     """Put *alternative* in a tool's plan refusal: what the person can do
@@ -27368,6 +27427,74 @@ def _says_what_to_do_without(alternative: str):
     return decorator
 
 
+def _part_seen_by_the_person(asked: Any, *, target: str, facts: dict[str, Any]) -> dict[str, Any] | None:
+    """``None`` once the person has looked at the part and answered *asked*
+    (:class:`kiln.look_first.LookFirst`) with a yes; otherwise the reply that
+    puts it to them, or says what they answered.  *target* is the printer's
+    name here and *facts* where the record says the print stopped.
+
+    The yes is one of two: the code shown for this very question on this
+    computer's screen, typed by the person (:mod:`kiln.screen_code`), or their
+    answer in the connected app's own dialog during this call
+    (:func:`_with_the_persons_look`).  It is spent here.
+    """
+    from kiln import known_stop, look_first
+
+    call = look_first.this_call()
+    typed = screen_code.take_answer(asked.filed_as, target, tool=screen_code.STOP_TOOL)
+    by_code = typed is not None and typed.issued.file_sha256 == asked.key
+    in_dialog = call.answer_to(asked) if call is not None else None
+    if by_code or in_dialog:
+        _audit(
+            "firmware_resume_print", "part_seen_by_the_person",
+            details={
+                "printer": target, "about": asked.filed_as, "stopped_at": facts,
+                "source": SOURCE_CODE if by_code else SOURCE_ELICITED,
+            },
+        )
+        return None
+    works = f"{_FIRMWARE_RESUME_WHAT_WORKS}."
+    if in_dialog is False:
+        return _error_dict(
+            "The person did not say the part on the printer matches Kiln's notes of this print, so Kiln did not "
+            f"move the printer. Kiln kept its notes. {works}",
+            code=known_stop.NOT_CONFIRMED, extra={"question": asked.for_the_agent, "stopped_at": facts},
+        )
+    lead = "Kiln has not moved the printer: the person at it has to look at the part first. "
+    extra: dict[str, Any] = {"question": asked.for_the_agent, "stopped_at": facts}
+    if call is not None and call.dialog:
+        call.question = asked
+        return _error_dict(
+            f"{lead}Make the same call again and Kiln asks them in this app: {asked.for_the_agent}",
+            code=known_stop.LOOK_FIRST, extra=extra,
+        )
+    shown = screen_code.issue(
+        tool=screen_code.STOP_TOOL, file_name=asked.filed_as, file_sha256=asked.key, printer_name=target,
+        host=_host_label(None), printer_label=_printer_label_for_a_person(target),
+        subject=asked.in_short, detail=asked.beside_it,
+    )
+    outcome = shown.get("outcome")
+    if outcome == screen_code.SHOWN:
+        how = (
+            f"Ask them, word for word: {asked.for_the_agent} A code was just shown on this computer's screen. If "
+            "they say yes, ask them to type it, pass their words to `give_print_code`, then make the same call "
+            f"again. If they say no, or are not sure, do not go on. {works}"
+        )
+    elif outcome == screen_code.COOLDOWN:
+        how = f"Kiln showed too many codes just now, so ask again in {shown.get('seconds_left', 60)} seconds."
+    else:
+        how = (
+            "This app can't show them the question and this computer can't show them a code, so Kiln can't take "
+            "their answer here. Ask again from an app that can show a question, or on a computer with a screen. "
+            f"{works}"
+        )
+    return _error_dict(f"{lead}{how}", code=known_stop.LOOK_FIRST, extra={**extra, "code_shown": outcome})
+
+
+class _RecordNotTaken(Exception):
+    """The record a resume would set the height from could not be taken."""
+
+
 @mcp.tool(annotations=destructive("Resume a print in firmware"))
 @_says_what_to_do_without(_FIRMWARE_RESUME_WITHOUT_PRO)
 @requires_tier(LicenseTier.PRO)
@@ -27375,10 +27502,10 @@ def firmware_resume_print(
     printer_name: str,
     job_id: str,
     *,
-    z_height_mm: float,
     hotend_temp_c: float,
     bed_temp_c: float,
     file_name: str,
+    z_height_mm: float | None = None,
     layer_number: int | None = None,
     fan_speed_pct: float = 100.0,
     flow_rate_pct: float = 100.0,
@@ -27387,29 +27514,66 @@ def firmware_resume_print(
 ) -> dict:
     """Execute firmware-level print resume for OctoPrint+Marlin printers.
 
-    After a power loss or failure, this tool positions the printer at the
-    last known checkpoint and prepares it to resume printing. Uses Marlin
+    After a power loss or failure, this tool positions the printer where Kiln
+    saw the print stop and prepares it to resume printing. Uses Marlin
     M413 power-loss recovery protocol: homes X/Y (never Z), re-heats bed
-    then hotend, sets Z position from checkpoint, primes the nozzle, and
+    then hotend, sets the Z position, primes the nozzle, and
     restores fan/flow settings.  A Kiln Pro feature.  Without it, the printer's own power-loss
     recovery can continue a print run from its own memory card; a print
     OctoPrint streamed over USB cannot be continued by the printer itself.
 
-    The printer will be positioned and ready after this call. Use
+    The first call moves nothing.  Kiln reads its own record of the print,
+    the printer, its job and its history, and has ONE question for the person
+    at the printer: which print it is, how far up the whole part it stopped,
+    and whether the part on the printer looks like that
+    (``RESUME_LOOK_FIRST``, with ``question``).  Where this app can draw a
+    dialog, Kiln asks them itself and goes on with their answer.  Otherwise
+    show them ``question`` word for word: a code is shown on this computer's
+    screen, only the person can type it, and their words go to
+    ``give_print_code``; then make the same call again.  Never answer for
+    them, and never ask them to measure the part.  Without their yes nothing
+    moves and Kiln's record stays as it was (``RESUME_NOT_CONFIRMED`` for a
+    no).  Their yes covers that stop on that printer, once.
+
+    After it the printer is positioned and ready. Use
     start_print with a re-sliced file (starting at the target layer) or
     let the printer resume from its own recovery buffer.
+
+    Kiln sets the height only from its own record of the print on this
+    printer, kept on this computer as the print went, and only when Kiln saw
+    the print stop there: the recorded height, once per record.  Refused
+    before the printer moves: no record, or a record whose stop Kiln did not
+    see (``RESUME_STOP_NOT_KNOWN``); a height or a layer clearly not the
+    record's (``RESUME_STOP_DISAGREES``); a file name and a job naming two
+    different prints (``RESUME_NAMES_TWO_PRINTS``); a print the printer says
+    finished (``RESUME_PRINT_FINISHED``); a record the printer's own job or
+    history says another print came after (``RESUME_RECORD_OUTDATED``); a
+    record whose height was already sent to the printer
+    (``RESUME_ALREADY_SET``), or may have been (``RESUME_SEND_UNSURE``); a
+    printer that still reports a print on it (``PRINTER_BUSY``) or cannot be
+    read (``PRINTER_DID_NOT_ANSWER``).  A send that never reached the printer
+    leaves the record as it was (``RESUME_NOT_SENT``).
+    ``stopped_at`` says where the record put the stop and which file its
+    layers count in; ``resume_from_layer`` is the layer of that file to start
+    the resume from.  With several printers set up here the printer must be
+    named (``PRINTER_NOT_NAMED``).
 
     Only works with OctoPrint printers running Marlin firmware. Moonraker/Klipper
     printers should use Klipper's SAVE_VARIABLE system instead (not yet supported).
 
     Args:
-        printer_name: Name of the printer to resume on.
-        job_id: The failed job's identifier (for checkpoint lookup).
-        z_height_mm: Z height to resume from (from checkpoint).
+        printer_name: Name of the printer to resume on; required when
+            several printers are set up here.
+        job_id: The failed job's identifier.
         hotend_temp_c: Hotend temperature to restore.
         bed_temp_c: Bed temperature to restore.
-        file_name: Original file name (for logging/tracking).
-        layer_number: Layer number to resume from (informational).
+        file_name: The print's original file name; Kiln's record of where
+            the print stopped is matched to it.
+        z_height_mm: Leave it out unless the printer itself reports where the
+            print stopped.  Only compared with Kiln's record: it never sets
+            the height, and one clearly not the record's is refused.
+        layer_number: The layer the print stopped on, counted in the same
+            file, compared with the same record when given.
         fan_speed_pct: Fan speed to restore (0-100).
         flow_rate_pct: Flow rate multiplier to restore (default 100).
         prime_length_mm: Filament to extrude for nozzle priming (mm).
@@ -27420,7 +27584,32 @@ def firmware_resume_print(
     if block := _emergency_latch_error("firmware_resume_print", _resolve_effective_printer_name(printer_name)):
         return block
 
+    # When this call took Kiln's record of the stop to send the lines, if it did.
+    taken_at: float | None = None
     try:
+        from kiln import look_first, print_progress
+        from kiln.known_stop import (
+            HISTORY_UNREAD,
+            NOT_SENT,
+            NOTHING_REACHED_IT,
+            PRINTER_NOT_NAMED,
+            SEND_UNSURE,
+            Judged,
+            judge_height,
+            judge_history,
+            lost_its_print,
+            may_have_moved,
+            moved_on,
+            names_two_prints,
+            printer_not_named,
+            recorded_stop,
+            sent_nothing,
+        )
+        from kiln.registry import stable_machine_fingerprint
+
+        # The printer this resume is for: named, or the only one set up here.
+        if several := printer_not_named(printer_name):
+            return _error_dict(several, code=PRINTER_NOT_NAMED)
         adapter = _get_registry().get(printer_name) if printer_name else _get_adapter()
 
         # Verify this is an OctoPrint adapter (firmware resume is Marlin-specific)
@@ -27430,18 +27619,110 @@ def firmware_resume_print(
                 f"not {adapter.name}. For Klipper printers, use SAVE_VARIABLE.",
                 code="UNSUPPORTED_ADAPTER",
             )
+        if (two := names_two_prints(file_name, job_id)) is not None:
+            return _error_dict(two.refusal, code=two.code)
 
-        result = adapter.firmware_resume_print(
-            z_height_mm=z_height_mm,
-            hotend_temp_c=hotend_temp_c,
-            bed_temp_c=bed_temp_c,
-            file_name=file_name,
-            layer_number=layer_number,
-            fan_speed_pct=fan_speed_pct,
-            flow_rate_pct=flow_rate_pct,
-            prime_length_mm=prime_length_mm,
-            z_clearance_mm=z_clearance_mm,
+        # The printer's own word first: no print on it, and the job it names
+        # is the print Kiln's record is of, unfinished (kiln.known_stop) ...
+        try:
+            held = lost_its_print(adapter.get_state())
+            stop = recorded_stop(adapter, file_name=file_name, job=job_id)
+            if held is None and stop is not None:
+                held = moved_on(adapter.get_job(), stop, what_works=_FIRMWARE_RESUME_WHAT_WORKS)
+        except PrinterError as exc:
+            # A printer that cannot be read is never taken to have stopped.
+            return _printer_failure(
+                exc, "resume the print", printer_name=printer_name or None,
+                always="Kiln could not check that the print has stopped, so it did not move the printer.",
+                code=_printer_reach.DID_NOT_ANSWER,
+            )
+        if held is not None:
+            return _error_dict(held.refusal, code=held.code)
+
+        # ... then the height: where Kiln itself saw the print stop, never
+        # the caller's number ...
+        judged = judge_height(z_height_mm, stop, asked_layer=layer_number, what_works=_FIRMWARE_RESUME_WHAT_WORKS)
+        if judged.refused or judged.stop is None or judged.stop.layer is None or judged.z_mm is None:
+            return _error_dict(judged.refusal, code=judged.code)
+        stop = judged.stop
+
+        # ... the printer's own history, where what it cannot settle is said
+        # to the person ...
+        try:
+            checked = judge_history(stop, adapter.print_history(stop.job), what_works=_FIRMWARE_RESUME_WHAT_WORKS)
+        except PrinterEngagementError:
+            raise
+        except Exception:  # noqa: BLE001 -- a history that cannot be read settles nothing, and is said
+            logger.debug("The printer's own history was not read", exc_info=True)
+            checked = Judged(stop=stop, note=HISTORY_UNREAD)
+        if checked.refused:
+            return _error_dict(checked.refusal, code=checked.code)
+
+        # ... the numbers this call hands on, each one this printer takes ...
+        numbers = {
+            "z_height_mm": judged.z_mm, "hotend_temp_c": hotend_temp_c, "bed_temp_c": bed_temp_c,
+            "fan_speed_pct": fan_speed_pct, "flow_rate_pct": flow_rate_pct,
+            "prime_length_mm": prime_length_mm, "z_clearance_mm": z_clearance_mm,
+        }
+        adapter.firmware_resume_lines(**numbers)
+
+        # ... and the person's own look at the part, every time.
+        target, facts = _lifecycle_printer_name(adapter), look_first.facts_of(stop)
+        asked = look_first.look_first(
+            stop, printer=_printer_label_for_a_person(target), machine=stable_machine_fingerprint(adapter) or "",
+            unchecked=checked.note,
         )
+        if (waits := _part_seen_by_the_person(asked, target=target, facts=facts)) is not None:
+            return waits
+
+        def take_the_record() -> None:
+            """Take the record right before the first line is sent: one
+            positioning per record, across every Kiln process."""
+            nonlocal taken_at
+            taken_at = print_progress.claim(adapter, stop.job, stop.layer)
+            if taken_at is None:
+                raise _RecordNotTaken
+
+        failed: Exception | None = None
+        try:
+            result = adapter.firmware_resume_print(
+                **numbers, file_name=file_name, layer_number=None, before_send=take_the_record,
+            )
+        except _RecordNotTaken:
+            again = judge_height(
+                None, recorded_stop(adapter, file_name=file_name, job=job_id), what_works=_FIRMWARE_RESUME_WHAT_WORKS,
+            )
+            if again.refused:
+                return _error_dict(again.refusal, code=again.code)
+            return _error_dict(
+                "Kiln could not note on this computer that it is setting this printer's height, so it did not "
+                "move the printer. Check that Kiln's folder on this computer can be written to, then ask again.",
+                code="FIRMWARE_RESUME_ERROR",
+            )
+        except Exception as exc:
+            if taken_at is None:
+                raise
+            failed = exc
+        if failed is not None:
+            from kiln.redaction import redact_for_report
+
+            request = redact_for_report(str(getattr(failed, "detail", "") or ""))
+            detail = " ".join(part for part in (_plain_words.detail_of(failed), request) if part)
+            # Known to have reached nothing: the record is given back.
+            if sent_nothing(failed) and print_progress.release(adapter, stop.job, stop.layer, taken_at):
+                return _printer_failure(
+                    failed, "resume the print", printer_name=printer_name or None,
+                    always=NOTHING_REACHED_IT, code=NOT_SENT, extra={"detail": detail},
+                )
+            # Anything else may have moved the printer: the record stays taken,
+            # and the reply never suggests sending the lines again.
+            what_happened = str(getattr(failed, "first", "") or _plain_words.sentence(failed))
+            return _printer_failure(
+                PrinterError(what_happened, code=SEND_UNSURE), "resume the print",
+                printer_name=printer_name or None, always=may_have_moved(stop), code=SEND_UNSURE,
+                extra={"detail": detail},
+            )
+        print_progress.sent(adapter, stop.job, stop.layer, taken_at)
 
         # Stash a resume checkpoint so any subsequent recovery planning
         # has the firmware-level resume state to read.  Replaces the
@@ -27453,8 +27734,8 @@ def firmware_resume_print(
             get_recovery_engine().save_checkpoint(
                 printer_name=printer_name,
                 job_id=job_id,
-                z_height_mm=z_height_mm,
-                layer_number=layer_number or 0,
+                z_height_mm=judged.z_mm,
+                layer_number=stop.layer,
                 hotend_temp_c=hotend_temp_c,
                 bed_temp_c=bed_temp_c,
                 fan_speed_pct=fan_speed_pct,
@@ -27467,15 +27748,20 @@ def firmware_resume_print(
 
         return {
             "success": True,
-            "message": result.message,
+            "message": f"{result.message} {judged.note}".strip(),
             "printer": printer_name,
-            "resumed_at_z": z_height_mm,
-            "resumed_at_layer": layer_number,
+            "resumed_at_z": judged.z_mm,
+            "stopped_at": facts,
+            "resume_from_layer": judged.layer,
             "file": file_name,
         }
     except Exception as exc:
         logger.exception("Error in firmware_resume_print")
-        return _error_dict(f"Kiln couldn't resume the print via firmware: {_plain_words.said(exc)}.", code="FIRMWARE_RESUME_ERROR")
+        still = " Kiln did not move the printer." if taken_at is None else ""
+        return _error_dict(
+            f"Kiln couldn't resume the print via firmware: {_plain_words.said(exc)}.{still}",
+            code="FIRMWARE_RESUME_ERROR",
+        )
 
 
 @mcp.tool(annotations=read_only("Check printer health"))

@@ -35,12 +35,14 @@ from kiln.printers.base import (
     PrinterFile,
     PrinterState,
     PrinterStatus,
+    PrintHistory,
     PrintResult,
     UploadResult,
     head_of,
     may_send_again,
     not_sent_again,
     over_cap,
+    reported_bytes,
     where_parts,
     write_capped,
 )
@@ -122,10 +124,22 @@ def _flatten_files(entries: list[dict[str, Any]], prefix: str = "") -> list[dict
     return flat
 
 
+def _is_file_list(value: Any) -> bool:
+    """Whether *value* is a list of OctoPrint's file entries, the entries
+    inside its folders included."""
+    return isinstance(value, list) and all(
+        isinstance(entry, dict) and (entry.get("type") != "folder" or _is_file_list(entry.get("children", [])))
+        for entry in value
+    )
+
+
 #: The storage every by-name call here addresses: OctoPrint's own uploads
 #: folder.  Kiln never selects a file on the printer's SD card through this
 #: adapter, and OctoPrint serves no downloads from one.
 _UPLOADS = "local"
+
+#: Temperature readings asked for when Kiln reads OctoPrint's clock.
+_CLOCK_READINGS = 5
 
 #: Bytes asked for per read while a file downloads.
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
@@ -574,7 +588,9 @@ class OctoPrintAdapter(PrinterAdapter):
                                 else f"OctoPrint refused it: {octoprint_said}")
                     else:
                         said = "OctoPrint didn't complete the request. Check `printer_status`, then try again."
-                    raise PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}")
+                    answered = PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}")
+                    answered.http_status = sc  # type: ignore[attr-defined] -- the status this request was answered with
+                    raise answered
 
                 # Retryable HTTP status -- fall through to backoff.
                 last_exc = PrinterError(
@@ -824,6 +840,8 @@ class OctoPrintAdapter(PrinterAdapter):
             completion=round(progress, 2) if progress is not None else None,
             print_time_seconds=int(print_time) if print_time is not None else None,
             print_time_left_seconds=int(print_time_left) if print_time_left is not None else None,
+            file_position=reported_bytes(_safe_get(payload, "progress", "filepos")),
+            file_size=reported_bytes(_safe_get(payload, "job", "file", "size")),
         )
 
     def list_files(self) -> list[PrinterFile]:
@@ -947,20 +965,20 @@ class OctoPrintAdapter(PrinterAdapter):
         )
         return PrintResult(success=True, message="Print resumed.")
 
-    def firmware_resume_print(
+    def firmware_resume_lines(
         self,
         *,
         z_height_mm: float,
         hotend_temp_c: float,
         bed_temp_c: float,
-        file_name: str,
-        layer_number: int | None = None,
         fan_speed_pct: float = 100.0,
         flow_rate_pct: float = 100.0,
         prime_length_mm: float = 30.0,
         z_clearance_mm: float = 2.0,
-    ) -> PrintResult:
-        """Send Marlin M413 power-loss recovery positioning G-code."""
+    ) -> list[str]:
+        """The lines :meth:`firmware_resume_print` sends for these numbers.
+        A number this printer does not take raises :class:`PrinterError`.
+        Nothing is sent."""
         # -- parameter validation ------------------------------------------
         if z_height_mm <= 0:
             raise PrinterError(f"`z_height_mm` must be above 0, not {z_height_mm}.")
@@ -973,7 +991,7 @@ class OctoPrintAdapter(PrinterAdapter):
         if z_clearance_mm <= 0 or z_clearance_mm > 10:
             raise PrinterError(f"`z_clearance_mm` must be above 0 and at most 10, not {z_clearance_mm}.")
 
-        commands = firmware_resume_commands(
+        return firmware_resume_commands(
             z_height_mm=z_height_mm,
             hotend_temp_c=hotend_temp_c,
             bed_temp_c=bed_temp_c,
@@ -984,6 +1002,34 @@ class OctoPrintAdapter(PrinterAdapter):
             height_limit_mm=resume_height_limit(self),
         )
 
+    def firmware_resume_print(
+        self,
+        *,
+        z_height_mm: float,
+        hotend_temp_c: float,
+        bed_temp_c: float,
+        file_name: str,
+        layer_number: int | None = None,
+        fan_speed_pct: float = 100.0,
+        flow_rate_pct: float = 100.0,
+        prime_length_mm: float = 30.0,
+        z_clearance_mm: float = 2.0,
+        before_send: Callable[[], None] | None = None,
+    ) -> PrintResult:
+        """Send Marlin M413 power-loss recovery positioning G-code
+        (:meth:`firmware_resume_lines`).  *before_send* is called once, right
+        before the lines are sent; what it raises stops them."""
+        commands = self.firmware_resume_lines(
+            z_height_mm=z_height_mm,
+            hotend_temp_c=hotend_temp_c,
+            bed_temp_c=bed_temp_c,
+            fan_speed_pct=fan_speed_pct,
+            flow_rate_pct=flow_rate_pct,
+            prime_length_mm=prime_length_mm,
+            z_clearance_mm=z_clearance_mm,
+        )
+        if before_send is not None:
+            before_send()
         self.send_gcode(commands)
 
         layer_info = f" at layer {layer_number}" if layer_number is not None else ""
@@ -1212,6 +1258,74 @@ class OctoPrintAdapter(PrinterAdapter):
             size = None
         stamp = read_back.unix_time(entry.get("date"))
         return None if size is None and stamp is None else (size, stamp)
+
+    def print_history(self, file_name: str) -> PrintHistory | None:
+        """OctoPrint's own history of *file_name* in its uploads folder (when
+        the file last changed, when its last print ended and whether it
+        finished) and of the last print it logged of any file there.  Each
+        time is on this computer's clock, at or after the moment it names.
+        ``held`` is ``False`` when OctoPrint holds no print file by that
+        name.  Raises :class:`PrinterError` when OctoPrint does not answer,
+        or its clock or its list of files cannot be read."""
+        offset = self._clock_offset()
+        payload = self._get_json(f"/api/files/{_UPLOADS}", params={"recursive": "true"})
+        listed = payload.get("files") if isinstance(payload, dict) else None
+        if not _is_file_list(listed):
+            raise PrinterError(
+                "OctoPrint's list of its files came back in a form Kiln can't read.",
+                detail=f"no readable file list on GET /api/files/{_UPLOADS}",
+            )
+        entries = _flatten_files(listed)
+
+        def here(stamp: int | None) -> float | None:
+            return None if stamp is None else stamp - offset + 1.0
+
+        def last_of(entry: dict[str, Any]) -> tuple[float | None, bool | None]:
+            last = _safe_get(entry, "prints", "last")
+            last = last if isinstance(last, dict) else {}
+            finished = last.get("success")
+            return here(read_back.unix_time(last.get("date"))), finished if isinstance(finished, bool) else None
+
+        def printed(entry: dict[str, Any]) -> bool:
+            prints = entry.get("prints")
+            return any(prints.values()) if isinstance(prints, dict) else bool(prints)
+
+        wanted = str(file_name or "").strip().lstrip("/")
+        mine = [entry for entry in entries if wanted and wanted in (entry.get("path"), entry.get("name"))]
+        ended = [(when, finished, entry) for entry in entries for when, finished in [last_of(entry)] if when is not None]
+        latest = max(ended, key=lambda item: item[0], default=None)
+        own = [(when, finished) for when, finished, entry in ended if entry in mine]
+        own_last = max(own, key=lambda item: item[0], default=(None, None))
+        changed = [when for entry in mine if (when := here(read_back.unix_time(entry.get("date")))) is not None]
+        return PrintHistory(
+            held=bool(mine),
+            changed_at=max(changed, default=None),
+            last_ended_at=own_last[0],
+            last_finished=own_last[1],
+            latest_ended_at=latest[0] if latest else None,
+            latest_name=str(latest[2].get("path") or latest[2].get("name") or "") or None if latest else None,
+            undated=len(changed) < len(mine) or any(printed(e) and last_of(e)[0] is None for e in entries),
+        )
+
+    def _clock_offset(self) -> float:
+        """OctoPrint's clock less this computer's, in seconds, read from the
+        newest temperature reading OctoPrint keeps.  Raises
+        :class:`PrinterError` when it keeps none."""
+        payload = self._get_json("/api/printer", params={"history": "true", "limit": _CLOCK_READINGS})
+        now = time.time()
+        history = _safe_get(payload, "temperature", "history")
+        stamps = [
+            read_back.unix_time(reading.get("time"))
+            for reading in (history if isinstance(history, list) else [])
+            if isinstance(reading, dict)
+        ]
+        known = [stamp for stamp in stamps if stamp is not None]
+        if not known:
+            raise PrinterError(
+                "OctoPrint holds no temperature reading yet, so Kiln could not read its clock.",
+                detail="no temperature history on GET /api/printer",
+            )
+        return max(known) - now
 
     # ------------------------------------------------------------------
     # PrinterAdapter -- copying the printer's own files (read-only)

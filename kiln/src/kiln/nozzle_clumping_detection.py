@@ -52,7 +52,7 @@ _OFF_STATEMENT = (
     "feel for a blob on the nozzle."
 )
 
-_NO_SETTING_STATEMENT = "This printer reports that it has no nozzle clumping detection."
+_NO_SETTING_STATEMENT = "This printer reports no nozzle clumping probe to switch on or off."
 
 
 def read_switch(adapter: Any) -> NozzleClumpingDetection | None:

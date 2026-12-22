@@ -52,6 +52,7 @@ from kiln.printers.base import (
     over_cap,
     picture_from_answer,
     redact_url_credentials,
+    reported_bytes,
     settle_unanswered,
     where_parts,
     write_capped,
@@ -1242,6 +1243,8 @@ class MoonrakerAdapter(PrinterAdapter):
             completion=completion,
             print_time_seconds=print_time_seconds,
             print_time_left_seconds=print_time_left_seconds,
+            file_position=reported_bytes(vsd.get("file_position")) if isinstance(vsd, dict) else None,
+            file_size=reported_bytes(vsd.get("file_size")) if isinstance(vsd, dict) else None,
         )
 
     def list_files(self) -> list[PrinterFile]:

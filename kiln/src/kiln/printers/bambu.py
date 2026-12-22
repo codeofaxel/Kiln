@@ -2246,7 +2246,7 @@ class BambuAdapter(PrinterAdapter):
                         observe_state,
                     )
 
-                    observe_state(lifecycle_name, new_gcode_state)
+                    observe_state(lifecycle_name, new_gcode_state, adapter=self)
 
                     ended = is_terminal_transition(
                         prev_gcode_state, new_gcode_state
