@@ -139,11 +139,14 @@ no honest per-part color, so it is rebuilt as a per-face-colored
 triangle soup from :func:`kiln.threemf_parser.parse_colored_3mf`
 instead, guarded to the files whose soup provably matches the loaded
 mesh: whole-mesh count+bbox agreement for a single object, per-object
-name-matched ``ColoredMesh.segments`` for several.  Decimation rebuilds
-the vertex set, so colors cross it by nearest-original-vertex transfer —
-nearest face centroid for a painted soup, whose coincident boundary
-copies would otherwise speckle — or are dropped when scipy is missing,
-never guessed.
+name-matched ``ColoredMesh.segments`` for several.
+
+A file of two or more colors keeps them sharp when it is simplified: every
+triangle sent is one of the file's own in its own color, so none has corners
+of two colors, and the edge between two colors stays closed and where the
+file has it (:func:`_simplify_in_color`).  A file whose own triangles blend
+colors has them carried by nearest-original-vertex transfer, or dropped when
+scipy is missing, never guessed.
 
 READING 3MF
 -----------
@@ -996,20 +999,33 @@ def mesh_to_viewer_payload(
         by_run = None
         by_body = None
         callers_runs = bool(keep_runs) and _runs_cover(keep_runs, orig_tris)
+        bodies = [(first, count, "") for first, count in sorted(keep_runs)] if callers_runs else body_runs
         if callers_runs and not has_colors:
             by_run = _simplify_by_runs(mesh, sorted(keep_runs), target)
-        elif body_runs and not callers_runs:
-            by_body = _simplify_bodies(
-                mesh, body_runs, target, rgba=pre_rgba, painted_soup=painted_soup
-            )
+        else:
+            if has_colors:
+                by_body = _simplify_in_color(mesh, bodies, target, pre_rgba)
+            if by_body is None and bodies:
+                by_body = _simplify_bodies(
+                    mesh, bodies, target, rgba=pre_rgba, painted_soup=painted_soup
+                )
+                if by_body is None and has_colors:
+                    # Too many small objects to simplify one at a time.
+                    by_body = _simplify_in_color(mesh, None, target, pre_rgba)
+        body_runs = None
         if by_run is not None:
             mesh, kept_runs = by_run
-            body_runs = None
         elif by_body is not None:
-            mesh, body_runs, has_colors = by_body
+            mesh, now, has_colors = by_body
+            if not callers_runs:
+                body_runs = [run for run in now or () if run[1]]
+            elif now:
+                kept_runs = [
+                    [int(first), int(count), at, n]
+                    for (first, count, _name), (at, n, _same) in zip(bodies, now, strict=True)
+                ]
         else:
-            mesh = mesh.simplify_quadric_decimation(face_count=target)
-            body_runs = None
+            mesh = _corners_shared(mesh).simplify_quadric_decimation(face_count=target)
         decimated_from = orig_tris
         if has_colors and by_body is None:
             # The backend rebuilds the vertex set without attributes, so the
@@ -1193,7 +1209,7 @@ def _simplify_runs_apart(mesh: Any, runs: list[tuple[int, int]], target: int) ->
             part = trimesh.Trimesh(vertices=mesh.vertices, faces=faces[first:first + count], process=False)
             part.remove_unreferenced_vertices()
             if count > share:
-                smaller = part.simplify_quadric_decimation(face_count=share)
+                smaller = _corners_shared(part).simplify_quadric_decimation(face_count=share)
                 if len(smaller.faces) > 0:
                     part = smaller
             parts.append(part)
@@ -1203,6 +1219,119 @@ def _simplify_runs_apart(mesh: Any, runs: list[tuple[int, int]], target: int) ->
             return None
         return parts, moved
     except Exception:  # noqa: BLE001 -- the whole-mesh path still stands
+        return None
+
+
+def _corners_shared(mesh: Any) -> Any:
+    """*mesh* with triangles that meet at a point sharing it, as a simplifier
+    needs: handed loose triangles, it can only leave some of them out."""
+    import trimesh
+
+    return trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces, process=True)
+
+
+def _sides(corners: Any, points: int) -> tuple[Any, Any]:
+    """Every side of every triangle: a number naming its two corners, the same
+    from either end, and the triangle it belongs to."""
+    import numpy as np
+
+    ends = np.sort(corners[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    return ends[:, 0] * points + ends[:, 1], np.repeat(np.arange(len(corners)), 3)
+
+
+def _simplify_in_color(
+    mesh: Any, bodies: list[tuple[int, int, str]] | None, target: int, rgba: Any
+) -> tuple[Any, list[tuple[int, int, str]] | None, bool] | None:
+    """*mesh* simplified with every edge where two colors meet kept closed and
+    in place.
+
+    Every triangle of the result is one of the file's own, in the file's
+    order and in its own color.  The objects of *bodies* stay their own runs,
+    and two of them that are open sheets sharing a border are kept closed
+    along it too.  Returns the mesh, the objects' runs over it, and ``True``
+    for its colors.  ``None`` for a file of one color, for one whose own
+    triangles blend colors, and for *bodies* of one color each that share no
+    border: those are simplified one at a time.
+    """
+    import numpy as np
+    import trimesh
+
+    try:
+        import fast_simplification
+
+        faces = np.asarray(mesh.faces, dtype=np.int64)
+        color = np.ascontiguousarray(rgba).view("<u4").reshape(-1)[faces]
+        if (color != color[:, :1]).any() or (color == color[0, 0]).all():
+            return None
+        runs = bodies or [(0, len(faces), "")]
+        body = np.repeat(np.arange(len(runs)), [count for _first, count, _name in runs])
+        shades, shade = np.unique(body * (1 << 32) + color[:, 0].astype(np.int64), return_inverse=True)
+
+        # Corners at one spot are one corner: within an object, and between
+        # objects that are open sheets sharing a border.
+        points = np.asarray(mesh.vertices, dtype=np.float64)
+        spot = np.asarray(trimesh.grouping.unique_rows(points, digits=4)[1]).reshape(-1)[faces]
+        if len(runs) > 1:
+            side, of = _sides(spot, len(points))
+            owned, times = np.unique(side * len(runs) + body[of], return_counts=True)
+            rim, whose = np.divmod(owned[times % 2 == 1], len(runs))
+            both = np.flatnonzero(rim[1:] == rim[:-1])
+            sheets = whose[np.r_[both, both + 1]]
+            if not len(sheets) and len(shades) == len(runs):
+                return None  # one color each, and no border shared
+            spot = spot * (len(runs) + 1) + np.where(np.isin(body, sheets), 0, body + 1)[:, None]
+        _, at, spot = np.unique(spot, return_index=True, return_inverse=True)
+        points, spot = points[faces.reshape(-1)[at]], spot.reshape(-1, 3)
+        whole = (spot != np.roll(spot, 1, axis=1)).all(axis=1)
+        spot, body, shade = spot[whole], body[whole], shade.reshape(-1)[whole]
+
+        side, of = _sides(spot, len(points))
+        order = np.argsort(side, kind="stable")
+        side, of = side[order], of[order]
+        meet = np.flatnonzero((side[1:] == side[:-1]) & (shade[of[1:]] != shade[of[:-1]]))
+        for held in (meet, meet[:0]):
+            # A triangle standing on an edge is what holds it there.
+            a, b = np.divmod(side[held], len(points))
+            p, q, r = points[spot[of[held]]].transpose(1, 0, 2)
+            up = np.cross(q - p, r - p)
+            size = np.linalg.norm(up, axis=1)
+            a, b, up = a[size > 0], b[size > 0], up[size > 0] / size[size > 0, None]
+            tips = (points[a] + points[b]) / 2 + up * np.linalg.norm(points[a] - points[b], axis=1)[:, None]
+            stands = np.stack([len(points) + np.arange(len(a)), a, b], axis=1)
+            given = np.vstack([stands, spot])
+            left, triangles, joined = fast_simplification.simplify(
+                np.vstack([points, tips]), given, target_count=min(target, len(given)), return_collapses=True
+            )
+            joined = np.asarray(joined).reshape(-1, 2)
+            # Which corner each one was joined into, so which triangles stay.
+            into = np.arange(len(points) + len(tips))
+            into[joined[:, 1]] = joined[:, 0]
+            for _ in range(int(len(into)).bit_length()):
+                into = into[into]
+            given = into[given]
+            stays = (given != np.roll(given, 1, axis=1)).all(axis=1)
+            used = np.unique(given[stays])
+            if len(used) != len(left) or int(stays.sum()) != len(triangles):
+                return None  # not the simplifier this reads
+            stays[:len(stands)] = False
+            kept = np.flatnonzero(stays) - len(stands)
+            if len(kept) <= target:
+                break
+        if not len(kept):
+            return None
+
+        # A corner on a color edge is sent once for each color it belongs to.
+        corner = np.searchsorted(used, given[stays]) * len(shades) + shade[kept][:, None]
+        each, corner = np.unique(corner, return_inverse=True)
+        at, shade = np.divmod(each, len(shades))
+        colors = (shades[shade] & 0xFFFFFFFF).astype("<u4").view(np.uint8).reshape(-1, 4)
+        out = trimesh.Trimesh(vertices=left[at], faces=corner.reshape(-1, 3), process=False)
+        out.visual = trimesh.visual.ColorVisuals(mesh=out, vertex_colors=colors)
+        counts = np.bincount(body[kept], minlength=len(runs))
+        starts = np.cumsum(counts) - counts
+        now = [(int(f), int(n), name) for f, n, (_f, _c, name) in zip(starts, counts, runs, strict=True)]
+        return out, now if bodies else None, True
+    except Exception:  # noqa: BLE001 -- the other ways to simplify still stand
         return None
 
 

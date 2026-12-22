@@ -562,8 +562,8 @@ class TestPaintedFileColorsSurvive:
     )
     def test_painted_decimation_keeps_the_boundary_clean(self, tmp_path):
         """A painted soup holds coincident copies of every boundary vertex
-        with different colors; after decimation the centroid transfer must
-        keep exactly two colors with a clean spatial split."""
+        with different colors; decimation must keep exactly two colors with
+        a clean spatial split."""
         from kiln.multicolor_3mf import compose_painted_3mf
 
         # On the plate, so the composer keeps the identity transform and
@@ -586,10 +586,14 @@ class TestPaintedFileColorsSurvive:
         pos = _f32(payload["positions"])
         # Both zones survive, and nothing else appears.
         assert {tuple(c) for c in rgba.tolist()} == {self.RED, self.BLUE}
-        # Clean split: outside a band the width of one source face around
-        # the paint boundary at z=10 (mesh z == viewer y), every vertex
-        # carries its own side's color.
-        band = 0.25
+        # Clean split: the file's own paint boundary zigzags along its
+        # triangles, some way past z=10 (mesh z == viewer y); a little
+        # outside that band every vertex carries its own side's color.
+        whole = mesh_to_viewer_payload(out)
+        height = _f32(whole["positions"])[:, 1] - 10.0
+        red = (np.frombuffer(base64.b64decode(whole["vertex_colors"]), dtype=np.uint8).reshape(-1, 4) == self.RED).all(axis=1)
+        band = 0.25 + max(height[~red].max(), -height[red].min())
+        assert band < 1.5, "the band stays narrow beside the 20 mm ball"
         upper, lower = pos[:, 1] > 10.0 + band, pos[:, 1] < 10.0 - band
         assert (rgba[upper] == self.RED).all()
         assert (rgba[lower] == self.BLUE).all()
