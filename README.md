@@ -19,7 +19,7 @@
 
 Kiln is how AI agents make real things, safely. Describe what you want to exist, and your agent designs it, checks it will print, and prints it on your own 3D printer, or has it printed and shipped to you. Every version is kept, Git-style, so you can try the risky idea and keep the one that worked.
 
-**The open-source MCP server for 3D printing.** Bring the AI app you already use. Kiln is compatible with Bambu Lab, Creality, Prusa, Elegoo, Klipper, OctoPrint, Duet and USB printers. You approve every print, or let one printer run on its own for as long as you choose.
+**The open-source MCP server for 3D printing.** Bring the AI app you already use. Kiln is tuned for 78 printers from 17 brands, including Bambu Lab, Creality, Prusa, Elegoo, QIDI, Voron and Sovol. It's also compatible with most others that run Klipper, OctoPrint or Duet, or print over USB. You approve every print, or let one printer run on its own for as long as you choose.
 
 ```bash
 curl -fsSL https://www.kiln3d.com/install.sh | sh
