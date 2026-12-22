@@ -414,7 +414,8 @@ def _camera_lines(page: Path) -> list[str]:
 
 
 class TestTheFrontPages:
-    """Kiln tells an owner when their own camera needs the add-on."""
+    """Kiln tells an owner when their own camera needs the add-on.  A front
+    page never carries the list of which model needs what."""
 
     @pytest.mark.parametrize("page", _PAGES, ids=lambda p: p.relative_to(_ROOT).as_posix())
     def test_a_page_says_what_never_how(self, page):
@@ -422,13 +423,14 @@ class TestTheFrontPages:
             for word in _NOT_ON_A_PAGE:
                 assert word not in line.lower(), (page, word)
 
-    def test_the_package_page_never_lists_which_cameras_need_what(self):
+    @pytest.mark.parametrize("page", _PAGES, ids=lambda p: p.relative_to(_ROOT).as_posix())
+    def test_a_page_never_lists_which_cameras_need_what(self, page):
         from kiln.printers import bambu
 
-        for line in _camera_lines(_PAGES[1]):
+        for line in _camera_lines(page):
             for family in bambu._PORT6000_FAMILIES | bambu._RTSPS_FAMILIES:
                 model = family.replace("_", " ")
-                assert not re.search(rf"\b{model}\b", line, re.I), model
+                assert not re.search(rf"\b{model}\b", line, re.I), (page, model)
 
 
 # --- Kiln's own launchers --------------------------------------------------------
