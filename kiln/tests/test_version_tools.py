@@ -275,10 +275,10 @@ class TestListDesignVersions:
         mcp = _make_mcp_with_tools()
         for i in range(1, 4):
             mcp["save_design_version"](
-                design_id="coaster",
+                design_id="newest-first-listing",
                 scad_source=f"cube([{i * 10}, {i * 10}, 3]);",
             )
-        result = mcp["list_design_versions"](design_id="coaster")
+        result = mcp["list_design_versions"](design_id="newest-first-listing")
         assert result["ok"] is True
         assert result["count"] == 3
         versions = result["versions"]
