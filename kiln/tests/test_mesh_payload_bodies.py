@@ -12,10 +12,16 @@ import pytest
 
 trimesh = pytest.importorskip("trimesh")
 
+from kiln.mesh_frame import linear_to_display  # noqa: E402
 from kiln.mesh_payload import mesh_to_viewer_payload  # noqa: E402
 
 _RED = (200, 30, 30, 255)
 _BLUE = (30, 30, 200, 255)
+
+
+def _shown(color: tuple[int, int, int, int]) -> tuple[int, ...]:
+    """A file's *color* as the stage draws it: a glTF file holds linear light."""
+    return (*(int(v) for v in linear_to_display(np.array(color[:3]) / 255.0)), color[3])
 
 
 def _two_object_file(tmp_path: Path, *, subdivisions: int = 1, names=("shell", "core")) -> Path:
@@ -55,8 +61,8 @@ def test_each_object_of_a_file_is_named_over_its_own_triangles(tmp_path):
     assert sorted(named) == ["core", "shell"]
     assert [b["body_id"] for b in payload["bodies"]] == [0, 1]
     assert _covers(payload)
-    assert _colors_of(payload, named["shell"]) == {_RED}
-    assert _colors_of(payload, named["core"]) == {_BLUE}
+    assert _colors_of(payload, named["shell"]) == {_shown(_RED)}
+    assert _colors_of(payload, named["core"]) == {_shown(_BLUE)}
 
 
 def test_a_file_simplified_to_fit_keeps_its_objects_apart_and_their_colors(tmp_path):
@@ -72,8 +78,8 @@ def test_a_file_simplified_to_fit_keeps_its_objects_apart_and_their_colors(tmp_p
     assert _covers(payload)
     # Every vertex an object's triangles use is that object's color: nothing
     # of its neighbor's bled across.
-    assert _colors_of(payload, named["shell"]) == {_RED}
-    assert _colors_of(payload, named["core"]) == {_BLUE}
+    assert _colors_of(payload, named["shell"]) == {_shown(_RED)}
+    assert _colors_of(payload, named["core"]) == {_shown(_BLUE)}
     assert "kept_runs" not in payload
 
 
