@@ -591,7 +591,18 @@ def gate_for_print(input_path: str, *, printer_id: str = "", material: str = "")
     could not be checked at all, is refused with the reason.  One shared
     check for every door: a door carrying its own copy tends to print anyway
     when the check crashes.
+
+    A glTF is checked as the file that is sliced for it
+    (:func:`kiln.slicer.take_colored_model`), and that file is the ``path``.
     """
+    from kiln.slicer import SlicerError, take_colored_model
+
+    try:
+        colored = take_colored_model(input_path, None, printer_id=printer_id or None)
+    except SlicerError as exc:
+        return PrintGate(path=input_path, reason=_plain_words.sentence(exc), code="VALIDATION_ERROR")
+    if colored is not None:
+        input_path = colored.path
     if os.path.splitext(input_path)[1].lower() not in _SUPPORTED_FORMATS:
         return PrintGate(path=input_path)
     try:

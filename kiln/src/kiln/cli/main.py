@@ -5790,10 +5790,14 @@ def slice(
     swap_spools: bool,
     json_mode: bool,
 ) -> None:
-    """Slice a 3D model (STL/3MF/STEP) to G-code.
+    """Slice a 3D model (STL/3MF/STEP/OBJ/GLB) to G-code.
 
     Uses PrusaSlicer or OrcaSlicer CLI.  The slicer binary is auto-detected
     on PATH or can be specified with --slicer.
+
+    \b
+    A GLB or glTF with several material colors prints in them, one filament
+    for each.
 
     \b
     With --copies N, arranges N copies on one build plate using
@@ -5824,11 +5828,12 @@ def slice(
         raise click.UsageError(
             "--plate does not combine with --print-after: slice the plate, then print the file that slice names"
         )
-    # A file that carries material colors is sliced as one shape: say so,
-    # beside the output rather than in it.
-    from kiln.colored_model import colors_sentence
+    # An OBJ that carries material colors is sliced as one shape: say so,
+    # beside the output rather than in it.  A glTF is sliced in its colors,
+    # and the slice's own message says so.
+    from kiln.colored_model import GLTF_TYPES, colors_sentence
 
-    if seen_colors := colors_sentence(input_file):
+    if os.path.splitext(input_file)[1].lower() not in GLTF_TYPES and (seen_colors := colors_sentence(input_file)):
         click.echo(seen_colors, err=True)
     # A project of several plates is sliced one plate at a time: the plate
     # named is taken out as a file of its own before anything reads the

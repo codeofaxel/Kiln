@@ -1316,13 +1316,6 @@ def compose_multicolor_3mf(
     if safety_result and safety_result.get("basic") and safety_result.get("caution"):
         safety_note += f" {safety_result['caution']}"
 
-    if plate_verdict["fits"] is False:
-        next_step = f" {plate_verdict['message']} It is not ready to print as laid out."
-    else:
-        next_step = (
-            f" Next step: `slice_and_print('{output_path}')` slices it for the printer and "
-            f"prints it, or `slice_model('{output_path}')` to look at the slice first."
-        )
     joined_note = ""
     if joined:
         pieces = sum(len(g) for g in joined)
@@ -1331,10 +1324,6 @@ def compose_multicolor_3mf(
             f" {pieces} parts touch, so they print as {objects}; where two "
             "overlap, the smaller one is printed in the space they share."
         )
-    saved_note = (
-        f" Saved at {output_path}, a temporary folder: pass `output_path` to keep it somewhere of your own."
-        if place_picked else ""
-    )
     colors = len(slot_lines)
     result["message"] = (
         f"Created a {colors}-color 3MF ({total_t:,} triangles): "
@@ -1342,14 +1331,28 @@ def compose_multicolor_3mf(
         f"Compatible with BambuStudio (AMS), PrusaSlicer (MMU), and Cura."
         + (" Flush matrix embedded for purge tower sizing." if flush_matrix_str else "")
         + safety_note
-        + saved_note
-        + next_step
+        + _saved_and_next(output_path, plate_verdict, place_picked=place_picked)
     )
     if color_only:
         _say_color_only(result, [
             {"name": part.name or f"color {part.extruder}", "filament": part.extruder} for part in parts
         ])
     return result
+
+
+def _saved_and_next(output_path: str, plate_verdict: dict[str, Any], *, place_picked: bool) -> str:
+    """The end of a composer's message: where the file is when Kiln picked
+    the place, and what to do with it, or that it does not fit its bed."""
+    saved = (
+        f" Saved at {output_path}, a temporary folder: pass `output_path` to keep it somewhere of your own."
+        if place_picked else ""
+    )
+    if plate_verdict["fits"] is False:
+        return f"{saved} {plate_verdict['message']} It is not ready to print as laid out."
+    return (
+        f"{saved} Next step: `slice_and_print('{output_path}')` slices it for the printer and "
+        f"prints it, or `slice_model('{output_path}')` to look at the slice first."
+    )
 
 
 def _say_color_only(result: dict[str, Any], pieces: list[dict[str, Any]] | None) -> None:
@@ -2180,6 +2183,105 @@ def compose_painted_3mf(
     if color_only:
         # Numbered as the print step reads the file's colors.
         _say_color_only(result, None)
+    return result
+
+
+def compose_one_surface_3mf(
+    parts: list[ColorPart],
+    output_path: str | None = None,
+    *,
+    plate_width: float = 256.0,
+    plate_depth: float = 256.0,
+    printer_id: str | None = None,
+    design_name: str = "",
+) -> dict[str, Any]:
+    """:func:`compose_multicolor_3mf` for *parts* that are the faces of ONE
+    surface, each STL holding the faces of one color: the print file is one
+    object painted in those colors, where a body per color would be a body
+    with a side missing.
+
+    Filaments are numbered from 1 with none skipped, one color each, at most
+    :data:`PAINTED_STATE_MAX`; anything else is refused with what to change.
+    The answer carries the composer's own keys."""
+    slots: dict[int, str | None] = {}
+    for part in parts:
+        slots.setdefault(part.extruder, _part_rgb_hex(part.color))
+    colors = [slots[slot] for slot in sorted(slots)]
+    if len(slots) > PAINTED_STATE_MAX:
+        return {"success": False, "error": (
+            f"Its {len(slots)} colors are faces of one surface, and at most {PAINTED_STATE_MAX} can be put on one. "
+            "Give faces that can print alike the same color."
+        )}
+    if sorted(slots) != list(range(1, len(slots) + 1)) or None in colors or len(set(colors)) != len(colors):
+        return {"success": False, "error": (
+            "Its colors are faces of one surface, so each is one filament and the filaments are numbered from 1 "
+            "with none skipped. Say which materials share a filament that way, or leave the numbers out."
+        )}
+    triangles: list[Any] = []
+    triangle_colors: list[str | None] = []
+    parsed: list[_ParsedPart] = []
+    try:
+        for part in sorted(parts, key=lambda p: p.extruder):
+            vertices, faces = _parse_mesh_file(part.stl_path)
+            parsed.append((part, vertices, faces))
+            triangles += [(vertices[a], vertices[b], vertices[c]) for a, b, c in faces]
+            triangle_colors += [slots[part.extruder]] * len(faces)
+    except Exception as exc:  # noqa: BLE001 -- said, as the other composer says it
+        return {
+            "success": False,
+            "error": f"Kiln couldn't read the STL for part {part.said()}: {_plain_words.said(exc)}.",
+            **_plain_words.detail_field(exc),
+        }
+    place_picked = output_path is None
+    if output_path is None:
+        from kiln.output_paths import new_file_named_for
+
+        output_path = new_file_named_for(design_name or Path(parts[0].stl_path).stem, "kiln_multicolor", ".3mf")
+    painted = compose_painted_3mf(
+        triangles, triangle_colors, output_path=output_path, name=design_name or "painted",
+        plate_width=plate_width, plate_depth=plate_depth, printer_id=printer_id,
+    )
+    if not painted.get("success"):
+        if place_picked:
+            with contextlib.suppress(OSError):
+                os.unlink(output_path)
+        return painted
+    from kiln.printers.bed_fit import plate_fit
+
+    width, depth, height, bed_words = plate_bed(
+        plate_width, plate_depth, printer_id, several_filaments=len(slots) >= 2,
+    )
+    tx, ty, tz = painted.get("bed_translation") or (0.0, 0.0, 0.0)
+    box = placed_bbox(parts) or {}
+    verdict = plate_fit(
+        {key: value + {"x": tx, "y": ty, "z": tz}[key[0]] for key, value in box.items()},
+        (width, depth, height), bed=bed_words,
+    )
+    slot_lines = _slot_summary(parsed)
+    result: dict[str, Any] = {
+        "success": True,
+        "output_path": output_path,
+        "form": painted["form"],
+        "parts": len(parts),
+        "objects": 1,
+        "colours": len(slots),  # spelling-ok: wire key
+        "total_vertices": painted["total_vertices"],
+        "total_triangles": painted["total_triangles"],
+        "extruder_map": ", ".join(slot_lines),
+        "fits_bed": verdict["fits"],
+        "bed_fit": verdict,
+        "message": (
+            f"Created a {len(slots)}-color 3MF ({painted['total_triangles']:,} triangles): {', '.join(slot_lines)}. "
+            "The colors are faces of one surface, so it prints as one object painted in them. "
+            "Compatible with BambuStudio (AMS), PrusaSlicer (MMU), and Cura."
+            + _saved_and_next(output_path, verdict, place_picked=place_picked)
+        ),
+    }
+    if len(slot_lines) > 1:
+        result["slicer_note"] = MULTI_EXTRUDER_SLICER_NOTE
+    for key in ("bed_translation", "degenerate_skipped"):
+        if key in painted:
+            result[key] = painted[key]
     return result
 
 

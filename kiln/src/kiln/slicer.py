@@ -223,8 +223,19 @@ def install_advice(platform: str | None = None) -> str:
 _CLI_PRUSA = "prusa"
 _CLI_BAMBU = "bambu"
 
-# Extensions the slicer can accept as input.
-_INPUT_EXTENSIONS = {".stl", ".3mf", ".step", ".stp", ".obj", ".amf"}
+#: The model files every slicing door takes.  A slicer opens all but the
+#: last two: a glTF is handed to it as the file :func:`take_colored_model`
+#: makes of one.
+INPUT_EXTENSIONS = frozenset({".stl", ".3mf", ".step", ".stp", ".obj", ".amf", ".glb", ".gltf"})
+
+
+def unsupported_input(path: str) -> str | None:
+    """The sentence a slicing door refuses the file at *path* with when it
+    is not a model file it takes, else ``None``."""
+    ext = Path(path).suffix.lower()
+    if ext in INPUT_EXTENSIONS:
+        return None
+    return f"Unsupported input format '{ext}'. Supported: {', '.join(sorted(INPUT_EXTENSIONS))}"
 
 # Default output directory.
 #: The folder (inside :func:`kiln.output_paths.kiln_temp_dir`) a slice goes
@@ -446,6 +457,11 @@ class SliceResult:
     #: file that plate was written to (:mod:`kiln.project_plates`); ``None``
     #: for an ordinary one-plate file.
     project_plate: dict[str, Any] | None = None
+    #: For a glTF sliced in its colors: which of its materials prints from
+    #: which filament (:meth:`kiln.colored_model.SplitModel.to_dict`), the
+    #: key the color composer answers with.  ``None`` for every other slice,
+    #: and for one that folded the colors into fewer filaments.
+    model_colors: dict[str, Any] | None = None
     #: The mesh the slicer was handed, absolute — or for a STEP file, Kiln's
     #: mesh of it (:func:`_drawn_mesh_for`) — the file Kiln's 3D stage
     #: shows for this slice, dressed in the slice's own additions.  Every
@@ -559,6 +575,8 @@ class SliceResult:
             d["layer"] = self.layer.to_dict()
         if self.project_plate is not None:
             d["project_plate"] = self.project_plate
+        if self.model_colors is not None:
+            d["model_colors"] = self.model_colors
         if self.filament_map is not None:
             d["filament_map"] = self.filament_map
         if self.sliced_with is not None:
@@ -2969,7 +2987,9 @@ def _drop_unasked_machine_limits(gcode_path: str) -> int:
 def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
     """Slice a 3D model file to G-code (arguments: :func:`_slice_file`).
 
-    The one place every slicing door passes through.  A slice that fails
+    The one place every slicing door passes through.  A glTF is sliced as
+    the file made of it (:func:`take_colored_model`), in its colors, and the
+    message says how it was read.  A slice that fails
     on a part smaller than anything a printer makes is said as a likely
     unit mistake (a model exported in meters); any other failure keeps the
     slicer's words.
@@ -2989,6 +3009,9 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
     if callable(kwargs.get("one_feed")):
         # One reading of the printer per slice, whichever step asks first.
         kwargs["one_feed"] = _read_once(kwargs["one_feed"])
+    colored = take_colored_model(input_path, kwargs.get("profile"))
+    if colored is not None:
+        input_path = colored.path
     try:
         swaps = _planned_swaps(input_path, kwargs) if swap_spools else None
         if swaps is not None:
@@ -3045,7 +3068,7 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
             # A note went into the file since the slicer packaged it: the
             # package is the one that prints, so it holds the same file.
             _keep_print_package(packaged, str(result.output_path), kept=True)
-        return result
+        return say_colored_model(result, colored)
     except SpeedByHeightError:
         raise
     except (
@@ -3328,6 +3351,52 @@ def say_project_plate(result: SliceResult, taken: Any | None) -> SliceResult:
     if taken is not None and result.project_plate is None:
         result.project_plate = taken.to_dict()
         result.message = f"{result.message.rstrip('.')}. {taken.note}" if result.message else taken.note
+    return result
+
+
+def take_colored_model(input_path: str, profile: str | None, *, printer_id: str | None = None) -> Any | None:
+    """The file the slicer is handed for the glTF at *input_path*
+    (:func:`kiln.colored_model.file_to_slice`), laid out for *printer_id*'s
+    bed, else the bed *profile* states; ``None`` for a file that is sliced as
+    it is.
+
+    The one way a slicing door meets a glTF, so the door's own checks and
+    this module's judge the file that is sliced.
+
+    :raises SlicerError: the file cannot be read or holds nothing to print.
+    """
+    from kiln.colored_model import GLTF_TYPES, ColoredModelError, file_to_slice
+
+    bed = None
+    printer = printer_id or _printer_id_of(profile)
+    if not printer and profile and Path(input_path).suffix.lower() in GLTF_TYPES:
+        try:
+            edges = _bed_xy_bounds_from_profile(profile)
+        except (ValueError, KeyError):
+            edges = None
+        bed = (edges[2] - edges[0], edges[3] - edges[1]) if edges else None
+    try:
+        return file_to_slice(input_path, printer_id=printer, bed=bed)
+    except ColoredModelError as exc:
+        error = SlicerError(_plain_words.sentence(exc))
+        error.program_said = exc.detail  # type: ignore[attr-defined]
+        raise error from exc
+
+
+def say_colored_model(result: SliceResult, colored: Any | None) -> SliceResult:
+    """*result* saying how the glTF it is a slice of was read: which material
+    prints from which filament, or why it prints in one color, and its size.
+    First in its message, which every door shows; a slice that folded the
+    colors together says that first instead (:func:`multicolor_flatten_note`)."""
+    if colored is None or not result.success:
+        return result
+    folded = result.multicolor_flattened is not None
+    said = colored.say(in_color=not folded)
+    if not said or said in result.message:
+        return result
+    result.message = f"{result.message} {said}".strip() if folded else f"{said} {result.message}".strip()
+    if colored.split is not None and not folded:
+        result.model_colors = colored.split.to_dict()
     return result
 
 
@@ -3686,8 +3755,8 @@ def _slice_file(
         raise FileNotFoundError(f"Input file not found: {os.path.basename(input_abs)}")
 
     ext = Path(input_abs).suffix.lower()
-    if ext not in _INPUT_EXTENSIONS:
-        raise SlicerError(f"Unsupported input format '{ext}'. Supported: {', '.join(sorted(_INPUT_EXTENSIONS))}")
+    if refused := unsupported_input(input_abs):
+        raise SlicerError(refused)
 
     from kiln import _pro_speed_plan_bridge as _speed_plan
     from kiln import speed_by_height as _speed_by_height
