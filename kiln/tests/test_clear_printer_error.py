@@ -294,7 +294,7 @@ def _stand_in(*readings: PrinterState):
 
 
 def _stale_idle() -> PrinterState:
-    """The incident's reading: 5 h 42 min old, last known idle."""
+    """A reading 5 h 42 min old, last known idle."""
     return PrinterState(
         connected=True, state=PrinterStatus.IDLE,
         state_age_seconds=20535.0, state_stale_after_seconds=60.0,

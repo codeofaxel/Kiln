@@ -616,12 +616,9 @@ def _served_with_the_slice_door() -> object:
 
 
 class TestTheStageAboveAlreadyShowsIt:
-    """The host opens a panel for every call to a stamped door, so a tool
-    whose result names what the panel above already drew opens a second,
-    identical panel the server cannot prevent.  A drawing the panel above
-    already fetched is reported as such; nothing is suppressed.  A call to
-    show a file is not one of these: it draws
-    (``test_asked_to_see_a_part``)."""
+    """A result that names a drawing the panel above already fetched reports
+    it as such; nothing is suppressed.  A call to show a file is not one of
+    these: it draws (``test_asked_to_see_a_part``)."""
 
     def test_a_slice_result_draws_the_print_file_and_the_next_result_for_it_is_the_same_file(self, tmp_path):
         design, gcode, archive = _sliced_design_and_print(tmp_path)

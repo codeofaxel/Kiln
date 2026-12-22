@@ -1,11 +1,8 @@
 """A print canceled at the printer is recorded as canceled, and a fault is told what works.
 
-A Bambu calls a canceled job failed and sends a code whose own sentence is
-that the job was canceled.  Kiln records it as canceled, which counts neither
-as a success nor as a failure, and never prints it again.  Where a fault was
-showing as the print was canceled, who ended it cannot be told: that one is
-unknown.  The last part holds the sentence beside a fault to the tools that
-work for what the printer is doing.
+A canceled print is never printed again.  Where a fault was showing as it was
+canceled, the ending is recorded as unknown.  The last part holds the sentence
+beside a fault to the tools that work for what the printer is doing.
 """
 
 from __future__ import annotations

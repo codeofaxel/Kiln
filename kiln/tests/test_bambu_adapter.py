@@ -554,8 +554,7 @@ class TestBambuAdapterGetJob:
         assert job.file_name == "test_print.3mf"
 
     @pytest.mark.parametrize(("report", "named"), [
-        # A P3C reports the plate inside the project as every job's file
-        # and the job's name beside it.
+        # A file field that holds only a plate path gives way to the job's name.
         ({"gcode_file": "/data/Metadata/plate_1.gcode", "subtask_name": "test2.gcode"}, "test2.gcode"),
         ({"gcode_file": "/data/Metadata/plate_12.gcode", "subtask_name": "Scraper Grip"}, "Scraper Grip"),
         ({"gcode_file": "/data/Metadata/plate_1.gcode", "subtask_name": ""}, "/data/Metadata/plate_1.gcode"),

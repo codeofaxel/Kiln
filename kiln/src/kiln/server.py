@@ -9783,10 +9783,8 @@ def _generate_print_comment(
 
     *pause* is the sentence for a pause or an ask the printer's own code
     names, which is said in place of an error.  *changing_tool* is whether
-    the printer is changing tools, when the nozzle's distance from its
-    setting says nothing.  *starting_up* is whether the printer states it is
-    on a step of its own start-up, when a heater above its setting is that
-    routine cooling it.
+    the printer is changing tools.  *starting_up* is whether the printer
+    states it is on a step of its own start-up.
     """
     if pause:
         return pause
@@ -11433,8 +11431,7 @@ def _resolve_use_ams(
         plate_number=plate_number,
     )
     if ams_mapping and decision.get("use_ams") and file_path and wanted is None:
-        # Trays named for the filaments that print are laid out for every one
-        # the file lists, the order the printer reads them in.
+        # Builds the tray mapping the start step sends for this file.
         from kiln.print_plate import filaments_that_print
 
         plate = filaments_that_print(file_path, plate_number)
@@ -11914,8 +11911,7 @@ def _resolve_spools(
     # match each to the loaded tray that is actually that color.  The
     # legacy single-tray pick below is the N=1 case with no color to go on.
     named_here = wanted is not None
-    # Only the filaments this plate lays down: a project's file lists every
-    # one of the project, and a tray is still named for each.
+    # Only the filaments this plate lays down are matched to spools.
     plate = filaments_that_print(file_path, plate_number) if wanted is None and file_path else None
     if plate is not None:
         wanted = plate.filaments
@@ -29183,8 +29179,8 @@ def firmware_resume_print(
         if (two := names_two_prints(file_name, job_id)) is not None:
             return _error_dict(two.refusal, code=two.code)
 
-        # The printer's own word first: no print on it, and the job it names
-        # is the print Kiln's record is of, unfinished (kiln.known_stop) ...
+        # The resume goes ahead only once the printer agrees with Kiln's
+        # record of the stop (kiln.known_stop) ...
         try:
             held = lost_its_print(adapter.get_state())
             stop = recorded_stop(adapter, file_name=file_name, job=job_id)
@@ -29200,15 +29196,13 @@ def firmware_resume_print(
         if held is not None:
             return _error_dict(held.refusal, code=held.code)
 
-        # ... then the height: where Kiln itself saw the print stop, never
-        # the caller's number ...
+        # ... then the height it starts from, which the caller cannot set ...
         judged = judge_height(z_height_mm, stop, asked_layer=layer_number, what_works=_FIRMWARE_RESUME_WHAT_WORKS)
         if judged.refused or judged.stop is None or judged.stop.layer is None or judged.z_mm is None:
             return _error_dict(judged.refusal, code=judged.code)
         stop = judged.stop
 
-        # ... the printer's own history, where what it cannot settle is said
-        # to the person ...
+        # ... anything left unchecked is said to the person ...
         try:
             checked = judge_history(stop, adapter.print_history(stop.job), what_works=_FIRMWARE_RESUME_WHAT_WORKS)
         except PrinterEngagementError:

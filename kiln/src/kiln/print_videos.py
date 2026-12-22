@@ -965,9 +965,8 @@ class Capture:
         return self._last_taken_at is None or now - self._last_taken_at >= self.record["interval_s"]
 
     def _another_look(self, layer: int, now: float) -> bool:
-        """Whether the layer already pictured is due one more look, so the
-        video has more than one to choose from.  Only while a look at every
-        layer this often fits in the most pictures kept."""
+        """Whether the capture's served schedule asks for another picture of
+        the layer already pictured."""
         capture = self.record["capture"]
         layers = int(self.record.get("total_layers") or 0)
         if not layers or layer != self._last_taken_layer or int(self.record.get("stride") or 1) > 1:

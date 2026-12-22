@@ -22,7 +22,7 @@ from kiln.front_door import (
     front_door_line,
 )
 
-#: The most characters of the instructions a client is known to show.
+#: Consent must start within this many characters of the instructions.
 SHOWN = 5000
 
 

@@ -270,8 +270,7 @@ class TestTheColorsAFileStates:
 
         shown = _shown_colors(_rewrite(path, change))
         assert len(shown) == 1
-        # Without a material trimesh keeps the painted color in whole steps
-        # of 255, which can land one step off on a screen.
+        # Without a material the shown color may be one step off.
         step = 0 if with_material else 1
         assert all(abs(a - b) <= step for a, b in zip(shown.pop(), DOUGH_SHOWN, strict=True))
 

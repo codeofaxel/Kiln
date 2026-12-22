@@ -431,7 +431,7 @@ def test_a_lookup_that_hangs_is_not_waited_for(monkeypatch):
 
 @pytest.fixture
 def browsers_only(monkeypatch):
-    """A site that answers 402 unless a browser's name is sent: its address, and each request's (method, name)."""
+    """A stand-in site that refuses some requests: its address, and each request's (method, name)."""
     import ssl
     import threading
 

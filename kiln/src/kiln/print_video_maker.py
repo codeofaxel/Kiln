@@ -537,9 +537,8 @@ def _frames_for(
 
 
 #: How FFmpeg turns the frames' RGB into the file's YUV, and what the file
-#: says it holds: BT.709, the standard for HD video, written and tagged, so
-#: every player shows the colors the frames had.  Untagged, a player guesses,
-#: and FFmpeg's own default (BT.601) shifts reds and greens on most of them.
+#: says it holds: BT.709, the standard for HD video, written and tagged so
+#: players show the colors the frames had.
 COLOR_FILTER = (
     "scale=out_color_matrix=bt709:out_range=tv,"
     "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"
@@ -831,7 +830,7 @@ def _ended(record: dict[str, Any]) -> str:
     return "not_seen"
 
 
-#: The size of the small gray copy of each picture, in pixels.
+#: Settings for :func:`_measured`.
 _COMPARED_SIZE = (240, 135)
 _NEARBY = 4
 _STAYS_WITHIN, _DIFFERS_BY = 9, 22
@@ -840,9 +839,9 @@ _LIT = 30
 
 
 def _measured(folder: Path, pictures: list[Any]) -> list[Any]:
-    """*pictures*, each a copy with two numbers for how clear a look it is,
-    ``covered`` and ``light``.  A picture that cannot be read carries neither,
-    and neither does any when there is too little to go by."""
+    """*pictures*, each a copy with the measures the plan asks for.  A picture
+    that cannot be read carries none, and neither does any when there is too
+    little to go by."""
     import numpy as np
 
     Image, _, _ = _pil()

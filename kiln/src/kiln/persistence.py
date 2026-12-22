@@ -3781,8 +3781,7 @@ class KilnDB:
 
     def finished_filament_weights(self, printer_names: list[str], machine_fingerprint: str | None) -> list[str]:
         """What each filament used (``material_grams_by_extruder``, as stored)
-        in the newest prints Kiln started on one machine that came out: their
-        ending was seen, or a person said so."""
+        in one machine's finished prints, newest first, at most 200."""
         names = [n for n in printer_names if n]
         clauses, params = [], []
         if machine_fingerprint:
@@ -3957,9 +3956,8 @@ class KilnDB:
 
     def prints_without_a_design(self, *, limit: int = 300) -> list[dict[str, Any]]:
         """The newest settled prints whose row names neither a version nor a
-        design (:mod:`kiln.print_links`).  Read under the lock a close takes:
-        this is asked from a thread of its own, and a connection closed under
-        a read in flight ends the whole program."""
+        design (:mod:`kiln.print_links`).  Read under the lock a close takes,
+        so the connection is never closed while this read is in flight."""
         with self._write_lock:
             rows = self._conn.execute(
                 "SELECT * FROM print_outcomes WHERE outcome <> 'pending' "

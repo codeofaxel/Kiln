@@ -1,11 +1,9 @@
 """A fault code leaves this computer whole, so Kiln's servers can read it.
 
-The bridge asks for a code's reading on its own, so everything in that ask
-passes through the outbound guard.  Written in groups with dashes, a health
-code looks like a phone number to the guard (``0003-0007``), and the servers
-were asked about ``0500-0100-[a phone number]``.  Here a printer's own report
-goes through the real status read, the real bridge, the real guard and the
-real request, to a stand-in server that writes down what it was sent.
+Everything the bridge asks passes through the outbound guard, and the code
+passes it whole.  Here a printer's own report goes through the real status
+read, the real bridge, the real guard and the real request, to a stand-in
+server that writes down what it was sent.
 """
 
 from __future__ import annotations

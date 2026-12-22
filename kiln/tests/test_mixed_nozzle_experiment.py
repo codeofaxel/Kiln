@@ -149,9 +149,8 @@ class TestTheSlice:
             assert "No settings for that pair yet." in said
 
     def test_the_servers_question_about_which_filament_goes_where_is_asked_as_a_question(self, tmp_path, served):
-        """Asked for two sizes with no filament map, every door said "Kiln's
-        servers said no", then the servers' question, then a remedy that
-        contradicted it, and the code the agent saw was not the question's."""
+        """Asked for two sizes with no filament map, the refusal is the
+        servers' question and carries the question's own code."""
         _, answer = served
         answer["miss"] = Miss(
             "refused", "FILAMENT_MAP_NEEDED",
@@ -172,9 +171,8 @@ class TestTheSlice:
         assert named_code(asked.value) == "FILAMENT_MAP_NEEDED"  # what every door's reply carries
 
     def test_two_sizes_the_makers_slicer_has_no_settings_for_are_refused_before_it_runs(self, tmp_path):
-        """Bambu Studio lists the printers it has settings for at two nozzle
-        sizes; given another it crashed, and the crash's own text reached the
-        person."""
+        """A printer the installed slicer has no two-size settings for is
+        refused with ``MIXED_SIZES_NOT_IN_SLICER`` before anything is sliced."""
         import json
 
         from kiln.slicer import MIXED_SIZES_NOT_IN_SLICER, SlicerInfo, _refuse_sizes_the_slicer_has_no_settings_for

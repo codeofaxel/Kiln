@@ -2088,8 +2088,7 @@ def look_before_asking(adapter: Any, *, before_the_camera: Callable[[], None] | 
             if found.verdict == LOOK_BLIND and (machine := machine_id(adapter)):
                 _remember_frame(machine, {"path": None, "at": _now_iso(), "blind": found.why})
         if found.verdict == LOOK_BLIND and knows_a_camera(adapter) is None:
-            # Printer software that can serve a camera says so with none
-            # plugged in: with none known, that is a printer with no camera.
+            # No picture and no known camera: answered as a printer with none.
             return UnaskedStartLook(LOOK_NO_CAMERA, why="Kiln has no picture of it", beside=beside)
         return found
     except Exception as exc:  # noqa: BLE001 -- a look that failed has seen nothing

@@ -10,8 +10,7 @@ holds every design:
 * the version store (:class:`kiln.design_versions.DesignVersionStore`), which
   holds the ids of versions whose library file carries none.
 
-A reader that opened one of them answered "no saved design" for a design that
-was sitting in another.  So the questions "which version is this model",
+The questions "which version is this model",
 "which design is this version of" and "what does this design's newest version
 say" are answered here and nowhere else, from all three
 (``tests/test_every_reader_sees_every_saved_design.py`` holds every other

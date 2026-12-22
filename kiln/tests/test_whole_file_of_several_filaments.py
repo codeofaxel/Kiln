@@ -1,12 +1,9 @@
-"""A print of more than one filament, for a printer whose record names what
-its maker's slicer writes such a file with, is made by that slicer, whole.
+"""A print of more than one filament, for a printer Kiln supports this way, is
+made whole by its maker's slicer and sent as that slicer's print package.
 
-The file opens, ends and changes filament with the printer's own routines,
-the printer and each filament carry the settings the record names for such a
-file, and the print package that slicer makes with the slice is the file that
-is sent.  When that slicer cannot make it on this computer the print is
-refused before anything is sliced, in one answer that says what to do.  A
-print of one filament is made as it is without any of this.
+When that slicer cannot make it on this computer the print is refused before
+anything is sliced, in one answer that says what to do.  A print of one
+filament is unchanged.
 """
 
 from __future__ import annotations

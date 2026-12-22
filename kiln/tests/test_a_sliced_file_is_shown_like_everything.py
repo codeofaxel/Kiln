@@ -1,10 +1,8 @@
 """A sliced print file is shown the way Kiln shows everything, and the
 terminal asks only for a yes that will count.
 
-A slicer's archive keeps its part in ``3D/Objects/*.model`` and only an index
-in ``3D/3dmodel.model``.  Whether that part is the print is read in the file
-(its height against the height the plate's G-code prints to), never from the
-size of one entry.  At a terminal the showing happens before the question:
+A sliced archive's part is shown when the file itself says it is the print.
+At a terminal the showing happens before the question:
 the browser link to Kiln's 3D stage when one can be issued, pictures in the
 stage's own look otherwise, and when neither can be had the job is described
 and said to be.  Then exactly one question, and a yes starts the print.

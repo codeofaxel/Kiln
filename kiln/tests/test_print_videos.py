@@ -490,7 +490,7 @@ class TestFilmingAtTheAnswer:
         assert pv._captures["desk-a1"].record["pictures"][0]["layer"] == 3
 
     @pytest.mark.parametrize(("started", "reported", "films"), [
-        ("part.gcode.3mf", "part.gcode", True),   # a P3C names the job by the file, less its last ending
+        ("part.gcode.3mf", "part.gcode", True),   # reported without the file's last ending
         ("part.3mf", "/sdcard/part.3mf", True),
         ("part.3mf", "another.3mf", False),
     ])
@@ -838,11 +838,11 @@ class TestTakingThePictures:
         assert [p["layer"] for p in pictures] == [1, 2, 9]
 
     def test_more_looks_are_taken_only_while_every_layer_can_have_them(self, home, started_here):
-        # 9 layers and room for 25 pictures: two looks a layer fit, three do not.
+        # Extra looks are taken only as far as the served limits allow.
         served = _capture(looks_each_layer=3, seconds_between_looks=2, most_pictures=25)
         pictures = self._looked(started_here, "room", _layers(*([1] * 30 + [2] * 30)), capture=served)
         assert [p["layer"] for p in pictures] == [1, 1, 2, 2, 9]
-        # Room for one a layer only: no second look.
+        # Tighter served limits: no extra looks.
         served = _capture(looks_each_layer=3, seconds_between_looks=2, most_pictures=12)
         pictures = self._looked(started_here, "tight", _layers(*([1] * 30 + [2] * 30)), capture=served)
         assert [p["layer"] for p in pictures] == [1, 2, 9]

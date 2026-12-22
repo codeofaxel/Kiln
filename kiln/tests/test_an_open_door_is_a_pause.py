@@ -1,11 +1,10 @@
 """A print paused by an open door is a paused print, at every door that says so.
 
-A Bambu printer sends a code with every stop.  Where the code names a pause (a
-door open, a person, the file) Kiln says the pause and how to go on; where it
-names a fault, the maker's own sentence for the exact code comes before
-anything Kiln can say about the group it belongs to; and a group is only ever
-said as a group.  The replay is a real door opened during a start-up
-(``tests/data/bambu_five_tool_start_up_reports.json``).
+Where a stop code names a pause (a door open, a person, the file) Kiln says the
+pause and how to go on; where it names a fault, the maker's own sentence for
+the exact code comes before anything Kiln can say about the group it belongs
+to; and a group is only ever said as a group.  The replay is
+``tests/data/bambu_five_tool_start_up_reports.json``.
 """
 
 from __future__ import annotations

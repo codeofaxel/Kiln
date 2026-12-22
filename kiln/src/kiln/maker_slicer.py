@@ -714,9 +714,8 @@ def _on_shared_server() -> bool:
 
 
 def tools_held(nozzles: Any) -> int | None:
-    """How many tools the printer whose record is *nozzles* holds: the
-    hotends its nozzle positions state, added up.  ``None`` when no position
-    states its hotends."""
+    """How many tools the printer whose record is *nozzles* holds, or
+    ``None`` when the record does not say."""
     positions = nozzles.get("positions") if isinstance(nozzles, Mapping) else None
     counts = [p.get("hotends") for p in positions or () if isinstance(p, Mapping)]
     counts = [c for c in counts if isinstance(c, int) and not isinstance(c, bool) and c > 0]

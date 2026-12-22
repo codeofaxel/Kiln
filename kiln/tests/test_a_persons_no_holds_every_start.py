@@ -2,8 +2,7 @@
 
 Every way a print starts, against everything an assistant can say about a
 picture of that bed, with a file that prints as it is and with one planned
-beside the part on the plate (the one an "it is as recorded" look would let
-through).  None of them starts.  The control runs the same doors with nobody
+beside the part on the plate.  None of them starts.  The control runs the same doors with nobody
 having said no, and each of them starts the file planned beside the part.
 
 The doors are the registered tools, the real queue and the start step itself,

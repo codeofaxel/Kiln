@@ -73,8 +73,7 @@ _SHOULD_BE_MOVING: frozenset[str] = frozenset({"printing"})
 
 
 #: How long a print's counters have to stand still before a moving picture
-#: beside them is worth a look.  A healthy printer counts in whole percents
-#: and whole minutes, and takes a minute or two over a filament change.
+#: beside them is worth a look.
 COUNTERS_STILL_SECONDS: float = 5 * 60.0
 
 #: The states a watcher with a clock of its own judges.  The last two are a
@@ -139,8 +138,7 @@ class ProgressSample:
 
     @property
     def before_first_layer(self) -> bool:
-        """Nothing of this print is down yet.  A printer still preparing a job
-        can show the last one's layer beside its own zero percent."""
+        """Nothing of this print is down yet, as far as the printer says."""
         return self.starting_up or self.nothing_printed or (self.status == "busy" and not self.percent)
 
 
@@ -347,7 +345,7 @@ def _work_shown(anchor: ProgressSample, current: ProgressSample) -> str | None:
         and anchor.remaining_minutes is not None
         and current.remaining_minutes < anchor.remaining_minutes
     ):
-        # A countdown that rises is an estimate growing while nothing moves.
+        # Only a countdown that falls counts as work shown.
         return ETA_FELL
     return None
 

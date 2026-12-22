@@ -2,7 +2,7 @@
 
 A door is open, a person pressed pause, or the sliced file asked for one: the
 printer reads as paused, no failure is recorded and there is nothing to clear.
-A canceled print is neither a success nor a failure.
+A canceled print is named as canceled.
 """
 
 from __future__ import annotations

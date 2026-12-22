@@ -1,7 +1,7 @@
 """A printer working through its own start-up is not a stalled print.
 
-The replay is the start of a real five-tool print: seventeen minutes at 0%
-and layer 0, while the printer states the step it is on
+The replay is the start of a five-tool print, at 0% and layer 0 while the
+printer states the step it is on
 (``tests/data/bambu_five_tool_start_up_reports.json``).  Every check that can
 call a print stalled is run over it: the background watch, the status
 warning, the print watchdog and the health session.  The other half holds

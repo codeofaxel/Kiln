@@ -1,13 +1,9 @@
 """A resume starts only from a stopping point Kiln read itself, on the printer meant.
 
-The firmware resume sets the printer's height to a number, and a believable
-wrong one (60 mm when the print stopped at 50) drives the nozzle into the
-part.  So the height set is Kiln's own record of where the print stopped on
-that printer's machine, and only when Kiln saw the print stop there and the
-printer itself says no print is on it; a height or layer handed in must agree
-with the record to within a layer, and the resume starts from the layer after
-it, since the print may have gone on into that layer.  Anything else is
-refused before a line reaches the printer.  With several printers set up, a
+A wrong height drives the nozzle into the part, so a height or layer handed in
+must agree with Kiln's own record of where the print stopped on that machine,
+and the printer itself must say no print is on it.  Anything else is refused
+before a line reaches the printer.  With several printers set up, a
 resume that names none is refused with their names, and the one-printer rule
 below the fleet plan still holds.
 

@@ -86,8 +86,7 @@ _MACHINE_PER_EXTRUDER: dict[str, str] = {
 }
 
 # The highest layer the nozzle lifts on, spelled the same on both sides and
-# written by :func:`_lift_ceiling_mm`, never copied across: PrusaSlicer's 0
-# means every layer, and Bambu Studio's means none.
+# written by :func:`_lift_ceiling_mm`, never copied across.
 _LIFT_BELOW = "retract_lift_below"
 #: How far the nozzle wipes along the line it just laid, in mm: Orca's alone.
 _WIPE_LENGTH = "wipe_distance"

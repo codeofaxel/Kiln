@@ -192,8 +192,8 @@ class HeaterWatchdog:
                      PrinterStatus.CANCELLING):
             return
 
-        # A printer that reads the tool in use apart from its overall nozzle
-        # figure keeps that figure too; a heater either one shows on is on.
+        # The tool heater counts as on when any target reported for it is
+        # above zero.
         tool_target = max(
             (t for t in (getattr(state, "tool_temp_target", None), getattr(state, "reported_nozzle_temp_target", None))
              if isinstance(t, (int, float)) and not isinstance(t, bool)),

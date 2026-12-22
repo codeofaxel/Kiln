@@ -354,7 +354,7 @@ class TestOctoPrint:
         _poll(adapter)
         assert _where(adapter) == (2, 0.4)
 
-        # Stopped, and the job reading still names the file further on.
+        # A job reading while no print is running records nothing.
         host.update(flags={"operational": True, "ready": True}, pos=_into(raw, 0.8), completion=70.0)
         _poll(adapter)
 

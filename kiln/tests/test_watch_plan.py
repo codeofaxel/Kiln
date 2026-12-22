@@ -117,7 +117,7 @@ def test_a_short_print_is_watched_to_the_end():
 
 
 def test_a_long_print_is_watched_to_the_end_too_and_the_person_is_told_what_it_takes():
-    """Before, a print over half an hour was handed off after ten minutes."""
+    """A 20-hour print is watched to the end, and the person hears the cost first."""
     plan = wp.build_watch_plan(estimated_s=20 * 3600)
     assert plan["mode"] == wp.MODE_TO_THE_END and plan["watch_until_s"] == 20 * 3600
     said = plan["say_once"]

@@ -1,10 +1,7 @@
 """A part on a print video's end card is drawn in the colors it prints in.
 
-Pins :mod:`kiln.print_video_colors`: a project a slicer saved names each
-piece's filament slot and each slot's color, and places each piece on its own;
-both are read.  A file that says more than one color is drawn before a plain
-copy of the same part, and whatever is drawn sits on the flat background the
-card cuts the part out of.
+Pins :mod:`kiln.print_video_colors`: each piece takes the color and the place
+its project file gives it.
 """
 
 from __future__ import annotations
@@ -140,8 +137,8 @@ def test_a_relit_part_keeps_each_color_and_shows_it_as_the_table_says():
 
 
 def test_an_edge_pixel_is_as_see_through_as_the_background_in_it():
-    """A pixel half on the part and half off it was cut as all part, which
-    left every outline notched."""
+    """An edge pixel's opacity is the part's share of it, and its color is
+    the part's."""
     own, lit = _flat(None), _flat(None)
     lit.paste((128, 32, 128), (2, 1, 6, 7))
     own.paste((127, 0, 0), (2, 1, 6, 7))

@@ -6,7 +6,7 @@ remembered here for the next start, and the one start point sets the switch.
 The caller's own yes or no always stands, a print the person asked not to
 keep is never recorded, and a printer Kiln's servers did not clear is left as
 it is.  The switch is only ever set for a file that records itself, on a
-printer with room: a full one would record over the person's older videos.
+printer with room.
 """
 
 from __future__ import annotations
@@ -32,9 +32,9 @@ from tests.test_print_videos import FakePrinter, _ask_reply, home, served, start
 ROOMY = {"tl_internal_free_kb": 962560, "tl_internal_total_kb": 962560,
          "tl_external_free_kb": 0, "tl_external_total_kb": 0}
 PLAIN = "; timelapse_type = 0\n; print_sequence = by layer\n; spiral_mode = 0\n"
-#: One recording step, as it stands on each layer and once in the shutdown code.
+#: A recording step.
 RECORDS = "M622.1 S1\nM1002 judge_flag timelapse_record_flag\nM622 J1\nM623\n"
-#: The settings quote both blocks whole, in comments.
+#: Settings lines, as the fixture needs them.
 QUOTED = "; time_lapse_gcode = M1002 judge_flag timelapse_record_flag\\nM622 J1\n" * 3
 
 
@@ -101,10 +101,10 @@ def test_a_print_not_kept_is_not_recorded(printer, sliced):
     ({**ROOMY, "tl_internal_free_kb": own.ROOM_NEEDED_KB}, True),
     ({**ROOMY, "tl_internal_free_kb": own.ROOM_NEEDED_KB - 1}, False),
     ({**ROOMY, "tl_internal_free_kb": 0}, False),
-    # No storage of its own: the drive in it, when it says how full that is.
+    # Only a drive.
     ({"tl_external_free_kb": 30_000_000, "tl_external_total_kb": 31_000_000}, True),
     ({"tl_external_free_kb": 0, "tl_external_total_kb": 0}, False),
-    # A full store of its own is not helped by a drive it is not using.
+    # Both.
     ({"tl_internal_free_kb": 0, "tl_internal_total_kb": 962560,
       "tl_external_free_kb": 30_000_000, "tl_external_total_kb": 31_000_000}, False),
     ({"tl_internal_free_kb": "plenty", "tl_internal_total_kb": 962560}, False),

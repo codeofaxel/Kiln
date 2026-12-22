@@ -73,7 +73,7 @@ _MAX_HOLD_DAYS = 90
 #: What a server that cannot be reached answers with, and a computer with no sign-in.
 _NO_ANSWER = frozenset({"SERVER_UNREACHABLE", "KILN_SESSION_EXPIRED", "KILN_ACCOUNT_NOT_PAIRED"})
 
-#: Home fleets are 1-3 printers; a farm has the fleet tools.
+#: The most printers one computer reports on.
 MAX_PRINTERS = 8
 #: Kiln's API route a signed-in computer's report goes through.
 PUSH_PATH = "/api/printer-self-report"

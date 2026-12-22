@@ -23,8 +23,7 @@ def _process(**settings: str) -> dict:
 
 
 class TestTheLiftHasACeiling:
-    """``0`` is every layer in PrusaSlicer and no layer in Bambu Studio, so
-    the presets never carry it."""
+    """Presets that lift the nozzle always state a ceiling above zero."""
 
     @pytest.mark.parametrize("stated", [{}, {"retract_lift_below": "0"}, {"retract_lift_below": "0,0"}])
     def test_no_ceiling_is_every_layer_the_printer_reaches(self, stated: dict[str, str]) -> None:

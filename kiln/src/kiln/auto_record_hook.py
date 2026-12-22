@@ -372,9 +372,8 @@ _RAN_OUT_ENDINGS: frozenset[int] = frozenset({0x8011, 0x801A, 0xC030})
 def _failure_mode_from_code(print_error_code: int) -> str:
     """Map a firmware error code to a canonical failure_mode.
 
-    Only a code that says a mode outright gives one.  Codes that merely share
-    their first digits are about many different things, so everything else is
-    "other": the code itself is kept on the record, and the operator can
+    Only a code that says a mode outright gives one; every other code gives
+    "other".  The code itself is kept on the record, and the operator can
     refine via a manual record_print_outcome call with a specific
     failure_mode.
     """

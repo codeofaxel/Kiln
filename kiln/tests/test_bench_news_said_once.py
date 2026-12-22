@@ -3,10 +3,8 @@ same moment is kept.
 
 The news waiting for the person's next reply is one file that several
 threads change: the print's end keeps what it taught, the first-print
-offer is kept on its own thread, and a reply takes the news.  A reply taking
-the news while an offer was being kept could leave the lesson to be said a
-second time (public CI saw "Kiln learned how your printer ends a print."
-twice).  Every change to the file now holds one lock.
+offer is kept on its own thread, and a reply takes the news.  Every change
+to the file holds one lock.
 """
 
 from __future__ import annotations
@@ -26,7 +24,7 @@ def test_a_lesson_is_said_once_and_an_offer_kept_beside_it_is_not_lost(monkeypat
 
     def slow_read():
         found = real_read()
-        time.sleep(0.002)  # the window two threads met in
+        time.sleep(0.002)  # long enough for the two threads to overlap
         return found
 
     monkeypatch.setattr(bench, "_read_pending", slow_read)

@@ -891,9 +891,7 @@ class TestTheLetterSizeIsForTheNozzle:
 
 def test_the_decorate_door_reads_its_offline_letter_size_once():
     """The door resolves the size words print cleanly at in one place, for
-    the nozzle it resolved; every other comparison reads that.  A second
-    reading of the offline figure would judge words for a 0.4 mm nozzle on
-    every nozzle."""
+    the nozzle it resolved; every other comparison reads that."""
     import ast
     import inspect
     import textwrap
@@ -942,8 +940,7 @@ class TestWordsTheServersSetInAnotherFont:
 
 
 def test_letters_too_shallow_are_refused_with_the_depth_they_need():
-    """The refusal says the depth the letters need on the nozzle, never the
-    multiple it is worked out by."""
+    """The refusal says the depth the letters need, and nothing more about it."""
     import re
 
     from kiln.decoration_helpers import DepthBelowLegibilityFloor

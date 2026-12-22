@@ -85,20 +85,15 @@ ACTIVE_ALIAS = "default"
 def machine_fingerprint(adapter: PrinterAdapter) -> str:
     """Return a stable identity for the physical machine behind *adapter*.
 
-    Names are labels, not identity: the server registers the active
-    printer as ``"default"`` AND again under its config.yaml name, so by
-    name one machine occupies two registry slots.  Counted by name it
-    inflates ``printer_count`` telemetry, shows the user their printer
-    twice, and corrupts the tier cap's arithmetic — a single-printer free
-    user has "used" two of one allowed slot.
+    Names are labels, not identity: the active printer is registered as
+    ``"default"`` and under its config.yaml name, and both names give the
+    same fingerprint.
 
-    Serial wins when the backend reports one as text (Bambu): it survives a
-    DHCP lease change.  Only text counts as a serial: an attribute holding
-    a connection object is never read, because its printed form changes
-    with every connection.  Otherwise the normalized address identifies the
+    Serial wins when the backend reports one as text; nothing but text
+    counts as a serial.  Otherwise the normalized address identifies the
     box (a USB printer's address is its port).  An adapter that exposes
-    neither is unidentifiable, so it falls back to its own object identity —
-    distinct by definition, never merged with another machine on a guess.
+    neither falls back to its own object identity and is never merged with
+    another machine.
     """
     family = str(getattr(adapter, "name", "") or type(adapter).__name__).lower()
     serial = next(

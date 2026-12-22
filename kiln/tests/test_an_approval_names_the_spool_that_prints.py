@@ -200,8 +200,7 @@ def test_a_door_that_leaves_the_spools_to_kiln_says_the_one_it_is_sent_from(monk
 @pytest.mark.parametrize("trays", [["--ams-mapping", "0"], ["--use-ams"], []], ids=["slot_named", "ams_on", "auto"])
 
 def test_kiln_print_at_the_terminal_names_the_loaded_spool_not_the_files_color(monkeypatch, green_file, trays):
-    """The live sighting: ``kiln print`` with the orange slot chosen said
-    "This print needs green PLA, and no loaded slot holds it."."""
+    """With orange loaded, ``kiln print`` names the orange spool, never the file's green."""
     from click.testing import CliRunner
 
     from kiln.cli import print_gate

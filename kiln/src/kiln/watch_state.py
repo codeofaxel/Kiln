@@ -284,9 +284,8 @@ def _ride(inner: Any, key: str, payload: Any, note: str) -> None:
 
     sc = result_structured_content(inner)
     if not isinstance(sc, dict):
-        # Seed from the tool's own output: a host that prefers
-        # structuredContent shows THIS and nothing else, so seeding
-        # with only the banner would hide the result it rides on.
+        # Seed from the tool's own output, so the structured result carries
+        # it with the payload beside it.
         sc = _result_as_dict(inner) or {}
     else:
         sc = dict(sc)

@@ -677,8 +677,7 @@ def read_bambu_fault(
     return BambuFaultReading(reading=reading, remedy=remedy, url=url, decoded=decoded, safety_alert=alert)
 
 
-#: What a person is told of a start the printer has not answered: it still
-#: shows what it showed before the print was sent.
+#: What a person is told of a start the printer has not yet confirmed.
 START_NOT_CONFIRMED = (
     "Kiln sent the print to the printer, and the printer has not said it started. Look at the printer's screen. "
     "If nothing is starting there, ask to print it again."
@@ -1100,8 +1099,6 @@ _FLAG_FIELDS = ("fun", "fun2", "aux", "cfg", "stat", "home_flag")
 _FAULT_ROW_FIELDS = ("attr", "code")
 _FAULT_FIELD = "print_error"
 #: What a status report keeps: the machine's readings and states, field by field, each in its shape.
-#: Left out on purpose, as they say nothing of the model: how far along a print is (percent, layer,
-#: time left), the Wi-Fi signal, the lights, and whether timelapse or live view is on.
 _STATUS_READINGS: dict[str, Any] = {
     **dict.fromkeys(
         ("nozzle_temper", "nozzle_target_temper", "bed_temper", "bed_target_temper", "chamber_temper",
@@ -1329,8 +1326,7 @@ class _ToolReading:
     number: int | None = None
     note: str | None = None
     changing: bool = False
-    #: With nothing printing, the ``(reading, setting)`` of the tool set
-    #: hottest, wherever it is: a heater left on is on, parked or not.
+    #: With nothing printing, one tool's ``(reading, setting)`` for the heater check.
     hottest: tuple[int, int] | None = None
 
 
@@ -1343,9 +1339,8 @@ def _rack_place(value: Any) -> int | None:
 def _tool_on_the_head(status: dict[str, Any], *, running: bool) -> _ToolReading | None:
     """The tool on the head of a printer that picks its tools from a rack.
 
-    It is the entry of ``device.nozzle.info`` whose own id is 0.  While the
-    printer names two places for it, or a place and no tool, it is being handed
-    over: no reading.  *running* is whether a job has the machine.  ``None`` on every other printer.
+    It carries no reading while a tool change is under way.  *running* is
+    whether a job has the machine.  ``None`` on every other printer.
     """
     device = status.get("device")
     nozzle = device.get("nozzle") if isinstance(device, dict) else None
@@ -1385,8 +1380,7 @@ def _tool_on_the_head(status: dict[str, Any], *, running: bool) -> _ToolReading 
 
 
 def _says_canceled(status: dict[str, Any], error: int) -> bool:
-    """Whether a job the printer calls failed was canceled: it names no error,
-    or its error says so and no fault stands beside it."""
+    """Whether a job the printer calls failed was in fact canceled."""
     return error == 0 or (names_a_cancel(error) and not stopped_by_a_fault(status.get("hms")))
 
 
@@ -1428,11 +1422,9 @@ REMAINING_ENTERED = "entered_at_printer"
 
 
 def _amount_left(tray: dict[str, Any], remain: int | None, tag_uid: str) -> tuple[float | None, str | None]:
-    """``(grams left, where the figure came from)`` for one AMS slot; ``(None, None)`` when the printer gives none.
+    """``(grams left, where the figure came from)`` for one AMS slot; ``(None, None)`` with no usable figure.
 
-    A tagged spool's figure comes from its tag; an untagged one's counts only
-    with a real ``remain_g``, a figure the person entered.  Grams are
-    ``remain_g`` when real, else the percentage of ``tray_weight``.
+    The grams alone are ``None`` when only the source is known.
     """
     tagged = bool(tag_uid) and set(tag_uid) != {"0"}
     grams = _int_or_none(tray.get("remain_g"))
@@ -2086,16 +2078,14 @@ def _declared_model_id(printer_model: str | None) -> str:
         return written
 
 
-#: A plate's G-code as a sliced project holds it.  A printer that unpacks the
-#: project before it prints reports this as the file of every job it runs.
+#: A plate's G-code as a sliced project holds it.
 _PLATE_MEMBER = re.compile(r"plate_\d+\.gcode", re.IGNORECASE)
 
 
 def _job_file_name(status: dict[str, Any]) -> str | None:
     """The file a report's job is printing, as the person knows it, or ``None``.
 
-    ``gcode_file``, unless it only names a plate inside the project
-    (``/data/Metadata/plate_1.gcode`` on a P3C, for every job alike): then the
+    ``gcode_file``, unless it names only a plate inside the project: then the
     job's own name, ``subtask_name``, when the report states one."""
     file_name = status.get("gcode_file")
     job_name = status.get("subtask_name")
@@ -4587,7 +4577,7 @@ class BambuAdapter(PrinterAdapter):
         job_names = {expected_job, os.path.splitext(expected_job)[0]} if expected_job else set()
         deadline = time.monotonic() + timeout
         last_error: int | None = None
-        # A cancel code already showing is the last print's, no answer to this start.
+        # A cancel code read before the wait is not taken as an answer to this start.
         with self._state_lock:
             held = _int_or_none(self._last_status.get("print_error"))
         held = held if names_a_cancel(held) else None
@@ -6392,7 +6382,7 @@ class BambuAdapter(PrinterAdapter):
             raw_temp = unit.get("temp", zone.get("temp"))
             if raw_temp is not None:
                 with contextlib.suppress(TypeError, ValueError):
-                    # A unit with no temperature sensor reports 0.
+                    # 0 is taken as no reading.
                     temp_c = float(raw_temp) or None
             if raw_h is not None:
                 with contextlib.suppress(TypeError, ValueError):
@@ -7256,7 +7246,7 @@ class BambuAdapter(PrinterAdapter):
 
     def will_record(self, plate: str | None, kwargs: dict[str, Any]) -> bool:
         """Whether this printer will record its own video of the sliced file
-        *plate* without a question, a refusal or an older video lost."""
+        *plate* when the print starts."""
         from kiln.printers.print_gate import printed_plate_number
 
         with self._state_lock:

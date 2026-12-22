@@ -283,8 +283,7 @@ class Tray:
     start_id: int | None = None
     #: A slot that feeds one tool of its own (:data:`kiln.bambu_trays.KIND_AMS_3P`).
     own_tool: bool = False
-    #: The color the slot reports is the one every new slot starts with, so
-    #: it says nothing about the spool.
+    #: Whether the slot's color says nothing about the spool in it.
     unlabeled: bool = False
 
     @property

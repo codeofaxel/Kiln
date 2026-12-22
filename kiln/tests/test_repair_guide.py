@@ -690,9 +690,8 @@ class TestAPictureIsConfirmedBeforeItIsShown:
 
 
 class TestTheLastStepPointsAtTheRepairRecord:
-    """A guide walked to its end is the moment a person has just fixed the
-    printer, and the record (set_machine_repair) is how Kiln stops judging the
-    machine by the prints before the fix."""
+    """A guide walked to its end offers to record the repair through
+    set_machine_repair."""
 
     def test_the_last_step_offers_the_mark_with_the_suggested_kind(self, served):
         out = rg.repair_guide(MODEL, topic="belts", step=3, power_off_confirmed=True, printer_name="shop")
@@ -714,8 +713,7 @@ class TestTheLastStepPointsAtTheRepairRecord:
         assert set(rg.REPAIR_KIND_OF_TOPIC.values()) <= set(KINDS)
 
     def test_routine_care_offers_no_mark(self, served):
-        """A lubrication or a bed level is care, not a repair: routine care
-        would let anyone wipe a bad record."""
+        """A lubrication or a bed level is care, not a repair."""
         served.guide = POWERED
         out = _step(3)
         assert out["done"] is True and "record_the_repair" not in out

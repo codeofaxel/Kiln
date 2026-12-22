@@ -911,7 +911,7 @@ def _reading(kind: str) -> Iterator[None]:
 
 def _load_ply(source: Any, kwargs: dict[str, Any]) -> Any:
     """A PLY as trimesh reads it, its vertex colors kept when the file also
-    maps a picture it does not name (Blender writes both)."""
+    maps a picture it does not name."""
     with _reading("ply"):
         mesh = trimesh.load(source, **kwargs)
         if isinstance(mesh, trimesh.Trimesh):

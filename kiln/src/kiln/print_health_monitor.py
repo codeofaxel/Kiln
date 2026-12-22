@@ -377,7 +377,7 @@ class _HeaterMemory:
     fall_ref: tuple[float, float] | None = None
     cool_ref: float | None = None
     heat_from: float | None = None
-    # Switched off: its recent readings, how long a cut warm-up may still coast, and the reading a rise began at.
+    # Switched off: its recent readings, and the reading and time a rise began at.
     off_seen: deque[tuple[float, float]] = field(default_factory=deque)
     off_coast_until: float | None = None
     off_rose_from: float | None = None
@@ -388,8 +388,7 @@ class _HeaterMemory:
     ) -> tuple[float, float, float]:
         """Take in an off reading; how far the heater has risen while off, the reading it rose from, and when.
 
-        A warm-up that was cut coasts on for a while.  *cut_unseen* is a heater that may have been cut from
-        one this monitor did not see."""
+        *cut_unseen* marks a heater whose setting may have changed without this monitor seeing it."""
         if not self.off_seen and (cut_unseen or (self.last_target is not None and not self.settled)):
             self.off_coast_until = now + DEFAULT_NO_RISE_TIMEOUT_S
         self.off_seen.append((now, actual))
@@ -403,8 +402,7 @@ class _HeaterMemory:
         return actual - low - (threshold * 2 if coasting else 0.0), low, low_at
 
     def came_hot(self, actual: float) -> None:
-        """The heater is hot from a setting this monitor did not see: it is judged as one cooling to the
-        setting it has now, so it still has to fall, and a climb is still a fault."""
+        """Record that the heater is hot from a setting this monitor did not see."""
         self.last_target = self.fall_ref = None
         self.heat_from = actual
 
@@ -661,11 +659,7 @@ class PrintHealthMonitor:
         """The hotend and bed readings in *state*, each judged by the shared heater rule.
 
         *job* is the printer's job, for a printer that states the steps of
-        its own start-up: a heater that comes to a look hot in one of them,
-        or a hotend on a tool that has just come on the head, was heated for
-        a setting this monitor did not see, and is given the time any
-        cooling heater has.  While the printer changes tools the hotend is
-        not judged against its setting at all.
+        its own start-up.
         """
         from kiln.printers.base import PrinterStatus, active_tool_of
 
@@ -677,7 +671,7 @@ class PrintHealthMonitor:
         tool = active_tool_of(state)
         starting_up = job is not None and in_own_start_up(state, job)
         changing_tool = getattr(state, "changing_tool", None) is True
-        # What can warm a heater that is off: the bed and the chamber under a hotend, the chamber around a bed.
+        # Each heater, with the readings around it.
         for key, actual, target, around, which in (
             ("hotend", state.tool_temp_actual, state.tool_temp_target, (state.bed_temp_actual, chamber), tool),
             ("bed", state.bed_temp_actual, state.bed_temp_target, (chamber,), None),
@@ -732,8 +726,7 @@ class PrintHealthMonitor:
             mem.seen_at = now
             verdict = mem.watch.evaluate(actual, target, now)
 
-            # In a printer's own start-up a whole change of setting and back can lie between two
-            # looks, so one climb there is that, and a second one in a row is the heater.
+            # A heater whose setting is off.
             if verdict.phase == "off":
                 climbed = bool(mem.off_seen) and actual - mem.off_seen[-1][1] > threshold * 2
                 if starting_up and climbed and not mem.climbed:
@@ -743,7 +736,7 @@ class PrintHealthMonitor:
                     actual, now, threshold=threshold, cut_unseen=new_tool or starting_up,
                 )
                 was = mem.switched_off(job_running=job_running)
-                # A heater no warmer than what is around it is being warmed by it.
+                # No rise to report.
                 if risen <= threshold or any(actual <= reading + threshold for reading in around or ()):
                     mem.off_rose_from = mem.off_rose_at = None
                 else:

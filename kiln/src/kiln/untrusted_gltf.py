@@ -91,8 +91,7 @@ def read_document(path: str | os.PathLike[str]) -> dict[str, Any]:
     if sum(text.count(mark) for mark in (b",", b"[", b"{")) > MAX_DOCUMENT_ITEMS:
         raise _too_much(f"lists over {MAX_DOCUMENT_ITEMS} values in its description")
     try:
-        # As text, the way the mesh reader parses it: given the bytes, json
-        # takes encodings the reader takes apart differently.
+        # Decoded as UTF-8 text, the same way the mesh reader parses it.
         document = json.loads(text.decode("utf-8"))
     except (ValueError, RecursionError) as exc:
         raise _damaged("its description can't be read") from exc

@@ -434,7 +434,7 @@ def test_no_support_stands_inside_a_joint(tmp_path, monkeypatch, slice_model, sl
     supports = result["supports"]
     raw = result.get("raw_gcode_path") or result["output_path"]
     if not supports["enabled"]:
-        # The slicer laid some between the parts, so the file was made again with none.
+        # With supports off for this file, the note says so and the print carries none.
         assert "sliced again with none" in supports["note"] and not len(_extrusion(raw)[0]), supports["note"]
         return
     points = _in_the_part_frame(stl, *_extrusion(raw))

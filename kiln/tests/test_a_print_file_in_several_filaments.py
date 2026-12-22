@@ -3,14 +3,14 @@
 A slicer that writes a print file (Bambu Studio, OrcaSlicer: a
 ``.gcode.3mf``) carries the model inside it with no color of its own: each
 part's filament slot is in the file's object settings and each slot's color
-in its saved settings.  The stage drew such a file in one gray, so a donut
-printing in orange, white, black and red was approved as a gray donut.
+in its saved settings.  The stage shows each part in the color of the
+filament that prints it.
 
 Pinned here, through the real door and the panel's own fetch:
 
 * each part of a print file in several filaments arrives in its filament's
   color, at that part's own vertices, and ``show_on_stage`` says so;
-* a print file in one filament arrives with no colors, as before;
+* a print file in one filament arrives with no colors;
 * a print file that does not state a color for every part it prints
   arrives with no colors, and ``show_on_stage`` says why it is one color.
 """

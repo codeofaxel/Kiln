@@ -1,10 +1,5 @@
 """A person following a print is shown Kiln's whole report every 10 minutes or
 every 10% of the print, whichever comes first, and the wait hands it over.
-
-Before, the wait came back only at a pause, a fault, a hardware stop, the end
-or its time limit, and the plan told the agent to speak at checkpoints only:
-an agent that followed it showed a two-hour print twice.  Every case here that
-names a report fails on that code.
 """
 
 from __future__ import annotations
@@ -367,7 +362,7 @@ class TestTheWaitComesBackWithTheReport:
         monitor.assert_not_called()
 
     def test_a_call_that_names_no_timeout_stays_inside_one_tool_call(self, clock: _Clock) -> None:
-        """Before, a bare call held for two hours."""
+        """A call that names no timeout returns within one tool call."""
         import time
 
         from kiln import mcp_tasks, server
@@ -391,7 +386,7 @@ class TestTheWaitComesBackWithTheReport:
         assert "await_print_completion(timeout=2)" in out["next"] and "progress_log" not in out
 
     def test_the_wait_fits_the_app_kiln_is_running_in(self, clock: _Clock) -> None:
-        """A wait the app cuts off shows the person an error; a short one costs them turns."""
+        """The wait's length fits the app Kiln is running in."""
         from types import SimpleNamespace as Host
 
         from kiln.print_start_verdict import _plan_for
@@ -416,7 +411,7 @@ class TestTheWaitComesBackWithTheReport:
         assert "tool_timeout_ms" in note("kimi-code") and "requestTimeoutMs" in note("openclaw-bundle-mcp")
         assert "context_server_timeout" in note("Zed") and "timeout setting" in note("Cline")
         assert note("claude-ai") == note("hermes-agent") == ""
-        # A limit the person raised is passed on: one setting saves nine turns in ten.
+        # A limit the person raised is passed on to the wait.
         for told in (note("kimi-code"), note("some-new-app"), note("codex-mcp-client", "0.140.0")):
             assert "less 15, as timeout from then on, up to 600" in told
         assert "moves this call to the background, do not call it again" in note("claude-code")
@@ -453,7 +448,7 @@ class TestTheWaitComesBackWithTheReport:
         assert first["outcome"] == second["outcome"] == "report_due" and first["report"] == second["report"]
 
     def test_stop_watching_is_kept_for_the_print(self, clock: _Clock) -> None:
-        """Before, only the agent's memory held it, and a new chat was told to resume the watch."""
+        """Kiln keeps the stop for the print; a later wait starts the watch again."""
         from kiln import server
 
         a = _adapter((_state(), _job(3)))
@@ -470,7 +465,7 @@ class TestTheWaitComesBackWithTheReport:
 
 
     def test_a_wait_the_app_gave_up_on_takes_no_report(self, clock: _Clock) -> None:
-        """An abandoned call once wrote the report, marked it shown, and nobody saw it."""
+        """A wait a newer one replaced hands over no report, and the report stays owed."""
         a = _adapter((_state(), _job(3)), (_state(), _job(3)), (_state(), _job(14)))
         report_clock.begin(a, watch_plan.build_watch_plan())
 
@@ -499,7 +494,7 @@ class TestTheWaitComesBackWithTheReport:
         assert not report_clock.superseded(mine)
 
     def test_a_wait_never_runs_past_one_report_where_calls_block(self, clock: _Clock) -> None:
-        """An old habit of timeout=7200 once held a blocking call for two hours."""
+        """A longer timeout is capped at one report's wait."""
         assert report_clock.longest_wait(45) == 45 and report_clock.longest_wait(7200) == watch_plan.REPORT_EVERY_S
         a = _adapter((_state(), _job(14)))
         report_clock.begin(a, watch_plan.build_watch_plan())
@@ -564,7 +559,7 @@ class TestTheWaitComesBackWithTheReport:
         assert out["outcome"] == "report_due" and [c["look"] for c in out["look"]] == ["first layer"]
 
     def test_a_pause_that_began_between_two_waits_is_said_by_the_next(self, clock: _Clock) -> None:
-        """Before, a wait opened on a print already paused waited out its time."""
+        """A wait opened on a print already paused says so."""
         a = _adapter((_state(), _job(5)))
         _wait(a)
         paused = _adapter((_state(PrinterStatus.PAUSED), _job(5)))
@@ -627,7 +622,7 @@ class TestWhatCountsAsShownAndWhatStartsTheClock:
 
 class TestTheWaitFollowsThePrinterItIsGiven:
     def test_a_named_printer_is_the_one_read_and_named_in_what_comes_next(self, clock: _Clock) -> None:
-        """Before, the wait took no printer name and read the default one."""
+        """The wait reads the printer it names, never the default one."""
         from kiln import server
 
         other = _adapter((_state(), _job(14)), serial="OTHER")

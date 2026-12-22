@@ -215,7 +215,7 @@ def _tick(run: RunState, adapter: Any) -> bool:
         if segment.speed_percent < 100:
             from kiln.report_clock import changed
 
-            changed(adapter)  # a report during a gentler stretch comes with a picture
+            changed(adapter)  # noted for the next report
         return True
     percent = segment.speed_percent
     try:

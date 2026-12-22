@@ -189,8 +189,7 @@ class TestFilamentExpansion:
             assert len(f["filament_colour"]) == 1
 
     def test_every_slot_states_what_the_slicer_reads_by_place(self):
-        """Each filament states every setting read by its place in the list,
-        its prime volume the same amount the print settings state."""
+        """Each filament states every setting read by its place in the list."""
         p = settings_to_orca_presets(
             _SETTINGS, name="t", filament_colors=_COLORS, wipe_tower_xy=(200.0, 60.0),
         )
@@ -902,8 +901,8 @@ class TestEveryLayerPrintsInItsOwnFilament:
 
 
     def test_the_values_stated_are_the_slicers_own(self, tmp_path, slicer):
-        """Sliced in one filament, with none of them stated, the slicer holds
-        each setting it knows at the value Kiln states for every filament."""
+        """A slice in one filament agrees with the per-filament settings Kiln
+        states."""
         from kiln.multicolor_3mf import ColorPart, compose_multicolor_3mf
         from kiln.slicer_profiles import resolve_slicer_profile
 
@@ -1062,16 +1061,15 @@ def _gap(xy: tuple[float, float], threemf: str, width: float = 30.0) -> float:
 
 
 class TestTowerClearOfSupports:
-    """Supports stand outside the outline of the part they hold up, so a
-    tower one margin from the part is drawn through them (under a 92 mm
-    round part, tree supports reached 6.5 mm past its outline)."""
+    """The tower is placed clear of the part's supports as well as its
+    outline."""
 
     def test_tree_supports_move_the_tower_out(self, tmp_path):
         threemf = _painted_3mf(tmp_path, at=(100.0, 100.0))
         plain = _gap(_wipe_tower_position(_SETTINGS, threemf, 30.0), threemf)
         trees = {**_SETTINGS, "support_material": "1", "support_material_style": "organic"}
         with_trees = _gap(_wipe_tower_position(trees, threemf, 30.0), threemf)
-        # 6.5 mm of support was measured in the gap; the margin stays clear of it.
+        # The tower stands clear of the tree supports around the part.
         assert with_trees >= 5.0 + 6.5, with_trees
         assert with_trees > plain
 
@@ -1385,7 +1383,7 @@ class TestATowerThePrinterWipesOnIsNeverLeftOut:
         said = str(refused.value)
         assert refused.value.code == "NO_ROOM_FOR_PRIME_TOWER" and self.runs["n"] == 0
         assert said.startswith("Kiln did not slice this: this printer's tool change wipes the nozzle on the side")
-        # 1.25 x (641 + 30) mm^3 a change x 2 changes / 0.2 mm layers = 8388 mm^2, at 30 mm wide.
+        # The message states the room this file's tower needs.
         assert "The tower needs about 30 x 280 mm" in said
         # The larger of the two strips, never the smaller (7 x 240, on the left).
         assert "the most room beside the parts is 11 x 240 mm, at the right of the bed" in said

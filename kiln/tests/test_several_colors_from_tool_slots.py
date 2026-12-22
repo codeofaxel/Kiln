@@ -1,10 +1,9 @@
 """A print in several colors starts on a printer whose filament slots each feed
 a tool of their own.
 
-The report is one such printer's own, with five spools loaded
-(a synthetic printer report), and
-:data:`PRINTERS_ECHO` is what that printer answered when it took a five-color
-start.  Everything here goes through the registered tools or the terminal: the
+The report has five spools loaded, and :data:`PRINTERS_ECHO` is the start
+Kiln is expected to send for the five-color file.
+Everything here goes through the registered tools or the terminal: the
 slots Kiln picks by itself, the start it sends, every refusal before anything
 is sent, the words the person reads, and the starts nobody is there for.
 """
@@ -54,7 +53,7 @@ from tests.test_bambu_one_color_start_by_slot import (
 #: The colors of the five-color file, in its own filament order: not the slots' order, nor its reverse.
 FIVE = [WHITE, BLACK, ORANGE, RED, GRAY]
 
-#: What the printer echoed when it took that file's start.
+#: The start Kiln is expected to send for that file.
 PRINTERS_ECHO = {
     "ams_mapping": [133, 134, 132, 136, 135],
     "ams_mapping2": [

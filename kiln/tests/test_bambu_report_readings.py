@@ -83,7 +83,7 @@ class TestChamberTemperature:
         assert state.chamber_temp_actual is None and "chamber" in state.chamber_note.lower()
 
     def test_an_older_report_with_no_record_at_hand_shows_none_as_before(self, sensor):
-        """The older field is sent by every model, sensor or not, so with no record it is not read; nor is the newer one beside it."""
+        """With no record for the model, a report carrying the older field gives no chamber reading."""
         sensor(None)
         report = _report()
         report["chamber_temper"] = 5
@@ -124,7 +124,7 @@ def _two_extruders(report: dict[str, Any], words: list[Any], state: int | None) 
 
 class TestToolInUse:
     def test_a_tool_rack_reads_the_tool_on_its_head_not_the_top_level_figure(self):
-        """On a real rack printer the two part for minutes at a time; the tool on the head is the one in use."""
+        """The tool on the head is the one read as in use."""
         report = _report()
         report["nozzle_temper"], report["nozzle_target_temper"] = 31.0, 0.0
         state = _state(report)
@@ -185,7 +185,7 @@ class TestToolInUse:
         assert state.reported_nozzle_temp_target is None
 
     def test_a_packed_word_on_two_extruders_is_unpacked_setting_high(self):
-        """As a real report gives it: 14418062 is a setting of 220 above a reading of 142."""
+        """14418062 reads as a setting of 220 and a reading of 142."""
         report = _two_extruders(_report(), [_packed(31), 14418062], 2 | (1 << 4))
         state = _state(report)
         assert (state.tool_temp_actual, state.tool_temp_target) == (142, 220)
@@ -284,7 +284,7 @@ class TestReportedStage:
         assert "tool_temp_note" in server._LITE_PRINTER_KEYS
 
 
-#: ``aux`` bits 12-13 say what storage stick is in: 0 none, 1 inserted.
+#: The report's storage-stick flag: none, and inserted.
 _NO_STICK, _STICK_IN = "0", format(1 << 12, "X")
 
 

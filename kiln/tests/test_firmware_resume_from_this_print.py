@@ -298,7 +298,7 @@ class TestARecordOfAnEarlierPrint:
     def test_a_file_changed_on_the_printer_after_the_record_refuses_it(self, shop):
         octoprint, _adapter = _watched_to(shop)
         _back_on(octoprint)
-        octoprint.holds("cube.gcode", changed_s_ago=0.0)  # uploaded again: OctoPrint keeps no history over it
+        octoprint.holds("cube.gcode", changed_s_ago=0.0)  # uploaded again after the record
         _earlier(shop.restart(), 600.0)
 
         code, said = _refused(_resume(z_height_mm=50.0))
@@ -542,8 +542,7 @@ class TestTheRecordIsJudgedByItsOwnPrint:
         assert octoprint.heights_set() == ["G92 Z52.0"]
 
     def test_another_file_the_printer_holds_with_no_progress_refuses_the_record(self, shop):
-        """A print cancelled on OctoPrint's own page shows no progress, so a
-        file the printer holds with none may still have printed."""
+        """Another file held with no progress shown is not taken as never printed."""
         octoprint, _adapter = _watched_to(shop, cut="drop")
         _back_on(octoprint, selected="bracket.gcode", completion=None)
         shop.restart()

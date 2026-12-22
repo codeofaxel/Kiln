@@ -1887,10 +1887,8 @@ SLOT_COLORS_LINE = "; kiln_slot_colors = "
 #: The G-code line saying a file of several colors was sliced into fewer:
 #: ``{"v": 1, "in_file": N, "printed": M}`` (:func:`colors_flattened_note`).
 COLORS_FLATTENED_LINE = "; kiln_colors_flattened = "
-#: Lines read from the top of a file for these notes: a printer's own
-#: header and start lines are put above them when the file is wrapped for
-#: the printer (a Bambu file's run past six hundred), and so are the previews
-#: a printer's screen reads (the largest run to some twenty thousand).
+#: Lines read from the top of a file for these notes, which can stand below
+#: a printer's own header, its start lines and its screen previews.
 NOTE_HEAD_LINES = 40_000
 
 
@@ -2068,10 +2066,7 @@ def _bed_xy_bounds_from_profile(
 # model's footprint (its brim included).
 _PRIME_TOWER_MARGIN_MM = 5.0
 #: Room allowed for supports standing outside the outline of the part they
-#: hold up, mm.  Allowances, not limits: tree supports lean out from under an
-#: edge (6.5 mm was measured round one 92 mm part), the other styles stay
-#: close to it.  A part whose supports reach further is what the further
-#: placements after a refusal are for.
+#: hold up, mm.  Allowances, not limits.
 _TREE_SUPPORT_REACH_MM = 8.0
 _SUPPORT_REACH_MM = 3.0
 _TREE_SUPPORT_STYLES = frozenset({"organic", "tree"})

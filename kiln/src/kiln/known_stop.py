@@ -77,11 +77,10 @@ PRINTER_NOT_NAMED = "PRINTER_NOT_NAMED"
 #: A printer that still reports a print on it.
 PRINTER_BUSY = "PRINTER_BUSY"
 
-#: How far apart two heights may be and still be the same height: well under
-#: any layer, above the rounding a G-code height carries.
+#: How far apart two heights may be and still be the same height.
 _SAME_HEIGHT_MM = 0.0005
 #: A height handed to a firmware resume no further than this from the record's
-#: is the record's: about what a ruler can tell apart.
+#: is taken as the record's.
 RULER_MM = 2.0
 #: A print the printer's own history logs ending no more than this many
 #: seconds after Kiln saw a print stop is that print.

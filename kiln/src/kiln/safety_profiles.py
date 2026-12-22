@@ -988,7 +988,7 @@ def held_limits(printer_id: Any) -> tuple[float, float] | None:
     return None if profile.id == "default" else (profile.max_hotend_temp, profile.max_bed_temp)
 
 
-#: Degrees around its setting that are only a heater's ordinary swing.
+#: Degrees over its setting each heater is allowed.
 _ORDINARY_SWING_C = {"tool": 10.0, "bed": 5.0}
 
 
@@ -996,12 +996,9 @@ def hotter_than_made_for(reading: dict[str, Any], adapter: Any) -> str:
     """The sentence for each heater hotter than its printer is made to run it, or "".
 
     *reading* is a printer state's fields and *adapter* the printer it was
-    read from.  It is judged whatever the printer is doing, its own start-up
-    and a tool change included; while the nozzle reading is not plainly the
-    tool in use, the setting beside it is not its own and is left out.  A
-    reading in the ordinary swing of a setting the limit allows is not past
-    it.  A printer that names no model, or whose record this install does not
-    hold, has no limit to pass.
+    read from.  It is judged whatever the printer is doing.  A printer that
+    names no model, or whose record this install does not hold, has no limit
+    to pass.
     """
     limits = held_limits(getattr(adapter, "declared_printer_model", str)())
     if limits is None:

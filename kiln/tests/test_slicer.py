@@ -831,8 +831,7 @@ class TestASlicerStopIsSaidInPlainWords:
         )
 
     def test_a_slicers_refusal_naming_its_own_settings_is_still_said(self):
-        """PrusaSlicer's own refusals name the setting to change; hiding them
-        would leave the person with no reason at all."""
+        """A slicer's refusal that names one of its own settings is said to the person."""
         from kiln.slicer import slicer_stopped
 
         said = str(slicer_stopped(0, "The Wipe Tower currently requires relative extruder addressing (use_relative_e_distances=1)."))

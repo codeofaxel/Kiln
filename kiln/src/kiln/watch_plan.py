@@ -77,12 +77,9 @@ FIRST_LAYER_AT_S = 180
 EARLY_LAYERS_AT_S = 600
 
 #: How long one blocking wait may run in each app, by the name the app gives
-#: at the handshake: the app's own limit on one tool call, read from its
-#: maker's documentation or source, less a margin, and never past one
-#: report's interval.  A row matches the whole name or the name up to a
-#: ``-``; the first match wins.  A short wait costs the person turns; a wait
-#: the app cuts off shows them an error, so an app nobody has read gets
-#: :data:`UNREAD_APP_WAIT_S`.
+#: at the handshake, never past one report's interval.  A row matches the
+#: whole name or the name up to a ``-``; the first match wins; an app with no
+#: row gets :data:`UNREAD_APP_WAIT_S`.
 HOST_WAIT_S: tuple[tuple[str, int], ...] = (
     ("claude-code", 600),
     ("opencode", 585),
@@ -97,7 +94,7 @@ HOST_WAIT_S: tuple[tuple[str, int], ...] = (
 )
 UNREAD_APP_WAIT_S = 45
 
-#: Codex ends a tool call at 300 seconds from this version on, and at 60 before it.
+#: Codex's wait, which depends on its version.
 _CODEX_NAME, _CODEX_LONG_FROM, _CODEX_LONG_S = "codex-mcp-client", (0, 150), 285
 
 #: The setting that lifts an app's limit on one tool call, where its maker names one.
@@ -109,7 +106,7 @@ HOST_WAIT_SETTING: tuple[tuple[str, str], ...] = (
     ("zed", "context_server_timeout"),
 )
 
-#: Claude Code may move a long call to the background by itself.
+#: What the agent is told in case its app moves a long call to the background.
 _MOVED_TO_BACKGROUND_NOTE = (
     " If your app moves this call to the background, do not call it again: carry on, and when its result arrives, "
     "show the report and start the next wait."

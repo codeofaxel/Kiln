@@ -4,8 +4,7 @@ A 3MF knows its colors in more than one place: the file's own materials, the
 slicer's paint, a color written against an object, or, in a project a slicer
 saved or sliced, the filament slot each piece prints with and that slot's
 color.  :func:`color_pieces` reads all of them and puts every piece where the
-file places it; :func:`draw` makes Kiln's standard preview of the result, on
-the flat background every preview has, so the card can cut the part out.
+file places it; :func:`draw` makes Kiln's standard preview of the result.
 Given a shading table, :func:`draw` shows the part's colors as the table says.
 
 Reads one local file and draws on this computer; nothing is sent anywhere.

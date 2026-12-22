@@ -554,7 +554,7 @@ def test_a_real_slice_carries_the_lines_and_moves_nothing(home, monkeypatch, sli
 
     if SLICERS[slicer] is None:
         pytest.skip(f"{slicer} not installed")
-    # A size with a byte over 127 in it: slicers tell binary from text by one.
+    # A size whose file is read as a binary STL.
     model = _cube_stl(home / "cube.stl", 12.3)
     _saved(home, model)
     with monkeypatch.context() as off:

@@ -37,20 +37,15 @@ def _heating_while_off(telemetry: dict[str, Any], heater: str) -> bool:
     return telemetry.get(f"{heater}_state") == "heating_while_off"
 
 
-#: Readings, the current one last, that must each be no warmer than the one
-#: before for a heater above its setting to count as cooling to it.
+#: Limits of :func:`_cooling_to_setting`.
 _COOLING_READINGS = 3
-#: The least fall across those readings, in C, so a flat line is not cooling.
 _COOLING_FALL_C = 2.0
 
 
 def _cooling_to_setting(telemetry: dict[str, Any], heater: str, history: list[dict[str, Any]] = ()) -> bool:
-    """Does this heater fall to a lowered setting?  The reading says so
-    (``<heater>_state``), or the readings it was handed show it: the last
-    few, the current one last, each no warmer than the one before and a
-    real fall across them.  A heater out of control never cools.  A hotend
-    read while the printer changes tools stands beside another tool's
-    setting, so its distance from it says nothing either."""
+    """Is this heater's distance from its setting expected?  ``True`` when
+    *telemetry*, with the earlier readings in *history* (oldest first), says
+    so; ``False`` when they do not show it."""
     if telemetry.get(f"{heater}_state") in ("cooling", "changing_tool"):
         return True
     key = f"{heater}_temp"

@@ -363,7 +363,7 @@ class TestOneObjBecomesTheColorPrintFile:
         got = _measure(result["output_path"])
         assert got["build_items"] == 1
         assert [(p["name"], p["filament"], p["triangles"]) for p in got["parts"]] == [("Body", 1, 12), ("Cap", 2, 24)]
-        # Any MTL but Blender's gives the color as shown: 0.2 is 51 of 255.
+        # This MTL's color is read as written: 0.2 is 51 of 255.
         assert got["colors"] == ["#FF0000", "#333333"]
         assert got["size"] == pytest.approx([20.0, 10.0, 60.0], abs=0.1)
         assert "names no up axis" in result["message"]

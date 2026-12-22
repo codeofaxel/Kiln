@@ -3340,7 +3340,7 @@ def report(
             comment = _generate_print_comment_cli(
                 state_str,
                 completion=completion,
-                # A figure that may be another tool's is no verdict on the one printing.
+                # A nozzle reading that carries a note is left out of the comment.
                 tool_actual=None if sd.get("tool_temp_note") else tool_actual,
                 tool_target=tool_target,
                 bed_actual=bed_actual,

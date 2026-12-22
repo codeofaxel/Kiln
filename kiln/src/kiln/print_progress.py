@@ -107,7 +107,7 @@ _LATE_READING_S = 30.0
 REFRESH_S = 60.0
 #: A stop is vouched for only when the reading that found it began within
 #: this many seconds of the reading that last saw the print running at the
-#: recorded layer (Kiln's watch on a print reads every 2.5 seconds).
+#: recorded layer.
 STOP_SEEN_WITHIN_S = 6.0
 #: A file up to this size is read for its layers inside the reading that
 #: first needs it; a larger one is read on a thread of its own, and nothing is
@@ -975,8 +975,8 @@ def release(printer: Any, job: str, layer: int, claimed_at: float) -> bool:
     return _settle_claim(printer, job, layer, claimed_at, sending_at=None)
 
 
-#: Set while a cancel that keeps the heaters on runs: the first step of a
-#: resume, which reads this record afterwards.
+#: Set inside :func:`kept_through_cancel`, where a cancel keeps the
+#: printer's record.
 _KEPT_THROUGH_CANCEL: ContextVar[bool] = ContextVar("kiln_print_progress_kept_through_cancel", default=False)
 
 

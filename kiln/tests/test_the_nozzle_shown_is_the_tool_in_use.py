@@ -1,9 +1,7 @@
 """On a printer that picks its tools from a rack, the nozzle shown is the one on the head.
 
-The replay is a real print changing tools twice, with two idle reports beside
-it (``tests/data/bambu_tool_change_reports.json``).  The printer's top-level
-nozzle figure stays with a tool it has put away, which cools on purpose; the
-tool on the head is the entry of its own tool list numbered 0.
+The replay is a print that changes tools twice, with two idle reports beside
+it (``tests/data/bambu_tool_change_reports.json``).
 """
 
 from __future__ import annotations
@@ -127,7 +125,7 @@ def test_a_real_heater_fault_on_the_tool_in_use_still_stops_the_print():
 
 
 def _printing_beside_a_cooling_tool() -> dict[str, Any]:
-    """The tool on the head at its own 220 while the top-level figure is a parked tool's, 44 over its setting of 80."""
+    """A report with the tool on the head at its setting of 220 while another tool cools."""
     report = copy.deepcopy(PRINTING[-1][1])
     report.update(stg_cur=0, layer_num=84, mc_percent=92, nozzle_temper=124.0, nozzle_target_temper=80.0)
     report["device"]["extruder"]["state"] = 1
@@ -227,7 +225,7 @@ def test_a_printer_with_one_nozzle_is_reported_as_before(monkeypatch):
 
 class TestWithNothingPrinting:
     def test_the_tool_being_loaded_is_the_one_shown(self):
-        """A tool on the head at 250 while the top-level figure reads 34 and off."""
+        """The tool being loaded is the one whose temperature is shown."""
         report = DATA["idle"]["loading"]
         state = _state(report)
         assert (state.tool_temp_actual, state.tool_temp_target) == _on_the_head(report) == (250, 250)

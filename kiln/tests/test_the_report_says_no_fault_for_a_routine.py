@@ -1,11 +1,9 @@
 """The report says no fault for the printer's own routine.
 
-Two of a printer's routines read like trouble to a check that knows only the
-numbers: the start-up of a real five-tool print, which cools the nozzle well
-below where it was for a step of its own
-(``tests/data/bambu_five_tool_start_up_reports.json``), and a spool loaded by
-hand, where the printer asks, in its fault field, for the filament of a slot
-to be pushed into its tool.  The report a person reads says neither is a fault.
+The report a person reads says no fault for two routines: the start-up of a
+five-tool print (replayed from
+``tests/data/bambu_five_tool_start_up_reports.json``), and a spool loaded by
+hand.
 """
 # ruff: noqa: F811 -- "clock" is the replay's fixture, taken by name
 

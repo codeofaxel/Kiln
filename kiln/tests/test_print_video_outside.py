@@ -307,9 +307,7 @@ def test_a_list_named_like_a_video_reads_nothing_it_points_at(home, served, tmp_
 
 @needs_ffmpeg
 def test_uneven_frame_spacing_never_repeats_or_drops_a_frame(home, served, tmp_path):
-    """A phone's file can space its frames unevenly.  Every frame comes out
-    once: read at the file's nominal rate, FFmpeg fills the gaps with repeats
-    and the video runs long."""
+    """A file with unevenly spaced frames gives every frame exactly once."""
     from kiln import run_program
 
     uneven = tmp_path / "uneven.mp4"

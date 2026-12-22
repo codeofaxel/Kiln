@@ -539,8 +539,8 @@ class TestTheVoice:
 
 
 def test_past_a_days_limit_the_safety_warning_is_said_whole(plain_install, monkeypatch):
-    """The servers' answer at the limit ends in the warning for the job asked
-    about; cut to a set length it stopped part-way through that warning."""
+    """The servers' answer at the limit is passed on whole, with the warning
+    for the job asked about."""
     from kiln.served_answer import envelope_for_http
 
     said = (

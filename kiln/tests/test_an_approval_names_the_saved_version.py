@@ -753,8 +753,7 @@ def test_every_door_says_the_same_words(tmp_path, monkeypatch, changer):
     from kiln.bridge_client import _sha256_of
 
     gcode = _saved_print(tmp_path, (ORANGE, WHITE))
-    # The terminal's print leaves the trays to the printer's own code, which
-    # feeds them in the file's order.
+    # The terminal's print names no trays.
     monkeypatch.setattr(changer, "_build_ams_mapping_from_3mf", lambda path, plate=1: [0, 1], raising=False)
     dialog = _question("start_print", {"file_name": gcode}, monkeypatch)
     echoed, terminal = _terminal(gcode, monkeypatch)

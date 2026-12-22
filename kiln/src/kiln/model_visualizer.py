@@ -739,8 +739,7 @@ def _visualize_print_file(
         if allow_stage and solid is not None and solid.triangles > _PAINTED_TRIANGLES and (
             result is None or result.get("renderer") not in _stage_renderers()
         ):
-            # Too much to photograph in time or to paint: a plainer solid is
-            # still the part in Kiln's own look, where a raw render is not.
+            # A part this heavy is drawn as a plainer solid.
             os.makedirs(coarse := os.path.join(work, "coarse"), exist_ok=True)
             plainer = printed_solid.solid_file(
                 drawn_file, coarse, colors=shown.filaments if shown is not None else (), max_triangles=_PAINTED_TRIANGLES,

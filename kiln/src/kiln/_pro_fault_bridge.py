@@ -375,10 +375,8 @@ def _as_sent(code: str, kind: str | None) -> str:
     """*code* as it is asked about: a sixteen-digit health code as its digits
     alone, anything else as it was given.
 
-    The ask passes through :mod:`kiln.outbound_guard`, which reads two of a
-    health code's dashed groups (``0003-0007``) as a phone number and takes
-    them out.  The digits alone are the same code and hold nothing it would
-    mistake.  Pinned by ``tests/test_a_fault_code_reaches_the_servers_whole.py``.
+    The ask passes through :mod:`kiln.outbound_guard`, and the code arrives
+    whole.  Pinned by ``tests/test_a_fault_code_reaches_the_servers_whole.py``.
     """
     digits = _key(code, "")[0]
     return digits if str(kind or "") in ("", "hms") and len(digits) == 16 else str(code)

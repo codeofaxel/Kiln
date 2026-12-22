@@ -1,8 +1,6 @@
 """A printer's own start-up is no heater fault.
 
-A start-up warms the nozzle, lowers it, raises it again, and on a printer
-with several tools does that with each.  The health check is run over the
-start of a real five-tool print
+The health check is run over a start-up
 (``tests/data/bambu_five_tool_start_up_reports.json``) from different moments
 and at different paces, and never calls it a fault.  The other half holds it
 to a heater that really is one, in a start-up and out of it.

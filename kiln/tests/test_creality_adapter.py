@@ -329,9 +329,8 @@ class TestReadMachineIdentity:
 
 class TestEverythingMoonrakerCanDoReachesACrealityPrinter:
     """A Creality printer is driven through Moonraker, so every printer
-    ability the Moonraker connection has must pass through.  Copying a
-    printer's own files did not: a Creality printer answered that nothing
-    could be copied while Moonraker could copy every file."""
+    ability the Moonraker connection has, copying a printer's own files among
+    them, must pass through."""
 
     def test_every_ability_moonraker_adds_the_creality_connection_passes_through(self) -> None:
         from kiln.printers.base import PrinterAdapter

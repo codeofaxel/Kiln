@@ -1,9 +1,7 @@
 """Whether a Bambu printer will really record its own video of one print.
 
-Three things are read, never assumed: whether the sliced file records, whether
-the printer has room, and whether the file is one the printer records without
-asking or refusing.  Anything unread is a no: the print starts the same either
-way.
+Read from the sliced file and the printer's report, never assumed.  Anything
+unread is a no: the print starts the same either way.
 """
 
 from __future__ import annotations
@@ -20,12 +18,10 @@ logger = logging.getLogger(__name__)
 #: The free space a printer must report before Kiln asks it to record.
 ROOM_NEEDED_KB = 100 * 1024
 
-#: The notice a printer with no USB drive in it shows about its live camera.
-#: It comes and goes all through a print that is going well.
+#: The no-drive notice, which :func:`explain_no_drive` puts in plain words.
 NO_DRIVE_NOTICE = "0500-0100-0003-0007"
 
-#: How much of the G-code is read: the settings are at the top and the first
-#: layer change follows the start-up steps.
+#: The most of the G-code that is read.
 _READ_BYTES = 32 * 1024 * 1024
 #: The step that records.
 _RECORDING_STEP = re.compile(rb"^M1002 judge_flag timelapse_record_flag\b", re.M)

@@ -1,11 +1,7 @@
 """A command the printer answered, whose effect shows in a later report, is not read as a mismatch.
 
-A Bambu printer answers a command with its own result word, then shows the
-change in a status report a moment later.  The stand-in printer here answers
-and reports on a clock: the gaps between an answer and the report that shows
-the change (1.53 s and 2.49 s) and between reports (1.41 s) are ones a real
-printer gave, run at a tenth of their length.  Covered: a change that lands
-past the usual wait, a change that passes through a half-way report, an
+The stand-in printer here answers and reports on a shortened clock.  Covered:
+a change that lands past the usual wait, a change that passes through a half-way report, an
 answer with no report behind it, a report since the command that shows
 another value, no answer at all, an answer that says no, an answer to some
 other command under the same number, a value the printer already holds, and
@@ -26,7 +22,7 @@ import pytest
 from kiln.printers import bambu as bambu_mod
 from kiln.printers.bambu import BambuAdapter
 
-#: The clock runs at a tenth of the printer's.
+#: How much the clock is shortened.
 SCALE = 0.1
 REPORT_GAP = 1.41 * SCALE
 USUAL_WAIT = 3.0 * SCALE

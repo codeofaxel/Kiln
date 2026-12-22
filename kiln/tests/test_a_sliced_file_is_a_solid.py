@@ -71,8 +71,7 @@ def test_a_wall_nothing_fills_is_hollow_and_open(tmp_path, monkeypatch):
 
 
 def test_a_loop_that_overhangs_all_round_from_the_inside_cuts_no_hole(tmp_path):
-    """Slicers label a wall by its overhang, inner walls too: an inner wall
-    labelled so follows the outer one and is not an outline of its own."""
+    """An inner wall labeled as an overhang is not an outline of its own."""
     def layer(i, z):
         return [
             *_run("Overhang perimeter", _circle(100, 100, 19.4)),

@@ -247,8 +247,8 @@ def test_a_gltf_that_carries_its_points_inside_itself_is_read(watched):
     assert reached == []
 
 
-#: Bytes one text decoder refuses and another drops: ``"uri" + ODD`` is a
-#: key nobody knows to the first and ``"uri"`` to the second.
+#: Bytes that are not valid text, put inside a key: a file with such a key is
+#: refused.
 ODD = b"\xed\xa0\x80"
 
 
@@ -264,7 +264,7 @@ def _whole_gltf(size: float) -> bytes:
 
 def _odd_key(document: dict[str, Any], stand_in: bytes, key: bytes) -> bytes:
     """*document* as text, the key *stand_in* written as *key* and the odd
-    bytes, far enough in that a guess at the text's encoding never sees them."""
+    bytes."""
     text = json.dumps({"extras": "x" * 1200, **document}).encode()
     assert text.count(b'"' + stand_in + b'"') == 1
     return text.replace(b'"' + stand_in + b'"', b'"' + key + ODD + b'"')
@@ -272,8 +272,7 @@ def _odd_key(document: dict[str, Any], stand_in: bytes, key: bytes) -> bytes:
 
 @pytest.mark.parametrize("what", ["a mark before its first letter", "another format under its name"])
 def test_a_gltf_that_cannot_be_read_is_not_answered_with_another_model(what, watched):
-    """The reader looks for a "model.gltf" when a file does not parse: a
-    model nobody counted, that can change with this one's bytes unchanged."""
+    """A file that does not parse is refused, whatever other file is beside it."""
     folder, _ = watched
     (folder / "model.gltf").write_bytes(_whole_gltf(2.0))
     path = folder / "part.gltf"
@@ -283,7 +282,7 @@ def test_a_gltf_that_cannot_be_read_is_not_answered_with_another_model(what, wat
 
 @pytest.mark.parametrize("kind", ["gltf", "glb"])
 def test_a_file_named_under_a_key_read_two_ways_is_never_opened(kind, watched):
-    """The name Kiln misses is one it neither counts, hashes nor refuses."""
+    """The file is refused at every door."""
     from kiln.untrusted_gltf import read_document
 
     folder, _ = watched
@@ -556,7 +555,7 @@ def test_a_ply_with_no_end_to_its_header_is_refused(watched):
 
 
 def test_a_ply_of_mixed_faces_is_refused_with_the_way_out(watched):
-    """Blender writes a face with as many corners as it was modeled with."""
+    """A face of more than three corners is refused, and the message says what to do."""
     from kiln.mesh_frame import load_mesh
 
     folder, _ = watched

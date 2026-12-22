@@ -237,8 +237,7 @@ def test_a_real_video_comes_out_with_the_planned_frames_and_size(home, folder, p
 def test_a_video_is_written_and_tagged_as_bt709_so_its_colors_play_back_as_drawn(tmp_path):
     from PIL import Image
 
-    # The orange of a PLA spool: BT.601 written into a file a player reads as
-    # BT.709 plays it back visibly redder.
+    # The orange of a PLA spool.
     orange = (255, 106, 19)
     frame = Image.new("RGB", (64, 64), orange).tobytes()
     out = tmp_path / "orange.mp4"
@@ -1246,12 +1245,12 @@ def test_a_fill_size_crops_a_nearly_matching_picture_and_bars_a_far_one():
     from PIL import Image
 
     fill = {**_raw_plan()["sizes"][0], "width": 192, "height": 108, "fit": "fill", "most_cut": 0.15}
-    # A 1680 x 1080 camera picture loses 12.5% of its height: it fills the frame.
+    # A picture the plan's fit lets fill the frame is cropped to fill it.
     near = Image.new("RGB", (168, 108), (200, 30, 30))
     shown = maker._fitted(near, fill)
     assert shown.size == (192, 108)
     assert shown.getpixel((1, 54)) == (200, 30, 30) and shown.getpixel((190, 54)) == (200, 30, 30)
-    # A 4:3 picture would lose a quarter: it is shown whole, in bars of the fill color.
+    # Any other picture is shown whole, in bars of the fill color.
     far = Image.new("RGB", (144, 108), (200, 30, 30))
     barred = maker._fitted(far, fill)
     assert barred.getpixel((1, 54)) == (0x20, 0x20, 0x20) and barred.getpixel((96, 54)) == (200, 30, 30)

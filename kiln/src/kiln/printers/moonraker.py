@@ -2011,7 +2011,7 @@ class MoonrakerAdapter(PrinterAdapter):
         return version or None
 
     def reported_firmware_version(self) -> str | None:
-        """Klipper's own version line (``/printer/info`` software_version): a fork's build stamp, which says which macros a unit likely ships.
+        """Klipper's own version line (``/printer/info`` software_version).
 
         The line Klipper gave the last time Kiln read its info, which Kiln does
         each time it reads the printer's state; asked for only when Kiln has

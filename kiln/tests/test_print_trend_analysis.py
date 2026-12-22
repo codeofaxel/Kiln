@@ -407,8 +407,7 @@ class TestTrendReportSerialization:
 
 
 class TestEndingsNobodyKnows:
-    """A print whose ending the printer never named is neither a success nor
-    a failure, in the trend as in the printer's statistics."""
+    """What the trend report says of prints whose ending the printer never named."""
 
     @staticmethod
     def _history(db: KilnDB, endings: list[str]) -> None:

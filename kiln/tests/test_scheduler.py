@@ -1286,9 +1286,8 @@ class TestAutoOutcomeRecording:
         """A cancel at the printer's touchscreen must not publish as success.
 
         ``last_job_result`` names how the print ended: a named ending is
-        recorded as given; with no ending named (and no fault, no 100%), the
-        outcome is unknown, never a success, and is not shared with the
-        community pool.
+        recorded as given; with no ending named, the outcome is unknown,
+        never a success.
         """
         mock_persistence = MagicMock()
         mock_persistence.get_print_outcome.return_value = None
@@ -1514,8 +1513,7 @@ class TestOutcomeHonesty:
 
         row = db.get_print_outcome(job_id)
         assert row is not None
-        # Idle with no ending named looks the same as a cancel on the
-        # printer's own screen: it is not a finished print.
+        # Idle with no ending named is not a finished print.
         assert row["outcome"] == "unknown"
         assert row["determined_by"] == "inferred"
 

@@ -25,8 +25,8 @@ NAME = "project.gcode.3mf"
 
 
 def _plate(tools: tuple[int, ...], size: float) -> str:
-    """One plate as a slicer writes it: every filament of the project in its
-    header, and only *tools* laying plastic."""
+    """One plate whose header lists three filaments, with only *tools* laying
+    plastic."""
     text = gcode(color=f"{ORANGE};{WHITE};{BLACK}", size=size).replace(
         "; filament_type = PLA;PLA;PLA", "; filament_type = PLA;PLA;PETG",
     )

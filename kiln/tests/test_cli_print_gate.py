@@ -536,7 +536,7 @@ def test_the_terminal_approval_judges_the_part_for_the_plastic_named(cli_env, au
 @pytest.mark.parametrize("flags, sent", [(["--timelapse"], True), (["--no-timelapse"], False), ([], None)],
                          ids=["asked", "turned-down", "not-asked"])
 def test_the_terminal_can_ask_a_bambu_printer_for_its_own_timelapse(cli_env, monkeypatch, tmp_path, flags, sent):
-    """``start_print`` could ask for it; ``kiln print`` could not."""
+    """``kiln print`` can ask for it, as ``start_print`` can."""
     runner, printer = cli_env
     mesh, _ = _mesh_with_png_on_record(tmp_path, monkeypatch)
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)

@@ -336,8 +336,7 @@ def _scene_to_single_mesh(scene: Any, path: Path) -> Any:
         if not isinstance(geom, trimesh.Trimesh) or len(geom.faces) == 0:
             continue
         rgba, explicit = _part_rgba(geom, sidecar.get(geom_name))
-        # The shape alone: a copy of the whole part would unpack its picture,
-        # once for every place the scene puts it.
+        # The shape alone, without its picture.
         part = trimesh.Trimesh(vertices=geom.vertices.copy(), faces=geom.faces.copy(), process=False)
         if transform is not None:
             part.apply_transform(transform)

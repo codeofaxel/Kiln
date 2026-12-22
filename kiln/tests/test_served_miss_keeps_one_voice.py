@@ -138,9 +138,8 @@ _SIGN_IN_NAMES = (
 
 
 def test_a_served_call_that_names_no_feature_never_says_its_door(monkeypatch):
-    """The sign-in sentence once named the door itself ("printer_fetch_plan
-    is free to use"): a call with no plain name for what was asked is said
-    as "This"."""
+    """A call with no plain name for what was asked is said as "This", never
+    by its internal name."""
     import kiln.server as srv
 
     monkeypatch.setattr(srv, "_served_bearer", lambda: ("", None))

@@ -806,9 +806,8 @@ TEMPERATURE_FIELDS: tuple[str, ...] = (
     "chamber_temp_target",
 )
 
-#: Kept with the temperatures above and blanked with them, never shown: the
-#: printer's own overall nozzle figure where the tool in use is read apart
-#: from it, for the watches that judged that figure.
+#: Kept with the temperatures above and blanked with them, never shown; read
+#: only by the heater checks.
 _REPORTED_NOZZLE_FIELDS: tuple[str, ...] = ("reported_nozzle_temp_actual", "reported_nozzle_temp_target")
 
 
@@ -1040,15 +1039,13 @@ class PrinterState:
     # The step the printer itself states it is on, as its own number, with the
     # plan of steps it sent for the job when it sent one: ``{"number", "plan"}``.
     reported_stage: dict[str, Any] | None = None
-    # Set while the printer is changing the tool on its head: a temperature
-    # away from its setting then is the change, not a fault.
+    # Set while the printer is changing the tool on its head.
     changing_tool: bool | None = None
     # What a person needs told about the tool temperatures above, when they
     # are not plainly the nozzle in use.
     tool_temp_note: str | None = None
-    # A second nozzle figure for the heater checks, kept only where the tool
-    # in use is read from its own record: the printer's overall figure, or with
-    # nothing printing the parked tool set hottest.  Never in :meth:`to_dict`.
+    # A second nozzle figure, read only by the heater checks.  Never in
+    # :meth:`to_dict`.
     reported_nozzle_temp_actual: float | None = None
     reported_nozzle_temp_target: float | None = None
 

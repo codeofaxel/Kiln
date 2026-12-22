@@ -31,8 +31,8 @@ logger = logging.getLogger(__name__)
 
 #: The newest prints looked at in one pass.
 MAX_ROWS = 300
-#: How far a printer's last layer may be from the sliced file's: printers
-#: differ on whether the first layer is 0 or 1, and on the first one's height.
+#: How far a printer's last layer may be from the sliced file's and still
+#: count as the same print.
 _LAYERS_APART = 2
 #: Every plate a slicer writes is called this, so it names no file.
 _PLATE_NAME = re.compile(r"^plate_\d+$")
