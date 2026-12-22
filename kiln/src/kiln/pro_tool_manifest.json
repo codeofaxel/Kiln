@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-12-22T01:38:15.557762+00:00",
-  "tool_count": 422,
+  "generated": "2026-12-22T03:37:31.004269+00:00",
+  "tool_count": 423,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -22510,6 +22510,70 @@
         "outputs": {
           "engine_output_dir": "folder"
         }
+      }
+    },
+    {
+      "name": "print_video_choice",
+      "description": "Keep a person's answer about videos of their prints, or their video settings.",
+      "tier": "free",
+      "access": "free",
+      "category": "print_intelligence",
+      "parameters": {
+        "properties": {
+          "answer": {
+            "default": "",
+            "type": "string",
+            "description": "``yes``, ``not_now`` or ``never``."
+          },
+          "printer_unit": {
+            "default": "",
+            "type": "string",
+            "description": "The printer, as the question names it, or ``all``."
+          },
+          "printer_model": {
+            "default": "",
+            "type": "string",
+            "description": "The printer's catalog model, when known."
+          },
+          "no_mark": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "True for videos with no mark and no end card."
+          },
+          "sizes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The sizes to make; today only ``wide``."
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Print video choice",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "record"
       }
     },
     {

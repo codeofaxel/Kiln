@@ -526,3 +526,44 @@ def test_the_terminal_approval_judges_the_part_for_the_plastic_named(cli_env, au
             tool="kiln slice --print-after", file_path=str(mesh), material="PETG",
         )
     assert asked and asked[-1]["material"] == "PETG"
+
+
+# ---------------------------------------------------------------------------
+# The printer's own timelapse, asked for at the terminal
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flags, sent", [(["--timelapse"], True), (["--no-timelapse"], False), ([], None)],
+                         ids=["asked", "turned-down", "not-asked"])
+def test_the_terminal_can_ask_a_bambu_printer_for_its_own_timelapse(cli_env, monkeypatch, tmp_path, flags, sent):
+    """``start_print`` could ask for it; ``kiln print`` could not."""
+    runner, printer = cli_env
+    mesh, _ = _mesh_with_png_on_record(tmp_path, monkeypatch)
+    monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
+    monkeypatch.setattr("kiln.printers.bambu.BambuAdapter", _Printer)
+    asked: list[dict] = []
+
+    def start(file_name, **kwargs):
+        asked.append(kwargs)
+        return PrintResult(success=True, message="started")
+
+    # What the terminal hands the printer's start; the start's own checks of
+    # the file are pinned elsewhere.
+    monkeypatch.setattr(printer, "start_print", start)
+    result = runner.invoke(cli, ["print", str(mesh), *flags], input="y\n")
+    assert result.exit_code == 0, result.output
+    assert [k.get("timelapse") for k in asked] == [sent], result.output
+
+
+@pytest.mark.parametrize("flags, said", [
+    (["--timelapse"], "only on a Bambu printer"),
+    (["--timelapse", "--queue"], "the queue does not carry it"),
+], ids=["another-make", "queued"])
+def test_a_timelapse_kiln_cannot_ask_for_is_said_and_nothing_starts(cli_env, monkeypatch, tmp_path, flags, said):
+    runner, printer = cli_env
+    mesh, _ = _mesh_with_png_on_record(tmp_path, monkeypatch)
+    monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
+    result = runner.invoke(cli, ["print", str(mesh), *flags], input="y\n")
+    assert result.exit_code == 1
+    assert said in result.output
+    assert printer.started == []

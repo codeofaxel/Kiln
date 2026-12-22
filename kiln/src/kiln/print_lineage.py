@@ -473,13 +473,34 @@ def models_of_sliced_file(file_sha256: str | None) -> list[str]:
     on Kiln's shared servers.  Never raises."""
     try:
         for record in _sliced_records(file_sha256):
-            model = record.get("model") if isinstance(record.get("model"), dict) else {}
-            found = [h for h in (model.get("part_sha256"), model.get("sha256")) if isinstance(h, str) and _SHA256.match(h)]
+            found = _model_hashes(record)
             if found:
                 return found
     except Exception:  # noqa: BLE001 -- an unreadable record names no model
         logger.debug("slice records not read", exc_info=True)
     return []
+
+
+def _model_hashes(record: dict[str, Any]) -> list[str]:
+    """The part a moved or converted copy was made from, then the model the
+    slicer read, for the hashes *record* holds."""
+    model = record.get("model") if isinstance(record.get("model"), dict) else {}
+    return [h for h in (model.get("part_sha256"), model.get("sha256")) if isinstance(h, str) and _SHA256.match(h)]
+
+
+def models_of(lineage_id: str | None) -> list[str]:
+    """The same two hashes for the slice record a print's own row names
+    (its ``lineage_id``).  ``[]`` when this computer keeps no such record,
+    and on Kiln's shared servers.  Never raises."""
+    if not isinstance(lineage_id, str) or not lineage_id or _hosted():
+        return []
+    try:
+        with _lock:
+            data = _load()
+        return next((_model_hashes(r) for r in reversed(data["records"]) if r.get("id") == lineage_id), [])
+    except Exception:  # noqa: BLE001 -- an unreadable record names no model
+        logger.debug("slice records not read", exc_info=True)
+        return []
 
 
 def swap_stops_of(file_sha256: str | None) -> int | None:

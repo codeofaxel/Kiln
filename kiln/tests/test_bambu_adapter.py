@@ -553,6 +553,20 @@ class TestBambuAdapterGetJob:
 
         assert job.file_name == "test_print.3mf"
 
+    @pytest.mark.parametrize(("report", "named"), [
+        # A P3C reports the plate inside the project as every job's file
+        # and the job's name beside it.
+        ({"gcode_file": "/data/Metadata/plate_1.gcode", "subtask_name": "test2.gcode"}, "test2.gcode"),
+        ({"gcode_file": "/data/Metadata/plate_12.gcode", "subtask_name": "Scraper Grip"}, "Scraper Grip"),
+        ({"gcode_file": "/data/Metadata/plate_1.gcode", "subtask_name": ""}, "/data/Metadata/plate_1.gcode"),
+        ({"gcode_file": "my_plate_1.gcode", "subtask_name": "other"}, "my_plate_1.gcode"),
+        ({"gcode_file": "", "subtask_name": "bench.gcode"}, "bench.gcode"),
+        ({"gcode_file": "", "subtask_name": ""}, None),
+    ])
+    def test_a_job_is_named_as_the_person_knows_it(self, adapter_with_mqtt: BambuAdapter, report, named) -> None:
+        adapter_with_mqtt._last_status = {**report, "gcode_state": "RUNNING", "mc_percent": 5}
+        assert adapter_with_mqtt.get_job().file_name == named
+
     def test_gcode_file_takes_precedence(self, adapter_with_mqtt: BambuAdapter) -> None:
         adapter_with_mqtt._last_status = {
             "gcode_file": "primary.3mf",

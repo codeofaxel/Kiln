@@ -7789,6 +7789,12 @@ def _install_print_lifecycle_hooks() -> None:
     # What Kiln's servers asked to be asked again as a print starts
     # (kiln.printer_added.print_started).
     register_print_started_hook(_offer_as_print_starts)
+    # A video of each print, on a printer the person said yes for
+    # (kiln.print_videos).
+    from kiln import print_videos as _print_videos
+
+    register_print_started_hook(_print_videos.print_started)
+    register_print_ended_hook(_print_videos.print_ended)
     _print_lifecycle_hooks_installed = True
 
 
@@ -12129,7 +12135,7 @@ def start_print(
     file_name: str,
     use_ams: str = "auto",
     ams_mapping: list[int] | None = None,
-    timelapse: bool = False,
+    timelapse: bool | None = None,
     bed_leveling: bool = True,
     flow_cali: bool = True,
     vibration_cali: bool = True,
@@ -12187,7 +12193,11 @@ def start_print(
             ``tray_id`` and its Studio name (``B1``, ``HT-A``).  Defaults to
             ``[0]`` when AMS feeding is on and ``[]`` (external spool) when
             it is off.  Use ``-1`` for unused positions.
-        timelapse: Record a timelapse video (Bambu only).  Default ``False``.
+        timelapse: Whether the printer records its own video of this print
+            (Bambu only).  Leave unset: it records when the person said yes to
+            videos on this printer, recording costs the print nothing and the
+            printer has room, and not otherwise.  ``True`` or ``False`` when
+            the person asks.
         bed_leveling: Run automatic bed leveling before print (Bambu only).
             Default ``True``.  Set ``False`` to skip for reprints (~2 min saved).
         flow_cali: Run flow calibration (Bambu only).  Default ``True``.
@@ -12555,8 +12565,8 @@ def start_print(
             ams_mapping = _ams_decision["ams_mapping"]
         if ams_mapping is not None:
             print_kwargs["ams_mapping"] = ams_mapping
-        if timelapse:
-            print_kwargs["timelapse"] = True
+        if timelapse is not None:
+            print_kwargs["timelapse"] = timelapse
         if not bed_leveling:
             print_kwargs["bed_leveling"] = False
         if not flow_cali:
@@ -25383,6 +25393,12 @@ def _register_pro_tool_stubs(mcp_instance) -> None:
                     from kiln.history_vault import after_served_archive
 
                     answer = after_served_archive(answer, call, archived=_name == "archive_design")
+                if _name == "print_video_choice":
+                    # A yes while the print it was asked about still runs
+                    # films the rest of that print here, on this computer.
+                    from kiln.print_videos import after_answer
+
+                    answer = after_answer(answer, call)
                 # A make was built on the servers: its paths are there, not
                 # here.  Say so, and fetch its look for the stage.
                 return served_makes.arrive(

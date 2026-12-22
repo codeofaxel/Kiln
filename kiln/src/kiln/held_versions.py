@@ -253,6 +253,46 @@ def model_of(held: HeldVersion) -> Path | None:
     return path
 
 
+def model_files(version_id: Any) -> list[Path]:
+    """The model files kept for exactly *version_id*, the best first: the
+    history's own copy, then the file its record names, then a file of that
+    name in the design's folder (a library moved from another computer names
+    a path that is not on this one).  Only files that are there."""
+    wanted = str(version_id or "").strip()
+    if not wanted or not _here():
+        return []
+    found: list[Path | None] = []
+    named: list[tuple[Any, Path | None]] = []
+    try:
+        vault = _history()
+        if vault is not None:
+            try:
+                row = vault.version(wanted) or {}
+                found.append(vault.mesh_path(row.get("mesh_sha256")))
+            finally:
+                vault.close()
+            recipe = row.get("recipe")
+            if isinstance(recipe, dict):
+                named.append((recipe.get("stl_path"), None))
+    except Exception:  # noqa: BLE001 -- one place unread never hides the other
+        logger.debug("design history not read", exc_info=True)
+    try:
+        for folder, versions in _library():
+            named.extend((_whole(h).recipe.get("stl_path"), folder) for h in versions if h.version_id == wanted)
+    except Exception:  # noqa: BLE001
+        logger.debug("design library not read", exc_info=True)
+    for name, folder in named:
+        if isinstance(name, str) and name:
+            found.append(Path(name))
+            if folder is not None:
+                found.append(folder / re.split(r"[\\/]", name)[-1])
+    models: list[Path] = []
+    for path in found:
+        if path is not None and path.is_file() and path not in models:
+            models.append(path)
+    return models
+
+
 def _could_be(path: Path, wanted: frozenset[str], size: int | None) -> bool:
     """Whether *path* is worth hashing: its name or its size rules most out."""
     named = _NAMED_BY_HASH.match(path.name)

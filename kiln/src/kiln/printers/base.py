@@ -49,6 +49,35 @@ def _copy_on_this_computer(adapter: Any, file_name: str, kwargs: dict[str, Any])
         return None
 
 
+def _own_recording_kwargs(
+    adapter: Any, file_name: str, kwargs: dict[str, Any], *, kept: bool,
+) -> dict[str, Any]:
+    """The start's switches with the printer's own recording settled.
+
+    ``timelapse`` given as yes or no is the caller's word and stands.  Left
+    unsaid, the printer records its own video when the person said yes to
+    videos on this printer, Kiln's servers said that yes covers it
+    (:func:`kiln.print_videos.printer_records_too`) and the printer says this
+    print is one it can record (:meth:`PrinterAdapter.will_record`); never
+    for a print that is not *kept*.
+    """
+    if isinstance(kwargs.get("timelapse"), bool):
+        return kwargs
+    kwargs = {key: value for key, value in kwargs.items() if key != "timelapse"}
+    if not kept or not adapter.can_record_its_own_video:
+        return kwargs
+    try:
+        from kiln.print_lineage import local_copies
+        from kiln.print_videos import printer_records_too
+
+        if not printer_records_too(adapter):
+            return kwargs
+        plate = next(iter(local_copies(file_name, kwargs)), None)
+        return {**kwargs, "timelapse": True} if adapter.will_record(plate, kwargs) else kwargs
+    except Exception:  # noqa: BLE001 -- a recording is an extra, never a reason a print does not start
+        return kwargs
+
+
 def _quiet_start_contract(file_name: str, kwargs: dict[str, Any]) -> dict[str, str] | None:
     """Kiln's quiet-start header from the file about to start, or ``None``."""
     try:
@@ -697,7 +726,7 @@ def fault_banner(
     faults = _reading_field(reading, "faults")
     if not isinstance(faults, list):
         faults = []
-    faults = [f for f in faults if isinstance(f, dict) and f.get("code")]
+    faults = [f for f in faults if isinstance(f, dict) and f.get("code") and not f.get("nothing_to_do")]
     print_error = _reading_field(reading, "print_error")
     fault_note = _reading_field(reading, "fault_note")
     if not faults:
@@ -2903,6 +2932,8 @@ class PrinterAdapter(ABC):
     #: Whether ``get_state`` can carry a ``filament_activity`` reading.  A
     #: start reads the printer before it begins only on an adapter that can.
     reports_filament_activity: ClassVar[bool] = False
+    #: Whether a start can ask this printer to record its own video of the print.
+    can_record_its_own_video: ClassVar[bool] = False
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
@@ -3243,6 +3274,12 @@ class PrinterAdapter(ABC):
         (:class:`kiln.spool_pick.SpoolStart`), or ``None`` where Kiln names none."""
         return None
 
+    def will_record(self, plate: str | None, kwargs: dict[str, Any]) -> bool:
+        """Whether the printer will record its own video of the sliced file
+        *plate* when a start asks it to, at no cost to the print or to what
+        it already keeps.  No, until a printer's adapter can tell."""
+        return False
+
     @_says_whether_it_sent
     def start_print(self, file_name: str, **kwargs: Any) -> PrintResult:
         """Begin printing a file that already exists on the printer.
@@ -3439,6 +3476,7 @@ class PrinterAdapter(ABC):
                 impl_kwargs = with_judged_plate(file_name, kwargs, kept)
             except Exception:  # noqa: BLE001 — the plate is help for routing, never a reason to refuse
                 impl_kwargs = kwargs
+            impl_kwargs = _own_recording_kwargs(self, file_name, impl_kwargs, kept=not (not_kept or continuing))
             try:
                 spool = self._spool_for_the_start(file_name, impl_kwargs)
             except Exception:  # noqa: BLE001 -- nothing starts on a spool nobody settled

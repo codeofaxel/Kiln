@@ -3767,6 +3767,7 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
     help="The AMS tray per extruder by the printer's tray id, comma-separated (e.g. '0,1'; unit B starts at 4, an AMS HT is 128+). Implies --use-ams.",
 )
 @click.option("--no-nozzle-check", is_flag=True, help="Disable nozzle clumping/blob detection (Bambu). Use when prints trigger false HMS 0300-8014 errors.")
+@click.option("--timelapse/--no-timelapse", default=None, help="Whether the printer records its own timelapse of this print (Bambu). Default: follow your answer about print videos.")
 @click.option(
     "--preview-token", "preview_tokens", multiple=True,
     help="Preview sign-off token from issue_preview_token, one per file in order. Required: a print is shown before it starts.",
@@ -3790,6 +3791,7 @@ def print_cmd(
     use_ams: bool | None,
     ams_mapping: str | None,
     no_nozzle_check: bool,
+    timelapse: bool | None,
     preview_tokens: tuple[str, ...],
     object_name: str | None,
     list_objects: bool,
@@ -3825,6 +3827,17 @@ def print_cmd(
         from kiln.print_keeping import mark_call_not_kept
 
         mark_call_not_kept()
+    if timelapse and use_queue:
+        # The queue starts each job later with its own settings: dropped
+        # quietly, the person would find no video after the print.
+        click.echo(
+            format_error(
+                "--timelapse is for a print started now; the queue does not carry it. Nothing was queued.",
+                code="TIMELAPSE_NOT_QUEUED",
+                json_mode=json_mode,
+            )
+        )
+        sys.exit(1)
     import glob as _glob
     import os
 
@@ -4094,6 +4107,17 @@ def print_cmd(
                 )
             )
             sys.exit(1)
+        if timelapse and not isinstance(adapter, _BambuAdapter):
+            # Same rule: a start on this printer has no timelapse switch.
+            click.echo(
+                format_error(
+                    "Kiln can turn on the printer's own timelapse only on a Bambu printer. Nothing was started. "
+                    "Leave off --timelapse to print, or turn timelapse on at the printer or in its own app.",
+                    code="TIMELAPSE_UNSUPPORTED_ON_PRINTER",
+                    json_mode=json_mode,
+                )
+            )
+            sys.exit(1)
 
         for i, f in enumerate(expanded):
             file_name = f
@@ -4162,6 +4186,8 @@ def print_cmd(
                 answer_one_color(use_ams)
                 if no_nozzle_check:
                     print_kwargs["nozzle_clog_detect"] = False
+                if timelapse is not None:
+                    print_kwargs["timelapse"] = timelapse
                 # Pass local file path so the adapter can inspect 3MF
                 # metadata for auto-detection of filament count.
                 if os.path.isfile(f):

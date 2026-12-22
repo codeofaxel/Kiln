@@ -49,6 +49,7 @@ from kiln.plain_words import listed as _listed
 from kiln.print_start_verdict import CODE_START_NOT_CONFIRMED
 from kiln.printer_backends import as_typed, need_where
 from kiln.printer_intelligence import chamber_sensor_for_model
+from kiln.printers import bambu_own_video
 from kiln.printers.bambu_hms_text import (
     ask_in_flight,
     device_type_from_serial,
@@ -2085,12 +2086,31 @@ def _declared_model_id(printer_model: str | None) -> str:
         return written
 
 
+#: A plate's G-code as a sliced project holds it.  A printer that unpacks the
+#: project before it prints reports this as the file of every job it runs.
+_PLATE_MEMBER = re.compile(r"plate_\d+\.gcode", re.IGNORECASE)
+
+
+def _job_file_name(status: dict[str, Any]) -> str | None:
+    """The file a report's job is printing, as the person knows it, or ``None``.
+
+    ``gcode_file``, unless it only names a plate inside the project
+    (``/data/Metadata/plate_1.gcode`` on a P3C, for every job alike): then the
+    job's own name, ``subtask_name``, when the report states one."""
+    file_name = status.get("gcode_file")
+    job_name = status.get("subtask_name")
+    if file_name and job_name and _PLATE_MEMBER.fullmatch(os.path.basename(str(file_name))):
+        return job_name
+    return file_name or job_name or None
+
+
 class BambuAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by Bambu Lab MQTT + FTPS."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "stopwatch"
     _MODEL_REPORT_HOLDS_MOVES: ClassVar[bool] = True
     reports_filament_activity: ClassVar[bool] = True
+    can_record_its_own_video: ClassVar[bool] = True
 
     @property
     def camera_fitted_at_factory(self) -> bool | None:
@@ -2901,11 +2921,7 @@ class BambuAdapter(PrinterAdapter):
                         or self._last_status.get("subtask_id")
                         or ""
                     )
-                    file_name_for_hook = (
-                        self._last_status.get("gcode_file")
-                        or self._last_status.get("subtask_name")
-                        or None
-                    )
+                    file_name_for_hook = _job_file_name(self._last_status)
                     print_error_for_hook = int(
                         self._last_status.get("print_error") or 0
                     )
@@ -3709,8 +3725,12 @@ class BambuAdapter(PrinterAdapter):
 
         device_type = device_type_from_serial(getattr(self, "_serial", ""))
         faults = compose_bambu_faults(status, device_type=device_type) or None
+        if faults:
+            bambu_own_video.explain_no_drive(faults, status)
         notices = [
-            {**f, "text": f.get("screen_text") or said}
+            # A notice already explained for this printer says that, once.
+            {**{k: v for k, v in f.items() if k != "reading"}, "text": f["reading"]} if f.get("nothing_to_do")
+            else {**f, "text": f.get("screen_text") or said}
             for f in faults or () if f.get("kind") == "hms" and (said := notice_said(f["code"])) is not None
         ] or None
         if notices:
@@ -3956,7 +3976,7 @@ class BambuAdapter(PrinterAdapter):
         except PrinterError:
             return JobProgress()
 
-        file_name = status.get("gcode_file") or status.get("subtask_name")
+        file_name = _job_file_name(status)
         mc_percent = status.get("mc_percent")
         mc_remaining = status.get("mc_remaining_time")  # minutes
 
@@ -7233,6 +7253,15 @@ class BambuAdapter(PrinterAdapter):
                 f"got: {file_name!r}"
             )
         return safe_path
+
+    def will_record(self, plate: str | None, kwargs: dict[str, Any]) -> bool:
+        """Whether this printer will record its own video of the sliced file
+        *plate* without a question, a refusal or an older video lost."""
+        from kiln.printers.print_gate import printed_plate_number
+
+        with self._state_lock:
+            status = dict(self._last_status)
+        return bambu_own_video.has_room(status) and bambu_own_video.file_records(plate, printed_plate_number(kwargs))
 
     def read_print_file(self, file_name: str) -> bytes | None:
         """The printer's own copy of *file_name*, read back over FTPS; ``None`` for a job in internal storage."""
