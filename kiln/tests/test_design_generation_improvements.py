@@ -4364,6 +4364,25 @@ class TestATemplatePartCheckedForStrength:
         said = build("phone_stand")["material_used"]
         assert said["material"] == "PLA" and "assumed PLA" in said["sentence"]
 
+    def test_one_printer_is_the_whole_calls_printer(self, build, monkeypatch):
+        """Nobody named a printer and Kiln works with one: the strength check
+        is for it, as the template's nozzle is, and the reply says so."""
+        import kiln.design_reasoning as dr
+
+        checked_for: list[str] = []
+        plan = dr.generate_improvement_plan
+        monkeypatch.setattr("kiln.which_printer.known_machines", lambda: ["garage_mk4"])
+        monkeypatch.setattr(
+            dr, "generate_improvement_plan",
+            lambda path, **kw: checked_for.append(kw["printer"]) or plan(path, **kw),
+        )
+        reply = build("phone_stand", material="PETG")
+        assert set(checked_for) == {"garage_mk4"}
+        assert reply["printer_used"].startswith("garage_mk4, ")
+        checked_for.clear()
+        assert "printer_used" not in build("phone_stand", material="PETG", printer_id="bambu_p1s")
+        assert set(checked_for) == {"bambu_p1s"}
+
     def test_the_stage_finds_the_part(self, build, made):
         from kiln.stage_link import find_mesh_path
 

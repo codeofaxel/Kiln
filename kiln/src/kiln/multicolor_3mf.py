@@ -1959,9 +1959,9 @@ def _write_one_object_copy(
                     for volume, (xs, ys, zs) in placed:
                         k += 1
                         info = volume.info
-                        part_name = _xml_escape(volume.name) or f"Part {k}"
+                        xml_name = _xml_escape(volume.name) or f"Part {k}"
                         model.write(
-                            f' <object id="{k}" type="model" name="{part_name}">\n'
+                            f' <object id="{k}" type="model" name="{xml_name}">\n'
                             "  <mesh>\n   <vertices>\n"
                         )
                         for x, y, z in zip((xs - cx).tolist(), (ys - cy).tolist(), zs.tolist(), strict=True):
@@ -1975,7 +1975,7 @@ def _write_one_object_copy(
                         model.write("   </triangles>\n  </mesh>\n </object>\n")
                         settings += [
                             f'    <part id="{k}" subtype="{volume.kind}">',
-                            f'      <metadata key="name"     value="{part_name}"/>',
+                            f'      <metadata key="name"     value="{xml_name}"/>',
                             f'      <metadata key="extruder" value="{1 if one_filament else volume.extruder}"/>',
                             "    </part>",
                         ]

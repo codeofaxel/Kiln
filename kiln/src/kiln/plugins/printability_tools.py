@@ -276,7 +276,7 @@ class _PrintabilityToolsPlugin:
         def auto_orient_model(
             file_path: str,
             candidates: int = 24,
-            nozzle_diameter: float = 0.4,
+            nozzle_diameter: float | None = None,
             apply: bool = False,
             output_path: str | None = None,
             material: str = "",
@@ -304,7 +304,8 @@ class _PrintabilityToolsPlugin:
                     it is unless ``output_path`` names it.
                 candidates: Number of candidate orientations to evaluate
                     (default 24).
-                nozzle_diameter: Changes nothing here; kept for older calls.
+                nozzle_diameter: Nozzle size in mm the verdict is judged for,
+                    with ``apply``.  Left empty, the printer's own.
                 apply: If True, apply the best orientation and write the
                     reoriented STL to disk.
                 output_path: Output path for the reoriented STL.  Only used
@@ -339,11 +340,7 @@ class _PrintabilityToolsPlugin:
             )
 
             try:
-                result = find_optimal_orientation(
-                    file_path,
-                    candidates=candidates,
-                    nozzle_diameter=nozzle_diameter,
-                )
+                result = find_optimal_orientation(file_path, candidates=candidates)
 
                 # What turning it changes, in its own units; the bed-contact
                 # scores stay in ``result`` for comparing versions.
@@ -380,7 +377,10 @@ class _PrintabilityToolsPlugin:
                     ))
                     resp["message"] += f"  Reoriented file: {oriented_path}"
                     resp.update(_as_turned(
-                        analyze_printability(oriented_path, material=material, printer_id=printer_id), material,
+                        analyze_printability(
+                            oriented_path, nozzle_diameter, material=material, printer_id=printer_id,
+                        ),
+                        material,
                     ))
                     try:
                         from kiln_pro.plugins.git_render_tools import attach_inspect_bundle

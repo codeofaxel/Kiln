@@ -122,6 +122,23 @@ def test_the_turned_part_can_be_shown(tmp_path: Path, door: str, extra: dict[str
     assert find_mesh_path(reply) == str(tmp_path / "turned.stl")
 
 
+def test_the_verdict_is_for_the_nozzle_named(tmp_path: Path) -> None:
+    """A 0.6 mm wall is fine for a 0.4 mm nozzle and too thin for a 0.8: the
+    turned part's verdict is ``analyze_printability``'s for the size given."""
+    plate = trimesh.creation.box(extents=(40, 40, 3))
+    wall = trimesh.creation.box(extents=(40, 0.6, 20))
+    wall.apply_translation((0, 0, 11))
+    part = str(tmp_path / "wall.stl")
+    trimesh.boolean.union([plate, wall]).export(part)
+    said = {}
+    for size in (0.4, 0.8):
+        turned = _call("auto_orient_model", {"file_path": part, "apply": True, "nozzle_diameter": size})
+        checked = _call("analyze_printability", {"file_path": turned["output_path"], "nozzle_diameter": size})
+        assert turned["printability_verdict_text"] == checked["message"]
+        said[size] = checked["message"]
+    assert said[0.4] != said[0.8], said
+
+
 def test_a_check_that_could_not_be_made_is_said_and_the_turn_stands(tmp_path: Path, monkeypatch: Any) -> None:
     import kiln.printability as printability
 

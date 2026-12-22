@@ -21719,14 +21719,20 @@ def _say_strength(result: dict[str, Any], *, material: str, goal_id: str, printe
     """
     from kiln import recorded_version
     from kiln.design_reasoning import strength_fields
+    from kiln.which_printer import which_printer
 
     # The filament: the one named, else what the goal's part was last saved
-    # as, else PLA.
+    # as, else PLA.  The printer: the one named, else the one Kiln works with.
     made_of = recorded_version.settle_material(material, recorded_version.of_goal(goal_id), fallback="PLA")
     recorded_version.say(result, made_of)
+    on = which_printer(printer_id)
+    if on.inferred:
+        result["printer_used"] = on.said
     made, asked = result["stl_path"], result.get("dimensions")
     try:
-        result.update(strength_fields(made, material=made_of.material, printer_id=printer_id, reinforce=reinforce))
+        result.update(
+            strength_fields(made, material=made_of.material, printer_id=on.printer or "", reinforce=reinforce)
+        )
     except Exception as exc:  # noqa: BLE001 -- the part is made whatever the check does
         logger.exception("The strength check of a template part did not finish")
         result["structural_analysis"] = {
@@ -21805,6 +21811,8 @@ def generate_from_template(
         printer_id: The printer the part is for.  Its nozzle sets the
             template's nozzle size when ``parameters`` leaves it out; leave
             empty for the only printer Kiln knows of, else a stated default.
+            The strength check is for it too, and ``printer_used`` names it
+            when you did not.
         material: The filament the strength check, the print settings and
             the reinforcing are for.  Left empty, the filament the goal's
             part was last saved as, else PLA, said in ``material_used``.
