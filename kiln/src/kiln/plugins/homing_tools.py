@@ -440,8 +440,8 @@ def look_at_plate(
     way, the bed partly out of the frame, a picture of another printer, or
     you cannot see pictures here -- say ``seen="cannot_tell"`` with
     ``because``.  Nothing is recorded as clear, and the next start asks the
-    person, telling them why.  The first picture can take about 15 seconds
-    on some printers.
+    person, telling them why.  The first picture can take a while on
+    some printers.
 
     The picture shows whatever the camera sees, the room around the
     printer included.  This tool saves it only on this computer and hands

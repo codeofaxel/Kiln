@@ -1,33 +1,14 @@
 """Where a print stopped, as Kiln read it itself, and where a resume may start.
 
-Kiln resumes only from a stopping point it read itself:
+Kiln resumes only from a stopping point it read itself: the printer's own
+report (:data:`PRINTER`) or Kiln's own record (:data:`RECORD`).  With neither,
+or with a layer handed to it that disagrees, the resume is refused before
+anything moves.
 
-* :data:`PRINTER`: the printer's own report of the layer it is on, while it
-  still holds the print;
-* :data:`RECORD`: Kiln's own record of where a print it ran had got to
-  (:mod:`kiln.print_progress`), for the same machine and the same print, and
-  only when Kiln saw the print stop right after its last reading of it; the
-  print then stopped in the recorded layer or the next one.
-
-A layer handed to a resume must be within one layer of that point; otherwise
-the resume is refused before anything moves.  From the printer's own report
-the resume starts at the layer the printer is on; from a record at the layer
-after it.  With nothing read, a record whose stop Kiln did not see, or a
-record with no layer above it, the resume is refused the same way.
-
-A firmware resume sets a printer's height to the recorded height, once per
-record.  It goes ahead only when:
-
-* it names one print (:func:`names_two_prints`);
-* the printer says no print is on it (:func:`lost_its_print`), and the job it
-  names, if any, is the record's own print, unfinished (:func:`moved_on`);
-* a height or a layer handed to it does not clearly disagree with the record
-  (:func:`judge_height`); neither ever sets the height;
-* the printer's own history does not contradict the record
-  (:func:`judge_history`); what that history leaves open is said in the
-  question below;
-* the person has looked at the part and said it matches the record
-  (:mod:`kiln.look_first`).  Nobody is asked to measure anything.
+A firmware resume sets a printer's height from Kiln's record, once per record,
+and only after the person has looked at the part and said it matches
+(:mod:`kiln.look_first`).  A height or a layer handed to it never sets the
+height.
 
 A resume that names no printer, on a computer with several, is refused with
 their names (:func:`printer_not_named`).
@@ -77,16 +58,13 @@ PRINTER_NOT_NAMED = "PRINTER_NOT_NAMED"
 #: A printer that still reports a print on it.
 PRINTER_BUSY = "PRINTER_BUSY"
 
-#: How far apart two heights may be and still be the same height.
+#: Used by :func:`judge_height`, in millimeters.
 _SAME_HEIGHT_MM = 0.0005
-#: A height handed to a firmware resume no further than this from the record's
-#: is taken as the record's.
+#: Used by :func:`judge_height`, in millimeters.
 RULER_MM = 2.0
-#: A print the printer's own history logs ending no more than this many
-#: seconds after Kiln saw a print stop is that print.
+#: Used by :func:`judge_history`, in seconds.
 SAME_STOP_S = 30.0
-#: The answers of a printer's web server that turn a request down without
-#: acting on it: every 4xx but these.
+#: Used by :func:`sent_nothing`.
 _NOT_A_REFUSAL = frozenset({408, 429})
 
 #: What the person is told when the printer's own history cannot say whether
@@ -106,8 +84,7 @@ class KnownStop:
     """A stopping point Kiln read itself.  *layer* counts the first layer
     as 1; *z_mm* is the height of that layer, when known.
 
-    For a record: *seen_stop* says Kiln saw the print stop right after this
-    reading; *job* names the file the layer counts in; *next_z_mm* is the
+    For a record: *seen_stop* says Kiln saw the print stop; *job* names the file the layer counts in; *next_z_mm* is the
     height that file lays the next layer at, *layers* its count of layers and
     *top_z_mm* the height of its last one; *seen_at* and *stop_seen_at* are
     when Kiln last saw the print running and when it saw it stop;
@@ -143,8 +120,7 @@ class KnownStop:
 
     @property
     def confirmed(self) -> bool:
-        """Whether this is where the print stopped: the printer's own report
-        always; a record only when Kiln saw the print stop."""
+        """Whether a resume may start from this point."""
         return self.source == PRINTER or self.seen_stop
 
 
@@ -284,18 +260,15 @@ def _names_print(name: Any, *, file_name: Any, job: Any) -> bool:
 
 
 def _is_this_print(point: Any, *, file_name: Any, job: Any) -> bool:
-    """Whether the record *point* is of the print the resume names: its job
-    (the print's name on the printer) is *job*, or names the same file as
-    *file_name*, or the file the record was kept from is *file_name*.  A
-    resume that names neither is never matched."""
+    """Whether the record *point* is of the print the resume names.  A resume
+    that names none is never matched."""
     if _names_print(getattr(point, "job", ""), file_name=file_name, job=job):
         return True
     return bool(file_name) and _same_file(getattr(point, "file", None), file_name)
 
 
 def _seen_stop(point: Any) -> bool:
-    """Whether the record says Kiln saw the print stop right after the
-    reading it holds."""
+    """Whether the record says Kiln saw the print stop."""
     seen = getattr(point, "seen_stop_at", None)
     return isinstance(seen, (int, float)) and not isinstance(seen, bool) and math.isfinite(seen)
 
@@ -304,12 +277,9 @@ def recorded_stop(adapter: Any, *, file_name: Any = None, job: Any = None) -> Kn
     """Kiln's own record of where the print on *adapter*'s machine stopped,
     or ``None``.
 
-    The record is kept for the machine (a rename or an alias reads the same
-    one, and another machine's never answers), and answers only when it is
-    of the print asked about: the one *file_name* names (by name, or byte for
-    byte when both are files here), or the job *job* names.  A call naming
-    neither gets ``None``, so the resume is refused.  Never read on Kiln's
-    shared servers; never raises.
+    Another machine's record, or another print's, never answers.  A call
+    naming neither *file_name* nor *job* gets ``None``, so the resume is
+    refused.  Never read on Kiln's shared servers; never raises.
     """
     if adapter is None or not (file_name or job) or _on_shared_servers():
         return None
@@ -410,10 +380,8 @@ def names_two_prints(file_name: Any, job: Any) -> Judged | None:
 
 
 def moved_on(reading: Any, stop: KnownStop, *, what_works: str = START_AGAIN) -> Judged | None:
-    """The refusal when OctoPrint's own job reading (*reading*, a
-    ``JobProgress``) names a print other than the one Kiln's record (*stop*)
-    is of, or says that print finished; ``None`` when it names that print,
-    unfinished, or no print at all."""
+    """The refusal when the printer's own job reading (*reading*, a
+    ``JobProgress``) contradicts Kiln's record (*stop*); ``None`` otherwise."""
     name = _file_part(getattr(reading, "file_name", None))
     if not name:
         return None
@@ -442,11 +410,7 @@ def moved_on(reading: Any, stop: KnownStop, *, what_works: str = START_AGAIN) ->
 def sent_nothing(exc: BaseException) -> bool:
     """Whether a failed send, *exc* (a
     :class:`~kiln.printers.base.PrinterError`), is known to have reached
-    nothing: its connection was never made
-    (:func:`~kiln.printers.base.never_connected`), or the printer's web server
-    answered that very request with a 4xx status other than 408 and 429
-    (``http_status``, set where the request was made).  Anything else may
-    have moved the printer."""
+    nothing.  Anything else may have moved the printer."""
     from kiln.printers.base import PrinterError, never_connected
 
     if not isinstance(exc, PrinterError):
@@ -571,11 +535,7 @@ def _next_of(stop: KnownStop) -> str:
 
 def judge_layer(asked: Any, stop: KnownStop | None, *, what_works: str = START_AGAIN) -> Judged:
     """Which layer a resume starts from, against the point Kiln read (*stop*).
-
-    A layer asked must be within one of the point.  From the printer's own
-    report the resume starts at the layer the printer is on; from a record,
-    only one whose stop Kiln saw, at the layer after it.  No layer asked: the
-    same start."""
+    A layer asked that disagrees with that point is refused."""
     if stop is None or stop.layer is None:
         return not_known(what_works)
     if not stop.confirmed:
@@ -602,14 +562,9 @@ def judge_height(
     """The height a firmware resume sets on the printer: that of Kiln's own
     record (*stop*) of a print the printer no longer holds.
 
-    Refused: no record; a record whose stop Kiln did not see, that has no
-    layer above it, or that does not say how tall the whole part is; a record
-    whose lines a printer took, or may have; a height asked (*asked_mm*,
-    optional) that is not a height above the bed; a height more than
-    :data:`RULER_MM`, and more than a layer, from the record's, or a layer
-    asked (*asked_layer*) that far from it; and a layer the record's file does
-    not have.  Otherwise the height set is the recorded height, and the resume
-    starts from the layer after the record (``layer``)."""
+    Refused when there is no usable record, when its lines may have reached a
+    printer, or when a height (*asked_mm*) or a layer (*asked_layer*) asked
+    clearly disagrees with it; neither ever sets the height."""
     if stop is None or stop.z_mm is None or stop.layer is None:
         return not_known(what_works)
     if not stop.confirmed:
@@ -669,13 +624,8 @@ def judge_history(stop: KnownStop, history: Any, *, what_works: str = START_AGAI
     ``PrintHistory`` of the record's file and of every print it logged, or
     ``None`` for a printer that keeps none Kiln reads).
 
-    Refused when the history contradicts the record: it says a print of the
-    record's file finished at or after Kiln last saw this one running, any
-    print it logged ended more than :data:`SAME_STOP_S` seconds after Kiln saw
-    this one stop, or the record's file changed more than that after Kiln last
-    saw this print; each comparison refuses when the record lacks the moment
-    it needs.  Otherwise not refused, with a ``note`` that says what the
-    history leaves open, unless it shows this very stop and nothing after it."""
+    Refused when the history contradicts the record; otherwise not refused,
+    with a ``note`` when the history leaves something open."""
     if history is None:
         return Judged(stop=stop, note=NO_HISTORY)
     name = _named(stop.job) if stop.job else "this file"

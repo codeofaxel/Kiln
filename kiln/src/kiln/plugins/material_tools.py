@@ -266,8 +266,7 @@ class _MaterialToolsPlugin:
                 return result
 
             if nothing_feeding:
-                # No tray feeding and none loaded: the external spool holder
-                # is the only place filament can be coming from.
+                # No tray is in use: the external spool holder is.
                 return {
                     "success": True,
                     "material": "unknown",
@@ -309,9 +308,7 @@ class _MaterialToolsPlugin:
             material: str = tray_data.get("tray_type", "unknown") or "unknown"
             color: str | None = tray_data.get("tray_color")
             remaining: int | None = tray_data.get("remain")
-            # The AMS has no scale: an amount left is the spool tag's, or one
-            # the person entered at the printer; the adapter says which, and
-            # flags a placeholder as remaining_known=False.
+            # The adapter says whether an amount left is known, and its source.
             remaining_known: bool = bool(tray_data.get("remaining_known"))
             remaining_grams = tray_data.get("remaining_grams")
             remaining_source = tray_data.get("remaining_source")

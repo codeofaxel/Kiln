@@ -100,7 +100,7 @@ def test_the_print_watchdog_does_not_stop_a_print_for_changing_tools():
 
 
 def test_a_real_heater_fault_on_the_tool_in_use_still_stops_the_print():
-    """The tool on the head falls away from its setting while the top-level figure looks fine."""
+    """A real heater fault on the tool in use still stops the print."""
     from kiln.print_watchdog import PrintWatchdog
 
     report = copy.deepcopy(PRINTING[-1][1])

@@ -637,8 +637,7 @@ CANCELED_AND_UNREAD_NOTE = (
 def describe_pause(code: str | None, reading: str, *, paused: bool = True) -> str:
     """A pause the printer's own code names, said as a pause.
 
-    *paused* is whether the printer has stopped yet; it can say why a moment
-    before it does.
+    *paused* is whether the printer has stopped yet.
     """
     shown = f" ({code})" if code else ""
     did = "paused" if paused else "is pausing"

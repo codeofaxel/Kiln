@@ -225,14 +225,7 @@ def library_versions(folder: Path) -> list[HeldVersion]:
 
 
 def model_of(held: HeldVersion) -> Path | None:
-    """The model file a library version names, when it still is that model.
-
-    A save files a copy in the design's own folder.  An older save can name a
-    file somewhere else; one written over after the save is no longer the
-    version's model, whatever it holds now.  A recipe whose path names no
-    file, as in a library moved to another folder or computer, means the copy
-    in the design's own folder.
-    """
+    """The model file a library version names, or ``None`` when it is gone or no longer that model."""
     named = held.recipe.get("stl_path")
     if held.recipe_path is None or not isinstance(named, str) or not named:
         return None
@@ -253,10 +246,8 @@ def model_of(held: HeldVersion) -> Path | None:
 
 
 def model_files(version_id: Any) -> list[Path]:
-    """The model files kept for exactly *version_id*, the best first: the
-    history's own copy, then the file its record names, then a file of that
-    name in the design's folder (a library moved from another computer names
-    a path that is not on this one).  Only files that are there."""
+    """The model files kept for exactly *version_id*, the best first.  Only
+    files that are there."""
     wanted = str(version_id or "").strip()
     if not wanted or not _here():
         return []
@@ -293,7 +284,7 @@ def model_files(version_id: Any) -> list[Path]:
 
 
 def _could_be(path: Path, wanted: frozenset[str], size: int | None) -> bool:
-    """Whether *path* is worth hashing: its name or its size rules most out."""
+    """Whether *path* is worth hashing."""
     named = _NAMED_BY_HASH.match(path.name)
     if named is not None:
         return any(sha.startswith(named.group(1)) for sha in wanted)
@@ -385,9 +376,7 @@ def _in_history(wanted: frozenset[str]) -> list[HeldVersion]:
 
 
 def _says_the_same(stored: Any, recipe: dict[str, Any]) -> bool:
-    """Whether a version-store row and a library recipe of one number are one
-    version: by their source, or for a model saved without source by its
-    fingerprint.  A number alone can be one off, so it is never enough."""
+    """Whether a version-store row and a library recipe record the same version."""
     source, own = getattr(stored, "scad_source", None), recipe.get("source_scad")
     if isinstance(source, str) and source and isinstance(own, str) and own:
         return source == own

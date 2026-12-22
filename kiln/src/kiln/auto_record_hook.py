@@ -362,8 +362,7 @@ def cancel_intent_pending(printer_name: str) -> bool:
         return False
 
 
-#: Screen codes whose own sentence is that the filament ran out: two of the
-#: printer's own, and the endings that say it for any unit feeding filament.
+#: Screen codes that say the filament ran out.
 _RAN_OUT_CODES: frozenset[int] = frozenset({0x03008004, 0x03008015})
 _FEEDING_UNITS: frozenset[int] = frozenset({0x07, 0x12, 0x18, 0x2A})
 _RAN_OUT_ENDINGS: frozenset[int] = frozenset({0x8011, 0x801A, 0xC030})
@@ -778,8 +777,7 @@ def stopped_without_finishing(prev_state: str | None, new_state: str | None) -> 
 def _forget_progress(printer: Any) -> None:
     """The printer said its print finished: where it had got to is no longer
     kept (:mod:`kiln.print_progress`).  Only a finish the printer named does
-    this: a fault, a lost connection and an idle it explains no further can
-    each be a power cut, and keep the record.  Never raises into a read."""
+    this.  Never raises into a read."""
     try:
         from kiln.print_progress import clear
 
@@ -966,10 +964,7 @@ def version_of_print_file(file_path: str | None, *, by_name: bool = False) -> st
 
 def _printed_file(adapter: Any, file_name: str | None) -> tuple[str | None, str | None]:
     """``(its sha256, a copy of it on this computer)`` for the file a start
-    that just went ahead prints, each ``None`` when Kiln does not know: the
-    printer's own copy when the start read it back, else what Kiln's upload
-    record says that name last got there.  A printer whose copy differs from
-    the file it was sent only by object labels prints that file."""
+    that just went ahead prints, each ``None`` when Kiln does not know."""
     from kiln import resume_provenance
     from kiln.gcode_objects import commands_sha256
     from kiln.printer_copy import kept_copy

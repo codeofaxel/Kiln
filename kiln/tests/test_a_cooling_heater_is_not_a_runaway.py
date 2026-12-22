@@ -1,9 +1,4 @@
-"""A heater above its setting because it is cooling to a lowered one is not
-a thermal runaway.
-
-A heater that holds or climbs above its setting still is, and the absolute
-ceiling holds whatever the readings do.
-"""
+"""A cooling heater is not reported as a thermal runaway; a real runaway still is."""
 
 from __future__ import annotations
 
@@ -48,7 +43,7 @@ def test_the_absolute_ceiling_holds_while_falling():
 
 
 def test_a_bed_reading_with_no_hotend_reading_is_still_judged():
-    """A bed far above its setting is reported when the reading holds no hotend."""
+    """The bed is judged when the reading holds no hotend."""
     report = PrintRecovery().detect_failure(
         printer_name="bench", telemetry={"bed_temp": 95.0, "bed_target": 60.0},
         telemetry_history=[{"bed_temp": 94.0}, {"bed_temp": 95.0}],
@@ -57,7 +52,7 @@ def test_a_bed_reading_with_no_hotend_reading_is_still_judged():
 
 
 def test_a_heater_that_rose_before_it_fell_is_still_a_runaway():
-    """A heater that is not cooling toward its setting is still a runaway."""
+    """Both heaters are still reported."""
     for heater, target, now, earlier in (("hotend", 200.0, 225.0, [230.0, 240.0]), ("bed", 60.0, 85.0, [90.0, 95.0])):
         report = _detect(now, earlier, target=target, heater=heater)
         assert report is not None and report.failure_type == FailureType.THERMAL_RUNAWAY, heater

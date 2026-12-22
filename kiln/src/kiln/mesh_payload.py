@@ -129,9 +129,8 @@ VERTEX COLORS
 mesh whose visual carries them (PLY/OBJ), or a multi-part Scene whose parts
 do.  A multicolor 3MF is the Scene case, and trimesh does not carry its part
 colors, so the Scene is flattened HERE, with per-part colors baked to
-per-vertex RGBA (3MF part colors via :func:`kiln.threemf_parser.object_display_colors`,
-and for a sliced print file in several filaments, the filament each part
-prints from, :func:`kiln.multicolor_3mf.print_file_part_colors`).
+per-vertex RGBA (3MF part colors via :func:`kiln.threemf_parser.object_display_colors`
+and :func:`kiln.multicolor_3mf.print_file_part_colors`).
 A PAINTED 3MF — objects whose color varies per triangle, whether written
 as core-spec per-triangle references (``compose_painted_3mf``) or as the
 slicer ``paint_color`` / ``slic3rpe:mmu_segmentation`` attribute — has
@@ -141,12 +140,9 @@ instead, guarded to the files whose soup provably matches the loaded
 mesh: whole-mesh count+bbox agreement for a single object, per-object
 name-matched ``ColoredMesh.segments`` for several.
 
-A file of two or more colors keeps them sharp when it is simplified: every
-triangle sent is one of the file's own in its own color, so none has corners
-of two colors, and the edge between two colors stays closed and where the
-file has it (:func:`_simplify_in_color`).  A file whose own triangles blend
-colors has them carried by nearest-original-vertex transfer, or dropped when
-scipy is missing, never guessed.
+A file of two or more colors keeps them sharp when it is simplified
+(:func:`_simplify_in_color`).  Colors that cannot be carried are dropped,
+never guessed.
 
 READING 3MF
 -----------
@@ -323,8 +319,7 @@ def _scene_to_single_mesh(scene: Any, path: Path) -> Any:
         from kiln.multicolor_3mf import print_file_part_colors
         from kiln.threemf_parser import object_display_colors
 
-        # A print file a slicer re-wrote states its colors only as the
-        # filament each part prints from.
+        # The file's part colors.
         sidecar = object_display_colors(str(path)) or print_file_part_colors(str(path)).colors
 
     parts: list[Any] = []
@@ -1222,8 +1217,7 @@ def _simplify_runs_apart(mesh: Any, runs: list[tuple[int, int]], target: int) ->
 
 
 def _corners_shared(mesh: Any) -> Any:
-    """*mesh* with triangles that meet at a point sharing it, as a simplifier
-    needs: handed loose triangles, it can only leave some of them out."""
+    """*mesh* with triangles that meet at a point sharing it."""
     import trimesh
 
     return trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces, process=True)
@@ -1241,16 +1235,11 @@ def _sides(corners: Any, points: int) -> tuple[Any, Any]:
 def _simplify_in_color(
     mesh: Any, bodies: list[tuple[int, int, str]] | None, target: int, rgba: Any
 ) -> tuple[Any, list[tuple[int, int, str]] | None, bool] | None:
-    """*mesh* simplified with every edge where two colors meet kept closed and
-    in place.
+    """*mesh* simplified with its colors kept sharp.
 
-    Every triangle of the result is one of the file's own, in the file's
-    order and in its own color.  The objects of *bodies* stay their own runs,
-    and two of them that are open sheets sharing a border are kept closed
-    along it too.  Returns the mesh, the objects' runs over it, and ``True``
-    for its colors.  ``None`` for a file of one color, for one whose own
-    triangles blend colors, and for *bodies* of one color each that share no
-    border: those are simplified one at a time.
+    The objects of *bodies* stay their own runs.  Returns the mesh, the
+    objects' runs over it, and ``True`` for its colors; ``None`` when the
+    caller should simplify it another way.
     """
     import numpy as np
     import trimesh
@@ -1266,8 +1255,6 @@ def _simplify_in_color(
         body = np.repeat(np.arange(len(runs)), [count for _first, count, _name in runs])
         shades, shade = np.unique(body * (1 << 32) + color[:, 0].astype(np.int64), return_inverse=True)
 
-        # Corners at one spot are one corner: within an object, and between
-        # objects that are open sheets sharing a border.
         points = np.asarray(mesh.vertices, dtype=np.float64)
         spot = np.asarray(trimesh.grouping.unique_rows(points, digits=4)[1]).reshape(-1)[faces]
         if len(runs) > 1:
@@ -1277,7 +1264,7 @@ def _simplify_in_color(
             both = np.flatnonzero(rim[1:] == rim[:-1])
             sheets = whose[np.r_[both, both + 1]]
             if not len(sheets) and len(shades) == len(runs):
-                return None  # one color each, and no border shared
+                return None
             spot = spot * (len(runs) + 1) + np.where(np.isin(body, sheets), 0, body + 1)[:, None]
         _, at, spot = np.unique(spot, return_index=True, return_inverse=True)
         points, spot = points[faces.reshape(-1)[at]], spot.reshape(-1, 3)
@@ -1289,7 +1276,6 @@ def _simplify_in_color(
         side, of = side[order], of[order]
         meet = np.flatnonzero((side[1:] == side[:-1]) & (shade[of[1:]] != shade[of[:-1]]))
         for held in (meet, meet[:0]):
-            # A triangle standing on an edge is what holds it there.
             a, b = np.divmod(side[held], len(points))
             p, q, r = points[spot[of[held]]].transpose(1, 0, 2)
             up = np.cross(q - p, r - p)
@@ -1302,7 +1288,6 @@ def _simplify_in_color(
                 np.vstack([points, tips]), given, target_count=min(target, len(given)), return_collapses=True
             )
             joined = np.asarray(joined).reshape(-1, 2)
-            # Which corner each one was joined into, so which triangles stay.
             into = np.arange(len(points) + len(tips))
             into[joined[:, 1]] = joined[:, 0]
             for _ in range(int(len(into)).bit_length()):
@@ -1319,7 +1304,6 @@ def _simplify_in_color(
         if not len(kept):
             return None
 
-        # A corner on a color edge is sent once for each color it belongs to.
         corner = np.searchsorted(used, given[stays]) * len(shades) + shade[kept][:, None]
         each, corner = np.unique(corner, return_inverse=True)
         at, shade = np.divmod(each, len(shades))

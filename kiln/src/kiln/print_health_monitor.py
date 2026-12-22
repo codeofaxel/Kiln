@@ -364,7 +364,7 @@ class _HeaterMemory:
     tool: int | None = None
     last_target: float | None = None
     settled: bool = False
-    # Whether the last look found it above its setting, and whether it had climbed since the look before.
+    # What the last look found.
     above: bool = False
     climbed: bool = False
     # The setting a running job last asked for.
@@ -377,7 +377,7 @@ class _HeaterMemory:
     fall_ref: tuple[float, float] | None = None
     cool_ref: float | None = None
     heat_from: float | None = None
-    # Switched off: its recent readings, and the reading and time a rise began at.
+    # Kept while the heater is switched off.
     off_seen: deque[tuple[float, float]] = field(default_factory=deque)
     off_coast_until: float | None = None
     off_rose_from: float | None = None

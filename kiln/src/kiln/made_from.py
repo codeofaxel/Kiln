@@ -20,8 +20,7 @@ tool added tomorrow is covered the day it is added.
   :func:`kiln.held_versions.traced` follows the steps back to a saved version.
 
 Each step says whether the new file is the same part, only moved, turned or
-written in another format.  That is measured from the two shapes, never taken
-from a tool's name, and a pair that cannot be compared is not the same part.
+written in another format; a pair that cannot be compared is not the same part.
 It says too when the new file was written over the only one the call was
 handed, which is no sign that it holds anything of it.
 
@@ -51,8 +50,7 @@ logger = logging.getLogger(__name__)
 MODEL_SUFFIXES = (".stl", ".3mf", ".obj", ".step", ".stp", ".ply", ".glb", ".amf")
 _FILE_SUFFIXES = (*MODEL_SUFFIXES, ".gcode")
 
-#: How far a copy's points may sit from its part's, moved back onto it, and
-#: still be that part: an STL keeps a point to about seven digits.
+#: Used by :func:`same_part`, in millimeters.
 _SAME_WITHIN_MM = 0.01
 #: The most files one call's arguments or answer are read for.
 _MAX_FILES = 64
@@ -261,8 +259,7 @@ def _compare(source: str, source_sha: str, path: str, sha: str) -> None:
 
 
 def same_part(a: str, b: str) -> bool:
-    """Whether *b* is *a* moved or turned and nothing else: the same triangles
-    in the same order, each point where one turn and one shift put it."""
+    """Whether *b* is *a* only moved or turned, and nothing else."""
     import numpy as np
 
     from kiln.mesh_frame import load_mesh
@@ -272,6 +269,6 @@ def same_part(a: str, b: str) -> bool:
         return False
     from_one, from_two = one - one.mean(axis=0), two - two.mean(axis=0)
     u, _s, vt = np.linalg.svd(from_one.T @ from_two)
-    # A mirror image fits only with a flip, which no turn makes.
+    # A mirror image is not the same part.
     flip = np.diag([1.0, 1.0, np.sign(np.linalg.det(u @ vt)) or 1.0])
     return bool(np.abs(from_one @ (u @ flip @ vt) - from_two).max() <= _SAME_WITHIN_MM)

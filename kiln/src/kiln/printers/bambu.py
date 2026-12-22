@@ -969,7 +969,7 @@ _ONLY_KILNS_JOBS = (
     "Kiln sent there. The printer's own screen shows the rest."
 )
 
-#: The hottest a nozzle or chamber figure in a report can truly be, in degrees C.
+#: The highest temperature taken from a report, in degrees C.
 _REPORTED_TEMP_CEILING_C = 500
 
 _TOOL_NOT_NAMED = (
@@ -1237,11 +1237,7 @@ def _answers_command(answer: dict[str, Any], sent: dict[str, Any]) -> bool:
 
 
 def _packed_reading(value: Any) -> tuple[int, int] | None:
-    """``(reading, setting)`` from a packed temperature word of the report, or ``None`` when it is not one.
-
-    The reading is bits 0-15 and the setting bits 16-31; a half above
-    :data:`_REPORTED_TEMP_CEILING_C` is not a temperature.
-    """
+    """``(reading, setting)`` from a packed temperature word, or ``None`` when it holds no valid pair."""
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         return None
     reading, setting = value & 0xFFFF, (value >> 16) & 0xFFFF
@@ -1251,7 +1247,7 @@ def _packed_reading(value: Any) -> tuple[int, int] | None:
 
 
 def _ctc_chamber_temp(status: dict[str, Any]) -> int | None:
-    """The chamber reading in the report's ``device.ctc`` record, or ``None``; a reading of 0 is none."""
+    """The chamber reading in the report's chamber record, or ``None``."""
     device = status.get("device")
     ctc = device.get("ctc") if isinstance(device, dict) else None
     info = ctc.get("info") if isinstance(ctc, dict) else None
@@ -1260,12 +1256,7 @@ def _ctc_chamber_temp(status: dict[str, Any]) -> int | None:
 
 
 def _reported_chamber(status: dict[str, Any], sensor: bool | None) -> tuple[Any, str | None]:
-    """``(chamber temperature, note)`` for a report, given whether the model is known to have a sensor.
-
-    With a sensor: ``chamber_temper``, else ``device.ctc``.  With no record at
-    hand: ``device.ctc`` from a report with no ``chamber_temper``, saying the
-    sensor was not looked up.  With none: nothing.
-    """
+    """``(chamber temperature, note)`` for a report; both ``None`` on a model known to have no sensor."""
     if sensor is True:
         stated = status.get("chamber_temper")
         return (stated if stated is not None else _ctc_chamber_temp(status)), None
@@ -1279,9 +1270,7 @@ def _reported_chamber(status: dict[str, Any], sensor: bool | None) -> tuple[Any,
 def _tool_in_use_temps(status: dict[str, Any]) -> tuple[tuple[int, int] | None, str | None]:
     """``((reading, setting) of the nozzle in use, note)`` on a printer with more than one extruder.
 
-    ``(None, None)`` with one extruder or no ``device.extruder`` record, and
-    ``None`` with a note where the record does not name the extruder in use or
-    gives it no temperature; the report's top-level nozzle fields then stand.
+    ``(None, None)`` on any other printer; ``None`` with a note when there is no reading for that nozzle.
     """
     device = status.get("device")
     if not isinstance(device, dict):
@@ -1311,7 +1300,7 @@ _NO_TOOL_ON_THE_HEAD = "No tool is on the head right now, so there is no nozzle 
 _HEAD_NOT_GIVEN = "The printer's report gives no temperature for the tool on its head."
 _WARMEST_PARKED_TOOL = "No tool is on the head. This is the warmest of the parked tools."
 
-#: ``device.extruder.state`` says here that filament or a tool is being changed.
+#: The bit read for a change under way.
 _BUSY_CHANGING_BIT = 19
 
 
@@ -1319,14 +1308,13 @@ _BUSY_CHANGING_BIT = 19
 class _ToolReading:
     """What a printer with a tool rack says about the tool on its head."""
 
-    #: ``(reading, setting)`` of that tool; with nothing printing and no tool
-    #: on the head, of the warmest parked one.
+    #: ``(reading, setting)`` of the tool shown.
     temps: tuple[int, int] | None = None
     #: The tool *temps* belong to, counted from 0.
     number: int | None = None
     note: str | None = None
     changing: bool = False
-    #: With nothing printing, one tool's ``(reading, setting)`` for the heater check.
+    #: ``(reading, setting)`` for the heater check, when there is one.
     hottest: tuple[int, int] | None = None
 
 
@@ -1337,10 +1325,9 @@ def _rack_place(value: Any) -> int | None:
 
 
 def _tool_on_the_head(status: dict[str, Any], *, running: bool) -> _ToolReading | None:
-    """The tool on the head of a printer that picks its tools from a rack.
+    """The tool on the head of a printer that picks its tools from a rack; ``None`` on every other printer.
 
-    It carries no reading while a tool change is under way.  *running* is
-    whether a job has the machine.  ``None`` on every other printer.
+    *running* is whether a job has the machine.
     """
     device = status.get("device")
     nozzle = device.get("nozzle") if isinstance(device, dict) else None
@@ -1385,11 +1372,7 @@ def _says_canceled(status: dict[str, Any], error: int) -> bool:
 
 
 def _reported_stage(status: dict[str, Any]) -> dict[str, Any] | None:
-    """The step the printer states it is on (``stg_cur``) and the plan it sent (``stg``), as its own numbers.
-
-    ``None`` when the report states no step.  The numbers are carried as the
-    printer gave them; nothing here says what a number means.
-    """
+    """The step the printer states it is on and the plan it sent, as its own numbers; ``None`` with no step stated."""
     current = status.get("stg_cur")
     if not isinstance(current, int) or isinstance(current, bool) or current < 0:
         return None
@@ -1403,10 +1386,7 @@ def _reported_stage(status: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _zone_climate(unit: dict[str, Any]) -> dict[str, Any]:
-    """The humidity and temperature an AMS unit reports for its one zone, for a unit that states none of its own.
-
-    A unit with no ``zone_info``, or with more than one zone, gives ``{}``.
-    """
+    """The humidity and temperature an AMS unit reports for its one zone, or ``{}``."""
     zones = unit.get("zone_info")
     if not isinstance(zones, list):
         return {}
@@ -1458,9 +1438,9 @@ def _active_nozzle(status: dict[str, Any]) -> int | None:
     return active if count > 1 and active < count else None
 
 
-#: ``device.nozzle.info[].id`` of a hotend sitting on a tool rack is this or more.
+#: The lowest id of a hotend on a tool rack.
 _RACKED_HOTEND_ID = 0x10
-#: ``nozzle_offset_cali`` on a start: the printer checks its tools' offsets and skips the check when it is not needed.
+#: The ``nozzle_offset_cali`` value sent on a start.
 _NOZZLE_OFFSET_AUTO = 2
 
 
@@ -1513,11 +1493,7 @@ def _hotend_nozzle_mm(hotend: dict[str, Any]) -> float | None:
 
 
 def _feeding_ref(status: dict[str, Any]) -> tuple[_TrayRef | None, str]:
-    """``(what feeds the nozzle, which field said so)`` from a raw status.
-
-    On a printer that keeps its hotends on a tool rack, nothing feeds while
-    no hotend is on the head.
-    """
+    """``(what feeds the nozzle, which field said so)`` from a raw status."""
     device = status.get("device")
     extruder = device.get("extruder") if isinstance(device, dict) else None
     hotends = _rack_hotends(status)
@@ -2083,10 +2059,7 @@ _PLATE_MEMBER = re.compile(r"plate_\d+\.gcode", re.IGNORECASE)
 
 
 def _job_file_name(status: dict[str, Any]) -> str | None:
-    """The file a report's job is printing, as the person knows it, or ``None``.
-
-    ``gcode_file``, unless it names only a plate inside the project: then the
-    job's own name, ``subtask_name``, when the report states one."""
+    """The file a report's job is printing, as the person knows it, or ``None``."""
     file_name = status.get("gcode_file")
     job_name = status.get("subtask_name")
     if file_name and job_name and _PLATE_MEMBER.fullmatch(os.path.basename(str(file_name))):
@@ -2887,7 +2860,7 @@ class BambuAdapter(PrinterAdapter):
                     self._last_state_time = time.monotonic()
                     for key in print_data:
                         self._field_seen_at[key] = self._last_state_time
-                    # A tray_now or nozzle state delta does not refresh the slot or tool list.
+                    # When the slot and tool lists were last carried.
                     ams = print_data.get("ams")
                     if isinstance(ams, list) or (isinstance(ams, dict) and "ams" in ams):
                         self._field_seen_at["ams_slots"] = self._last_state_time
@@ -3233,9 +3206,7 @@ class BambuAdapter(PrinterAdapter):
     ) -> tuple[bool, dict[str, Any]]:
         """Wait for a status frame AFTER *sent_at* that carries *field_name* with a value *matches* accepts.
 
-        With *settle*, once the printer answers that it took the command the
-        wait runs on for :data:`_ANSWER_SETTLE_S` from that answer, within
-        the timeout.
+        With *settle*, the printer's answer can extend the wait, within the timeout.
         """
         want_window = _COMMAND_CONFIRM_WINDOW_S if window_s is None else window_s
         if self._confirm_window_s is not None:
@@ -5385,9 +5356,7 @@ class BambuAdapter(PrinterAdapter):
                     )
                 return PrintResult(success=False, message=said, refused_before_send=True)
 
-            # A printer whose report lists a filament unit the tray id alone
-            # does not name: one color, from a slot the report lists, named
-            # by its unit and slot as well.
+            # One color, from a slot named by its unit and slot as well.
             own_units: dict[str, Any] = {}
             #: The slots of a print in several filaments, where each slot feeds a tool of its own.
             own_tools: Any = None
@@ -5775,7 +5744,7 @@ class BambuAdapter(PrinterAdapter):
             )
 
     def _nozzle_setting_locked(self) -> tuple[float, Any]:
-        """``(when last carried, nozzle setting)``: with a tool rack the highest setting of any tool, else the report's own."""
+        """``(when last carried, nozzle setting)``; off only when every tool is off."""
         top = self._last_status.get("nozzle_target_temper")
         rack = _tool_on_the_head(self._last_status, running=False)
         if rack is None:
@@ -5886,8 +5855,7 @@ class BambuAdapter(PrinterAdapter):
     def _resume_print_impl(self) -> PrintResult:
         """Resume a previously paused print job.
 
-        Not sent while the printer reports a tool it could not pick up or put
-        back: the tool is seated by hand first, and its screen goes on from there."""
+        Refused while the printer reports a tool it could not pick up or put back."""
         with self._state_lock:
             fault = _int_or_none(self._last_status.get("print_error"))
         if (stuck := tool_fault(fault)) is not None and stuck[0] == "not_picked":
@@ -6382,7 +6350,6 @@ class BambuAdapter(PrinterAdapter):
             raw_temp = unit.get("temp", zone.get("temp"))
             if raw_temp is not None:
                 with contextlib.suppress(TypeError, ValueError):
-                    # 0 is taken as no reading.
                     temp_c = float(raw_temp) or None
             if raw_h is not None:
                 with contextlib.suppress(TypeError, ValueError):
@@ -6443,7 +6410,7 @@ class BambuAdapter(PrinterAdapter):
                         if tray_id is not None:
                             entry["tray_id"] = tray_id
                         if kind == _KIND_AMS_3P:
-                            # Each slot feeds the tool in the same place on the rack.
+                            # The tool this slot feeds.
                             hotend = hotends.get(int(slot_id))
                             entry["tool_fitted"] = hotend is not None
                             if hotend is not None:

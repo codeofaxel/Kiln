@@ -73,9 +73,7 @@ class TrendReport:
     :param printer_name: Which printer was analyzed.
     :param health_score: 0.0 (poor) to 1.0 (excellent) overall health.
     :param total_prints: Number of prints in the analysis window.
-    :param settled_prints: How many of those have a known ending.  A print
-        that ended ``unknown`` is neither a success nor a failure, so every
-        rate, trend and score here is over these.
+    :param settled_prints: How many of those have a known ending.
     :param success_rate: Overall success rate in the window.
     :param failure_rate_trend: ``"improving"``, ``"stable"``, or ``"worsening"``.
     :param avg_duration_seconds: Mean print duration.
@@ -134,8 +132,7 @@ def _split_halves(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
 
 
 def _settled(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """*records* whose ending is known.  An ``unknown`` ending says nothing
-    either way, as in :meth:`kiln.persistence.KilnDB.get_printer_stats`."""
+    """*records* whose ending is known."""
     return [r for r in records if ENDING_UNKNOWN not in (r.get("outcome"), r.get("status"))]
 
 
@@ -224,8 +221,7 @@ def _material_stats(outcomes: list[dict[str, Any]]) -> dict[str, dict[str, Any]]
 
 
 def _about_the_print(outcomes: list[dict[str, Any]], db: Any) -> list[dict[str, Any]]:
-    """*outcomes* less the bad prints made while their printer stood marked
-    as needing repair.  A store that cannot say gives them all back."""
+    """*outcomes* less those the repair record sets aside."""
     from kiln.failure_vocabulary import excused_by_repair
 
     try:
@@ -303,12 +299,11 @@ def analyze_printer_trends(
     history.reverse()
 
     # Fetch outcome records (returned newest-first; reverse to chronological)
-    # The printer's own record: a bad print made while it needed repair is part of it.
     outcomes = db.list_print_outcomes(printer_name=printer_name, limit=500, count_repair_excused=True)
     outcomes = [r for r in outcomes if r.get("created_at", 0) >= cutoff]
     outcomes.reverse()
 
-    # Use whichever dataset knows how more prints ended for rate/trend analysis
+    # The records the rates and trends are read from
     source = max(outcomes, history, key=lambda rows: (len(_settled(rows)), len(rows)))
     total = len(source)
     records = _settled(source)
@@ -333,8 +328,7 @@ def analyze_printer_trends(
     # Failure modes (from outcomes — has failure_mode)
     top_failures = _failure_mode_counts(outcomes)
 
-    # Material reliability: about the print, so a bad print the repair record
-    # sets aside is left out (kiln.failure_vocabulary.excused_by_repair).
+    # Material reliability
     mat_stats = _material_stats(_about_the_print(outcomes, db))
 
     # Health score

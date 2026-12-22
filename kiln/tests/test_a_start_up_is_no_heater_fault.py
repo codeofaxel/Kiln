@@ -1,9 +1,7 @@
 """A printer's own start-up is no heater fault.
 
-The health check is run over a start-up
-(``tests/data/bambu_five_tool_start_up_reports.json``) from different moments
-and at different paces, and never calls it a fault.  The other half holds it
-to a heater that really is one, in a start-up and out of it.
+The health check never calls a start-up a fault, and still reports a heater
+that really is one.
 """
 # ruff: noqa: F811 -- "clock" is the replay's fixture, taken by name
 
@@ -90,7 +88,7 @@ class TestInItsOwnStartUp:
         assert watch.looks(*[(220, 180)] * looks) == [OK] * (looks - 1) + [CRITICAL]
 
     def test_a_warm_up_that_was_cut_may_coast_and_no_more(self):
-        """The nozzle is switched off and still a little warmer at the next look."""
+        """A nozzle switched off part-way through a warm-up."""
         assert _Watch(starting_up=True).looks((97, 0), (105, 0), (104, 0)) == [OK] * 3
         assert _Watch(starting_up=True).looks((97, 0), (106, 0), (115, 0), (124, 0))[-1] is CRITICAL
 

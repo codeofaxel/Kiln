@@ -1,11 +1,6 @@
 """A command the printer answered, whose effect shows in a later report, is not read as a mismatch.
 
-The stand-in printer here answers and reports on a shortened clock.  Covered:
-a change that lands past the usual wait, a change that passes through a half-way report, an
-answer with no report behind it, a report since the command that shows
-another value, no answer at all, an answer that says no, an answer to some
-other command under the same number, a value the printer already holds, and
-a heater switched off.
+The stand-in printer here answers and reports on a shortened clock.
 """
 
 from __future__ import annotations
@@ -121,7 +116,7 @@ def test_an_answer_with_no_report_behind_it_says_the_reading_has_not_caught_up(r
 
 
 def test_a_report_since_the_command_that_shows_another_value_stays_a_mismatch(run, monkeypatch) -> None:
-    """The printer said it took the command, then reported a different value: that is not "not shown yet"."""
+    """A different value reported after the command is said as not confirmed."""
     monkeypatch.setattr(bambu_mod, "_ANSWER_SETTLE_S", 4.0 * SCALE)
     verdict = run("sport", (2, 100), [
         (0.06, _answer("3")),
@@ -164,7 +159,7 @@ def _heater_adapter(target: float) -> BambuAdapter:
 
 
 def test_a_heater_switched_off_waits_no_longer_than_the_usual_window(monkeypatch) -> None:
-    """The idle-heat watch switches the hotend off, then the bed: an answered hotend-off must not hold the bed-off back."""
+    """Switching one heater off does not hold back the next."""
     monkeypatch.setattr(bambu_mod, "_COMMAND_CONFIRM_WINDOW_S", USUAL_WAIT)
     adapter = _heater_adapter(60.0)
     printer = _Printer(adapter, [(0.06, {"print": {"command": "gcode_line", "result": "SUCCESS", "sequence_id": "<number>"}})])

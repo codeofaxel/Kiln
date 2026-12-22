@@ -2,9 +2,8 @@
 printer is doing.
 
 The limit is the printer's own record, never the generic floor, and a record
-this install does not hold is never asked for: these reads are polled.  The
-two reports say the sentence first, and a status reply carries the numbers so
-a reader elsewhere can say it too.
+this install does not hold is never asked for.  Both reports say the sentence,
+and a status reply carries the numbers.
 """
 
 from __future__ import annotations
@@ -107,7 +106,7 @@ def _reports() -> list[str]:
 
 class TestBothReportsSayIt:
     def test_in_the_printers_own_start_up(self, printer):
-        """The one time neither report grades a heater above its setting."""
+        """Both reports say it during the printer's own start-up."""
         printer(reported_stage={"number": 14, "plan": [2, 14]}).get_job.return_value = JobProgress(completion=0.0, current_layer=0)
         for said in _reports():
             assert HOT in " ".join(said.split()), said

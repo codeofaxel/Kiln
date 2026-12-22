@@ -10255,7 +10255,6 @@ def monitor_print(
             state_str,
             last_known=sd.get("last_known_state"),
             completion=completion,
-            # A figure that may be another tool's is no verdict on the one printing.
             tool_actual=None if sd.get("tool_temp_note") else tool_actual,
             tool_target=tool_target,
             bed_actual=bed_actual,
@@ -12238,10 +12237,9 @@ def start_print(
             ``[0]`` when AMS feeding is on and ``[]`` (external spool) when
             it is off.  Use ``-1`` for unused positions.
         timelapse: Whether the printer records its own video of this print
-            (Bambu only).  Leave unset: it records when the person said yes to
-            videos on this printer, recording costs the print nothing and the
-            printer has room, and not otherwise.  ``True`` or ``False`` when
-            the person asks.
+            (Bambu only).  Leave unset: Kiln decides, and never records
+            unless the person said yes to videos on this printer.  ``True``
+            or ``False`` when the person asks.
         bed_leveling: Run automatic bed leveling before print (Bambu only).
             Default ``True``.  Set ``False`` to skip for reprints (~2 min saved).
         flow_cali: Run flow calibration (Bambu only).  Default ``True``.

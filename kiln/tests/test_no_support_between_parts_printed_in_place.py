@@ -1,12 +1,8 @@
 """No support stands between parts that print in place apart.
 
-Read from what the slice door hands back and from the sliced file itself:
-
-* supports for such parts are asked for from the plate alone, and the answer
-  says when something is left without one;
-* a sliced file that carries support between the parts is made again with
-  none, and the answer says so;
-* one part alone keeps supports that stand on itself.
+Read from what the slice door hands back and from the sliced file itself.  The
+answer says when something is left without a support or when the slice was
+changed; one part alone keeps the supports that stand on itself.
 
 The first half runs anywhere, with a stand-in for the slicer.  The second
 slices with every slicer installed here and reads the G-code; it skips

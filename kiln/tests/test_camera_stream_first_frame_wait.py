@@ -1,9 +1,7 @@
-"""A camera stream that takes a few seconds to hand over its first frame still gives a picture.
+"""A camera stream that is slow to hand over its first frame still gives a picture.
 
-The stand-in for the program that cuts the picture gives up when it is
-allowed less time than the stream needs, as the real one does.  Covered: a
-Bambu printer whose report names a stream camera, and a camera a person
-registered by its stream address.
+Covered with a stand-in stream: a printer's own stream camera, and a camera a
+person registered by its stream address.
 """
 
 from __future__ import annotations
@@ -18,7 +16,7 @@ from kiln.printers.bambu import BambuAdapter
 from kiln.printers.base import ExternalCamera, PrinterError, fetch_external_snapshot
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 300 + b"\xff\xd9"
-#: Seconds a stream camera on a home network can need before its first frame.
+#: Seconds the stand-in stream takes before its first frame.
 FIRST_FRAME_SECONDS = 5.6
 
 

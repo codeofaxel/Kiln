@@ -24,7 +24,7 @@ from kiln.printers.bambu import BambuAdapter
 from kiln.printers.base import PrinterState, PrinterStatus
 
 _REPORT = json.loads((Path(__file__).parent / "data" / "bambu_tool_rack_idle_report.json").read_text())
-#: A made-up serial with the P3C's prefix.
+#: A made-up serial.
 _SERIAL = "33100A000000001"
 
 
@@ -83,7 +83,7 @@ class TestChamberTemperature:
         assert state.chamber_temp_actual is None and "chamber" in state.chamber_note.lower()
 
     def test_an_older_report_with_no_record_at_hand_shows_none_as_before(self, sensor):
-        """With no record for the model, a report carrying the older field gives no chamber reading."""
+        """With no record for the model, no chamber reading is given."""
         sensor(None)
         report = _report()
         report["chamber_temper"] = 5
@@ -185,14 +185,14 @@ class TestToolInUse:
         assert state.reported_nozzle_temp_target is None
 
     def test_a_packed_word_on_two_extruders_is_unpacked_setting_high(self):
-        """14418062 reads as a setting of 220 and a reading of 142."""
+        """The setting and the reading are both read."""
         report = _two_extruders(_report(), [_packed(31), 14418062], 2 | (1 << 4))
         state = _state(report)
         assert (state.tool_temp_actual, state.tool_temp_target) == (142, 220)
 
 
 class TestTheWatchesStillSeeTheOverallFigure:
-    """Where the tool in use reads cold and the printer's overall figure shows a heater on, the idle-heat watch and the print watch still see it."""
+    """A heater the report shows on is seen by the idle-heat watch and the print watch."""
 
     def _state(self) -> PrinterState:
         report = _two_extruders(_report(), [_packed(31, 0), _packed(32, 0)], 2)
@@ -255,7 +255,7 @@ class TestAmsClimate:
 
 
 class TestReportedStage:
-    #: A plan of steps and the step in hand, as a printer sends them at the start of a job.
+    #: A plan of steps.
     PLAN = [13, 29, 2, 74, 72, 4, 8, 14, 3, 82, 39, 1, 51]
 
     def test_the_step_and_the_plan_the_printer_sent_are_carried_as_numbers(self):
@@ -284,7 +284,7 @@ class TestReportedStage:
         assert "tool_temp_note" in server._LITE_PRINTER_KEYS
 
 
-#: The report's storage-stick flag: none, and inserted.
+#: Reports with no storage stick, and with one in.
 _NO_STICK, _STICK_IN = "0", format(1 << 12, "X")
 
 

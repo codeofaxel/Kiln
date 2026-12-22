@@ -793,8 +793,7 @@ class TestTheSliceNamesTheMeshItStaged:
 
 
 class TestASlicerStopIsSaidInPlainWords:
-    """A slicer's own error text once went into the person's sentence ("It
-    said: libc++abi: terminating due to uncaught exception of type ...")."""
+    """A slicer's own crash text stays out of the person's sentence and is kept as detail."""
 
     CRASH = (
         "libc++abi: terminating due to uncaught exception of type Slic3r::ConfigurationError: "

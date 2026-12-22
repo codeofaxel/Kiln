@@ -1,9 +1,7 @@
 """A Klipper printer's own status report, as it may leave this computer.
 
-Fed by Moonraker's own replies, recorded from a Klipper printer at rest and
-through a short print, with the printer's own names swapped for planted ones
-that must never leave.  The adapter reads them through its real request path
-from a stand-in that answers as Moonraker did.
+The replies hold planted names that must never leave, and are read through
+the adapter's real request path.
 """
 
 from __future__ import annotations
@@ -54,8 +52,7 @@ class _Answer:
 
 
 class _Moonraker:
-    """Answers as the recorded Moonraker did: an object query gets the asked
-    objects, and only the asked fields of each."""
+    """A stand-in for Moonraker."""
 
     def __init__(self, moment: str = "printing", replies: dict | None = None):
         self.replies = copy.deepcopy(replies or REPLIES)
@@ -213,8 +210,7 @@ def test_the_body_passes_the_courier_with_the_firmware_the_printer_states():
 
 
 def test_a_klipper_installed_without_its_tags_sends_its_readings_but_no_version():
-    """Such a Klipper names its build by a bare commit (as recorded): a run of
-    letters and digits that names no release, so it is not sent."""
+    """A version line that names no release is not sent."""
     adapter = _adapter()
     _read_as_kiln_does(adapter)
     stated = REPLIES["/printer/info"]["result"]["software_version"]
@@ -233,9 +229,8 @@ def test_a_version_line_of_another_shape_goes():
 
 
 def test_only_a_tagged_build_leaves_as_the_version():
-    """A version line the general cleaning alone would let through, such as a
-    bare commit, a word added to a release, or numbers that only look like
-    one, goes whole: from the report's version and from its firmware."""
+    """Any other version line is dropped whole, from the report's version and
+    from its firmware."""
     for line in ("v0.13.0-708-g7046bd0", "v0.12.0", "0.12.0", "v0.12.0-45-gabcdef1-dirty", "v0.12.0-dirty"):
         adapter = _adapter(replies=_stating(line))
         _read_as_kiln_does(adapter)
@@ -287,7 +282,7 @@ def _left(tree, path) -> bool:
 
 @pytest.mark.parametrize("moment", ["at_rest", "printing"])
 def test_every_number_klipper_was_recorded_giving_leaves_whole(moment):
-    """Every field's range takes in every reading the printer was recorded giving."""
+    """An ordinary reading is never dropped."""
     adapter = _adapter(moment)
     _read_as_kiln_does(adapter)
     _everything_asked(adapter)
@@ -351,9 +346,8 @@ def test_a_number_its_field_could_never_read_goes():
 
 
 def test_how_far_a_print_is_and_how_long_it_has_run_never_leave():
-    """They say nothing about the machine or its model, only about the
-    person's day, so they stay on this computer, read or pushed: not kept for
-    the report, not handed over, not sent.  The print's state words still go."""
+    """They stay on this computer, read or pushed: not kept for the report,
+    not handed over, not sent."""
     recorded = REPLIES["printing"]
     assert recorded["print_stats"]["print_duration"] and recorded["print_stats"]["info"]["total_layer"]
     assert recorded["virtual_sdcard"]["progress"] and recorded["display_status"]["progress"]
@@ -380,10 +374,8 @@ def test_how_far_a_print_is_and_how_long_it_has_run_never_leave():
 
 
 def test_what_the_owner_set_the_printer_to_never_leaves():
-    """The limits, travel, nozzle size and tuning an owner types into Klipper
-    are close to unique for a printer someone built, so they stay on this
-    computer, read or pushed: not kept for the report, not handed over, not
-    sent.  The heads' and the bed's own readings still go."""
+    """What an owner configured stays on this computer, read or pushed: not
+    kept for the report, not handed over, not sent."""
     configured = {
         "printer": {"kinematics": "corexy", "max_velocity": 417.0, "max_accel": 7431.0, "max_z_velocity": 13.0,
                     "max_z_accel": 351.0, "square_corner_velocity": 6.5},
@@ -511,9 +503,7 @@ def test_the_printers_own_values_are_handed_to_the_cleaner_and_never_sent():
 
 
 def test_the_key_and_the_address_written_as_numbers_in_kept_fields_never_leave():
-    """The key, written as a number, fits a fan's turns a minute, so only the
-    check against this printer's own values stops it; written in hexadecimal,
-    and the address as one number, fit no field at all."""
+    """Pinned by the numbers below."""
     key = "17319"
     address_as_number = int.from_bytes(bytes(int(p) for p in ADDRESS.split(".")), "big")
     replies = copy.deepcopy(REPLIES)
@@ -620,8 +610,7 @@ def _creality(monkeypatch, replies: dict, *, host: str = ADDRESS) -> CrealityAda
 
 
 def _with_a_makers_own_objects() -> dict:
-    """The recorded replies with objects of a maker's own beside Klipper's:
-    a filament box with its slots' colors and tags, a fault list, a sensor."""
+    """The replies with objects of a maker's own beside Klipper's."""
     replies = copy.deepcopy(REPLIES)
     status = replies["printing"]
     status["box"] = {"T1A": {"color": "FF0000", "rfid": "0A1B2C3D", "material": "PLA"}, "state": "loading"}
@@ -656,9 +645,7 @@ def test_a_creality_printers_report_goes_as_the_creality_printer_once(monkeypatc
 
 
 def test_a_creality_printer_set_up_by_its_network_name_never_sends_that_name_in_any_writing(monkeypatch):
-    """Set up by its network name, the printer's Moonraker answers at an
-    address; the name it was set up by is this printer's own too, and the
-    digits in it never leave, even as a number in a field the list keeps."""
+    """The network name never leaves, not even as a number."""
     name = "k2plus-552091.local"
     replies = copy.deepcopy(REPLIES)
     replies["printing"]["fan"]["rpm"] = 5520.91
@@ -668,7 +655,6 @@ def test_a_creality_printer_set_up_by_its_network_name_never_sends_that_name_in_
     _everything_asked(adapter._backend)
     handed = adapter.status_report()
     assert name in handed["own"] and name not in adapter._backend.status_report()["own"]
-    # The list alone keeps it: a fan can turn that fast.
     assert handed["reports"][0]["status"]["fan"]["rpm"] == 5520.91
     _code, body = report._body_for(adapter)
     assert "552091" not in _text(body).replace(".", "") and "k2plus" not in _text(body)

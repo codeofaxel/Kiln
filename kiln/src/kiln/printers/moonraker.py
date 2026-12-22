@@ -320,11 +320,10 @@ def _merge_status_into(cache: dict[str, Any], status: dict[str, Any]) -> None:
 # The daily status report: what of Klipper's own replies may leave
 # ---------------------------------------------------------------------------
 
-#: The numbers a status report keeps, each kind between its two numbers: what
-#: such a reading can be on a printer, with room to spare.  A number outside
-#: its kind's range goes, whatever it is.
+#: The numbers a status report keeps, by kind.  A number outside its kind's
+#: range is dropped.
 _REPORT_RANGES: dict[str, tuple[float, float]] = {
-    # Degrees, read or set: from 50 below zero to 600.
+    # Degrees, read or set.
     "degrees": (-50.0, 600.0),
     # A share of the whole: a heater's power, a fan's speed.
     "fraction": (0.0, 1.0),
@@ -341,8 +340,7 @@ _REPORT_SHAPES: dict[str, Any] = {
     "idle_state": frozenset({"idle", "printing", "ready"}),
     "axes": re.compile(r"x?y?z?"),
     "head": re.compile(r"extruder\d{0,2}"),
-    # A release (``v0.13.0``) or a build counted from one with its commit (``v0.13.0-708-g7046bd0``):
-    # first number one digit, the others one or two.  A bare commit is not sent.
+    # A version that names a release; any other is not sent.
     "version": re.compile(r"v?\d(?:\.\d{1,2}){1,3}(?:-\d{1,6}-g[0-9a-f]{7,40})?(?:-dirty)?"),
 }
 _HEATER: dict[str, Any] = {"temperature": "degrees", "target": "degrees", "power": "fraction"}
@@ -1137,9 +1135,9 @@ class MoonrakerAdapter(PrinterAdapter):
     def status_report(self) -> dict[str, Any] | None:
         """What this printer last said about itself, readings and states only (:data:`_REPORT_OBJECTS`).
 
-        Asks the printer nothing; ``None`` until it has answered with its info and its state.  Klipper names
-        no serial, so its address stands in: it never leaves, only a one-way code of it is used, here.  ``own``
-        lists the values that must never leave in any writing: the report is checked against it, and it is never sent.
+        Asks the printer nothing; ``None`` until it has answered with its info and its state.  The printer's
+        address never leaves in a form that can be read back.  ``own`` lists the values that must never leave
+        in any writing: the report is checked against it, and it is never sent.
         """
         monitor = getattr(self, "_ws_monitor", None)
         pushed = monitor.get_cached_state() if monitor is not None else None

@@ -1,7 +1,7 @@
 """What a report of a print says about its material, its cost and its time.
 
-Two prints as their printer reported them, second by second: a sign in five
-colors (:data:`FIVE_COLORS`) and a tag in one (:data:`ONE_COLOR`).  Each goes
+Two prints: a sign in five colors (:data:`FIVE_COLORS`) and a tag in one
+(:data:`ONE_COLOR`).  Each goes
 through the real adapter, the real start and the registered tools; only the
 wire to the printer is replaced.
 
@@ -34,7 +34,7 @@ from kiln.printers.bambu import BambuAdapter
 from kiln.printers.base import PrinterError, PrintResult
 
 #: ``(second since the start, state, percent, minutes left, layer)`` of 24
-#: layers.  The door was opened at 727 s; the countdown goes up once, at 2921.
+#: layers, including a pause.
 FIVE_COLORS = (
     (0, "PREPARE", 0, 0, 20), (3, "RUNNING", 0, 0, 0), (4, "RUNNING", 0, 63, 0), (727, "PAUSE", 0, 63, 0),
     (735, "RUNNING", 0, 63, 0), (1036, "RUNNING", 10, 56, 0), (1054, "RUNNING", 11, 56, 1),
@@ -66,7 +66,7 @@ TAG_LINES = """\
 ; filament_type = PLA
 ; kiln_filament_weight = general
 """
-#: Where this kind of printer says every print of a package is.
+#: The file path in these reports.
 PLATE = "/data/Metadata/plate_1.gcode"
 SIGN_GRAMS = "white 0.2 g, black 0.8 g, orange 23.4 g, red 0.2 g, gray 0.2 g"
 WHOLE_SIGN = f"24.8 g for the whole print (PLA, estimated, purge included): {SIGN_GRAMS}"
@@ -774,8 +774,7 @@ class TestAPrinterThatStatesWhatItsFileTakes:
 
 
 class TestTheProgressLine:
-    """The printer's own counter is said as complete only while it follows
-    the layers; when it does not, the layer leads."""
+    """What the progress line of a report says."""
 
     def test_a_counter_well_ahead_of_the_layers(self, printer, clock, tmp_path) -> None:
         _started(printer, tmp_path)

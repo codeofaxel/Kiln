@@ -1,11 +1,5 @@
 """A print file in several filaments is shown in the filament each part prints from.
 
-A slicer that writes a print file (Bambu Studio, OrcaSlicer: a
-``.gcode.3mf``) carries the model inside it with no color of its own: each
-part's filament slot is in the file's object settings and each slot's color
-in its saved settings.  The stage shows each part in the color of the
-filament that prints it.
-
 Pinned here, through the real door and the panel's own fetch:
 
 * each part of a print file in several filaments arrives in its filament's
@@ -48,10 +42,8 @@ def _box(lo: float) -> tuple[str, str]:
 
 
 def _print_file(path: Path, slots: list[int], colors: list[str], *, plate: bool = True) -> str:
-    """A print file the way Bambu Studio writes one: an assembly placing one
-    part per entry of *slots* from a model part of its own, each part's slot
-    in the object settings, the slot colors in the saved settings, and the
-    plate's G-code beside them (left out with *plate* False: a project)."""
+    """A print file in several filaments, one part per entry of *slots*; a
+    project rather than a print file with *plate* False."""
     objects = "".join(
         f'<object id="{i + 1}" type="model"><mesh><vertices>{v}</vertices><triangles>{t}</triangles></mesh></object>'
         for i, (v, t) in enumerate(_box(x) for x in _PART_X[: len(slots)])

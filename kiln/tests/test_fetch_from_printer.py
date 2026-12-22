@@ -251,8 +251,8 @@ class TestLookPickAndCopy:
         assert all(SENTINEL not in raw for raw in bench.door.raw), "a copied file's contents left the computer"
 
     def test_the_reason_given_goes_up_without_an_address_or_password_and_the_note_says_it_went(self, bench):
-        """The reason given went to Kiln's servers word for word while the
-        reply said the servers saw only file names and sizes."""
+        """The reason given reaches Kiln's servers with any address or password
+        taken out, and the reply says so."""
         _printer(bench, x_txt=b"first", y_bin=SENTINEL, n_txt=b"7\n")
         _look_and_pick(bench, look=[{"id": 0, "op": "list", "where": {"path": "/a"}}], fetch=[{"from": 0, "entry": 1}])
         answer = _fetch(purpose="support ticket for my Voron at 192.168.1.50, password: hunter22, in /Users/jane/prints")
@@ -759,8 +759,7 @@ class TestSeveralPrinters:
         assert second["success"] is True and Path(second["files"][0]["path"]).read_bytes() == b"from b"
 
     def test_a_plan_wall_for_several_printers_is_said_once_and_no_other_printer_is_asked(self, bench):
-        """A free account asking for two printers got the plan wall twice,
-        once per printer."""
+        """A free account asking for two printers sees the plan wall once."""
         _printer(bench, "a", x_txt=b"from a")
         _printer(bench, "b", x_txt=b"from b")
         wall = urllib.error.HTTPError("https://api.kiln3d.com/x", 402, "Payment Required", {}, None)

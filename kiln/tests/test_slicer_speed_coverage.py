@@ -1199,20 +1199,15 @@ class TestEverySlicerPrintsTheFirstLayerAtItsSpeed:
 #: The height of the tag's flat top, and of the blocks standing on it.
 _TAG_TOP_MM = 2.0
 _BLOCK_TOP_MM = 3.2
-#: The longest move that may cross a finished top at the height it was laid:
-#: a hop between two lines, shorter than any move a slicer retracts for.
+#: The longest move that may cross a finished top at the height it was laid.
 _LONGEST_CROSSING_MM = 2.5
-#: A move this long always leaves the line it was on.
+#: A move this long counts as a long one.
 _LONG_MOVE_MM = 5.0
 _CELL_MM = 0.4
 
 
 def _write_tag_and_block(path: Path) -> str:
-    """A flat tag with a block standing at each end, and a block beside it.
-
-    The tag's top is finished layers before the blocks are, so every move
-    between the blocks crosses it.
-    """
+    """A flat tag with a block standing at each end, and a block beside it."""
     return _write_stl(
         path,
         _box(0, 0, 50, 30, _TAG_TOP_MM)
@@ -1388,8 +1383,7 @@ def _over_a_top(*travel: tuple[tuple[float, float, float], tuple[float, float, f
 
 
 class TestACrossingIsJudgedAtItsHeight:
-    """A travel over a finished top is judged by the nozzle's height at each
-    point it passes, not by the lowest end of the move."""
+    """What counts as a drag across a finished top."""
 
     def test_a_flat_drag_across_the_top_is_counted(self) -> None:
         top = _TAG_TOP_MM

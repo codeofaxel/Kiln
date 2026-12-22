@@ -41,11 +41,10 @@ def observation_key(adapter: Any) -> str:
 
 _DEFAULT_STALL_MINUTES: float = 15.0
 
-#: How long one step of the printer's own start-up may hold everything else
-#: still before the wait counts as a stall.
+#: The time, in seconds, one start-up step is given.
 STARTUP_STEP_SECONDS: float = 30 * 60.0
 
-#: How far a heater has to have closed on its target to count as warming.
+#: The change, in degrees, used by :func:`_warming`.
 _WARMING_DEGREES: float = 5.0
 
 _ENV_STALL_MINUTES = "KILN_STALL_WARN_MINUTES"
@@ -72,20 +71,18 @@ def stall_threshold_seconds() -> float:
 _SHOULD_BE_MOVING: frozenset[str] = frozenset({"printing"})
 
 
-#: How long a print's counters have to stand still before a moving picture
-#: beside them is worth a look.
+#: The wait, in seconds, used by the camera check on a running print.
 COUNTERS_STILL_SECONDS: float = 5 * 60.0
 
-#: The states a watcher with a clock of its own judges.  The last two are a
-#: printer that says nothing new: frozen progress there is still frozen.
+#: The states a watcher with a clock of its own judges.
 _WATCHED: frozenset[str] = frozenset({"printing", "busy", "stale", "unknown"})
 _SAYS_NOTHING_NEW: frozenset[str] = frozenset({"stale", "unknown"})
 
-# Why a verdict restarts the clock although neither layer nor percent moved.
+# Reasons a verdict carries.
 STEP_CHANGED = "step changed"
 WARMING = "heater on its way"
 ETA_FELL = "eta still moving"
-#: The clock runs on, inside the time one start-up step is given.
+#: The printer is in its own start-up.
 STARTING_UP = "in its own start-up"
 _WORK_REASONS: frozenset[str] = frozenset({STEP_CHANGED, WARMING, ETA_FELL})
 _NEW_QUESTION: frozenset[str] = frozenset({"job changed", "state changed"})
@@ -162,8 +159,7 @@ class MotionVerdict:
 
     @property
     def working(self) -> bool:
-        """The printer showed work since the last look: a layer, a percent,
-        one of its own steps, its countdown, or a heater on its way."""
+        """The printer showed work since the last look."""
         return self.motion is Motion.MOVING or self.reason in _WORK_REASONS
 
     @property
@@ -264,8 +260,7 @@ def _degrees(value: Any) -> float | None:
     return float(value)
 
 
-#: Each heater's reading and setting on a state, the printer's overall
-#: nozzle figure first where it is kept apart from the tool in use.
+#: Each heater's reading and setting on a state.
 _HEATER_FIELDS: tuple[tuple[str, str], ...] = (
     ("reported_nozzle_temp_actual", "reported_nozzle_temp_target"),
     ("tool_temp_actual", "tool_temp_target"),
@@ -325,7 +320,7 @@ def sample_from(state: Any, job: Any, *, now: float | None = None) -> ProgressSa
 
 
 def _warming(anchor: ProgressSample, current: ProgressSample) -> bool:
-    """Has a heater that is switched on closed on its target since *anchor*?"""
+    """Is a heater on its way since *anchor*?"""
     for (before, _), (actual, target) in zip(anchor.heaters, current.heaters, strict=False):
         if before is None or actual is None or not target or target <= 0:
             continue
@@ -345,7 +340,6 @@ def _work_shown(anchor: ProgressSample, current: ProgressSample) -> str | None:
         and anchor.remaining_minutes is not None
         and current.remaining_minutes < anchor.remaining_minutes
     ):
-        # Only a countdown that falls counts as work shown.
         return ETA_FELL
     return None
 

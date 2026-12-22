@@ -293,8 +293,7 @@ def test_a_file_that_claims_a_design_is_credited_with_none(home):
 
 
 def test_a_claim_the_slicer_carried_in_is_replaced_by_kilns_own_answer(home):
-    """A model file can hold G-code of its author's, which the slicer copies
-    into the file it writes."""
+    """Only Kiln's own answer stands in the file."""
     _saved(home, _cube_stl(home / "box.stl", 12.0))
     loose = _cube_stl(home / "loose.stl", 9.0)
     body = GCODE.replace("M83\n", FORGED + ";kiln_design=ring-box (version 9)\nM83\n", 1)
@@ -351,7 +350,7 @@ def test_the_lines_change_no_byte_below_them(home):
     assert not list(Path(out).parent.glob("*.stamping"))
 
 
-# The shape a Bambu slicer writes: a header, its settings, then the print.
+# A file with a header block.
 BLOCKS = """\
 ; HEADER_BLOCK_START
 ; BambuStudio 02.00.00.00
@@ -554,7 +553,7 @@ def test_a_real_slice_carries_the_lines_and_moves_nothing(home, monkeypatch, sli
 
     if SLICERS[slicer] is None:
         pytest.skip(f"{slicer} not installed")
-    # A size whose file is read as a binary STL.
+    # A cube for the installed slicer to read.
     model = _cube_stl(home / "cube.stl", 12.3)
     _saved(home, model)
     with monkeypatch.context() as off:

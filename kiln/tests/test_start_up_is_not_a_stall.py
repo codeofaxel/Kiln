@@ -1,11 +1,8 @@
 """A printer working through its own start-up is not a stalled print.
 
-The replay is the start of a five-tool print, at 0% and layer 0 while the
-printer states the step it is on
-(``tests/data/bambu_five_tool_start_up_reports.json``).  Every check that can
-call a print stalled is run over it: the background watch, the status
-warning, the print watchdog and the health session.  The other half holds
-them to a print that really has stopped, which each still catches.
+Every check that can call a print stalled is run over a start-up and over a
+print that really has stopped: the background watch, the status warning, the
+print watchdog and the health session.
 """
 
 from __future__ import annotations
@@ -31,7 +28,7 @@ DATA = Path(__file__).parent / "data"
 REPORTS: list[list[Any]] = json.loads((DATA / "bambu_five_tool_start_up_reports.json").read_text())
 SRC = Path(kiln.server.__file__).parent
 MINUTE = 60.0
-#: One step of a start-up is given half an hour.
+#: The longest one step of a start-up may take.
 STEP_LIMIT = 30 * MINUTE
 #: Where the print reaches its first layer.
 FIRST_LAYER_AT = next(at for at, seen in REPORTS if seen.get("layer_num") == 1)
@@ -184,7 +181,7 @@ class TestAPrintThatReallyStopped:
     """Each of these still ends the watch as stalled, and says so."""
 
     def test_stuck_in_one_start_up_step(self, clock):
-        """The printer never leaves its tool line-up: caught when that step has had its half hour."""
+        """The printer never leaves one step of its start-up."""
         lineup = next(at for at, seen in REPORTS if seen.get("stg_cur") == 39)
         stuck = [e for e in _without_the_door(REPORTS) if e[0] <= lineup]
         result = _watch(_replaying(clock, stuck), clock, timeout=4 * 3600)
@@ -216,7 +213,7 @@ class TestAPrintThatReallyStopped:
         assert verdict is not None and verdict.stalled
 
     def test_an_estimate_that_only_grows_is_not_a_countdown(self, clock):
-        """Time left worked out from time gone rises for as long as a print is stuck."""
+        """The print is still called stalled."""
         printer = _Printer(clock, job=lambda t: {
             "completion": 40.0, "current_layer": 12, "print_time_left_seconds": int(3600 + t * 1.5),
         })
@@ -275,7 +272,7 @@ class TestAPrintThatReallyStopped:
 
 class TestPrintersThatStateNoStep:
     def test_a_warming_bed_is_work_and_a_warm_one_is_not(self, clock):
-        """25 to 100 degrees in fifteen minutes at 0%, then nothing."""
+        """The bed warms, then nothing happens."""
         printer = _Printer(clock, state=lambda t: {
             "bed_temp_target": 100.0, "bed_temp_actual": min(100.0, 25.0 + t / 12),
         })
@@ -290,8 +287,7 @@ class TestPrintersThatStateNoStep:
         assert _watch(printer, clock)["stall_duration_seconds"] <= 630
 
     def test_a_print_clock_that_has_not_begun_is_not_lagging(self, clock, monkeypatch):
-        """A printer that starts its print clock at the first extrusion shows
-        zero all through its warm-up."""
+        """A clock at zero is not called stale; one that stuck is."""
         from kiln import server
 
         elapsed = {"seconds": 0}
@@ -310,8 +306,7 @@ class TestPrintersThatStateNoStep:
 
 
 class TestTheMovingPictureFlag:
-    """A picture that changes is every healthy print; only counters that stand
-    still far longer than a healthy print's make it worth a look."""
+    """A healthy print is never flagged; one that stopped is."""
 
     def _pictures(self, clock, job, **kw):
         printer = _Printer(clock, job=job)

@@ -6,28 +6,14 @@ camera report, a watch, a wait, a status read.  Three lines, always there,
 each saying a figure Kiln knows or :data:`NOT_KNOWN`:
 
 * ``Material``: the grams the whole print takes while it prints, and what it
-  used once the printer says it finished.  A print that stopped short, or
-  that did not use what its file takes, is never given the whole print's
-  grams as used: it gets an estimate from where the printer said it stopped,
-  said to be one, or :data:`NOT_KNOWN`.  No figure comes from a time.
-* ``Cost``: the same grams at the material's price, with the electricity for
-  the print's own length when that is known.
-* ``Time elapsed``: the printer's own figure, else the time since Kiln
-  recorded the start of this very print.  Once the print has ended, how long
-  it took.
+  used once the printer says it finished.  A print that stopped short is
+  never given the whole print's grams as used: it gets an estimate, said to
+  be one, or :data:`NOT_KNOWN`.
+* ``Cost``: the same grams at the material's price, with the electricity when
+  that is known.
+* ``Time elapsed``: how long the print has been going, or took.
 
-Where the grams come from, the first that has them: the print's own record
-(:mod:`kiln.material_used`), the sliced file it was started from on this
-computer, what the printer states its file takes
-(:meth:`kiln.printers.base.PrinterAdapter.stated_filament`).
-
-"This very print" is the last print Kiln started on this machine
-(:meth:`kiln.persistence.KilnDB.newest_print`), when the printer names its
-file and nothing on its record disagrees with the printer: a print that is
-running has not ended, and one that ended did so the way, and at the layer,
-the printer shows.  A printer that names no file is asked what its file takes
-before any record is read, and a record is this print's only when it began
-when the printer says its print did.
+A record that is not of the print the printer shows is never used.
 
 A person's prints on their own computer: on Kiln's shared servers no record
 and no file is read.  Nothing here raises into a report, and nothing here
@@ -65,25 +51,22 @@ USD_PER_KWH = 0.12
 
 #: The largest G-code file read whole for a weight its slicer did not state.
 _COUNT_MOVES_BYTES = 4 * 1024 * 1024
-#: How far apart two readings of one file's grams may be: a share, and grams.
+#: Tolerance for one file's grams: a share, and grams.
 _SAME_GRAMS = (0.02, 0.2)
-#: How far a print's record and the copy kept of its file may be apart in
-#: when the print started, in seconds.
+#: Tolerance for one print's start, in seconds.
 _SAME_START_S = 120.0
 #: Materials as slicers write them: one short word, or several joined by ``+``.
 _MATERIAL_WORDS = re.compile(r"[A-Za-z0-9.\-]{1,14}\+?(?: \+ [A-Za-z0-9.\-]{1,14}\+?){0,15}")
 
 
-#: How far apart, in points, the printer's own progress counter and its
-#: share of layers printed may be before a report says the counter alone.
+#: Read by :func:`progress_words`, in points.
 _COUNTER_OFF_THE_LAYERS = 20.0
 
 
 def progress_words(completion: Any, current_layer: Any = None, total_layers: Any = None) -> str:
-    """The printer's progress as a report says it: ``56% complete``; or,
-    when its counter and its layers disagree by more than
-    :data:`_COUNTER_OFF_THE_LAYERS` points, ``layer 7 of 45, and the
-    printer's own counter reads 56%``; or ``progress not known``."""
+    """The printer's progress as a report says it: ``56% complete``,
+    ``layer 7 of 45, and the printer's own counter reads 56%``, or
+    ``progress not known``."""
     if isinstance(completion, bool) or not isinstance(completion, (int, float)) or not 0 <= completion <= 100:
         return "progress not known"
     pct = float(completion)
@@ -500,7 +483,6 @@ def _is_of(row: Any, reading: _Reading) -> bool:
         return False
     if reading.printing:
         return True
-    # A person's word is about the part, not about how the printer stopped.
     from kiln.printers.base import JobResult
 
     ended = None if row.get("determined_by") == "user_reported" else _ended_as(row)
@@ -525,7 +507,6 @@ def _record_of(adapter: Any, reading: _Reading) -> dict[str, Any] | None:
 
         machine = stable_machine_fingerprint(adapter)
         row = get_db().newest_print(outcome_printer_names(adapter), machine)
-        # A row written only once a print had ended says nothing of its start.
         if row and (row.get("outcome") == "pending" or reasons_of(row) is not None) and _is_of(row, reading):
             return row
         start = active_twin(outcome_printer_name(adapter))
@@ -607,8 +588,7 @@ def _reasons(row: dict[str, Any] | None) -> set[Any]:
 
 
 def _left(job_block: dict[str, Any]) -> str:
-    """The printer's own countdown, in words.  A zero is its last minute once
-    the print is on its way, and no countdown yet before that."""
+    """The printer's own countdown, in words."""
     left = job_block.get("print_time_left_seconds")
     if left == 0:
         return "under a minute" if job_block.get("completion") else NOT_KNOWN
@@ -622,11 +602,8 @@ def _going_for(job_block: dict[str, Any], row: dict[str, Any] | None) -> int | N
 
 
 def _took(adapter: Any, job_block: dict[str, Any], row: dict[str, Any] | None) -> int | None:
-    """How long the print that ended took, in seconds: the printer's own
-    figure, else the length Kiln timed, else from its start to the ending
-    Kiln saw.  ``None`` when Kiln found the ending out later."""
+    """How long the print that ended took, in seconds; ``None`` when not known."""
     own = _own_seconds(job_block)
-    # A figure that is this computer's stopwatch goes on past an ending.
     if own is not None and getattr(adapter, "_DURATION_SEMANTICS", None) != "stopwatch":
         return own
     if not row:
@@ -641,8 +618,7 @@ def _took(adapter: Any, job_block: dict[str, Any], row: dict[str, Any] | None) -
 
 def _reached(job_block: dict[str, Any], row: dict[str, Any] | None) -> tuple[float | None, str | None]:
     """Where a print stopped: the share of it printed (``None`` when not
-    known, ``0`` when no layer was) and the words for it.  Layers when the
-    printer counts them, else its percent."""
+    known, ``0`` when no layer was) and the words for it."""
     row = row or {}
     layer, layers = job_block.get("current_layer"), _positive(job_block.get("total_layers"))
     if not isinstance(layer, int):
@@ -650,7 +626,6 @@ def _reached(job_block: dict[str, Any], row: dict[str, Any] | None) -> tuple[flo
     if isinstance(layer, int) and layers is not None and 0 <= layer <= layers:
         if layer == 0:
             return 0.0, "before its first layer"
-        # On average it stopped halfway through the layer it was on.
         return (layer - 0.5) / layers, f"on layer {layer} of {int(layers)}"
     percent = job_block.get("completion")
     if percent is None and row.get("progress_at_end") is not None:
@@ -827,7 +802,6 @@ def _report(adapter: Any, reading: _Reading, material: str | None) -> PrintRepor
         none = "none, nothing is printing"
         return PrintReport(elapsed=none, remaining="none", material=none, cost="none", nothing_printing=True)
 
-    # A printer that names no print is asked first: the record could be of another one.
     whole = None if reading.names else _from_printer(adapter, job, material)
     row = _record_of(adapter, reading)
     material = (row or {}).get("material_type") or material
