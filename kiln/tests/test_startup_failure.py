@@ -687,8 +687,9 @@ class TestSafeModeAnswersInTheClient:
         result = asyncio.run(server.call_tool("kiln_health", {}))
         text = _tool_text(result)
 
-        assert '"kiln_running": false' in text
-        assert '"safe_mode": true' in text
+        said = json.loads(text)
+        assert said["kiln_running"] is False
+        assert said["safe_mode"] is True
 
     def test_the_instructions_carry_the_diagnosis(self, kiln_home, startup_error):
         """The agent is told before it calls anything.
