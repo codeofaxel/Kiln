@@ -1534,6 +1534,11 @@ _KIND_OF_VOLUME = {
 #: The kinds that hold no settings of their own: they cut, or say where
 #: supports go.
 _MARKS = frozenset({"negative_part", "support_blocker", "support_enforcer"})
+#: The most parts a project is read as, every copy of an object counted, and
+#: how much of a name is kept: a small file can state far more of either than
+#: any plate holds.
+_MAX_PARTS_READ = 10_000
+_NAME_CHARS = 200
 
 
 def _prusa_runs(config: Any) -> dict[int, list[tuple[int | None, int | None, str | None, int, str]]]:
@@ -1555,7 +1560,7 @@ def _prusa_runs(config: Any) -> dict[int, list[tuple[int | None, int | None, str
                     own.get("volume_type") or ("ParameterModifier" if own.get("modifier") == "1" else "ModelPart")
                 ),
                 _int_value(own.get("extruder")) or _int_value(whole.get("extruder")) or 1,
-                own.get("name") or whole.get("name") or "",
+                (own.get("name") or whole.get("name") or "")[:_NAME_CHARS],
             ))
     return runs
 
@@ -1647,7 +1652,7 @@ def _plate_build_objects(
 
     placement_budget = tp._MAX_RETAINED_ELEMENTS
     entry_budget = tp._MAX_KEPT_MESH_ENTRIES
-    placements = entries = 0
+    placements = entries = parts = 0
     items: list[tuple[Any, list[_CopyVolume]]] = []
     prints = [
         item.get("printable") != "0"
@@ -1664,7 +1669,7 @@ def _plate_build_objects(
             )
             return None
         if not placed.ancestry:
-            items.append((replace(placed, name=placed.name or named.get(placed.object_id)), []))
+            items.append((replace(placed, name=(placed.name or named.get(placed.object_id) or "")[:_NAME_CHARS]), []))
         info = archive.mesh(placed)
         if info is None or not items:
             continue
@@ -1703,10 +1708,14 @@ def _plate_build_objects(
             ),
             # A mirror turns every triangle inside out.
             flip=determinant < 0,
-            name=placed.name or "",
+            name=(placed.name or "")[:_NAME_CHARS],
             kind=subtype,
         ))
         if runs.get(placed.object_id):
+            parts += len(runs[placed.object_id])
+            if parts > _MAX_PARTS_READ:
+                logger.info("Plate rewrite refused: more than %d parts", _MAX_PARTS_READ)
+                return None
             cut = _cut_into_volumes(items[-1][1].pop(), runs[placed.object_id])
             if cut is None:
                 return None

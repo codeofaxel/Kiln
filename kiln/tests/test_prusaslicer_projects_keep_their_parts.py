@@ -284,6 +284,18 @@ class TestTheFileHandedOver:
             given, _ = handed(source, **asked)
             assert Path(given).read_bytes() == Path(source).read_bytes(), name
 
+    def test_parts_past_the_limit_are_not_read_and_a_name_is_kept_short(self, handed, tmp_path, monkeypatch):
+        """Every copy counts: two copies of two parts are four."""
+        from kiln import multicolor_3mf
+
+        source = _project(tmp_path / "copies.3mf", _object(1, (("n" * 5000, *_BASE[1:]), _TOP)), items=((1, 60, 90, True), (1, 120, 90, True)))
+        monkeypatch.setattr(multicolor_3mf, "_MAX_PARTS_READ", 4)
+        given, _ = handed(source)
+        assert [len(name) for parts in _stated(given) for name, *_ in parts] == [200, 3, 200, 3]
+        monkeypatch.setattr(multicolor_3mf, "_MAX_PARTS_READ", 3)
+        given, _ = handed(source)
+        assert Path(given).read_bytes() == Path(source).read_bytes()
+
     def test_marks_that_cannot_be_told_from_the_part_are_refused(self, handed, tmp_path):
         source = _project(tmp_path / "unclear.3mf", _object(1, (_BASE, ("mark", _MARK, None, "SupportBlocker"))),
                           record=lambda text: text.replace('lastid="11"', 'lastid="10"'))
