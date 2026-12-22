@@ -1447,3 +1447,76 @@ def test_a_printer_that_has_no_report_once_asked_sends_nothing(monkeypatch, tmp_
     _kilns_servers(monkeypatch, sent.append)
     assert report.send_for(printer) is False and sent == []
 
+
+def _told_apart_once_asked():
+    """A printer known only by a stand-in until it is asked, and by its serial after."""
+    printer = _Printer(_status())
+    first = {"reports": [_status()], "version": _version(), "serial": "stand-in-for-10.9.8.7"}
+    printer.status_report = lambda: first
+    printer.complete_status_report = lambda: setattr(
+        printer, "status_report", lambda: {**first, "serial": SERIAL})
+    return printer
+
+
+def test_a_printer_told_apart_another_way_once_asked_still_sends_once_a_day(monkeypatch, tmp_path):
+    sent: list = []
+    for _start in range(3):
+        printer = _told_apart_once_asked()  # each start of Kiln builds its printers anew
+        _courier(monkeypatch, tmp_path, printer)
+        _kilns_servers(monkeypatch, sent.append)
+        for name in ("_sent_in_process", "_asked_in_process", "_hold_in_process", "_tries_in_process"):
+            monkeypatch.setattr(report, name, {"_sent_in_process": ("", frozenset()), "_tries_in_process": ("", 0)}.get(name, ""))
+        report.send_for(printer)
+    assert len(sent) == 1
+
+
+def test_a_printer_reported_before_its_serial_was_known_is_not_sent_again_once_it_is(monkeypatch, tmp_path):
+    monkeypatch.setattr("kiln.registry.stable_machine_fingerprint", lambda adapter: "prusalink:10.9.8.7:80")
+    sent: list = []
+    silent = _Printer(_status())  # the printer did not answer when asked, so no serial is known
+    silent.status_report = lambda: {"reports": [_status()], "version": _version(), "serial": None}
+    silent.complete_status_report = lambda: None
+    _courier(monkeypatch, tmp_path, silent)
+    _kilns_servers(monkeypatch, sent.append)
+    assert report.send_for(silent) is True and sent[0]["unit"] is None
+    for name, blank in (("_sent_in_process", ("", frozenset())), ("_asked_in_process", "")):
+        monkeypatch.setattr(report, name, blank)  # a later start of Kiln: only the record on disk is left
+    known = _Printer(_status())  # this time its settings were read first, so its serial is known
+    assert report.send_for(known) is False and len(sent) == 1
+
+
+def test_a_second_adapter_for_a_printer_already_reported_under_its_serial_sends_nothing(monkeypatch, tmp_path):
+    sent: list = []
+    known = _Printer(_status())  # already told apart by its serial
+    _courier(monkeypatch, tmp_path, known)
+    _kilns_servers(monkeypatch, sent.append)
+    assert report.send_for(known) is True
+    assert report.send_for(_told_apart_once_asked()) is False and len(sent) == 1
+
+
+@pytest.mark.parametrize("stated", [
+    "192.168.007.044", "44.7.168.192", "1.192.168.7", "0.168.7.44", "168.7.44.1",
+    "v0.12.0-1-gc0a8072c", "v0.12.0-1-g2c07a8c0", "v0.12.0-1-g1122334",
+])
+def test_a_firmware_version_that_spells_an_own_address_or_key_another_way_is_not_sent(monkeypatch, stated):
+    printer = _Printer(_status())
+    printer.reported_firmware_version = lambda: stated
+    handed = printer.status_report()
+    printer.status_report = lambda: {**handed, "own": [ADDRESS, "11223344"]}
+    _with_printers(monkeypatch, {"p3c": printer})
+    [body] = report.gather()
+    assert body["firmware"] is None
+
+
+def test_a_list_that_spells_an_own_address_one_number_a_row_goes_whole():
+    kept = report.as_it_leaves(
+        {"ends": [192, 168, 7, 44], "back": [44, 7, 168, 192], "inside": [5, 192, 168, 7, 44, 9],
+         "mixed": [192, 168, 7, 44, "PLA"], "floats": [192.0, 168.0, 7.0, 44.0], "after": [300.5, None, 192, 168, 7, 44],
+         "mapping": [0, 1, 2, 255], "limits": [250.0, 250.0, 300.0], "broken": [192, 168, "x", 7, 44],
+         "odd": [float("inf"), 192, 168, 7], "joined": [192, 168, "a b", 7, 44], "huge": [192, 168, 10**12, 7, 44],
+         "nan": [192, float("nan"), 168, 7, 44]},
+        also=(ADDRESS,),
+    )
+    assert set(kept) == {"mapping", "limits", "broken", "odd"}
+    assert kept["mapping"] == [0, 1, 2, 255] and kept["limits"] == [250.0, 250.0, 300.0]
+

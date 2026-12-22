@@ -1,0 +1,674 @@
+{
+ "about": "OctoPrint 2.0.2's replies to the requests Kiln's OctoPrint adapter makes, recorded from OctoPrint with its own virtual printer: at rest, during a short print, paused, finishing, after it, with a heated chamber turned on in the printer profile, and with the printer disconnected. The file, folder and user names are made up. The virtual printer's firmware name, tools and temperatures are OctoPrint's inventions: this is the layout of OctoPrint's replies, nothing about a real printer.",
+ "replies": {
+  "after_print": {
+   "/api/job": {
+    "body": {
+     "error": null,
+     "job": {
+      "estimatedPrintTime": null,
+      "filament": null,
+      "file": {
+       "date": 1797841525,
+       "display": "planted_job_name_k9.gcode",
+       "name": "planted_job_name_k9.gcode",
+       "origin": "local",
+       "path": "planted_folder_zed/planted_job_name_k9.gcode",
+       "size": 4912,
+       "upload": false
+      },
+      "lastPrintTime": null,
+      "user": null
+     },
+     "progress": {
+      "completion": 100.0,
+      "filepos": 4912,
+      "printTime": 40,
+      "printTimeLeft": 0,
+      "printTimeLeftOrigin": null
+     },
+     "state": "Operational"
+    },
+    "status": 200
+   },
+   "/api/printer": {
+    "body": {
+     "sd": {
+      "ready": true
+     },
+     "state": {
+      "error": "",
+      "flags": {
+       "cancelling": false,
+       "closedOrError": false,
+       "error": false,
+       "finishing": false,
+       "operational": true,
+       "paused": false,
+       "pausing": false,
+       "printing": false,
+       "ready": true,
+       "resuming": false,
+       "sdReady": true
+      },
+      "text": "Operational"
+     },
+     "temperature": {
+      "bed": {
+       "actual": 55.96,
+       "offset": 0,
+       "target": 0.0
+      },
+      "tool0": {
+       "actual": 200.96,
+       "offset": 0,
+       "target": 0.0
+      },
+      "tool1": {
+       "actual": 21.3,
+       "offset": 0,
+       "target": 0.0
+      }
+     }
+    },
+    "status": 200
+   },
+   "/api/system/info": {
+    "body": {
+     "systeminfo": {
+      "browser.user_agent": "Python-urllib/3.10",
+      "connectivity.connection_check": "1.1.1.1:53",
+      "connectivity.connection_ok": true,
+      "connectivity.enabled": false,
+      "connectivity.online": true,
+      "connectivity.resolution_check": "octoprint.org",
+      "connectivity.resolution_ok": true,
+      "env.hardware.cores": 4,
+      "env.hardware.freq": 0.0,
+      "env.hardware.ram": 8330686464,
+      "env.os.bits": 64,
+      "env.os.id": "linux",
+      "env.os.platform": "Linux-6.12.122-x86_64-with-glibc2.31",
+      "env.python.pip": "23.0.1",
+      "env.python.version": "3.10.18",
+      "env.python.virtualenv": false,
+      "octoprint.last_safe_mode.date": "unknown",
+      "octoprint.last_safe_mode.reason": "unknown",
+      "octoprint.safe_mode": false,
+      "octoprint.version": "2.0.2",
+      "printer.firmware": "Virtual Marlin 1.0",
+      "systeminfo.generated": "2026-12-21T08:26:11Z",
+      "systeminfo.generator": "systemapi"
+     }
+    },
+    "status": 200
+   },
+   "/api/version": {
+    "body": {
+     "api": "0.1",
+     "server": "2.0.2",
+     "text": "OctoPrint 2.0.2"
+    },
+    "status": 200
+   }
+  },
+  "at_rest": {
+   "/api/job": {
+    "body": {
+     "error": null,
+     "job": {
+      "estimatedPrintTime": null,
+      "filament": {},
+      "file": {
+       "date": null,
+       "display": null,
+       "name": null,
+       "origin": null,
+       "path": null,
+       "size": null,
+       "upload": null
+      },
+      "lastPrintTime": null,
+      "user": null
+     },
+     "progress": {
+      "completion": null,
+      "filepos": null,
+      "printTime": null,
+      "printTimeLeft": null,
+      "printTimeLeftOrigin": null
+     },
+     "state": "Operational"
+    },
+    "status": 200
+   },
+   "/api/printer": {
+    "body": {
+     "sd": {
+      "ready": true
+     },
+     "state": {
+      "error": "",
+      "flags": {
+       "cancelling": false,
+       "closedOrError": false,
+       "error": false,
+       "finishing": false,
+       "operational": true,
+       "paused": false,
+       "pausing": false,
+       "printing": false,
+       "ready": true,
+       "resuming": false,
+       "sdReady": true
+      },
+      "text": "Operational"
+     },
+     "temperature": {
+      "bed": {
+       "actual": 21.3,
+       "offset": 0,
+       "target": 0.0
+      },
+      "tool0": {
+       "actual": 21.3,
+       "offset": 0,
+       "target": 0.0
+      },
+      "tool1": {
+       "actual": 21.3,
+       "offset": 0,
+       "target": 0.0
+      }
+     }
+    },
+    "status": 200
+   },
+   "/api/system/info": {
+    "body": {
+     "systeminfo": {
+      "browser.user_agent": "Python-urllib/3.10",
+      "connectivity.connection_check": "1.1.1.1:53",
+      "connectivity.connection_ok": true,
+      "connectivity.enabled": false,
+      "connectivity.online": true,
+      "connectivity.resolution_check": "octoprint.org",
+      "connectivity.resolution_ok": true,
+      "env.hardware.cores": 4,
+      "env.hardware.freq": 0.0,
+      "env.hardware.ram": 8330686464,
+      "env.os.bits": 64,
+      "env.os.id": "linux",
+      "env.os.platform": "Linux-6.12.122-x86_64-with-glibc2.31",
+      "env.python.pip": "23.0.1",
+      "env.python.version": "3.10.18",
+      "env.python.virtualenv": false,
+      "octoprint.last_safe_mode.date": "unknown",
+      "octoprint.last_safe_mode.reason": "unknown",
+      "octoprint.safe_mode": false,
+      "octoprint.version": "2.0.2",
+      "printer.firmware": "Virtual Marlin 1.0",
+      "systeminfo.generated": "2026-12-21T08:25:23Z",
+      "systeminfo.generator": "systemapi"
+     }
+    },
+    "status": 200
+   },
+   "/api/version": {
+    "body": {
+     "api": "0.1",
+     "server": "2.0.2",
+     "text": "OctoPrint 2.0.2"
+    },
+    "status": 200
+   }
+  },
+  "chamber_in_profile": {
+   "/api/job": {
+    "body": {
+     "error": null,
+     "job": {
+      "estimatedPrintTime": null,
+      "filament": null,
+      "file": {
+       "date": 1797841525,
+       "display": "planted_job_name_k9.gcode",
+       "name": "planted_job_name_k9.gcode",
+       "origin": "local",
+       "path": "planted_folder_zed/planted_job_name_k9.gcode",
+       "size": 4912,
+       "upload": false
+      },
+      "lastPrintTime": null,
+      "user": null
+     },
+     "progress": {
+      "completion": 100.0,
+      "filepos": 4912,
+      "printTime": 40,
+      "printTimeLeft": 0,
+      "printTimeLeftOrigin": null
+     },
+     "state": "Operational"
+    },
+    "status": 200
+   },
+   "/api/printer": {
+    "body": {
+     "sd": {
+      "ready": true
+     },
+     "state": {
+      "error": "",
+      "flags": {
+       "cancelling": false,
+       "closedOrError": false,
+       "error": false,
+       "finishing": false,
+       "operational": true,
+       "paused": false,
+       "pausing": false,
+       "printing": false,
+       "ready": true,
+       "resuming": false,
+       "sdReady": true
+      },
+      "text": "Operational"
+     },
+     "temperature": {
+      "bed": {
+       "actual": 43.96,
+       "offset": 0,
+       "target": 0.0
+      },
+      "chamber": {
+       "actual": null,
+       "offset": 0,
+       "target": null
+      },
+      "tool0": {
+       "actual": 188.96,
+       "offset": 0,
+       "target": 0.0
+      },
+      "tool1": {
+       "actual": 21.3,
+       "offset": 0,
+       "target": 0.0
+      }
+     }
+    },
+    "status": 200
+   },
+   "/api/system/info": {
+    "body": {
+     "systeminfo": {
+      "browser.user_agent": "Python-urllib/3.10",
+      "connectivity.connection_check": "1.1.1.1:53",
+      "connectivity.connection_ok": true,
+      "connectivity.enabled": false,
+      "connectivity.online": true,
+      "connectivity.resolution_check": "octoprint.org",
+      "connectivity.resolution_ok": true,
+      "env.hardware.cores": 4,
+      "env.hardware.freq": 0.0,
+      "env.hardware.ram": 8330686464,
+      "env.os.bits": 64,
+      "env.os.id": "linux",
+      "env.os.platform": "Linux-6.12.122-x86_64-with-glibc2.31",
+      "env.python.pip": "23.0.1",
+      "env.python.version": "3.10.18",
+      "env.python.virtualenv": false,
+      "octoprint.last_safe_mode.date": "unknown",
+      "octoprint.last_safe_mode.reason": "unknown",
+      "octoprint.safe_mode": false,
+      "octoprint.version": "2.0.2",
+      "printer.firmware": "Virtual Marlin 1.0",
+      "systeminfo.generated": "2026-12-21T08:26:17Z",
+      "systeminfo.generator": "systemapi"
+     }
+    },
+    "status": 200
+   },
+   "/api/version": {
+    "body": {
+     "api": "0.1",
+     "server": "2.0.2",
+     "text": "OctoPrint 2.0.2"
+    },
+    "status": 200
+   }
+  },
+  "disconnected": {
+   "/api/job": {
+    "body": {
+     "error": null,
+     "job": {
+      "estimatedPrintTime": null,
+      "filament": null,
+      "file": {
+       "date": null,
+       "display": null,
+       "name": null,
+       "origin": null,
+       "path": null,
+       "size": null,
+       "upload": null
+      },
+      "lastPrintTime": null,
+      "user": null
+     },
+     "progress": {
+      "completion": null,
+      "filepos": null,
+      "printTime": null,
+      "printTimeLeft": null,
+      "printTimeLeftOrigin": null
+     },
+     "state": "Offline"
+    },
+    "status": 200
+   },
+   "/api/printer": {
+    "body": {
+     "error": "Printer is not operational"
+    },
+    "status": 409
+   },
+   "/api/system/info": {
+    "body": {
+     "systeminfo": {
+      "browser.user_agent": "Python-urllib/3.10",
+      "connectivity.connection_check": "1.1.1.1:53",
+      "connectivity.connection_ok": true,
+      "connectivity.enabled": false,
+      "connectivity.online": true,
+      "connectivity.resolution_check": "octoprint.org",
+      "connectivity.resolution_ok": true,
+      "env.hardware.cores": 4,
+      "env.hardware.freq": 0.0,
+      "env.hardware.ram": 8330686464,
+      "env.os.bits": 64,
+      "env.os.id": "linux",
+      "env.os.platform": "Linux-6.12.122-x86_64-with-glibc2.31",
+      "env.python.pip": "23.0.1",
+      "env.python.version": "3.10.18",
+      "env.python.virtualenv": false,
+      "octoprint.last_safe_mode.date": "unknown",
+      "octoprint.last_safe_mode.reason": "unknown",
+      "octoprint.safe_mode": false,
+      "octoprint.version": "2.0.2",
+      "systeminfo.generated": "2026-12-21T08:26:20Z",
+      "systeminfo.generator": "systemapi"
+     }
+    },
+    "status": 200
+   },
+   "/api/version": {
+    "body": {
+     "api": "0.1",
+     "server": "2.0.2",
+     "text": "OctoPrint 2.0.2"
+    },
+    "status": 200
+   }
+  },
+  "finishing": {
+   "/api/job": {
+    "body": {
+     "error": null,
+     "job": {
+      "estimatedPrintTime": null,
+      "filament": null,
+      "file": {
+       "date": 1797841525,
+       "display": "planted_job_name_k9.gcode",
+       "name": "planted_job_name_k9.gcode",
+       "origin": "local",
+       "path": "planted_folder_zed/planted_job_name_k9.gcode",
+       "size": 4912,
+       "upload": false
+      },
+      "lastPrintTime": null,
+      "user": null
+     },
+     "progress": {
+      "completion": 100.0,
+      "filepos": 4912,
+      "printTime": 40,
+      "printTimeLeft": 0,
+      "printTimeLeftOrigin": null
+     },
+     "state": "Finishing"
+    },
+    "status": 200
+   },
+   "/api/printer": {
+    "body": {
+     "sd": {
+      "ready": true
+     },
+     "state": {
+      "error": "",
+      "flags": {
+       "cancelling": false,
+       "closedOrError": false,
+       "error": false,
+       "finishing": true,
+       "operational": true,
+       "paused": false,
+       "pausing": false,
+       "printing": true,
+       "ready": false,
+       "resuming": false,
+       "sdReady": true
+      },
+      "text": "Finishing"
+     },
+     "temperature": {
+      "bed": {
+       "actual": 59.99,
+       "offset": 0,
+       "target": 0.0
+      },
+      "tool0": {
+       "actual": 204.99,
+       "offset": 0,
+       "target": 0.0
+      },
+      "tool1": {
+       "actual": 21.3,
+       "offset": 0,
+       "target": 0.0
+      }
+     }
+    },
+    "status": 200
+   }
+  },
+  "paused": {
+   "/api/job": {
+    "body": {
+     "error": null,
+     "job": {
+      "estimatedPrintTime": null,
+      "filament": null,
+      "file": {
+       "date": 1797841525,
+       "display": "planted_job_name_k9.gcode",
+       "name": "planted_job_name_k9.gcode",
+       "origin": "local",
+       "path": "planted_folder_zed/planted_job_name_k9.gcode",
+       "size": 4912,
+       "upload": false
+      },
+      "lastPrintTime": null,
+      "user": "morgan"
+     },
+     "progress": {
+      "completion": 18.79071661237785,
+      "filepos": 923,
+      "printTime": 6,
+      "printTimeLeft": null,
+      "printTimeLeftOrigin": "linear"
+     },
+     "state": "Paused"
+    },
+    "status": 200
+   },
+   "/api/printer": {
+    "body": {
+     "sd": {
+      "ready": true
+     },
+     "state": {
+      "error": "",
+      "flags": {
+       "cancelling": false,
+       "closedOrError": false,
+       "error": false,
+       "finishing": false,
+       "operational": true,
+       "paused": true,
+       "pausing": false,
+       "printing": false,
+       "ready": false,
+       "resuming": false,
+       "sdReady": true
+      },
+      "text": "Paused"
+     },
+     "temperature": {
+      "bed": {
+       "actual": 60.0,
+       "offset": 0,
+       "target": 60.0
+      },
+      "tool0": {
+       "actual": 82.74,
+       "offset": 0,
+       "target": 205.0
+      },
+      "tool1": {
+       "actual": 21.3,
+       "offset": 0,
+       "target": 0.0
+      }
+     }
+    },
+    "status": 200
+   },
+   "/api/system/info": {
+    "body": {
+     "systeminfo": {
+      "browser.user_agent": "Python-urllib/3.10",
+      "connectivity.connection_check": "1.1.1.1:53",
+      "connectivity.connection_ok": true,
+      "connectivity.enabled": false,
+      "connectivity.online": true,
+      "connectivity.resolution_check": "octoprint.org",
+      "connectivity.resolution_ok": true,
+      "env.hardware.cores": 4,
+      "env.hardware.freq": 0.0,
+      "env.hardware.ram": 8330686464,
+      "env.os.bits": 64,
+      "env.os.id": "linux",
+      "env.os.platform": "Linux-6.12.122-x86_64-with-glibc2.31",
+      "env.python.pip": "23.0.1",
+      "env.python.version": "3.10.18",
+      "env.python.virtualenv": false,
+      "octoprint.last_safe_mode.date": "unknown",
+      "octoprint.last_safe_mode.reason": "unknown",
+      "octoprint.safe_mode": false,
+      "octoprint.version": "2.0.2",
+      "printer.firmware": "Virtual Marlin 1.0",
+      "systeminfo.generated": "2026-12-21T08:25:33Z",
+      "systeminfo.generator": "systemapi"
+     }
+    },
+    "status": 200
+   },
+   "/api/version": {
+    "body": {
+     "api": "0.1",
+     "server": "2.0.2",
+     "text": "OctoPrint 2.0.2"
+    },
+    "status": 200
+   }
+  },
+  "printing": {
+   "/api/job": {
+    "body": {
+     "error": null,
+     "job": {
+      "estimatedPrintTime": null,
+      "filament": null,
+      "file": {
+       "date": 1797841525,
+       "display": "planted_job_name_k9.gcode",
+       "name": "planted_job_name_k9.gcode",
+       "origin": "local",
+       "path": "planted_folder_zed/planted_job_name_k9.gcode",
+       "size": 4912,
+       "upload": false
+      },
+      "lastPrintTime": null,
+      "user": "morgan"
+     },
+     "progress": {
+      "completion": 48.045602605863195,
+      "filepos": 2360,
+      "printTime": 18,
+      "printTimeLeft": 19,
+      "printTimeLeftOrigin": "linear"
+     },
+     "state": "Printing"
+    },
+    "status": 200
+   },
+   "/api/printer": {
+    "body": {
+     "sd": {
+      "ready": true
+     },
+     "state": {
+      "error": "",
+      "flags": {
+       "cancelling": false,
+       "closedOrError": false,
+       "error": false,
+       "finishing": false,
+       "operational": true,
+       "paused": false,
+       "pausing": false,
+       "printing": true,
+       "ready": false,
+       "resuming": false,
+       "sdReady": true
+      },
+      "text": "Printing"
+     },
+     "temperature": {
+      "bed": {
+       "actual": 60.0,
+       "offset": 0,
+       "target": 60.0
+      },
+      "tool0": {
+       "actual": 205.0,
+       "offset": 0,
+       "target": 205.0
+      },
+      "tool1": {
+       "actual": 21.3,
+       "offset": 0,
+       "target": 0.0
+      }
+     }
+    },
+    "status": 200
+   }
+  }
+ }
+}

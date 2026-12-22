@@ -228,6 +228,23 @@ class _Walk:
         """Whether *value* is one of this computer's own values written as a number."""
         return self.numbers is not None and self.numbers.holds(value)
 
+    def holds_own_address(self, numbers: Any) -> bool:
+        """Whether four numbers in a row in *numbers* are one of this
+        computer's own addresses, one number a place, in either order."""
+        if self.numbers is None:
+            return False
+        run: list[int] = []
+        for item in numbers:
+            small = (
+                isinstance(item, (int, float)) and not isinstance(item, bool)
+                and item == item and 0 <= item <= 255 and float(item).is_integer()
+            )
+            # Anything that is not a whole number from 0 to 255 ends the run.
+            run = [*run[-3:], int(item)] if small else []
+            if len(run) == 4 and int.from_bytes(bytes(run), "big") in self.numbers.numbers:
+                return True
+        return False
+
     def spend(self) -> None:
         self.spent += 1
         if self.spent > _MAX_VALUES:
@@ -480,9 +497,11 @@ def _cleaned(key: str, value: Any, depth: int, walk: _Walk, slot: bool = False) 
         return out
     if isinstance(value, (list, tuple)):
         items = [_cleaned(key, item, depth + 1, walk, slot) for item in value[:_MAX_ITEMS]]
-        if any(item is _OWN for item in items):
+        if any(item is _OWN for item in items) or walk.holds_own_address(value[:_MAX_ITEMS]):
             return _DROP
-        return [item for item in items if item is not _DROP]
+        kept = [item for item in items if item is not _DROP]
+        # Checked again as it would leave: values dropped from between four numbers can bring them together.
+        return _DROP if walk.holds_own_address(kept) else kept
     return _DROP
 
 
@@ -510,7 +529,20 @@ def _version_holds_own(text: str, walk: _Walk) -> bool:
     """Whether *text*, written in a version's form, holds one of this
     computer's own values.  Its numbers run together are checked too: three
     numbers of an address are a version's shape."""
-    return walk.holds_own(text) or walk.holds_own(re.sub(r"[^0-9]", "", text)) or walk.is_own_number(text)
+    if walk.holds_own(text) or walk.holds_own(re.sub(r"[^0-9]", "", text)) or walk.is_own_number(text):
+        return True
+    # Each run of letters and digits on its own, a build's code with and without its leading ``g``.
+    for run in re.findall(r"[0-9A-Za-z]+", text):
+        for piece in {run, run[1:] if run[:1] in "gG" else run}:
+            if piece and (walk.holds_own(piece) or walk.is_own_number(piece)):
+                return True
+    # Its numbers with their leading zeros off: any run of them written together, and any four as an address.
+    numbers = [int(run) for run in re.findall(r"\d+", text)]
+    for start in range(len(numbers)):
+        for end in range(start + 2, len(numbers) + 1):
+            if walk.holds_own("".join(str(number) for number in numbers[start:end])):
+                return True
+    return walk.holds_own_address(numbers)
 
 
 def _firmware(stated: Any, also: Any = ()) -> str | None:
@@ -782,6 +814,22 @@ def _may_send() -> bool:
         return False
 
 
+def _codes_for(adapter: Any, code: str) -> frozenset[str]:
+    """Every one-way code this printer can go by: *code*, the one its report
+    was made under, and the one made from how this computer reaches it.  A
+    printer is checked and recorded under all of them, so it is the same
+    printer to the day's record whichever one a report was made under."""
+    codes = {code}
+    with contextlib.suppress(Exception):
+        from kiln.outbound_guard import machine_code
+        from kiln.registry import stable_machine_fingerprint
+
+        reached = machine_code(stable_machine_fingerprint(adapter))
+        if reached:
+            codes.add(reached)
+    return frozenset(codes)
+
+
 def _completed(adapter: Any) -> bool:
     """Let a printer that can (``complete_status_report``) ask for what it
     has not heard yet, such as its version; whether it was given the chance.
@@ -809,7 +857,10 @@ def send_for(adapter: Any) -> bool:
             if _stopped() or _held() or _tries_today() >= _MAX_TRIES:
                 return False
             made = _body_for(adapter)
-            if made is None or made[0] in _sent_today():
+            if made is None:
+                return False
+            codes = _codes_for(adapter, made[0])
+            if codes & _sent_today():
                 return False
             if not _servers_say_send():
                 return False
@@ -820,11 +871,20 @@ def send_for(adapter: Any) -> bool:
                 made = _body_for(adapter)
                 if made is None:
                     return False
+                # A printer can be told apart another way once it has been asked (by its
+                # serial, where before only its address was known).  Both ways are checked
+                # and both recorded, so a program started later the same day sends nothing.
+                if made[0] in _sent_today():
+                    for code in codes:
+                        _mark_sent(code)
+                    return False
+                codes |= {made[0]}
             answer = _answer(made[1])
             if answer is None:
                 _count_a_try()
                 return False
-            _mark_sent(made[0])
+            for code in codes:
+                _mark_sent(code)
             if not _stop_if_told(answer) and "hold_days" in answer:
                 _hold(answer.get("hold_days"))
             return answer.get("success") is True

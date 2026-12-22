@@ -6,6 +6,7 @@ import contextlib
 import inspect
 import json as _json
 import logging
+import math
 import os
 import re
 import secrets
@@ -13,7 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any, BinaryIO, ClassVar
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urljoin, urlparse
 
 import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
@@ -313,6 +314,154 @@ def _merge_status_into(cache: dict[str, Any], status: dict[str, Any]) -> None:
             cache[obj_name] = {**existing, **value}
         else:
             cache[obj_name] = value
+
+
+# ---------------------------------------------------------------------------
+# The daily status report: what of Klipper's own replies may leave
+# ---------------------------------------------------------------------------
+
+#: The numbers a status report keeps, each kind between its two numbers: what
+#: such a reading can be on a printer, with room to spare.  A number outside
+#: its kind's range goes, whatever it is.
+_REPORT_RANGES: dict[str, tuple[float, float]] = {
+    # Degrees, read or set: from 50 below zero to 600.
+    "degrees": (-50.0, 600.0),
+    # A share of the whole: a heater's power, a fan's speed.
+    "fraction": (0.0, 1.0),
+    # A speed or flow setting, as a factor: 1 is as sliced.
+    "factor": (0.0, 10.0),
+    # A fan's turns a minute.
+    "rpm": (0.0, 60_000.0),
+}
+#: The shape a value in a status report may have.  A kind in
+#: :data:`_REPORT_RANGES` is a number in that range and ``flag`` a yes or no;
+#: the others are text of one fixed form or from one fixed list.  A value of
+#: any other shape goes.
+_REPORT_SHAPES: dict[str, Any] = {
+    "klipper_state": frozenset({"ready", "startup", "shutdown", "error", "disconnected"}),
+    "print_state": frozenset({"standby", "printing", "paused", "complete", "cancelled", "error"}),
+    "idle_state": frozenset({"idle", "printing", "ready"}),
+    "axes": re.compile(r"x?y?z?"),
+    "head": re.compile(r"extruder\d{0,2}"),
+    # Only a release (``v0.13.0``), or a build counted from one with its
+    # commit (``v0.13.0-708-g7046bd0``): its first number of one digit, the
+    # others of one or two.  A bare commit, as a Klipper installed without its
+    # tags says, is not sent.
+    "version": re.compile(r"v?\d(?:\.\d{1,2}){1,3}(?:-\d{1,6}-g[0-9a-f]{7,40})?(?:-dirty)?"),
+}
+_HEATER: dict[str, Any] = {"temperature": "degrees", "target": "degrees", "power": "fraction"}
+#: Klipper's own names for a printer's heads.
+_HEADS = ("extruder", *(f"extruder{n}" for n in range(1, 8)))
+#: What a status report keeps of each Klipper object, field by field: the
+#: machine's readings and its states.  An object or a field not named here
+#: goes, and so does everything a person writes into Klipper: file and job
+#: names, messages, macro names and their text, names given to sensors and
+#: fans, and the whole configuration with every limit, size and tuning set
+#: in it, which is close to unique for a printer someone built.  The one name
+#: kept is ``temperature_sensor chamber``, the enclosure sensor Kiln
+#: itself reads, and only by that exact name.  What says something about the
+#: person's day and nothing about the machine goes too: how far a print is,
+#: its layers, and how long it, or the printer's state, has lasted.
+_REPORT_OBJECTS: dict[str, Any] = {
+    "webhooks": {"state": "klipper_state"},
+    "print_stats": {"state": "print_state"},
+    "virtual_sdcard": {"is_active": "flag"},
+    "idle_timeout": {"state": "idle_state"},
+    "pause_resume": {"is_paused": "flag"},
+    "toolhead": {"homed_axes": "axes", "extruder": "head"},
+    "gcode_move": {"speed_factor": "factor", "extrude_factor": "factor"},
+    "heater_bed": _HEATER,
+    "fan": {"speed": "fraction", "rpm": "rpm"},
+    "temperature_sensor chamber": dict.fromkeys(("temperature", "measured_min_temp", "measured_max_temp"), "degrees"),
+    **dict.fromkeys(_HEADS, {**_HEATER, "can_extrude": "flag"}),
+}
+#: What a status report keeps of Klipper's own info: its state.
+_REPORT_INFO: dict[str, Any] = {"state": "klipper_state"}
+#: The kinds of part a status report counts from Klipper's object list, by
+#: Klipper's own word for each.  The name a person gave a part never leaves.
+_FITTED_KINDS = frozenset({
+    "extruder", "extruder_stepper", "heater_bed", "heater_generic", "temperature_sensor", "temperature_fan", "fan",
+    "fan_generic", "heater_fan", "controller_fan", "filament_switch_sensor", "filament_motion_sensor", "bed_mesh",
+    "probe", "bltouch", "smart_effector", "probe_eddy_current", "bed_tilt", "z_tilt", "quad_gantry_level",
+    "screws_tilt_adjust", "bed_screws", "safe_z_home", "homing_override", "input_shaper", "adxl345", "lis2dw",
+    "mpu9250", "resonance_tester", "exclude_object", "firmware_retraction", "pause_resume", "virtual_sdcard",
+    "display_status", "idle_timeout", "motion_report", "dual_carriage", "skew_correction", "z_thermal_adjust",
+    "axis_twist_compensation", "mcu",
+})
+_HEAD_NAME = re.compile(r"extruder\d{0,2}")
+_REPORT_DEPTH = 6
+#: How often a printer that answers offers the day's report while it has not gone.
+_REPORT_OFFER_EVERY_S = 3600.0
+_GONE = object()
+
+
+def _report_kept(value: Any, spec: Any) -> Any:
+    """*value* holding only what *spec* names, each in its shape; ``_GONE`` when nothing fits."""
+    if isinstance(spec, dict):
+        if not isinstance(value, dict):
+            return _GONE
+        kept = {key: _report_kept(value[key], inner) for key, inner in spec.items() if key in value}
+        return {key: item for key, item in kept.items() if item is not _GONE}
+    if value is None:
+        return None
+    if spec in _REPORT_RANGES:
+        low, high = _REPORT_RANGES[spec]
+        number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        return value if number and math.isfinite(value) and low <= value <= high else _GONE
+    if spec == "flag":
+        return value if isinstance(value, bool) else _GONE
+    if not isinstance(value, str):
+        return _GONE
+    text, shape = value.strip(), _REPORT_SHAPES[spec]
+    fits = text.lower() in shape if isinstance(shape, frozenset) else shape.fullmatch(text) is not None
+    return text if fits else _GONE
+
+
+def _report_status(status: dict[str, Any]) -> dict[str, Any]:
+    """Klipper's object states holding only :data:`_REPORT_OBJECTS`, each
+    object under its name with the space written as ``_``."""
+    kept: dict[str, Any] = {}
+    for name, value in status.items():
+        spec = _REPORT_OBJECTS.get(name) if isinstance(name, str) else None
+        if spec is not None and (held := _report_kept(value, spec)) is not _GONE:
+            kept[name.replace(" ", "_")] = held
+    return kept
+
+
+def _report_fitted(objects: list[Any]) -> list[str]:
+    """Klipper's object list as the kinds of part it names (:data:`_FITTED_KINDS`), one per part."""
+    kinds: list[str] = []
+    for name in objects[:512]:
+        if not isinstance(name, str):
+            continue
+        kind = name.split(" ", 1)[0]
+        kind = "extruder" if _HEAD_NAME.fullmatch(kind) else kind
+        if kind in _FITTED_KINDS:
+            kinds.append(kind)
+    return sorted(kinds)
+
+
+def _report_fold(held: dict[str, Any], change: dict[str, Any], depth: int = 0) -> None:
+    """Lay *change* over *held*, field by field: a reply that names a few
+    fields of an object leaves its other fields as they were."""
+    for key, value in change.items():
+        if isinstance(value, dict) and isinstance(held.get(key), dict) and depth < _REPORT_DEPTH:
+            _report_fold(held[key], value, depth + 1)
+        else:
+            held[key] = value
+
+
+def _report_day() -> str:
+    return time.strftime("%Y-%m-%d")
+
+
+def _send_daily_report(adapter: Any, offered_by: Any) -> None:
+    """The daily courier's turn for *adapter*; never raises."""
+    with contextlib.suppress(Exception):
+        from kiln.printer_self_report import send_for
+
+        if send_for(adapter):
+            offered_by._report_taken_on = _report_day()
 
 
 def _map_moonraker_state(state_string: str, print_state: str | None = None) -> PrinterStatus:
@@ -785,6 +934,21 @@ class MoonrakerAdapter(PrinterAdapter):
         # The printer's head objects (``extruder``, ``extruder1``, ...), found once.
         self._heads: list[str] | None = None
 
+        # What the daily status report is made from: of each reply Kiln asks
+        # for anyway, only what the report may carry (:data:`_REPORT_OBJECTS`).
+        self._held_lock = threading.Lock()
+        self._held_info: dict[str, Any] = {}
+        self._held_status: dict[str, Any] = {}
+        self._held_fitted: list[str] = []
+        #: Klipper's version line as it last said it, and whether Kiln has read its info at all.
+        self._held_version: str | None = None
+        self._info_read: bool = False
+        #: The adapter the courier is offered the report as: this one, or the
+        #: adapter that drives this one (:class:`kiln.printers.creality.CrealityAdapter`).
+        self._report_owner: Any = None
+        self._report_offered_at: float | None = None
+        self._report_taken_on: str = ""
+
         # Push monitoring (WebSocket) -- disabled by default.
         self._ws_monitor: MoonrakerWebSocketMonitor | None = None
         if _push_monitoring_enabled():
@@ -948,13 +1112,103 @@ class MoonrakerAdapter(PrinterAdapter):
         """Shorthand: GET *path* and return the parsed JSON body."""
         response = self._request("GET", path, **kwargs)
         try:
-            return response.json()  # type: ignore[no-any-return]
+            data = response.json()
         except ValueError as exc:
             raise PrinterError(
                 "The printer sent back a reply Kiln couldn't read.",
                 cause=exc,
                 detail=f"invalid JSON from GET {path}",
             ) from exc
+        self._hold_for_report(path, data)
+        return data  # type: ignore[no-any-return]
+
+    def _hold_for_report(self, path: str, data: Any) -> None:
+        """Keep, of a reply Kiln asked for anyway, only what the daily status
+        report may carry.  Never asks the printer anything, never raises."""
+        with contextlib.suppress(Exception):
+            result = data.get("result") if isinstance(data, dict) else None
+            if not isinstance(result, dict):
+                return
+            if path == "/printer/info":
+                info = _report_kept(result, _REPORT_INFO)
+                version = result.get("software_version")
+                with self._held_lock:
+                    self._held_info = info if isinstance(info, dict) else {}
+                    self._held_version = version.strip()[:200] if isinstance(version, str) and version.strip() else None
+                    self._info_read = True
+            elif path == "/printer/objects/list" and isinstance(result.get("objects"), list):
+                fitted = _report_fitted(result["objects"])
+                with self._held_lock:
+                    self._held_fitted = fitted
+            elif path == "/printer/objects/query" and isinstance(result.get("status"), dict):
+                status = _report_status(result["status"])
+                with self._held_lock:
+                    _report_fold(self._held_status, status)
+
+    def status_report(self) -> dict[str, Any] | None:
+        """What this printer last said about itself, holding only its readings
+        and its states (:data:`_REPORT_OBJECTS`).
+
+        Made from replies Kiln already holds: it asks the printer nothing.
+        ``None`` until the printer has answered with its info and its state,
+        so the version that goes with the report is held too.  Klipper's
+        replies carry no serial, so the address this printer was set up with
+        stands in for one: it never leaves, it only tells this printer apart
+        on this computer by a one-way code, and the report is checked against
+        it before it goes.  ``own`` lists this printer's own values that must
+        never leave in any writing (its address, host name, key and camera
+        address); the courier checks the report against them and never sends
+        the list itself.
+        """
+        monitor = getattr(self, "_ws_monitor", None)
+        pushed = monitor.get_cached_state() if monitor is not None else None
+        lock = getattr(self, "_held_lock", None)
+        if lock is None:
+            return None
+        with lock:
+            if isinstance(pushed, dict) and pushed:
+                _report_fold(self._held_status, _report_status(pushed))
+            status = {key: value for key, value in _json.loads(_json.dumps(self._held_status)).items() if value}
+            info = dict(self._held_info)
+            fitted = list(self._held_fitted)
+            version = self._held_version
+            info_read = self._info_read
+        if not status or not info_read:
+            return None
+        report = {key: value for key, value in (("info", info), ("status", status), ("fitted", fitted)) if value}
+        shaped = _report_kept(version, "version") if version else _GONE
+        return {
+            "reports": [report],
+            "version": {"software_version": shaped} if isinstance(shaped, str) else None,
+            "serial": self._host,
+            "own": self._own_values(),
+        }
+
+    def _own_values(self) -> list[str]:
+        """This printer's address, host name, key and camera address, each once; never sent."""
+        values = [self._host, getattr(self, "_api_key", None), getattr(self, "_unlisted_camera", None)]
+        for address in (self._host, getattr(self, "_unlisted_camera", None)):
+            with contextlib.suppress(ValueError, TypeError):
+                values.append(urlparse(address or "").hostname)
+        return list(dict.fromkeys(str(v).strip() for v in values if v and str(v).strip()))
+
+    def _offer_daily_report(self) -> None:
+        """Offer the day's report to the daily courier, on a thread of its own,
+        at most once an hour and not again once it has gone."""
+        if getattr(self, "_report_taken_on", "") == _report_day():
+            return
+        now = time.monotonic()
+        offered = getattr(self, "_report_offered_at", None)
+        if offered is not None and now - offered < _REPORT_OFFER_EVERY_S:
+            return
+        with self._held_lock:
+            if not self._held_status or not self._info_read:
+                return
+        self._report_offered_at = now
+        owner = getattr(self, "_report_owner", None) or self
+        threading.Thread(
+            target=_send_daily_report, args=(owner, self), daemon=True, name="kiln-printer-report"
+        ).start()
 
     def _post(
         self,
@@ -1038,6 +1292,8 @@ class MoonrakerAdapter(PrinterAdapter):
         state = self._read_state()
         if getattr(state, "connected", False):
             self._maybe_backfill_history()
+            with contextlib.suppress(Exception):  # the courier never stands between a caller and its state
+                self._offer_daily_report()
         return state
 
     def _maybe_backfill_history(self) -> None:
@@ -1774,7 +2030,14 @@ class MoonrakerAdapter(PrinterAdapter):
         return version or None
 
     def reported_firmware_version(self) -> str | None:
-        """Klipper's own version line (``/printer/info`` software_version): a fork's build stamp, which says which macros a unit likely ships."""
+        """Klipper's own version line (``/printer/info`` software_version): a fork's build stamp, which says which macros a unit likely ships.
+
+        The line Klipper gave the last time Kiln read its info, which Kiln does
+        each time it reads the printer's state; asked for only when Kiln has
+        not read its info yet.
+        """
+        if getattr(self, "_info_read", False):
+            return getattr(self, "_held_version", None)
         return self._software_version()
 
     def get_tool_position(self) -> dict[str, float] | None:
@@ -2595,6 +2858,7 @@ class MoonrakerAdapter(PrinterAdapter):
 
         try:
             self._post("/machine/update/upgrade", json=payload)
+            self._info_read = False  # the version changes; it is read again, not remembered
         except PrinterError:
             raise
         except Exception as exc:
@@ -2621,6 +2885,7 @@ class MoonrakerAdapter(PrinterAdapter):
                 "/machine/update/rollback",
                 json={"name": component},
             )
+            self._info_read = False  # the version changes; it is read again, not remembered
         except PrinterError:
             raise
         except Exception as exc:

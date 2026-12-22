@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
 import os
+import re
+import threading
 import time
+from datetime import date
 from email.utils import parsedate_to_datetime
 from typing import Any, BinaryIO, ClassVar
 from urllib.parse import quote
@@ -240,6 +245,106 @@ def _picture_too_old(headers: Any) -> str | None:
 
 
 # ---------------------------------------------------------------------------
+# The daily status report: only the machine's own readings and states
+# ---------------------------------------------------------------------------
+
+#: The printer's own replies a status report is made from, kept as the adapter reads them for its
+#: own work: the status (``GET /api/v1/status``), the printer's settings (``GET /api/v1/info``) and
+#: its software versions (``GET /api/version``).
+_REPORT_PATHS: tuple[str, ...] = ("/api/v1/status", "/api/v1/info", "/api/version")
+_STATUS_PATH, _INFO_PATH, _VERSION_PATH = _REPORT_PATHS
+#: The text a field may hold: a version of three numbers of one or two digits each, a firmware
+#: version of that form with its build number, a state word, or the name of the printer's own web
+#: software.  Text of any other shape goes.
+_REPORT_SHAPES: dict[str, Any] = {
+    "version": re.compile(r"\d{1,2}\.\d{1,2}\.\d{1,2}"),
+    "firmware": re.compile(r"\d{1,2}\.\d{1,2}\.\d{1,2}(?:\+\d{1,6})?"),
+    "state": frozenset(_STATE_MAP),
+    "software": frozenset({"PRUSALINK"}),
+}
+#: A yes or no.
+_FLAG = "flag"
+#: A temperature in degrees; a speed or flow setting in percent; a fan's turns a minute.
+_DEGREES, _PERCENT, _FAN = (-50.0, 600.0), (0.0, 1000.0), (0.0, 20_000.0)
+#: What a status report keeps, field by field, each in its shape or between its two numbers.
+#: Anything else the printer sends goes: its serial number and host name, the storage's name and
+#: path, the job's id, file, name and times of day, and any field newer firmware adds.  So does
+#: what says something about the person's day and nothing about the machine: how far a print is,
+#: how long it has run, and where the head is.
+_STATUS_READINGS: dict[str, Any] = {
+    "printer": {
+        "state": "state",
+        **dict.fromkeys(("temp_nozzle", "target_nozzle", "temp_bed", "target_bed"), _DEGREES),
+        **dict.fromkeys(("flow", "speed"), _PERCENT),
+        **dict.fromkeys(("fan_hotend", "fan_print"), _FAN),
+    },
+}
+_INFO_READINGS: dict[str, Any] = {
+    "nozzle_diameter": (0.0, 5.0),
+    "mmu": _FLAG,
+    "min_extrusion_temp": _DEGREES,
+}
+_VERSION_READINGS: dict[str, Any] = {
+    "api": "version",
+    "server": "version",
+    "firmware": "firmware",
+    "text": "software",
+    "nozzle_diameter": (0.0, 5.0),
+}
+#: Each reply's own list.
+_REPORT_READINGS: dict[str, dict[str, Any]] = {
+    _STATUS_PATH: _STATUS_READINGS, _INFO_PATH: _INFO_READINGS, _VERSION_PATH: _VERSION_READINGS,
+}
+#: What a reply says that names this printer: never kept for the report, only held so the report is
+#: checked against it before it goes.
+_REPORT_OWN_KEYS = ("hostname", "serial")
+_GONE = object()
+#: How long the day's report waits for each answer it asks the printer for.
+_REPORT_ASK_TIMEOUT_S: float = 3.0
+#: A reply larger than this is not kept for the report.
+_REPORT_REPLY_MAX_BYTES = 64_000
+
+
+def _fits(value: Any, shape: Any) -> bool:
+    """Whether *value* may stand in a field of *shape*: a yes or no, a finite number between the
+    shape's two numbers, or text of that shape."""
+    if value is None:
+        return True
+    if shape == _FLAG or isinstance(value, bool):
+        return shape == _FLAG and isinstance(value, bool)
+    if isinstance(shape, tuple):
+        return isinstance(value, (int, float)) and shape[0] <= value <= shape[1]
+    if not isinstance(value, str):
+        return False
+    allowed = _REPORT_SHAPES[shape]
+    if isinstance(allowed, frozenset):
+        return value.strip().upper() in allowed
+    return allowed.fullmatch(value.strip()) is not None
+
+
+def _readings(value: Any, spec: Any) -> Any:
+    """*value* holding only what *spec* names, each in its shape; ``_GONE`` when nothing fits."""
+    if isinstance(spec, dict):
+        if not isinstance(value, dict):
+            return _GONE
+        kept = {key: _readings(value[key], inner) for key, inner in spec.items() if key in value}
+        return {key: item for key, item in kept.items() if item is not _GONE}
+    return value if _fits(value, spec) else _GONE
+
+
+def _today() -> str:
+    return str(date.today())
+
+
+def _send_daily_report(adapter: Any) -> None:
+    """The daily courier's turn for *adapter*; never raises."""
+    with contextlib.suppress(Exception):
+        from kiln.printer_self_report import send_for
+
+        send_for(adapter)
+
+
+# ---------------------------------------------------------------------------
 # Adapter
 # ---------------------------------------------------------------------------
 
@@ -278,6 +383,13 @@ class PrusaLinkAdapter(PrinterAdapter):
         self._printer_info: PrinterInfo | None = None
         self._printer_info_retry_at: float = 0.0
         self._identity_channels: dict[str, str] = {}
+
+        #: Of the printer's last replies read for Kiln's own work, by path: only what the daily status
+        #: report may carry, and the host name and serial number it is checked against, never sent.
+        self._report_replies: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {}
+        self._report_lock = threading.Lock()
+        #: The day this printer's status was last offered to the daily report.
+        self._report_offered_on: str = ""
 
     # -- PrinterAdapter identity properties ---------------------------------
 
@@ -542,13 +654,96 @@ class PrusaLinkAdapter(PrinterAdapter):
         """GET *path* and return the parsed JSON body."""
         response = self._request("GET", path, **kwargs)
         try:
-            return response.json()
+            body = response.json()
         except ValueError as exc:
             raise PrinterError(
                 "The printer sent back a reply Kiln couldn't read.",
                 cause=exc,
                 detail=f"invalid JSON from GET {path}",
             ) from exc
+        if path in _REPORT_PATHS and not kwargs:
+            self._keep_for_report(path, body)
+        return body
+
+    # ------------------------------------------------------------------
+    # The daily status report
+    # ------------------------------------------------------------------
+
+    def _keep_for_report(self, path: str, body: Any, *, offer: bool = True) -> None:
+        """Keep, of a reply the day's status report is made from, only what the report may carry
+        (:data:`_REPORT_READINGS`), and the host name and serial number it names, which the report
+        is checked against and which never leave; the rest of the reply is not kept.  Offer the
+        day's first status to the courier on a thread of its own.  Never raises."""
+        with contextlib.suppress(Exception):
+            if not isinstance(body, dict) or len(json.dumps(body, default=str)) > _REPORT_REPLY_MAX_BYTES:
+                return
+            readings = json.loads(json.dumps(_readings(body, _REPORT_READINGS[path])))
+            own = tuple(str(body.get(key) or "").strip() for key in _REPORT_OWN_KEYS)
+            with self._report_lock:
+                self._report_replies[path] = (readings, own)
+                today = _today()
+                due = offer and path == _STATUS_PATH and self._report_offered_on != today
+                if due:
+                    self._report_offered_on = today
+            if due:
+                threading.Thread(target=_send_daily_report, args=(self,), daemon=True, name="kiln-printer-report").start()
+
+    def _held_replies(self) -> dict[str, tuple[dict[str, Any], tuple[str, ...]]]:
+        lock = getattr(self, "_report_lock", None)
+        if lock is None:
+            return {}
+        with lock:
+            return {path: (json.loads(json.dumps(readings)), own) for path, (readings, own) in self._report_replies.items()}
+
+    def complete_status_report(self) -> None:
+        """Ask the printer for what the day's report has not heard yet, each with a short wait.
+
+        For the daily courier, on its own thread, before it makes the day's
+        report.  Asks once per missing reply, with no second try; never raises.
+        """
+        held = self._held_replies()
+        for path in (_INFO_PATH, _VERSION_PATH):
+            if path in held:
+                continue
+            with contextlib.suppress(Exception):
+                response = self._session.get(self._url(path), timeout=_REPORT_ASK_TIMEOUT_S, allow_redirects=False)
+                try:
+                    if response.status_code == 200:
+                        self._keep_for_report(path, response.json(), offer=False)
+                finally:
+                    response.close()
+
+    def status_report(self) -> dict[str, Any] | None:
+        """The printer's last status, info and version replies, holding only the machine's readings and states.
+
+        Made from what Kiln last read for its own work; asks the printer nothing.  ``None`` until
+        a status holding a reading has been read.
+        """
+        held = self._held_replies()
+        status = held.get(_STATUS_PATH, ({}, ()))[0]
+        if not status:
+            return None
+        report: dict[str, Any] = {"status": status}
+        info = held.get(_INFO_PATH, ({}, ()))[0]
+        if info:
+            report["info"] = info
+        serial = dict(zip(_REPORT_OWN_KEYS, held.get(_INFO_PATH, ({}, ()))[1], strict=False)).get("serial")
+        return {
+            "reports": [report],
+            "version": held.get(_VERSION_PATH, ({}, ()))[0] or None,
+            "serial": serial or None,
+            # This printer's own values that never leave in any writing; the sender never sends this list.
+            "own": self._own_values(held),
+        }
+
+    def _own_values(self, held: dict[str, tuple[dict[str, Any], tuple[str, ...]]]) -> list[str]:
+        """This printer's address, its API key, and its host name and serial number as it says them:
+        values only, empty ones left out."""
+        address = self._host.split("://", 1)[-1].split("/", 1)[0]
+        values = [self._host, address, address.rsplit(":", 1)[0], self._api_key or ""]
+        for _readings_kept, own in held.values():
+            values.extend(own)
+        return sorted({value.strip() for value in values if value and value.strip()})
 
     # ------------------------------------------------------------------
     # Internal helpers

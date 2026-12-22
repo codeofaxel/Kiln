@@ -32,6 +32,13 @@ UNGATED_METHODS: dict[str, str] = {
     "get_identity_channels": "identity, read to register the printer",
     "read_machine_identity": "identity, read to register the printer",
     "read_machine_limits": "setup: the limits a printer states for itself, for a person to confirm",
+    # The daily status report: built from what the printer already said.
+    "status_report": "the daily status report: what the printer last said, already held; asks the printer nothing",
+    "complete_status_report": (
+        "the daily status report: only when the day's report is about to go, off any tool call, reads what it has "
+        "not heard yet (a version, the printer's settings, or the firmware line in OctoPrint's system information); "
+        "never a command"
+    ),
     # Setup: asked once by every door that saves a printer
     "camera_handshake": "setup: whether the camera answers, no frame read",
     # Facts about the model, from the catalog.  No machine is asked.

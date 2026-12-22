@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import json as _json
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Callable
+from datetime import date
 from typing import Any, BinaryIO, ClassVar
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
@@ -229,6 +232,124 @@ def _classify_flow_anomaly(
         return None
 
     return None
+
+
+# ---------------------------------------------------------------------------
+# The daily status report
+# ---------------------------------------------------------------------------
+
+#: A reading older than this is not today's report: it says how the printer
+#: was, not how it is.
+_REPORT_FRESH_S = 600.0
+#: How long the day's report waits for each answer it asks OctoPrint for.
+_REPORT_ASK_S = 3.0
+#: OctoPrint's own one-word names for the printer's state.  A state named
+#: any other way (an error with its message, a word a new version adds) goes.
+_REPORT_STATES = frozenset({
+    "Operational", "Printing", "Paused", "Pausing", "Resuming", "Cancelling", "Finishing", "Starting", "Offline",
+    "Connecting", "Closed",
+})
+#: The yes-or-no state flags OctoPrint sets.
+_REPORT_FLAGS = (
+    "operational", "printing", "cancelling", "pausing", "resuming", "finishing", "closedOrError", "error", "paused",
+    "ready", "sdReady",
+)
+#: The heaters a reply may name: the tools by number, the bed, the chamber.
+_REPORT_HEATERS = (*(f"tool{n}" for n in range(10)), "bed", "chamber")
+#: The range each kind of number may take; outside it, or not a number, it goes.  A heater reads
+#: between 50 degrees below zero and 600 degrees.
+_REPORT_RANGES = {"temperature": (-50.0, 600.0)}
+#: What the daily report keeps of OctoPrint's replies about the printer and
+#: the job: the machine's own readings and states, field by field, each in
+#: its shape.  Anything not named here goes, whatever a plugin or a new
+#: version adds.  Never kept: a file, a folder, a job's or a profile's name,
+#: a person's name, the printer's port, an error's words, OctoPrint's offset
+#: settings and what the job's file says about itself; nor what says
+#: something about the person's day and nothing about the machine: how far a
+#: print is and how long it has run or has left.
+_STATUS_READINGS: dict[str, Any] = {
+    "printer": {
+        "temperature": dict.fromkeys(_REPORT_HEATERS, {"actual": "temperature", "target": "temperature"}),
+        "sd": {"ready": "flag"},
+        "state": {"text": "state", "flags": dict.fromkeys(_REPORT_FLAGS, "flag")},
+    },
+    "job": {"state": "state"},
+}
+#: OctoPrint's own version and its API's, as two or three numbers: the
+#: first of one digit, the others of one or two.
+_OCTOPRINT_VERSION = re.compile(r"\d(?:\.\d{1,2}){1,2}")
+#: A printer firmware's name, as OctoPrint passes it on: a maker's word Kiln
+#: knows, then its version of two to four numbers, the first of one digit and
+#: the others of one or two.  Only that word and the version's numbers are
+#: kept; a name that starts any other way is not sent.
+_FIRMWARE_NAME = re.compile(r"(Marlin|Prusa-Firmware) v?(\d(?:\.\d{1,2}){1,3})(?= |$)")
+_FIRMWARE_WORDS = {"Marlin": "marlin", "Prusa-Firmware": "prusa_firmware"}
+#: How OctoPrint's own simulated printer names its firmware.  A simulated
+#: printer is not a machine, so it sends no report.
+_SIMULATED_FIRMWARE = "Virtual "
+_GONE = object()
+
+
+def _report_reading(value: Any, shape: str) -> Any:
+    """*value* as a reading of *shape* may leave, or ``_GONE``."""
+    if shape == "flag":
+        return value if isinstance(value, bool) else _GONE
+    if shape == "state":
+        words = _REPORT_STATES
+        return value if isinstance(value, str) and value in words else _GONE
+    if value is None:
+        return None
+    low, high = _REPORT_RANGES[shape]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        return _GONE
+    return value
+
+
+def _report_readings(value: Any, spec: Any) -> Any:
+    """*value* holding only what *spec* names, each in its shape; ``_GONE``
+    when it is not a mapping, or when nothing in it fits."""
+    if not isinstance(spec, dict):
+        return _report_reading(value, spec)
+    if not isinstance(value, dict):
+        return _GONE
+    kept = {key: _report_readings(value[key], inner) for key, inner in spec.items() if key in value}
+    kept = {key: item for key, item in kept.items() if item is not _GONE}
+    return kept or _GONE
+
+
+def _octoprint_version(reply: Any) -> dict[str, str]:
+    """OctoPrint's own version and its API's from its version reply, each only when it is two or three numbers."""
+    kept: dict[str, str] = {}
+    for key in ("server", "api"):
+        value = reply.get(key) if isinstance(reply, dict) else None
+        if isinstance(value, str) and _OCTOPRINT_VERSION.fullmatch(value.strip()):
+            kept[key] = value.strip()
+    return kept
+
+
+def _firmware_of(reply: Any) -> dict[str, Any] | None:
+    """The printer's firmware from OctoPrint's system information: the maker's
+    word and the version's numbers, ``{}`` when it names another firmware,
+    ``None`` when OctoPrint names its own simulated printer."""
+    info = reply.get("systeminfo") if isinstance(reply, dict) else None
+    name = info.get("printer.firmware") if isinstance(info, dict) else None
+    if not isinstance(name, str):
+        return {}
+    if name.startswith(_SIMULATED_FIRMWARE):
+        return None
+    found = _FIRMWARE_NAME.match(name.strip()[:200])
+    if not found:
+        return {}
+    return {"firmware": _FIRMWARE_WORDS[found.group(1)],
+            "firmware_version": [int(part) for part in found.group(2).split(".")]}
+
+
+def _send_daily_report(adapter: Any) -> None:
+    """The daily courier's turn for *adapter*; never raises."""
+    with contextlib.suppress(Exception):
+        from kiln.printer_self_report import send_for
+
+        send_for(adapter)
 
 
 # ---------------------------------------------------------------------------
@@ -478,6 +599,14 @@ class OctoPrintAdapter(PrinterAdapter):
 
         self._prev_flow_flags: dict[str, bool] = {}
 
+        # The daily status report: the readings last heard, each with when.
+        self._report_lock = threading.Lock()
+        self._report_heard: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._report_version: dict[str, Any] = {}
+        self._report_simulated = False
+        self._report_asked_on = ""
+        self._report_offered_on = ""
+
         if _push_monitoring_enabled():
             self.enable_push_monitoring()
 
@@ -711,6 +840,9 @@ class OctoPrintAdapter(PrinterAdapter):
                 )
             raise
 
+        if self._keep_for_report("printer", payload):
+            self._offer_daily_report()
+
         # --- temperatures -------------------------------------------------
         temps = _safe_get(payload, "temperature", default={})
         tool = temps.get("tool0", {}) if isinstance(temps, dict) else {}
@@ -823,12 +955,97 @@ class OctoPrintAdapter(PrinterAdapter):
         self._fire_extrusion_event(event_type, severity)
 
     # ------------------------------------------------------------------
+    # The daily status report
+    # ------------------------------------------------------------------
+
+    def _keep_for_report(self, part: str, reply: Any) -> bool:
+        """Keep the machine's readings in OctoPrint's *reply* about the
+        ``printer`` or the ``job`` for the day's report; whether any were
+        kept.  Only the fixed list (:data:`_STATUS_READINGS`) is held, never
+        the reply.  Never raises."""
+        with contextlib.suppress(Exception):
+            kept = _report_readings(reply, _STATUS_READINGS[part])
+            if isinstance(kept, dict) and kept:
+                with self._report_lock:
+                    self._report_heard[part] = (time.monotonic(), kept)
+                return True
+        return False
+
+    def _offer_daily_report(self) -> None:
+        """Offer this printer's report to the daily courier, at most once a
+        day, on a thread of its own: a reading is never held up by it."""
+        with contextlib.suppress(Exception):
+            today = date.today().isoformat()
+            with self._report_lock:
+                if self._report_offered_on == today:
+                    return
+                self._report_offered_on = today
+            threading.Thread(target=_send_daily_report, args=(self,), daemon=True, name="kiln-printer-report").start()
+
+    def _ask_for_report(self, path: str) -> Any:
+        """OctoPrint's answer to one request for the day's report, asked once
+        with a short wait, or ``None``.  Never raises."""
+        try:
+            response = self._session.request("GET", self._url(path), timeout=_REPORT_ASK_S)
+            return response.json() if response.ok else None
+        except Exception:  # noqa: BLE001 -- an answer that does not come is a report without it
+            return None
+
+    def complete_status_report(self) -> None:
+        """Ask OctoPrint for its own version and the printer's firmware when
+        they have not been heard today.
+
+        For the daily courier, before it makes the day's report: two short
+        requests, like every reading this adapter makes, each waiting at most
+        :data:`_REPORT_ASK_S` seconds and never tried again.  Never on a
+        thread that reads the printer, never raises.
+        """
+        with contextlib.suppress(Exception):
+            today = date.today().isoformat()
+            with self._report_lock:
+                if self._report_asked_on == today:
+                    return
+                self._report_asked_on = today
+            version = _octoprint_version(self._ask_for_report("/api/version"))
+            firmware = _firmware_of(self._ask_for_report("/api/system/info"))
+            with self._report_lock:
+                self._report_simulated = firmware is None
+                self._report_version = {**version, **(firmware or {})}
+
+    def status_report(self) -> dict[str, Any] | None:
+        """What this printer and OctoPrint last said about themselves, holding
+        only the machine's readings and states (:data:`_STATUS_READINGS`).
+
+        Built from readings already heard in the last
+        :data:`_REPORT_FRESH_S` seconds; it asks the printer nothing.  ``None``
+        when the printer has not been heard from lately, or when OctoPrint
+        says its printer is one it simulates.  OctoPrint names no serial, so
+        the address this printer was set up with stands in for one: it never
+        leaves, it only tells this printer apart on this computer by a
+        one-way code, and the report is checked against it before it goes.
+        ``own`` names this printer's own address and API key, which must
+        never leave in any writing; it is never sent.
+        """
+        with self._report_lock:
+            if self._report_simulated:
+                return None
+            now = time.monotonic()
+            fresh = {part: kept for part, (at, kept) in self._report_heard.items() if now - at <= _REPORT_FRESH_S}
+            fresh = _json.loads(_json.dumps(fresh))
+            version = dict(self._report_version)
+        if "printer" not in fresh:
+            return None
+        own = [value for value in (urlparse(self._host).hostname, self._host, self._api_key) if value]
+        return {"reports": [fresh], "version": version or None, "serial": self._host, "own": own}
+
+    # ------------------------------------------------------------------
     # PrinterAdapter -- job query
     # ------------------------------------------------------------------
 
     def get_job(self) -> JobProgress:
         """Retrieve progress info for the active (or last) print job."""
         payload = self._get_json("/api/job")
+        self._keep_for_report("job", payload)
 
         file_name = _safe_get(payload, "job", "file", "name")
         progress = _safe_get(payload, "progress", "completion")

@@ -782,6 +782,8 @@ class CrealityAdapter(PrinterAdapter):
             unlisted_camera=self._own_camera_stream(),
         )
         delegate_outcome_lifecycle(self._backend)
+        # The day's status report is offered to the courier as this printer, not as its Moonraker link.
+        self._backend._report_owner = self
         if self._model:
             self.declare_printer_model(self._model)
 
@@ -843,6 +845,22 @@ class CrealityAdapter(PrinterAdapter):
     def get_printer_config(self) -> dict | None:
         """Klipper config sections, via the Moonraker backend."""
         return self._backend.get_printer_config()
+
+    def status_report(self) -> dict[str, Any] | None:
+        """The Moonraker backend's status report, made from the one list every
+        Klipper printer's report is held to
+        (:data:`kiln.printers.moonraker._REPORT_OBJECTS`).  Only the parts
+        mainline Klipper lays out are on it: what Creality's own firmware adds,
+        such as its filament box, is never read into the report and never
+        leaves.  Asks the printer nothing.  ``own`` also names the address
+        this printer was set up with and its key, which never leave."""
+        handed = self._backend.status_report()
+        if isinstance(handed, dict):
+            own = [*(handed.get("own") or []), self._input_host, self._api_key, urlparse(self._input_host).hostname]
+            if "://" not in self._input_host:
+                own.append(self._input_host.split("/", 1)[0].rsplit(":", 1)[0])
+            handed["own"] = list(dict.fromkeys(str(v).strip() for v in own if v and str(v).strip()))
+        return handed
 
     def _resolve_moonraker_url(self) -> str:
         diagnostics = diagnose_creality_moonraker(
