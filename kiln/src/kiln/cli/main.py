@@ -1495,7 +1495,7 @@ def _build_ingest_watch_command(config: dict[str, Any]) -> list[str]:
     printer = str(config.get("printer", "") or "").strip()
     if printer:
         cmd.extend(["--printer", printer])
-    material = str(config.get("material", "PLA") or "PLA").strip().upper()
+    material = str(config.get("material") or "").strip().upper()
     if material:
         cmd.extend(["--material", material])
     return cmd
@@ -8248,10 +8248,9 @@ def ingest() -> None:
 @click.option(
     "--material",
     "-m",
-    default="PLA",
-    show_default=True,
+    default=None,
     type=click.Choice(_MATERIAL_CHOICES, case_sensitive=False),
-    help="Target material used for auto-routing.",
+    help="The plastic to pick a printer for. Left out, Kiln assumes PLA and says so.",
 )
 @click.option(
     "--state-file",
@@ -8273,7 +8272,7 @@ def ingest_watch_cmd(
     once: bool,
     auto_queue: bool,
     printer: str | None,
-    material: str,
+    material: str | None,
     state_file: str | None,
     min_stable_seconds: float,
     json_mode: bool,
@@ -8300,7 +8299,11 @@ def ingest_watch_cmd(
         )
         sys.exit(1)
 
-    material_type = _normalize_material_type(material) or "PLA"
+    from kiln.named_plastic import KILN_ASSUMED, or_assumed, say_when_assumed
+
+    material_type = or_assumed(_normalize_material_type(material))
+    if auto_queue and not material and not json_mode:
+        click.echo(KILN_ASSUMED)
     state_path: Path | None = None
     if state_file:
         state_path = Path(state_file).expanduser().resolve()
@@ -8603,6 +8606,8 @@ def ingest_watch_cmd(
             "errors": errors,
             "pending": {name: [str(p) for p in items] for name, items in pending.items()},
         }
+        if auto_queue:
+            say_when_assumed(material, payload)
         click.echo(format_response("success", data=payload, json_mode=True))
 
 
@@ -8633,10 +8638,9 @@ def ingest_service_group() -> None:
 @click.option(
     "--material",
     "-m",
-    default="PLA",
-    show_default=True,
+    default=None,
     type=click.Choice(_MATERIAL_CHOICES, case_sensitive=False),
-    help="Target material used for auto-routing.",
+    help="The plastic to pick a printer for. Left out, Kiln assumes PLA and says so.",
 )
 @click.option(
     "--min-stable-seconds",
@@ -8664,7 +8668,7 @@ def ingest_service_install_cmd(
     interval: float,
     auto_queue: bool,
     printer: str | None,
-    material: str,
+    material: str | None,
     min_stable_seconds: float,
     state_file: str | None,
     config_path: str | None,
@@ -8723,7 +8727,7 @@ def ingest_service_install_cmd(
     state_path = Path(state_file).expanduser().resolve() if state_file else (cfg_dir / "watch_state.json").resolve()
     pid_path = (cfg_dir / "service.pid").resolve()
     log_path = (cfg_dir / "service.log").resolve()
-    material_type = _normalize_material_type(material) or "PLA"
+    material_type = _normalize_material_type(material) or ""
 
     payload: dict[str, Any] = {
         "watch_dir": str(watch_path),
@@ -8834,7 +8838,7 @@ def ingest_service_start_cmd(config_path: str | None, json_mode: bool) -> None:
 
     auto_queue = _coerce_bool(cfg.get("auto_queue", False))
     printer = str(cfg.get("printer", "")).strip()
-    material = _normalize_material_type(str(cfg.get("material", "PLA"))) or "PLA"
+    material = _normalize_material_type(str(cfg.get("material") or "")) or ""
     pid_path, log_path, state_path = _resolve_service_sidecar_paths(cfg_path, cfg)
 
     existing_pid = _read_pid_file(pid_path)
@@ -8923,11 +8927,17 @@ def ingest_service_start_cmd(config_path: str | None, json_mode: bool) -> None:
         "mode": "auto_queue" if auto_queue else "detect_only",
         "command": cmd,
     }
+    from kiln.named_plastic import KILN_ASSUMED, say_when_assumed
+
+    if auto_queue:
+        say_when_assumed(material, payload)
     if json_mode:
         click.echo(format_response("success", data=payload, json_mode=True))
         return
 
     click.echo(f"Ingest service started (pid={proc.pid}).")
+    if auto_queue and not material:
+        click.echo(f"  {KILN_ASSUMED}")
     click.echo(f"  Config: {cfg_path}")
     click.echo(f"  Logs:   {log_path}")
     click.echo(f"  State:  {state_path}")

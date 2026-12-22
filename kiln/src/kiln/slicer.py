@@ -1645,7 +1645,7 @@ def _plate_for_slice(
     from kiln.slicer_filament import slicer_type_name
     from kiln.slicer_profiles import nozzle_record_of, profile_origin, roster_display_name
 
-    own = filament.filament_type or "PLA"
+    own = filament.filament_type
     kinds = [slicer_type_name(word) or own if word else own for word in _file_slot_types(input_abs, slots)]
     if not (bed_type and str(bed_type).strip()):
         # A plate the person's own settings name is theirs, as if named here.

@@ -28438,7 +28438,7 @@ def multi_color_copies(
     copies: int | None = None,
     ams_slots: list[int] | None = None,
     colors: list[str] | None = None,
-    material: str = "PLA",
+    material: str | None = None,
     spacing_mm: float = 10.0,
     printer_id: str | None = None,
     slicer_path: str | None = None,
@@ -28486,8 +28486,9 @@ def multi_color_copies(
         Auto-read from AMS if omitted.  Given without *ams_slots*, each
         copy prints from the loaded spool of its color, and the print is
         refused when a color is not loaded.
-    :param material: The material the copies print in (default ``"PLA"``).
-        Auto-detect uses only loaded spools of that plastic.
+    :param material: The plastic the copies print in.  Left out, Kiln
+        assumes PLA and says so (``plastic``).  Auto-detect uses only loaded
+        spools of that plastic.
     :param spacing_mm: Gap between copies on the plate (default 10 mm).
         Copies are arranged side by side, centered on the plate.
     :param printer_id: Printer model ID for slicer profile selection and
@@ -28514,6 +28515,10 @@ def multi_color_copies(
         return err
     if block := _preview_gate_error("multi_color_copies", model_path, preview_token):
         return block
+    from kiln.named_plastic import KILN_ASSUMED, named, or_assumed, say_when_assumed
+
+    named_material, material = material, or_assumed(material)
+    assumed_note = "" if named(named_material) else f" {KILN_ASSUMED}"
     try:
         import json as _json
 
@@ -28619,10 +28624,10 @@ def multi_color_copies(
                 if miss is None:
                     return _error_dict(
                         f"No spool is loaded. Load {material} spools, or give the slots yourself "
-                        "in `ams_slots`.",
+                        f"in `ams_slots`.{assumed_note}",
                         code="NO_MATERIAL",
                     )
-                return _error_dict(miss.message, code="NO_MATERIAL", retryable=False, extra={
+                return _error_dict(f"{miss.message}{assumed_note}", code="NO_MATERIAL", retryable=False, extra={
                     "options": _spool_calls(miss.options),
                 })
 
@@ -28659,7 +28664,8 @@ def multi_color_copies(
             from kiln.ams_routing import Filament as _Filament
             from kiln.ams_routing import normalize_hex as _hex6
 
-            _copies = {"model_path": model_path, "copies": n_copies, "material": material,
+            _copies = {"model_path": model_path, "copies": n_copies,
+                       **({"material": material} if named(named_material) else {}),
                        **({"printer_id": printer_id} if printer_id else {})}
             spools, refusal = _door_spools(
                 None,
@@ -28783,7 +28789,7 @@ def multi_color_copies(
             if ams_warning:
                 result["ams_warning"] = ams_warning
 
-        return result
+        return say_when_assumed(named_material, result)
     except Exception as exc:
         logger.exception("Error in multi_color_copies")
         return _error_dict(
@@ -29801,7 +29807,7 @@ def decorate_surface(
     depth_mm: float = 0.0,
     mode: str = "auto",
     scale: float = 0.7,
-    material: str = "PLA",
+    material: str | None = None,
     content_type: str = "auto",
     offset_x_mm: float = 0.0,
     offset_y_mm: float = 0.0,
@@ -29905,7 +29911,9 @@ def decorate_surface(
         style when the person asked for one.  A raised mark on the bed
         face is offered the inlay first, then cut in, then the top face.
     :param scale: Fraction of the face to cover (0.1-1.0, default 0.7).
-    :param material: Material for depth auto-tuning (default ``"PLA"``).
+    :param material: The plastic the depth is tuned for.  Left out, the
+        part's own recorded plastic, else Kiln assumes PLA and says so
+        (``plastic``).
     :param content_type: Override auto-detection: ``"svg"``, ``"image"``,
         ``"text"``.  Default ``"auto"`` detects from *content*.
     :param offset_x_mm: Placement offset from the face center along the
@@ -30031,14 +30039,11 @@ def decorate_surface(
                 template_id = _recipe.design_id
                 logger.debug("Provenance: using design_id %r as template_id", template_id)
 
-            # Pre-populate material from recipe if caller left the default.
-            # Note: material=="PLA" is treated as "no explicit preference"
-            # since PLA is the function's default.  If the recipe specifies
-            # a different material, use it.
+            # The recipe's plastic, when the caller named none.
             recipe_material = _recipe.parameters.get("material") or (
                 _recipe.provenance and _recipe.provenance.get("material")
             )
-            if recipe_material and recipe_material != material and material == "PLA":
+            if recipe_material and not material:
                 material = recipe_material
                 _provenance_info["material_source"] = "recipe"
                 logger.debug("Provenance: material set to %r from recipe", material)
@@ -30096,6 +30101,9 @@ def decorate_surface(
     # What Kiln's servers add to this tool (kiln._pro_decorate_bridge), and
     # this call as it was made, for the times the servers run it whole.
     from kiln import _pro_decorate_bridge as _servers_add
+    from kiln.named_plastic import or_assumed, say_when_assumed
+
+    named_material, material = material, or_assumed(material)
 
     asked = {
         "model_path": model_path, "content": content, "face": face,
@@ -30122,7 +30130,7 @@ def decorate_surface(
             # so the font is lent to this carve where it is kept (Kiln's
             # servers), and anywhere else the servers carve the words.
             _refund_decoration_quota(quota_consumed)
-            return _carve_in_own_font(this_call, asked)
+            return say_when_assumed(named_material, _carve_in_own_font(this_call, asked))
         font = ""  # a font is ignored for a picture
 
     try:
@@ -30229,6 +30237,7 @@ def decorate_surface(
                 return qr_result
             if warnings:
                 qr_result["warnings"] = [*(qr_result.get("warnings") or []), *warnings]
+            say_when_assumed(named_material, qr_result)
             return _finish_decoration_result(qr_result, content=content, before=model_path)
         if is_inlay:
             if face.lower().strip() == "wall":
@@ -30568,6 +30577,7 @@ def decorate_surface(
                 result_dict["font"] = text_font.id
             if done:
                 result_dict["changed_for_you"] = done
+            say_when_assumed(named_material, result_dict)
             return _finish_decoration_result(result_dict, content=content, before=model_path)
 
         # --- Step 2: Find the target face (needed before SVG prep for sizing) ---
@@ -31002,6 +31012,7 @@ def decorate_surface(
                     result_dict["warnings"] = warnings
                 if done:
                     result_dict["changed_for_you"] = done
+                say_when_assumed(named_material, result_dict)
                 return _finish_decoration_result(result_dict, content=content, before=as_given)
             # Size the text to the face from its measured rendered width so
             # it never runs off the edges; on a round face the text block's
@@ -31704,6 +31715,7 @@ def decorate_surface(
             })
         if small_letters_lead:
             result_dict["message"] = f"{small_letters_lead} {result_dict['message']}"
+        say_when_assumed(named_material, result_dict)
         return _finish_decoration_result(result_dict, content=content, before=as_given)
 
     except FileNotFoundError as exc:

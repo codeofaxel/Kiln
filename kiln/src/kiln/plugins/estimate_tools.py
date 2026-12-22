@@ -21,6 +21,7 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln.cost_estimator import PRINTER_WATTS, USD_PER_KWH
+from kiln.named_plastic import or_assumed, say_when_assumed
 from kiln.tool_annotations import read_only
 
 _logger = logging.getLogger(__name__)
@@ -160,7 +161,7 @@ class _EstimateToolsPlugin:
             input_path: str,
             printer_id: str | None = None,
             profile: str | None = None,
-            material: str = "PLA",
+            material: str | None = None,
             printer_name: str | None = None,
             placement: str | list[float] | None = None,
             plate_number: int | None = None,
@@ -219,7 +220,7 @@ class _EstimateToolsPlugin:
                     melt rate and cooling -- so the time is the time THIS
                     material takes (a TPU part is far slower than the same
                     part in PLA), and its density gives the weight.
-                    Default is ``"PLA"``.
+                    Left out, Kiln assumes PLA and says so (``plastic``).
                 printer_name: Registered printer this estimate is FOR.  Omit
                     for the default printer.  An estimate is only as true as
                     the profile behind it, so naming a second machine costs
@@ -235,6 +236,7 @@ class _EstimateToolsPlugin:
                     part there, with the clearance verdict in ``placement``.
             """
             import kiln.server as _srv
+            named_material, material = material, or_assumed(material)
             if err := _srv._check_auth("slicer"):
                 return err
             if err := _srv._refuse_unknown_printer(printer_name, "estimate for"):
@@ -269,7 +271,7 @@ class _EstimateToolsPlugin:
                     input_path, effective_printer_id=effective_printer_id,
                     printer_name=printer_name, placement=placement,
                     profile_path=effective_profile, auto_center=True,
-                    material=material or None, plate_number=plate_number,
+                    material=material, plate_number=plate_number,
                     **owner_asks(
                         soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
                     ),
@@ -296,7 +298,7 @@ class _EstimateToolsPlugin:
                 resolved = getattr(result, "filament", None)
                 mat_upper = (
                     resolved.material if isinstance(resolved, SliceFilament)
-                    else (material.upper() if material else "PLA")
+                    else material.upper()
                 )
                 filament_mm = meta.filament_used_mm if meta else None
                 filament_g: float | None = None
@@ -454,7 +456,7 @@ class _EstimateToolsPlugin:
                     # someone will plan a plate around.
                     response["plate_note"] = sinfo["plate_note"]
                     response["message"] = f"{message} {sinfo['plate_note']}"
-                return response
+                return say_when_assumed(named_material, response)
 
             except ProjectPlateError as exc:
                 return plate_choice_refusal(exc)

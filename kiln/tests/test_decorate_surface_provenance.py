@@ -100,47 +100,6 @@ class TestProvenanceSidecarLookup:
             template_id = recipe.design_id
         assert template_id == "bookmark"  # not overridden
 
-    def test_material_from_recipe_overrides_default(self, tmp_path: Path) -> None:
-        _write_recipe(str(tmp_path), parameters={"material": "PETG"})
-
-        from kiln.design_recipe import DesignRecipe
-
-        recipe = DesignRecipe.load(os.path.join(str(tmp_path), ".kiln_recipe.json"))
-
-        material = "PLA"  # default
-        recipe_material = recipe.parameters.get("material")
-        if recipe_material and recipe_material != material and material == "PLA":
-            material = recipe_material
-        assert material == "PETG"
-
-    def test_material_not_overridden_when_caller_sets_pla_and_recipe_is_pla(self, tmp_path: Path) -> None:
-        """When recipe material is also PLA, no override happens."""
-        _write_recipe(str(tmp_path), parameters={"material": "PLA"})
-
-        from kiln.design_recipe import DesignRecipe
-
-        recipe = DesignRecipe.load(os.path.join(str(tmp_path), ".kiln_recipe.json"))
-
-        material = "PLA"
-        recipe_material = recipe.parameters.get("material")
-        if recipe_material and recipe_material != material and material == "PLA":
-            material = recipe_material
-        assert material == "PLA"  # unchanged — recipe is same as default
-
-    def test_material_not_overridden_when_caller_sets_explicit(self, tmp_path: Path) -> None:
-        """When caller explicitly sets material to ABS, recipe doesn't override."""
-        _write_recipe(str(tmp_path), parameters={"material": "PETG"})
-
-        from kiln.design_recipe import DesignRecipe
-
-        recipe = DesignRecipe.load(os.path.join(str(tmp_path), ".kiln_recipe.json"))
-
-        material = "ABS"  # caller explicitly set
-        recipe_material = recipe.parameters.get("material")
-        if recipe_material and recipe_material != material and material == "PLA":
-            material = recipe_material
-        assert material == "ABS"  # not overridden — caller was explicit
-
     def test_face_from_recipe_parameters(self, tmp_path: Path) -> None:
         _write_recipe(str(tmp_path), parameters={"decoration_face": "top"})
 
@@ -234,23 +193,3 @@ class TestProvenanceSidecarLookup:
             info["recipe_name"] = recipe.name
         assert "recipe_name" not in info
 
-    def test_material_from_provenance_dict(self, tmp_path: Path) -> None:
-        """Material can come from provenance dict as fallback."""
-        _write_recipe(
-            str(tmp_path),
-            parameters={},
-            provenance={"material": "TPU"},
-        )
-
-        from kiln.design_recipe import DesignRecipe
-
-        recipe = DesignRecipe.load(os.path.join(str(tmp_path), ".kiln_recipe.json"))
-
-        material = "PLA"
-        recipe_material = (
-            recipe.parameters.get("material")
-            or (recipe.provenance and recipe.provenance.get("material"))
-        )
-        if recipe_material and recipe_material != material and material == "PLA":
-            material = recipe_material
-        assert material == "TPU"

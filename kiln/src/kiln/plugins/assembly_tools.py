@@ -15,6 +15,7 @@ import logging
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln.named_plastic import ASSUMED, named, say_when_assumed
 from kiln.tool_annotations import creates, read_only
 from kiln.tool_args import parse_json_object
 
@@ -91,7 +92,7 @@ class _AssemblyToolsPlugin:
             position_x: float = 0.0,
             position_y: float = 0.0,
             position_z: float = 0.0,
-            material: str = "PLA",
+            material: str | None = None,
             role: str = "structural",
             color: str | None = None,
             install_after: list[str] | None = None,
@@ -111,7 +112,8 @@ class _AssemblyToolsPlugin:
                 position_x: X position offset in mm (default 0.0).
                 position_y: Y position offset in mm (default 0.0).
                 position_z: Z position offset in mm (default 0.0).
-                material: Filament material for the part (default ``"PLA"``).
+                material: The plastic the part prints in.  Left out, Kiln
+                    assumes PLA and says so (``plastic``).
                 role: Structural role of the part (default ``"structural"``).
                     ``"base"`` marks the part the build starts from.
                 color: Optional color the part is shown in on Kiln's 3D
@@ -154,7 +156,7 @@ class _AssemblyToolsPlugin:
                 # free-tier part limit apply here too — appending to the
                 # list directly would bypass both.
                 assembly.add_part(part)
-                return {"success": True, "data": assembly.to_dict()}
+                return say_when_assumed(material, {"success": True, "data": assembly.to_dict()})
             except json.JSONDecodeError as exc:
                 return {"success": False, "error": "Kiln couldn't read the assembly description: check its brackets and quotes.", **_plain_words.detail_field(exc)}
             except ValueError as exc:
@@ -341,6 +343,10 @@ class _AssemblyToolsPlugin:
                 assembly = Assembly.from_dict(_assembly_state(assembly_json))
                 validated = _validate(assembly, printer_id=printer_id)
                 response = {"success": True, "data": validated.to_dict()}
+                unnamed = [p.part_id for p in assembly.parts if not named(p.material)]
+                if unnamed:
+                    say_when_assumed(None, response, sentence=(
+                        f"No plastic was named for {', '.join(unnamed)}, so Kiln assumed {ASSUMED}."))
                 # Surface the heuristic-grade upgrade nudge when the assembly
                 # carries a load-bearing signal: an engineering-grade material,
                 # a structural joint (press-fit / threaded), or a screw driven
