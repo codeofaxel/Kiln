@@ -5,6 +5,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-22
+
 ### Added
 - **Multicolor on more printers: the Bambu P3C prints up to five colors from its own slots, and a one-spool printer prints a multicolor file with the swaps planned for you.**
 - **A colored model from Blender or any other app prints in its colors (GLB, glTF, OBJ).**

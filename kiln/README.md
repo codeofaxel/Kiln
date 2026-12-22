@@ -2,12 +2,12 @@
 
 <!-- mcp-name: io.github.codeofaxel/kiln -->
 
-<!-- kiln-highlights: 1.6.1
-* Kiln asks once when it needs updating, then updates itself and restarts when no printer is printing
-* the bed-size check is more thorough and says plainly when it couldn't check a file
-* pictures you give Kiln are always cleaned of where they were taken
-* a stop is sent again until your printer answers it
-* Bambu X2D, P2S, H2 and H3C printers print with or without a USB stick
+<!-- kiln-highlights: 1.6.2
+* smoother print approvals: your yes still counts if a start gets held up, and still pictures work when the 3D view won't load
+* repair guides open right in your chat, with the maker's pictures, the exact screw marked and a screw count so none are left over
+* your AI does a better job of following a print to the end, and reports as it goes
+* a colored model from any app prints in its colors, and a one-spool printer gets its color swaps planned for you
+* error codes from Prusa, Creality, Klipper and Marlin printers are explained in plain words
 kiln-highlights:end -->
 <!-- The block above is machine-read, not rendered: installed Kilns parse it
      out of the PyPI JSON description so their update nudge can say what the
