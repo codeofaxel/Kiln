@@ -259,11 +259,17 @@ def _moment(text: str) -> datetime:
     return moment
 
 
+def _now() -> datetime:
+    """Now, to the millisecond: as fine as an answer says its times, so a
+    read inside the same millisecond never looks earlier than its start."""
+    return _moment(datetime.now(tz=timezone.utc).isoformat(timespec="milliseconds"))
+
+
 @pytest.mark.parametrize("detail", ["lite", "full"])
 def test_every_answer_says_when_it_was_read(two_saved_printers, detail):
-    before = datetime.now(tz=timezone.utc)
+    before = _now()
     status = server.printer_status(detail=detail)
-    after = datetime.now(tz=timezone.utc)
+    after = _now()
 
     assert before <= _moment(status["read_at"]) <= after
     # A printer asked on every read reported when it was read.
