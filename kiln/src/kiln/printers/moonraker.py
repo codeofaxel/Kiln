@@ -19,6 +19,7 @@ from requests.exceptions import ConnectionError as ReqConnectionError
 from requests.exceptions import RequestException, Timeout
 
 from kiln import plain_words as _plain_words
+from kiln.photo_privacy import picture_kind
 from kiln.printers import read_back as _read_back
 from kiln.printers.base import (
     DEFAULT_LOAD_LENGTH_MM,
@@ -66,6 +67,9 @@ _RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({502, 503, 504})
 _HARMLESS_TWICE = re.compile(r"(M104|M109|M140|M190|M106|M220|M221) S\d+(\.\d+)?|M107|M117( .*)?|M118( .*)?|; .*")
 #: How much of Moonraker's record of received G-code Kiln reads (Moonraker keeps 1000 rows by default).
 _STORE_ROWS = 1000
+
+# What a webcam snapshot can be, as picture_kind names it.
+_SNAPSHOT_KINDS: frozenset[str] = frozenset({"jpeg", "png", "gif", "webp"})
 
 _STATE_MAP: dict[str, PrinterStatus] = {
     "ready": PrinterStatus.IDLE,
@@ -1740,7 +1744,12 @@ class MoonrakerAdapter(PrinterAdapter):
                     )
                 except RequestException:
                     response = None
-                if response is None or not response.ok:
+                # Some frontends answer 200 with their HTML page.
+                if (
+                    response is None
+                    or not response.ok
+                    or picture_kind(response.content) not in _SNAPSHOT_KINDS
+                ):
                     response = self._session.get(f"{self._host}{snapshot_url}", timeout=10)
             else:
                 response = self._session.get(snapshot_url, timeout=10)

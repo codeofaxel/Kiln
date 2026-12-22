@@ -155,6 +155,18 @@ class TestWebcamUrls:
             assert a.get_snapshot() == JPEG
         assert get.call_count == 2
 
+    def test_relative_snapshot_falls_back_on_html_page(self) -> None:
+        html = _resp(True, content=b"<!DOCTYPE html><html></html>")
+        html.headers = {"Content-Type": "text/html"}
+        a = _adapter()
+        with (
+            mock.patch.object(a, "_get_json", return_value=self._cams(snapshot_url="/webcam/snapshot.jpg")),
+            mock.patch.object(a._session, "get", side_effect=[html, _resp(True, content=JPEG)]) as get,
+        ):
+            assert a.get_snapshot() == JPEG
+        assert get.call_args[0][0] == f"{HOST}/webcam/snapshot.jpg"
+        assert get.call_count == 2
+
     def test_relative_stream_url_uses_frontend_origin(self) -> None:
         a = _adapter()
         with mock.patch.object(a, "_get_json", return_value=self._cams(stream_url="/webcam/?action=stream")):

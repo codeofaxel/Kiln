@@ -6382,7 +6382,10 @@ def monitor(ctx: click.Context, interval: float,
         # health monitor itself looks the printer up via the registry
         # singleton when each tick runs.
         adapter = _get_adapter_from_ctx(ctx)
-        printer_name = ctx.obj.get("printer") or "default"
+        # The name the tools register this printer under.
+        from kiln.cli.config import configured_printer_name
+
+        printer_name = configured_printer_name(ctx.obj.get("printer")) or "default"
 
         # The health monitor resolves the printer by name through the
         # registry, so the adapter resolved above must be registered.
