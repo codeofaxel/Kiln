@@ -76,7 +76,6 @@ outcome.
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
 import re
@@ -879,30 +878,28 @@ def open_pending_outcome(
         return None
 
 
-def _saved_version_of(
-    file_name: str | None, part: dict[str, Any], local_paths: list[str] | tuple[str, ...] = (),
-) -> dict[str, Any]:
+def _saved_version_of(file_name: str | None, part: dict[str, Any], *, by_name: bool = False) -> dict[str, Any]:
     """The saved version *file_name* is a print of, by this computer's own
     records; ``{}`` when they cannot say so for certain.
 
-    *part* is the slice's record (:func:`kiln.print_lineage.resolve`), which
-    keeps the hash the model had when it was sliced.  Only a slice with no
-    record is read off the slice ledger, which keeps paths: a model written
-    since that slice is another model, so it is not asked.  A file nobody
-    here sliced is asked by its own bytes.  Which version holds them, and
-    which version a moved or changed copy came from, is
+    *part* is what the file is a print of (:func:`kiln.print_lineage.resolve`):
+    the record of its slice, which keeps the hash the model had when it was
+    sliced, or for a file nobody here sliced its own hash.  A record found by
+    the file's name alone names no version, unless *by_name* asks for the one
+    that name was last sliced from.  Which version holds those bytes,
+    and which version a moved or changed copy came from, is
     :mod:`kiln.held_versions`' one answer, never a file name.  This is what
     lets a reprint, a retry or a print started any other way land on the
     version it really printed.
     """
     from kiln import held_versions
 
+    if part.get("matched_by") == "name" and not by_name:
+        return {}
+    shas = [part[key] for key in ("model_sha256", "part_sha256") if part.get(key)]
+    if not shas and part.get("file_sha256"):
+        shas = [part["file_sha256"]]
     paths = _models_in_ledger(file_name)
-    shas = [part.get(key) for key in ("model_sha256", "part_sha256") if part.get(key)]
-    if not shas:
-        for path in [*paths, *local_paths]:
-            with contextlib.suppress(OSError):
-                shas.append(held_versions.file_sha256(path))
     for sha in shas:
         found = held_versions.traced([sha], paths=paths, settle=True)
         if found:
@@ -933,33 +930,60 @@ def _models_in_ledger(file_name: str | None) -> list[str]:
     return kept
 
 
-def saved_version_of_print_file(file_path: str | None) -> dict[str, Any]:
+def saved_version_of_print_file(file_path: str | None, *, by_name: bool = False) -> dict[str, Any]:
     """The kept design, and version when it is certain, that *file_path* is a
     print of: ``{"design_id", "version_id"}``, or ``{}``.
 
     The same identity the print's own row gets at its start
     (:func:`print_identity_at_start`), asked before or after the print.
+    *by_name* is for a question asked of a name on the printer before its
+    bytes are known, whose answer is never written down as what a print was.
     Never raises.
     """
     if not isinstance(file_path, str) or not file_path.strip():
         return {}
     try:
-        from kiln import print_lineage
+        from kiln import held_versions, print_lineage
 
-        here = [file_path] if os.path.isfile(file_path) else []
-        part = print_lineage.resolve(os.path.basename(file_path), local_paths=here, keep_foreign=False)
-        return _saved_version_of(os.path.basename(file_path), part, here)
+        name = os.path.basename(file_path)
+        sha = held_versions.file_sha256(file_path) if os.path.isfile(file_path) else None
+        part = print_lineage.resolve(
+            name, local_paths=[file_path] if sha else [], keep_foreign=False, printed_sha256=sha,
+        )
+        return _saved_version_of(name, part, by_name=by_name)
     except Exception:  # noqa: BLE001 -- identity never blocks a print
         _logger.debug("version of %r not resolved", file_path, exc_info=True)
         return {}
 
 
-def version_of_print_file(file_path: str | None) -> str | None:
+def version_of_print_file(file_path: str | None, *, by_name: bool = False) -> str | None:
     """The kept version *file_path* is a print of, or ``None``, for a door
     that chooses a machine for it.  Exactly one version or none: a design with
-    two versions of one model names no version.  Never raises."""
-    version_id = saved_version_of_print_file(file_path).get("version_id")
+    two versions of one model names no version.  *by_name* as in
+    :func:`saved_version_of_print_file`.  Never raises."""
+    version_id = saved_version_of_print_file(file_path, by_name=by_name).get("version_id")
     return version_id if isinstance(version_id, str) and version_id else None
+
+
+def _printed_file(adapter: Any, file_name: str | None) -> tuple[str | None, str | None]:
+    """``(its sha256, a copy of it on this computer)`` for the file a start
+    that just went ahead prints, each ``None`` when Kiln does not know: the
+    printer's own copy when the start read it back, else what Kiln's upload
+    record says that name last got there.  A printer whose copy differs from
+    the file it was sent only by object labels prints that file."""
+    from kiln import resume_provenance
+    from kiln.gcode_objects import commands_sha256
+    from kiln.printer_copy import kept_copy
+    from kiln.printers.print_gate import read_back_sha256
+
+    sent, held = resume_provenance.sent_on_record(adapter, file_name), read_back_sha256(file_name)
+    source = resume_provenance.sent_file(adapter, file_name) if sent else None
+    if held is None or held == sent:
+        return sent, source
+    copy = kept_copy(held, str(file_name))
+    if source and copy and commands_sha256(source) == commands_sha256(copy):
+        return sent, source
+    return held, copy
 
 
 def print_identity_at_start(
@@ -981,23 +1005,30 @@ def print_identity_at_start(
         if isinstance(value, str) and value.strip():
             out[key] = value.strip()
     # Which part this file is a print of, by the one resolver
-    # (kiln.print_lineage): the slice's record, a file with no model behind
-    # it, or nothing.  Pinned to this start, so the ending is answered by
-    # the same record.
+    # (kiln.print_lineage) and the bytes that print, or, for a file Kiln made
+    # to carry on a print, that print's: the slice's record, a file with no
+    # model behind it, or nothing.  A name alone is nobody's part.  Pinned to
+    # this start, so the ending is answered by the same record.
     try:
-        from kiln import print_lineage
+        from kiln import approved_bytes, print_lineage, resume_provenance
         from kiln.printers.print_gate import _plate_number
 
-        local = print_lineage.local_copies(file_name, kwargs)
-        part = print_lineage.resolve(file_name, local_paths=local, plate_number=_plate_number(kwargs or {}))
+        printed, copy = _printed_file(adapter, file_name)
+        carries_on = resume_provenance.continuation_started(adapter, file_name)
+        part = print_lineage.resolve(
+            file_name, plate_number=_plate_number(kwargs or {}), printed_sha256=carries_on[1] if carries_on else printed,
+            local_paths=[*([copy] if copy else []), *approved_bytes._local_files(str(file_name or ""), kwargs)],
+        )
+        if part.get("matched_by") in ("start", "name"):
+            part = {}
         if part.get("lineage_id"):
             out["lineage_id"] = part["lineage_id"]
             out["part_source"] = part["part"]
-            print_lineage.note_print_started(file_name, part["lineage_id"])
+        print_lineage.note_print_started(file_name, part.get("lineage_id"))
         # Nothing named the version: this computer's records say which saved
         # version the file is, exactly or not at all.
         if "version_id" not in out and "design_id" not in out:
-            out.update(_saved_version_of(file_name, part, local))
+            out.update(_saved_version_of(file_name, part))
     except Exception:  # noqa: BLE001 -- identity never blocks a print
         _logger.debug("print lineage not resolved at start", exc_info=True)
     # The row's id on the person's account, when the door that started the

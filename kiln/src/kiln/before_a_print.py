@@ -54,7 +54,7 @@ def held_start(file_name: str, kwargs: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(version_id, str) or not version_id.strip():
             from kiln.auto_record_hook import version_of_print_file
 
-            version_id = version_of_print_file(file_name)
+            version_id = version_of_print_file(file_name, by_name=True)
         said = _said(version_id.strip()) if isinstance(version_id, str) and version_id.strip() else None
     except Exception:  # noqa: BLE001 -- a print goes on without it
         logger.debug("before a print: nothing asked", exc_info=True)

@@ -850,16 +850,12 @@ DECIDED: dict[str, str] = {
         "made from, and ends that new file with one comment line naming the "
         "record; no command in it changes and nothing is sent."
     ),
-    "kiln.print_lineage.note_soft_nozzle: store write _save": (
+    "kiln.print_lineage._note_on_slice: store write _save": (
         "adds, to that same record of a file Kiln just sliced on this computer, "
-        "the owner's word to print an abrasive filament through a nozzle that "
-        "is not wear-resistant; the file is not touched and nothing is sent."
-    ),
-    "kiln.print_lineage._note_on_record: store write _save": (
-        "adds, to that same record of a file Kiln just sliced on this computer, "
-        "which slicer made a slice for more than one nozzle, or that a print "
-        "for several nozzles was sliced for one; the file is not touched and "
-        "nothing is sent."
+        "the file as it stands once Kiln wrote a note, its preview or a stop "
+        "into it, which slicer made it, that several colors were sliced as one, "
+        "or the owner's word to print an abrasive filament through a nozzle "
+        "that is not wear-resistant; the file is not touched and nothing is sent."
     ),
     "kiln.maker_slicer_notes._note: store write _save": (
         "Kiln's own note, on this computer, that a printer's slice went to one "

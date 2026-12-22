@@ -474,8 +474,26 @@ def _resolve_local_job(file_name: str, kwargs: dict[str, Any]) -> str | None:
     return None
 
 
+#: The printer's own copy of the file a start prints, when the start read it
+#: back: ``(its name, its sha256)``.
+_READ_BACK: ContextVar[tuple[str, str | None] | None] = ContextVar("kiln_start_read_back", default=None)
+
+
+def read_back_sha256(file_name: str | None) -> str | None:
+    """The sha256 of the printer's own copy of *file_name*, when the start
+    that just went ahead read it back to check it; else ``None``.  Answers
+    once per start."""
+    read = _READ_BACK.get()
+    _READ_BACK.set(None)
+    return read[1] if read is not None and read[0] == str(file_name) else None
+
+
 def with_judged_plate(file_name: str, kwargs: dict[str, Any], kept: list[str]) -> dict[str, Any]:
-    """The start's arguments."""
+    """The start's arguments, the checked plate among them; the printer's own
+    copy is noted on the way (:func:`read_back_sha256`)."""
+    from kiln.resume_provenance import file_sha256
+
+    _READ_BACK.set((str(file_name), file_sha256(kept[0])) if kept else None)
     # Routing help only: the gate has already judged this start, so the
     # claim is enough to leave a continuation's arguments as they came.
     if kwargs.get("local_file_path") or _claims_resume_print(file_name, kwargs):

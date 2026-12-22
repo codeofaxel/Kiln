@@ -1630,7 +1630,10 @@ def _swap_in_written_file(written: str, upload_path: str) -> None:
         shutil.copyfile(written, staged)
         with contextlib.suppress(OSError):
             shutil.copymode(upload_path, staged)
-        os.replace(staged, upload_path)
+        from kiln.print_lineage import changed_here
+
+        with changed_here(upload_path):
+            os.replace(staged, upload_path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(staged)
@@ -2197,14 +2200,16 @@ def _finish_for_the_printer(
     if str(printer_id or "").lower().startswith("bambu") or (adapter is not None and adapter_wraps_gcode(adapter)):
         return
     try:
+        from kiln.print_lineage import changed_here
         from kiln.printers.gcode_complete import complete_gcode_for_printer, family_for_adapter
 
-        complete_gcode_for_printer(
-            path,
-            family_for_adapter(adapter) if adapter is not None else None,
-            printer_model=printer_id,
-            model_path=model_path,
-        )
+        with changed_here(path):
+            complete_gcode_for_printer(
+                path,
+                family_for_adapter(adapter) if adapter is not None else None,
+                printer_model=printer_id,
+                model_path=model_path,
+            )
     except Exception:  # noqa: BLE001 -- the upload door still refuses an incomplete file
         _logger.warning("G-code completion failed for %s", path, exc_info=True)
 
@@ -2752,10 +2757,12 @@ def _steer_to_wrapped_upload(
     # fills any thumbnail tiles the plate lacks, rendering them from the
     # plate's own model in its declared colors, and never touches the G-code.
     try:
+        from kiln.print_lineage import changed_here
         from kiln.printers.bambu_3mf import bambu_archive_problems, complete_bambu_archive
 
         if bambu_archive_problems(threemf_path):
-            complete_bambu_archive(threemf_path)
+            with changed_here(threemf_path):
+                complete_bambu_archive(threemf_path)
             # The 3MF's thumbnail tiles were filled in.  Not "a preview
             # was seen" — the stage's ``shown`` says that, and only that.
             response["thumbnails_completed"] = True
@@ -2799,11 +2806,13 @@ def _steer_to_complete_gcode(
     leaves here incomplete.
     """
     try:
+        from kiln.print_lineage import changed_here
         from kiln.printers.gcode_complete import complete_gcode_for_printer
 
-        complete_gcode_for_printer(
-            gcode_path, printer_model=effective_printer_id, model_path=model_path,
-        )
+        with changed_here(gcode_path):
+            complete_gcode_for_printer(
+                gcode_path, printer_model=effective_printer_id, model_path=model_path,
+            )
         response["thumbnails_completed"] = True
     except Exception as exc:  # noqa: BLE001 — the upload door still refuses an incomplete file
         _logger.warning("G-code completion failed for %s: %s", gcode_path, exc)

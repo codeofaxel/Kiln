@@ -217,7 +217,9 @@ def apply_note(note: dict[str, Any] | None, gcode_path: str | None) -> dict[str,
             )
             block = [f"{_MARK}: before layer {at_layer} (Z {at_z:.2f}) to {said}", *change["lines"], f"{_MARK} end"]
             lines[at:at] = block
-        with open(gcode_path, "w", encoding="utf-8", errors="surrogateescape") as fh:
+        from kiln.print_lineage import changed_here
+
+        with changed_here(gcode_path), open(gcode_path, "w", encoding="utf-8", errors="surrogateescape") as fh:
             fh.write("\n".join(lines))
         out: dict[str, Any] = {"layer": places[0][1], "z_mm": round(places[0][2], 3)}
         if note is not None and note.get("v") == VERSION_SEVERAL:

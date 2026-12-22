@@ -102,10 +102,11 @@ def head_lines(design: dict[str, Any] | None = None) -> list[str]:
     return lines
 
 
-def _top_with(fh: BinaryIO, lines: list[str]) -> bytes | None:
+def _top_with(fh: BinaryIO, lines: list[str], *, instead_of: re.Pattern[bytes] | None = _OWN_LINE) -> bytes | None:
     """The top of the G-code open at *fh*, up to and with its first command,
     with *lines* put in; ``None`` when it has no place for them.  *fh* is left
-    where the rest of the file begins."""
+    where the rest of the file begins.  *lines* take the place of the standing
+    lines *instead_of* matches (the stamp's own), or of none."""
     top: list[bytes] = []
     place: int | None = None
     block, header, read = b"", False, 0
@@ -120,7 +121,7 @@ def _top_with(fh: BinaryIO, lines: list[str]) -> bytes | None:
                     header, place = True, None
             elif not opens and name == block:
                 block = b""
-        elif block in (b"", b"EXECUTABLE") and _OWN_LINE.match(line):
+        elif block in (b"", b"EXECUTABLE") and instead_of is not None and instead_of.match(line):
             continue
         top.append(line)
         if place is None and not block:

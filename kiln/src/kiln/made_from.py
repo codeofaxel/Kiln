@@ -14,12 +14,16 @@ tool added tomorrow is covered the day it is added.
   (:func:`kiln.print_signoff.note_copy`).
 * :func:`note_built_here` records a file a tool built on its way to a slice
   and never answered with (:func:`kiln.print_lineage.record_slice`).
+* :func:`handed_for` answers for a print file the call under way wrote and is
+  about to print (:func:`kiln.print_lineage.resolve`).
 * :func:`parents` answers for one file, and
   :func:`kiln.held_versions.traced` follows the steps back to a saved version.
 
 Each step says whether the new file is the same part, only moved, turned or
 written in another format.  That is measured from the two shapes, never taken
 from a tool's name, and a pair that cannot be compared is not the same part.
+It says too when the new file was written over the only one the call was
+handed, which is no sign that it holds anything of it.
 
 The steps are lines of the slice record (:mod:`kiln.print_lineage`): content
 hashes and the tool's name, no path and no copy of a file, never sent
@@ -115,15 +119,34 @@ def finish(handed: _Handed | None, answer: Any) -> None:
         return
     try:
         for path, sha in _hashed(answer).items():
-            if sha in handed.files.values():
-                continue
-            # A file that was already there is only being named, not made.
-            # A second of slack: some file systems keep whole seconds.
-            if os.stat(path).st_mtime < handed.began - 1.0:
-                continue
-            _record(handed.files, path, sha, handed.tool)
+            if _wrote(handed, path, sha):
+                _record(handed.files, path, sha, handed.tool, over=_over_the_only_one(handed, path))
     except Exception:  # noqa: BLE001
         logger.debug("files made by %s not recorded", handed.tool, exc_info=True)
+
+
+def _wrote(handed: _Handed, path: str, sha: str | None) -> bool:
+    """Whether the call *handed* belongs to wrote the file at *path*.  A file
+    that was already there is only being named, not made."""
+    # A second of slack: some file systems keep whole seconds.
+    return sha not in handed.files.values() and os.stat(path).st_mtime >= handed.began - 1.0
+
+
+def _over_the_only_one(handed: _Handed, path: str) -> bool:
+    """Whether the file at *path* stands where the only file the call was
+    handed stood.  A call may name a file just as the place to write, so
+    nothing shows that the new one holds any of the old."""
+    return list(handed.files) == [os.path.realpath(path)]
+
+
+def handed_for(path: str, sha: str | None) -> list[str]:
+    """The files, by content hash, the call under way was handed before it
+    wrote the file at *path*; ``[]`` when it did not write it, or wrote it
+    over the only one."""
+    handed = _handed.get()
+    if handed is None or not _wrote(handed, path, sha) or _over_the_only_one(handed, path):
+        return []
+    return handed.shas
 
 
 @contextlib.contextmanager
@@ -200,9 +223,10 @@ def _write(line: dict[str, Any]) -> None:
         print_lineage._save(data)
 
 
-def _record(files: dict[str, str], path: str, sha: str, tool: str) -> None:
+def _record(files: dict[str, str], path: str, sha: str, tool: str, *, over: bool = False) -> None:
     made_from = list(dict.fromkeys(files.values()))
-    _write({"sha": sha, "from": made_from, "tool": tool, "same": None, "at": time.time()})
+    line = {"sha": sha, "from": made_from, "tool": tool, "same": None, "at": time.time()}
+    _write({**line, "over": True} if over else line)
     if len(made_from) != 1 or not path.lower().endswith(MODEL_SUFFIXES):
         return
     source = next(iter(files))

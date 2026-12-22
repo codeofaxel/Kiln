@@ -395,7 +395,7 @@ class TestANoteWrittenIntoTheFile:
     def test_the_package_still_holds_it_and_is_the_one_sent(self, tmp_path):
         result = _slice(tmp_path, found_first=_studio(), installed=_studio(), seen={}, noted=_color_only)
         text = Path(result.output_path).read_text()
-        assert text.startswith("; kiln_color_only = ")
+        assert text.count("; kiln_color_only = ") == 1
         package = print_package_path_for(result.output_path)
         assert multi_nozzle_print_package(result.output_path) == package
         assert _package_plate(package)[0] == text.encode()

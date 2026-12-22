@@ -6,7 +6,7 @@ import io
 import os
 import re
 import zipfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -149,7 +149,9 @@ def _split_list(raw: str) -> list[str]:
     return [p.strip() for p in raw.strip().split(";")]
 
 
-def _filaments_from_gcode_text(text: str) -> list[Filament]:
+def _filaments_from_gcode_text(text: str, top: Iterable[str]) -> list[Filament]:
+    """The filaments a sliced file states: *text* holds its settings, and the
+    first lines of *top* Kiln's own notes."""
     colors: list[str] | None = None
     used: set[int] = set()
     for line in text.splitlines():
@@ -167,9 +169,9 @@ def _filaments_from_gcode_text(text: str) -> list[Filament]:
         return []
     # A filament the file gave no color is drawn in a placeholder: it asks
     # for no color (kiln.slicer.SLOT_COLORS_LINE).
-    from kiln.slicer import NOTE_HEAD_LINES, slot_color_sources
+    from kiln.slicer import slot_color_sources, top_lines
 
-    sources = slot_color_sources(text.splitlines()[:NOTE_HEAD_LINES]) or []
+    sources = slot_color_sources(top_lines(top)) or []
     out: list[Filament] = []
     for i, c in enumerate(colors):
         mat = types[i] if types and i < len(types) and types[i] else None
@@ -239,13 +241,15 @@ def read_file_filaments(path: str | None, *, plate_number: int | None = None) ->
 
                     data = read_member_text(zf, member, _MAX_SCAN_BYTES)
                     text = data[:_HEAD_BYTES] + "\n" + data[-_TAIL_BYTES:]
-                    fils = _filaments_from_gcode_text(text)
+                    lines = (line.group() for line in re.finditer(r"[^\n]+", data))
+                    fils = _filaments_from_gcode_text(text, lines)
                     if fils:
                         return FileFilaments(fils, source="gcode_3mf")
             fils = _filaments_from_painted_3mf(path)
             return FileFilaments(fils, source="painted_3mf" if fils else "none")
         if lower.endswith((".gcode", ".gco", ".g")):
-            fils = _filaments_from_gcode_text(_read_ends(path))
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                fils = _filaments_from_gcode_text(_read_ends(path), fh)
             return FileFilaments(fils, source="gcode" if fils else "none")
     except (OSError, ValueError, zipfile.BadZipFile, io.UnsupportedOperation):
         return FileFilaments()

@@ -32,18 +32,20 @@ def _complete_raw_gcode(
     if not gcode_path.lower().endswith((".gcode", ".gco", ".g")):
         return
     try:
+        from kiln.print_lineage import changed_here
         from kiln.printers.gcode_complete import (
             complete_gcode_for_printer,
             family_for_adapter,
             printer_model_for_adapter,
         )
 
-        complete_gcode_for_printer(
-            gcode_path,
-            family_for_adapter(adapter),
-            printer_model=printer_model_for_adapter(adapter),
-            model_path=stl_paths[0] if stl_paths else None,
-        )
+        with changed_here(gcode_path):
+            complete_gcode_for_printer(
+                gcode_path,
+                family_for_adapter(adapter),
+                printer_model=printer_model_for_adapter(adapter),
+                model_path=stl_paths[0] if stl_paths else None,
+            )
     except Exception:  # noqa: BLE001 — the upload door still refuses an incomplete file
         logger.warning("G-code completion failed for %s", gcode_path, exc_info=True)
 

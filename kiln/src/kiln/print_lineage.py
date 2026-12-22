@@ -13,6 +13,9 @@ Contract
   hash.
 * :func:`note_wrapped` is called where a G-code is wrapped into a printer
   package, so the package's name and content hash join the same record.
+* :func:`changed_here` stands around every step of Kiln's that writes into a
+  print file in place (a note near its top, its preview, a stop for a filament
+  change), so the bytes it ends up as join the record that held it.
 * :func:`note_soft_nozzle` is called when the owner said to print an
   abrasive filament through a nozzle that is not wear-resistant, so the
   record keeps who said so, when, and which filament and nozzle.
@@ -23,9 +26,12 @@ Contract
   (``kiln.auto_record_hook.print_identity_at_start``, reached only from
   ``PrinterAdapter.start_print``) and by the contribution resolver
   (``kiln.community_autofire.geometric_signatures_for``).  It answers by the
-  stamp in the file, else the file's content hash, else its name; a file
-  Kiln did not slice that is on this disk is answered ``no_model`` with what
-  the file states; a file Kiln cannot see is answered ``unknown``.
+  file's exact bytes: the slice whose record holds them, or holds the file
+  Kiln made them from.  A file no record holds is answered ``no_model`` with
+  what the file states, or ``unknown`` when it carries a stamp.  Only when the
+  bytes are not known does the name answer, and ``matched_by`` says so: a name
+  never makes a print one of a design
+  (``kiln.auto_record_hook.print_identity_at_start``).
 * :func:`models_of_sliced_file` and :func:`swap_stops_of` answer which model
   a print file was sliced from and how often it stops for a filament change,
   by the file's exact content alone, never by its stamp or its name.
@@ -35,6 +41,11 @@ Safety invariants
 * The stamp is a G-code comment appended after the slicer's last line.  It
   changes no command line of the file (pinned by
   ``tests/test_print_lineage.py``, which compares every non-comment line).
+* What a file says of itself is not proof.  Anyone can copy the stamp into
+  another file, so the stamp alone never answers, and nothing is written on a
+  record for a file that only carries it.  Bytes join a record only when Kiln
+  made them: the slice wrote them, or a step of Kiln's made them from a file
+  that record holds.
 * Nothing here raises into a slice or a print, and nothing here decides
   whether either happens.
 * The record holds content hashes, signatures and figures: no path, so it
@@ -58,6 +69,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +93,8 @@ MAX_STARTS = 500
 PART_SLICED_HERE = "sliced_here"
 #: A print file on this disk that Kiln did not slice: no model behind it.
 PART_NO_MODEL = "no_model"
-#: A print file Kiln cannot see; nothing is known about the part.
+#: A print file Kiln cannot see, or one that carries a stamp and that no
+#: record holds; nothing is known about the part.
 PART_UNKNOWN = "unknown"
 
 #: Whether a shape signature found through a slice record may be handed to
@@ -92,6 +105,10 @@ SHARE_SLICE_SIGNATURES = False
 
 #: How one file was made from others kept, newest last (:mod:`kiln.made_from`).
 MAX_MADE = 4000
+#: The files one record names: the slice's own, then the newest.
+MAX_FILES = 24
+#: The most files looked at to find the slice a print file was made from.
+_MAX_ASKED = 64
 
 
 class _RecordLock:
@@ -548,18 +565,16 @@ def note_speed_by_height(output_path: str | None, wish: dict[str, Any] | None) -
 
 def speed_by_height_of(path: str | None) -> dict[str, Any] | None:
     """The speed ranges Kiln's record says the sliced file at *path* was
-    made with, or ``None``: for a file that carries no stamp or several, one
-    this computer keeps no record of, and one sliced with no ranges.  The
-    answer is the record's, never the file's own words.  Never raises."""
-    if not path or _hosted():
+    made with, or ``None``: for a file no record of this computer's holds,
+    and one sliced with no ranges.  The answer is the record's, never the
+    file's own words.  Never raises."""
+    sha = _bytes_of(path)
+    if sha is None:
         return None
     try:
-        stamps = read_stamps(path)
-        if len(stamps) != 1:
-            return None
         with _lock:
             data = _load()
-        record = _find(data, stamps=stamps, sha=None, name=None)
+        record = _slice_of(data, sha)
         wish = record.get(SPEED_BY_HEIGHT_KEY) if record is not None else None
         return dict(wish) if isinstance(wish, dict) else None
     except Exception:  # noqa: BLE001 -- an unreadable record states no wish
@@ -577,22 +592,33 @@ def note_material_swap(output_path: str | None, swap: dict[str, Any] | None) -> 
 
 
 def _note_on_record(output_path: str | None, key: str, value: dict[str, Any] | None) -> bool:
-    if not output_path or not isinstance(value, dict) or _hosted():
+    return isinstance(value, dict) and _note_on_slice(
+        _bytes_of(output_path), lambda record: record.update({key: dict(value)}),
+    )
+
+
+def _bytes_of(path: str | os.PathLike[str] | None) -> str | None:
+    """The content hash the print file at *path* is known by; ``None`` when it
+    cannot be read, and on Kiln's shared servers, which keep no record."""
+    return _sha256(os.fspath(path)) if path and not _hosted() else None
+
+
+def _note_on_slice(sha256: str | None, add: Callable[[dict[str, Any]], None]) -> bool:
+    """Let *add* note something on the record of the slice whose print file has
+    the bytes *sha256* (:func:`_slice_of`); whether there is one.  Never raises."""
+    if sha256 is None:
         return False
     try:
-        stamps = read_stamps(output_path)
-        if not stamps:
-            return False
         with _lock:
             data = _load()
-            for record in data["records"]:
-                if record.get("id") in stamps:
-                    record[key] = dict(value)
-                    _save(data)
-                    return True
-        return False
-    except Exception:  # noqa: BLE001 -- a record never costs a slice
-        logger.debug("%s not kept on the slice's record", key, exc_info=True)
+            record = _slice_of(data, sha256)
+            if record is None:
+                return False
+            add(record)
+            _save(data)
+            return True
+    except Exception:  # noqa: BLE001 -- a record never costs a slice, a wrap or a print
+        logger.debug("nothing written on the slice's record", exc_info=True)
         return False
 
 
@@ -625,25 +651,33 @@ def flush(timeout: float = 60.0) -> None:
                 _workers.remove(worker)
 
 
+def _add_file(record: dict[str, Any], path: str | os.PathLike[str], sha256: str) -> None:
+    """The print file at *path*, whose bytes are *sha256*, joins *record*."""
+    name = os.path.basename(os.fspath(path))
+    files = [f for f in record.get("files") or [] if isinstance(f, dict) and f.get("sha256") != sha256]
+    files.append({"name": name, "sha256": sha256, "kind": "wrap" if name.lower().endswith(".3mf") else "gcode"})
+    record["files"] = files[:1] + files[1:][-(MAX_FILES - 1):]
+
+
+@contextlib.contextmanager
+def changed_here(path: str | os.PathLike[str] | None) -> Iterator[None]:
+    """Kiln writes into the print file at *path* inside this block.  When it
+    is a slice going in, the bytes coming out join that slice's record; any
+    other file is no slice for having been changed.  A block that raises
+    adds nothing.  Never raises of its own."""
+    before = _bytes_of(path)
+    yield
+    after = _bytes_of(path) if before else None
+    if after and after != before:
+        _note_on_slice(before, lambda record: _add_file(record, path, after))
+
+
 def note_wrapped(gcode_path: str | None, wrapped_path: str | None) -> None:
     """*gcode_path* was wrapped into *wrapped_path*: the package joins the
     G-code's record under its own name and content hash.  Never raises."""
-    if not gcode_path or not wrapped_path or _hosted():
-        return
-    try:
-        stamps = read_stamps(gcode_path)
-        gcode_sha = _sha256(gcode_path) if len(stamps) != 1 else None
-        entry = {"name": os.path.basename(wrapped_path), "sha256": _sha256(wrapped_path), "kind": "wrap"}
-        with _lock:
-            data = _load()
-            record = _find(data, stamps=stamps, sha=gcode_sha, name=None)
-            if record is None:
-                return
-            files = [f for f in record.get("files", []) if isinstance(f, dict) and f.get("name") != entry["name"]]
-            record["files"] = files + [entry]
-            _save(data)
-    except Exception:  # noqa: BLE001 -- a record never costs a wrap
-        logger.debug("wrap lineage not recorded", exc_info=True)
+    wrapped = _bytes_of(wrapped_path)
+    if wrapped:
+        _note_on_slice(_bytes_of(gcode_path), lambda record: _add_file(record, wrapped_path, wrapped))
 
 
 def note_soft_nozzle(gcode_path: str | None, block: dict[str, Any] | None) -> None:
@@ -655,8 +689,6 @@ def note_soft_nozzle(gcode_path: str | None, block: dict[str, Any] | None) -> No
     if not gcode_path or not isinstance(block, dict) or _hosted():
         return
     try:
-        stamps = read_stamps(gcode_path)
-        gcode_sha = _sha256(gcode_path) if len(stamps) != 1 else None
         kept = {
             "at": time.time(),
             "confirmed_by": "owner",
@@ -669,13 +701,7 @@ def note_soft_nozzle(gcode_path: str | None, block: dict[str, Any] | None) -> No
                 for n in block.get("nozzles") or () if isinstance(n, dict)
             ],
         }
-        with _lock:
-            data = _load()
-            record = _find(data, stamps=stamps, sha=gcode_sha, name=None)
-            if record is None:
-                return
-            record["soft_nozzle"] = kept
-            _save(data)
+        _note_on_record(gcode_path, "soft_nozzle", kept)
     except Exception:  # noqa: BLE001 -- a record never costs a slice
         logger.debug("soft-nozzle confirmation not recorded", exc_info=True)
 
@@ -685,40 +711,61 @@ def note_soft_nozzle(gcode_path: str | None, block: dict[str, Any] | None) -> No
 # ---------------------------------------------------------------------------
 
 
-def _find(data: dict[str, Any], *, stamps: list[str], sha: str | None, name: str | None) -> dict[str, Any] | None:
-    """The record a print file is, by its one stamp, else its content, else
-    its name.  A file carrying several stamps (slices merged into one file)
-    is the record that names that whole file by content, and only when
-    exactly one record does: never a record of one of the slices inside it."""
-    records = data["records"]
-    if len(stamps) == 1:
-        for record in reversed(records):
-            if record.get("id") == stamps[0]:
-                return record
-    if sha and len(stamps) > 1:
-        claims = [
-            record for record in records
-            if any(isinstance(f, dict) and f.get("sha256") == sha for f in record.get("files", []))
-        ]
-        return claims[0] if len(claims) == 1 else None
-    if sha:
-        for record in reversed(records):
-            if any(isinstance(f, dict) and f.get("sha256") == sha for f in record.get("files", [])):
-                return record
-    if name:
-        for record in reversed(records):
-            if any(isinstance(f, dict) and f.get("name") == name for f in record.get("files", [])):
-                return record
-    return None
+def _slice_of(
+    data: dict[str, Any], sha256: str | None, asked: dict[str, dict[str, Any] | None] | None = None,
+) -> dict[str, Any] | None:
+    """The slice the print file with exactly the bytes *sha256* is, or
+    ``None``: the ONE way a file is tied to a slice, whoever asks.
+
+    A record answers for the files it names; two that name one file answer
+    for neither.  A file none names is asked by what Kiln made it from: a
+    copy finished for the printer's screen by the file it was finished from,
+    and a file a tool wrote by the files that call was handed
+    (:func:`_slice_behind`), unless it was written over the only one."""
+    asked = {} if asked is None else asked
+    if not sha256 or sha256 in asked or len(asked) >= _MAX_ASKED:
+        return asked.get(sha256 or "")
+    asked[sha256] = None  # a file made from itself says nothing
+    held = [r for r in data["records"] if not r.get("kind") and _names(r, "sha256", sha256)]
+    if held:
+        found = held[0] if len(held) == 1 else None
+    else:
+        from kiln.monitor_twin import finished_from
+
+        made = next((m for m in reversed(data["made"]) if m.get("sha") == sha256), {})
+        sources = [] if made.get("over") else made.get("from") or []
+        found = next((r for source in finished_from(sha256) if (r := _slice_of(data, source, asked))), None)
+        found = found or _slice_behind(data, sources, asked)
+    asked[sha256] = found
+    return found
 
 
-def _answer(record: dict[str, Any], matched_by: str) -> dict[str, Any]:
+def _slice_behind(
+    data: dict[str, Any], sources: list[str], asked: dict[str, dict[str, Any] | None] | None = None,
+) -> dict[str, Any] | None:
+    """The one slice every file of *sources* (content hashes) belongs to: a
+    print file of it, or the model it was sliced from.  ``None`` when one of
+    them is of another slice or of none."""
+    asked = {} if asked is None else asked
+    owners = {source: _slice_of(data, source, asked) for source in sources if isinstance(source, str)}
+    record = next((r for r in owners.values() if r is not None), None)
+    models = _model_hashes(record or {})
+    return record if all(r is record or (r is None and source in models) for source, r in owners.items()) else None
+
+
+def _names(record: dict[str, Any], key: str, value: str) -> bool:
+    """Whether one of *record*'s files has *value* as its ``name`` or ``sha256``."""
+    return any(isinstance(f, dict) and f.get(key) == value for f in record.get("files") or [])
+
+
+def _answer(record: dict[str, Any], matched_by: str, sha256: str | None = None) -> dict[str, Any]:
     model = record.get("model") if isinstance(record.get("model"), dict) else {}
     kind = record.get("kind") or PART_SLICED_HERE
     return {
         "part": kind,
         "lineage_id": record.get("id"),
         "matched_by": matched_by,
+        "file_sha256": sha256,
         "model_sha256": model.get("sha256") or None,
         "part_sha256": model.get("part_sha256") or None,
         "signature": model.get("signature") or "",
@@ -741,7 +788,7 @@ def _answer(record: dict[str, Any], matched_by: str) -> dict[str, Any]:
 
 
 _NOTHING: dict[str, Any] = {
-    "part": PART_UNKNOWN, "lineage_id": None, "matched_by": None, "model_sha256": None,
+    "part": PART_UNKNOWN, "lineage_id": None, "matched_by": None, "file_sha256": None, "model_sha256": None,
     "part_sha256": None,
     "signature": "", "signature_v2": "", "profile": None, "stated": {}, "soft_nozzle": None,
 }
@@ -749,83 +796,113 @@ _NOTHING: dict[str, Any] = {
 
 def resolve(
     file_name: str | None, *, local_paths: list[str] | tuple[str, ...] = (), keep_foreign: bool = True,
-    plate_number: int | None = None,
+    plate_number: int | None = None, printed_sha256: str | None = None,
 ) -> dict[str, Any]:
     """What *file_name* (as the printer knows it) is a print of.
 
-    *local_paths* are copies of that file on this disk, most trusted first.
+    *local_paths* are copies of that file on this disk, most trusted first:
+    the first that is a print file is it, or, when *printed_sha256* names the
+    bytes that print, the first that holds them.  Those bytes answer alone
+    (:func:`_slice_of`), and ``matched_by`` is ``content``.  Neither a stamp
+    in the file nor its name speaks for bytes no slice's record holds.
+
+    With no bytes to ask about, the record pinned when this name last started
+    answers (``start``), else the newest one of that name (``name``).
+
     The answer's ``part`` is one of :data:`PART_SLICED_HERE` (with the
     model's content hash and, when read, its shape signatures),
-    :data:`PART_NO_MODEL` (a file on this disk Kiln did not slice, with what
-    the file states) or :data:`PART_UNKNOWN`.  ``matched_by`` says how:
-    ``stamp``, ``content``, ``name`` or ``start`` (the record pinned when
-    this name last started).  A file carrying the stamps of several slices
-    is answered by the one record that names that whole file by content,
-    else by name only.  *keep_foreign*
-    ``False`` answers a file Kiln did not slice without keeping a record of
-    it, for a reader that only looks.  *plate_number* names the plate a
-    start prints, for a sliced 3MF of several plates.  Never raises.
+    :data:`PART_NO_MODEL` (a file Kiln did not slice, with what the file
+    states) or :data:`PART_UNKNOWN`; ``file_sha256`` is the hash it was asked
+    by.  *keep_foreign* ``False`` is for a reader that only looks: nothing is
+    kept about the file.  *plate_number* names the plate a start prints, for
+    a sliced 3MF of several plates.  Never raises.
     """
     if _hosted():
         return dict(_NOTHING)
+    sha = printed_sha256 or None
     try:
         base = os.path.basename(str(file_name or ""))
-        read = [(p, _stamps_of_print_file(p, plate_number)) for p in local_paths if isinstance(p, str) and p]
-        local = [p for p, stamps in read if stamps is not None]
+        copy: str | None = None
+        stamped = False
+        for path in local_paths:
+            stamps = _stamps_of_print_file(path, plate_number) if isinstance(path, str) and path else None
+            own = _sha256(path) if stamps is not None else None
+            if own and own == (sha or own):
+                copy, sha, stamped = path, own, bool(stamps)
+                break
         with _lock:
             data = _load()
-        stamped_elsewhere = False
-        for path, stamps in read:
-            if stamps is None:
-                continue
-            if len(stamps) == 1:
-                record = _find(data, stamps=stamps, sha=None, name=None)
-                if record is not None:
-                    return _answer(record, "stamp")
-            record = _find(data, stamps=stamps, sha=_sha256(path), name=None)
-            if record is not None:
-                return _answer(record, "content")
-            stamped_elsewhere = stamped_elsewhere or bool(stamps)
-        if stamped_elsewhere:
-            # A Kiln slice this computer keeps no record of (another
-            # computer's, or one older than the records kept): it has a
-            # model, and this computer cannot say which.
-            return dict(_NOTHING)
-        if not local and base:
-            for start in reversed(data["starts"]):
-                if start.get("name") == base:
-                    record = next((r for r in reversed(data["records"]) if r.get("id") == start.get("id")), None)
-                    if record is not None:
-                        return _answer(record, "start")
-                    break
-            record = _find(data, stamps=[], sha=None, name=base)
-            if record is not None:
-                return _answer(record, "name")
-        if local and keep_foreign:
-            return _keep_foreign(local[0], base or os.path.basename(local[0]), plate_number)
+        if sha is None:
+            return _by_name(data, base)
+        record = _slice_of(data, sha)
+        if record is None and copy:
+            record = _made_from_a_slice(copy, sha, base if keep_foreign else None)
+        if record is None:
+            kept = (r for r in reversed(data["records"]) if r.get("kind") and _names(r, "sha256", sha))
+            record = next(kept, None)
+        if record is not None:
+            return _answer(record, "content", sha)
+        if keep_foreign:
+            return _keep_foreign(copy, base or os.path.basename(copy or ""), plate_number, sha256=sha, stamped=stamped)
     except Exception:  # noqa: BLE001 -- an unanswerable file is an unknown part
         logger.debug("print lineage not resolved", exc_info=True)
-    return dict(_NOTHING)
+    return {**_NOTHING, "file_sha256": sha}
 
 
-def _keep_foreign(path: str, name: str, plate_number: int | None = None) -> dict[str, Any]:
-    """Keep and answer a print file Kiln did not slice: no model, and what
-    the file states."""
+def _by_name(data: dict[str, Any], base: str) -> dict[str, Any]:
+    """The answer for a file known by the name *base* alone."""
+    records = data["records"][::-1] if base else []
+    pinned = next((s.get("id") for s in reversed(data["starts"]) if s.get("name") == base), None)
+    started = next((r for r in records if pinned and r.get("id") == pinned), None)
+    if started is not None:
+        return _answer(started, "start")
+    named = next((r for r in records if _names(r, "name", base)), None)
+    return _answer(named, "name") if named is not None else dict(_NOTHING)
+
+
+def _made_from_a_slice(path: str, sha256: str, joins_as: str | None) -> dict[str, Any] | None:
+    """The slice behind a print file no record holds yet, or ``None``: less
+    the previews Kiln puts under a file's first line it is a file that slice's
+    record holds, or the tool call under way wrote it from the files it was
+    handed, all of them that slice's.  It joins the record under the name
+    *joins_as*, when there is one."""
+    from kiln.made_from import handed_for
+    from kiln.printers.gcode_complete import sha256_before_previews
+
+    before, handed = sha256_before_previews(path), handed_for(path, sha256)
+    if not before and not handed:
+        return None
+    with _lock:
+        data = _load()
+        record = _slice_of(data, before) or _slice_behind(data, handed)
+        if record is not None and joins_as:
+            _add_file(record, joins_as, sha256)
+            _save(data)
+    return record
+
+
+def _keep_foreign(
+    path: str | None, name: str, plate_number: int | None = None, *, sha256: str, stamped: bool = False,
+) -> dict[str, Any]:
+    """Keep and answer a print file no slice's record holds: no model, and
+    what its copy at *path* states.  A file with a stamp, or with no copy on
+    this disk, is not said to have no model.  The print's row names this
+    record, so no slice of the same name answers for that print later."""
     record: dict[str, Any] = {
         "id": uuid.uuid4().hex[:16],
         "at": time.time(),
-        "kind": PART_NO_MODEL,
+        "kind": PART_NO_MODEL if path and not stamped else PART_UNKNOWN,
         "stamped": False,
-        "files": [{"name": name, "sha256": _sha256(path), "kind": "foreign"}],
+        "files": [{"name": name, "sha256": sha256, "kind": "foreign"}],
         "model": {"sha256": None, "signature": "", "signature_v2": ""},
         "profile": None,
-        "stated": stated_facts(path, plate_number),
+        "stated": stated_facts(path, plate_number) if path else {},
     }
     with _lock:
         data = _load()
         data["records"].append(record)
         _save(data)
-    return _answer(record, "content")
+    return _answer(record, "content", sha256)
 
 
 def soft_nozzle_of(lineage_id: str | None) -> dict[str, Any] | None:
@@ -847,15 +924,19 @@ def soft_nozzle_of(lineage_id: str | None) -> dict[str, Any] | None:
 def note_print_started(file_name: str | None, lineage_id: str | None) -> None:
     """Pin the record a print of *file_name* just started with, so its
     ending is answered by this record whatever is sliced to that name
-    later.  Never raises."""
-    if not file_name or not isinstance(lineage_id, str) or not _ID.match(lineage_id) or _hosted():
+    later.  With no *lineage_id* the last print's pin is taken off: it says
+    nothing about this one.  Never raises."""
+    if not file_name or _hosted():
         return
+    known = isinstance(lineage_id, str) and bool(_ID.match(lineage_id))
     try:
         base = os.path.basename(str(file_name))
         with _lock:
             data = _load()
-            data["starts"] = [s for s in data["starts"] if s.get("name") != base]
-            data["starts"].append({"name": base, "id": lineage_id, "at": time.time()})
+            others = [s for s in data["starts"] if s.get("name") != base]
+            if not known and len(others) == len(data["starts"]):
+                return
+            data["starts"] = others + ([{"name": base, "id": lineage_id, "at": time.time()}] if known else [])
             _save(data)
     except Exception:  # noqa: BLE001
         logger.debug("print-start lineage pin not written", exc_info=True)
@@ -907,6 +988,7 @@ __all__ = [
     "PART_UNKNOWN",
     "SHARE_SLICE_SIGNATURES",
     "STAMP_KEY",
+    "changed_here",
     "flush",
     "local_copies",
     "note_print_started",

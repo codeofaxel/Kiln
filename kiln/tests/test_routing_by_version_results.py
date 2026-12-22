@@ -238,14 +238,15 @@ class TestTheVersionOfAPrintFile:
         assert version_of_print_file(str(other)) is None
 
     def test_a_file_this_computer_sliced_names_the_version_its_model_is(self, home):
+        from kiln import print_lineage
         from kiln.auto_record_hook import version_of_print_file
-        from kiln.monitor_twin import note_sliced
 
         _keep_version(home, V1, "bracket", MODEL)
         model, gcode = home / "bracket.stl", home / "bracket.gcode"
         model.write_bytes(MODEL)
         gcode.write_text("; gcode")
-        note_sliced(str(model), str(gcode))
+        print_lineage.record_slice(str(model), str(gcode))
+        print_lineage.flush()
         assert version_of_print_file(str(gcode)) == V1
 
     def test_two_versions_of_one_model_name_no_version(self, home):

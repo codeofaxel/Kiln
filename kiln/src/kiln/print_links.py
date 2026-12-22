@@ -10,6 +10,8 @@ which design it was.
 
 Only blanks are filled, and only from records:
 
+* a print whose file Kiln saw and no slice's record held stays without one:
+  its name says nothing against its bytes;
 * a print Kiln sliced is known by the hash its model had then, or by the hash
   Kiln writes into the name of a model from a design's own folder;
 * a print Kiln did not see start is known by its name and its height
@@ -81,6 +83,8 @@ def link(*, db: Any = None) -> int:
     linked = 0
     with held_versions.one_reading():
         for row in rows:
+            if row.get("part_source") in (print_lineage.PART_NO_MODEL, print_lineage.PART_UNKNOWN):
+                continue
             record = _record_of(row, records)
             shas = _model_hashes(record) or held_versions.filed_as(_hash_in_name(row))
             found = held_versions.traced(shas) if shas else {}

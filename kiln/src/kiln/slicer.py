@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import glob
+import itertools
 import json
 import logging
 import os
@@ -39,7 +40,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -1888,12 +1889,13 @@ SLOT_COLORS_LINE = "; kiln_slot_colors = "
 COLORS_FLATTENED_LINE = "; kiln_colors_flattened = "
 #: Lines read from the top of a file for these notes: a printer's own
 #: header and start lines are put above them when the file is wrapped for
-#: the printer (a Bambu file's run past six hundred).
-NOTE_HEAD_LINES = 5000
+#: the printer (a Bambu file's run past six hundred), and so are the previews
+#: a printer's screen reads (the largest run to some twenty thousand).
+NOTE_HEAD_LINES = 40_000
 
 
 def carry_color_notes(result: SliceResult) -> None:
-    """Write into *result*'s G-code, at its top, where each filament's color
+    """Write into *result*'s G-code, near its top, where each filament's color
     came from (when not all from the file) and that its colors were folded
     together, so a reader of the file alone (the routing to a printer's
     slots, the start of a print) knows it; and keep both on the slice's
@@ -1925,22 +1927,41 @@ def carry_color_notes(result: SliceResult) -> None:
 
 
 def _write_head_lines(path: str, lines: Sequence[str]) -> None:
-    """Put *lines* at the top of the G-code at *path*, each one whose key
-    the file's top does not already carry.  A binary G-code file (a
+    """Put *lines* near the top of the G-code at *path*, where Kiln's stamp
+    stands (:func:`kiln.made_with._top_with`): below the header block, so the
+    file still opens with what the slicer wrote first.  Only the ones whose
+    key the file's top does not already carry.  A binary G-code file (a
     person's own profile can ask the slicer for one) is left as made: text
     above its header would break it."""
     from kiln.binary_gcode import holds_binary_gcode, is_binary_gcode
+    from kiln.made_with import _top_with
+    from kiln.print_lineage import changed_here
 
     if is_binary_gcode(path) or holds_binary_gcode(path):
         return
-    with open(path, encoding="utf-8", errors="surrogateescape") as fh:
-        body = fh.read()
-    head = body[:8192]
-    new = [line for line in lines if line.split("=", 1)[0] not in head]
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        head = top_lines(fh)
+    new = [line for line in lines if _note_lines(head, line.split("=", 1)[0]) is None]
     if not new:
         return
-    with open(path, "w", encoding="utf-8", errors="surrogateescape") as fh:
-        fh.write("\n".join(new) + "\n" + body)
+    made = f"{path}.noting"
+    try:
+        with open(path, "rb") as src, open(made, "wb") as out:
+            top = _top_with(src, new, instead_of=None)
+            if top is None:
+                return
+            out.write(top)
+            shutil.copyfileobj(src, out, 1 << 20)
+        with changed_here(path):
+            os.replace(made, path)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(made)
+
+
+def top_lines(lines: Iterable[str]) -> list[str]:
+    """As many of a sliced file's *lines* as Kiln's own notes are looked for in."""
+    return list(itertools.islice(lines, NOTE_HEAD_LINES))
 
 
 def _note_lines(head: Sequence[str], prefix: str) -> str | None:

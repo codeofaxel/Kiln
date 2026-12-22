@@ -6,9 +6,10 @@ printer:
 
 - a slice stamps its output without changing one command line of it, and
   the stamp survives the printer package the G-code is wrapped into;
-- a print of that file, started by its printer-side name alone, opens a row
-  that knows which slice it is, and its ending resolves to the model's
-  shape signature (handed to sharing only when the wording switch is on);
+- a print of that file, sent to the printer and started there by its name,
+  opens a row that knows which slice it is, and its ending resolves to the
+  model's shape signature (handed to sharing only when the wording switch is
+  on);
 - a G-code Kiln did not slice still opens a row, marked as having no model,
   with what the file itself states;
 - a dirty file states nothing rather than a guess or a non-finite number;
@@ -198,12 +199,12 @@ class TestTheStamp:
             build_bambu_3mf(_text(out), wrap)
         note_wrapped(out, wrap)
         assert print_lineage.read_stamps(wrap) == stamp
-        # By the stamp, from a copy under another name.
+        # By its bytes, from a copy under another name.
         renamed = str(home / "renamed.gcode.3mf")
         shutil.copy(wrap, renamed)
-        by_stamp = print_lineage.resolve("renamed.gcode.3mf", local_paths=[renamed])
-        assert (by_stamp["matched_by"], by_stamp["lineage_id"]) == ("stamp", stamp[0])
-        # By the package's name alone, the way a start by name asks.
+        by_content = print_lineage.resolve("renamed.gcode.3mf", local_paths=[renamed])
+        assert (by_content["matched_by"], by_content["lineage_id"]) == ("content", stamp[0])
+        # By the package's name alone, which the answer says.
         by_name = print_lineage.resolve("part.gcode.3mf")
         assert (by_name["matched_by"], by_name["lineage_id"]) == ("name", stamp[0])
 
@@ -258,8 +259,8 @@ def _wrap_here(home, gcode: str) -> str:
 
 class TestAFileOfSeveralSlices:
     def test_its_package_is_a_print_of_the_merged_slice_and_the_part(self, home):
-        """Mutation pin: with ``_find`` skipping content for a file of
-        several stamps, the package resolves as unknown and this fails."""
+        """Mutation pin: with ``_slice_of`` asked by a stamp in the file, the
+        package resolves as another slice or as none and this fails."""
         from kiln import print_lineage
 
         model, merged = _slice_copies_here(home)
@@ -272,8 +273,10 @@ class TestAFileOfSeveralSlices:
         by_content = print_lineage.resolve(os.path.basename(wrap), local_paths=[wrap])
         assert (by_content["matched_by"], by_content["lineage_id"]) == ("content", whole["id"])
         assert by_content["model_sha256"] == print_lineage._sha256(model)
+        printer = _fake_adapter()
+        printer.upload_file(wrap)
         os.remove(wrap)
-        assert _fake_adapter().start_print(os.path.basename(wrap)).success
+        assert printer.start_print(os.path.basename(wrap)).success
         assert _open_row()["lineage_id"] == whole["id"]
 
     def test_a_file_two_records_claim_is_still_unknown(self, home):
@@ -301,9 +304,11 @@ class TestSliceThenPrintThenFinish:
         from kiln.auto_record_hook import reconcile_pending_outcomes
 
         model, out = _slice_here(home)
+        printer = _fake_adapter()
+        printer.upload_file(out)
         os.remove(model)  # the record holds the part, not a path to it
         os.remove(out)
-        assert _fake_adapter().start_print("part.gcode").success
+        assert printer.start_print("part.gcode").success
         row = _open_row()
         assert row["part_source"] == print_lineage.PART_SLICED_HERE
         assert row["lineage_id"] == print_lineage.resolve("part.gcode")["lineage_id"]
@@ -340,7 +345,9 @@ class TestSliceThenPrintThenFinish:
 
         _model, out = _slice_here(home)
         first = print_lineage.signatures_for("part.gcode")
-        _fake_adapter().start_print("part.gcode")
+        printer = _fake_adapter()
+        printer.upload_file(out)
+        printer.start_print("part.gcode")
         other = _cube_stl(home / "other.stl", size=25.0)
         _record_slice("prusa_mk4.ini", other, out)
         print_lineage.flush()
@@ -597,5 +604,5 @@ class TestARealSlice:
         assert len(print_lineage.read_stamps(stamped.output_path)) == 1
         assert _commands(after) == _commands(before)
         answer = print_lineage.resolve(os.path.basename(stamped.output_path), local_paths=[stamped.output_path])
-        assert answer["matched_by"] == "stamp" and answer["signature"]
+        assert answer["matched_by"] == "content" and answer["signature"]
         assert answer["stated"]["layer_height_mm"]

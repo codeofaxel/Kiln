@@ -98,6 +98,7 @@ __all__ = [
     "yes_for_this_print",
     "report_unrecognized",
     "sent_file",
+    "sent_on_record",
     "sent_sha256",
     "stated_source",
     "try_record_resume",
@@ -696,6 +697,14 @@ def sent_sha256(adapter: Any, file_name: Any) -> str | None:
     if later is not None and when and later["ts"] > when:
         return later["sha256"] or None
     return sent
+
+
+def sent_on_record(adapter: Any, file_name: Any) -> str | None:
+    """:func:`sent_sha256`, else what this computer's own record says Kiln last
+    sent to *adapter*'s machine as *file_name*, for a Kiln started since.  For
+    the record of what a print is; it lets no print start."""
+    known = sent_sha256(adapter, file_name)
+    return known or (_on_record(adapter, file_name) or {}).get("sha256") or None
 
 
 def sent_file(adapter: Any, file_name: Any) -> str | None:

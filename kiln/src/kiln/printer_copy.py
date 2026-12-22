@@ -176,6 +176,13 @@ def _keep(folder: str, key: str | None, data: bytes, suffix: str) -> str:
     return path
 
 
+def kept_copy(sha256: str, file_name: str) -> str | None:
+    """The copy kept here of a printer's *file_name* with the bytes *sha256*,
+    or ``None`` once it has gone."""
+    path = os.path.join(_folder(), sha256 + _suffix(file_name))
+    return path if os.path.isfile(path) else None
+
+
 def copy_from_printer(adapter: Any, file_name: str) -> PrinterCopy:
     """The printer's own bytes of *file_name*, as a local file.  Never raises."""
     try:
