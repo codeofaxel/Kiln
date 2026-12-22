@@ -314,6 +314,32 @@ _fetches_stalled = False
 #: before the exec.
 _panel_proven = False
 
+#: While the panel's fetches are not arriving, a result leaves the panel
+#: closed and shows the part another way.  The panel is tried again this
+#: many seconds after its last try, so a panel that works again is found.
+_PANEL_RETRY_S = 120.0
+
+#: When the panel was last sent a part to fetch (the stage's own clock).
+_last_panel_try = 0.0
+
+#: The one line the panel shows while it is left closed.
+PANEL_RESTING_STAGE: dict[str, str] = {
+    "panel": "compact",
+    "line": (
+        "The 3D view is not loading in this app right now. Ask your assistant "
+        "for the picture of this part or the link to it."
+    ),
+}
+
+#: What a result says first while the panel's fetches are not arriving.
+_NOT_LOADING = "The 3D view is not loading in this app right now"
+
+#: What an agent does when neither a link nor a picture could be given.
+STALLED_WAY_OUT = (
+    "Tell the person the part was made and could not be shown this time. To "
+    "show it, call show_on_stage(file_path, browser_link=True) for this file."
+)
+
 #: What every door says while the panel is not fetching — the make results
 #: and ``visualize_model`` carry this same sentence, so an agent reading
 #: either learns the browser link IS the stage today, and why.
@@ -474,7 +500,9 @@ def resolve(token: str) -> str | None:
 
 def _expect_fetch(token: str, mesh_path: str) -> None:
     """A panel will open on this result and must come back for the mesh."""
+    global _last_panel_try
     with _lock:
+        _last_panel_try = _now()
         _awaiting_fetch[token] = (mesh_path, _now(), time.time())
 
 
@@ -601,6 +629,9 @@ def panel_fetches_stalled() -> bool:
         if len(unfetched) < len(due):
             # A sibling served at least one of these: the panel is real.
             _panel_proven = True
+        elif unfetched:
+            # A panel whose fetches stopped must prove itself again.
+            _panel_proven = False
     if unfetched and not was:
         logger.warning(
             "inline stage: the panel's fetch for %s never arrived within %.0fs — "
@@ -611,6 +642,14 @@ def panel_fetches_stalled() -> bool:
             _FETCH_GRACE_S,
         )
     return _fetches_stalled
+
+
+def _panel_rests() -> bool:
+    """Whether a result leaves the panel closed: its fetches are not
+    arriving and its next try is not yet due.  Reads the stall
+    flag as it stands; the caller has already judged it."""
+    with _lock:
+        return _fetches_stalled and _now() - _last_panel_try < _PANEL_RETRY_S
 
 
 def panel_fetch_fallback_note() -> str | None:
@@ -1369,6 +1408,48 @@ def _registry_knows(mcp: Any, name: str | None) -> bool:
 #: sit behind the link door's own 20-second ceiling on a large mesh.
 _LINK_BUDGET_S = 8.0
 
+#: How much longer a result waits for the link while the panel's fetches
+#: are not arriving: the link is then the only 3D view the person can get.
+#: Counted with the budget above from the start of the upload, and short
+#: enough that the still pictures that follow a miss fit the same call.
+_STALLED_LINK_EXTRA_S = 12.0
+
+
+def _link_on_its_way(mesh: str) -> bool:
+    """Whether the link door last answered that its upload is still running."""
+    from kiln.stage_link import last_refusal
+
+    return bool(mesh) and last_refusal(mesh) == "pending"
+
+
+async def _link_after_a_longer_wait(sc: dict, mesh: str) -> bool:
+    """Wait the extra time for an upload already running, and attach its
+    link to *sc* when it lands.  Returns ``True`` when nothing is pending."""
+    import asyncio
+
+    from kiln.stage_link import attach_stage_link, stage_link_for
+
+    try:
+        link = await asyncio.wait_for(
+            asyncio.to_thread(
+                stage_link_for, mesh, wait_s=_LINK_BUDGET_S + _STALLED_LINK_EXTRA_S,
+            ),
+            timeout=_STALLED_LINK_EXTRA_S + 1.0,
+        )
+    except asyncio.TimeoutError:
+        return False
+    except Exception:  # noqa: BLE001 -- a link is furniture, never a failed make
+        logger.debug("stage link not attached", exc_info=True)
+        return True
+    if not link:
+        return not _link_on_its_way(mesh)
+    scratch: dict[str, Any] = {}
+    await asyncio.to_thread(attach_stage_link, scratch, mesh)
+    for key in ("viewer_url", "viewer_expires_at", "viewer_hint"):
+        if key in scratch:
+            sc[key] = scratch[key]
+    return bool(sc.get("viewer_url"))
+
 
 async def _attach_link_within_budget(sc: dict, mesh: str) -> bool:
     """Attach the browser link to *sc* if the link door answers in time.
@@ -1538,6 +1619,8 @@ def _shown(
             f"{base}, so the browser link is the stage: hand the user the viewer_url"
         )
         return {"door": "link", "file": file, "reason": reason}
+    if opens and stalled and not asked:
+        return _nothing_shown_while_stalled(mesh, link_pending)
     if link_pending:
         reason = (
             f"{base}, and the browser link is still uploading — it rides the "
@@ -1579,9 +1662,46 @@ def _shown(
     return {"door": "none", "file": file, "reason": reason}
 
 
-def _stills_in_place_of_a_door(sc: dict, mesh: str, signed_out: str | None) -> None:
+def _link_said(mesh: str, link_pending: bool) -> str:
+    """One sentence on the browser link for a result that carries none."""
+    from kiln.stage_link import last_refusal, refusal_sentence
+
+    if link_pending or _link_on_its_way(mesh):
+        return (
+            "A link that opens it in the browser is still on its way and comes "
+            "with the next result for this file."
+        )
+    cause = signed_out_cause(last_refusal(mesh)) if mesh else None
+    if cause == "expired":
+        return "A link that opens it in the browser needs a Kiln sign-in, and this install's sign-in has expired."
+    if cause:
+        return "A link that opens it in the browser comes with a free Kiln sign-in, and this install is signed out."
+    return f"No browser link could be given: {refusal_sentence(last_refusal(mesh) if mesh else None)}."
+
+
+def _nothing_shown_while_stalled(mesh: str, link_pending: bool) -> dict[str, Any]:
+    """The ``shown`` block for a result whose panel is not loading and that
+    carries no link and no picture: said plainly, with what to do next."""
+    file = Path(mesh).name if mesh else ""
+    return {
+        "door": "none",
+        "file": file,
+        "reason": (
+            f"{_NOT_LOADING}, and no picture of {file or 'this part'} could be made on this "
+            f"computer. {_link_said(mesh, link_pending)}"
+        ),
+        "next": STALLED_WAY_OUT,
+    }
+
+
+def _stills_in_place_of_a_door(
+    sc: dict, mesh: str, signed_out: str | None, *, not_loading: str | None = None,
+) -> None:
     """Make still pictures of *mesh* on this computer and put them on *sc*
     when no panel and no browser link can show it.
+
+    *not_loading* is the sentence on the browser link for a host whose
+    panel is not loading; given, the ``shown`` block says that instead.
 
     Pictures in the stage's own look count as the look a print needs
     (``issue_preview_token(door="png")``); the ``shown`` block says so, and
@@ -1605,14 +1725,23 @@ def _stills_in_place_of_a_door(sc: dict, mesh: str, signed_out: str | None) -> N
             why = "the 3D view in the browser needs a Kiln sign-in, and this install is signed out"
         else:
             why = f"no browser link could be given: {refusal_sentence(last_refusal(mesh))}"
-        shown = {
-            "door": "still",
-            "file": Path(mesh).name,
-            "reason": (
+        if not_loading:
+            reason = (
+                f"{_NOT_LOADING}, so these still pictures of {Path(mesh).name}, made on this "
+                f"computer, show it instead. {not_loading} Show the person "
+                "the pictures; once they have looked, issue the preview token for this same "
+                "file with door='png'."
+            )
+        else:
+            reason = (
                 f"{why[0].upper()}{why[1:]}, so these still pictures, made on this computer, "
                 "show it instead. Show the person the pictures; once they have looked, issue "
                 "the preview token for this same file with door='png'."
-            ),
+            )
+        shown = {
+            "door": "still",
+            "file": Path(mesh).name,
+            "reason": reason,
             "pictures": [str(v["path"]) for v in views],
             "renderer": made["renderer"],
         }
@@ -1642,6 +1771,16 @@ SIGN_IN_DOOR: dict[str, str] = {
     "then": "kiln_signin_poll",
     "cost": "free",
 }
+
+
+def _stills_made_here() -> bool:
+    """Whether this server may make still pictures on its own computer."""
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        return not is_hosted_multitenant()
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def signed_out_cause(refusal: str | None) -> str | None:
@@ -1722,8 +1861,12 @@ def _install_result_hook(mcp: Any) -> bool:
     counters use runs with ``convert_result=True``, so the value there is
     already a list of content blocks.
 
-    The token always rides — it is a short string, and it is what the View
-    presents to fetch the mesh.  The geometry rides only when an operator
+    The token rides — it is a short string, and it is what the View
+    presents to fetch the mesh.  While the panel's fetches are not arriving
+    it is left off, the panel shows one line (``PANEL_RESTING_STAGE``), and
+    the result shows the part by the browser link or by still pictures; the
+    panel is tried again every ``_PANEL_RETRY_S``, and a fetch that arrives
+    ends this.  The geometry rides only when an operator
     has opted in with ``KILN_STAGE_INLINE_GEOMETRY=1`` AND both stage gates
     pass: the host renders MCP Apps (else nobody draws it), and the tool is
     stamped to open the stage (else the host draws nothing for this result
@@ -1816,6 +1959,11 @@ def _install_result_hook(mcp: Any) -> bool:
             stills_wanted = bool(sc.pop(STILLS_WHEN_NO_DOOR, False))
             if asked:
                 same = None
+            # The panel is known not to be loading here: this result shows
+            # the part another way, and leaves the panel closed unless it is
+            # time to try it again.
+            stand_in = opens and stalled and not asked and bool(mesh)
+            rested = False
             # Opt-in FIRST: with inline geometry off — the default — there is
             # nothing to decide and no mesh to read off disk, so the ordinary
             # path never pays for an encode whose result it would discard.
@@ -1844,6 +1992,8 @@ def _install_result_hook(mcp: Any) -> bool:
 
                         attach_cad_facts(payload, facts)
                     sc[VIEWER_STRUCTURED_CONTENT_KEY] = payload
+            elif stand_in and _panel_rests():
+                rested = True
             elif opens and mesh:
                 # Lean: the panel must come back for this mesh.  Noted, so
                 # the NEXT result can tell whether it did.
@@ -1856,6 +2006,10 @@ def _install_result_hook(mcp: Any) -> bool:
                 # link rides: the upload runs in a thread, bounded, and the
                 # note says why the link is the stage today.
                 link_pending = not await _attach_link_within_budget(sc, mesh)
+                if stand_in and not sc.get("viewer_url") and (
+                    link_pending or _link_on_its_way(mesh)
+                ):
+                    link_pending = not await _link_after_a_longer_wait(sc, mesh)
                 if sc.get("viewer_url") and opens and stalled and not asked:
                     sc["stage_fallback"] = PANEL_FETCH_FALLBACK_NOTE
             from kiln.stage_link import last_refusal
@@ -1876,6 +2030,23 @@ def _install_result_hook(mcp: Any) -> bool:
                 import asyncio
 
                 await asyncio.to_thread(_stills_in_place_of_a_door, sc, mesh, signed_out)
+            elif stand_in and sc["shown"].get("door") == "none" and _stills_made_here():
+                import asyncio
+
+                await asyncio.to_thread(
+                    _stills_in_place_of_a_door, sc, mesh, None,
+                    not_loading=_link_said(mesh, link_pending),
+                )
+            if rested:
+                # No fetch is asked of a panel that is not loading: it shows
+                # one line, and the link or the pictures show the part.
+                artifact.pop("artifact_token", None)
+                artifact.pop("panel_says_drawn", None)
+                if artifact:
+                    sc["artifact"] = artifact
+                else:
+                    sc.pop("artifact", None)
+                sc["stage"] = dict(PANEL_RESTING_STAGE)
             if same:
                 # Said, never suppressed: the token still rides and this
                 # panel still draws — it is the host's panel to open.
@@ -1939,8 +2110,9 @@ def install(mcp: Any) -> dict[str, Any]:
 
 def _reset_for_tests() -> None:
     global _host_read_the_stage, _signal_logged, _fetches_stalled, _panel_proven
-    global _last_shown
+    global _last_shown, _last_panel_try
     _last_shown = None
+    _last_panel_try = 0.0
     _shown_tokens.clear()
     _lines_handed.clear()
     _gave_up.clear()
