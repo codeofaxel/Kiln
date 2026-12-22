@@ -43,6 +43,7 @@ def plain_install(monkeypatch):
     monkeypatch.setattr(bridge, "plan_includes_recess", lambda: False)
     monkeypatch.setattr(bridge, "photo_in_colors", lambda **_: None)
     monkeypatch.setattr(bridge, "finish_in_colors", lambda **_: None)
+    monkeypatch.setattr(bridge, "readable_height", lambda *_: None, raising=False)
     monkeypatch.setattr(allowance, "check_decoration_quota", lambda *a, **k: (True, None))
     answer["asked"] = asked
     return answer
@@ -806,3 +807,147 @@ class TestWordsTooSmallToReadAreSizedOnTheServers:
         assert carved["success"] is True and plain_install["asked"] == []
         assert carved["lettering"].startswith("The words are 6 mm tall")
         assert not [w for w in carved.get("warnings") or [] if "Fitted text" in w], carved.get("warnings")
+
+
+@pytest.fixture
+def nozzle(monkeypatch):
+    """The nozzle the words print with: the only printer Kiln knows of
+    reports *size* for itself."""
+    import kiln.assumed_nozzle as assumed
+
+    def use(size: float, source: str = "printer_setting") -> None:
+        answer = assumed.AssumedNozzle(size, source, "Workshop", inferred_printer=True)
+        monkeypatch.setattr(assumed, "assumed_nozzle", lambda *_a, **_k: answer)
+
+    return use
+
+
+@needs_openscad
+class TestTheLetterSizeIsForTheNozzle:
+    """This install's own smallest letter is set for a 0.4 mm nozzle.  For
+    any other nozzle the size is Kiln's servers': words are sent there whole,
+    and words the person placed or sized are carved as asked, the reply's
+    first line saying what that size prints like on the nozzle."""
+
+    def test_words_nobody_placed_for_a_wider_nozzle_are_asked_about(self, monkeypatch, plain_install, plate, nozzle):
+        from kiln import served_public
+
+        served_public._reset_for_tests()
+        monkeypatch.setattr(bridge, "words_sized_here", lambda: False)
+        nozzle(0.8)
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=2.4, mode="deboss")
+        assert plain_install["asked"] and plain_install["asked"][0]["content"] == "text:KILN"
+        assert carved["success"] is True
+        assert any("letter sizes for a 0.8 mm nozzle" in w for w in carved.get("warnings") or []), carved.get("warnings")
+
+    def test_the_stock_nozzle_is_judged_here(self, monkeypatch, plain_install, plate, nozzle):
+        monkeypatch.setattr(bridge, "words_sized_here", lambda: False)
+        nozzle(0.4, "default")
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=1.2, mode="deboss")
+        assert carved["success"] is True and plain_install["asked"] == []
+
+    def test_placed_words_under_the_size_are_carved_and_the_reply_leads_with_it(
+        self, monkeypatch, plain_install, plate, nozzle,
+    ):
+        monkeypatch.setattr(bridge, "words_sized_here", lambda: False)
+        nozzle(0.4, "default")
+        carved = _decorate(
+            model_path=plate, content="text:KILN", face="top", depth_mm=1.2, mode="deboss",
+            offset_x_mm=5.0, absolute_size_mm=8.0,
+        )
+        assert carved["success"] is True and carved.get("output_stl") and plain_install["asked"] == []
+        assert carved["message"].startswith(
+            "These letters are 2.5 mm tall; on the 0.4 mm nozzle, letters under 4 mm can print as blobs. "
+            "Carved where you put them."
+        ), carved["message"]
+        assert "Kiln's default" in carved["message"]
+
+    def test_placed_words_for_another_nozzle_ask_and_a_miss_says_which_size_it_is(
+        self, monkeypatch, plain_install, plate, nozzle,
+    ):
+        monkeypatch.setattr(bridge, "words_sized_here", lambda: False)
+        nozzle(0.6)
+        plain_install["reply"] = (None, Miss("offline"))
+        carved = _decorate(
+            model_path=plate, content="text:KILN", face="top", depth_mm=1.8, mode="deboss",
+            offset_x_mm=5.0, absolute_size_mm=8.0,
+        )
+        assert plain_install["asked"] and carved["success"] is True and carved.get("output_stl")
+        assert carved["message"].startswith(
+            "These letters are 2.5 mm tall; on a 0.4 mm nozzle, letters under 4 mm can print as blobs, "
+            "and Kiln could not check the size for your 0.6 mm nozzle. Carved where you put them."
+        ), carved["message"]
+
+    def test_the_servers_answer_for_placed_words_comes_back_whole(self, monkeypatch, plain_install, plate, nozzle):
+        monkeypatch.setattr(bridge, "words_sized_here", lambda: False)
+        nozzle(0.6)
+        theirs = {"success": True, "output_stl": "/x/out.stl", "message": "These letters are 2.5 mm tall."}
+        plain_install["reply"] = (theirs, None)
+        carved = _decorate(
+            model_path=plate, content="text:KILN", face="top", depth_mm=1.8, mode="deboss", offset_x_mm=5.0,
+        )
+        assert carved == theirs
+
+
+def test_the_decorate_door_reads_its_offline_letter_size_once():
+    """The door resolves the size words print cleanly at in one place, for
+    the nozzle it resolved; every other comparison reads that.  A second
+    reading of the offline figure would judge words for a 0.4 mm nozzle on
+    every nozzle."""
+    import ast
+    import inspect
+    import textwrap
+
+    import kiln.server as server
+
+    def reads(source: str) -> int:
+        tree = ast.parse(source)
+        return sum(
+            1 for node in ast.walk(tree)
+            if isinstance(node, ast.Name) and node.id == "_FDM_TEXT_LEGIBILITY_FLOOR_MM"
+        )
+
+    assert reads(textwrap.dedent(inspect.getsource(inspect.unwrap(server.decorate_surface)))) == 1
+    # The check can fail: a second comparison is counted.
+    assert reads("x = _FDM_TEXT_LEGIBILITY_FLOOR_MM\nif t < _FDM_TEXT_LEGIBILITY_FLOOR_MM:\n    pass\n") == 2
+
+
+@needs_openscad
+class TestWordsTheServersSetInAnotherFont:
+    """Words Kiln's servers place in another font to hold them readable:
+    the reply names the font they are carved in, and the door tells the
+    servers it does."""
+
+    def test_the_door_says_it_names_the_font(self, monkeypatch, plain_install, plate):
+        heard: list[dict] = []
+        monkeypatch.setattr(bridge, "placed", lambda **facts: heard.append(facts) or None)
+        _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=1.2, mode="deboss")
+        assert heard and heard[0]["reply_names_font"] is True
+
+    def test_the_reply_names_the_font_the_servers_set_the_words_in(self, monkeypatch, plain_install, plate):
+        from kiln.emboss_generator import measure_text_block_mm
+        from kiln.text_fonts import resolve_text_font
+
+        narrow = resolve_text_font("oswald")
+        _w, tall_at_ten, _x, _y = measure_text_block_mm("KILN", narrow.spec, 10.0)
+        monkeypatch.setattr(bridge, "placed", lambda **_: {
+            "offset_x_mm": 0.0, "offset_y_mm": 0.0, "size_mm": 20.0, "checked": True,
+            "content": {"type": "openscad_text", "text": "KILN", "font": narrow.spec,
+                        "font_size": 10.0 * 6.0 / tall_at_ten},
+            "done": ["They are in Oswald, a narrower font."],
+        })
+        carved = _decorate(model_path=plate, content="text:KILN", face="top", depth_mm=1.2, mode="deboss")
+        assert carved["success"] is True, carved
+        assert carved["font"] == "oswald" and "in Oswald" in carved["lettering"], carved["lettering"]
+
+
+def test_letters_too_shallow_are_refused_with_the_depth_they_need():
+    """The refusal says the depth the letters need on the nozzle, never the
+    multiple it is worked out by."""
+    import re
+
+    from kiln.decoration_helpers import DepthBelowLegibilityFloor
+
+    said = str(DepthBelowLegibilityFloor(requested_mm=0.6, floor_mm=1.2, nozzle_diameter_mm=0.4))
+    assert "they need to be at least 1.2 mm deep" in said, said
+    assert "rule" not in said and not re.search(r"\d\s?[x\u00d7]\b", said), said

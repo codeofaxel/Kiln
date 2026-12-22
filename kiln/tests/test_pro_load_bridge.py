@@ -153,10 +153,11 @@ class TestTheProAnswer:
         assert {k: out[k] for k in _STRENGTH} == _STRENGTH
         # No pitch for the plan the caller already holds.
         assert "upgrade_recommendation" not in out and "load_bearing_note" not in out
-        assert servers.asks == [(
-            "estimate_load_figure",
-            {"material": "petg", "cross_section_mm2": 24.0, "cantilever_length_mm": 100.0, "load_across_layers": False},
-        )]
+        ((tool, sent),) = servers.asks
+        assert tool == "estimate_load_figure"
+        sent.pop("step_results", None)
+        assert sent == {"material": "petg", "cross_section_mm2": 24.0, "cantilever_length_mm": 100.0,
+                        "load_across_layers": False}
 
     def test_only_the_part_is_sent_and_nothing_is_kept(self, plan, servers, tmp_path, monkeypatch):
         """No material figure arrives and nothing lands on this computer:
@@ -170,9 +171,41 @@ class TestTheProAnswer:
         _tool()("pla", 50.0, 40.0)
         _tool()("pla", 60.0, 40.0)
         assert _files_under(tmp_path) == before
-        assert [set(kwargs) for _, kwargs in servers.asks] == [
+        assert [set(kwargs) - {"step_results"} for _, kwargs in servers.asks] == [
             {"material", "cross_section_mm2", "cantilever_length_mm", "load_across_layers"}
         ] * 2
+
+    def test_the_install_s_printers_go_with_the_call(self, plan, servers, monkeypatch):
+        """The figure is worked out for the person's own printer: the call
+        carries this install's printers, by name and model, with the default
+        marked, and nothing that reaches a printer."""
+        import kiln.server as srv
+
+        monkeypatch.setattr(srv, "_read_config_printers", lambda: {
+            "workshop": {"type": "bambu", "printer_model": "bambu_x1c", "host": "192.168.1.20", "access_code": "x"},
+            "garage": {"type": "octoprint", "printer_model": "ender3", "host": "192.168.1.21", "api_key": "y"},
+        })
+        monkeypatch.setattr(srv, "_resolve_effective_printer_name", lambda _name=None: "workshop")
+        plan(True)
+        _tool()("pla", 24.0, 50.0)
+        ((_tool_name, sent),) = servers.asks
+        listed = sent["step_results"]["printer_facts"]["data"]["printers"]
+        assert {(p["name"], p["model"], p["is_default"]) for p in listed} == {
+            ("workshop", "bambu_x1c", True), ("garage", "ender3", False)}
+        assert "192.168" not in json.dumps(sent) and "access_code" not in json.dumps(sent)
+
+    def test_a_printer_list_that_cannot_be_read_still_asks_for_the_figure(self, plan, servers, monkeypatch):
+        import kiln.served_steps as served_steps
+
+        def broken(*_a, **_k):
+            raise RuntimeError("config unreadable")
+
+        monkeypatch.setattr(served_steps, "read_first", broken)
+        plan(True)
+        out = _tool()("pla", 24.0, 50.0)
+        assert out["success"] is True
+        ((_tool_name, sent),) = servers.asks
+        assert "step_results" not in sent
 
     def test_an_elastomer_answer_is_a_serviceability_limit_with_no_strength_nudge(self, plan, servers):
         plan(True)

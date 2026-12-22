@@ -369,7 +369,7 @@ _XML_REF = re.compile(r"&(?:#([0-9]{1,8})|#[xX]([0-9a-fA-F]{1,8})|([A-Za-z][\w.-
 _XML_NAMED = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'"}
 #: Text a base64 reader reads as one run: base64 letters, with spaces, line
 #: breaks and character references by number anywhere among them.
-_ENCODED_RUN = re.compile(r"(?:[A-Za-z0-9+/=]|\s|&#(?:[xX][0-9a-fA-F]{1,8}|[0-9]{1,8});)+")
+_ENCODED_RUN = re.compile(r"(?:[A-Za-z0-9+/=\s]+|&#(?:[xX][0-9a-fA-F]{1,8}|[0-9]{1,8});)+")
 _NUMBER_REF = re.compile(r"&#(?:[xX]([0-9a-fA-F]{1,8})|([0-9]{1,8}));")
 _NOT_BASE64 = re.compile(r"[^A-Za-z0-9+/=\s]")
 #: The shortest run of base64 that is judged: shorter cannot hold a

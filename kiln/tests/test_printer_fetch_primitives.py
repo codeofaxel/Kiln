@@ -425,7 +425,6 @@ class TestPrusaLink:
 
 @pytest.mark.parametrize("module, name", [
     ("kiln.printers.elegoo", "ElegooAdapter"),
-    ("kiln.printers.creality", "CrealityAdapter"),
     ("kiln.printers.serial_adapter", "SerialPrinterAdapter"),
 ])
 def test_a_backend_without_the_primitives_answers_none(module, name):

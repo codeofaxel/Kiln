@@ -28284,6 +28284,10 @@ def decorate_surface(
     # The note that planned words come out small, dropped again when Kiln's
     # servers size the words to the face.
     fit_note = ""
+    # Words the person placed or sized under the size that prints cleanly:
+    # carved as asked, and the reply's first line says what that size prints
+    # like on the nozzle.
+    small_letters_lead = ""
     done: list[str] = []
     style_said: list[str] = []
     # Which colors the mark and the part print in, and how (Kiln's servers).
@@ -29047,12 +29051,26 @@ def decorate_surface(
         elif ctype == "text":
             import math
 
+            from kiln.assumed_nozzle import DEFAULT_MM as _STOCK_NOZZLE_MM
+            from kiln.assumed_nozzle import assumed_nozzle as _text_nozzle
             from kiln.decoration_helpers import _FDM_TEXT_LEGIBILITY_FLOOR_MM
             from kiln.emboss_generator import (
                 TextMeasureError,
                 measure_text_block_mm,
             )
             from kiln.image_to_surface import generate_text_image
+
+            # The smallest letter that prints cleanly on the nozzle the words
+            # print with: Kiln's servers' own figure where that part is here,
+            # else this install's, which is set for a 0.4 mm nozzle only.
+            letters_nozzle = _text_nozzle(None, or_only_printer=True)
+            letters_nozzle_mm = letters_nozzle.diameter_mm
+            letters_readable = _servers_add.readable_height(letters_nozzle_mm)
+            letters_floor_mm = (
+                float(letters_readable["min_height_mm"]) if letters_readable else _FDM_TEXT_LEGIBILITY_FLOOR_MM
+            )
+            letters_floor_known = letters_readable is not None or abs(letters_nozzle_mm - _STOCK_NOZZLE_MM) < 1e-9
+            letters_basis_mm = letters_nozzle_mm if letters_readable is not None else _STOCK_NOZZLE_MM
 
             text_content = content.split(":", 1)[1] if ":" in content else content
             if not re.sub(r"\\n", "", text_content).strip():
@@ -29165,11 +29183,11 @@ def decorate_surface(
                     # width equals this target; warn if that lands below
                     # the FDM legibility floor.
                     projected_font = 48.0 * allowed_w / t_w
-                    if projected_font < _FDM_TEXT_LEGIBILITY_FLOOR_MM:
+                    if projected_font < letters_floor_mm:
                         fit_note = (
                             f"Fitted text is ~{projected_font:.1f}mm tall — "
-                            f"below the {_FDM_TEXT_LEGIBILITY_FLOOR_MM:.0f}mm "
-                            "FDM legibility floor. Shorter text or a larger "
+                            f"under the {letters_floor_mm:g} mm that prints cleanly on a "
+                            f"{letters_basis_mm:g} mm nozzle. Shorter text or a larger "
                             "face will read better."
                         )
                         warnings.append(fit_note)
@@ -29218,8 +29236,8 @@ def decorate_surface(
         nozzle_mm = assumed_nozzle(None, or_only_printer=True).diameter_mm
         if effective_depth < nozzle_mm * 0.5:
             warnings.append(
-                f"Depth {effective_depth:.1f}mm < half nozzle ({nozzle_mm:g}mm). "
-                f"Details may not be visible. Try >= {nozzle_mm * 0.75:.1f}mm."
+                f"A depth of {effective_depth:.1f} mm is shallow for a {nozzle_mm:g} mm nozzle: details "
+                f"may not show. Try {nozzle_mm * 0.75:.1f} mm or deeper."
             )
 
         # --- Step 5: Generate OpenSCAD ---
@@ -29256,6 +29274,9 @@ def decorate_surface(
             content_info=content_info, made=scad_result, scale=scale,
             planned_size_mm=absolute_size_mm,
             caller_placed=bool(offset_x_mm or offset_y_mm or placement != "center" or size_named),
+            # This reply names the font the words are carved in, so words
+            # may come back in another font.
+            reply_names_font=True,
         )
         placed_for_them = False
         if spot:
@@ -29265,6 +29286,14 @@ def decorate_surface(
             placed_for_them = "offset_x_mm" in spot
             if isinstance(spot.get("content"), dict):
                 content_info = spot["content"]
+                if ctype == "text":
+                    # Words set in another font to hold them readable: the
+                    # reply names the font they are carved in.
+                    from kiln.text_fonts import TEXT_FONTS
+
+                    text_font = next(
+                        (f for f in TEXT_FONTS if f.spec == content_info.get("font")), text_font,
+                    )
             mark_turn_deg = float(spot.get("turn_deg") or mark_turn_deg)
             offset_x_mm = float(spot.get("offset_x_mm", offset_x_mm))
             offset_y_mm = float(spot.get("offset_y_mm", offset_y_mm))
@@ -29300,8 +29329,9 @@ def decorate_surface(
             # to be read, or would come out under the size that prints
             # cleanly, the narrow font is tried, and kept when the same
             # words stand clearly taller in it on this face.
-            from kiln.decoration_helpers import _FDM_TEXT_LEGIBILITY_FLOOR_MM as _floor
             from kiln.text_fonts import NARROW_TEXT_FONT
+
+            _floor = letters_floor_mm
 
             def _tall(made: dict[str, Any]) -> float:
                 return float((made.get("text_size_mm") or {}).get("height") or 0.0)
@@ -29336,10 +29366,16 @@ def decorate_surface(
                 except Exception:  # noqa: BLE001 -- the first fit stands
                     logger.debug("decorate_surface: the narrow font was not tried", exc_info=True)
             tall = _tall(scad_result)
-            nobody_placed = not (offset_x_mm or offset_y_mm or placement != "center" or size_named)
-            if 0 < tall < _floor and nobody_placed and not sent_for_style and not _servers_add.words_sized_here():
+            put_there = bool(offset_x_mm or offset_y_mm or placement != "center")
+            nobody_placed = not (put_there or size_named)
+            if (
+                tall > 0 and ((nobody_placed and tall < _floor) or not letters_floor_known)
+                and not sent_for_style and not _servers_add.words_sized_here()
+            ):
                 # Words too small to read are sized to their face on Kiln's
-                # servers: they run this call whole (unless it was already
+                # servers, and the size words print cleanly at on a nozzle
+                # this install's own letter size is not set for is checked
+                # there: the call runs there whole (unless it was already
                 # sent there for its style).  A miss carves here.
                 served, served_miss = _servers_add.on_servers(asked)
                 if served is not None:
@@ -29351,10 +29387,38 @@ def decorate_surface(
                 if _served_public.first_this_session(f"decorate_surface:small_words:{served_miss.cause}"):
                     warnings.append(_miss_sentence(
                         served_miss, feature="servers",
-                        on_the_line="Kiln sizes words to fit a narrow face, on its servers",
-                        cannot="size these words to this face",
-                        wont=f"carved them on this computer {tall:g} mm tall, which may be too small to read",
+                        on_the_line=(
+                            "Kiln sizes words to fit a narrow face, on its servers"
+                            if letters_floor_known and nobody_placed
+                            else f"Kiln checks letter sizes for a {letters_nozzle_mm:g} mm nozzle on its servers"
+                        ),
+                        cannot="size these words to this face" if nobody_placed else "check these letters' size",
+                        wont=(
+                            f"carved them on this computer {tall:g} mm tall, which may be too small to read"
+                            if nobody_placed else f"carved them as you asked, {tall:g} mm tall"
+                        ),
                     ))
+            if 0 < tall < _floor and not nobody_placed:
+                # Placed or sized by the person: carved as asked, never
+                # refused for size, and the reply leads with what that size
+                # prints like on the nozzle and which nozzle that is.
+                how = "Carved where you put them." if put_there else "Carved at the size you gave."
+                if letters_floor_known:
+                    small_letters_lead = (
+                        f"These letters are {tall:g} mm tall; on the {letters_nozzle_mm:g} mm nozzle, letters "
+                        f"under {_floor:g} mm can print as blobs. {how}"
+                    )
+                    if letters_nozzle.source != "stated":
+                        small_letters_lead += f" {letters_nozzle.sentence()}"
+                else:
+                    small_letters_lead = (
+                        f"These letters are {tall:g} mm tall; on a {letters_basis_mm:g} mm nozzle, letters under "
+                        f"{_floor:g} mm can print as blobs, and Kiln could not check the size for your "
+                        f"{letters_nozzle_mm:g} mm nozzle. {how}"
+                    )
+                if fit_note in warnings:
+                    # The first line says it; the planning note would say it twice.
+                    warnings.remove(fit_note)
             if tall > 0 and not size_named:
                 lettering = f"The words are {tall:g} mm tall, in {text_font.label}"
                 if text_font is not plain_font:
@@ -29392,9 +29456,10 @@ def decorate_surface(
                             )
                     except Exception:  # noqa: BLE001 -- no offer is the safe answer
                         logger.debug("decorate_surface: two lines were not measured", exc_info=True)
-                if tall < _floor and not any("legibility floor" in w for w in warnings):
+                if tall < _floor and nobody_placed and not (fit_note and fit_note in warnings):
                     warnings.append(
-                        f"The letters are {tall:g} mm tall, under the {_floor:g} mm that prints cleanly. "
+                        f"The letters are {tall:g} mm tall, under the {_floor:g} mm that prints cleanly "
+                        f"on a {letters_basis_mm:g} mm nozzle. "
                         "Fewer words, a larger part or a bigger face will read better."
                     )
         # Collect warnings from emboss generator (e.g. absolute_size_mm clamping)
@@ -29780,6 +29845,8 @@ def decorate_surface(
                 for key in ("message", "output_3mf", "inlay_stl", "body_stl", "mark_name", "print_recipe")
                 if key in inlaid
             })
+        if small_letters_lead:
+            result_dict["message"] = f"{small_letters_lead} {result_dict['message']}"
         return _finish_decoration_result(result_dict, content=content, before=as_given)
 
     except FileNotFoundError as exc:

@@ -34,19 +34,6 @@ def _same_file(a: str, b: str) -> bool:
         return os.path.abspath(a) == os.path.abspath(b)
 
 
-def _resolve_tool_build_volume(
-    printer_id: str | None,
-) -> tuple[str, tuple[float, float, float]] | None:
-    if not printer_id:
-        return None
-    from kiln.printers.bed_fit import require_build_volume
-
-    # A model id, or a printer by the name its owner gave it.
-    return require_build_volume(
-        printer_id, instead="omit printer_id and pass explicit bed/build-volume dimensions",
-    )
-
-
 def _edge_census_sentence(
     census: dict[str, Any], source_path: str, *, converted: bool
 ) -> str:
@@ -1458,8 +1445,8 @@ class _MeshToolsPlugin:
             operations: list[dict],
             output_path: str = "",
             center_on_bed: bool = True,
-            bed_x_mm: float = 256.0,
-            bed_y_mm: float = 256.0,
+            bed_x_mm: float = 0.0,
+            bed_y_mm: float = 0.0,
             printer_id: str = "",
             goal_id: str = "",
             idea: str = "",
@@ -1479,7 +1466,9 @@ class _MeshToolsPlugin:
             into the purge/wipe assembly on layer 1.
 
             With ``center_on_bed=True`` the output STL is translated so it sits
-            centered on the build plate and its lowest point touches z=0.  Set
+            centered on the build plate and its lowest point touches z=0: the
+            plate ``center_model_on_bed`` centers on, and ``bed_used`` says
+            which one and where its size came from.  Set
             ``center_on_bed=False`` only if your downstream flow expects
             origin-centered geometry (e.g. further CAD composition).
 
@@ -1522,25 +1511,35 @@ class _MeshToolsPlugin:
                 Shape params are listed in the tool description.
             :param output_path: Output path (defaults to temp file).
             :param center_on_bed: Translate output to bed-center (default True).
-            :param bed_x_mm: Build plate X dimension for centering (default 256).
-            :param bed_y_mm: Build plate Y dimension for centering (default 256).
+            :param bed_x_mm: Build plate X dimension for centering, in mm.
+                Give both, or neither.  With a printer on record for this
+                person the part is centered on that printer's bed whatever is
+                given here; a smaller size is kept.  With no printer and
+                nothing given, a 256 mm plate is used and ``bed_used`` says
+                nobody chose it.
+            :param bed_y_mm: Build plate Y dimension for centering, in mm.
             :param printer_id: Optional printer: a supported model id, or the
                 name of a printer set up in Kiln.  When provided, its recorded
                 bed size replaces the explicit dimensions.
             :returns: Dict with result path, SCAD code, triangle count, and
-                (if centered) ``bed_centered=True`` + applied translation.
+                (if centered) ``bed_centered=True``, the plate centered on
+                (``bed_dims_mm``, ``bed_used``) and the applied translation.
             """
             from kiln.server import _check_auth, _error_dict
 
             if err := _check_auth("generate"):
                 return err
             try:
+                from kiln.assumed_bed import plate_for_door
                 from kiln.generation.openscad import compose_from_primitives
-                resolved_model_id = None
-                resolved_volume = _resolve_tool_build_volume(printer_id)
-                if resolved_volume:
-                    resolved_model_id, build_volume = resolved_volume
-                    bed_x_mm, bed_y_mm = build_volume[0], build_volume[1]
+
+                # The one plate every centering door centers on: the printer
+                # named, else this person's own printer, else the size given,
+                # else a plate nobody chose, said as such in ``bed_used``.
+                bed, bed_x_mm, bed_y_mm, _plate_printer = plate_for_door(
+                    printer_id or None, bed_x_mm, bed_y_mm,
+                    instead="omit printer_id and pass explicit bed dimensions",
+                )
 
                 result = compose_from_primitives(
                     operations,
@@ -1560,10 +1559,10 @@ class _MeshToolsPlugin:
                                 output_path=None,  # overwrite
                             )
                             response["bed_centered"] = True
+                            response.update(printer_fields(bed))
+                            # A plate: its two lengths, the bed that was centered on.
                             response["bed_dims_mm"] = [bed_x_mm, bed_y_mm]
-                            if resolved_model_id:
-                                response["bed_size_source"] = "printer_intelligence"
-                                response["bed_size_model_id"] = resolved_model_id
+                            response[REPLY_KEY] = bed.to_dict()
                             response["translation_applied"] = centered.get(
                                 "translation"
                             ) or centered.get("translate")

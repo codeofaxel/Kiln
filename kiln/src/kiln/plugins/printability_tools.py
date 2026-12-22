@@ -301,10 +301,10 @@ class _PrintabilityToolsPlugin:
             import kiln.server as _srv
             from kiln.auto_orient import (
                 _build_rotation_matrix,
-                _kiln_pro_ranking_note,
                 apply_orientation,
                 describe_orientation_change,
                 find_optimal_orientation,
+                ranking_fields,
                 worth_turning,
             )
 
@@ -325,20 +325,10 @@ class _PrintabilityToolsPlugin:
                 if not apply and worth_turning(result):
                     resp["message"] += "  Call again with apply=True to write the turned copy."
 
-                note = _kiln_pro_ranking_note()
-                if note:
-                    resp["upgrade_hint"] = note
-                # Kiln Pro's order, which the plan includes, did not arrive:
-                # the cause on every miss, in words once a session.
-                if result.ranking_miss is not None:
-                    from kiln import _pro_orientation_bridge, served_public
-                    from kiln.served_answer import fields
-
-                    resp.update(fields(result.ranking_miss))
-                    if served_public.first_this_session("auto_orient_model:kiln_pro_order"):
-                        resp.setdefault("warnings", []).append(
-                            _pro_orientation_bridge.miss_note(result.ranking_miss)
-                        )
+                # What the pick says about Kiln Pro's order, as every door
+                # that turns a part by it says it: the cause on every miss,
+                # in words once a session.
+                resp.update(ranking_fields(result, "auto_orient_model"))
 
                 if apply:
                     from kiln.cad_follow import watch

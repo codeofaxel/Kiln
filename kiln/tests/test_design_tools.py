@@ -343,6 +343,24 @@ class TestEstimateStructuralLoad:
         assert "load_checked" not in result
         mock_fn.assert_called_once_with("petg", 50.0, 100.0, load_across_layers=True)
 
+    @pytest.mark.parametrize("spelling", ["PVA", "Support W", "PolyDissolve S1"])
+    @pytest.mark.parametrize("plan", ["free_plan", "pro_plan"])
+    @patch("kiln._pro_load_bridge.load_figure")
+    def test_pva_gets_no_figure_at_any_plan(self, mock_fn, registered_tools, plan, spelling, request):
+        """A support plastic that dissolves is never sized for a load: every
+        plan is told why and what to print instead, with no figure, no pitch
+        for a plan, and nothing asked of Kiln's servers."""
+        request.getfixturevalue(plan)
+        result = registered_tools["estimate_structural_load"](spelling, 50.0, 100.0)
+
+        assert result["success"] is True and result["load_checked"] is False
+        assert "dissolves in water" in result["message"]
+        assert "no load figure" in result["message"]
+        assert "PETG or PLA" in result["message"]
+        assert "Kiln Pro" not in result["message"] and "upgrade_recommendation" not in result
+        assert "max_load_n" not in result
+        mock_fn.assert_not_called()
+
     @patch("kiln._pro_load_bridge.load_figure")
     def test_unknown_material(self, mock_fn, registered_tools, free_plan):
         """An unknown material is refused before the plan is read: free and

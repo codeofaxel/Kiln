@@ -155,11 +155,10 @@ class DepthBelowLegibilityFloor(ValueError):
         #: Where the nozzle size came from, when nobody stated it.
         self.nozzle_note = nozzle_note
         super().__init__(
-            f"emboss depth {requested_mm:.2f}mm is below the "
-            f"legibility floor {floor_mm:.2f}mm for a "
-            f"{nozzle_diameter_mm:.2f}mm nozzle "
-            f"({_DEPTH_LEGIBILITY_FLOOR_MULTIPLIER}x rule)"
-            + (f". {nozzle_note}" if nozzle_note else "")
+            f"Letters {round(requested_mm, 2):g} mm deep do not read on a "
+            f"{nozzle_diameter_mm:g} mm nozzle: they need to be at least "
+            f"{round(floor_mm, 2):g} mm deep."
+            + (f" {nozzle_note}" if nozzle_note else "")
         )
 
 
@@ -756,9 +755,8 @@ def compute_text_line_layout(
             spacing = _spacing(sizes)
             offsets = _offsets(spacing)
             notes.append(
-                f"Round face: text sized to the inscribed width at its "
-                f"band ({rim_k:.2f}x of the box fit) so no glyph corner "
-                f"crosses the rim."
+                "Round face: the words are made smaller so no letter's "
+                "corner crosses the rim."
             )
 
     # Hard refusals on the FINAL numbers — the floor check must see what

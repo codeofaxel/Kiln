@@ -47,9 +47,10 @@ INFORMS: dict[str, str] = {
         "Where the printer prices are, beside the servers' own figure for the account's plan when "
         "that figure did not come back: a price list for the plan already held, never a plan to buy."
     ),
-    "plugins/printability_tools.py::_PrintabilityToolsPlugin.register.auto_orient_model": (
+    "auto_orient.py::ranking_fields": (
         "Carries kiln-pro's own note, written where Kiln's servers rank for the caller they "
-        "resolved; a plain install has no note to carry."
+        "resolved; a plain install has no note to carry.  Every door that turns a part by "
+        "find_optimal_orientation says it through here."
     ),
     "plugins/utility_tools.py::_UtilityToolsPlugin.register.get_started": (
         "Orientation for the agent: it describes what each plan includes, and says a lapsed "

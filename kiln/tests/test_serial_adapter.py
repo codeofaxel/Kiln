@@ -1146,6 +1146,26 @@ class TestFirmwareResumePrint:
                 file_name="test.gco",
             )
 
+    @pytest.mark.parametrize("ask", [
+        {"flow_rate_pct": 1e9}, {"fan_speed_pct": -1e9}, {"prime_length_mm": 1e9}, {"z_height_mm": 1e9},
+    ])
+    def test_a_number_past_its_bound_is_refused_and_nothing_is_written(self, ask):
+        adapter = self._make_resume_adapter()
+        with pytest.raises(PrinterError, match="so Kiln did not resume the print"):
+            adapter.firmware_resume_print(
+                **{"z_height_mm": 5.0, "hotend_temp_c": 200.0, "bed_temp_c": 60.0, "file_name": "test.gco", **ask},
+            )
+        adapter._serial.write.assert_not_called()
+
+    def test_a_height_above_what_the_printer_reports_is_refused_and_nothing_is_written(self, monkeypatch):
+        from types import SimpleNamespace
+
+        adapter = self._make_resume_adapter()
+        monkeypatch.setattr(adapter, "motion_facts", lambda: SimpleNamespace(z_travel_limit_mm=180.0))
+        with pytest.raises(PrinterError, match="can raise its nozzle to 180 mm at most"):
+            adapter.firmware_resume_print(z_height_mm=190.0, hotend_temp_c=200.0, bed_temp_c=60.0, file_name="test.gco")
+        adapter._serial.write.assert_not_called()
+
     def test_negative_z_height_raises(self):
         adapter = self._make_resume_adapter()
         with pytest.raises(PrinterError, match="`z_height_mm` must be above 0"):

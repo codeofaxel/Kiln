@@ -40,7 +40,7 @@ from kiln.printers.base import (
     reheat_before_resume,
 )
 from kiln.printers.command_verdict import CommandVerdict
-from kiln.printers.safe_motion import build_firmware_resume_positioning
+from kiln.printers.safe_motion import firmware_resume_commands, resume_height_limit, resume_height_line
 from kiln.quoted_text import fence
 
 logger = logging.getLogger(__name__)
@@ -1466,15 +1466,15 @@ class SerialPrinterAdapter(PrinterAdapter):
         if z_clearance_mm <= 0 or z_clearance_mm > 10:
             raise PrinterError(f"`z_clearance_mm` must be above 0 and at most 10, not {z_clearance_mm}.")
 
-        fan_pwm = int(fan_speed_pct * 2.55)
-        commands = build_firmware_resume_positioning(
+        commands = firmware_resume_commands(
             z_height_mm=z_height_mm,
             hotend_temp_c=hotend_temp_c,
             bed_temp_c=bed_temp_c,
-            fan_pwm=fan_pwm,
+            fan_speed_pct=fan_speed_pct,
             flow_rate_pct=flow_rate_pct,
             prime_length_mm=prime_length_mm,
             z_clearance_mm=z_clearance_mm,
+            height_limit_mm=resume_height_limit(self),
         )
 
         self.send_gcode(commands)
@@ -1483,6 +1483,7 @@ class SerialPrinterAdapter(PrinterAdapter):
         return PrintResult(
             success=True,
             message=(
+                f"{resume_height_line(z_height_mm, z_clearance_mm)} "
                 f"Firmware resume positioning complete for {fence(file_name)}{layer_info}. "
                 f"Z={z_height_mm}mm, hotend={hotend_temp_c}\u00b0C, bed={bed_temp_c}\u00b0C. "
                 f"Printer is positioned and ready \u2014 start the resume file via `start_print`."

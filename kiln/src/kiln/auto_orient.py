@@ -374,6 +374,26 @@ def _kiln_pro_ranking_note() -> str | None:
     return _pro_orientation_bridge.withheld_note()
 
 
+def ranking_fields(result: OrientationResult, door: str) -> dict[str, Any]:
+    """What a door that turns a part by :func:`find_optimal_orientation`
+    says about Kiln Pro's order of the poses, the same at every such door:
+    ``upgrade_hint`` for a caller whose plan does not include it, and, when
+    the plan includes it and the order did not arrive, the served answer's
+    miss fields and, once a session for *door*, a warning saying why."""
+    said: dict[str, Any] = {}
+    note = _kiln_pro_ranking_note()
+    if note:
+        said["upgrade_hint"] = note
+    if result.ranking_miss is not None:
+        from kiln import _pro_orientation_bridge, served_public
+        from kiln.served_answer import fields
+
+        said.update(fields(result.ranking_miss))
+        if served_public.first_this_session(f"{door}:kiln_pro_order"):
+            said["warnings"] = [_pro_orientation_bridge.miss_note(result.ranking_miss)]
+    return said
+
+
 # ---------------------------------------------------------------------------
 # Parse helper
 # ---------------------------------------------------------------------------

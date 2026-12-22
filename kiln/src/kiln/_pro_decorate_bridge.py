@@ -16,7 +16,9 @@ A mark raised or cut in that has colors of its own gets its print file there
 A drawing (an SVG file) is read there too, on every plan: the call is
 sent whole (:func:`drawing_on_servers`), and a miss carves the drawing as
 this computer reads it.  So are words that would come out too small to
-read on their face (:func:`words_sized_here`), on every plan.
+read on their face (:func:`words_sized_here`), and words for a nozzle other
+than the 0.4 mm one this install's own letter size is set for
+(:func:`readable_height`), on every plan.
 When a call names no style, the servers pick one for the part
 (:func:`style_for`), on every plan, and say which colors the mark prints in
 for how the part will really be printed, from what the person's own printers
@@ -77,6 +79,7 @@ __all__ = [
     "printers_colors",
     "qr_missed",
     "qr_on_part",
+    "readable_height",
     "sketch_face",
     "style_for",
     "this_printers_two_color",
@@ -381,6 +384,19 @@ def words_sized_here() -> bool:
     except ImportError:
         return False
     return True
+
+
+def readable_height(nozzle_mm: float) -> dict[str, Any] | None:
+    """The smallest letter that prints cleanly on a *nozzle_mm* nozzle, as
+    Kiln's servers hold it: ``min_height_mm`` and ``said`` (the sentence
+    naming the nozzle).  ``None`` on an install where that part is not here;
+    such an install knows the figure for a 0.4 mm nozzle only, and sends a
+    call for any other nozzle to the servers whole (:func:`on_servers`)."""
+    try:
+        from kiln_pro.decoration.readable_size import readable_floor
+    except ImportError:
+        return None
+    return readable_floor(None, nozzle_mm=nozzle_mm)
 
 
 def plan_includes_recess() -> bool:

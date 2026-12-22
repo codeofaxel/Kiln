@@ -86,7 +86,7 @@ def print_frame(
         layer = _layer(get_slicer_profile("default").settings.get("layer_height"))
         layer_from = "Kiln's default slicing profile"
     if layer is None:  # a nozzle finer than the default profile's layers
-        layer, layer_from = nozzle.diameter_mm / 2.0, "half the nozzle width"
+        layer, layer_from = nozzle.diameter_mm / 2.0, "Kiln's own choice for this nozzle, as no slicing profile gave one"
 
     overhang = _resolve_overhang_threshold(
         None, material or None,
