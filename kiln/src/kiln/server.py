@@ -27236,6 +27236,14 @@ def reprint_with_material(
         )
 
 
+def _found_by_name(asked: str, path: str) -> str:
+    """The sentence naming the file a reprint took for the name it was given."""
+    return (
+        f"Asked for {fence(asked)}, Kiln is using {fence(path)}, the one model file of that name. "
+        "Say this file's name to the person before anything prints."
+    )
+
+
 @mcp.tool(annotations=destructive("Smart reprint"))
 def smart_reprint(
     file_name: str,
@@ -27257,8 +27265,11 @@ def smart_reprint(
     This is the highest-level reprinting tool. Give it a file name (or
     partial name) and a target material, and it handles everything:
 
-    1. **Find the model**: Searches print history for the file name, then
-       searches common local directories for the source STL/3MF/STEP file.
+    1. **Find the model**: Takes a full path as given.  A name alone is
+       looked for in the usual local folders: the one file called exactly
+       that is used and named in the reply (``file_used``).
+       Several, or only files with the name inside theirs, are listed
+       unopened (``WHICH_FILE``) for the person to pick; nothing prints.
     2. **Check AMS**: Reads AMS tray status to find which slot has the
        target material loaded. Auto-selects the matching slot.
     3. **Build overrides**: Generates material-specific slicer overrides
@@ -27288,9 +27299,9 @@ def smart_reprint(
     re-attributions).
 
     Args:
-        file_name: Full or partial file name to search for (e.g.
-            ``"grip_extension"`` or ``"grip_extension.stl"``).
-            Searched in print history first, then in local directories.
+        file_name: The model's path, or its file name with or without the
+            ending (e.g. ``"grip_extension"`` or ``"grip_extension.stl"``).
+            A name is never guessed at: see step 1.
         material_id: Target material (e.g. ``"petg"``, ``"tpu"``).
         printer_name: Registered printer name in fleet.
         printer_id: Printer model ID for profile selection.
@@ -27328,87 +27339,96 @@ def smart_reprint(
     if err := _check_auth("print"):
         return err
     try:
-        import glob as _glob
         import json as _json
         import os as _os
 
         steps_log: list[dict[str, Any]] = []
 
         # ---------------------------------------------------------------
-        # Step 1: Find the source model file
+        # Step 1: the one model file the name means
         # ---------------------------------------------------------------
-        model_extensions = (".stl", ".3mf", ".step", ".stp", ".obj")
         found_path: str | None = None
+        named_alone = False
 
-        # 1a. Check if file_name is already an absolute path that exists
-        if _os.path.isfile(file_name):
+        from kiln.runtime_env import is_hosted_multitenant as _shared_server
+
+        if _shared_server():
+            return _error_dict(
+                "A reprint by file name or path runs in the Kiln on the person's own computer. "
+                "Nothing was looked for and nothing was printed.",
+                code="NOT_FOUND",
+            )
+        typed = file_name
+        if file_name.startswith("~"):
+            file_name = _os.path.expanduser(file_name)
+        is_path = _os.path.isabs(file_name) or file_name.startswith("~") or any(
+            mark in file_name for mark in ("/", "\\")
+        )
+        if is_path and _os.path.isfile(file_name):
             found_path = file_name
-            steps_log.append(
-                {
-                    "step": "find_model",
-                    "method": "direct_path",
-                    "path": found_path,
-                }
+            steps_log.append({"step": "find_model", "method": "direct_path", "path": found_path})
+        elif is_path:
+            return _error_dict(
+                f"Kiln couldn't find a file at {fence(typed)}. Nothing was looked for elsewhere and "
+                "nothing was printed. Give the path of the model file, or its name alone.",
+                code="NOT_FOUND",
             )
         else:
-            # 1b. Search common directories
-            default_dirs = [
+            from kiln import found_models as _found_models
+            extra_dirs, _dirs_err = parse_json_array(search_dirs, "search_dirs")
+            if _dirs_err is not None:
+                return _dirs_err
+            folders = [_os.path.expanduser(str(d)) for d in extra_dirs or []] + [
                 _os.path.expanduser("~/Downloads"),
                 _os.path.expanduser("~/Documents"),
                 _os.path.expanduser("~/Desktop"),
                 _os.path.expanduser("~/models"),
                 _os.path.expanduser("~/3d_prints"),
-                "/tmp",
             ]
-            extra_dirs, _dirs_err = parse_json_array(search_dirs, "search_dirs")
-            if _dirs_err is not None:
-                return _dirs_err
-            if extra_dirs:
-                default_dirs = [str(d) for d in extra_dirs] + default_dirs
-
-            # Strip extension from search name for flexible matching
-            base_name = file_name
-            for ext in model_extensions:
-                if base_name.lower().endswith(ext):
-                    base_name = base_name[: -len(ext)]
-                    break
-
-            candidates: list[tuple[str, float]] = []
-            for search_dir in default_dirs:
-                if not _os.path.isdir(search_dir):
-                    continue
-                for ext in model_extensions:
-                    # Exact match
-                    exact = _os.path.join(search_dir, f"{base_name}{ext}")
-                    if _os.path.isfile(exact):
-                        candidates.append((exact, _os.path.getmtime(exact)))
-                    # Case-insensitive glob
-                    for match in _glob.glob(
-                        _os.path.join(search_dir, f"*{base_name}*{ext}"),
-                    ):
-                        if _os.path.isfile(match):
-                            candidates.append((match, _os.path.getmtime(match)))
-
-            if candidates:
-                # Pick the most recently modified match
-                candidates.sort(key=lambda x: x[1], reverse=True)
-                found_path = candidates[0][0]
-                steps_log.append(
-                    {
-                        "step": "find_model",
-                        "method": "directory_search",
-                        "path": found_path,
-                        "candidates_found": len(candidates),
-                    }
+            exact, near, unread = _found_models.models_named(file_name, folders)
+            not_read = (
+                f" Kiln could not look through all of {_listed(unread, last='and', quoted=False)}."
+                if unread else ""
+            )
+            if len(exact) == 1 and not unread:
+                found_path = exact[0]
+                named_alone = True
+                steps_log.append({"step": "find_model", "method": "exact_name", "path": found_path})
+            elif exact or near:
+                every = exact or near
+                could_be = every[: _found_models.MOST_SHOWN]
+                paths = _listed([fence(p) for p in could_be], last="and", quoted=False)
+                shown = (
+                    "newest first" if len(every) == len(could_be)
+                    else f"here are the newest {len(could_be)}"
                 )
+                if len(exact) == 1:
+                    said = f"Kiln found one model file called {fence(file_name)}: {paths}. It could not look everywhere."
+                elif exact:
+                    said = f"There are {len(exact)} model files called {fence(file_name)}, {shown}: {paths}."
+                elif len(near) == 1:
+                    said = f"No model file is called exactly {fence(file_name)}. The closest name is {paths}."
+                else:
+                    said = (
+                        f"No model file is called exactly {fence(file_name)}. "
+                        f"{len(near)} have it in their name, {shown}: {paths}."
+                    )
+                refusal = _error_dict(
+                    f"{said} Kiln has not opened {'it' if len(could_be) == 1 else 'any of them'} and nothing "
+                    f"was printed: ask the person which file they mean, then ask again with its path.{not_read}",
+                    code="WHICH_FILE",
+                )
+                refusal["files_that_could_be_it"] = could_be
+                return refusal
             else:
-                # 1c. Check print history for file name hints
+                # A print of that name in the history is noted for the reply.
                 try:
+                    wanted = _os.path.splitext(file_name)[0].lower()
                     history = print_history(status="completed", limit=50)
                     if history.get("success") and history.get("records"):
                         for rec in history["records"]:
                             rec_name = rec.get("file_name", "")
-                            if base_name.lower() in rec_name.lower():
+                            if wanted and wanted in rec_name.lower():
                                 steps_log.append(
                                     {
                                         "step": "find_model",
@@ -27421,14 +27441,16 @@ def smart_reprint(
                 except Exception:
                     pass
 
-        if found_path is None:
-            searched = ", ".join(d for d in default_dirs if _os.path.isdir(d))
-            return _error_dict(
-                f"Kiln couldn't find the model file for {fence(file_name)}. "
-                f"It looked in: {searched}. "
-                f"Give the full path, or add folders with `search_dirs`.",
-                code="NOT_FOUND",
-            )
+                searched = ", ".join(
+                    d for d in dict.fromkeys(folders)
+                    if _os.path.isdir(d) and _os.path.basename(_os.path.realpath(d)) not in unread
+                )
+                return _error_dict(
+                    f"Kiln couldn't find the model file for {fence(file_name)}. "
+                    + (f"It looked in: {searched}. " if searched else "")
+                    + f"Give the full path, or add folders with `search_dirs`.{not_read}",
+                    code="NOT_FOUND",
+                )
 
         # ---------------------------------------------------------------
         # Step 2: the loaded spool this material prints from
@@ -27449,6 +27471,9 @@ def smart_reprint(
             )
             if refusal is not None:
                 refusal["smart_reprint_steps"] = steps_log
+                refusal["model_path"] = found_path
+                if named_alone:
+                    refusal["file_used"] = _found_by_name(file_name, found_path)
                 return refusal
             ams_slot_info = spools.get("selection")
             if spools.get("use_ams") and spools.get("ams_mapping"):
@@ -27509,6 +27534,8 @@ def smart_reprint(
         if isinstance(result, dict):
             result["smart_reprint_steps"] = steps_log
             result["model_path"] = found_path
+            if named_alone:
+                result["file_used"] = _found_by_name(file_name, found_path)
             if ams_slot_info:
                 result["ams_slot_selected"] = ams_slot_info
             # D2: surface brief_id so the caller's subsequent

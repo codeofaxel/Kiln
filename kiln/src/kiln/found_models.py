@@ -30,6 +30,7 @@ import shutil
 import tempfile
 import threading
 import time
+import unicodedata
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -186,6 +187,53 @@ def files_called(file_name: str) -> tuple[list[str], list[str]]:
                 with contextlib.suppress(OSError):
                     found.append((os.stat(path).st_mtime, path))
     return [path for _, path in sorted(found, reverse=True)][:MOST_SHOWN], unread
+
+
+#: The kinds of model file a reprint starts from.
+REPRINT_TYPES = frozenset({".stl", ".3mf", ".step", ".stp", ".obj"})
+
+
+def models_named(name: str, folders: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """The model files in *folders* that *name* could mean, each list newest
+    first and whole: the ones called exactly *name* (with or without its
+    ending, in any case, or a browser's numbered copy unless *name* carries
+    such a number itself), the ones whose name only holds it, and the folders
+    Kiln did not read to the end.  Names only: no folder inside *folders* is
+    read and no file is opened."""
+
+    def plain(text: str) -> str:
+        return unicodedata.normalize("NFC", text).strip().lower()
+
+    asked = Path(plain(name))
+    kinds = frozenset({asked.suffix}) if asked.suffix in REPRINT_TYPES else REPRINT_TYPES
+    stem = asked.stem if asked.suffix in REPRINT_TYPES else asked.name
+    numbered = bool(_COPY_MARK.search(stem))
+    budget = [MOST_READ]
+    exact: dict[str, float] = {}
+    near: dict[str, float] = {}
+    unread: list[str] = []
+    for folder in dict.fromkeys(os.path.realpath(f) for f in folders):
+        root = Path(folder)
+        if not stem or not root.is_dir():
+            continue
+        if budget[0] <= 0 or not _can_list(root):
+            unread.append(root.name)
+            continue
+        for path, held in _walk(root, 0, budget, kinds):
+            held_stem = Path(plain(held)).stem
+            if not numbered:
+                held_stem = _COPY_MARK.sub("", held_stem)
+            which = exact if held_stem == stem else near if stem in held_stem else None
+            if which is not None:
+                with contextlib.suppress(OSError):
+                    which[path] = os.stat(path).st_mtime
+        if budget[0] <= 0:
+            unread.append(root.name)
+
+    def newest(found: dict[str, float]) -> list[str]:
+        return sorted(found, key=lambda path: found[path], reverse=True)
+
+    return newest(exact), newest(near), unread
 
 
 def _can_list(folder: Path) -> bool:
@@ -501,6 +549,8 @@ __all__ = [
     "FOLDER_NOT_OFFERED_CODE",
     "HANDLE_LIFE_S",
     "MODEL_TYPES",
+    "REPRINT_TYPES",
+    "models_named",
     "MOST_SHOWN",
     "NAMED_FOLDERS",
     "NAME_NEEDED_CODE",

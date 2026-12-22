@@ -86,7 +86,6 @@ def _gettempdir_calls(root: Path = SRC) -> set[str]:
 #: is not a place Kiln saves a caller's result.
 NOT_A_FIXED_SAVE_LOCATION = {
     "served_makes.py::_is_elsewhere": "judges whether a path in a reply names a scratch file on the server that made it; saves nothing",
-    "server.py::smart_reprint": "one of the folders searched for a file the person named; reads, saves nothing",
 }
 
 #: The machine's temp folders as a path is written.
