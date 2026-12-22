@@ -1108,6 +1108,20 @@ def _unwatched_start(ctx: click.Context, started: Any) -> dict[str, Any] | None:
     }
 
 
+def _say_unwatched(monitor: dict[str, Any]) -> None:
+    """Tell the person at the terminal where to watch the print the block
+    from :func:`_unwatched_start` is about."""
+    from kiln.cli_command import kiln_command
+
+    name = monitor["printer_name"]
+    watch = f"{kiln_command('--printer', name)} monitor" if name else kiln_command("monitor")
+    click.echo(
+        "Kiln is not watching this print: this command ends here and the print goes on. "
+        f"To watch it from this terminal, run `{watch}`, or open the live monitor at {monitor['web']}. "
+        "An AI app connected to Kiln can show Kiln's live monitor too."
+    )
+
+
 
 def _list_configured_printer_names() -> list[str]:
     """Return configured printer names in stable order."""
@@ -3332,7 +3346,7 @@ def report(
                 bed_actual=bed_actual,
                 bed_target=bed_target,
                 print_error=print_error,
-                pause=pause_said,
+                pause=pause_said or (sd.get("cancel_note") if state_str == "idle" else None),
                 changing_tool=bool(sd.get("changing_tool")),
                 starting_up=in_own_start_up(sd, jd),
             )
@@ -3405,6 +3419,11 @@ def report(
                     f"- Speed: {speed_str}",
                     f"- Errors: {error_str}",
                 ])
+                from kiln.printers.base import describe_notices
+
+                still_shown = sd.get("cancel_note") if state_str != "idle" else None
+                if notices_said := " ".join(filter(None, [describe_notices(sd.get("notices")), still_shown])):
+                    lines.append(f"- Printer notices: {notices_said}")
 
                 lines.extend([
                     f"- {figures.material_heading}: {figures.material}",
@@ -4166,7 +4185,7 @@ def print_cmd(
             if not json_mode and (spool := getattr(result, "spool_said", None)):
                 click.echo(spool)
             if monitor and not json_mode:
-                click.echo(monitor["note"])
+                _say_unwatched(monitor)
             if getattr(result, "success", False):
                 from kiln.cli.printer_added_terminal import say_before_print
 
@@ -6152,7 +6171,7 @@ def slice(
             if spool := getattr(print_result, "spool_said", None):
                 click.echo(spool)
             if monitor:
-                click.echo(monitor["note"])
+                _say_unwatched(monitor)
         if getattr(print_result, "success", False):
             from kiln.cli.printer_added_terminal import say_before_print
 
@@ -12084,7 +12103,7 @@ def generate_and_print_cmd(
                 if spool := getattr(started, "spool_said", None):
                     click.echo(spool)
                 if monitor:
-                    click.echo(monitor["note"])
+                    _say_unwatched(monitor)
             from kiln.cli.printer_added_terminal import say_before_print
 
             say_before_print(adapter, ask=not json_mode)

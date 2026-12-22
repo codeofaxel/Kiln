@@ -584,6 +584,22 @@ def describe_unacknowledged_fault(
     )
 
 
+#: Said of a printer whose code says only that its last print was canceled.
+#: It names no place: the printer's screen, its app and Kiln can each cancel.
+PRINT_CANCELED_NOTE = "The printer says its last print was canceled. That is not a fault."
+#: The same code on a printer that has a print on it.
+CANCEL_STILL_SHOWN_NOTE = "The printer still shows a notice that a print was canceled. That is not a fault."
+#: The same code on a print that goes on, beside a list of faults Kiln cannot read.
+FAULTS_UNREAD_NOTE = (
+    "Kiln could not read the printer's list of faults. The print is still going; look at the printer's screen."
+)
+#: The same code beside a list of faults Kiln cannot read.
+CANCELED_AND_UNREAD_NOTE = (
+    "The printer says a print was canceled, but Kiln could not read the printer's list of faults, so it can't tell "
+    "whether something else is wrong. Look at the printer's screen."
+)
+
+
 def describe_pause(code: str | None, reading: str, *, paused: bool = True) -> str:
     """A pause the printer's own code names, said as a pause.
 
@@ -595,12 +611,25 @@ def describe_pause(code: str | None, reading: str, *, paused: bool = True) -> st
     return f"The printer {did} this print{shown}. {reading.strip()}"
 
 
-def describe_fault_remedy(fix: str | None = None, *, doing: Any = None) -> str:
+#: What is left to say of a paused print once the person was told to resume it.
+STOP_INSTEAD = "An AI app can do that with `resume_print`. To stop the print instead, use `cancel_print`."
+_SAYS_RESUME = re.compile(r"\b(?:press|tap|select|click)\s+[\"'\u201c]?resume\b", re.IGNORECASE)
+
+
+def says_resume(*said: str | None) -> bool:
+    """Whether any of these sentences already tells the person to resume."""
+    return any(_SAYS_RESUME.search(text) for text in said if text)
+
+
+def describe_fault_remedy(fix: str | None = None, *, doing: Any = None, reading: str | None = None) -> str:
     """What to do about a fault, in words that work for what the printer is
     *doing*: a paused print is resumed or stopped, and only a printer with no
-    print on it can be cleared from here."""
+    print on it can be cleared from here.  *reading* is what is said just
+    before it: a person it already tells to resume is not told twice."""
     first = f"{fix.strip()} Once that is done, " if fix and fix.strip() else ""
     status = as_status(doing)
+    if status is PrinterStatus.PAUSED and says_resume(fix, reading):
+        return f"{fix.strip()} {STOP_INSTEAD}" if fix and fix.strip() else STOP_INSTEAD
     if status is PrinterStatus.PAUSED:
         return (
             f"{first or 'Put right what the printer names, then '}tap Resume on the printer's screen or use "
@@ -615,6 +644,13 @@ def describe_fault_remedy(fix: str | None = None, *, doing: Any = None) -> str:
         f"{first + 'clear the fault' if first else 'Clear it'} on the printer's own screen, or with "
         "clear_printer_error. Until it is cleared Kiln reports this machine as faulted rather than ready."
     )
+
+
+def describe_notices(notices: Any) -> str:
+    """The printer's notices on one line, each with its code and what Kiln
+    reads in it, or ``""`` when it has none."""
+    entries = [n for n in notices if isinstance(n, dict)] if isinstance(notices, list) else []
+    return "; ".join(describe_screen_faults([{**n, "screen_text": n.get("text")} for n in entries]))
 
 
 def describe_screen_faults(faults: Any) -> list[str]:
@@ -692,7 +728,7 @@ def fault_banner(
     remedy = _reading_field(reading, "fault_remedy")
     if not (isinstance(remedy, str) and remedy.strip()):
         own = lead.get("remedy")
-        remedy = describe_fault_remedy(own if isinstance(own, str) else None, doing=run_word)
+        remedy = describe_fault_remedy(own if isinstance(own, str) else None, doing=run_word, reading=what_happened)
     what_to_do = str(remedy).strip()
 
     where = f" on {printer_name}" if printer_name else ""
@@ -951,6 +987,16 @@ class PrinterState:
     # open, a person, the file): the state stays the run state, and the two
     # sentences above say what happened and how to go on.
     pause_kind: str | None = None
+    # The printer's code when all it says is that a print was canceled:
+    # no fault in any state, so it is kept apart from ``print_error``.  Shown as the
+    # ``cancel_note`` sentence of :meth:`to_dict`.
+    cancel_code: int | None = None
+    # Set beside it when the printer's list of faults could not be read on a
+    # print that goes on; said in the same sentence, never in :meth:`to_dict`.
+    faults_unread: bool | None = None
+    # What the printer reports while it carries on, each an entry
+    # shaped like one of ``faults`` with its sentence as ``text``: shown to the person, never a fault and never in ``faults``.
+    notices: list[dict[str, Any]] | None = None
     faults: list[dict[str, Any]] | None = None
     chamber_sensor: bool | None = None
     chamber_note: str | None = None
@@ -1040,6 +1086,19 @@ class PrinterState:
         return format_error_code(self.print_error)
 
     @property
+    def cancel_note(self) -> str | None:
+        """What to say of a code that only says a print was canceled, or ``None``."""
+        if self.cancel_code is not None and self.state in BUSY_STATES:
+            return FAULTS_UNREAD_NOTE if self.faults_unread else CANCEL_STILL_SHOWN_NOTE
+        if (
+            self.cancel_code is None
+            or self.state is not PrinterStatus.IDLE
+            or self.last_job_result is JobResult.COMPLETED
+        ):
+            return None
+        return PRINT_CANCELED_NOTE
+
+    @property
     def effective_state(self) -> PrinterStatus:
         """What the machine was doing, looking through a displaced headline."""
         if self.last_known_state is not None:
@@ -1080,6 +1139,10 @@ class PrinterState:
         code = self.print_error_code
         if code is not None:
             data["print_error_code"] = code
+        data.pop("cancel_code", None)
+        data.pop("faults_unread", None)
+        if (note := self.cancel_note) is not None:
+            data["cancel_note"] = note
         if self.filament_activity is not None:
             data["filament_activity"] = self.filament_activity.to_dict()
         # Omit None extended fields.
@@ -1089,7 +1152,7 @@ class PrinterState:
             "nozzle_type", "speed_profile", "speed_magnitude", "print_error",
             "state_age_seconds", "last_job_result", "last_known_state",
             "state_stale_after_seconds", "cause", "remedy",
-            "temperature_note", "fault_note", "fault_remedy", "pause_kind", "faults",
+            "temperature_note", "fault_note", "fault_remedy", "pause_kind", "faults", "notices",
             "chamber_sensor", "chamber_note", "active_tool",
             "filament_activity", "reported_stage", "changing_tool", "tool_temp_note",
         )
@@ -1258,6 +1321,8 @@ def ending_on_evidence(state: Any, job: Any) -> str:
     named = ending_the_printer_said(state, job)
     if named is not None:
         return named
+    if names_a_cancel(getattr(state, "cancel_code", None)):
+        return JobResult.CANCELLED.value
     fault = getattr(state, "print_error", None)
     if isinstance(fault, int) and not isinstance(fault, bool) and fault and pause_named_by(fault) is None:
         return JobResult.FAILED.value
@@ -6013,8 +6078,8 @@ def _feed_outcome_lifecycle(
 
 
 def _fault_code_of(state: Any) -> int:
-    """The fault code *state* carries, or 0 when it carries none."""
-    code = getattr(state, "print_error", None)
+    """The code *state* carries, a cancel's included, or 0 when it carries none."""
+    code = getattr(state, "print_error", None) or getattr(state, "cancel_code", None)
     if isinstance(code, bool) or not isinstance(code, int):
         return 0
     return code

@@ -46,6 +46,7 @@ from kiln.bambu_trays import unit_label as _unit_label
 from kiln.bambu_trays import unit_name as _bambu_unit_name
 from kiln.cli_command import kiln_command
 from kiln.plain_words import listed as _listed
+from kiln.print_start_verdict import CODE_START_NOT_CONFIRMED
 from kiln.printer_backends import as_typed, need_where
 from kiln.printer_intelligence import chamber_sensor_for_model
 from kiln.printers.bambu_hms_text import (
@@ -54,10 +55,18 @@ from kiln.printers.bambu_hms_text import (
     lookup_screen_text,
     wait_for_ask,
 )
-from kiln.printers.bambu_pauses import names_a_cancel, pause_named_by, stopped_by_a_fault
+from kiln.printers.bambu_pauses import (
+    health_unread,
+    names_a_cancel,
+    notice_said,
+    only_a_cancel,
+    pause_named_by,
+    stopped_by_a_fault,
+)
 from kiln.printers.bambu_tool_slots import tool_fault, tool_fault_reading
 from kiln.printers.base import (
     BUSY_STATES,
+    CANCELED_AND_UNREAD_NOTE,
     CODE_DID_NOT_ANSWER,
     DEFAULT_PURGE_LENGTH_MM,
     FILAMENT_FEED_RATE_MM_MIN,
@@ -667,6 +676,12 @@ def read_bambu_fault(
     return BambuFaultReading(reading=reading, remedy=remedy, url=url, decoded=decoded, safety_alert=alert)
 
 
+#: What a person is told of a start the printer has not answered: it still
+#: shows what it showed before the print was sent.
+START_NOT_CONFIRMED = (
+    "Kiln sent the print to the printer, and the printer has not said it started. Look at the printer's screen. "
+    "If nothing is starting there, ask to print it again."
+)
 #: What a person is told to do when the printer turned a start down.
 _START_TURNED_DOWN_NEXT = "Look at the printer's screen, clear the message there, then start the print again."
 
@@ -2818,6 +2833,7 @@ class BambuAdapter(PrinterAdapter):
         file_name_for_hook: Any = None
         print_error_for_hook: int = 0
         fault_beside = False
+        canceled_only = False
         prev_print_error: int = 0
         prev_tray_now: str | None = None
         new_tray_now: str | None = None
@@ -2894,6 +2910,9 @@ class BambuAdapter(PrinterAdapter):
                         self._last_status.get("print_error") or 0
                     )
                     fault_beside = stopped_by_a_fault(self._last_status.get("hms"), prev_print_error)
+                    canceled_only = not fault_beside and only_a_cancel(
+                        print_error_for_hook, self._last_status.get("hms")
+                    )
             # _state_lock has been released here (outside the `with`)
             if full_status_answered:
                 with contextlib.suppress(Exception):
@@ -3020,6 +3039,7 @@ class BambuAdapter(PrinterAdapter):
                 print_error_for_hook
                 and print_error_for_hook != prev_print_error
                 and not self._own_stop_settling()
+                and not canceled_only
             ):
                 self._notice_fault(print_error_for_hook, lifecycle_name)
 
@@ -3689,6 +3709,20 @@ class BambuAdapter(PrinterAdapter):
 
         device_type = device_type_from_serial(getattr(self, "_serial", ""))
         faults = compose_bambu_faults(status, device_type=device_type) or None
+        notices = [
+            {**f, "text": f.get("screen_text") or said}
+            for f in faults or () if f.get("kind") == "hms" and (said := notice_said(f["code"])) is not None
+        ] or None
+        if notices:
+            told = {n["code"] for n in notices}
+            faults = [f for f in faults or () if f.get("code") not in told] or None
+        cancel_code: int | None = None
+        unread = names_a_cancel(print_error_int) and health_unread(status.get("hms"))
+        # A list Kiln cannot read holds a start, and never stops a print that is running.
+        carried_on = unread and mapped in BUSY_STATES and not stopped_by_a_fault(status.get("hms"))
+        if carried_on or only_a_cancel(print_error_int, status.get("hms")):
+            cancel_code, print_error_int = print_error_int, None
+            faults = [f for f in faults or () if f.get("kind") != "print_error"] or None
         _note_standing_faults(self.name, faults)
 
         fault_note: str | None = None
@@ -3712,8 +3746,10 @@ class BambuAdapter(PrinterAdapter):
                 fault_note = describe_pause(pretty, reading, paused=mapped is PrinterStatus.PAUSED)
             else:
                 fault_note = describe_unacknowledged_fault(pretty, reading)
+                if unread:
+                    fault_note = CANCELED_AND_UNREAD_NOTE
                 if pause is None:
-                    fault_remedy = describe_fault_remedy(remedy, doing=mapped)
+                    fault_remedy = describe_fault_remedy(remedy, doing=mapped, reading=reading)
 
         chamber_sensor = chamber_sensor_for_model(self._chamber_lookup_model())
         chamber_temper, chamber_note = _reported_chamber(status, chamber_sensor)
@@ -3759,7 +3795,10 @@ class BambuAdapter(PrinterAdapter):
             fault_note=fault_note,
             fault_remedy=fault_remedy,
             pause_kind=pause_kind,
+            cancel_code=cancel_code,
+            faults_unread=carried_on or None,
             faults=faults,
+            notices=notices,
             state_age_seconds=round(age, 1) if age is not None else None,
             filament_activity=_filament_activity(
                 status, evidence_age=feeder_age, stale_after=budget
@@ -4528,6 +4567,10 @@ class BambuAdapter(PrinterAdapter):
         job_names = {expected_job, os.path.splitext(expected_job)[0]} if expected_job else set()
         deadline = time.monotonic() + timeout
         last_error: int | None = None
+        # A cancel code already showing is the last print's, no answer to this start.
+        with self._state_lock:
+            held = _int_or_none(self._last_status.get("print_error"))
+        held = held if names_a_cancel(held) else None
         while time.monotonic() < deadline:
             with self._state_lock:
                 stale = (
@@ -4546,6 +4589,9 @@ class BambuAdapter(PrinterAdapter):
                     )
                     if state_at < (sent_at or 0) or not job_answered:
                         state, raw_err = "", None
+            if held is not None and _int_or_none(raw_err) == held and state not in _PRINT_ACTIVE_STATES:
+                time.sleep(poll_interval)
+                continue
             if raw_err is not None:
                 with contextlib.suppress(TypeError, ValueError):
                     err_val = int(raw_err)
@@ -4558,6 +4604,12 @@ class BambuAdapter(PrinterAdapter):
             if last_error is not None and state in ("idle", "finish"):
                 return "failed", last_error
             time.sleep(poll_interval)
+        if held is not None:
+            with self._state_lock:
+                showing = _int_or_none(self._last_status.get("print_error"))
+                state = str(self._last_status.get("gcode_state", "")).lower()
+            if showing == held and state in ("failed", "idle", "finish"):
+                return "not_confirmed", None
         return "timeout", last_error
 
     @staticmethod
@@ -5142,6 +5194,11 @@ class BambuAdapter(PrinterAdapter):
                 "the printer reports a fault that stops printing",
                 "Read and clear the error on the printer's screen, then ask to start it again.",
             )
+        if names_a_cancel(error) and not only_a_cancel(error, hms):
+            return (
+                "Kiln could not read the printer's list of faults",
+                "Look at the printer's screen; once it shows no error, ask to start it again.",
+            )
         state = str(status.get("gcode_state", "")).lower()
         if state in {"idle", "finish"} or (state == "failed" and (error == 0 or names_a_cancel(error))):
             return None
@@ -5585,9 +5642,14 @@ class BambuAdapter(PrinterAdapter):
                     success=False,
                     message=_start_failure_sentence(error_code, device_type=device_type_from_serial(self._serial)),
                 )
+            if several_said and result_state in ("timeout", "not_confirmed"):
+                return self._unconfirmed_tool_slot_start(basename)
+            if result_state == "not_confirmed":
+                from kiln.print_signoff import note_start_step_ended
+
+                note_start_step_ended(nothing_left=False, unanswered=True)
+                return CodedPrintResult(success=False, code=CODE_START_NOT_CONFIRMED, message=START_NOT_CONFIRMED)
             if result_state == "timeout":
-                if several_said:
-                    return self._unconfirmed_tool_slot_start(basename)
                 with self._state_lock:
                     current_state = str(self._last_status.get("gcode_state", "unknown")).lower()
                 return PrintResult(

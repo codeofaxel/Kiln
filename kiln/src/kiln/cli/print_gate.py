@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from typing import Any
@@ -502,6 +503,46 @@ def confirm_print_at_terminal(
     return True
 
 
+#: What the terminal does in place of a tool a refusal names: the words after
+#: "call" or "use", after "with" or "through", and standing on their own.
+_ASK_AGAIN = ("run the same command again", "by running the same command again", "the same command")
+_LOOK = ("look at the plate", "by looking at the plate", "a look at the plate")
+_IN_AN_APP = ("use your AI app", "through your AI app", "your AI app")
+_TERMINAL_STEPS = {"show_on_stage": _ASK_AGAIN, "issue_preview_token": _ASK_AGAIN, "look_at_plate": _LOOK}
+
+
+def _tools_named(message: str) -> re.Pattern[str] | None:
+    """The real tools *message* names, each with its verb, arguments and
+    backticks, as one pattern; ``None`` when it names none.  A setting or a
+    file whose name only looks like a tool's is not one."""
+    known = set(_TERMINAL_STEPS)
+    try:
+        from kiln.server import mcp
+
+        known |= set(mcp._tool_manager._tools)
+    except Exception:  # noqa: BLE001 -- the three a preview refusal names are known either way
+        logger.debug("tool names not read", exc_info=True)
+    named = {word for word in re.findall(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+", message) if word in known}
+    if not named:
+        return None
+    names = "|".join(sorted(map(re.escape, named), key=len, reverse=True))
+    pattern = re.compile(
+        rf"(?:\b(?P<verb>call|use|run|with|through|via)\s+)?`?(?<![\w./-])(?P<tool>{names})(?![\w./-]*\.\w)\b(?:\([^()]*\))?`?",
+        re.IGNORECASE,
+    )
+    return pattern if pattern.search(message) else None
+
+
+def _terminal_step(found: re.Match[str]) -> str:
+    """The terminal's own step for one tool a refusal names."""
+    after_call, after_with, alone = _TERMINAL_STEPS.get(found["tool"], _IN_AN_APP)
+    verb = found["verb"]
+    if not verb:
+        return alone
+    said = after_call if verb.lower() in ("call", "use", "run") else after_with
+    return said[0].upper() + said[1:] if verb[0].isupper() else said
+
+
 def _refused_after_a_yes(refusal: dict[str, Any], name: str, *, plate_missed: bool = False) -> str:
     """What the person who just said yes is told when the start is refused:
     the refusal's own reason; asking again is the way on only for a preview
@@ -519,7 +560,34 @@ def _refused_after_a_yes(refusal: dict[str, Any], name: str, *, plate_missed: bo
             f"Nothing was sent to the printer: Kiln couldn't use the preview shown here for this start. "
             f"Run the same command again to see {name} and answer again."
         )
+    message = _at_a_terminal(refusal, message, name)
     return message if "nothing was sent" in message.lower() else f"Nothing was sent to the printer. {message}"
+
+
+def _at_a_terminal(refusal: dict[str, Any], message: str, name: str) -> str:
+    """*message* as a person at a terminal is told it: every reason kept, and
+    the command to run in place of a tool."""
+    held = "\x00"
+    tools = _tools_named(message.replace(name, held))
+    changed = refusal.get("changed_part")
+    if isinstance(changed, dict) and changed.get("now") and (tools or "preview token" in message):
+        was = os.path.basename(str(changed.get("was") or "")) or name
+        return (
+            f"Kiln {changed.get('how') or 'changed'} {was} before printing it, so what would print is not the part you "
+            f"were shown. Run your command again with the changed part, {changed['now']}, to see it and answer for it."
+        )
+    if refusal.get("code") == "PREVIEW_NOT_CONFIRMED" and (tools or "preview token" in message):
+        reason = re.match(r"Kiln can't start this print yet: [^.]*\.", message)
+        bed = re.search(r"Tell the person about the bed before they say yes: (.*)", message)
+        return " ".join(filter(None, [
+            reason[0].replace("preview token", "preview") if reason
+            else f"Kiln has no preview of {name} on record for this start.",
+            bed and bed[1], "Run the same command again to see it and answer again.",
+        ]))
+    if tools is None:
+        return message
+    said = tools.sub(_terminal_step, message.replace(name, held)).replace(held, name)
+    return said if "same command again" in said else f"{said} Run the same command again when that is settled."
 
 
 def _ci_bypass_set() -> bool:

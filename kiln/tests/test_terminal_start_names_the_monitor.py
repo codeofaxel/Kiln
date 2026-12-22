@@ -2,9 +2,9 @@
 
 Covers the three CLI doors that start a print and then exit: ``kiln print``,
 ``kiln slice --print-after`` and ``kiln generate-and-print --auto-print``.
-Each names ``monitor_print`` and ``watch_print`` for an agent, ``kiln monitor``
-for a terminal, and the web monitor, in its text and in a ``monitor`` block
-in its JSON; a start the printer refused says none of it.
+Its text tells a person the command that watches it and the web monitor, and
+names no tool; the ``monitor`` block in its JSON names ``monitor_print`` and
+``watch_print`` for an agent too.  A start the printer refused says none of it.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import pytest
 from click.testing import CliRunner
 
 from kiln.cli.main import cli
+from kiln.cli_command import kiln_command
 from kiln.local_monitor import WEB_MONITOR_URL
 from kiln.printers.base import (
     JobProgress,
@@ -84,6 +85,15 @@ def _assert_names_the_monitor(text: str, *, printer: str | None = None) -> None:
     assert WEB_MONITOR_URL in text, text
 
 
+def _assert_says_how_to_watch(text: str, *, printer: str | None = None) -> None:
+    """What a person at the terminal reads: a command that runs here, and no tool names."""
+    assert "Kiln is not watching this print" in text and WEB_MONITOR_URL in text, text
+    watch = kiln_command("monitor") if printer is None else f"{kiln_command('--printer', printer)} monitor"
+    assert f"run `{watch}`" in text and "AI app" in text, text
+    for tool in ("monitor_print", "watch_print", "await_print_completion"):
+        assert tool not in text, text
+
+
 def _assert_monitor_block(block: dict, *, printer: str | None = None) -> None:
     assert block["watched_by_kiln"] is False
     assert block["tools"] == ["monitor_print", "watch_print", "await_print_completion"]
@@ -99,7 +109,7 @@ class TestKilnPrint:
         assert result.exit_code == 0, result.output
         said = _flat(result.output)
         assert "print has not yet confirmed running" in said
-        _assert_names_the_monitor(said)
+        _assert_says_how_to_watch(said)
 
     def test_json_carries_the_monitor_block(self, runner, door):
         result = runner.invoke(cli, ["print", "donut.gcode.3mf", "--json"])
@@ -113,14 +123,14 @@ class TestKilnPrint:
             text = runner.invoke(cli, ["--printer", "garage", "print", "donut.gcode.3mf"])
             js = runner.invoke(cli, ["--printer", "garage", "print", "donut.gcode.3mf", "--json"])
         assert text.exit_code == 0 and js.exit_code == 0, text.output + js.output
-        _assert_names_the_monitor(_flat(text.output), printer="garage")
+        _assert_says_how_to_watch(_flat(text.output), printer="garage")
         _assert_monitor_block(json.loads(js.output)["data"]["monitor"], printer="garage")
 
     def test_a_refused_start_says_nothing_about_watching(self, runner, door):
         door.start_print.return_value = PrintResult(success=False, message="The printer did not start donut.gcode.3mf.")
         text = runner.invoke(cli, ["print", "donut.gcode.3mf"])
         js = runner.invoke(cli, ["print", "donut.gcode.3mf", "--json"])
-        assert "monitor_print" not in text.output
+        assert "not watching" not in text.output and "monitor_print" not in text.output
         assert "monitor" not in json.loads(js.output)["data"]
 
 
@@ -201,4 +211,4 @@ class TestKilnGenerateAndPrint:
             )
         assert result.exit_code == 0, result.output
         printer.start_print.assert_called_once()
-        _assert_names_the_monitor(_flat(result.output))
+        _assert_says_how_to_watch(_flat(result.output))

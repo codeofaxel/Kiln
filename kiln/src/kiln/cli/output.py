@@ -275,9 +275,10 @@ def format_status(
     paused = bool(state.get("pause_kind"))
     # What the printer's own screen shows for it: every code in the
     # screen's spelling, with the vendor's sentence where one is on record.
-    from kiln.printers.base import describe_screen_faults
+    from kiln.printers.base import describe_notices, describe_screen_faults
 
     screen_lines = describe_screen_faults(state.get("faults"))
+    notices = describe_notices(state.get("notices"))
 
     file_name = job.get("file_name")
     completion = job.get("completion")
@@ -307,8 +308,12 @@ def format_status(
             table.add_row(*(("Paused", fault_note) if paused else ("Fault", f"[red]{fault_note}[/red]")))
         if fault_remedy:
             table.add_row("", fault_remedy)
+        if state.get("cancel_note"):
+            table.add_row("Last print" if state_text == "idle" else "Notice", state["cancel_note"])
         for i, line in enumerate(screen_lines):
             table.add_row("Screen" if i == 0 else "", line)
+        if notices:
+            table.add_row("Notices", notices)
 
         if file_name:
             table.add_row("File", file_name)
@@ -338,8 +343,12 @@ def format_status(
         lines.append(f"{'Paused:' if paused else 'Fault:':<11}{fault_note}")
     if fault_remedy:
         lines.append(f"           {fault_remedy}")
+    if state.get("cancel_note"):
+        lines.append(f"{'Last:' if state_text == 'idle' else 'Notice:':<11}{state['cancel_note']}")
     for i, line in enumerate(screen_lines):
         lines.append(f"{'Screen:' if i == 0 else '':<11}{line}")
+    if notices:
+        lines.append(f"{'Notices:':<11}{notices}")
     if file_name:
         lines.append(f"File:      {file_name}")
     if completion is not None:

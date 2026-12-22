@@ -9282,12 +9282,18 @@ _LITE_PRINTER_KEYS = (
     # Set when the printer's code names a pause and not a fault, so a poller
     # says "paused" and never offers to clear anything.
     "pause_kind",
+    # Said when the printer's code says only that its last print was canceled:
+    # there is no fault, and nothing to clear before the next print.
+    "cancel_note",
     # Every code the firmware is reporting, spelled as the printer's own
     # screen spells it, with the vendor's sentence where one is published.
     # `print_error_code` above is only the latched one; a Bambu publishes
     # an `hms` array beside it, and a poller that sees one code of three is
     # a poller that will send someone to look at the wrong thing.
     "faults",
+    # What the printer reports while it carries on (no storage stick, a spool
+    # it switched by itself): shown to the person, never as a fault.
+    "notices",
     # Whether this machine can measure its chamber at all, and the sentence
     # beside the blank chamber fields when it cannot.  On the lite path for
     # the same reason `temperature_note` is: it is the polled shape, and a
@@ -10208,7 +10214,7 @@ def monitor_print(
             bed_actual=bed_actual,
             bed_target=bed_target,
             print_error=print_error,
-            pause=_pause_said or None,
+            pause=_pause_said or (sd.get("cancel_note") if state_str == "idle" else None),
             changing_tool=bool(sd.get("changing_tool")),
             starting_up=in_own_start_up(state, job),
         )
@@ -10262,6 +10268,11 @@ def monitor_print(
                 f"- Errors: {error_str}",
             ]
         )
+        from kiln.printers.base import describe_notices
+
+        _still_shown = sd.get("cancel_note") if state_str != "idle" else None
+        if _notices_said := " ".join(filter(None, [describe_notices(sd.get("notices")), _still_shown])):
+            lines.append(f"- Printer notices: {_notices_said}")
 
         # --- Material and cost ---
         lines.append(f"- {figures.material_heading}: {figures.material}")
@@ -13425,7 +13436,8 @@ def clear_printer_error(printer_name: str | None = None) -> dict:
         # A current reading of a ready printer has no fault to clear (a
         # latched one would read as an error).  Other words, Klipper's
         # shutdown among them, still reach the firmware's own clear.
-        if state.connected and state.state is PrinterStatus.IDLE:
+        held_cancel = getattr(state, "cancel_code", None) is not None
+        if state.connected and state.state is PrinterStatus.IDLE and not held_cancel:
             return _error_dict(
                 "The printer reports no error, so there is nothing to clear "
                 "and Kiln sent nothing.",
@@ -13449,7 +13461,9 @@ def clear_printer_error(printer_name: str | None = None) -> dict:
             # a caller that needs certainty polls printer_status again.
             "printer_state": after.state.value,
             # Not known from a read-back too old to vouch for.
-            "cleared": None if unread_note(after) else after.state is not PrinterStatus.ERROR,
+            "cleared": None if unread_note(after) else (
+                after.state is not PrinterStatus.ERROR and getattr(after, "cancel_code", None) is None
+            ),
             "printer_name": _reported_printer_name(printer_name),
         }
     except PrinterNotFoundError:

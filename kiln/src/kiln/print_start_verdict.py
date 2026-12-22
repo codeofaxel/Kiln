@@ -48,6 +48,7 @@ __all__ = [
     "ACCEPTED",
     "CODE_NOT_SENT",
     "CODE_PRINTER_DID_NOT_START",
+    "CODE_START_NOT_CONFIRMED",
     "FAILED",
     "STARTED",
     "PrintStartVerdict",
@@ -67,6 +68,9 @@ CODE_PRINTER_DID_NOT_START = "PRINTER_DID_NOT_START"
 #: The code a ``failed`` start carries when Kiln held it back before
 #: sending anything, and the step that held it named no code of its own.
 CODE_NOT_SENT = "PRINT_NOT_SENT"
+#: The code of a start that was sent and that the printer never answered: it
+#: goes on showing what it showed before.  Never read as accepted.
+CODE_START_NOT_CONFIRMED = "START_NOT_CONFIRMED"
 
 #: Printer states that confirm a job is running right now.
 _RUNNING = frozenset({"printing"})
@@ -369,6 +373,12 @@ def resolve_print_start(
             state=ACCEPTED, message=adapter_message, job_id=job_id,
             evidence={"corroboration": "unconfirmed", "resend": False},
             watch=_watch_plan(adapter, file_name, print_file),
+        )
+
+    if adapter_code == CODE_START_NOT_CONFIRMED:
+        return PrintStartVerdict(
+            state=FAILED, message=adapter_message, job_id=job_id,
+            evidence={"corroboration": "unconfirmed", "resend": False}, code=adapter_code,
         )
 
     status, evidence = _reading_after_command(adapter, sent_at)
