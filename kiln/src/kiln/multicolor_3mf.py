@@ -2196,13 +2196,9 @@ def compose_one_surface_3mf(
     design_name: str = "",
 ) -> dict[str, Any]:
     """:func:`compose_multicolor_3mf` for *parts* that are the faces of ONE
-    surface, each STL holding the faces of one color: the print file is one
-    object painted in those colors, where a body per color would be a body
-    with a side missing.
-
-    Filaments are numbered from 1 with none skipped, one color each, at most
-    :data:`PAINTED_STATE_MAX`; anything else is refused with what to change.
-    The answer carries the composer's own keys."""
+    surface, a color to an STL: one object painted in those colors.  Filaments
+    are numbered from 1 with none skipped, one color each, at most
+    :data:`PAINTED_STATE_MAX`; anything else is refused with what to change."""
     slots: dict[int, str | None] = {}
     for part in parts:
         slots.setdefault(part.extruder, _part_rgb_hex(part.color))
