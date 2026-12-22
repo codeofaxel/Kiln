@@ -2286,6 +2286,8 @@ def compose_one_surface_3mf(
 
 _PAINT_ATTRIBUTE_MARKERS = (b"paint_color", b"mmu_segmentation")
 
+_TRIANGLE_RE = re.compile(rb"<(?:[A-Za-z_][\w.\-]{0,63}:)?triangle\s")
+
 _SIDECAR_EXTRUDER_RE = re.compile(rb'key="extruder"\s+value="(\d+)"')
 
 #: The 3MF materials extension's namespace: its ``colorgroup`` holds a
@@ -2706,6 +2708,7 @@ def _filament_evidence(input_path: str, *, one_filament: bool = False) -> dict[s
         extruders: set[int] = set()
         paint_attribute: str | None = None
         paint_states: set[int] = set()
+        some_unpainted = False
         palette: list[str] = []
         palette_colors = 0
         object_slots: dict[int, int] = {}
@@ -2729,10 +2732,11 @@ def _filament_evidence(input_path: str, *, one_filament: bool = False) -> dict[s
                     for oid, slot in _item_slots(raw).items():
                         item_slots.setdefault(oid, slot)
                     member_colors.append(_object_colors(raw))
+                    triangles = len(_TRIANGLE_RE.findall(raw))
+                    painted = 0
                     for marker in _PAINT_ATTRIBUTE_MARKERS:
-                        values = set(
-                            re.findall(marker + b'="([^"]*)"', raw)
-                        )
+                        found = re.findall(marker + b'="([^"]*)"', raw)
+                        values = set(found)
                         values.discard(b"")
                         if not values:
                             continue
@@ -2745,13 +2749,18 @@ def _filament_evidence(input_path: str, *, one_filament: bool = False) -> dict[s
                             paint_states.update(decoded[0])
                         if paint_states:
                             paint_attribute = marker.decode()
+                        painted = sum(1 for value in found if value)
                         break
+                    some_unpainted = some_unpainted or painted < triangles
                     entries, palette_values = _palette_of(raw)
                     palette_colors = max(palette_colors, entries)
                     if len(palette_values) > len(palette):
                         palette = palette_values
 
-        paint_filaments = len(paint_states)
+        # A face with no paint prints in its part's own filament: the first,
+        # where the file names none.
+        body = (extruders or {1}) if some_unpainted or 0 in paint_states else set()
+        paint_filaments = len({state for state in paint_states if state > 0} | body)
 
         evidence: dict[str, Any] = {}
         if len(extruders) >= 2:
@@ -2780,7 +2789,7 @@ def _filament_evidence(input_path: str, *, one_filament: bool = False) -> dict[s
         )
         evidence["filament_slots_needed"] = min(slots, _MAX_FILAMENT_SLOTS)
         # The filaments the parts and the painting print in, counted once each.
-        used = extruders | {state for state in paint_states if state > 0}
+        used = extruders | {state for state in paint_states if state > 0} | (body if paint_states else set())
         if one_filament:
             evidence["filament_numbers"] = sorted(used)
         elif len(used) >= 2:
