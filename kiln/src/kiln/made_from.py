@@ -3,9 +3,8 @@
 A part is often printed from a file no save ever saw: centered on the plate,
 turned, made smaller, joined with a second color.  Each of those is a new file
 with new bytes, so by its bytes alone it is nobody's saved design.  This keeps
-the step between them, by content hash, for every tool there is: which files
-a call was handed, and which files it wrote.  No list of tools is kept, so a
-tool added tomorrow is covered the day it is added.
+the step between them, by content hash, for every tool call: which files it
+was handed, and which files it wrote.
 
 * :func:`begin` and :func:`finish` stand either side of a tool call, where
   every tool call passes (``kiln.server._served_or_here``), and

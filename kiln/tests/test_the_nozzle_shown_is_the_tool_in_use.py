@@ -48,7 +48,7 @@ def _packed(reading: int, setting: int) -> int:
 
 def test_the_replay_holds_what_it_is_for():
     apart = [r for _, r in PRINTING if (t := _on_the_head(r)) and abs(t[0] - r["nozzle_temper"]) > 10]
-    assert len(apart) > 10, "the top-level figure is another tool's for most of it"
+    assert len(apart) > 10, "the replay has reports where the two figures differ"
     assert [r for _, r in PRINTING if _on_the_head(r) is None], "and it has hand-overs in it"
 
 
