@@ -82,7 +82,7 @@ dependencies = [
     # thicken while every test, which skips without it, stayed green.
     # 4.0 changes what Kiln reads back as a sliced file's solid; held below it
     # until Kiln is updated for it.
-    "manifold3d>=3.5.3,<4",
+    "manifold3d>=3.5.3,<5",
     # Pillow paints the software stage (``kiln.stage_paint``), which is what
     # a machine with no usable browser gets — every install that is not this
     # laptop, in practice.  Promoted for the same reason as the two above and
