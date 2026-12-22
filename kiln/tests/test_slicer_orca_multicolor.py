@@ -40,12 +40,14 @@ from kiln.slicer import (
     slice_file,
 )
 from kiln.slicer_orca import (
+    PER_FILAMENT_BY_PLACE,
     PRIME_TOWER_WIDTH_MM,
     settings_to_orca_presets,
     write_orca_presets,
 )
 
 _ORCA = "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"
+_BAMBU_STUDIO = "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio"
 
 _SETTINGS = {
     "nozzle_diameter": "0.4",
@@ -185,6 +187,18 @@ class TestFilamentExpansion:
         for f in p.filaments:
             assert f["filament_is_support"] == ["0"]
             assert len(f["filament_colour"]) == 1
+
+    def test_every_slot_states_what_the_slicer_reads_by_place(self):
+        """Each filament states every setting read by its place in the list,
+        its prime volume the same amount the print settings state."""
+        p = settings_to_orca_presets(
+            _SETTINGS, name="t", filament_colors=_COLORS, wipe_tower_xy=(200.0, 60.0),
+        )
+        for f in p.filaments:
+            assert {key: f[key] for key in PER_FILAMENT_BY_PLACE} == {
+                key: [value] for key, value in PER_FILAMENT_BY_PLACE.items()
+            }
+            assert f["filament_prime_volume"] == [p.process["prime_volume"]]
 
     def test_slots_differ_only_in_identity_and_color(self):
         p = settings_to_orca_presets(
@@ -791,6 +805,125 @@ class TestRealOrcaMulticolor:
         assert len(tools) <= 1
 
 
+def _slab_stl(path: Path, z0: float, z1: float, wide: float = 40.0) -> str:
+    """A flat square block from *z0* to *z1*, its corner at the origin."""
+    v = [(x, y, z) for z in (z0, z1) for x, y in ((0, 0), (wide, 0), (wide, wide), (0, wide))]
+    faces = [
+        (0, 3, 2), (0, 2, 1), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
+        (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7),
+    ]
+    with open(path, "wb") as fh:
+        fh.write(b"\0" * 80 + struct.pack("<I", len(faces)))
+        for face in faces:
+            fh.write(struct.pack("<3f", 0, 0, 0))
+            for i in face:
+                fh.write(struct.pack("<3f", *v[i]))
+            fh.write(struct.pack("<H", 0))
+    return str(path)
+
+
+def _slicer_settings(gcode_path: str) -> dict[str, str]:
+    """The settings the slicer wrote into the file it sliced, as it holds them."""
+    found = re.findall(r"^; ([a-z0-9_]+) = ?(.*)$", Path(gcode_path).read_text(errors="replace"), re.M)
+    return {key: value.strip() for key, value in found}
+
+
+def _filament_by_layer(gcode_path: str) -> dict[float, set[int]]:
+    """Layer top -> the filaments that lay plastic on the part there, counted
+    from 1.  The tower is left out; nothing selected yet is the first."""
+    layers: dict[float, set[int]] = {}
+    z, tool, tower = None, 0, False
+    for line in Path(gcode_path).read_text(errors="replace").splitlines():
+        if found := re.match(r"; Z_HEIGHT:\s*([\d.]+)|;Z:([\d.]+)", line):
+            z = float(found[1] or found[2])
+        elif "WIPE_TOWER_START" in line or "CP TOOLCHANGE START" in line:
+            tower = True
+        elif "WIPE_TOWER_END" in line or "CP TOOLCHANGE END" in line:
+            tower = False
+        elif (found := re.match(r"T(\d+)\b", line)) and int(found[1]) < 16:
+            tool = int(found[1])
+        elif z is not None and not tower and re.match(r"G1 .*X.*E\.?\d", line):
+            layers.setdefault(z, set()).add(tool + 1)
+    return layers
+
+
+@pytest.mark.parametrize(
+    "slicer",
+    [
+        pytest.param(path, id=name, marks=pytest.mark.skipif(not _installed(path), reason=f"{name} not installed"))
+        for name, path in (("OrcaSlicer", _ORCA), ("BambuStudio", _BAMBU_STUDIO))
+    ],
+)
+class TestEveryLayerPrintsInItsOwnFilament:
+    """A part of stacked colors, sliced for real: each layer is laid down in
+    the filament the file gives it, from the first layer to the last."""
+
+    @pytest.mark.parametrize(
+        "bands",
+        [
+            [(0.0, 3.0, 1), (3.0, 4.0, 2)],
+            [(0.0, 1.0, 2), (1.0, 4.0, 1), (4.0, 5.0, 2)],
+            [(0.0, 2.0, 1), (2.0, 3.0, 3), (3.0, 4.0, 2)],
+        ],
+        ids=["a second color on top", "a second color under and over", "three colors"],
+    )
+    def test_the_colors_stand_where_the_file_puts_them(self, tmp_path, slicer, bands):
+        from kiln.multicolor_3mf import ColorPart, compose_multicolor_3mf
+        from kiln.slicer_profiles import resolve_slicer_profile
+
+        parts = [
+            ColorPart(_slab_stl(tmp_path / f"band{i}.stl", z0, z1), extruder=filament, name=f"band{i}", x=108.0, y=108.0)
+            for i, (z0, z1, filament) in enumerate(bands)
+        ]
+        composed = compose_multicolor_3mf(parts, output_path=str(tmp_path / "bands.3mf"))
+        assert composed["success"], composed
+        result = slice_file(
+            composed["output_path"], output_dir=str(tmp_path / "out"),
+            profile=resolve_slicer_profile("bambu_a1"), slicer_path=slicer, timeout=600,
+        )
+        assert result.success, result.message
+        assert result.multicolor_flattened is None, result.message
+
+        held = _slicer_settings(result.output_path)
+        filaments = len(held["filament_colour"].split(";"))  # spelling-ok: slicer key
+        assert filaments == max(filament for _, _, filament in bands)
+        for key in PER_FILAMENT_BY_PLACE:
+            if held.get(key):
+                assert len(re.split(r"[;,]", held[key])) == filaments, key
+
+        layers = _filament_by_layer(result.output_path)
+        # Every layer the bands make is read: 0.2 mm layers to the top.
+        assert len(layers) == round(max(z1 for _, z1, _ in bands) / 0.2)
+        wrong = {
+            top: used for top, used in layers.items()
+            if used != {next(f for z0, z1, f in bands if z0 <= top - 0.1 < z1)}
+        }
+        assert wrong == {}
+
+
+    def test_the_values_stated_are_the_slicers_own(self, tmp_path, slicer):
+        """Sliced in one filament, with none of them stated, the slicer holds
+        each setting it knows at the value Kiln states for every filament."""
+        from kiln.multicolor_3mf import ColorPart, compose_multicolor_3mf
+        from kiln.slicer_profiles import resolve_slicer_profile
+
+        composed = compose_multicolor_3mf(
+            [ColorPart(_slab_stl(tmp_path / "one.stl", 0.0, 2.0), extruder=1, name="one", x=108.0, y=108.0)],
+            output_path=str(tmp_path / "one.3mf"),
+        )
+        assert composed["success"], composed
+        result = slice_file(
+            composed["output_path"], output_dir=str(tmp_path / "out"),
+            profile=resolve_slicer_profile("bambu_a1"), slicer_path=slicer, timeout=600,
+        )
+        assert result.success, result.message
+        held = _slicer_settings(result.output_path)
+        # The prime volume is Kiln's own amount, stated with the tower.
+        known = {key: held[key] for key in PER_FILAMENT_BY_PLACE if key in held and key != "filament_prime_volume"}
+        assert len(known) >= 3
+        assert known == {key: PER_FILAMENT_BY_PLACE[key] for key in known}
+
+
 # ---------------------------------------------------------------------------
 # A file that opens with a filament other than the first says so as a command
 # ---------------------------------------------------------------------------
@@ -820,7 +953,7 @@ class TestTheOpeningFilamentIsStated:
 
         path = tmp_path / "plate.gcode"
         path.write_text(_opens_with(";VT1 H-1"))
-        assert tool_changes(path.read_text()) == (0, 1)
+        assert tool_changes(path.read_text()) == (1, 2)
 
         assert state_first_filament(str(path)) == 1
 
@@ -848,6 +981,21 @@ class TestTheOpeningFilamentIsStated:
         path.write_text(body)
         assert state_first_filament(str(path)) is None
         assert path.read_text() == body
+
+    def test_the_count_reads_the_opening_filament_from_the_note(self):
+        """A file that opens on the filament its slicer notes, and selects
+        one other, changes once between two filaments, whichever opens."""
+        from kiln.gcode import tool_changes
+
+        assert tool_changes(_opens_with(";VT0 H-1", later="T1")) == (1, 2)
+        assert tool_changes(_opens_with(";VT1 H-1", later="T0")) == (1, 2)
+        assert tool_changes(_opens_with(";VT1 H-1", first="T1", later="T0")) == (1, 2)
+        assert tool_changes(_opens_with(";VT1 H-1", later=None)) == (0, 1)
+        assert tool_changes(_opens_with(";VT255 H-1", later="T1")) == (0, 1)
+        # With no note the count is the selections alone.
+        assert tool_changes(_opens_with(None, later="T1")) == (0, 1)
+        assert tool_changes(_opens_with(None, first="T1", later="T0")) == (1, 2)
+        assert tool_changes(_opens_with(None, later=None)) == (0, 0)
 
     def test_a_missing_file_is_no_error(self, tmp_path):
         from kiln.gcode import state_first_filament

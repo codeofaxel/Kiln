@@ -2412,8 +2412,10 @@ def tool_changes(gcode: str | Iterable[str]) -> tuple[int, int]:
     many different tools it selects.
 
     A ``T<n>`` command selects a tool; the first selection arms it, and each
-    later one naming a different tool is a change.  A pseudo-tool
-    (``T255``, ``T1000``) neither changes nor counts, as in
+    later one naming a different tool is a change.  A file whose slicer
+    names the opening filament in a note before any selection opens with
+    that one, so a first selection of another is a change from it.  A
+    pseudo-tool (``T255``, ``T1000``) neither changes nor counts, as in
     :func:`extruded_mm_per_tool`.  Never raises.
     """
     lines = gcode.splitlines() if isinstance(gcode, str) else gcode
@@ -2421,6 +2423,12 @@ def tool_changes(gcode: str | Iterable[str]) -> tuple[int, int]:
     changes = 0
     active: int | None = None
     for raw in lines:
+        if active is None and not tools:
+            noted = _OPENING_FILAMENT_NOTE_RE.match(raw)
+            if noted and int(noted.group(1)) < FIRST_PSEUDO_TOOL:
+                active = int(noted.group(1))
+                tools.add(active)
+                continue
         code = raw.split(";", 1)[0].strip()
         head = _COMMAND_WORD_RE.match(code) if code else None
         if head is None or head.group(3) or head.group(1).upper() != "T":

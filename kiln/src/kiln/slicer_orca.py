@@ -529,6 +529,19 @@ PRIME_TOWER_WIDTH_MM = 30.0
 PRIME_VOLUME_MM3 = 30.0
 _PRIME_TOWER_BRIM_MM = 3.0
 
+#: Filament settings each filament's preset states for itself in a print of
+#: several filaments.  The prime volume is the amount the print settings state.
+PER_FILAMENT_BY_PLACE: dict[str, str] = {
+    "filament_prime_volume": f"{PRIME_VOLUME_MM3:g}",
+    "filament_prime_volume_nc": "60",
+    "filament_enable_overhang_speed": "1",
+    "override_process_overhang_speed": "0",
+    "filament_bridge_speed": "25",
+    "filament_printable": "3",
+    "filament_tower_interface_pre_extrusion_length": "0",
+    "filament_vendor": "(Undefined)",
+}
+
 
 @dataclass(frozen=True)
 class OrcaPresets:
@@ -1203,7 +1216,8 @@ def settings_to_orca_presets(
     # One preset per slot, identical but for identity, color, and any
     # filament value the settings state once per slot (_per_slot_filament).
     # Every per-filament vector stays one item long within each file, and
-    # each file states filament_is_support.
+    # each file states filament_is_support and the settings of
+    # PER_FILAMENT_BY_PLACE.
     own = _per_slot_filament(settings, len(filament_colors), keep=served_filament)
     filaments: list[dict[str, Any]] = []
     for i, color in enumerate(filament_colors, start=1):
@@ -1218,6 +1232,8 @@ def settings_to_orca_presets(
         slot["name"] = f"{name}_filament_{i}"
         slot["filament_colour"] = [str(color)]  # spelling-ok: slicer key
         slot["filament_is_support"] = ["0"]
+        for key, value in PER_FILAMENT_BY_PLACE.items():
+            slot.setdefault(key, [value])
         filaments.append(slot)
     return OrcaPresets(
         machine=machine,
