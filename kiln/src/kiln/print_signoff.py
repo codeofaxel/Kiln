@@ -293,6 +293,9 @@ class Clearance:
     #: for a yes that may start more than one print (a window, a run).
     approval_id: str = ""
     tool_slot_approval: dict[str, Any] | None = None
+    #: The plate the start was cleared for, when its door named one; a start
+    #: of the same file for another plate is not covered.
+    plate_number: int | None = None
 
     def covers_printer(self, printer_name: str | None) -> bool:
         return _scope_covers(self.scope, self.printer_name, printer_name)
@@ -486,6 +489,7 @@ def grant(
     from_record: bool = False,
     approval_id: str = "",
     tool_slot_approval: dict[str, Any] | None = None,
+    plate_number: int | None = None,
 ) -> Clearance:
     """Record that this call may start *file_name* on *printer_name*."""
     clearance = Clearance(
@@ -493,6 +497,7 @@ def grant(
         scope=scope, window_id=window_id or "", identity=identity or "",
         yes_sha256=str(yes_sha256 or ""), preview_sha256=str(preview_sha256 or ""),
         from_record=bool(from_record), approval_id=str(approval_id or ""), tool_slot_approval=tool_slot_approval,
+        plate_number=plate_number,
     )
     _current.set(clearance)
     if source in PERSON_NOW_SOURCES and not from_record:
@@ -727,6 +732,7 @@ def record_for(clearance: Clearance | None) -> dict[str, Any] | None:
         "preview_sha256": clearance.preview_sha256,
         **({"tool_slot_approval": clearance.tool_slot_approval} if clearance.tool_slot_approval else {}),
         **({"approval_id": clearance.approval_id} if clearance.approval_id else {}),
+        **({"plate_number": clearance.plate_number} if clearance.plate_number else {}),
         **({"given_in": call} if not clearance.from_record and (call := _this_call()) else {}),
     }
 
@@ -906,6 +912,7 @@ def grant_from_record(
         from_record=not record.get("given_in") or record.get("given_in") != _this_call(),
         approval_id=str(record.get("approval_id") or ""),
         tool_slot_approval=record.get("tool_slot_approval"),
+        plate_number=record.get("plate_number") if isinstance(record.get("plate_number"), int) else None,
     )
 
 
@@ -998,6 +1005,12 @@ def token_rejected_message(reason: str | None) -> str:
             f"Kiln can't start this print yet: {reason_in_words(reason)}. Wait for that start to answer; if it did "
             "not start the print, the same token still works."
         )
+    if reason == "token_plate_mismatch":
+        return (
+            f"Kiln can't start this print yet: {reason_in_words(reason)}. Show the plate that will print "
+            "(`show_on_stage` with the `plate_number` this start names), then issue its token with "
+            "`issue_preview_token` and the same `plate_number`."
+        )
     return (
         f"Kiln can't start this print yet: {reason_in_words(reason)}. Show the print again, "
         "then issue a fresh token with `issue_preview_token`."
@@ -1013,8 +1026,10 @@ def token_verdict(
     printer_id: str | None = None,
     is_resume: bool = False,
     strict: bool = False,
+    plate_number: int | None = None,
 ) -> Verdict:
     """Decide a start on its preview token, and grant the clearance on a yes.
+    *plate_number* is the plate it prints, of a file that holds several.
 
     The order is the one ``_preview_gate_error`` has always had: the CI
     bypass, then a resume continuation, then the token.  This is the SAW
@@ -1037,13 +1052,18 @@ def token_verdict(
         if held is not None and preview_token in held:
             ok, reason, token = gate.validate_detail(
                 preview_token, file_name, printer_id=printer_id or None, consume=False, held=True,
+                plate_number=plate_number,
             )
         elif held is not None:
-            ok, reason, token = gate.hold(preview_token, file_name, printer_id=printer_id or None)
+            ok, reason, token = gate.hold(
+                preview_token, file_name, printer_id=printer_id or None, plate_number=plate_number,
+            )
             if ok:
                 held.append(preview_token)
         else:
-            ok, reason, token = gate.validate_detail(preview_token, file_name, printer_id=printer_id or None)
+            ok, reason, token = gate.validate_detail(
+                preview_token, file_name, printer_id=printer_id or None, plate_number=plate_number,
+            )
         if not ok:
             return Verdict(ok=False, code=CODE_TOKEN_INVALID, message=token_rejected_message(reason))
         door = getattr(token, "door", "") or ""
@@ -1054,7 +1074,10 @@ def token_verdict(
         logger.warning("Preview gate validation failed: %s", exc)
         if strict:
             return Verdict(ok=False, code=CODE_TOKEN_INVALID, message=token_rejected_message(None))
-    grant(tool, file_name, printer_name, source=SOURCE_PREVIEW_TOKEN, door=door, preview_sha256=shown)
+    grant(
+        tool, file_name, printer_name, source=SOURCE_PREVIEW_TOKEN, door=door, preview_sha256=shown,
+        plate_number=plate_number,
+    )
     return Verdict(
         ok=True, source=SOURCE_PREVIEW_TOKEN, door=door, audit="preview_gate_satisfied", file_hash=shown,
     )
@@ -1063,6 +1086,26 @@ def token_verdict(
 # ---------------------------------------------------------------------------
 # The backstop
 # ---------------------------------------------------------------------------
+
+
+def _another_plate(cleared: Clearance, file_name: str, kwargs: dict[str, Any] | None) -> dict[str, str] | None:
+    """The refusal for a start of one plate of a file cleared for another, or
+    ``None``.  A door that named no plate cleared the one a start prints when
+    it names none."""
+    from kiln.print_plate import FIRST_PLATE
+
+    prints = (kwargs or {}).get("plate_number") or FIRST_PLATE
+    shown = cleared.plate_number or FIRST_PLATE
+    if prints == shown or _norm(cleared.file_name) != _norm(file_name):
+        return None
+    name = os.path.basename(str(file_name or "")) or "this file"
+    return {
+        "reason": (
+            f"{name} was not started: plate {shown} is the one that was shown and approved, and this start prints "
+            f"plate {prints}. Nothing was sent to the printer. Show plate {prints} and ask again."
+        ),
+        "code": CODE_NOT_CONFIRMED,
+    }
 
 
 def tool_slot_refusal(
@@ -1182,6 +1225,8 @@ def adapter_verdict(
     # A clearance that says "resume" is only ever as good as the check
     # above, which has just said no: it clears nothing here.
     if cleared is not None and cleared.source != SOURCE_RESUME:
+        if other := _another_plate(cleared, file_name, kwargs):
+            return other
         try:
             from kiln.approved_bytes import refusal
 

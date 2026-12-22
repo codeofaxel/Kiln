@@ -516,7 +516,11 @@ def stage_link_for(
     ``None`` with ``pending`` on record means the upload is still running
     and the link will be in the cache when it lands.
     """
-    path = Path(mesh_path)
+    from kiln.print_plate import plate_file, plate_that_prints
+
+    # An archive of several plates is linked as the plate a start prints.
+    plate = plate_that_prints(mesh_path)
+    path = Path((plate_file(mesh_path, plate) if plate is not None else None) or mesh_path)
     if (os.environ.get(_OPT_OUT_ENV) or "").strip().lower() in {"1", "true", "yes"}:
         _refused(path, "opted_out", evidence)
         return None

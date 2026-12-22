@@ -842,9 +842,13 @@ def _payload_for_mesh(
     downloaded or generated file came from (:func:`kiln.arrival.stage_block`),
     so every door's stage says it, not just the result that opened it.
     """
+    from kiln.print_plate import plate_file, plate_that_prints
     from kiln.stage_link import drawn_from_lines
 
     toolpath_moves = encode.pop("toolpath_moves", None)
+    if (plate := plate_that_prints(mesh)) is not None:
+        # An archive of several plates is shown as the plate a start prints.
+        mesh = plate_file(mesh, plate) or mesh
     if drawn_from_lines(mesh):
         if toolpath_moves:
             from kiln.toolpath_thin import still_payload

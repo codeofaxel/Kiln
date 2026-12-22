@@ -693,10 +693,11 @@ def _visualize_print_file(
     plate that prints."""
     from kiln import shown_color
     from kiln.preview_evidence import stage_file_for
+    from kiln.print_plate import plate_file, plate_words, plates_in
 
     name = Path(file_path).name
     shown = shown_color.current()
-    plates = _holds_plates(file_path) if file_path.lower().endswith(".3mf") else 0
+    plates = len(plates_in(file_path))
     if angles and not {x.lower() for x in angles} & {a[0] for a in _CAMERA_ANGLES}:
         return {
             "success": False,
@@ -709,13 +710,15 @@ def _visualize_print_file(
     try:
         drawn_file, which = file_path, name
         if plates > 1:
-            which = f"plate {plate_number} of the {plates} plates in {name}"
-            drawn_file = plate_gcode(file_path, plate_number, work)
+            which = plate_words(file_path, plate_number)
+            drawn_file = plate_file(file_path, plate_number)
             if drawn_file is None:
                 said = NOT_DRAWN_PRINT_FILE.format(name=name, why=f"it holds {plates} plates and no plate {plate_number}")
                 return {"success": False, "error": said, "message": said, "code": "NOT_DRAWN", "file_path": file_path}
+        # A link, like the pictures, is to the plate: its page opens on it.
+        linked = drawn_file if plates > 1 else file_path
         drawing: dict[str, Any] = {
-            "output_dir": out_dir, "width": width, "height": height, "angles": angles, "color": color,
+            "plate_number": plate_number, "output_dir": out_dir, "width": width, "height": height, "angles": angles, "color": color,
             "timeout": timeout, "allow_stage": allow_stage, "deadline": deadline, "patient": patient,
         }
         solid = printed_solid.solid_file(drawn_file, work, colors=shown.filaments if shown is not None else ())
@@ -724,7 +727,7 @@ def _visualize_print_file(
             # when it is the size of what the file prints.
             staged, shows = stage_file_for(file_path)
             if staged and os.path.abspath(staged) != file_path and (solid is None or solid.is_the_size_of(staged)):
-                result = visualize_model(staged, share_link=share_link, shown_in=shown, **drawing)
+                result = visualize_model(staged, share_link=share_link, shown_in=shown, **{**drawing, "plate_number": 1})
                 result["shows"] = shows
                 return result
         result = _drawn_as_a_solid(solid.path, evidence_for=file_path, **drawing) if solid is not None else None
@@ -746,11 +749,13 @@ def _visualize_print_file(
         elif allow_stage:
             result = _drawn_from_lines(
                 drawn_file, evidence_for=file_path, which=which, output_dir=out_dir, width=width, height=height,
-                angles=angles, deadline=deadline,
+                angles=angles, deadline=deadline, plate_number=plate_number,
             )
         if result is not None:
             result.update(output_dir=out_dir, file_path=file_path, file_type=Path(file_path).suffix.lower())
-            return _with_link(result, file_path, share_link)
+            if plates > 1:
+                result["plate_number"] = plate_number
+            return _with_link(result, linked, share_link)
         why = _why_no_picture(drawn_file, which)
         thumbs = (
             _extract_bambu_thumbnails(file_path, out_dir, angles=angles)
@@ -769,7 +774,7 @@ def _visualize_print_file(
         said = NOT_DRAWN_PRINT_FILE.format(name=name, why=why)
         return _with_link(
             {"success": False, "error": said, "message": said, "code": "NOT_DRAWN", "file_path": file_path},
-            file_path, share_link,
+            linked, share_link,
         )
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -783,27 +788,6 @@ def _stage_renderers() -> tuple[str, ...]:
     from kiln.preview_evidence import STAGE_RENDERERS
 
     return STAGE_RENDERERS
-
-
-def plate_gcode(file_path: str, plate_number: int, folder: str) -> str | None:
-    """The G-code of plate *plate_number* of the archive at *file_path*, as a
-    file of its own in *folder*, or ``None`` when it holds no such plate."""
-    out = os.path.join(folder, f"{_stem(os.path.basename(file_path))}_plate{plate_number}.gcode")
-    try:
-        with UntrustedZipFile(file_path, "r") as zf, zf.open(f"Metadata/plate_{plate_number}.gcode") as src, \
-                open(out, "wb") as dst:
-            shutil.copyfileobj(src, dst)
-    except (KeyError, OSError, zipfile.BadZipFile):
-        return None
-    return out
-
-
-def _stem(name: str) -> str:
-    """A print file's name without the endings a slicer gives it."""
-    for ending in (".gcode.3mf", ".3mf", ".bgcode", ".gcode", ".gco"):
-        if name.lower().endswith(ending):
-            return name[: -len(ending)]
-    return name
 
 
 def _drawn_as_a_solid(solid: str, *, evidence_for: str, **drawing: Any) -> dict | None:
@@ -820,7 +804,7 @@ def _drawn_as_a_solid(solid: str, *, evidence_for: str, **drawing: Any) -> dict 
 
 def _drawn_from_lines(
     drawn_file: str, *, evidence_for: str, which: str, output_dir: str, width: int, height: int,
-    angles: list[str] | None, deadline: float | None,
+    angles: list[str] | None, deadline: float | None, plate_number: int = 1,
 ) -> dict | None:
     """*drawn_file*'s printed lines photographed on the stage, or ``None``."""
     from kiln.preview_evidence import record, sliced_file_prints_something, stage_draws_sliced_files
@@ -838,7 +822,8 @@ def _drawn_from_lines(
     if not views:
         return None
     record(
-        "png", evidence_for, renderer="stage", views=len(views), shown_sha=_sha_of_views(views),
+        "png", evidence_for, plate_number=plate_number, renderer="stage", views=len(views),
+        shown_sha=_sha_of_views(views),
         picture=str(views[0]["path"]),
     )
     shows = f"the printed lines of {which}, drawn from the sliced file"
@@ -866,13 +851,9 @@ def _why_no_picture(drawn_file: str, which: str) -> str:
 
 def _holds_plates(file_path: str) -> int:
     """How many sliced plates the archive at *file_path* holds (0 for none)."""
-    try:
-        with UntrustedZipFile(file_path, "r") as zf:
-            return sum(
-                1 for n in zf.namelist() if re.fullmatch(r"Metadata/plate_\d+\.gcode", n)
-            )
-    except (zipfile.BadZipFile, OSError, KeyError):
-        return 0
+    from kiln.print_plate import plates_in
+
+    return len(plates_in(file_path))
 
 
 def visualize_model(
@@ -897,7 +878,7 @@ def visualize_model(
         ext in _PRINT_FILE_SUFFIXES or (ext == ".3mf" and _holds_plates(path) > 0)
     )
     if shown_in is None and is_print and not kwargs.get("color"):
-        shown_in = shown_color.for_print(path, read_printer=False)
+        shown_in = shown_color.for_print(path, read_printer=False, plate_number=plate_number)
     if shown_in is not None and not kwargs.get("color") and shown_in.color:
         kwargs["color"] = shown_in.color
     with shown_color.showing(shown_in):
@@ -1410,7 +1391,8 @@ def _visualize_model(
             from kiln.preview_evidence import record as _record_evidence
 
             _record_evidence(
-                "png", evidence_for or file_path, renderer=result["renderer"], views=len(successful),
+                "png", evidence_for or file_path, plate_number=plate_number, renderer=result["renderer"],
+                views=len(successful),
                 shown_sha=_sha_of_views(successful), picture=str(successful[0]["path"]),
             )
 

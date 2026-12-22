@@ -1909,7 +1909,7 @@ class _MeshToolsPlugin:
         # ---------------------------------------------------------------
 
         @mcp.tool(annotations=read_only("Show a file on the 3D stage"))
-        def show_on_stage(file_path: str, browser_link: bool = False) -> dict:
+        def show_on_stage(file_path: str, browser_link: bool = False, plate_number: int = 1) -> dict:
             """Open Kiln's interactive 3D stage on a file that already exists.
 
             The door for "let me see it" when nothing needs making: a mesh
@@ -1929,6 +1929,8 @@ class _MeshToolsPlugin:
               archive holding only Kiln's 1 mm placeholder) is drawn as the
               mesh this machine sliced it from, and refused, with the
               reason, when there is no record of that mesh.
+            - A sliced archive that holds several plates is drawn as one of
+              them, ``plate_number``: the plate the print will be.
 
             Before a print: open the print file here, let the person turn it
             over, then call ``issue_preview_token(file_path, door="stage")``
@@ -1960,6 +1962,10 @@ class _MeshToolsPlugin:
                 or G-code file on this machine.
             :param browser_link: ``True`` when the person could not see the
                 inline panel: hand back a browser link in its place.
+            :param plate_number: The plate to show, of a sliced archive that
+                holds several.  A look at one plate is no look at another:
+                name the same plate to ``issue_preview_token`` and
+                ``start_print``.
             :returns: ``stage_mesh_path`` (the file the stage draws),
                 ``shows`` and ``message``, plus ``came_from`` for a file a
                 generator or a marketplace download brought in; the stage
@@ -1993,7 +1999,7 @@ class _MeshToolsPlugin:
             # file it refuses is one the gate knows the stage cannot show.
             from kiln.preview_evidence import stage_file_for
 
-            staged, shows = stage_file_for(mesh_input)
+            staged, shows = stage_file_for(mesh_input, plate_number)
             if staged is None:
                 return _error_dict(
                     f"Kiln's 3D stage can't show {name}: {shows}.", code="NOT_STAGEABLE",
@@ -2033,7 +2039,7 @@ class _MeshToolsPlugin:
                 # The person's word, kept for the file the stage draws and
                 # for the file named, which the gate is asked about.
                 for seen_path in {staged, os.path.abspath(file_path)}:
-                    record_not_seen(seen_path)
+                    record_not_seen(seen_path, plate_number=plate_number)
                 result[local_stage.BROWSER_LINK_ASKED] = True
                 result["message"] = (
                     "The person could not see the inline panel. When this answer carries a "

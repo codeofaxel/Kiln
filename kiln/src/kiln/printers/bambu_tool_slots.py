@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-__all__ = ["runout_of", "tool_fault", "tool_fault_reading"]
+__all__ = ["load_ask_of", "load_ask_said", "runout_of", "tool_fault", "tool_fault_reading"]
 
 #: The screen code of such a unit: the slot, counted from 0, then what happened.
 _SCREEN = re.compile(r"2A0([0-8])([0-9A-F]{4})")
@@ -18,6 +18,8 @@ _SCREEN = re.compile(r"2A0([0-8])([0-9A-F]{4})")
 _HEALTH = re.compile(r"2A00([27])([0-8])0000020([0-9A-F]{3})")
 
 _RAN_OUT = frozenset({"8005", "8006", "8011", "801A"})
+#: The printer asking for the filament of a slot to be pushed into its tool, as a hand load does.
+_PUSH_IT_IN = frozenset({"C006"})
 _RAN_OUT_HEALTH = frozenset({("2", "001"), ("2", "002"), ("7", "007")})
 
 _NOT_EXTRUDING = frozenset({"8007", "800F", "8013", "8019"})
@@ -42,6 +44,24 @@ def runout_of(code: Any) -> int | None:
     if (found := _HEALTH.fullmatch(digits)) and (found.group(1), found.group(3)) in _RAN_OUT_HEALTH:
         return int(found.group(2)) + 1
     return None
+
+
+def load_ask_of(code: Any) -> int | None:
+    """The slot, counted from 1, whose filament *code* asks a person to push
+    into its tool; ``None`` for any other code."""
+    found = _SCREEN.fullmatch(_digits(code))
+    return int(found.group(1)) + 1 if found and found.group(2) in _PUSH_IT_IN else None
+
+
+def load_ask_said(code: Any) -> str | None:
+    """The sentence for a hand-load ask *code* names, or ``None``."""
+    slot = load_ask_of(code)
+    if slot is None:
+        return None
+    return (
+        f"The printer is asking for the filament in slot {slot} to be pushed into its tool. Push it in "
+        "until the printer takes it; the printer goes on by itself. This is a request, not a fault."
+    )
 
 
 def tool_fault(code: Any) -> tuple[str, int | None] | None:

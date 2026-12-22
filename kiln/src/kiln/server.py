@@ -2969,6 +2969,26 @@ def _asks_for_consent(tool_name: str) -> bool:
     return tool_name in _CONSENT_FILE_ARG or tool_name in _CONSENT_BUILT_PLATE
 
 
+#: The plate the call now being asked about prints, as the call names it.
+_this_calls_plate: ContextVar[Any] = ContextVar("kiln_this_calls_plate", default=None)
+
+
+def _print_id_for_the_account(file_value: str) -> str:
+    """What the account knows this print by: the file's sha256, or, for
+    another plate than the first of an archive that holds several, one made
+    from the file and the plate.  So an answer given about one plate is
+    never read as an answer about another.  ``""`` with no local copy."""
+    import hashlib
+
+    from kiln.print_plate import FIRST_PLATE, plate_that_prints
+
+    sha = _sha256_if_local(file_value)
+    plate = plate_that_prints(_local_copy_of(file_value), _this_calls_plate.get()) if sha else None
+    if plate in (None, FIRST_PLATE):
+        return sha
+    return hashlib.sha256(f"{sha}:plate:{plate}".encode()).hexdigest()
+
+
 def _consent_subject(tool_name: str, arguments: dict[str, Any]) -> str | None:
     """The file the person is asked about for this call, or ``None`` when
     this call is not a print anyone is asked about."""
@@ -3078,7 +3098,7 @@ def _asked_feeds(arguments: dict[str, Any] | None) -> tuple[bool | None, list[in
 
 def _spools_for_the_start(
     tool_name: str, wanted: list[Any], local: str | None, printer_name: str | None,
-    arguments: dict[str, Any] | None, *, held_to_color: bool,
+    arguments: dict[str, Any] | None, *, held_to_color: bool, plate: Any = None,
 ) -> Any:
     """The loaded spools the start this call would make prints from, read
     from the printer now (:class:`kiln.ams_routing.Feed`): the trays the call
@@ -3086,10 +3106,14 @@ def _spools_for_the_start(
     spool Kiln cannot tell: a printer that does not say what is loaded, a
     feed outside the changer, a changer Kiln reads but does not drive.  A
     model with no filament of its own prints from the one spool loaded, when
-    only one is."""
+    only one is.  *plate* (:class:`kiln.print_plate.PlateFilaments`) says
+    where *wanted* stand in the file's own list, which a call's trays are
+    named in."""
     from kiln.ams_routing import Feed, Filament, loaded_trays, same_plastic, trays_that_feed
 
     use, mapping = _asked_feeds(arguments)
+    if mapping is not None and plate is not None and wanted:
+        mapping = plate.of_the_file(mapping)
     unknown = Feed([None] * len(wanted))
     if use is False:
         return unknown
@@ -3116,9 +3140,10 @@ def _spools_for_the_start(
             mapping = [trays[0].tray_id if trays and use is None else 0]
         else:
             build = getattr(adapter, "_build_ams_mapping_from_3mf", None)
-            plate = (arguments or {}).get("plate_number")
-            built = build(local, plate if isinstance(plate, int) and plate >= 1 else 1) if callable(build) and local else None
+            number = (arguments or {}).get("plate_number")
+            built = build(local, number if isinstance(number, int) and number >= 1 else 1) if callable(build) and local else None
             mapping = built if isinstance(built, list) else []
+            mapping = plate.of_the_file(mapping) if plate is not None else mapping
     return trays_that_feed(wanted, trays, mapping=mapping, material=material, held_to_color=held_to_color)
 
 
@@ -3129,7 +3154,8 @@ def _slice_facts(
     (:class:`kiln.print_consent.SliceFacts`, made by
     :func:`kiln.print_consent.slice_facts_from`): the time and filament its
     file's slicer states (:func:`_figures_for_ask`); each filament in the
-    order the file lists it, with the loaded spool this start feeds it from
+    order the file lists it, of the plate that prints and of those it lays
+    down (:func:`kiln.print_plate.filaments_that_print`), with the loaded spool this start feeds it from
     (:func:`_spools_for_the_start`, from the spools *arguments* name or the
     door's own choice) and that spool's color; each filament no loaded slot
     holds, short of its color only when someone chose that color; and the stops a one-spool print makes for the person to change
@@ -3141,11 +3167,14 @@ def _slice_facts(
     from kiln.print_consent import SliceFacts, slice_facts_from
 
     try:
-        from kiln.ams_routing import UNREAD_MATERIAL, Filament, read_file_filaments
+        from kiln.ams_routing import UNREAD_MATERIAL, Filament
+        from kiln.print_plate import filaments_that_print
 
         local = _local_copy_of(file_value)
-        figures = _figures_for_ask(local)
-        wanted = list(read_file_filaments(local).filaments) if local else []
+        number = (arguments or {}).get("plate_number")
+        figures = _figures_for_ask(local, number)
+        plate = filaments_that_print(local, number)
+        wanted = list(plate.filaments)
         with contextlib.suppress(Exception):  # the adapter requires a complete binding at start
             use, mapping = _asked_feeds(arguments)
             from kiln.printers.bambu import BambuAdapter
@@ -3153,8 +3182,7 @@ def _slice_facts(
 
             adapter = _resolve_adapter(printer_name)
             if isinstance(adapter, BambuAdapter) and local and use is not False:
-                plate = printed_plate_number(arguments or {})
-                binding = adapter.tool_slot_approval(local, plate, mapping)
+                binding = adapter.tool_slot_approval(local, printed_plate_number(arguments or {}), mapping)
                 if binding:
                     facts = slice_facts_from(
                         seconds=figures.get("print_time_s"), grams=figures.get("filament_g"),
@@ -3171,7 +3199,7 @@ def _slice_facts(
         by_color = False
         with contextlib.suppress(Exception):
             feed = _spools_for_the_start(
-                tool_name, wanted, local, printer_name, arguments, held_to_color=asked is not None,
+                tool_name, wanted, local, printer_name, arguments, held_to_color=asked is not None, plate=plate,
             )
             fed, unheld, by_color = feed.trays, feed.unheld, feed.by_color
         from kiln.print_lineage import swap_stops_of
@@ -3396,6 +3424,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     _plate_yes.set(None)
     _account_passed_over.set("")
     file_value = _consent_subject(tool_name, arguments)
+    _this_calls_plate.set((arguments or {}).get("plate_number"))
     if file_value is None or ctx is None:
         return None
     if tool_name in _RUN_TOOLS:
@@ -4191,7 +4220,8 @@ async def _offer_screen_code(
     if not ask_account:
         return note_not_asked(reason)
     return note_not_asked(reason + await _ask_the_account(
-        tool_name, file_value, aimed, file_sha256, printer_label=printer_label, asked_by=_asked_by(ctx),
+        tool_name, file_value, aimed, _print_id_for_the_account(file_value), printer_label=printer_label,
+        asked_by=_asked_by(ctx),
         states=states,
     ))
 
@@ -4201,7 +4231,7 @@ async def _offer_screen_code(
 _ACCOUNT_SOURCES = {"approval": SOURCE_HOSTED_APPROVAL, "machine_window": SOURCE_HOSTED_DELEGATION}
 
 
-def _what_was_shown(file_value: str) -> tuple[str | None, str]:
+def _what_was_shown(file_value: str, plate_number: Any = None) -> tuple[str | None, str]:
     """``(picture, door)`` for an ask to the account: the still this
     machine showed of the file, and the door the preview came through.
     Only a still in the stage's own look is sent — a raw render is for
@@ -4212,7 +4242,7 @@ def _what_was_shown(file_value: str) -> tuple[str | None, str]:
         local = _local_copy_of(file_value)
         if not local:
             return None, ""
-        ev = evidence_for(local)
+        ev = evidence_for(local, plate_number)
         door = next((d for d in DOORS if ev.get(d)), "")
         still = ev.get(DOOR_PNG) or {}
         picture = str(still.get("picture") or "")
@@ -4228,7 +4258,7 @@ def _what_was_shown(file_value: str) -> tuple[str | None, str]:
 _ASK_STILL_WAIT_S = 8.0
 
 
-def _paint_still_for_ask(file_value: str, output_dir: str) -> tuple[str | None, str]:
+def _paint_still_for_ask(file_value: str, output_dir: str, plate_number: Any = None) -> tuple[str | None, str]:
     """``(png, case)``: one stage-look still of the file, painted now for
     an ask when none is on record — the stage painter only, whose look
     (``stage_paint``) is one ``issue_preview_token(door="png")`` accepts,
@@ -4245,7 +4275,7 @@ def _paint_still_for_ask(file_value: str, output_dir: str) -> tuple[str | None, 
     local = _local_copy_of(file_value)
     if not local:
         return None, "no_local_copy"
-    staged, _why = stage_file_for(local)
+    staged, _why = stage_file_for(local, plate_number)
     if not staged:
         return None, "no_mesh"
     if os.environ.get(stage_paint._OPT_OUT_ENV, "").strip() or stage_paint._deps() is None:
@@ -4267,13 +4297,13 @@ def _paint_still_for_ask(file_value: str, output_dir: str) -> tuple[str | None, 
     return (path, "rendered") if path else (None, "render_failed")
 
 
-def _still_for_ask(file_value: str) -> tuple[str | None, str, str, str | None]:
+def _still_for_ask(file_value: str, plate_number: Any = None) -> tuple[str | None, str, str, str | None]:
     """``(picture, door, case, scratch_dir)`` for an ask: the still on
     record when there is one (``on_record``), else one painted now within
     :data:`_ASK_STILL_WAIT_S` (``timed_out`` past it).  The caller removes
     *scratch_dir* once the picture is read; a painting that outlived the
     wait removes its own."""
-    picture, door = _what_was_shown(file_value)
+    picture, door = _what_was_shown(file_value, plate_number)
     if picture:
         return picture, door, "on_record", None
     scratch = tempfile.mkdtemp(prefix="kiln-ask-still-")
@@ -4282,7 +4312,7 @@ def _still_for_ask(file_value: str) -> tuple[str | None, str, str, str | None]:
 
     def paint() -> None:
         try:
-            result = _paint_still_for_ask(file_value, scratch)
+            result = _paint_still_for_ask(file_value, scratch, plate_number)
         except Exception:  # noqa: BLE001 — a painting that failed is no picture
             logger.debug("consent: still for the ask not painted", exc_info=True)
             result = (None, "render_failed")
@@ -4336,14 +4366,15 @@ class _Aside:
         return self._value if self._done.wait(max(0.0, deadline - time.monotonic())) else None
 
 
-def _figures_for_ask(local: str | None) -> dict[str, Any]:
+def _figures_for_ask(local: str | None, plate_number: Any = None) -> dict[str, Any]:
     """What yes costs, from the print file itself: ``print_time_s`` as its
     slicer wrote it, and ``filament_g`` with ``material`` as Kiln's one
     material answer weighs the filaments the print uses
     (:meth:`kiln.cost_estimator.CostEstimator.filament_pricing`) — or ``{}``.
 
     Only a file that carries its slicer's own figures has any: G-code, or
-    a 3MF holding one sliced plate (:func:`kiln.file_metadata.printed_gcode_lines`).
+    a sliced 3MF, read as the plate that prints (*plate_number*, else plate
+    1, of one that holds several; :func:`kiln.file_metadata.printed_gcode_lines`).
     A mesh has none — nothing is estimated for it, and nothing is borrowed
     from another slice of the same mesh, so the person never reads a number
     that is not this print's.  The weight counts only when the slicer's own
@@ -4355,10 +4386,10 @@ def _figures_for_ask(local: str | None) -> dict[str, Any]:
     try:
         from kiln.file_metadata import printed_gcode_lines
         from kiln.gcode import slicer_print_time
+        from kiln.print_plate import plate_that_prints
 
-        # No plate is named here: a 3MF of several plates has no one print's
-        # figures, so none are said.
-        lines = printed_gcode_lines(local, None)
+        plate = plate_that_prints(local, plate_number)
+        lines = printed_gcode_lines(local, plate)
         if lines is None:
             return out
         printed = slicer_print_time("\n".join(lines))
@@ -4368,7 +4399,7 @@ def _figures_for_ask(local: str | None) -> dict[str, Any]:
         logger.debug("consent: the print's time was not read", exc_info=True)
         return out
     with contextlib.suppress(Exception):
-        pricing = _get_cost_estimator().filament_pricing(local)
+        pricing = _get_cost_estimator().filament_pricing(local, **({"plate_number": plate} if plate else {}))
         if (
             pricing is not None
             and pricing.weight_g > 0
@@ -4484,10 +4515,11 @@ def _post_the_ask(
         ), ""
     started = time.monotonic()
     local = _local_copy_of(file_value)
-    figures = _Aside("figures", lambda: _figures_for_ask(local))
+    plate = _this_calls_plate.get()
+    figures = _Aside("figures", lambda: _figures_for_ask(local, plate))
     standing = _Aside("printer", lambda: _printer_state_for_ask(aimed))
     stage = _Aside("stage", lambda: _stage_url_for_ask(local, account))
-    picture, door, case, scratch = _still_for_ask(file_value)
+    picture, door, case, scratch = _still_for_ask(file_value, plate)
     try:
         deadline = started + _ASK_STILL_WAIT_S
         found = figures.answer(deadline) or {}
@@ -4612,7 +4644,7 @@ def _withdraw_blocking(file_value: str, aimed: str):
     """The blocking half of :func:`_withdraw_the_ask`, run off the loop."""
     from kiln import bridge_client
 
-    file_sha256 = _sha256_if_local(file_value)
+    file_sha256 = _print_id_for_the_account(file_value)
     return bridge_client.withdraw_ask(file_sha256, aimed) if file_sha256 else None
 
 
@@ -4649,7 +4681,7 @@ def _read_the_account(file_value: str, aimed: str):
 
     if not bridge_client.account_bearer():
         return None
-    file_sha256 = _sha256_if_local(file_value)
+    file_sha256 = _print_id_for_the_account(file_value)
     if not file_sha256:
         return None
     answer = bridge_client.read_the_account(file_sha256=file_sha256, printer_name=aimed)
@@ -4752,7 +4784,7 @@ async def _consent_from_account(
         PrintConsent(
             tool=tool_name, file_name=file_value, printer_name=printer_name, source=source,
             identity=identity, window_id=answer.id if window else "",
-            expires_at=answer.expires_at if window else None, file_sha256=file_sha256,
+            expires_at=answer.expires_at if window else None, file_sha256=_sha256_if_local(file_value),
             start_event_id=started if isinstance(started, str) else "",
             approval_id="" if window else new_approval_id(),
         )
@@ -4830,7 +4862,8 @@ async def _consent_from_account_always(
     return set_consent(
         PrintConsent(
             tool=tool_name, file_name=file_value, printer_name=printer_name, source=SOURCE_ALWAYS,
-            identity=entry.set_by, window_id=entry.id, granted_at=entry.set_at, file_sha256=file_sha256,
+            identity=entry.set_by, window_id=entry.id, granted_at=entry.set_at,
+            file_sha256=_sha256_if_local(file_value),
             start_event_id=started_event,
         )
     )
@@ -5633,6 +5666,7 @@ def _preview_gate_error(
     *,
     printer_name: str | None = None,
     is_resume: bool = False,
+    plate_number: int | None = None,
 ) -> dict | None:
     """``None`` when this print may proceed; an error dict when it may not.
 
@@ -5663,6 +5697,10 @@ def _preview_gate_error(
     yes and the preview for the part cover it, and every check on the bed
     still runs.  A copy that changed the part is judged as itself, and its
     refusal says so (:func:`_changed_part_error`).
+
+    *plate_number* is the plate a door prints out of a file that holds
+    several; a door that names none prints plate 1.  A preview of another
+    plate does not cover it, and neither does the clearance given here.
     """
     from kiln import print_signoff
     from kiln.print_consent import GRADE_B, grade_of
@@ -5754,6 +5792,7 @@ def _preview_gate_error(
             printer_name=printer_name,
             printer_id=_token_printer_id(printer_name),
             strict=bool(getattr(granted, "tool_slot_approval", None)),
+            plate_number=plate_number,
         )
         if not verdict.ok:
             print_signoff.clear()
@@ -5794,6 +5833,7 @@ def _preview_gate_error(
         yes_sha256=getattr(granted, "file_sha256", "") or "", preview_sha256=shown,
         approval_id=getattr(granted, "approval_id", "") or "",
         tool_slot_approval=getattr(granted, "tool_slot_approval", None),
+        plate_number=plate_number,
     )
     # The door the person saw the print through rides the audit line — a
     # PNG-only sign-off is distinguishable from a stage sign-off after
@@ -9566,12 +9606,16 @@ def _generate_print_comment(
     print_error: int | None,
     pause: str | None = None,
     changing_tool: bool = False,
+    starting_up: bool = False,
 ) -> str:
     """Generate an auto-observation comment about print health.
 
-    *pause* is the sentence for a pause the printer's own code names, which
-    is said in place of an error.  *changing_tool* is whether the printer is
-    changing tools, when the nozzle's distance from its setting says nothing.
+    *pause* is the sentence for a pause or an ask the printer's own code
+    names, which is said in place of an error.  *changing_tool* is whether
+    the printer is changing tools, when the nozzle's distance from its
+    setting says nothing.  *starting_up* is whether the printer states it is
+    on a step of its own start-up, when a heater above its setting is that
+    routine cooling it.
     """
     if pause:
         return pause
@@ -9604,14 +9648,14 @@ def _generate_print_comment(
         if diff > 10:
             if tool_actual < tool_target:
                 comments.append("Nozzle still heating up.")
-            else:
+            elif not starting_up:
                 comments.append("Nozzle temperature deviation detected.")
     if bed_actual is not None and bed_target is not None and bed_target > 0:
         diff = abs(bed_actual - bed_target)
         if diff > 10:
             if bed_actual < bed_target:
                 comments.append("Bed still heating up.")
-            else:
+            elif not starting_up:
                 comments.append("Bed temperature deviation detected.")
 
     if completion is not None and completion >= 90:
@@ -9843,10 +9887,15 @@ def monitor_print(
         _pause_said = ""
         _faults_said = sd.get("faults")
         from kiln.printers.bambu_pauses import pause_kind_of, pause_named_by
+        from kiln.printers.bambu_tool_slots import load_ask_of, load_ask_said
 
         if pause_kind_of(sd):
             _pause_said = " ".join(t for t in (sd.get("fault_note"), sd.get("fault_remedy")) if t)
             _faults_said = [f for f in _faults_said or [] if pause_named_by(f.get("code")) is None]
+        elif load_ask_said(print_error):
+            # The printer asking for a hand during a hand load: said as the ask.
+            _pause_said = load_ask_said(print_error) or ""
+            _faults_said = [f for f in _faults_said or [] if load_ask_of(f.get("code")) is None]
         _shown_error = 0 if _pause_said else print_error
         _pretty_err = _fmt_err(_shown_error)
         error_str = (
@@ -10039,6 +10088,8 @@ def monitor_print(
             logger.debug("Signal surfacing skipped: %s", _sig_exc)
 
         # --- Comments ---
+        from kiln.printers.progress_motion import in_own_start_up
+
         comment = _generate_print_comment(
             state_str,
             last_known=sd.get("last_known_state"),
@@ -10050,6 +10101,7 @@ def monitor_print(
             print_error=print_error,
             pause=_pause_said or None,
             changing_tool=bool(sd.get("changing_tool")),
+            starting_up=in_own_start_up(state, job),
         )
         if _stale_warning:
             comment = f"{_stale_warning} {comment}"
@@ -10798,6 +10850,7 @@ def _undriven_multi_material_decision(
     file_path: str | None = None,
     wanted: list[Any] | None = None,
     adapter: Any = None,
+    plate_number: int | None = None,
 ) -> dict[str, Any]:
     """The routing decision for a printer whose filament changes Kiln does not drive.
 
@@ -10831,10 +10884,11 @@ def _undriven_multi_material_decision(
             f"the {mm.label}'s slots — its own tool map routes each tool change."
         )
 
-    from kiln.ams_routing import plan_ams_mapping, read_file_filaments
+    from kiln.ams_routing import plan_ams_mapping
+    from kiln.print_plate import filaments_that_print
 
     if wanted is None and file_path:
-        wanted = read_file_filaments(file_path).filaments
+        wanted = filaments_that_print(file_path, plate_number).filaments
     colored = [f for f in (wanted or []) if getattr(f, "hex6", None)]
     if colored and mm.slots:
         plan = plan_ams_mapping(list(wanted), list(mm.slots))
@@ -11202,6 +11256,14 @@ def _resolve_use_ams(
         file_path=file_path, wanted=wanted, goal=goal, sliced=sliced, noun=noun, reslice=reslice,
         plate_number=plate_number,
     )
+    if ams_mapping and decision.get("use_ams") and file_path and wanted is None:
+        # Trays named for the filaments that print are laid out for every one
+        # the file lists, the order the printer reads them in.
+        from kiln.print_plate import filaments_that_print
+
+        plate = filaments_that_print(file_path, plate_number)
+        if len(plate.at) == len(ams_mapping) < plate.listed:
+            decision = {**decision, "ams_mapping": plate.for_the_file(ams_mapping)}
     # An explicit false is the person's word to print in one feed: a file of
     # several colors sliced into fewer prints as it was sliced.
     from kiln.printers.print_gate import answer_one_color
@@ -11209,7 +11271,7 @@ def _resolve_use_ams(
     answer_one_color(use_ams)
     if isinstance(use_ams, bool) or str(use_ams).lower().strip() not in ("auto", ""):
         return _color_only_said(decision, use_ams, file_path)
-    return _color_only_hold(decision, file_path, wanted, ams_mapping, adapter)
+    return _color_only_hold(decision, file_path, wanted, ams_mapping, adapter, plate_number)
 
 
 def _color_only_said(decision: dict[str, Any], use_ams: str | bool, file_path: str | None) -> dict[str, Any]:
@@ -11257,7 +11319,7 @@ def _feed_of(decision: dict[str, Any], adapter: Any) -> str | None:
 
 def _color_only_hold(
     decision: dict[str, Any], file_path: str | None, wanted: list[Any] | None,
-    ams_mapping: list[int] | None = None, adapter: Any = None,
+    ams_mapping: list[int] | None = None, adapter: Any = None, plate_number: int | None = None,
 ) -> dict[str, Any]:
     """*decision*, held (or warned) when the file's color-only look would
     print in one filament here.  Never raises."""
@@ -11269,11 +11331,13 @@ def _color_only_hold(
             return decision
         if wanted is None:
             from kiln.ams_routing import read_file_filaments
+            from kiln.print_plate import plate_that_prints
 
-            wanted = read_file_filaments(file_path).filaments
+            wanted = read_file_filaments(file_path, plate_number=plate_that_prints(file_path, plate_number)).filaments
         plan = decision.get("plan") if isinstance(decision.get("plan"), dict) else {}
         unit = decision.get("multi_material") if isinstance(decision.get("multi_material"), dict) else {}
-        mapping = (list(ams_mapping) if ams_mapping else plan.get("mapping")) if decision.get("use_ams") else None
+        routed = decision.get("ams_mapping") or ams_mapping or plan.get("mapping")
+        mapping = list(routed) if routed and decision.get("use_ams") else None
         if not mapping and plan.get("ok") and plan.get("matches"):
             # A unit Kiln reads but does not drive: the slot each filament
             # matched is where it comes from.
@@ -11512,7 +11576,7 @@ def _resolve_spools(
 
         decision = _undriven_multi_material_decision(
             multi_material_status(adapter), ams_mapping,
-            file_path=file_path, wanted=wanted, adapter=adapter,
+            file_path=file_path, wanted=wanted, adapter=adapter, plate_number=plate_number,
         )
         # A single-feed printer, or one whose unit Kiln cannot read: the
         # asked color cannot be checked, so the result says what the stage
@@ -11609,7 +11673,8 @@ def _resolve_spools(
     # set counts as loaded whatever its remaining amount reads.
     from kiln.ams_routing import empty_slots as _empty_slots
     from kiln.ams_routing import loaded_trays as _loaded_trays
-    from kiln.ams_routing import plan_ams_mapping, read_file_filaments, spool_miss
+    from kiln.ams_routing import plan_ams_mapping, spool_miss
+    from kiln.print_plate import filaments_that_print
 
     trays = _loaded_trays(ams_info)
 
@@ -11635,8 +11700,11 @@ def _resolve_spools(
     # match each to the loaded tray that is actually that color.  The
     # legacy single-tray pick below is the N=1 case with no color to go on.
     named_here = wanted is not None
-    if wanted is None and file_path:
-        wanted = read_file_filaments(file_path, plate_number=plate_number).filaments
+    # Only the filaments this plate lays down: a project's file lists every
+    # one of the project, and a tray is still named for each.
+    plate = filaments_that_print(file_path, plate_number) if wanted is None and file_path else None
+    if plate is not None:
+        wanted = plate.filaments
     # The color the part was ASKED for (kiln.declared_color, the note the
     # make left and the slicer carried).  A one-filament file then wants that
     # color -- not the slicer's default white -- and a miss is a HOLD, not a
@@ -11655,7 +11723,7 @@ def _resolve_spools(
     if wanted and any(getattr(f, "hex6", None) for f in wanted):
         plan = plan_ams_mapping(list(wanted), trays)
         if plan.ok:
-            resolved = list(plan.mapping)
+            resolved = plate.for_the_file(plan.mapping) if plate is not None else list(plan.mapping)
             if ams_mapping is not None and list(ams_mapping) != resolved:
                 warnings_out.append(
                     "Explicit ams_mapping "
@@ -11663,7 +11731,7 @@ def _resolve_spools(
                     f"suggest ({plan.summary}); using the explicit mapping."
                 )
             warnings_out.extend(plan.warnings)
-            first = resolved[0]
+            first = plan.mapping[0]
             first_type = next((t.material for t in trays if t.tray_id == first), "")
             logger.info("AMS color routing: %s", plan.summary)
             decision = {
@@ -11718,7 +11786,8 @@ def _resolve_spools(
 
     chosen = trays[0]
     if ams_mapping:
-        chosen = next((t for t in trays if t.tray_id == ams_mapping[0]), chosen)
+        named = plate.of_the_file(ams_mapping) if plate is not None and plate.at else ams_mapping
+        chosen = next((t for t in trays if t.tray_id == named[0]), chosen)
     if not material and ams_mapping is None and asked is None and len(wanted or []) <= 1:
         # A file that names only its own plastic, and nothing named here:
         # it prints from the first spool loaded, and says which.
@@ -11758,6 +11827,8 @@ def _resolve_spools(
     auto_mapping = None
     if ams_mapping is None:
         auto_mapping = [chosen.tray_id]
+        if plate is not None and len(plate.at) == 1:
+            auto_mapping = plate.for_the_file(auto_mapping)
 
     # Human-readable selection record so callers can surface
     # "printing from slot B2 — black PLA" without re-querying.
@@ -12104,7 +12175,7 @@ def start_print(
     )
     if block := _preview_gate_error(
         "start_print", file_name, preview_token,
-        printer_name=printer_name, is_resume=_is_resume,
+        printer_name=printer_name, is_resume=_is_resume, plate_number=plate_number,
     ):
         return block
 
@@ -16183,6 +16254,7 @@ def issue_preview_token(
     door: str = "",
     printer_id: str | None = None,
     ttl_seconds: int = 600,
+    plate_number: int = 1,
 ) -> dict:
     """Issue a preview-confirmation token for a file about to be printed.
 
@@ -16232,6 +16304,8 @@ def issue_preview_token(
             specific printer.  When set, using the token with a different
             printer will be rejected.
         ttl_seconds: Lifetime of the token (default 600).
+        plate_number: The plate that was shown, of a sliced archive that
+            holds several.  The token covers a start of that plate only.
 
     Returns:
         Dict with ``token``, ``door``, ``evidence`` and ``expires_at``
@@ -16255,6 +16329,7 @@ def issue_preview_token(
         # declared panel that never has is a stale host, not a stage.
         refusal, verdict = preview_evidence.judge(
             file_path, door, host_renders=renders, panel_proven=local_stage.panel_proven(),
+            plate_number=plate_number,
         )
         if refusal is not None:
             _audit(
@@ -16267,11 +16342,13 @@ def issue_preview_token(
             file_path, printer_id=printer_id, ttl_seconds=ttl_seconds,
             door=verdict["door"],
             evidence={"evidence": verdict["evidence"], "skipped": verdict["skipped"]},
+            plate_number=plate_number,
         )
         return {
             "success": True,
             "token": t.token,
             "door": t.door,
+            **({"plate_number": t.plate} if t.plate is not None else {}),
             "evidence": verdict["evidence"],
             "skipped": verdict["skipped"],
             "file_hash": t.file_hash,
@@ -20830,6 +20907,7 @@ def visualize_model(
     width: int = 800,
     height: int = 600,
     color: str = "",
+    plate_number: int = 1,
 ) -> dict:
     """Still pictures of any 3D file from multiple camera angles — the one tool for a still picture of a part (the still door, not the 3D stage).
 
@@ -20870,6 +20948,8 @@ def visualize_model(
             Defaults to neutral gray.  Pass the filament color to see
             a realistic preview matching the printed result.
             Ignored for colored 3MF files (per-face colors used instead).
+        plate_number: The plate to picture, of a sliced archive that holds
+            several (default 1, the plate a start prints when it names none).
     """
     try:
         from kiln.model_visualizer import host_window_deadline
@@ -20886,6 +20966,7 @@ def visualize_model(
             width=width,
             height=height,
             deadline=host_window_deadline(),
+            plate_number=plate_number,
             **kwargs,
         )
     except Exception as exc:
@@ -21515,7 +21596,9 @@ def print_plate_object(
     bed_type, err = _resolve_bed_type(bed_type)
     if err:
         return err
-    if block := _preview_gate_error("print_plate_object", file_path, preview_token, printer_name=printer_name):
+    if block := _preview_gate_error(
+        "print_plate_object", file_path, preview_token, printer_name=printer_name, plate_number=plate_number,
+    ):
         return block
 
     # Step 1: Extract the object's gcode

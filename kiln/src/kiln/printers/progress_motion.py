@@ -276,6 +276,15 @@ _HEATER_FIELDS: tuple[tuple[str, str], ...] = (
 )
 
 
+def in_own_start_up(state: Any, job: Any) -> bool:
+    """Whether the printer states it is on a step of its own start-up for
+    this job, before its first layer."""
+    stage = state.get("reported_stage") if isinstance(state, dict) else getattr(state, "reported_stage", None)
+    step, planned = _step_of(stage)
+    layer = job.get("current_layer") if isinstance(job, dict) else getattr(job, "current_layer", None)
+    return bool(step) and planned and not (isinstance(layer, int) and layer >= 1)
+
+
 def _step_of(stage: Any) -> tuple[int | None, bool]:
     """``(step number, listed for this job)`` from a state's ``reported_stage``."""
     if not isinstance(stage, dict):

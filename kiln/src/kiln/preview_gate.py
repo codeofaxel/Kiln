@@ -85,6 +85,9 @@ class PreviewToken:
     source_path: str = ""
     #: True while one start holds it (:meth:`PreviewGate.hold`).
     held: bool = False
+    #: The plate that was shown, of a file that holds several, or of one only
+    #: named here (:mod:`kiln.print_plate`).  ``None``: the file is one print.
+    plate: int | None = None
 
     def expired(self, now: float | None = None) -> bool:
         if now is None:
@@ -117,19 +120,27 @@ class PreviewGate:
         *,
         door: str = "",
         evidence: dict | None = None,
+        plate_number: int | None = None,
     ) -> PreviewToken:
         """Issue a new confirmation token for a file about to be printed.
+
+        *plate_number* is the plate that was shown, for a file that holds
+        several; with none said, the plate a start prints when it names none.
 
         *door* and *evidence* are what ``issue_preview_token`` verified
         before calling this; they ride the token so the print gate can say
         which door signed the print off.
         """
+        from kiln.print_plate import FIRST_PLATE, plate_that_prints
+
         source_path = ""
         if _looks_like_path(file_path_or_hash):
             file_hash = hash_file(file_path_or_hash)
             filename_key = os.path.basename(file_path_or_hash)
             source_path = os.path.abspath(file_path_or_hash)
+            plate = plate_that_prints(source_path, plate_number)
         else:
+            plate = plate_number or FIRST_PLATE
             # Caller passed a bare filename or a pre-computed hash.
             # If it looks like a slicer output filename (common shape
             # ``something.3mf|.gcode|.gco|.stl``), treat the whole
@@ -152,6 +163,7 @@ class PreviewGate:
             door=door,
             evidence=dict(evidence or {}),
             source_path=source_path,
+            plate=plate,
         )
         with self._lock:
             self._tokens[token_str] = t
@@ -184,6 +196,7 @@ class PreviewGate:
         consume: bool = True,
         *,
         held: bool = False,
+        plate_number: int | None = None,
     ) -> tuple[bool, str | None, PreviewToken | None]:
         """Validate a confirmation token against a file + printer.
 
@@ -200,7 +213,9 @@ class PreviewGate:
         ``consume=True`` the token is removed (single-use).  The token
         rides back so the gate can read which door it was issued for.
         *held* says the caller is the start holding it (:meth:`hold`); to
-        any other start a held token is in use.
+        any other start a held token is in use.  *plate_number* is the plate
+        the start prints (plate 1 when it names none): a token for another
+        plate of the file does not cover it.
         """
         if not token_str or not token_str.startswith(_TOKEN_PREFIX):
             return False, "invalid_token_format", None
@@ -240,6 +255,11 @@ class PreviewGate:
                 # Neither side has a handle to match on.
                 return False, "token_has_no_binding", t
 
+        from kiln.print_plate import FIRST_PLATE
+
+        if t.plate is not None and t.plate != (plate_number or FIRST_PLATE):
+            return False, "token_plate_mismatch", t
+
         # Match by printer_id if token was scoped to one
         if t.printer_id and printer_id and t.printer_id != printer_id:
             return False, "token_printer_mismatch", t
@@ -251,11 +271,14 @@ class PreviewGate:
 
     def hold(
         self, token_str: str, file_path_or_name: str, printer_id: str | None = None,
+        *, plate_number: int | None = None,
     ) -> tuple[bool, str | None, PreviewToken | None]:
         """:meth:`validate_detail`, holding the token for one start.  Until
         that start uses it (:meth:`spend`) or lets it go (:meth:`release`),
         no other start can."""
-        ok, reason, t = self.validate_detail(token_str, file_path_or_name, printer_id=printer_id, consume=False)
+        ok, reason, t = self.validate_detail(
+            token_str, file_path_or_name, printer_id=printer_id, consume=False, plate_number=plate_number,
+        )
         if not ok or t is None:
             return ok, reason, t
         with self._lock:
@@ -315,6 +338,7 @@ _REASON_WORDS: dict[str, str] = {
     "token_in_use": "another start is using the preview token right now",
     "token_filename_mismatch": "the preview token was issued for a different file",
     "token_file_hash_mismatch": "the file has changed since its preview was shown",
+    "token_plate_mismatch": "the preview was of another plate of this file",
     "token_has_no_binding": "the preview token doesn't name a file",
     "token_printer_mismatch": "the preview token was issued for a different printer",
 }

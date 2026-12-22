@@ -75,14 +75,16 @@ class Start:
     spools: dict[str, Any] = field(default_factory=dict)
 
 
-def _feed(file_path: str, wanted: list[Any], printer_name: str | None, start: Start, *, chosen: bool) -> list[Any]:
+def _feed(
+    file_path: str, wanted: list[Any], printer_name: str | None, start: Start, *, chosen: bool, plate: Any,
+) -> list[Any]:
     """The loaded spool each of *wanted* prints from in *start*, by the rule
     the approval names it by; ``None`` for one Kiln cannot tell.  *chosen*
     when someone asked for the color."""
     from kiln.server import _spools_for_the_start
 
     return _spools_for_the_start(
-        start.tool, wanted, file_path, printer_name, start.spools, held_to_color=chosen,
+        start.tool, wanted, file_path, printer_name, start.spools, held_to_color=chosen, plate=plate,
     ).trays
 
 
@@ -103,59 +105,36 @@ def _asked_in_time(ask: Any, wait_s: float) -> list[Any]:
     return answer[0] if answer else []
 
 
-def _filaments_that_print(file_path: str, count: int) -> list[int]:
-    """Which of the *count* filaments the file lists lay any plastic: a
-    project's file lists every filament, printed or not.  All of them when
-    the file never says which it is using."""
-    if count <= 1:
-        return list(range(count))
-    from kiln import binary_gcode
-    from kiln.gcode import extruded_mm_per_tool
-
-    named = False
-
-    def _lines(fh: Any) -> Iterator[str]:
-        nonlocal named
-        for line in fh:
-            named = named or (line[:1] == "T" and line[1:2].isdigit())
-            yield line
-
-    with binary_gcode.text_file(file_path) as text_path:
-        if not text_path:
-            return list(range(count))
-        with open(text_path, encoding="utf-8", errors="ignore") as fh:
-            laid = extruded_mm_per_tool(_lines(fh))
-    return [i for i, mm in enumerate(laid[:count]) if named and mm > 0] or list(range(count))
-
-
 def for_print(
     file_path: str, printer_name: str | None = None, *, read_printer: bool = True,
-    wait_s: float = SPOOL_READ_WAIT_S, plate: str | None = None, start: Start | None = None,
+    wait_s: float = SPOOL_READ_WAIT_S, plate_number: int | None = None, start: Start | None = None,
 ) -> ShownIn:
     """What the print at *file_path* is shown in (see the module): a print
-    file, or a model about to be sliced for *start*.  *plate* is the G-code
-    of the plate that prints, for an archive of several."""
+    file, or a model about to be sliced for *start*.  *plate_number* is the
+    plate that prints, of an archive of several (:mod:`kiln.print_plate`)."""
     try:
-        from kiln.ams_routing import Filament, read_file_filaments
+        from kiln.ams_routing import Filament
         from kiln.declared_color import read as read_color
+        from kiln.print_plate import filaments_that_print
 
-        wanted = list(read_file_filaments(plate or file_path).filaments)
-        prints = _filaments_that_print(plate or file_path, len(wanted))
+        plate = filaments_that_print(file_path, plate_number)
+        wanted = list(plate.filaments)
         stated = [_hex(f.hex6) for f in wanted]
         asked = read_color(file_path)
         chosen = asked is not None and bool(asked.hex6) and len(wanted) <= 1
         if chosen:
             wanted = [Filament(hex6=asked.hex6.lstrip("#"), material=wanted[0].material if wanted else None)]
         fed = _asked_in_time(
-            lambda: _feed(file_path, wanted, printer_name, start or Start("kiln print"), chosen=chosen), wait_s,
+            lambda: _feed(
+                file_path, wanted, printer_name, start or Start("kiln print"), chosen=chosen, plate=plate,
+            ), wait_s,
         ) if read_printer else []
         unread = (
             "Kiln could not read the loaded spool" if read_printer
             else "no printer was asked which spool is loaded"
         )
-        if len(prints) <= 1:
-            i = prints[0] if prints else 0
-            tray = fed[i] if i < len(fed) else None
+        if len(wanted) <= 1:
+            tray = fed[0] if fed else None
             color, said = None, f"shown in gray: {unread}"
             if tray is not None and tray.hex6:
                 color, said = _hex(tray.hex6), f"shown in {_spool_words(tray)}"
@@ -167,18 +146,18 @@ def for_print(
         shown = [
             _hex(fed[i].hex6) if i < len(fed) and fed[i] is not None else None for i in range(len(wanted))
         ]
-        if any(shown[i] for i in prints):
+        if any(shown):
             said = "each part shown in the loaded spool that feeds it"
-            if not all(shown[i] for i in prints):
+            if not all(shown):
                 said += ", and in gray where Kiln could not tell"
-        elif all(stated[i] for i in prints):
+        elif all(stated):
             shown, said = stated, f"shown in the colors the file asks for: {unread}"
         else:
             said = f"shown in gray: {unread}"
         colors = tuple(c or NEUTRAL for c in shown)
         return ShownIn(
             recolor={src: dst for src, dst in zip(stated, colors, strict=True) if src and src != dst},
-            said=said, filaments=colors,
+            said=said, filaments=tuple(plate.for_the_file(colors)),
         )
     except Exception:  # noqa: BLE001 -- the neutral look is always there
         logger.debug("shown color not worked out for %s", file_path, exc_info=True)

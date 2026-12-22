@@ -117,14 +117,14 @@ def _is_print_file(file_path: str) -> bool:
     return _holds_plates(file_path) > 0
 
 
-def _live_link_on_record(file_path: str) -> str | None:
-    """A browser link already issued for these bytes that is still good."""
+def _live_link_on_record(file_path: str, plate_number: int = 1) -> str | None:
+    """A browser link already issued for this print that is still good."""
     try:
         import time
 
         from kiln.preview_evidence import DOOR_URL, evidence_for
 
-        link = evidence_for(file_path).get(DOOR_URL) or {}
+        link = evidence_for(file_path, plate_number).get(DOOR_URL) or {}
         url = link.get("viewer_url")
         expires = link.get("expires_at")
         if isinstance(url, str) and url and isinstance(expires, (int, float)) and expires > time.time() + 60:
@@ -154,70 +154,57 @@ def show_at_terminal(
     )
     if not file_path or not os.path.isfile(file_path) or not file_path.lower().endswith(_RENDERABLE):
         return Shown(lines=[described])
-    import shutil
-    import tempfile
-
     from kiln import preview_evidence
-    from kiln.model_visualizer import _holds_plates, plate_gcode, visualize_model
+    from kiln.model_visualizer import visualize_model
     from kiln.runtime_env import is_hosted_multitenant
     from kiln.shown_color import for_print
 
     is_print = _is_print_file(file_path)
-    work = tempfile.mkdtemp(prefix="kiln_plate_shown_")
+    shown_in = (
+        for_print(file_path, printer_name, plate_number=plate_number, start=start) if is_print or start else None
+    )
     try:
-        several = is_print and file_path.lower().endswith(".3mf") and _holds_plates(file_path) > 1
-        plate = plate_gcode(file_path, plate_number, work) if several else None
-        shown_in = for_print(file_path, printer_name, plate=plate, start=start) if is_print or start else None
-        try:
-            result = visualize_model(
-                file_path, share_link=False, shown_in=shown_in, patient=True, plate_number=plate_number,
-                **({"angles": list(_PRINT_FILE_ANGLES)} if is_print else {}),
-            )
-        except Exception as exc:  # noqa: BLE001 -- described, not shown
-            logger.debug("preview render failed for %s: %s", file_path, exc)
-            result = {}
-        images = [str(v["path"]) for v in result.get("views") or [] if v.get("path")] if result.get("success") else []
-        renderer = str(result.get("renderer") or "")
-        viewer_url = None
-        refused_why = ""
-        if several and plate is None:
-            refused_why = f"{name} holds no plate {plate_number}"
-        elif not is_hosted_multitenant():
-            from kiln.stage_link import last_refusal, refusal_sentence, stage_link_for
+        result = visualize_model(
+            file_path, share_link=False, shown_in=shown_in, patient=True, plate_number=plate_number,
+            **({"angles": list(_PRINT_FILE_ANGLES)} if is_print else {}),
+        )
+    except Exception as exc:  # noqa: BLE001 -- described, not shown
+        logger.debug("preview render failed for %s: %s", file_path, exc)
+        result = {}
+    images = [str(v["path"]) for v in result.get("views") or [] if v.get("path")] if result.get("success") else []
+    renderer = str(result.get("renderer") or "")
+    viewer_url = None
+    refused_why = ""
+    if not is_hosted_multitenant():
+        from kiln.print_plate import plate_file, plate_that_prints
+        from kiln.stage_link import last_refusal, refusal_sentence, stage_link_for
 
-            target = plate or preview_evidence.stage_file_for(file_path)[0] or file_path
-            link = stage_link_for(target, wait_s=_LINK_WAIT_S) or {}
-            viewer_url = link.get("viewer_url")
-            if viewer_url and plate:
-                # The page shows the plate that prints: that is a look at
-                # this print, whichever file the plate was handed over in.
-                preview_evidence.record(
-                    preview_evidence.DOOR_URL, file_path, viewer_url=viewer_url, expires_at=link.get("expires_at"),
-                )
-            viewer_url = viewer_url or (None if several else _live_link_on_record(file_path))
+        plate = plate_that_prints(file_path, plate_number)
+        if plate is not None:
+            target = plate_file(file_path, plate)
+        else:
+            target = preview_evidence.stage_file_for(file_path)[0] or file_path
+        if target is None:
+            refused_why = f"{name} holds no plate {plate}"
+        else:
+            link = stage_link_for(target, wait_s=_LINK_WAIT_S)
+            viewer_url = (link or {}).get("viewer_url") or _live_link_on_record(file_path, plate_number)
             if not viewer_url:
-                refused = last_refusal(target)
-                refused_why = refusal_sentence(refused)
-                if plate and refused:
-                    preview_evidence.record_url_refusal(file_path, refused)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+                refused_why = refusal_sentence(last_refusal(target))
     shown = Shown(images=images, viewer_url=viewer_url)
     if issue:
         doors = ((preview_evidence.DOOR_URL,) if viewer_url else ()) + (
-            (preview_evidence.DOOR_PNG, preview_evidence.DOOR_STAGE) if not several
-            # An earlier look at this archive may have been at another plate:
-            # only the pictures made just now are of the one that prints.
-            else (preview_evidence.DOOR_PNG,) if images and renderer in preview_evidence.STAGE_RENDERERS
-            else ()
+            preview_evidence.DOOR_PNG, preview_evidence.DOOR_STAGE,
         )
         for door in doors:
-            refusal, _verdict = preview_evidence.judge(file_path, door, host_renders=False, panel_proven=False)
+            refusal, _verdict = preview_evidence.judge(
+                file_path, door, host_renders=False, panel_proven=False, plate_number=plate_number,
+            )
             if refusal is not None:
                 continue
             from kiln.server import issue_preview_token
 
-            issued = issue_preview_token(file_path, door=door, ttl_seconds=_SHOWN_FOR_S)
+            issued = issue_preview_token(file_path, door=door, ttl_seconds=_SHOWN_FOR_S, plate_number=plate_number)
             if issued.get("success"):
                 shown.token, shown.door = issued["token"], door
                 break
@@ -357,6 +344,8 @@ def confirm_print_at_terminal(
     else:
         show_the_bed(printer_name, queued="queue" in tool)
     token = preview_token
+    named = (spools or {}).get("plate_number")
+    plate_number = named if isinstance(named, int) and named >= 1 else 1
     shown: Shown | None = None
     if token:
         # A token is a look only when this program holds it: a token another
@@ -365,7 +354,7 @@ def confirm_print_at_terminal(
 
         usable, reason, _held = get_preview_gate().validate_detail(
             token, os.path.abspath(file_path) if os.path.isfile(file_path) else file_path,
-            printer_id=None, consume=False,
+            printer_id=None, consume=False, plate_number=plate_number,
         )
         if usable:
             click.echo(f"The preview shown for {name} counts for this print.")
@@ -378,10 +367,8 @@ def confirm_print_at_terminal(
     if not token:
         from kiln.shown_color import Start
 
-        named = (spools or {}).get("plate_number")
         shown = show_at_terminal(
-            file_path, printer_name=printer_name, start=Start(tool, dict(spools or {})),
-            plate_number=named if isinstance(named, int) and named >= 1 else 1,
+            file_path, printer_name=printer_name, start=Start(tool, dict(spools or {})), plate_number=plate_number,
         )
         for line in shown.lines:
             if line:
@@ -428,7 +415,7 @@ def confirm_print_at_terminal(
     )
     from kiln.server import _preview_gate_error
 
-    block = _preview_gate_error(tool, file_path, token, printer_name=printer_name)
+    block = _preview_gate_error(tool, file_path, token, printer_name=printer_name, plate_number=plate_number)
     if block is not None:
         refusal = block.get("error") if isinstance(block.get("error"), dict) else {}
         logger.debug("terminal start refused after a yes: %s", refusal or block)

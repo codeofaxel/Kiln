@@ -990,7 +990,9 @@ def cli_gate(
 
     # Named as the printer handle is (_door_adapter), so the yes covers it.
     printer_name = configured_printer_name(printer_name) or printer_name
-    block = _preview_gate_error(tool, file_path, preview_token, printer_name=printer_name)
+    block = _preview_gate_error(
+        tool, file_path, preview_token, printer_name=printer_name, plate_number=(spools or {}).get("plate_number"),
+    )
     if block is None:
         return _standing_window_after_gate(json_mode)
     refusal = block.get("error") if isinstance(block.get("error"), dict) else {}
@@ -3105,10 +3107,12 @@ def _generate_print_comment_cli(
     print_error: int | None,
     pause: str | None = None,
     changing_tool: bool = False,
+    starting_up: bool = False,
 ) -> str:
     """Generate a health observation comment about the print; *pause* is the
-    sentence for a pause the printer's own code names, and *changing_tool*
-    whether the printer is changing tools."""
+    sentence for a pause or an ask the printer's own code names,
+    *changing_tool* whether the printer is changing tools, and *starting_up*
+    whether it states a step of its own start-up."""
     if pause:
         return pause
     if print_error and print_error > 0:
@@ -3124,17 +3128,15 @@ def _generate_print_comment_cli(
     elif (
         tool_actual is not None and tool_target is not None and tool_target > 0 and abs(tool_actual - tool_target) > 10
     ):
-        comments.append(
-            "Nozzle still heating up."
-            if tool_actual < tool_target
-            else "Nozzle temperature deviation detected."
-        )
+        if tool_actual < tool_target:
+            comments.append("Nozzle still heating up.")
+        elif not starting_up:
+            comments.append("Nozzle temperature deviation detected.")
     if bed_actual is not None and bed_target is not None and bed_target > 0 and abs(bed_actual - bed_target) > 10:
-        comments.append(
-            "Bed still heating up."
-            if bed_actual < bed_target
-            else "Bed temperature deviation detected."
-        )
+        if bed_actual < bed_target:
+            comments.append("Bed still heating up.")
+        elif not starting_up:
+            comments.append("Bed temperature deviation detected.")
 
     if completion is not None and completion >= 90:
         comments.append("Almost done!")
@@ -3200,9 +3202,12 @@ def report(
             speed_profile = sd.get("speed_profile")
             speed_magnitude = sd.get("speed_magnitude")
             print_error = sd.get("print_error", 0)
+            from kiln.printers.bambu_tool_slots import load_ask_said
+            from kiln.printers.progress_motion import in_own_start_up
+
             pause_said = (
                 " ".join(t for t in (sd.get("fault_note"), sd.get("fault_remedy")) if t)
-                if sd.get("pause_kind") else None
+                if sd.get("pause_kind") else load_ask_said(print_error)
             )
 
             # Snapshot
@@ -3243,6 +3248,7 @@ def report(
                 print_error=print_error,
                 pause=pause_said,
                 changing_tool=bool(sd.get("changing_tool")),
+                starting_up=in_own_start_up(sd, jd),
             )
 
             if json_mode:

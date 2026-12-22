@@ -395,3 +395,74 @@ def test_an_h2c_that_reports_no_filament_unit_starts_as_it_did_before():
     _push(adapter, status)
     result = adapter._start_print_impl(path.name, local_file_path=str(path))
     assert result.success and len(starts(adapter)) == 1, result.message
+
+
+def _dialog_shop(tmp_path, monkeypatch, path):
+    """The registered start tool with the person's dialog answering yes."""
+    from kiln import resume_provenance, server
+    from kiln.print_consent import CHOICE_THIS_PRINT, DialogAnswer
+    from kiln.printers.base import PrinterFile
+    from tests._approval_bench import PRINTER, open_shop
+
+    adapter = _adapter({})
+    _push(adapter, report())
+    shop = open_shop(monkeypatch, tmp_path, **{PRINTER: adapter})
+    adapter._internal_jobs[path.name] = (path.stat().st_size, time.time())
+    resume_provenance.note_sent(adapter, path.name, resume_provenance.file_sha256(path), path=str(path))
+    monkeypatch.setattr(
+        adapter, "list_files", lambda: [PrinterFile(name=path.name, path=path.name, size_bytes=path.stat().st_size)],
+    )
+    monkeypatch.setattr(server, "host_can_ask_the_user", lambda *_: True)
+    monkeypatch.setattr("kiln.screen_code.host_dialog_hook", lambda *_: None)
+    asked: list[str] = []
+
+    async def person(_ctx, message, **_kwargs):
+        asked.append(message)
+        return DialogAnswer("accept", "", choice=CHOICE_THIS_PRINT)
+
+    monkeypatch.setattr(server, "ask_user_to_confirm", person)
+    return shop, adapter, asked, PRINTER
+
+
+def test_the_second_plate_is_approved_and_sent_as_the_second(tmp_path, monkeypatch):
+    import zipfile
+
+    from kiln.preview_gate import get_preview_gate
+    from tests._approval_bench import reset
+    from tests._tool_slot_prints import gcode
+
+    path = plate(tmp_path / "two-plates.gcode.3mf", [RED, BLACK])
+    with zipfile.ZipFile(path, "a") as zf:
+        zf.writestr("Metadata/plate_2.gcode", gcode([RED, BLACK], used=[1, 0]))
+        zf.writestr("Metadata/plate_2.json", json.dumps({
+            "filament_colors": [f"#{BLACK}", f"#{RED}"], "filament_ids": [1, 0], "version": 2,
+        }))
+    shop, adapter, asked, printer = _dialog_shop(tmp_path, monkeypatch, path)
+    try:
+        token = get_preview_gate().issue(str(path), door="stage", plate_number=2).token
+        result = shop.call(
+            "start_print", file_name=path.name, printer_name=printer, preview_token=token, plate_number=2,
+        )
+        [question] = asked
+        assert "Plate: 2" in question
+        assert result["success"] is True, result
+        [sent] = starts(adapter)
+        assert sent["param"] == "Metadata/plate_2.gcode"
+    finally:
+        reset()
+
+
+def test_a_token_that_names_no_file_bytes_is_refused_at_the_gate(tmp_path, monkeypatch):
+    from kiln.preview_gate import get_preview_gate
+    from tests._approval_bench import reset
+
+    path = plate(tmp_path / "red-black.gcode.3mf", [RED, BLACK])
+    shop, adapter, asked, printer = _dialog_shop(tmp_path, monkeypatch, path)
+    try:
+        token = get_preview_gate().issue(path.name, door="stage").token
+        result = shop.call("start_print", file_name=path.name, printer_name=printer, preview_token=token)
+        assert result["success"] is False, result
+        assert result["error"]["code"] == "PREVIEW_TOKEN_INVALID", result
+        assert starts(adapter) == []
+    finally:
+        reset()
