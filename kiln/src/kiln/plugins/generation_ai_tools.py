@@ -27,22 +27,6 @@ from kiln.tool_results import unwrap_tool_result
 _logger = logging.getLogger(__name__)
 
 
-
-def _load_template_record(template_id: str) -> dict[str, Any] | None:
-    """One template's record from ``data/design_templates.json``, or ``None``."""
-    import json
-
-    from kiln import server as _srv
-
-    path = os.path.join(os.path.dirname(_srv.__file__), "data", "design_templates.json")
-    try:
-        with open(path, encoding="utf-8") as fh:
-            record = json.load(fh).get(template_id)
-    except (OSError, ValueError):
-        return None
-    return record if isinstance(record, dict) and not template_id.startswith("_") else None
-
-
 def _keyless_make_line() -> str:
     """The keyless make, in the one wording every map uses
     (``kiln.front_door.KEYLESS_MAKE_LINE``)."""
@@ -86,7 +70,7 @@ class _GenerationAIToolsPlugin:
         - download_generated_model
         - await_generation
         - generate_and_print
-        - smart_generate_from_template
+        - smart_generate_from_template (an old name)
         - generate_template_variations
     """
 
@@ -1289,127 +1273,22 @@ class _GenerationAIToolsPlugin:
             printer_id: str | None = None,
             goal_id: str = "",
         ) -> dict:
-            """Generate from template + structural analysis + print settings (recommended for functional parts).
+            """Deprecated: call ``generate_from_template(check_strength=True)``, which takes these values.
 
-            Higher-level than ``generate_from_template`` — adds structural risk analysis
-            and auto-reinforcement. This is the **one-step design-to-print-ready** pipeline:
-
-            1. Generates STL from a parametric template (like ``generate_from_template``)
-            2. Runs structural risk analysis (thin necks, cantilevers, sharp corners)
-            3. Optionally auto-applies reinforcements (fillets, wall thickening, etc.)
-            4. Infers optimal slicer settings tuned to the design's structural profile
-            5. Returns the STL path + recommended settings ready for slicing
-
-            The agent can take the output and directly call ``reslice_with_overrides``
-            or ``run_reslice_and_print`` with the recommended settings.
-
-            :param goal_id: The saved goal's id from ``design_session``, so this make
-                is recorded against the goal and checked against it. Empty when
-                there is no goal.
             :param template_id: Template ID from ``list_design_templates``.
             :param parameters: Parameter overrides (e.g., ``{"phone_width": 80}``).
-            :param material: Filament type for settings inference and for the
-                reinforcements (PLA, PETG, ABS, etc.).  Left empty, the filament
-                the goal's part was last saved as is used, else PLA.
+            :param material: Filament the check, the settings and the
+                reinforcements are for.
             :param auto_reinforce: If True, auto-apply structural reinforcements.
-            :param printer_id: The printer the part is for, so the reinforcements
-                are sized for its nozzle and layer height.
-            :returns: Dict with STL path, structural grade, reinforcements, and print settings.
+            :param printer_id: The printer the part is for.
+            :param goal_id: The saved goal's id from ``design_session``.
             """
             if err := _srv._check_auth("generate"):
                 return err
-            # Which filament: the one named, else what the goal's part was
-            # last saved as, else PLA.
-            from kiln import recorded_version as _recorded
-
-            made_of = _recorded.settle_material(material, _recorded.of_goal(goal_id), fallback="PLA")
-            material = made_of.material
-            try:
-                # Step 1: Generate from template.  With a preview attached
-                # that tool answers [Image, payload]; the payload is read here.
-                from kiln.parametric import fill_template_settings
-
-                tpl_record = _load_template_record(template_id)
-                if tpl_record is not None and printer_id:
-                    parameters, _ = fill_template_settings(tpl_record, parameters or {}, printer_id=printer_id)
-                gen_result = unwrap_tool_result(_srv.generate_from_template(template_id, parameters))
-                if not gen_result.get("success"):
-                    return gen_result  # Pass through error
-
-                stl_path = gen_result.get("result", {}).get("local_path", "")
-                if not stl_path:
-                    return _srv._error_dict("Template generated but no STL path returned")
-
-                # Step 2: Structural analysis
-                from kiln.design_reasoning import generate_improvement_plan, structural_risk_counts
-                from kiln.design_reasoning import infer_print_settings as _infer_settings
-
-                plan = generate_improvement_plan(stl_path, material=material or "", printer=printer_id or "")
-
-                # Step 3: Optional auto-reinforcement
-                reinforcement_result = None
-                if auto_reinforce and plan.reinforcements:
-                    from kiln.design_reasoning import apply_reinforcements
-
-                    reinf = apply_reinforcements(stl_path, printer_id=printer_id, material=material)
-                    stl_path = reinf.output_path
-                    reinforcement_result = reinf.to_dict()
-
-                # Step 4: Infer slicer settings
-                settings = _infer_settings(stl_path, material=material)
-
-                response = {
-                    **({_recorded.REPLY_KEY: made_of.block()} if made_of.sentence else {}),
-                    "success": True,
-                    "template": template_id,
-                    "parameters_used": gen_result.get("parameters_used", {}),
-                    "stl_path": stl_path,
-                    "dimensions": gen_result.get("dimensions"),
-                    "structural_analysis": {
-                        "score": plan.overall_structural_score,
-                        "grade": plan.structural_grade,
-                        "risk_count": len(plan.risks),
-                        "critical_count": plan.critical_count,
-                        "warning_count": plan.warning_count,
-                        "summary": plan.summary,
-                    },
-                    "reinforcement": reinforcement_result,
-                    "recommended_print_settings": settings.to_dict(),
-                    # This tool builds a fresh envelope rather than
-                    # returning generate_from_template's, so anything
-                    # that tool attaches has to be carried across by
-                    # hand or it is silently dropped at this door.
-                    **(
-                        {"fastener_advice": gen_result["fastener_advice"]}
-                        if gen_result.get("fastener_advice")
-                        else {}
-                    ),
-                    **{key: gen_result[key] for key in ("notes", "nozzle") if gen_result.get(key)},
-                    # The grade stays in structural_analysis for comparing
-                    # versions; the next steps say what was found.
-                    "next_steps": (
-                        f"STL ready at {stl_path}. "
-                        + (plan.units_question + " " if plan.units_question
-                           else f"Structural check: {structural_risk_counts(plan.risks)}. ")
-                        + f"Recommended: {settings.perimeters} perimeters, "
-                        f"{settings.infill_percent}% {settings.infill_pattern} infill, "
-                        f"{settings.layer_height_mm}mm layers"
-                        + (", supports enabled" if settings.support_enabled else "")
-                        + (", brim enabled" if settings.brim_enabled else "")
-                        + ". Use reslice_with_overrides() or run_reslice_and_print() "
-                        "with these settings."
-                    ),
-                }
-                from kiln.front_door import join_goal
-
-                join_goal(goal_id, response, stl_path)
-                try:
-                    from kiln_pro.plugins.git_render_tools import attach_inspect_bundle
-                    return attach_inspect_bundle(response, level="quick")
-                except ImportError:
-                    return response
-            except Exception as exc:
-                return _srv._error_dict(f"Kiln couldn't make the model from the template: {_plain_words.said(exc)}.")
+            return _srv.generate_from_template(
+                template_id, parameters, goal_id=goal_id, printer_id=printer_id or "", material=material,
+                check_strength=True, auto_reinforce=auto_reinforce,
+            )
 
         # ------------------------------------------------------------------
         # generate_template_variations

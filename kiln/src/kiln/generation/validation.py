@@ -2762,113 +2762,6 @@ def rescale_stl(
 
 
 # ---------------------------------------------------------------------------
-# Print orientation optimization
-# ---------------------------------------------------------------------------
-
-
-def optimize_orientation(
-    file_path: str,
-    *,
-    output_path: str | None = None,
-    candidates: int | None = None,
-    material: str = "pla",
-    printer_id: str | None = None,
-) -> dict[str, Any]:
-    """Turn a mesh the way up Kiln picks for it and set it on the plate.
-
-    The way up is :func:`kiln.auto_orient.find_optimal_orientation`'s, the one
-    pick every orientation door gives (``auto_orient_model``, the
-    original-design path, and Kiln Pro's order of the poses when the
-    caller's plan includes it), so two doors never turn one part two ways.
-    The turned part is written with its lowest point on the plate (z = 0).
-
-    Only operates on STL files (binary read/write).
-
-    Args:
-        file_path: Path to the STL file.
-        output_path: Where to write the re-oriented STL.  Defaults to
-            overwriting the input.
-        candidates: How many poses to weigh, counted as
-            :func:`kiln.auto_orient.find_optimal_orientation` counts them;
-            left unset, its own number.
-        material: Material the printability verdict is judged for (default
-            ``"pla"``, the same default as :func:`kiln.printability.analyze_printability`).
-        printer_id: Printer the printability verdict is judged for.
-
-    Returns:
-        Dict with the rotation, overhang stats, output path, and the
-        printability verdict of the chosen orientation --
-        :func:`kiln.printability.analyze_printability`'s own, for the same
-        material and printer, so the two can never disagree about one part --
-        and what the pick says about Kiln Pro's order
-        (:func:`kiln.auto_orient.ranking_fields`).
-    """
-    path = Path(file_path)
-    errors: list[str] = []
-    triangles, _vertices = _parse_stl(path, errors)
-    if errors:
-        raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}")
-    if not triangles:
-        raise UnreadableMeshError("STL contains no geometry.")
-
-    from kiln.auto_orient import apply_orientation, find_optimal_orientation, ranking_fields
-
-    picked = (
-        find_optimal_orientation(str(path)) if candidates is None
-        else find_optimal_orientation(str(path), candidates=candidates)
-    )
-    best = picked.best
-    out = apply_orientation(
-        str(path), best.rotation_x, best.rotation_y, best.rotation_z, output_path=output_path or str(path),
-    )
-
-    # Analyze the result
-    analysis = analyze_mesh(out)
-    # The verdict is the printability verdict, from the one engine that
-    # owns it; the rating it was read from stays in the process
-    # (kiln.printability.RATING_KEYS).
-    from kiln.printability import analyze_printability, verdict_block
-
-    report = analyze_printability(out, material=material, printer_id=printer_id)
-
-    return {
-        "path": out,
-        "rotation_x_deg": round(best.rotation_x, 1),
-        "rotation_y_deg": round(best.rotation_y, 1),
-        "overhang_percentage": analysis.overhang_percentage,
-        "max_overhang_angle": analysis.max_overhang_angle_deg,
-        **verdict_block(report),
-        "printability_material": material,
-        "dimensions_mm": analysis.dimensions_mm,
-        **ranking_fields(picked, "optimize_print_orientation"),
-    }
-
-
-def _rotate_triangles(
-    triangles: list[tuple[tuple[float, ...], ...]],
-    rx_deg: float,
-    ry_deg: float,
-) -> list[tuple[tuple[float, ...], ...]]:
-    """Rotate all triangles around X then Y axis (degrees)."""
-    rx = math.radians(rx_deg)
-    ry = math.radians(ry_deg)
-    cos_x, sin_x = math.cos(rx), math.sin(rx)
-    cos_y, sin_y = math.cos(ry), math.sin(ry)
-
-    def rot(v: tuple[float, ...]) -> tuple[float, ...]:
-        x, y, z = v[0], v[1], v[2]
-        # Rotate around X
-        y2 = y * cos_x - z * sin_x
-        z2 = y * sin_x + z * cos_x
-        # Rotate around Y
-        x3 = x * cos_y + z2 * sin_y
-        z3 = -x * sin_y + z2 * cos_y
-        return (x3, y2, z3)
-
-    return [tuple(rot(v) for v in tri) for tri in triangles]
-
-
-# ---------------------------------------------------------------------------
 # Support volume estimation
 # ---------------------------------------------------------------------------
 
@@ -4527,7 +4420,7 @@ def can_print_now(
         issues.append({
             "type": "needs_supports",
             "detail": f"Needs supports: {support_reason}",
-            "fix": "Use optimize_print_orientation() or enable supports in slicer",
+            "fix": "Use auto_orient_model(apply=True) or enable supports in slicer",
         })
 
     if analysis.degenerate_triangles > 0:

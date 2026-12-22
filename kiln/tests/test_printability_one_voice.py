@@ -1,7 +1,7 @@
 """One part, one printability verdict.
 
 The fixture is an enclosure whose reports must agree across tools:
-``analyze_printability`` and ``optimize_print_orientation`` give one score,
+``analyze_printability`` and ``auto_orient_model`` give one score,
 ``slice_and_estimate`` gives one brim verdict, the thin-wall check names
 every thin feature where it is, and each reported weight says which
 estimate it is.
@@ -173,38 +173,21 @@ def no_auth(monkeypatch):
 
 
 class TestOnePrintabilityVerdict:
-    def test_orientation_reports_the_verdict_analyze_printability_gives(self, enclosure, free_tier):
-        from kiln.generation.validation import optimize_orientation
-        from kiln.printability import analyze_printability, verdict
-
-        result = optimize_orientation(enclosure)
-        key, _ = verdict(analyze_printability(result["path"]))
-
-        assert (result["rotation_x_deg"], result["rotation_y_deg"]) == (0.0, 0.0)
-        assert result["printability_verdict"] == key
-
-    def test_the_material_the_verdict_was_judged_for_is_the_callers(self, enclosure, free_tier):
-        from kiln.generation.validation import optimize_orientation
-        from kiln.printability import analyze_printability, verdict
-
-        result = optimize_orientation(enclosure, material="abs")
-        key, _ = verdict(analyze_printability(result["path"], material="abs"))
-
-        assert result["printability_material"] == "abs"
-        assert result["printability_verdict"] == key
-
-    def test_the_tool_doors_agree(self, enclosure, free_tier, no_auth):
-        from kiln.plugins.design_reasoning_tools import _DesignReasoningToolsPlugin
+    @pytest.mark.parametrize("material", ["", "abs", "petg"])
+    def test_the_part_a_door_turned_gets_the_verdict_the_check_gives(self, enclosure, free_tier, no_auth, material, tmp_path):
         from kiln.plugins.printability_tools import _PrintabilityToolsPlugin
 
-        orient = _register(_DesignReasoningToolsPlugin)["optimize_print_orientation"]
-        analyze = _register(_PrintabilityToolsPlugin)["analyze_printability"]
+        doors = _register(_PrintabilityToolsPlugin)
+        turned = doors["auto_orient_model"](
+            file_path=enclosure, apply=True, output_path=str(tmp_path / "turned.stl"), material=material,
+        )
+        graded = doors["analyze_printability"](file_path=turned["output_path"], material=material)
 
-        oriented = orient(file_path=enclosure, material="petg")
-        graded = analyze(file_path=oriented["path"], material="petg")
-
-        assert oriented["success"] and graded["success"], (oriented, graded)
-        assert oriented["printability_verdict"] == graded["verdict"]
+        assert turned["success"] and graded["success"], (turned, graded)
+        assert turned["printability_verdict"] == graded["verdict"]
+        assert turned["printability_verdict_text"] == graded["message"]
+        assert turned["printability_material"] == material
+        assert turned.get("no_plastic_named") == graded.get("no_plastic_named")
 
     def test_the_scorecard_printability_factor_is_the_printability_verdict(self, enclosure, free_tier):
         from kiln.generation.validation import design_scorecard

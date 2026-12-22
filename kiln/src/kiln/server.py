@@ -21694,12 +21694,63 @@ def _fastener_advice_free(names: list[str]) -> dict[str, Any] | None:
     return advice_for_template_parameters(names)
 
 
+def _say_file_check_and_size(result: dict[str, Any]) -> None:
+    """Put the file check and the size of ``result["stl_path"]`` on *result*."""
+    val = validate_mesh(result["stl_path"])
+    result["validation"] = val.to_dict()
+    if val.bounding_box:
+        w, d, h = (val.bounding_box.get(f"{axis}_max", 0) - val.bounding_box.get(f"{axis}_min", 0) for axis in "xyz")
+        result["dimensions"] = {
+            "width_mm": round(w, 2),
+            "depth_mm": round(d, 2),
+            "height_mm": round(h, 2),
+            "summary": f"{w:.1f} x {d:.1f} x {h:.1f} mm",
+        }
+
+
+def _say_strength(result: dict[str, Any], *, material: str, goal_id: str, printer_id: str, reinforce: bool) -> None:
+    """Put what the strength check of ``result["stl_path"]`` found on *result*.
+
+    With *reinforce*, ``message`` says what was done to the part, or that it
+    is as it was, and a part that was changed is the one handed on:
+    ``stl_path``, the file check and the size are its own, and ``message``
+    names both sizes when they differ.  A check that did not finish is said,
+    and the part stands as it was made.
+    """
+    from kiln import recorded_version
+    from kiln.design_reasoning import strength_fields
+
+    # The filament: the one named, else what the goal's part was last saved
+    # as, else PLA.
+    made_of = recorded_version.settle_material(material, recorded_version.of_goal(goal_id), fallback="PLA")
+    recorded_version.say(result, made_of)
+    made, asked = result["stl_path"], result.get("dimensions")
+    try:
+        result.update(strength_fields(made, material=made_of.material, printer_id=printer_id, reinforce=reinforce))
+    except Exception as exc:  # noqa: BLE001 -- the part is made whatever the check does
+        logger.exception("The strength check of a template part did not finish")
+        result["structural_analysis"] = {
+            "summary": f"Not checked for strength: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc),
+        }
+        return
+    if result["reinforcement"]:
+        result["message"] += f" {result['reinforcement']['summary']}"
+    if result["stl_path"] != made:
+        _say_file_check_and_size(result)
+        now = result.get("dimensions")
+        if asked and now and now != asked:
+            result["message"] += f" Reinforcing changed its size from {asked['summary']} to {now['summary']}."
+
+
 @mcp.tool(annotations=creates("Generate from template"))
 def generate_from_template(
     template_id: str,
     parameters: dict | None = None,
     goal_id: str = "",
     printer_id: str = "",
+    material: str = "",
+    check_strength: bool = False,
+    auto_reinforce: bool = False,
 ) -> dict:
     """Build a printable STL from a parametric part, to the user's dimensions.
 
@@ -21722,8 +21773,11 @@ def generate_from_template(
     living hinges, press fits) are guidance for OpenSCAD you write
     yourself — this tool rejects them.
 
-    For AI-assisted parameter inference plus structural analysis, use
-    ``smart_generate_from_template``.
+    For a part that has to hold something, pass ``check_strength=True``: the
+    reply adds ``structural_analysis`` (thin necks, cantilevers, sharp inside
+    corners; the shape only, no load is checked) and
+    ``recommended_print_settings`` for ``material``, ready for
+    ``reslice_with_overrides`` or ``run_reslice_and_print``.
 
     When the kiln-pro package is installed (Pro+ tier), the result MAY
     carry an ``intent`` block describing the geometric assertions the
@@ -21751,6 +21805,15 @@ def generate_from_template(
         printer_id: The printer the part is for.  Its nozzle sets the
             template's nozzle size when ``parameters`` leaves it out; leave
             empty for the only printer Kiln knows of, else a stated default.
+        material: The filament the strength check, the print settings and
+            the reinforcing are for.  Left empty, the filament the goal's
+            part was last saved as, else PLA, said in ``material_used``.
+        check_strength: Also check the part's shape for weak spots and
+            suggest print settings.
+        auto_reinforce: Check it, and strengthen the weak spots Kiln can.
+            This can make the part larger than the sizes asked for: only
+            when the person wants that.  ``reinforcement`` lists what was
+            done and ``message`` says the new size.
     """
     if err := _check_auth("generate"):
         return err
@@ -21852,20 +21915,9 @@ def generate_from_template(
                 pass  # telemetry never breaks a generation
 
             dl = gen.download_result(job.id)
-            val = validate_mesh(dl.local_path)
             result_dict["result"] = dl.to_dict()
-            result_dict["validation"] = val.to_dict()
-            if val.bounding_box:
-                bb = val.bounding_box
-                w = bb.get("x_max", 0) - bb.get("x_min", 0)
-                d = bb.get("y_max", 0) - bb.get("y_min", 0)
-                h = bb.get("z_max", 0) - bb.get("z_min", 0)
-                result_dict["dimensions"] = {
-                    "width_mm": round(w, 2),
-                    "depth_mm": round(d, 2),
-                    "height_mm": round(h, 2),
-                    "summary": f"{w:.1f} x {d:.1f} x {h:.1f} mm",
-                }
+            result_dict["stl_path"] = dl.local_path
+            _say_file_check_and_size(result_dict)
 
             # Optional kiln-pro emission: when the kiln-pro package is
             # installed, derive a DeclaredIntent from the template
@@ -21938,13 +21990,17 @@ def generate_from_template(
             from kiln.fusion_check import attach_fusion_report
 
             attach_fusion_report(result_dict, dl.local_path, refuse_floating=True)
+            if check_strength or auto_reinforce:
+                _say_strength(
+                    result_dict, material=material, goal_id=goal_id, printer_id=printer_id, reinforce=auto_reinforce,
+                )
             from kiln.front_door import join_goal
 
-            join_goal(goal_id, result_dict, dl.local_path)
+            join_goal(goal_id, result_dict, result_dict["stl_path"])
             try:
                 from kiln_pro.plugins.git_render_tools import attach_inspect_bundle
                 return attach_inspect_bundle(
-                    result_dict, source_path=dl.local_path, level="quick",
+                    result_dict, source_path=result_dict["stl_path"], level="quick",
                 )
             except ImportError:
                 return result_dict
@@ -21955,9 +22011,6 @@ def generate_from_template(
     except Exception as exc:
         logger.exception("Unexpected error in generate_from_template")
         return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
-
-
-# smart_generate_from_template — moved to plugins/generation_ai_tools.py
 
 
 @mcp.tool(annotations=read_only("List plate objects"))
@@ -22428,7 +22481,6 @@ def validate_openscad_code(scad_code: str = "", code: str = "") -> dict:
 # estimate_print_time — moved to plugins/estimate_tools.py
 
 # iterate_design — moved to plugins/design_reasoning_tools.py
-# optimize_print_orientation — moved to plugins/design_reasoning_tools.py
 # estimate_support_material — moved to plugins/design_reasoning_tools.py
 # generate_template_variations — moved to plugins/generation_ai_tools.py
 # design_advisor — moved to plugins/design_reasoning_tools.py

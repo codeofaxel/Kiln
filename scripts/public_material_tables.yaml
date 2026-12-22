@@ -29,7 +29,7 @@ keep:
     door: decorate_surface, carving a word, a mark or a picture into a flat face when no depth is named
     why: with no server a carve that names no depth must still cut one that shows; a plain starting depth per plastic, which any depth the caller names replaces
   'design_reasoning.py::_MATERIAL_DEFAULTS':
-    door: infer_print_settings, and smart_generate_from_template's suggested settings for the part it built
+    door: infer_print_settings, and the settings generate_from_template suggests for the part it built when asked to check it for strength
     why: with no server they must still start from a wall count, an infill and a layer height for the plastic; plain starting settings, which the part's own risks then raise
   'data/design_knowledge/materials.json::(top)':
     door: every slice and pre-print check, the food-contact refusal, and get_material_properties when Kiln's servers cannot be reached or the install is signed out

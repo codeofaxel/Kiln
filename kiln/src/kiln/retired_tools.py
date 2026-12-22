@@ -110,7 +110,10 @@ RETIRED_NOTES: dict[str, str] = {
 
 #: Old name still registered -> (the call that replaces it, the release that
 #: removes it, as "X.Y.Z").
-DEPRECATED: dict[str, tuple[str, str]] = {}
+DEPRECATED: dict[str, tuple[str, str]] = {
+    "optimize_print_orientation": ("auto_orient_model(apply=True)", "1.7.0"),
+    "smart_generate_from_template": ("generate_from_template(check_strength=True)", "1.7.0"),
+}
 
 
 def retired_message(name: str) -> str | None:

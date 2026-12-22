@@ -1434,8 +1434,8 @@ def _generate_reinforcements(
                     description=(
                         "Re-orient the part so that load-bearing surfaces are parallel "
                         "to the print layers, not perpendicular. FDM parts are "
-                        "weaker across layers than along them. Use optimize_print_orientation() "
-                        "for structural strength, not just overhang minimization."
+                        "weaker across layers than along them. rotate_model() turns the part; "
+                        "auto_orient_model() picks the way up that prints best, not the strongest."
                     ),
                     estimated_strength_gain="Puts the load along the layers, not across them",
                     addresses_risk="weak_layer_adhesion",
@@ -2900,6 +2900,53 @@ def infer_print_settings(
         special_notes=notes,
         confidence=confidence,
     )
+
+
+def strength_fields(
+    stl_path: str, *, material: str, printer_id: str = "", reinforce: bool = False,
+) -> dict[str, Any]:
+    """What a door that makes a part adds to its reply about its strength.
+
+    ``stl_path`` is the part to hand on: *stl_path* itself, or the reinforced
+    copy when *reinforce* is set and at least one reinforcement was applied.
+    Everything else is about that part: ``structural_analysis``,
+    ``recommended_print_settings`` for *material*, ``reinforcement`` (``None``
+    when none was asked for or none was needed) and ``next_steps``, the same
+    in words.
+    """
+    plan = generate_improvement_plan(stl_path, material=material, printer=printer_id)
+    strengthened = None
+    if reinforce and plan.reinforcements:
+        strengthened = apply_reinforcements(stl_path, printer_id=printer_id or None, material=material)
+        if strengthened.applied:
+            stl_path = strengthened.output_path
+            plan = generate_improvement_plan(stl_path, material=material, printer=printer_id)
+    settings = infer_print_settings(stl_path, material=material)
+    found = plan.units_question or f"Structural check: {structural_risk_counts(plan.risks)}. {SHAPE_ONLY_NOTE}"
+    return {
+        "stl_path": stl_path,
+        "structural_analysis": {
+            "score": plan.overall_structural_score,
+            "grade": plan.structural_grade,
+            "risk_count": len(plan.risks),
+            "critical_count": plan.critical_count,
+            "warning_count": plan.warning_count,
+            "summary": plan.summary,
+        },
+        "reinforcement": strengthened.to_dict() if strengthened is not None else None,
+        "recommended_print_settings": settings.to_dict(),
+        # The grade stays in structural_analysis for comparing versions; the
+        # next steps say what was found.
+        "next_steps": (
+            f"STL ready at {stl_path}. {found} "
+            f"Recommended: {settings.perimeters} perimeters, "
+            f"{settings.infill_percent}% {settings.infill_pattern} infill, "
+            f"{settings.layer_height_mm}mm layers"
+            + (", supports enabled" if settings.support_enabled else "")
+            + (", brim enabled" if settings.brim_enabled else "")
+            + ". Use reslice_with_overrides() or run_reslice_and_print() with these settings."
+        ),
+    }
 
 
 # Material-specific slicer defaults

@@ -1157,8 +1157,8 @@ def record_template_use(template_id: str) -> None:
     a PART.  Not counted: ``optimize_template_params`` (a parameter sweep)
     and ``design_to_gcode_pipeline``.
 
-    ``smart_generate_from_template`` needs no entry of its own: it calls
-    ``generate_from_template``, so it lands here through that.
+    ``smart_generate_from_template``, an old name, lands here through
+    ``generate_from_template``.
 
     Silent by contract — telemetry never breaks a tool call.
     """

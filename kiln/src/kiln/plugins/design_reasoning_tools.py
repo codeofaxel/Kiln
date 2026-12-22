@@ -76,7 +76,6 @@ class _DesignReasoningToolsPlugin:
         - optimize_template_params
         - solve_template_constraints
         - iterate_design
-        - optimize_print_orientation
         - check_print_readiness
         - estimate_support_material
     """
@@ -671,7 +670,7 @@ class _DesignReasoningToolsPlugin:
                     "2. validate_openscad_code(code) \u2014 check for errors",
                     "3. compile_scad(scad_code) \u2014 compile",
                     "4. analyze_mesh_geometry(file) \u2014 verify printability",
-                    "5. optimize_print_orientation(file) \u2014 if needed",
+                    "5. auto_orient_model(file, apply=True) \u2014 if needed",
                     "6. estimate_print_time(file) \u2014 check time/filament",
                     "7. Upload and print",
                 ]
@@ -682,7 +681,7 @@ class _DesignReasoningToolsPlugin:
                     "3. download_generated_model(job_id) \u2014 auto-converts to STL",
                     "4. analyze_mesh_geometry(file) \u2014 verify printability",
                     "5. repair_mesh(file) \u2014 fix common issues",
-                    "6. optimize_print_orientation(file) \u2014 minimize supports",
+                    "6. auto_orient_model(file, apply=True) \u2014 minimize supports",
                     "7. estimate_print_time(file) \u2014 check time/filament",
                     "8. Upload and print",
                 ]
@@ -1209,66 +1208,6 @@ class _DesignReasoningToolsPlugin:
                 )
             except ImportError:
                 return response
-
-        # ------------------------------------------------------------------
-        # optimize_print_orientation
-        # ------------------------------------------------------------------
-
-        @mcp.tool(annotations=destructive("Optimize print orientation"))
-        def optimize_print_orientation(
-            file_path: str,
-            output_path: str = "",
-            material: str = "",
-            printer_id: str = "",
-        ) -> dict:
-            """Auto-rotate a mesh to minimize overhangs and maximize bed contact.
-
-            Tests multiple candidate orientations and picks the one with the
-            fewest overhangs and the most bed contact.  Re-orients the mesh
-            and places it flat on the build plate (z_min = 0).
-
-            ``printability_verdict`` / ``printability_verdict_text`` are the
-            chosen orientation's verdict from ``analyze_printability`` itself,
-            judged for ``material`` and ``printer_id`` — pass the same ones
-            you gave ``analyze_printability`` and the two match.
-
-            :param file_path: Path to the STL file.
-            :param output_path: Output path.  Defaults to overwriting the input.
-            :param material: Material the verdict is judged for.  Left empty,
-                no plastic is assumed: the verdict is checked with general figures, no
-                one plastic's, and ``no_plastic_named`` says so.
-            :param printer_id: Optional printer the verdict is judged for.
-            :returns: Dict with rotation angles, overhang stats, the
-                printability verdict, and new dimensions.
-            """
-            if err := _srv._check_auth("generate"):
-                return err
-            try:
-                from kiln.generation.validation import optimize_orientation
-                from kiln.named_plastic import judged_for_any_plastic, say_when_unnamed
-
-                with judged_for_any_plastic(material) as plastic:
-                    result = optimize_orientation(
-                        file_path,
-                        output_path=output_path or None,
-                        material=plastic,
-                        printer_id=printer_id or None,
-                    )
-                response = say_when_unnamed(material, {"success": True, **result})
-                try:
-                    from kiln_pro.plugins.git_render_tools import (
-                        attach_inspect_bundle,
-                    )
-
-                    return attach_inspect_bundle(
-                        response, level="quick", source_path=response.get("path"),
-                    )
-                except ImportError:
-                    return response
-            except Exception as exc:
-                return _srv._error_dict(
-                    f"Kiln couldn't find the best orientation: {_plain_words.said(exc)}.", code="ORIENT_ERROR"
-                )
 
         # ------------------------------------------------------------------
         # check_print_readiness
