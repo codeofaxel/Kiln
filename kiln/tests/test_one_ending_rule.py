@@ -78,6 +78,10 @@ def queued(tmp_path, monkeypatch):
 
     terms.record_acceptance(method="test")
     monkeypatch.setattr(ks, "_check_auth", lambda *a, **k: None)
+    # A queue, and a scheduler reading it, of this test's own: neither the job
+    # nor its ending is left for the next test to find.
+    monkeypatch.setattr(ks, "_queue", None)
+    monkeypatch.setattr(ks, "_scheduler", None)
     queue, registry, sched = ks._get_queue(), ks._get_registry(), ks._get_scheduler()
     a = _adapter("octo_ending")
     registry.register("octo_ending", a)
