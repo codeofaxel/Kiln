@@ -1825,7 +1825,10 @@ def multicolor_flatten_note(
         elif made_with == _CLI_BAMBU:
             # Already sliced by a slicer that keeps every color: another
             # would not help.
-            fix = ""
+            fix = (
+                "To print it in its colors, open it in the slicer app that made this slice, choose a filament for "
+                "each color there, save it as a project and slice that project."
+            )
         elif chosen:
             fix = (
                 "Slice again without naming a slicer and Kiln uses OrcaSlicer or Bambu Studio when one "
@@ -1909,11 +1912,6 @@ def carry_color_notes(result: SliceResult) -> None:
             note = {"v": 1, "in_file": int(flat.get("colors_in_file") or 0), "printed": max(printed, 1)}
             lines.append(COLORS_FLATTENED_LINE + json.dumps(note, separators=(",", ":")))
         if not lines:
-            return
-        from kiln.printers.bambu_3mf import print_package_path_for
-
-        if os.path.exists(print_package_path_for(path)):
-            # A print package holds this file byte for byte: it stays as made.
             return
         _write_head_lines(path, lines)
         from kiln.print_lineage import _note_on_record
@@ -4245,11 +4243,9 @@ def _slice_file(
             maker_slicer_notes.after_file_routines(
                 result, printer=_printer_id_of(profile), miss=without_file_routines, made_with=slicer,
             )
-        if instead is None and several is None:
+        if instead is None:
             # A slice made for one nozzle of several says its own colors
-            # (maker_slicer_notes.after_slice), and one made for several
-            # nozzles is the maker's slicer's, which keeps every filament;
-            # every other slice says here.
+            # (maker_slicer_notes.after_slice); every other slice says here.
             _say_colors_flattened(
                 result, input_abs, multicolor, slicer_profile, chosen=slicer_path is not None,
                 one_spool=feeds_one is True, made_with=slicer_cli_family(slicer),
@@ -4721,12 +4717,15 @@ def _slice_decided(
         result.supports = witnessed(supports, result.output_path)
         result.layer = layer_witnessed(layer, result.output_path)
         result.stage_mesh_path = drawn
+        # A sliced file that prints in one filament kept no colors and needs no changer.
+        counted = _counted_tools(result.output_path) if multicolor_switched or changer_needed else None
+        in_one = counted is not None and counted[1] == 1
         if multicolor_switched:
             result.message += (
                 f" (multicolor 3MF: auto-selected "
-                f"{os.path.basename(slicer.path)} to keep the colors)"
+                f"{os.path.basename(slicer.path)}{'' if in_one else ' to keep the colors'})"
             )
-        if changer_needed and result.multicolor_flattened is None:
+        if changer_needed and not in_one:
             result.message += (
                 f" This file prints in {changer_needed} filaments: it needs a printer that changes filament "
                 "itself. A printer that holds one spool cannot print it as sliced."
