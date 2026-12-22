@@ -44,6 +44,7 @@ from kiln.printers.base import (
     PrinterState,
     PrinterStatus,
     PrintResult,
+    StatedFilament,
     UploadResult,
     answered_with,
     camera_request,
@@ -1246,6 +1247,24 @@ class MoonrakerAdapter(PrinterAdapter):
             print_time_left_seconds=print_time_left_seconds,
             file_position=reported_bytes(vsd.get("file_position")) if isinstance(vsd, dict) else None,
             file_size=reported_bytes(vsd.get("file_size")) if isinstance(vsd, dict) else None,
+        )
+
+    def stated_filament(self, file_name: str | None) -> StatedFilament | None:
+        """The grams (per tool when Moonraker lists them), length and types
+        in its record of *file_name* in the ``gcodes`` folder."""
+        if not file_name:
+            return None
+        try:
+            payload = self._get_json("/server/files/metadata", params={"filename": file_name})
+        except PrinterError:
+            return None
+        found = _safe_get(payload, "result", default={})
+        if not isinstance(found, dict):
+            return None
+        return StatedFilament.of(
+            grams=found.get("filament_weights") or found.get("filament_weight_total"),
+            mm=found.get("filament_total"),
+            materials=found.get("filament_type"),
         )
 
     def list_files(self) -> list[PrinterFile]:

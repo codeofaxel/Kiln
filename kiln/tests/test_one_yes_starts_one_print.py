@@ -703,7 +703,7 @@ def test_every_door_a_person_is_asked_at_keeps_the_yes_a_refusal_did_not_use(sho
 
 
 class TestABambuSaysWhetherAStartLeft:
-    """The founder's printer: a start the link never carried says so, and
+    """A Bambu printer: a start the link never carried says so, and
     one the link carried does not."""
 
     @pytest.fixture

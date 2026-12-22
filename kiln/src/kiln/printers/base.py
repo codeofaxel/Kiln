@@ -1115,6 +1115,16 @@ class PrinterState:
         )
 
 
+#: The path a printer reads a plate by inside a package: it names no print.
+_PLATE_PATH = re.compile(r"(?:.*/)?metadata/plate_\d+\.gcode", re.I)
+
+
+def is_plate_path(name: Any) -> bool:
+    """Whether *name* is where a printer reads a plate inside a package, not
+    the name of a print."""
+    return isinstance(name, str) and _PLATE_PATH.fullmatch(name.strip()) is not None
+
+
 @dataclass
 class JobProgress:
     """Progress information for the currently active (or most recent) job."""
@@ -1135,6 +1145,15 @@ class JobProgress:
     # whose printer reports them (read by kiln.print_progress; not in to_dict).
     file_position: int | None = None
     file_size: int | None = None
+    # The job's own name, for an adapter whose printer reports the plate it
+    # reads as ``file_name`` (read by :attr:`print_names`; not in to_dict).
+    also_named: str | None = None
+
+    @property
+    def print_names(self) -> tuple[str, ...]:
+        """Every name the printer gives this print, the job's own first."""
+        given = (self.also_named, self.file_name)
+        return tuple(dict.fromkeys(n for n in given if isinstance(n, str) and n.strip() and not is_plate_path(n)))
 
     @property
     def is_active(self) -> bool:
@@ -1160,6 +1179,7 @@ class JobProgress:
         data.pop("active", None)
         data.pop("file_position", None)
         data.pop("file_size", None)
+        data.pop("also_named", None)
         if self.file_name and not self.is_active:
             data["active"] = False
             data.pop("print_time_left_seconds", None)
@@ -1473,6 +1493,46 @@ class PrinterFile:
             if data.get(key) is None:
                 data.pop(key, None)
         return data
+
+
+#: The most a printer's own filament-type field is read for: characters, and
+#: filaments.  A type is one short word of letters, digits and ``-+._ ``.
+_STATED_TEXT = 512
+_STATED_MATERIALS = 16
+_STATED_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .+_\-]{0,23}")
+
+
+@dataclass(frozen=True)
+class StatedFilament:
+    """What a printer states its print file takes, one figure per extruder:
+    ``grams`` when it states a weight, else ``mm`` of filament, and the
+    filament types when it names them."""
+
+    grams: tuple[float, ...] = ()
+    mm: tuple[float, ...] = ()
+    materials: tuple[str, ...] = ()
+
+    @classmethod
+    def of(cls, *, grams: Any = None, mm: Any = None, materials: Any = None) -> StatedFilament | None:
+        """From a printer's own values (a number, or a list of them), or
+        ``None`` when they state neither a weight nor a length."""
+        weights, lengths = _positive_figures(grams), _positive_figures(mm)
+        if not weights and not lengths:
+            return None
+        words = materials if isinstance(materials, (list, tuple)) else str(materials or "")[:_STATED_TEXT].split(";")
+        kept = tuple(w.strip() for w in map(str, words[:_STATED_MATERIALS]) if _STATED_WORD.fullmatch(w.strip()))
+        return cls(grams=weights, mm=lengths, materials=kept if len(kept) == len(words) else ())
+
+
+def _positive_figures(value: Any) -> tuple[float, ...]:
+    """The numbers in *value*, a number or a list of them, or ``()`` when
+    any is not a finite number of zero or more, or none is above zero."""
+    listed = value if isinstance(value, (list, tuple)) else (value,)
+    figures = tuple(
+        float(v) for v in listed
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+    )
+    return figures if len(figures) == len(listed) and any(figures) else ()
 
 
 @dataclass(frozen=True)
@@ -4256,13 +4316,14 @@ class PrinterAdapter(ABC):
         return None, why
 
     def _record_plate_clear(self, options: dict[str, Any]) -> None:
-        """Write down a person's ``plate_clear=True`` -- for home and park alike."""
+        """Write down a ``plate_clear=True`` as who gave it -- for home and park alike
+        (:func:`kiln.plate_state.say_clear`)."""
         if options.get("plate_clear") is not True or options.get("plan_only"):
             return
         try:
-            from kiln.plate_state import mark_clear
+            from kiln.plate_state import say_clear
 
-            mark_clear(self, "human")
+            say_clear(self, note="an assistant's flag on a home or park")
         except Exception:  # noqa: BLE001 -- the record never blocks the motion
             logger.debug("plate_clear could not be recorded", exc_info=True)
         self._refuse_over_the_persons_no(options)
@@ -4529,7 +4590,7 @@ class PrinterAdapter(ABC):
                 detour, refused = self._detour_around_part(state, station=None, action="park", clearance_mm=None)
                 if detour is not None:
                     return motion, detour
-                say_so = f"`{kiln_command('plate clear')}`, or plate_clear=true on park_head"
+                say_so = f"`{kiln_command('plate clear')}`"
                 if options.get("plan_only"):
                     witness = None
                     settle = ("Clear the plate -- look at it yourself -- "
@@ -5426,6 +5487,12 @@ class PrinterAdapter(ABC):
         """The printer's own history of *file_name* (:class:`PrintHistory`),
         or ``None`` when this printer keeps none Kiln reads.  Raises
         :class:`PrinterError` when it cannot be read."""
+        return None
+
+    def stated_filament(self, file_name: str | None) -> StatedFilament | None:
+        """What this printer states *file_name*, the file it is printing or
+        printed last, takes of filament (:class:`StatedFilament`), or
+        ``None`` when it does not say or cannot be read."""
         return None
 
     # -- copying the printer's own files to this computer (read-only) -----

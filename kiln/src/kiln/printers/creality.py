@@ -25,6 +25,7 @@ from kiln.printers.base import (
     PrinterFile,
     PrinterState,
     PrintResult,
+    StatedFilament,
     StreamCapability,
     UploadResult,
     delegate_outcome_lifecycle,
@@ -822,6 +823,10 @@ class CrealityAdapter(PrinterAdapter):
     def read_machine_identity(self) -> MachineIdentity | None:
         """The host serial Moonraker reports, via the Moonraker backend."""
         return self._backend.read_machine_identity()
+
+    def stated_filament(self, file_name: str | None) -> StatedFilament | None:
+        """What the file it prints takes of filament, via the Moonraker backend."""
+        return self._backend.stated_filament(file_name)
 
     def list_folder(self, where: dict[str, Any]) -> list[FolderEntry] | None:
         """A folder's entries, via the Moonraker backend."""

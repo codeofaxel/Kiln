@@ -34,6 +34,7 @@ from kiln.printers.base import (
     PrinterState,
     PrinterStatus,
     PrintResult,
+    StatedFilament,
     UploadResult,
     answered_with,
     head_of,
@@ -808,6 +809,18 @@ class DuetAdapter(PrinterAdapter):
             current_layer=layer if isinstance(layer, int) else None,
             total_layers=total_layers,
         )
+
+    def stated_filament(self, file_name: str | None) -> StatedFilament | None:
+        """The length per extruder the board read from the file of its job."""
+        try:
+            if self._generation() == 3:
+                job = self._model("job")
+                found = job.get("file") if isinstance(job, dict) else None
+            else:
+                found = self._get_json("/rr_fileinfo")
+        except PrinterError:
+            return None
+        return StatedFilament.of(mm=found.get("filament")) if isinstance(found, dict) else None
 
     def list_files(self) -> list[PrinterFile]:
         """Return the G-code files stored on the printer's SD volume."""

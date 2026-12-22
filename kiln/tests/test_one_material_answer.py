@@ -325,10 +325,10 @@ class TestOneTableAtEveryDoor:
         ],
     )
     def test_every_door_lands_on_the_same_row(self, tmp_path, spelling, row):
-        from kiln.cli.main import _estimate_print_cost_cli
         from kiln.design_intelligence import resolve_filament
         from kiln.material_inventory import _mm_to_grams
         from kiln.pre_estimate import _get_material_profile
+        from kiln.print_figures import Filament, _price
         from kiln.server import _estimate_print_cost
         from kiln.slicer_filament import material_density
 
@@ -336,8 +336,9 @@ class TestOneTableAtEveryDoor:
         assert resolve_material(spelling) is profile
         assert CostEstimator().get_material(spelling) is profile
         assert material_density(spelling) == (row, profile.density_g_per_cm3)
-        assert _estimate_print_cost(3600, 0, material=spelling)["cost_per_kg_usd"] == profile.cost_per_kg_usd
-        assert _estimate_print_cost_cli(3600, 0, spelling)["cost_per_kg_usd"] == profile.cost_per_kg_usd
+        priced = _estimate_print_cost(3600, material=spelling, filament_weight_g=100.0)
+        assert priced["cost_per_kg_usd"] == profile.cost_per_kg_usd
+        assert _price([Filament(1, 1000.0, spelling)], None) == (pytest.approx(profile.cost_per_kg_usd), None)
         assert _mm_to_grams(1000, spelling) == pytest.approx(_grams(1000, row))
         assert _get_material_profile(spelling)["cost_per_kg_usd"] == profile.cost_per_kg_usd
         assert resolve_filament(spelling).density_g_per_cm3 == profile.density_g_per_cm3
@@ -591,19 +592,20 @@ class TestPreflightPricesTheFilesOwnFilament:
         read.assert_not_called()
 
 
-class TestAFilesGramsAreNeverCountedTwice:
-    def test_the_flat_purge_guess_applies_only_to_the_time_heuristic(self, tmp_path):
-        from kiln.server import _AMS_PURGE_WASTE_G, _estimate_print_cost
+class TestAPrintsGramsAreItsFiles:
+    def test_a_files_grams_already_hold_every_filament_change(self, tmp_path):
+        from kiln.server import _estimate_print_cost
 
-        path = _write(tmp_path, "plate.gcode", _orca_plate())
-        pricing = CostEstimator().filament_pricing(path)
-        # The file's grams already include every filament change: no add-on.
-        from_file = _estimate_print_cost(3600, 0, tool_changes=2, filaments=pricing)
-        assert from_file["purge_waste_g"] == 0.0
-        assert from_file["estimated_weight_g"] == pytest.approx(pricing.weight_g, abs=0.1)
-        # The clock guess still adds the flat figure per change.
-        guessed = _estimate_print_cost(3600, 0, tool_changes=2)
-        assert guessed["purge_waste_g"] == pytest.approx(2 * _AMS_PURGE_WASTE_G)
+        pricing = CostEstimator().filament_pricing(_write(tmp_path, "plate.gcode", _orca_plate()))
+        cost = _estimate_print_cost(3600, filaments=pricing)
+        assert cost["estimated_weight_g"] == pytest.approx(pricing.weight_g, abs=0.1)
+        assert cost["material_cost_usd"] == pytest.approx(pricing.weight_g / 1000 * pricing.cost_per_kg_usd, abs=0.01)
+
+    def test_nothing_is_weighed_or_priced_from_a_time(self):
+        from kiln.server import _estimate_print_cost
+
+        assert _estimate_print_cost(3600) is None
+        assert _estimate_print_cost(3600, material="PETG") is None
 
 
 class TestTheWrapDoorReadsTheFile:

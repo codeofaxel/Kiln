@@ -16,6 +16,8 @@ from datetime import datetime
 from io import StringIO
 from typing import Any
 
+from kiln.print_figures import NOT_KNOWN
+
 # How each printer state is colored in the terminal.  ONE table for both
 # readouts below — they carried separate copies of it, which is how a new
 # state ends up colored in one place and not the other.  Everything that
@@ -282,6 +284,8 @@ def format_status(
     time_left = job.get("print_time_left_seconds")
     time_elapsed = job.get("print_time_seconds")
     learned_left = job.get("learned_time_left") if isinstance(job.get("learned_time_left"), dict) else None
+    # Said for any print on the printer, known or not.
+    elapsed_said = format_time(time_elapsed) if time_elapsed is not None else NOT_KNOWN
 
     if RICH_AVAILABLE:
         table = Table(show_header=False, box=None, padding=(0, 2))
@@ -314,8 +318,8 @@ def format_status(
             table.add_row("Time left", format_time(time_left))
         if learned_left:
             table.add_row("Kiln expects", learned_left["said"])
-        if time_elapsed is not None:
-            table.add_row("Elapsed", format_time(time_elapsed))
+        if file_name or time_elapsed is not None:
+            table.add_row("Elapsed", elapsed_said)
         if time_left is not None and time_elapsed is not None:
             total = time_elapsed + time_left
             table.add_row("Total est.", format_time(total))
@@ -344,8 +348,8 @@ def format_status(
         lines.append(f"Time left: {format_time(time_left)}")
     if learned_left:
         lines.append(f"Kiln:      {learned_left['said']}")
-    if time_elapsed is not None:
-        lines.append(f"Elapsed:   {format_time(time_elapsed)}")
+    if file_name or time_elapsed is not None:
+        lines.append(f"Elapsed:   {elapsed_said}")
     if time_left is not None and time_elapsed is not None:
         total = time_elapsed + time_left
         lines.append(f"Total est: {format_time(total)}")
@@ -569,7 +573,7 @@ def format_history(
             if started and completed:
                 duration = format_time(completed - started)
             else:
-                duration = "N/A"
+                duration = NOT_KNOWN
 
             # Date
             submitted = j.get("submitted_at")
@@ -597,7 +601,7 @@ def format_history(
     for j in jobs:
         started = j.get("started_at")
         completed = j.get("completed_at")
-        duration = format_time(completed - started) if started and completed else "N/A"
+        duration = format_time(completed - started) if started and completed else NOT_KNOWN
 
         submitted = j.get("submitted_at")
         if submitted is not None:

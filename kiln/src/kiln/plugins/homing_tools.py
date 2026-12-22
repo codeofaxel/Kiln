@@ -249,10 +249,11 @@ def park_head(
         plate_clear: A PERSON's statement that the plate is empty.  Lets a
             park proceed over a plate the record says holds a part, and lets
             the full home (Z included) stand in for the park on a machine
-            whose Z home touches the plate.  Written to the plate record,
-            as on ``home_axes``: the plate reads ``clear`` until the next
-            print starts.  Never set it on a person's behalf.  Not taken
-            while their own "it is not clear" stands.
+            whose Z home touches the plate.  Set by an assistant, it lets
+            this motion through and is kept as the assistant's say-so: the
+            plate record does not change, and the next start still looks at
+            the bed or asks the person.  Never set it on a person's behalf.
+            Not taken while their own "it is not clear" stands.
         printer_name: Which printer.  Omit for the default one.
     """
     args = {"wait_seconds": wait_seconds, "step": step, "plan_only": plan_only,
@@ -320,13 +321,15 @@ def run_plate(*, printer_name: str | None = None) -> dict[str, Any]:
 
 
 def clear_plate(*, printer_name: str | None = None, note: str = "") -> dict[str, Any]:
-    """A person says the plate is empty: write it down (``source: "human"``).
+    """A person at this terminal says the plate is empty: write it down
+    (``source: "human"``).  Run with nobody at the terminal, nothing is
+    written (:func:`kiln.plate_state.say_clear`).
 
     ``kiln plate clear`` is its door.  Answers as :func:`run_plate` does,
     plus the queued job the cleared plate lets start next.
     """
     import kiln.server as _srv
-    from kiln.plate_state import mark_clear, plate_occupancy
+    from kiln.plate_state import ASSISTANT_ONLY, plate_occupancy, say_clear
     from kiln.registry import PrinterNotFoundError
 
     try:
@@ -334,7 +337,15 @@ def clear_plate(*, printer_name: str | None = None, note: str = "") -> dict[str,
             adapter, target_name = _srv._resolve_control_target(printer_name)
         except PrinterNotFoundError:
             return _srv._unknown_printer_error(printer_name, "plate")
-        mark_clear(adapter, "human", note=note)
+        if say_clear(adapter, note=note or "kiln plate clear") == ASSISTANT_ONLY:
+            state = plate_occupancy(adapter)
+            if state.person_not_clear:
+                return _not_taken(adapter, target_name, "person_said_not", state.not_clear_clock())
+            return _srv._error_dict(
+                "The plate was not recorded as clear: nobody at this terminal said so. Run `kiln plate clear` "
+                "yourself at a terminal, or answer Kiln's question about the bed when a print starts.",
+                code="PLATE_CLEAR_NEEDS_THE_PERSON",
+            )
         state = plate_occupancy(adapter)
         if state.person_not_clear:
             return _not_taken(adapter, target_name, "person_said_not", state.not_clear_clock())
@@ -358,8 +369,9 @@ def plate_status(printer_name: str | None = None) -> dict[str, Any]:
     Kiln records the plate at the moments it can be sure of: a print Kiln
     started puts a part there (``occupied``, with the file and, where Kiln
     could read it, the part's height); a print seen ending leaves it there;
-    a PERSON says it is empty (``plate_clear=true`` on ``home_axes`` or
-    ``park_head``, or ``kiln plate clear`` at the command line); and a LOOK
+    a PERSON says it is empty (``kiln plate clear`` at the command line, or
+    their own answer to Kiln's question; ``plate_clear=true`` from an
+    assistant lets one motion through and records nothing); and a LOOK
     through the machine's camera settles it either way (``look_at_plate``).  Anything
     else -- no record, a torn record, a print started at the printer's own
     screen -- reads as ``unknown``, and the answer then says whether a
@@ -568,7 +580,7 @@ def look_at_plate(
         dropped = plate_state.recoveries_waiting(adapter, before) if seen == plate_state.SEEN_CLEAR else []
         # An agent is calling this tool, so an agent is what did the looking.
         # A person's own statement has its own doors (`kiln plate clear`,
-        # plate_clear=true on home_axes or park_head, their words passed as
+        # their answer to Kiln's question, their words passed as
         # person_says) and is recorded as theirs.
         status = plate_state.mark_from_camera(adapter, seen=seen, judged_by="agent", because=because or "")
         state = plate_state.read(adapter)

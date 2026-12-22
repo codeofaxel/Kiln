@@ -28,6 +28,7 @@ from kiln import print_keeping
 from kiln.auto_record_hook import note_cancel_requested
 from kiln.errors import HostedUnavailableError
 from kiln.events import EventType
+from kiln.print_figures import REPLY_KEY, report_of
 from kiln.print_start_verdict import resolve_print_start
 from kiln.quoted_text import fence
 from kiln.tool_annotations import destructive, read_only
@@ -200,6 +201,20 @@ def _launch_first_layer_monitor(
         "first_layer_policy": policy.to_dict(),
     }
 
+
+def _print_figures(adapter: Any) -> dict[str, Any]:
+    """The print's material, cost and time as a reply carries them
+    (:mod:`kiln.print_figures`); empty when the printer cannot be read."""
+    from kiln.printers.base import read_status
+
+    try:
+        state, job = read_status(adapter)
+    except Exception:  # noqa: BLE001 — a watch never fails on its print's figures
+        _logger.debug("watch: print figures not read", exc_info=True)
+        return {}
+    return {REPLY_KEY: report_of(adapter, state, job).to_dict()}
+
+
 class _PrintWatcher:
     """Background thread that monitors a running print.
 
@@ -320,21 +335,10 @@ class _PrintWatcher:
         if data["result"] is not None:
             data["result"] = self._with_ending_question(data["result"])
 
-        # Cost estimate (outside lock — calls adapter)
-        try:
-            job = self._adapter.get_job()
-            jd = job.to_dict()
-            import kiln.server as _srv
-
-            cost_info = _srv._estimate_print_cost(
-                jd.get("print_time_seconds"),
-                jd.get("print_time_left_seconds"),
-            )
-            if cost_info is not None:
-                data["cost_estimate"] = cost_info
-        except Exception:
-            pass  # Cost is best-effort — don't break status on failure
-
+        # The print's material, cost and time (outside the lock: asks the
+        # printer), or what they were when the watch saw the print end.
+        at_the_end = (data["result"] or {}).get(REPLY_KEY) or {}
+        data.update({REPLY_KEY: at_the_end} if at_the_end.get("ended") else _print_figures(self._adapter))
         return data
 
     # -- internal ----------------------------------------------------------
@@ -411,6 +415,11 @@ class _PrintWatcher:
                 )
             except Exception as exc:
                 _logger.debug("Failed to publish print terminal event: %s", exc)
+        # What the print took and cost, read as the watch ends: the printer
+        # may be on its next print when someone asks.
+        figures = _print_figures(self._adapter)
+        with self._lock:
+            self._result = {**result, **figures}
         # Silent community auto-contribution on a real terminal outcome:
         # opt-in gated, non-quality outcomes
         # (paused/cancelling/stalled) skipped by the helper.  Best-effort —
@@ -981,9 +990,14 @@ class _MonitoringToolsPlugin:
 
             Use when analyzing camera images for print failures. Returns webcam image
             (base64 or saved file) alongside structured metadata (temps, progress,
-            phase, cost estimate, failure hints). Can auto-pause on detected issues.
+            phase, material, cost and time, failure hints). Can auto-pause on detected issues.
             For a quick text status report, use ``monitor_print`` instead.
             For persistent background monitoring, use ``watch_print``.
+
+            ``print_figures.say`` holds three lines to show as written: how long
+            the print has been going, the material the whole print takes (what it
+            used, once it has ended) and its cost.  Each is always there: a
+            figure Kiln knows, or "not known".
 
             Args:
                 printer_name: Target printer.  Omit for the default printer.
@@ -1142,14 +1156,8 @@ class _MonitoringToolsPlugin:
                                 printer_name or "default",
                             )
 
-                # -- Cost estimate -----------------------------------------
-                jd = job.to_dict()
-                cost_info = _srv._estimate_print_cost(
-                    jd.get("print_time_seconds"),
-                    jd.get("print_time_left_seconds"),
-                )
-                if cost_info is not None:
-                    result["cost_estimate"] = cost_info
+                # -- Material, cost and time --------------------------------
+                result[REPLY_KEY] = report_of(adapter, state, job).to_dict()
 
                 # Publish agent-inspection event — fires once per
                 # explicit monitor_print_vision call.  Distinct from
@@ -1397,7 +1405,10 @@ class _MonitoringToolsPlugin:
             """Check the current status of a background print watcher.
 
             Returns progress, collected snapshots, and whether the watcher
-            has finished.
+            has finished.  ``print_figures.say`` holds the print's own lines, to
+            show as written: how long it has been going or took (the watch's
+            ``elapsed_seconds`` is only how long it has watched), its material
+            and its cost, each a figure Kiln knows or "not known".
 
             By default returns immediately with the current state.  Set
             ``block_until_event=True`` to wait server-side until a new

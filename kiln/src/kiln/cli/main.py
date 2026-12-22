@@ -3005,7 +3005,7 @@ def status(ctx: click.Context, json_mode: bool) -> None:
         hardware = _observe_hardware(adapter, state, job)
         if hardware:
             extra["hardware"] = hardware
-        click.echo(format_status(state.to_dict(), _job_with_learned_time(job, adapter), json_mode=json_mode, extra=extra))
+        click.echo(format_status(state.to_dict(), _job_with_learned_time(job, adapter, state), json_mode=json_mode, extra=extra))
         if cooldown and not json_mode:
             click.echo(f"  {cooldown['note']}")
         if hardware and not json_mode:
@@ -3081,63 +3081,17 @@ def status(ctx: click.Context, json_mode: bool) -> None:
 # ---------------------------------------------------------------------------
 
 
-_CLI_AVG_G_PER_HOUR: float = 7.5
-
-
-def _estimate_print_cost_cli(
-    elapsed_s: int | float | None,
-    remaining_s: int | float | None,
-    material: str | None = None,
-) -> dict[str, Any] | None:
-    """Estimate filament cost from total print time (CLI version).
-
-    Mirrors ``_estimate_print_cost`` in ``server.py`` so that
-    ``kiln report`` matches the ``monitor_print`` MCP tool output.
-    """
-    elapsed = elapsed_s if elapsed_s is not None and elapsed_s >= 0 else 0
-    remaining = remaining_s if remaining_s is not None and remaining_s >= 0 else 0
-    total_s = elapsed + remaining
-    if total_s <= 0:
-        return None
-    # The price from the one material table, PLA's when it has no row.
-    from kiln.cost_estimator import BUILTIN_MATERIALS, DEFAULT_MATERIAL, resolve_material
-
-    row = resolve_material(material)
-    cost_per_kg = (row or BUILTIN_MATERIALS[DEFAULT_MATERIAL]).cost_per_kg_usd
-    mat_label = row.name if row is not None else (material or DEFAULT_MATERIAL).strip().upper()
-    total_hours = total_s / 3600.0
-    estimated_weight_g = total_hours * _CLI_AVG_G_PER_HOUR
-    estimated_cost = (estimated_weight_g / 1000.0) * cost_per_kg
-    return {
-        "material": mat_label,
-        "estimated_weight_g": round(estimated_weight_g, 1),
-        "estimated_cost_usd": round(estimated_cost, 2),
-        "cost_per_kg_usd": cost_per_kg,
-    }
-
-
-def _job_with_learned_time(job: Any, adapter: Any) -> dict[str, Any]:
+def _job_with_learned_time(job: Any, adapter: Any, state: Any) -> dict[str, Any]:
     """*job* as a dict, with when it should really end by this printer's own
-    record beside the printer's countdown (kiln.learned_print_time)."""
+    record beside the printer's countdown (kiln.learned_print_time), and how
+    long it has been going when the printer does not say (kiln.print_figures)."""
     from kiln.learned_print_time import attach_time_left
+    from kiln.print_figures import fill_elapsed
 
     jd = job.to_dict()
     attach_time_left(jd, adapter)
+    fill_elapsed(jd, adapter, state, job)
     return jd
-
-
-def _format_duration_cli(seconds: int | float | None) -> str:
-    """Format seconds as a human-readable duration string."""
-    if seconds is None or seconds < 0:
-        return "N/A"
-    total = int(seconds)
-    hours, remainder = divmod(total, 3600)
-    minutes, secs = divmod(remainder, 60)
-    if hours > 0:
-        return f"~{hours}h {minutes}min"
-    if minutes > 0:
-        return f"~{minutes} min"
-    return f"~{secs}s"
 
 
 def _generate_print_comment_cli(
@@ -3221,8 +3175,11 @@ def report(
 
     while True:
         try:
-            state = adapter.get_state()
-            job = adapter.get_job()
+            from kiln.print_figures import REPLY_KEY, progress_words, report_of
+            from kiln.printers.base import read_status
+
+            state, job = read_status(adapter)
+            figures = report_of(adapter, state, job)
             sd = state.to_dict()
             jd = job.to_dict()
 
@@ -3231,7 +3188,6 @@ def report(
             file_name = jd.get("file_name") or "N/A"
             current_layer = jd.get("current_layer")
             total_layers = jd.get("total_layers")
-            elapsed_s = jd.get("print_time_seconds")
             remaining_s = jd.get("print_time_left_seconds")
             from kiln.learned_print_time import attach_time_left
 
@@ -3296,8 +3252,9 @@ def report(
                     "file_name": file_name,
                     "current_layer": current_layer,
                     "total_layers": total_layers,
-                    "elapsed_seconds": elapsed_s,
+                    "elapsed_seconds": figures.elapsed_seconds,
                     "remaining_seconds": remaining_s,
+                    REPLY_KEY: figures.to_dict(),
                     "nozzle_actual": tool_actual,
                     "nozzle_target": tool_target,
                     "bed_actual": bed_actual,
@@ -3315,7 +3272,6 @@ def report(
                     data[RESULT_KEY] = camera_addon_block
                 click.echo(json.dumps({"status": "success", "data": data}))
             else:
-                progress_str = f"{completion:.0f}" if completion is not None else "N/A"
                 layer_str = (
                     f"{current_layer} / {total_layers}"
                     if current_layer is not None and total_layers is not None
@@ -3339,10 +3295,10 @@ def report(
                 error_str = f"Code {print_error}" if print_error and print_error > 0 and not pause_said else "None"
 
                 lines = [
-                    f"Print Status \u2014 {progress_str}% complete",
+                    f"Print Status \u2014 {progress_words(completion, current_layer, total_layers)}",
                     f"- File: {file_name}",
                     f"- Layer: {layer_str}",
-                    f"- Time elapsed: {_format_duration_cli(elapsed_s)} | Remaining: {_format_duration_cli(remaining_s)}",
+                    f"- Time elapsed: {figures.elapsed} | Remaining: {figures.remaining}",
                     *([f"- Kiln expects: {learned_left['said']}"] if learned_left else []),
                     f"- Nozzle: {nozzle_str}",
                     f"- Bed: {bed_str}",
@@ -3354,14 +3310,10 @@ def report(
                     f"- Errors: {error_str}",
                 ])
 
-                # Cost estimate (matches monitor_print MCP tool output)
-                cost_info = _estimate_print_cost_cli(elapsed_s, remaining_s)
-                if cost_info is not None:
-                    lines.append(
-                        f"- Estimated filament cost: ~${cost_info['estimated_cost_usd']:.2f} "
-                        f"({cost_info['material']} @ ${cost_info['cost_per_kg_usd']:.0f}/kg, "
-                        f"~{cost_info['estimated_weight_g']:.0f}g)"
-                    )
+                lines.extend([
+                    f"- {figures.material_heading}: {figures.material}",
+                    f"- Cost: {figures.cost}",
+                ])
 
                 lines.extend([
                     f"Camera: {snapshot_line}",
@@ -3860,7 +3812,7 @@ def print_cmd(
         if show_status or not files:
             state = adapter.get_state()
             job = adapter.get_job()
-            click.echo(format_status(state.to_dict(), _job_with_learned_time(job, adapter), json_mode=json_mode))
+            click.echo(format_status(state.to_dict(), _job_with_learned_time(job, adapter, state), json_mode=json_mode))
             return
 
         # Expand globs in file list
@@ -6308,6 +6260,7 @@ def wait(ctx: click.Context, interval: float, max_timeout: float, json_mode: boo
     import time as _time
 
     from kiln.hardware_stops import observe as _observe_hardware
+    from kiln.print_figures import REPLY_KEY, duration, report_of
     from kiln.printers.base import PrinterStatus
 
     try:
@@ -6358,6 +6311,13 @@ def wait(ctx: click.Context, interval: float, max_timeout: float, json_mode: boo
                     data["message"] = "Nothing was printing, so there was nothing to wait for."
                     click.echo(format_response("success", data=data, json_mode=json_mode))
                     return
+                # What the print took: ``elapsed_seconds`` is only this wait's.
+                figures = report_of(adapter, state, job)
+                if json_mode:
+                    data[REPLY_KEY] = figures.to_dict()
+                else:
+                    data["waited"] = duration(data.pop("elapsed_seconds"))
+                    click.echo("\n" + "\n".join(figures.lines))
                 if ended_as == ENDING_UNKNOWN:
                     data["message"] = (
                         "The printer is idle and didn't say how the print ended, "
@@ -6386,21 +6346,25 @@ def wait(ctx: click.Context, interval: float, max_timeout: float, json_mode: boo
                 PrinterStatus.UNAUTHORIZED,
                 PrinterStatus.CONNECTION_LIMIT,
             ):
+                figures = report_of(adapter, state, job)
                 data = {
                     "final_state": state.state.value,
                     "file_name": job.file_name,
                     "elapsed_seconds": round(_time.time() - start, 1),
+                    REPLY_KEY: figures.to_dict(),
                 }
                 if json_mode:
                     click.echo(
                         format_response(
                             "error",
+                            data=data,
                             error={"code": "PRINT_FAILED", "message": f"Printer entered {state.state.value} state"},
                             json_mode=True,
                         )
                     )
                 else:
                     click.echo(f"Print ended with state: {state.state.value}")
+                    click.echo("\n".join(figures.lines))
                 sys.exit(1)
 
             # Still printing/paused — show progress

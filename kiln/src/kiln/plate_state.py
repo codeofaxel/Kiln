@@ -1192,6 +1192,49 @@ def mark_clear_passed_on(adapter: Any, *, note: str = "") -> None:
     )
 
 
+#: Who said, on a call, that the plate is empty (:func:`say_clear`).
+SAID_BY_PERSON = "person"
+PASSED_ON = "passed_on"
+ASSISTANT_ONLY = "assistant"
+_ASSISTANT_SAID = "assistant_said_clear"
+
+
+def say_clear(adapter: Any, *, words: str | None = None, note: str = "") -> str:
+    """Record a "the plate is empty" given on a call, as who gave it.
+
+    The person's own word when they gave it on this call
+    (:data:`WORD_CONFIRMED`: a terminal they are at, a dialog they
+    answered): recorded as said directly.  The person's answer to a question
+    the assistant put to them, passed on as *words*: recorded as passed on
+    (:data:`SAID_IN_CHAT`).  A flag the assistant set with no words of the
+    person's: kept as the assistant's say-so beside the record, which it does
+    not change, so it stands in for no look and no answer.  Returns
+    :data:`SAID_BY_PERSON`, :data:`PASSED_ON` or :data:`ASSISTANT_ONLY`."""
+    if plate_word_answer() == WORD_CONFIRMED:
+        mark_clear(adapter, SAID_DIRECTLY, note=note)
+        return SAID_BY_PERSON
+    if words:
+        mark_clear(adapter, SAID_IN_CHAT, note=f'{note}; the person answered: "{words}"' if note else str(words))
+        return PASSED_ON
+    machine = machine_id(adapter)
+    if machine:
+        try:
+            store = _read_store() or {"machines": {}}
+            store.setdefault(_ASSISTANT_SAID, {})[machine] = {"at": _now_iso(), "note": note}
+            _write_store(store)
+        except Exception:  # noqa: BLE001 -- bookkeeping never breaks the motion it describes
+            logger.debug("an assistant's say-so was not kept", exc_info=True)
+    return ASSISTANT_ONLY
+
+
+def assistant_said_clear(adapter: Any) -> dict[str, Any] | None:
+    """When an assistant last said this plate is empty on a flag of its own,
+    and what it was doing, or ``None``."""
+    said = (_read_store() or {}).get(_ASSISTANT_SAID) or {}
+    found = said.get(machine_id(adapter)) if isinstance(said, dict) else None
+    return dict(found) if isinstance(found, dict) else None
+
+
 def only_the_person_can(adapter: Any) -> str:
     """Why this call's claim that the plate is clear is not taken: a person
     said it is not, and this call does not carry their own answer.  ``""``
@@ -1607,7 +1650,7 @@ def camera_could_settle(adapter: Any) -> str | None:
 #: What a person says when they have looked themselves -- the fallback every
 #: offer ends on, and the default for a door that names no verb of its own.
 SAY_SO = (
-    f"`{kiln_command('plate clear')}`, or plate_clear=true on park_head; or, in a chat, the person's own words that it "
+    f"`{kiln_command('plate clear')}`; or, in a chat, the person's own words that it "
     "is clear, passed exactly as typed to look_at_plate(person_says=...)"
 )
 

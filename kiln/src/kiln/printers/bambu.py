@@ -98,6 +98,7 @@ from kiln.printers.base import (
     diagnose_read_failure,
     diagnosed_state,
     format_error_code,
+    is_plate_path,
     is_resume_mode_3mf,
     never_sent,
     nothing_sent_yet,
@@ -2688,7 +2689,9 @@ class BambuAdapter(PrinterAdapter):
                     if ended:
                         self._reconcile_cutter_print(str(file_name_for_hook or job_id_for_hook))
                     elapsed_seconds = (
-                        job_elapsed_seconds(self, file_name_for_hook)
+                        job_elapsed_seconds(
+                            self, job_id_for_hook if is_plate_path(file_name_for_hook) else file_name_for_hook
+                        )
                         if ended
                         else None
                     )
@@ -3680,8 +3683,9 @@ class BambuAdapter(PrinterAdapter):
         if mc_remaining is not None:
             print_time_left_seconds = int(mc_remaining) * 60
 
+        # A start is stamped with the print's name, never the plate's path.
         print_time_seconds: int | None = job_elapsed_seconds(
-            self, file_name or None
+            self, (status.get("subtask_name") if is_plate_path(file_name) else file_name) or None
         )
 
         # Layer tracking.
@@ -3719,6 +3723,7 @@ class BambuAdapter(PrinterAdapter):
             job_id=native_job_id,
             ended_as=ended_as,
             active=running,
+            also_named=status.get("subtask_name") or None,
         )
 
     @staticmethod

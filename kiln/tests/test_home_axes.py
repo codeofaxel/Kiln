@@ -768,8 +768,17 @@ class TestPlateRecordDoors:
 
         monkeypatch.setattr(srv, "_resolve_control_target", lambda name: (bambu, "default"))
         monkeypatch.setattr(srv, "_check_auth", lambda *a, **k: None)
+        from kiln import plate_state
+
         assert plate_status()["plate"]["status"] == "unknown"
-        out = clear_plate(note="looked")
+        nobody = clear_plate(note="looked")
+        assert nobody["error"]["code"] == "PLATE_CLEAR_NEEDS_THE_PERSON"
+        assert plate_status()["plate"]["status"] == "unknown"
+        plate_state.note_plate_word_answer(plate_state.WORD_CONFIRMED)  # a person at this terminal
+        try:
+            out = clear_plate(note="looked")
+        finally:
+            plate_state.note_plate_word_answer("")
         assert out["success"] is True and out["plate"]["status"] == "clear" and out["plate"]["source"] == "human"
         assert plate_status()["plate"]["status"] == "clear"
 
@@ -777,12 +786,14 @@ class TestPlateRecordDoors:
     def test_a_persons_word_on_either_verb_is_written_down(self, bambu, monkeypatch, verb):
         """``plate_clear=true`` is the same statement on ``park_head`` as on ``home_axes``.
 
-        A park that ran on the person's word and left the record
-        ``occupied`` would make the slice that followed refuse until a
-        home flipped it.  Through the tool door, on a recorded part taller
+        Set by an assistant through the tool door, it lets that one motion
+        through and leaves the record as it was.  Given by the person on
+        the call (a terminal they are at), it is written down, so the record
+        answers the row question on its own.  On a recorded part taller
         than the raise -- the case where the word is needed.
         """
         import kiln.server as srv
+        from kiln import plate_state
         from kiln.plate_state import PlateJob, mark_occupied
         from kiln.plugins.homing_tools import home_axes, park_head, plate_status
 
@@ -807,6 +818,13 @@ class TestPlateRecordDoors:
         assert planned["success"] is True
         assert plate_status()["plate"]["status"] == "occupied", "a plan sends nothing and records nothing"
         assert door(plate_clear=True)["success"] is True
+        assert plate_status()["plate"]["status"] == "occupied", "an assistant's flag records nothing"
+        assert door()["error"]["code"] == "PLATE_CLEAR_REQUIRED"
+        plate_state.note_plate_word_answer(plate_state.WORD_CONFIRMED)
+        try:
+            assert door(plate_clear=True)["success"] is True
+        finally:
+            plate_state.note_plate_word_answer("")
         plate = plate_status()["plate"]
         assert plate["status"] == "clear" and plate["source"] == "human"
         assert door()["success"] is True, "the record now answers the row question on its own"
@@ -818,8 +836,14 @@ class TestPlateRecordDoors:
         adapter = _build("octoprint")
         _idle(adapter, monkeypatch)
         monkeypatch.setattr(adapter, "send_gcode", lambda cmds: CommandVerdict.accepted_only("ok"))
+        from kiln import plate_state
+
         mark_occupied(adapter, None, source="print_ended")
-        result = adapter.home_axes(axes="X", plate_clear=True) if verb == "home" else adapter.park_head(plate_clear=True)
+        plate_state.note_plate_word_answer(plate_state.WORD_CONFIRMED)
+        try:
+            result = adapter.home_axes(axes="X", plate_clear=True) if verb == "home" else adapter.park_head(plate_clear=True)
+        finally:
+            plate_state.note_plate_word_answer("")
         assert result.success
         state = plate_occupancy(adapter)
         assert state.clear and state.source == "human"

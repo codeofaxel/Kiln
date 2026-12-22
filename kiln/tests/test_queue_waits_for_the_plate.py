@@ -753,7 +753,13 @@ class TestTheToolsSayIt:
         job = world.queue.submit("bracket.gcode", printer_name="A")
         world.sched.tick()
 
-        out = clear_plate(printer_name="A")
+        from kiln import plate_state
+
+        plate_state.note_plate_word_answer(plate_state.WORD_CONFIRMED)  # a person at this terminal
+        try:
+            out = clear_plate(printer_name="A")
+        finally:
+            plate_state.note_plate_word_answer("")
         assert out["success"] is True and out["plate"]["status"] == "clear"
         assert out["next_up"]["job_id"] == job
         assert "next_up" not in run_plate(printer_name="A")

@@ -517,31 +517,3 @@ def test_on_a_bambu_the_once_only_way_names_the_command_line_flag(tmp_path, reco
     held = _start(tmp_path, _Bambu(), [0, 1])
     assert held is not None
     assert "`use_ams` set to true (`--use-ams` at the command line)" in held["reason"]
-
-
-# ---------------------------------------------------------------------------
-# The print monitor's cost line counts the same filaments
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("change, changes", [
-    ("T1", 1),
-    ("T1 S1 L0 D0", 1),
-    ("  T1", 1),
-    ("T255", 0),
-])
-def test_the_cost_line_counts_a_filament_however_its_tool_line_is_written(tmp_path, change, changes) -> None:
-    from kiln.server import _filament_changes_in
-
-    path = tmp_path / "part.gcode"
-    path.write_text(f"M83\nT0\nG1 X10 Y10 E0.5\n{change}\nG1 X20 Y20 E0.5\n", encoding="utf-8")
-    assert _filament_changes_in(str(path)) == changes
-
-
-def test_the_cost_line_does_not_count_a_tool_that_lays_nothing(tmp_path) -> None:
-    from kiln.server import _filament_changes_in
-
-    path = tmp_path / "part.gcode"
-    path.write_text("M83\nT0\nG1 X10 Y10 E0.5\nT1\nG1 X20 Y20\n", encoding="utf-8")
-    assert _filament_changes_in(str(path)) == 0
-    assert _filament_changes_in(str(tmp_path / "missing.gcode")) == 0

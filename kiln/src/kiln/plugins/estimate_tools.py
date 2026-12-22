@@ -799,12 +799,14 @@ class _EstimateToolsPlugin:
 
             try:
                 from kiln.learned_print_time import learned_time_left
+                from kiln.print_figures import fill_elapsed
                 from kiln.printers.base import outcome_printer_name
                 from kiln.progress import ProgressEstimator
 
                 adapter = _srv._get_registry().get(printer_name)
-                _state, job = _srv.read_status(adapter)
+                state, job = _srv.read_status(adapter)
                 jd = job.to_dict()
+                fill_elapsed(jd, adapter, state, job)
                 elapsed = elapsed_seconds if elapsed_seconds is not None else jd.get("print_time_seconds")
                 layer = current_layer if current_layer is not None else jd.get("current_layer")
                 layers = total_layers if total_layers is not None else jd.get("total_layers")

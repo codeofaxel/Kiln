@@ -3527,6 +3527,31 @@ class KilnDB:
         ).fetchone()
         return dict(row) if row is not None else None
 
+    def newest_print(
+        self,
+        printer_names: list[str],
+        machine_fingerprint: str | None = None,
+    ) -> dict[str, Any] | None:
+        """The whole row of the last print started on this machine, whatever
+        its ending, or ``None``.  With *machine_fingerprint* a row of another
+        machine is never answered: a row counts by the machine it names, and
+        by one of *printer_names* only when it names no machine."""
+        names = [n for n in printer_names if n]
+        marks = ", ".join("?" for _ in names)
+        if machine_fingerprint and names:
+            where = f"machine_fingerprint = ? OR (machine_fingerprint IS NULL AND printer_name IN ({marks}))"
+        elif machine_fingerprint:
+            where = "machine_fingerprint = ?"
+        elif names:
+            where = f"printer_name IN ({marks})"
+        else:
+            return None
+        row = self._conn.execute(
+            f"SELECT * FROM print_outcomes WHERE {where} ORDER BY created_at DESC, id DESC LIMIT 1",
+            [*([machine_fingerprint] if machine_fingerprint else []), *names],
+        ).fetchone()
+        return self._outcome_row_to_dict(row) if row is not None else None
+
     def record_print_seconds(
         self, job_id: str, seconds: float, printer_names: list[str] | None = None,
     ) -> bool:

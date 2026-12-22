@@ -76,6 +76,7 @@ from pydantic import Field
 
 from kiln import callers_printers
 from kiln import plain_words as _plain_words
+from kiln import print_figures as _print_figures
 from kiln import recovery_floor as _recovery_floor
 from kiln import tool_context as _tool_context
 from kiln.cli_command import kiln_command
@@ -9189,6 +9190,8 @@ def printer_status(
     Returns a JSON object with:
     - ``printer``: connection status, operational state, tool/bed temperatures
     - ``job``: current file name, completion percentage, elapsed and remaining time
+      (``print_time_from: "kiln"`` when the elapsed time is Kiln's record of the
+      start and not the printer's own figure)
     - ``capabilities``: what this printer backend supports (``full`` only)
     - ``known_printers``: the printers set up here, by name and model, so
       this read also answers "which printers do I have?" on every plan
@@ -9261,6 +9264,9 @@ def printer_status(
         from kiln.learned_print_time import attach_time_left
 
         attach_time_left(response["job"], adapter)
+        # How long the print has been going, or took, from Kiln's own record
+        # when the printer gives no figure (kiln.print_figures).
+        _print_figures.fill_elapsed(response["job"], adapter, state, job)
         # A print carrying a hardware plan: when the next stop comes, what
         # goes in at it, or what goes in now that the print is done.  At both
         # detail levels -- the lite read is the one polled through a print.
@@ -9489,43 +9495,25 @@ def printer_status(
 # Prices come from the one material table (kiln.cost_estimator), through the
 # one lookup every estimate uses.
 
-# Average FDM filament consumption: ~7.5 g/hour is a reasonable mid-range
-# estimate across typical desktop prints (5-10 g/hr range).
-_AVG_FILAMENT_G_PER_HOUR: float = 7.5
-
-# Average electricity cost for an FDM printer: ~$0.05-0.15/kWh in the US.
-# Typical desktop FDM printers draw ~100-200W (Bambu A1 ~120W average).
-_PRINTER_WATTS: float = 120.0
-_ELECTRICITY_COST_PER_KWH: float = 0.12  # US average
-
-# Bambu AMS purge waste per tool change: ~0.3-0.7g, use 0.5g average.
-_AMS_PURGE_WASTE_G: float = 0.5
-
 
 def _estimate_print_cost(
-    elapsed_s: int | float | None,
-    remaining_s: int | float | None,
+    print_seconds: int | float | None,
     *,
     material: str | None = None,
     filament_weight_g: float | None = None,
-    tool_changes: int = 0,
     filaments: FilamentPricing | None = None,
 ) -> dict[str, Any] | None:
-    """Estimate print cost from filament weight and electricity.
+    """What a whole print costs: the filament it takes, and the electricity
+    for *print_seconds*, the whole print's own time.
 
-    Prefers *filament_weight_g* (from gcode metadata) when available.
-    Falls back to the time-based heuristic (g/hr) when no metadata exists.
     *filaments* is a print file's own answer
     (:meth:`kiln.cost_estimator.CostEstimator.filament_pricing`): when it
     weighs anything, its weight, material and price win.  Otherwise
-    *material* is priced from the material table, PLA when it names
-    nothing the table has.
+    *filament_weight_g* grams of *material* are priced from the material
+    table, PLA when it names nothing the table has.
 
-    Includes electricity cost based on printer wattage and total time.
-    For multicolor prints, adds AMS purge waste per tool change.
-
-    Returns a dict with cost breakdown, or ``None`` if estimation is not
-    possible (e.g. both time values and weight are missing).
+    ``None`` when nothing says how much filament the print takes: no figure
+    is worked out from a time.
     """
     from_file = filaments is not None and filaments.weight_g > 0 and filaments.cost_per_kg_usd is not None
     if from_file:
@@ -9536,51 +9524,22 @@ def _estimate_print_cost(
         row = resolve_material(material)
         cost_per_kg = (row or BUILTIN_MATERIALS[DEFAULT_MATERIAL]).cost_per_kg_usd
         mat_label = row.name if row is not None else (material or DEFAULT_MATERIAL).strip().upper()
-
-    elapsed = elapsed_s if elapsed_s is not None and elapsed_s >= 0 else 0
-    remaining = remaining_s if remaining_s is not None and remaining_s >= 0 else 0
-    total_s = elapsed + remaining
-    if total_s <= 0 and filament_weight_g is None:
+    if filament_weight_g is None or filament_weight_g <= 0:
         return None
 
-    # --- Filament weight ---
-    if filament_weight_g is not None and filament_weight_g > 0:
-        estimated_weight_g = filament_weight_g
-        weight_source = "gcode"
-    else:
-        # Fallback to time-based heuristic
-        total_hours = total_s / 3600.0
-        estimated_weight_g = total_hours * _AVG_FILAMENT_G_PER_HOUR
-        weight_source = "time_estimate"
-
-    # Purge waste per filament change, for the time heuristic only: a
-    # file's own grams already include every change (the slicer counts
-    # the tower in its total), so adding it again would count it twice.
-    purge_waste_g = 0.0 if from_file else tool_changes * _AMS_PURGE_WASTE_G
-    total_weight_g = estimated_weight_g + purge_waste_g
-
-    # --- Material cost ---
-    material_cost = (total_weight_g / 1000.0) * cost_per_kg
-
-    # --- Electricity cost ---
-    total_hours = total_s / 3600.0 if total_s > 0 else 0
-    electricity_kwh = (_PRINTER_WATTS / 1000.0) * total_hours
-    electricity_cost = electricity_kwh * _ELECTRICITY_COST_PER_KWH
-
-    total_cost = material_cost + electricity_cost
+    material_cost = (filament_weight_g / 1000.0) * cost_per_kg
+    seconds = print_seconds if print_seconds is not None and print_seconds > 0 else 0
+    electricity_cost = _print_figures.electricity_usd(seconds)
 
     estimate: dict[str, Any] = {
         "material": mat_label,
-        "estimated_weight_g": round(total_weight_g, 1),
-        "print_weight_g": round(estimated_weight_g, 1),
-        "purge_waste_g": round(purge_waste_g, 1),
+        "estimated_weight_g": round(filament_weight_g, 1),
         "material_cost_usd": round(material_cost, 2),
         "electricity_cost_usd": round(electricity_cost, 2),
-        "total_cost_usd": round(total_cost, 2),
+        "total_cost_usd": round(material_cost + electricity_cost, 2),
         "cost_per_kg_usd": round(cost_per_kg, 2),
-        "total_print_time_hours": round(total_hours, 2),
-        "tool_changes": tool_changes,
-        "weight_source": weight_source,
+        "total_print_time_hours": round(seconds / 3600.0, 2),
+        "weight_source": "gcode",
     }
     if from_file:
         # Where the material came from, and what was guessed, as the file's
@@ -9591,17 +9550,8 @@ def _estimate_print_cost(
 
 
 def _format_duration(seconds: int | float | None) -> str:
-    """Format seconds as a human-readable duration string."""
-    if seconds is None or seconds < 0:
-        return "N/A"
-    total = int(seconds)
-    hours, remainder = divmod(total, 3600)
-    minutes, secs = divmod(remainder, 60)
-    if hours > 0:
-        return f"~{hours}h {minutes}min"
-    if minutes > 0:
-        return f"~{minutes} min"
-    return f"~{secs}s"
+    """*seconds* in words, or "not known" (:func:`kiln.print_figures.duration`)."""
+    return _print_figures.duration(seconds)
 
 
 def _generate_print_comment(
@@ -9782,10 +9732,14 @@ def monitor_print(
     """One-shot print status report (human-readable text: progress, temps, speed, cost, ETA).
 
     Use for quick status checks. Returns a fixed-format text report with
-    progress, temps, speed, errors, cost estimate, camera snapshot, and
+    progress, temps, speed, errors, material, cost, camera snapshot, and
     health commentary. For structured data + AI vision inspection, use
     ``monitor_print_vision``. For persistent background monitoring, use
     ``watch_print``.
+
+    The time, material and cost lines are always there, each a figure Kiln
+    knows or "not known"; say them as written.  ``Material`` is what the
+    whole print takes; ``Material used`` is said once the print has ended.
 
     This is the text report from the computer the printer is attached
     to.  When Kiln's hosted connector is also connected,
@@ -9827,7 +9781,6 @@ def monitor_print(
         current_layer = jd.get("current_layer")
         total_layers = jd.get("total_layers")
         elapsed_s = jd.get("print_time_seconds")
-        remaining_s = jd.get("print_time_left_seconds")
         tool_actual = sd.get("tool_temp_actual")
         tool_target = sd.get("tool_temp_target")
         bed_actual = sd.get("bed_temp_actual")
@@ -9845,7 +9798,6 @@ def monitor_print(
         print_error = sd.get("print_error", 0)
 
         # --- Format values ---
-        progress_str = f"{completion:.0f}" if completion is not None else "N/A"
         # The printer's counter has not started while its layers have: the
         # job block's own verdict (JobProgress.progress_pending), read off
         # the same flag the inline monitor and the web Monitor read, so the
@@ -9855,8 +9807,15 @@ def monitor_print(
         layer_str = (
             f"{current_layer} / {total_layers}" if current_layer is not None and total_layers is not None else "N/A"
         )
-        elapsed_str = _format_duration(elapsed_s)
-        remaining_str = _format_duration(remaining_s)
+        # The material, cost and time lines, always there: a known figure or
+        # "not known" (kiln.print_figures).  A print whose record and file name
+        # no material is the one its goal's part was last saved in.
+        from kiln import recorded_version as _recorded
+
+        figures = _print_figures.report_of(
+            adapter, state, job, material=_recorded.of_goal(goal_id).material or None,
+        )
+        elapsed_str, remaining_str = figures.elapsed, figures.remaining
         # The printer's countdown is the printer's; beside it, when the print
         # should end by this printer's own record (kiln.learned_print_time).
         from kiln.learned_print_time import attach_time_left
@@ -10120,7 +10079,7 @@ def monitor_print(
                 f"Print Status — layer {layer_str}, the printer's own progress "
                 "counter reads 0 and has not started counting yet"
                 if progress_pending
-                else f"Print Status — {progress_str}% complete"
+                else f"Print Status — {_print_figures.progress_words(completion, current_layer, total_layers)}"
             ),
             # The file's name is the file's, not Kiln's: fenced where it enters.
             f"- File: {fence(file_name) if file_name != 'N/A' else file_name}",
@@ -10146,44 +10105,9 @@ def monitor_print(
             ]
         )
 
-        # --- Material usage & cost estimate ---
-        # The file on this disk behind the printer-side name (the slice
-        # ledger's join, the same one the cutter and nozzle checks use),
-        # priced as its own filaments.  Falls back to the time heuristic.
-        _file_filaments: FilamentPricing | None = None
-        _tool_changes = 0
-        if file_name:
-            try:
-                from kiln._pro_cutter_bridge import local_sliced_path
-
-                _local = local_sliced_path(file_name)
-                if _local:
-                    _file_filaments = _get_cost_estimator().filament_pricing(_local)
-                    _tool_changes = _filament_changes_in(_local)
-            except Exception:
-                pass  # Fallback to time-based
-
-        # Priced as the file's own filaments when it names them, else as
-        # what the goal's part was last saved as (kiln.recorded_version).
-        from kiln import recorded_version as _recorded
-
-        cost_info = _estimate_print_cost(
-            elapsed_s,
-            remaining_s,
-            material=_recorded.of_goal(goal_id).material or None,
-            tool_changes=_tool_changes,
-            filaments=_file_filaments,
-        )
-        if cost_info is not None:
-            weight_str = f"~{cost_info['estimated_weight_g']:.0f}g {cost_info['material']}"
-            if cost_info["purge_waste_g"] > 0:
-                weight_str += f" ({cost_info['print_weight_g']:.0f}g print + {cost_info['purge_waste_g']:.0f}g purge)"
-            lines.append(f"- Material used: {weight_str}")
-            lines.append(
-                f"- Cost: ~${cost_info['material_cost_usd']:.2f} material"
-                f" + ~${cost_info['electricity_cost_usd']:.2f} electricity"
-                f" = ~${cost_info['total_cost_usd']:.2f} total"
-            )
+        # --- Material and cost ---
+        lines.append(f"- {figures.material_heading}: {figures.material}")
+        lines.append(f"- Cost: {figures.cost}")
 
         # Smart-monitoring lines, in stable order so the format is
         # predictable for prompt-engineering.  Order: state line ->
@@ -11252,20 +11176,6 @@ def _door_spools(
     if decision.get("options") and _safety_refusal_first(named, printer_id):
         return {}, None
     return decision, _spool_refusal(decision, print_from=print_from, reslice=reslice)
-
-
-def _filament_changes_in(gcode_path: str) -> int:
-    """How many filaments beyond the first the G-code file at *gcode_path*
-    lays plastic with: a tool it selects and never prints with is not
-    counted.  ``0`` for a file that cannot be read."""
-    from kiln.gcode import extruded_mm_per_tool
-
-    try:
-        with open(gcode_path, errors="replace", encoding="utf-8") as body:
-            laid = extruded_mm_per_tool(body)
-    except OSError:
-        return 0
-    return max(0, sum(1 for mm in laid if mm > 0) - 1)
 
 
 def _resolve_use_ams(
@@ -15726,7 +15636,7 @@ def preflight_check(
 
         if (_cost_time_s is not None and _cost_time_s > 0) or _file_filaments is not None:
             cost_estimate = _estimate_print_cost(
-                _cost_time_s, 0, material=expected_material, filaments=_file_filaments
+                _cost_time_s, material=expected_material, filaments=_file_filaments
             )
             if cost_estimate is not None and file_path is not None:
                 from kiln._pro_cost_bridge import attach_cost_intelligence
@@ -19910,9 +19820,11 @@ def await_print_completion(
             lookup.  Best-effort: missing kiln-pro silently skips.
 
     Returns a dict with ``outcome`` (completed / failed / cancelled /
-    unknown / timeout), final printer state, elapsed time, completion
-    percentage history, and (when ``goal_id`` resolves) a ``design_goal``
-    block.
+    unknown / timeout), final printer state, ``elapsed_seconds`` (how long
+    this wait lasted), completion percentage history, and (when ``goal_id``
+    resolves) a ``design_goal`` block.  ``print_figures.say`` holds the
+    print's own lines, to show as written: how long it took, the material it
+    used and its cost, each a figure Kiln knows or "not known".
 
     ``completed``, ``failed`` and ``cancelled`` are said only when the
     printer named that ending, went idle showing a fault, or went idle with
@@ -19978,12 +19890,32 @@ def await_print_completion(
     effective_brief_id = goal_id or _auto_derive_brief_id(file_name_at_entry)
     _goal_ctx = _resolve_brief_context(effective_brief_id)
 
+    def _attach_figures(result: dict) -> None:
+        """What the print took, its material and its cost
+        (:mod:`kiln.print_figures`).  A queued job's are read only while its
+        printer still shows that job."""
+        try:
+            on, read = adapter, None
+            if job_id is None:
+                read = state, job_progress
+            else:
+                queued = _get_queue().get_job(job_id)
+                on = _get_registry().get(queued.printer_name) if queued.printer_name else adapter
+                now = read_status(on)
+                if _print_figures.names_print(now[1], queued.file_name):
+                    read = now
+            if read is not None:
+                result[_print_figures.REPLY_KEY] = _print_figures.report_of(on, *read).to_dict()
+        except Exception:  # noqa: BLE001 -- an ending is told without them
+            logger.debug("await_print_completion: print figures not read", exc_info=True)
+
     def _attach_goal(result: dict) -> dict:
         """Add the design_goal block to a terminal-state result, and silently
         contribute the outcome to the community pool.  Both are best-effort;
         the auto-contribution is opt-in-gated and skips non-quality outcomes
         (timeout/cancelled) inside the helper.  An ending that owes the
         person a question carries it (``ask_the_person``)."""
+        _attach_figures(result)
         if result.get("outcome") in ("failed", "cancelled"):
             from kiln import ending_question
 

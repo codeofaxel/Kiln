@@ -527,7 +527,9 @@ class _MaterialToolsPlugin:
 
                 progress_parts: list[str] = []
                 if job.completion is not None:
-                    progress_parts.append(f"{job.completion:.1f}% complete")
+                    from kiln.print_figures import progress_words
+
+                    progress_parts.append(progress_words(job.completion, job.current_layer, job.total_layers))
                 if job.current_layer is not None and job.total_layers is not None:
                     progress_parts.append(f"layer {job.current_layer}/{job.total_layers}")
                 if job.print_time_left_seconds is not None:

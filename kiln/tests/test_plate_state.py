@@ -365,11 +365,13 @@ class TestDoors:
 
         assert "plate_clear" not in inspect.signature(__import__("kiln.plugins.homing_tools", fromlist=["plate_status"]).plate_status).parameters
 
-    def test_kiln_plate_status_and_clear(self, door):
+    def test_kiln_plate_status_and_clear(self, door, monkeypatch):
         from click.testing import CliRunner
 
+        from kiln import consent_windows
         from kiln.cli.main import cli
 
+        monkeypatch.setattr(consent_windows, "person_at_terminal", lambda: True)
         mark_occupied(door, PlateJob(file="coaster.3mf", max_z_mm=18.0))
         result = CliRunner().invoke(cli, ["plate", "status", "--json"])
         assert result.exit_code == 0, result.output
@@ -390,6 +392,9 @@ class TestDoors:
 
         adapter = mock.MagicMock(spec=PrinterAdapter)
         adapter.name = "octo"
+        from kiln import consent_windows
+
+        monkeypatch.setattr(consent_windows, "person_at_terminal", lambda: True)
         monkeypatch.setattr(srv, "_resolve_control_target", lambda name: (adapter, "default"))
         result = CliRunner().invoke(cli, ["plate", "clear", "--json"])
         assert result.exit_code == 1

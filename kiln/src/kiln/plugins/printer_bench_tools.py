@@ -808,7 +808,7 @@ def _advance(session: dict[str, Any], adapter: Any, answer: Any,
             return _reply(session, f"Is the plate empty?{hint}", pictures=[_camera_frame(adapter)], options=["yes", "no"])
         if not _is_yes(answer):
             return _reply(session, "Take everything off the plate and tell me when it's empty.", options=["it's empty"])
-        plate_state.mark_clear(adapter, "human", note="bench session: the owner says the plate is empty")
+        plate_state.say_clear(adapter, words=str(answer), note="bench session: the plate is empty")
         if plate_state.only_the_person_can(adapter):
             return _their_own_word(session, adapter)
         _next_step(session)
@@ -1055,7 +1055,7 @@ def _advance(session: dict[str, Any], adapter: Any, answer: Any,
     if step == "clear":
         if answer is None or not _is_yes(answer):
             return _reply(session, "Take the square off the plate and tell me when it's empty.", options=["it's empty"])
-        plate_state.mark_clear(adapter, "human", note="bench session: the owner took the test square off")
+        plate_state.say_clear(adapter, words=str(answer), note="bench session: the test square is off")
         if plate_state.only_the_person_can(adapter):
             return _their_own_word(session, adapter)
         _next_step(session)
@@ -1804,7 +1804,7 @@ def _advance_walk(session: dict[str, Any], adapter: Any, answer: Any) -> dict[st
         if not _is_yes(answer):
             return _reply(session, "Take everything off the plate and tell me when it's empty. When you do, Kiln "
                           "sends the first step.", options=["it's empty"])
-        plate_state.mark_clear(adapter, "human", note="walk: the owner says the plate is empty")
+        plate_state.say_clear(adapter, words=str(answer), note="walk: the plate is empty")
         if plate_state.only_the_person_can(adapter):
             return _their_own_word(session, adapter)
         return _walk_send(session, adapter, int(session.get("next_n") or 1))

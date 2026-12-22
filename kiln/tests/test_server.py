@@ -3994,11 +3994,11 @@ class TestCheckOrientation:
 class TestFormatDuration:
     """Tests for _format_duration helper."""
 
-    def test_none_returns_na(self):
-        assert _format_duration(None) == "N/A"
+    def test_none_is_not_known(self):
+        assert _format_duration(None) == "not known"
 
-    def test_negative_returns_na(self):
-        assert _format_duration(-5) == "N/A"
+    def test_negative_is_not_known(self):
+        assert _format_duration(-5) == "not known"
 
     def test_zero_seconds(self):
         assert _format_duration(0) == "~0s"
@@ -4297,7 +4297,7 @@ class TestMonitorPrint:
         with patch("kiln.server._get_adapter", return_value=adapter):
             result = monitor_print(include_snapshot=False)
 
-        assert "N/A% complete" in result
+        assert "Print Status — progress not known" in result
         assert "File: N/A" in result
         assert "Layer: N/A" in result
         assert "Nozzle: N/A" in result

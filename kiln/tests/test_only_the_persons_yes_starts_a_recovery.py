@@ -147,6 +147,10 @@ WRITES: dict[str, list[tuple[str, object]]] = {
         (f"a person says clear ({source})", lambda m, s=source: plate_state.mark_clear(m, s))
         for source in (*plate_state.PERSON_SOURCES, "bench")
     ],
+    "say_clear": [
+        ("an assistant's flag", lambda m: plate_state.say_clear(m, note="flag")),
+        ("their answer passed on", lambda m: plate_state.say_clear(m, words="yes", note="bench")),
+    ],
     "mark_from_camera": [
         (f"a look: {seen} by {judge}", lambda m, s=seen, j=judge: plate_state.mark_from_camera(m, seen=s, judged_by=j))
         for seen in plate_state.SEEN_VERDICTS

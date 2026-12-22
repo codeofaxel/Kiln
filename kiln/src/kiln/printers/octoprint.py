@@ -37,6 +37,7 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintHistory,
     PrintResult,
+    StatedFilament,
     UploadResult,
     answered_with,
     head_of,
@@ -842,6 +843,19 @@ class OctoPrintAdapter(PrinterAdapter):
             file_position=reported_bytes(_safe_get(payload, "progress", "filepos")),
             file_size=reported_bytes(_safe_get(payload, "job", "file", "size")),
         )
+
+    def stated_filament(self, file_name: str | None) -> StatedFilament | None:
+        """The length OctoPrint's own reading of the selected file gives each
+        tool, when that file is *file_name*."""
+        try:
+            job = _safe_get(self._get_json("/api/job"), "job", default={})
+        except PrinterError:
+            return None
+        if not isinstance(job, dict) or _safe_get(job, "file", "name") != file_name:
+            return None
+        used = job.get("filament")
+        tools = [used[key] for key in sorted(used) if isinstance(used[key], dict)] if isinstance(used, dict) else []
+        return StatedFilament.of(mm=[tool.get("length") for tool in tools])
 
     def list_files(self) -> list[PrinterFile]:
         """Return a list of files stored on OctoPrint's local storage."""

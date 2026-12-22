@@ -35,6 +35,7 @@ from kiln.printers.base import (
     PrinterState,
     PrinterStatus,
     PrintResult,
+    StatedFilament,
     UploadResult,
     answered_with,
     head_of,
@@ -790,6 +791,22 @@ class PrusaLinkAdapter(PrinterAdapter):
             completion=completion,
             print_time_seconds=print_time_seconds,
             print_time_left_seconds=print_time_left_seconds,
+        )
+
+    def stated_filament(self, file_name: str | None) -> StatedFilament | None:
+        """The grams, length and types Prusa Link lists for the file of its
+        current job, whatever its name: its status names no file."""
+        try:
+            data = self._get_json("/api/v1/job")
+        except PrinterError:
+            return None
+        meta = _safe_get(data, "file", "meta", default={})
+        if not isinstance(meta, dict):
+            return None
+        return StatedFilament.of(
+            grams=meta.get("filament used [g] per tool") or meta.get("filament used [g]"),
+            mm=meta.get("filament used [mm] per tool") or meta.get("filament used [mm]"),
+            materials=meta.get("filament_type per tool") or meta.get("filament_type"),
         )
 
     def list_files(self) -> list[PrinterFile]:
