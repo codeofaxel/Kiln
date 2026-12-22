@@ -47,6 +47,16 @@ def _make(mesh: str, name: str = "import_external_mesh") -> dict:
     return _through_the_hook(_served(), _panel_host(), body, name=name)
 
 
+@pytest.fixture(autouse=True)
+def _no_upload_outlives_its_test(_isolated):  # noqa: F811 -- the imported fixture
+    """An upload still running when a test ends puts its link on record
+    later, where the next test's part of the same size would be handed it."""
+    yield
+    for thread in threading.enumerate():
+        if thread.name == "kiln-stage-link":
+            thread.join(10.0)
+
+
 @pytest.fixture
 def clock(monkeypatch):
     now = [5000.0]
@@ -85,6 +95,9 @@ def _slow_link(monkeypatch, seconds: float) -> None:
     import httpx
 
     _wire_link_door(monkeypatch)
+    # With the address given, the upload loads no module to find it: the only
+    # time it takes is *seconds*.
+    monkeypatch.setenv("KILN_API_URL", "https://api.kiln3d.com")
     stage_link._slow_until = 0.0
     stage_link._inflight.clear()
     released = threading.Event()
