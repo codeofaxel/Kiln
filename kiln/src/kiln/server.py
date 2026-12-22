@@ -22903,15 +22903,16 @@ def _compose_color_parts(
         bed, plate_width, plate_depth, plate_printer = plate_for_door(
             None, plate_width, plate_depth, instead="",
         )
-    # Parts split from one file are named for that file, not for the pieces,
-    # and are painted on one object when they are faces of one surface.
-    result = (_compose if split is None else split.compose)(
-        color_parts,
-        output_path=output_path or None,
-        plate_width=plate_width,
-        plate_depth=plate_depth,
-        printer_id=plate_printer,
-    )
+    where: dict[str, Any] = {
+        "output_path": output_path or None, "plate_width": plate_width, "plate_depth": plate_depth,
+        "printer_id": plate_printer,
+    }
+    if split is not None:
+        # Parts split from one file are named for that file, not for the
+        # pieces, and painted on one object when they are faces of one surface.
+        result = split.compose(color_parts, **where)
+    else:
+        result = _compose(color_parts, **where)
     if isinstance(result, dict):
         result[REPLY_KEY] = bed.to_dict()
     if result.get("success"):

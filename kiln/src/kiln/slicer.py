@@ -3039,7 +3039,8 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
     if callable(kwargs.get("one_feed")):
         # One reading of the printer per slice, whichever step asks first.
         kwargs["one_feed"] = _read_once(kwargs["one_feed"])
-    colored = take_colored_model(input_path, kwargs.get("profile"))
+    profile = kwargs.get("profile")
+    colored = take_colored_model(input_path, profile, printer_id=_printer_id_of(profile))
     if colored is not None:
         input_path = colored.path
     try:
@@ -3405,15 +3406,14 @@ def take_colored_model(input_path: str, profile: str | None, *, printer_id: str 
     from kiln.colored_model import GLTF_TYPES, ColoredModelError, file_to_slice
 
     bed = None
-    printer = printer_id or _printer_id_of(profile)
-    if not printer and profile and Path(input_path).suffix.lower() in GLTF_TYPES:
+    if not printer_id and profile and Path(input_path).suffix.lower() in GLTF_TYPES:
         try:
             edges = _bed_xy_bounds_from_profile(profile)
         except (ValueError, KeyError):
             edges = None
         bed = (edges[2] - edges[0], edges[3] - edges[1]) if edges else None
     try:
-        return file_to_slice(input_path, printer_id=printer, bed=bed)
+        return file_to_slice(input_path, printer_id=printer_id, bed=bed)
     except ColoredModelError as exc:
         error = SlicerError(_plain_words.sentence(exc))
         error.program_said = exc.detail  # type: ignore[attr-defined]
