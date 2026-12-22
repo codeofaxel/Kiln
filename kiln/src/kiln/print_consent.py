@@ -542,6 +542,7 @@ class PrintConsent:
     #: (:func:`kiln.print_signoff.new_approval_id`): it starts one print and
     #: no more.  ``""`` for a yes that covers more than one (a window, a run).
     approval_id: str = ""
+    tool_slot_approval: dict[str, Any] | None = None
 
     def scope_covers(self, printer_name: str | None) -> bool:
         if self.scope is None:
@@ -1378,6 +1379,7 @@ class SliceFacts:
     filaments: tuple[tuple[str, str, str], ...] = ()
     missing: tuple[str, ...] = ()
     swaps: int | None = None
+    tool_slot_approval: dict[str, Any] | None = None
 
 
 #: The longest filament type a print's facts show as it is written.

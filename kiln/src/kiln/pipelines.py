@@ -43,6 +43,7 @@ from kiln.print_signoff import grant_from_record
 from kiln.print_start_verdict import resolve_print_start
 from kiln.printers.base import PrinterEngagementError
 from kiln.quoted_text import fence
+from kiln.several_filaments import APPROVAL_CODE
 
 if TYPE_CHECKING:
     from kiln.plugins.validation_pipeline_tools import PrintGate
@@ -134,6 +135,10 @@ class PipelineResult:
         return d
 
 
+#: Start refusals whose own sentence is the whole answer: it says what was made, where it is, and how to start it.
+_SAID_WHOLE_CODES = frozenset({APPROVAL_CODE})
+
+
 def _start_print_step_message(verdict: Any, remote_name: str) -> str:
     """The start_print step's one-line message, matching its verdict.
 
@@ -145,6 +150,8 @@ def _start_print_step_message(verdict: Any, remote_name: str) -> str:
         return f"Print started: {fence(remote_name)}"
     if verdict.ok:
         return f"Print command accepted, not yet confirmed running: {fence(remote_name)}"
+    if verdict.code in _SAID_WHOLE_CODES:
+        return verdict.message
     return f"Printer did not start {fence(remote_name)}. {verdict.message}"
 
 
@@ -294,9 +301,10 @@ class PipelineExecution:
 
             if not step_result.success and step_def.fatal:
                 self.state = PipelineState.FAILED
+                said_whole = (step_result.data or {}).get("code") in _SAID_WHOLE_CODES
                 return self._build_result(
                     success=False,
-                    message=f"The pipeline stopped at {step_def.name}: {step_result.message}",
+                    message=step_result.message if said_whole else f"The pipeline stopped at {step_def.name}: {step_result.message}",
                 )
 
             # Check auto-pause after completing this step

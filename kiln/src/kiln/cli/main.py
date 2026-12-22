@@ -8198,7 +8198,7 @@ def ingest_watch_cmd(
         )
 
     from kiln import plate_state
-    from kiln.scheduler import START_WAIT_CODES, plate_wait_sentence
+    from kiln.scheduler import PERSON_NOW_CODES, START_WAIT_CODES, plate_wait_sentence
 
     waiting: list[dict[str, Any]] = []
     plate_said: dict[str, tuple[str, str, str]] = {}
@@ -8305,6 +8305,12 @@ def ingest_watch_cmd(
                     held_by_rule[printer_name] = (local_path, remote_name, code, time.monotonic())
                     continue
                 held_by_rule.pop(printer_name, None)
+                if code in PERSON_NOW_CODES and getattr(start_result, "refused_before_send", False):
+                    # Only a person can start it: said once, and the printer
+                    # goes on to the next file.
+                    queue_items.popleft()
+                    _tell(f"{printer_name}: {getattr(start_result, 'message', '') or code}")
+                    continue
                 start_verdict = resolve_print_start(
                     adapter, start_result, sent_at=sent_at,
                     file_name=remote_name,
@@ -8368,6 +8374,11 @@ def ingest_watch_cmd(
                 _tell(f"{path.name}: {route_error or 'no routing candidate'}")
                 continue
 
+            from kiln import several_filaments
+
+            if refused := several_filaments.queue_refusal(adapters.get(chosen), path.name, str(path)):
+                _tell(f"{chosen}: {refused['reason']}")
+                continue
             pending[chosen].append(path)
             row = {
                 "file": str(path),

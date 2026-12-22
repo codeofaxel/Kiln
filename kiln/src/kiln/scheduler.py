@@ -30,7 +30,7 @@ from kiln.printers.progress_motion import (
 )
 from kiln.queue import JobStatus, PrintQueue
 from kiln.registry import PrinterNotFoundError, PrinterRegistry
-from kiln.several_filaments import ASK_CODE, ATTENDED_CODE, SHORT_CODE, SLOT_CODE
+from kiln.several_filaments import APPROVAL_CODE, ASK_CODE, ATTENDED_CODE, PRINTER_HOLD_CODE, SHORT_CODE, SLOT_CODE
 
 logger = logging.getLogger(__name__)
 
@@ -127,8 +127,12 @@ _START_RULE_CODES = frozenset({
     RECORDED_DIFFERS_CODE, LEVELING_DUE_CODE, LATCHED_CODE,
     # A print in several colors: nobody there for the first one, or a slot
     # that is not ready, not told apart, or too low for its color.
-    ATTENDED_CODE, ASK_CODE, SLOT_CODE, SHORT_CODE,
+    ATTENDED_CODE, ASK_CODE, SLOT_CODE, SHORT_CODE, PRINTER_HOLD_CODE,
 })
+#: Refusals from the start step that only a person's yes at the moment of the
+#: start can answer: a job held for one ends, once, with the start step's
+#: sentence, and the printer goes on to the next job.
+PERSON_NOW_CODES = frozenset({APPROVAL_CODE})
 #: Every refusal from the start step after which a print nobody is watching
 #: waits for its printer instead of failing: the queue's, and the folder
 #: watcher's.
@@ -1036,6 +1040,16 @@ class JobScheduler:
                 return
         except Exception:  # noqa: BLE001
             pass
+        if code in PERSON_NOW_CODES:
+            # Waiting never starts it: the run ends here, said about the person's part.
+            self._fail_permanently(job.id, (
+                f"The copies of {job.file_name} did not start on {printer_name}: the next plate prints in several "
+                "colors, and on this printer a print in several colors starts only on a yes to its sliced plate and "
+                "the spools it prints from, given as it starts. Nothing was sent to the printer. To print them, ask "
+                f"Kiln to print the copies of {job.file_name} on {printer_name}: Kiln slices the plate, shows it "
+                "with its spools and asks."
+            ), [])
+            return
         why = str(error) if error is not None else str(getattr(result, "message", "") or "the plate did not start")
         from kiln.slicer import said_for
 
@@ -2089,6 +2103,9 @@ class JobScheduler:
                         "kind": WAIT_PLASTIC, "code": PLASTIC_DIFFERS_CODE, "printers": [printer_name],
                         "wanted": self._job_plastic(next_job), "loaded": {printer_name: loaded},
                     }
+                    continue
+                if getattr(result, "code", "") in PERSON_NOW_CODES and getattr(result, "refused_before_send", False):
+                    self._fail_permanently(next_job.id, str(result.message or ""), failed, printer_name=None)
                     continue
                 if getattr(result, "code", "") in _START_RULE_CODES:
                     # Something the person said about this printer changed

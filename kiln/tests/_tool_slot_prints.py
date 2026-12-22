@@ -37,7 +37,7 @@ def report(**slots: Any) -> dict[str, Any]:
         for i, color in enumerate(colors)
     ]
     out = {
-        "ams": {"ams": [{"id": "33", "tray": trays}], "tray_now": "255"},
+        "ams": {"ams": [{"id": "33", "info": "140001007", "tray": trays}], "tray_now": "255"},
         "device": {"nozzle": {"info": tools}},
         "gcode_state": "IDLE",
         "nozzle_diameter": "0.4",

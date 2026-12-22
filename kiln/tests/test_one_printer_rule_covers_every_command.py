@@ -233,6 +233,8 @@ def test_an_ungated_command_is_never_asked_about(name, another_machine_is_driven
         ("list_files", "own screen still shows its spools, files and settings"),
         ("get_ams_status", "own screen still shows its spools, files and settings"),
         ("read_nozzle_setting", "own screen still shows its spools, files and settings"),
+        ("tool_slot_approval", "own screen still shows its spools, files and settings"),
+        ("keeps_job_inside", "own screen still shows its spools, files and settings"),
     ],
 )
 def test_the_refusal_says_what_still_works_for_that_kind_of_command(action, says, another_machine_is_driven):

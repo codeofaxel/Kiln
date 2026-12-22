@@ -803,9 +803,11 @@ def look_before_an_asked_start(
 
     try:
         from kiln.runtime_env import is_hosted_multitenant
-
-        if is_hosted_multitenant():
-            return None
+    except ImportError:
+        return None
+    if is_hosted_multitenant():
+        return None
+    try:
         import kiln.server as _srv
 
         adapter = _srv._resolve_adapter(str(printer_name or "").strip())

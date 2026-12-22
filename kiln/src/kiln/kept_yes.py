@@ -87,7 +87,7 @@ def same_print(told: Terms, now: Terms) -> bool:
     that was said has to be what prints, and a fact Kiln can no longer read
     is not a match.  A line of warning the person was not shown is a
     different print."""
-    for fact in ("kind", "plate", "bed", "swaps", "slice"):
+    for fact in ("kind", "plate", "bed", "swaps", "slice", "tool_slot_approval"):
         if told.get(fact) != now.get(fact):
             return False
     if (told.get("machine") or "") != (now.get("machine") or ""):

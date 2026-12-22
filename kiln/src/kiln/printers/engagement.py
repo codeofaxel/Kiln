@@ -100,6 +100,8 @@ GATED_ACTIONS = frozenset(
         "homed_axes_now",
         "reported_firmware_version",
         "get_firmware_status",
+        "tool_slot_approval",
+        "keeps_job_inside",
         # Acts on the machine
         "start_print",
         "upload_file",
@@ -981,6 +983,8 @@ _READ_ACTIONS = frozenset(
         "homed_axes_now",
         "reported_firmware_version",
         "get_firmware_status",
+        "tool_slot_approval",
+        "keeps_job_inside",
     }
 )
 

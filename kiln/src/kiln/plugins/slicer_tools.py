@@ -2102,6 +2102,7 @@ def _placed_slice(
     def _reslice(profile: str | None) -> Any:
         return run_again(effective_input, profile=profile, **slice_kwargs)
 
+    refused_at_the_edge = None
     try:
         if slicer is None:
             result = slice_file(effective_input, profile=profile_path, **slice_kwargs)
@@ -2110,8 +2111,10 @@ def _placed_slice(
     except SlicerRefusal as refusal:
         if refusal.kind != REFUSED_OFF_THE_BED:
             raise
+        refused_at_the_edge = refusal
+    if refused_at_the_edge is not None:
         result, edge_err, edge_note = _answer_a_refusal_at_the_edge(
-            refusal, printer_id=effective_printer_id, profile_path=profile_path, reslice=_reslice,
+            refused_at_the_edge, printer_id=effective_printer_id, profile_path=profile_path, reslice=_reslice,
         )
     else:
         result, edge_err, edge_note = _keep_the_print_on_the_bed(

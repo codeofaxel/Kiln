@@ -3049,6 +3049,14 @@ class PrinterAdapter(ABC):
 
     # -- print control --------------------------------------------------
 
+    def _requires_tool_slot_approval(self, file_name: str, plate: int, kwargs: dict[str, Any]) -> bool:
+        """Whether this start needs exact approval of the file, plate and separate tool slots."""
+        return False
+
+    def _tool_slot_hold(self, file_name: str, plate: int, kwargs: dict[str, Any]) -> PrintResult | None:
+        """For such a start, the refusal that does not depend on the approval, or ``None``."""
+        return None
+
     @_says_whether_it_sent
     def start_print(self, file_name: str, **kwargs: Any) -> PrintResult:
         """Begin printing a file that already exists on the printer.
@@ -3083,6 +3091,7 @@ class PrinterAdapter(ABC):
             )
         if "plate_number" in kwargs:
             kwargs = {**kwargs, "plate_number": plate_number}
+        strict_start = self._requires_tool_slot_approval(file_name, plate_number, kwargs)
         quiet_contract = _quiet_start_contract(file_name, kwargs)
         if quiet_contract is not None:
             from kiln.plate_state import quiet_start_flags
@@ -3093,11 +3102,11 @@ class PrinterAdapter(ABC):
             from kiln.printers.print_gate import run_adapter_gate
 
             blocked = run_adapter_gate(self, file_name, kwargs, keep=kept)
-        except Exception:  # noqa: BLE001 — a gate failure must never block a print
+        except Exception:  # noqa: BLE001 — only these starts require this gate to finish
             import logging as _logging
 
             _logging.getLogger(__name__).debug(
-                "pre-print gate raised; allowing print", exc_info=True
+                "pre-print gate raised", exc_info=True
             )
             blocked = None
             if quiet_contract is not None:
@@ -3108,6 +3117,11 @@ class PrinterAdapter(ABC):
                         "Try again in a moment, or clear the plate and say so, then print it the ordinary way."
                     ),
                 }
+            if strict_start:
+                blocked = {"reason": (
+                    f"Kiln did not start {fence(file_name)} because it could not complete the file safety check. "
+                    "Check the sliced file and run the check again before approving a start."
+                )}
         if blocked is not None:
             _discard_copies(kept)
             hint = blocked.get("override_hint", "")
@@ -3117,6 +3131,26 @@ class PrinterAdapter(ABC):
             if code:
                 return CodedPrintResult(success=False, message=message, refused_before_send=True, code=code)
             return PrintResult(success=False, message=message, refused_before_send=True)
+        if strict_start:
+            try:
+                from kiln.printers.print_gate import with_judged_plate
+
+                judged = with_judged_plate(file_name, kwargs, kept)
+                strict_start = self._requires_tool_slot_approval(file_name, plate_number, judged)
+                held = self._tool_slot_hold(file_name, plate_number, judged) if strict_start else None
+            except Exception:  # noqa: BLE001 -- such a start needs this check to finish
+                import logging as _logging
+
+                _logging.getLogger(__name__).debug("tool-slot check raised", exc_info=True)
+                from kiln.print_signoff import tool_slot_refusal
+
+                refused = tool_slot_refusal(file_name)
+                held = CodedPrintResult(
+                    success=False, message=refused["reason"], refused_before_send=True, code=refused["code"],
+                )
+            if held is not None:
+                _discard_copies(kept)
+                return held
         # Read before the consent backstop consumes it: whether a person
         # asked for this print in this call, for the repair rule below.
         try:
@@ -3134,14 +3168,19 @@ class PrinterAdapter(ABC):
         try:
             from kiln.print_signoff import adapter_verdict
 
-            unsigned = adapter_verdict(self, file_name, kwargs, printed=kept[0] if kept else None)
-        except Exception:  # noqa: BLE001 — bookkeeping must not strand a legitimate print
+            unsigned = adapter_verdict(
+                self, file_name, kwargs, printed=kept[0] if kept else None,
+                **({"strict": True} if strict_start else {}),
+            )
+        except Exception:  # noqa: BLE001 — only these starts require this gate to finish
             import logging as _logging
 
             _logging.getLogger(__name__).debug(
-                "sign-off backstop raised; allowing print", exc_info=True
+                "sign-off backstop raised", exc_info=True
             )
-            unsigned = None
+            from kiln.print_signoff import tool_slot_refusal
+
+            unsigned = tool_slot_refusal(file_name) if strict_start else None
         if unsigned is not None:
             _discard_copies(kept)
             if unsigned.get("code"):

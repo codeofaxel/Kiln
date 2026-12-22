@@ -338,6 +338,13 @@ def resolve_print_start(
             code=adapter_code or CODE_NOT_SENT,
         )
 
+    if adapter_code == "TOOL_SLOT_START_UNCONFIRMED":
+        return PrintStartVerdict(
+            state=ACCEPTED, message=adapter_message, job_id=job_id,
+            evidence={"corroboration": "unconfirmed", "resend": False},
+            watch=_watch_plan(adapter, file_name, print_file),
+        )
+
     status, evidence = _reading_after_command(adapter, sent_at)
     evidence["adapter_reported_success"] = adapter_ok
     evidence["adapter_message"] = adapter_message

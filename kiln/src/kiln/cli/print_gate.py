@@ -399,6 +399,8 @@ def confirm_print_at_terminal(
         click.echo(said)
     if slots_words(facts):
         click.echo(f"Slots: {slots_words(facts)}")
+    if facts.tool_slot_approval:
+        click.echo(f"Plate {facts.tool_slot_approval['plate']}")
 
     if not click.confirm(question, default=False):
         _audit(tool, "consent_refused", {"file": file_path, "action": "decline"})
@@ -417,7 +419,11 @@ def confirm_print_at_terminal(
         PrintConsent(
             tool=tool, file_name=file_path, printer_name=printer_name,
             source=SOURCE_TERMINAL, door=door, identity=local_identity(),
-            file_sha256=_sha256_of_local(file_path),
+            file_sha256=(
+                facts.tool_slot_approval["sha256"] if facts.tool_slot_approval else _sha256_of_local(file_path)
+            ),
+            tool_slot_approval=facts.tool_slot_approval,
+            approval_id=print_signoff.new_approval_id() if facts.tool_slot_approval else "",
         )
     )
     from kiln.server import _preview_gate_error

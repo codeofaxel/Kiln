@@ -161,8 +161,9 @@ class Issued:
     named: str = ""
     #: For a print: a filament it needs that no loaded slot holds
     #: (:func:`kiln.print_consent.missing_words`), said first, and what it
-    #: takes and prints in, without the slots
-    #: (:func:`kiln.print_consent.slice_facts_words`), said after its rows.
+    #: takes and prints in, without the slots unless the yes is to its
+    #: plate and spools (:func:`kiln.print_consent.slice_facts_words`), said
+    #: after its rows.
     missing: str = ""
     facts: str = ""
     #: For a print: what the person is told about it, as data
@@ -289,8 +290,9 @@ def banner_text(issued: Issued) -> tuple[str, str, str]:
         f"Kiln print code {issued.code}",
         f"{_sentence_start(issued.named or display_name(issued.file_name))} on {printer}",
         "".join(f"{said} " for said in (issued.missing, about, issued.facts, bed) if said)
-        + "Type the code in your chat to print it. "
-        "Add 2h or today to keep printing without asking.",
+        + "Type the code in your chat to print it."
+        # A print approved for its plate and spools is asked about every time.
+        + ("" if (issued.terms or {}).get("tool_slot_approval") else " Add 2h or today to keep printing without asking."),
     )
 
 
@@ -694,7 +696,11 @@ def issue(
 
                 named = display_name(local_path or file_name, file_sha256=file_sha256)
                 missing = missing_words(slice_facts)
-                facts = slice_facts_words(slice_facts, slots=False)
+                # A print from several tool slots is approved for its plate and spools: both are said.
+                bound = getattr(slice_facts, "tool_slot_approval", None)
+                facts = slice_facts_words(slice_facts, slots=bool(bound))
+                if bound:
+                    facts = f"Plate {bound.get('plate')}. {facts}".strip()
         issued = Issued(
             named=named,
             code=_new_code(), tool=tool, file_name=os.path.basename(file_name) or file_name,

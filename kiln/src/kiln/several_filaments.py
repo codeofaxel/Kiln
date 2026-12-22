@@ -60,6 +60,8 @@ __all__ = [
     "SLOT_CODE",
     "decide",
     "finished_one",
+    "queue_refusal",
+    "unnamed_queue_refusal",
     "has_tool_slots",
     "job_of_file",
     "job_of_model",
@@ -85,8 +87,12 @@ SHORT_CODE = "COLOR_SLOT_RUNS_SHORT"
 NOT_YET_CODE = "SEVERAL_FILAMENTS_NOT_YET"
 #: A start nobody asked for, before the printer has finished one such print.
 ATTENDED_CODE = "FIRST_SEVERAL_COLORS_NEEDS_A_PERSON"
+#: A yes that was not given to this sliced plate and the spools it prints from.
+APPROVAL_CODE = "SEVERAL_COLORS_NEED_THIS_PLATE_APPROVED"
+#: The printer's door, a fault or its state keeps the start from being sent.
+PRINTER_HOLD_CODE = "SEVERAL_COLORS_PRINTER_NOT_READY"
 
-CODES = frozenset({ASK_CODE, SLOT_CODE, SHORT_CODE, NOT_YET_CODE, ATTENDED_CODE})
+CODES = frozenset({ASK_CODE, SLOT_CODE, SHORT_CODE, NOT_YET_CODE, ATTENDED_CODE, APPROVAL_CODE, PRINTER_HOLD_CODE})
 
 
 @dataclass(frozen=True)
@@ -260,6 +266,20 @@ def decide(job: Job, reading: Any, *, mapping: Sequence[int] | None = None, name
     if mapping is not None:
         decision.notes.extend(_differs(job, chosen, by_id))
     return decision
+
+
+def approval_slots(mapping: list[int], reading: Any) -> list[list[Any]]:
+    """The loaded spools an approval names, in the order the plate uses them."""
+    by_id = {tray.tray_id: tray for tray in loaded_trays(reading)}
+    slots = []
+    for tray_id in mapping:
+        if tray_id == -1:
+            continue
+        tray = by_id.get(tray_id)
+        if tray is None:
+            return []
+        slots.append([tray_id, None if tray.unlabeled else tray.hex6, tray.material, tray.where])
+    return slots
 
 
 def _refuse(code: str, message: str, **more: Any) -> Decision:
@@ -569,6 +589,37 @@ def start_up_words(colors: int) -> str:
 # ---------------------------------------------------------------------------
 # A start with nobody there
 # ---------------------------------------------------------------------------
+
+
+def queue_refusal(adapter: Any, file_name: str, local_path: str | None = None) -> dict[str, str] | None:
+    """The refusal for adding *file_name* to the queue or a watched folder for *adapter*'s printer, when
+    starting it needs a yes to its sliced plate and spools (:func:`kiln.print_signoff.kept_for_later_refusal`);
+    ``None`` otherwise, or when that cannot be told."""
+    several = getattr(adapter, "_prints_several_filaments", None)
+    if not callable(several):
+        return None
+    try:
+        held = several(str(file_name), 1, {"local_file_path": local_path} if local_path else {}) is True
+    except Exception:  # noqa: BLE001 -- an unread file is judged when it is started
+        return None
+    if not held:
+        return None
+    from kiln.print_signoff import kept_for_later_refusal
+
+    return kept_for_later_refusal(file_name, local_path=local_path, adding=True)
+
+
+def unnamed_queue_refusal(file_name: str, printers: list[str]) -> dict[str, str]:
+    """The refusal for adding *file_name* to the queue with no printer named, when it prints in
+    several colors and *printers* start such a print only on a yes to its sliced plate and spools."""
+    name = os.path.basename(str(file_name or "")) or "this file"
+    where = " or ".join(printers)
+    return {"code": APPROVAL_CODE, "reason": (
+        f"Kiln did not add {name} to the queue: it prints in several colors and names no printer, so Kiln "
+        f"cannot tell whose spools it would print from. Nothing was sent to a printer. To print it on {where}, "
+        f"ask Kiln to start {name} there: Kiln shows the sliced plate and its spools and asks. To queue it "
+        "for another printer, name that printer."
+    )}
 
 
 def finished_one(adapter: Any, *, db: Any = None) -> bool:

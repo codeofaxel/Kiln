@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -22,6 +23,7 @@ from click.testing import CliRunner
 
 from kiln import print_signoff, server, several_filaments
 from kiln.printers.bambu import BambuAdapter
+from kiln.server import _ASKS_FOR_THIS_PLATE
 from kiln.several_filaments import ASK_CODE, ATTENDED_CODE, NOT_YET_CODE, SHORT_CODE, SLOT_CODE
 from tests._tool_slot_prints import (
     BLACK,
@@ -36,8 +38,8 @@ from tests._tool_slot_prints import (
     report,
     starts,
 )
+from tests.test_bambu_one_color_start_by_slot import _adapter as _quiet_adapter
 from tests.test_bambu_one_color_start_by_slot import (  # noqa: F401 -- fixtures
-    _adapter,
     _own_state,
     _Tools,
 )
@@ -65,12 +67,38 @@ PRINTERS_ECHO = {
 }
 
 
+def _push(adapter: BambuAdapter, status: dict[str, Any]) -> None:
+    """The printer sends *status* as a report."""
+    message = mock.Mock(payload=json.dumps({"print": {"command": "push_status", **status}}).encode())
+    adapter._on_message(None, None, message)
+
+
+def _adapter(status: dict[str, Any], **identity: Any) -> BambuAdapter:
+    """A printer that has just reported *status*."""
+    adapter = _quiet_adapter({}, **identity)
+    _push(adapter, status)
+    return adapter
+
+
 def _start(path: Path, adapter: BambuAdapter, **arguments: Any) -> dict[str, Any]:
-    """Upload the file and start it, both through the registered tools."""
-    with _Tools(adapter):
-        sent = server.upload_file(str(path))
-        assert sent["success"], sent
-        return server.start_print(path.name, **arguments)
+    """Upload the file and start it through the registered tools; the person
+    is shown the plate and its slots in the dialog and says yes."""
+    from kiln.print_consent import CHOICE_THIS_PRINT, DialogAnswer
+    from tests._approval_bench import PRINTER, open_shop, reset
+
+    async def _person(_ctx: Any, _message: str, **_kw: Any) -> DialogAnswer:
+        return DialogAnswer("accept", "", choice=CHOICE_THIS_PRINT)
+
+    with pytest.MonkeyPatch.context() as patch:
+        shop = open_shop(patch, Path(tempfile.mkdtemp(dir=path.parent)), **{PRINTER: adapter})
+        patch.setattr(server, "host_can_ask_the_user", lambda *_a: True)
+        patch.setattr("kiln.screen_code.host_dialog_hook", lambda *_a, **_k: None)
+        patch.setattr(server, "ask_user_to_confirm", _person)
+        try:
+            shop.upload(str(path))
+            return shop.call("start_print", file_name=path.name, preview_token=shop.token(str(path)), **arguments)
+        finally:
+            reset()
 
 
 def _message(result: dict[str, Any]) -> str:
@@ -186,6 +214,8 @@ class TestBeforeAnythingIsSent:
     def test_one_open_color_offers_the_whole_start_for_each_slot(self, port, tmp_path) -> None:
         result = _start(plate(tmp_path / "ask.gcode.3mf", ["00AA00", BLACK]), _adapter(report()))
         calls = [o["call"] for o in result["options"] if o["action"] == "print_from_slot"]
+        for call in calls:
+            assert call["arguments"].pop("printer_name") == "workshop"
         assert {"tool": "start_print", "arguments": {"file_name": "ask.gcode.3mf", "ams_mapping": [135, 134]}} in calls
         assert all(c["arguments"]["ams_mapping"][1] == 134 for c in calls)
 
@@ -217,8 +247,7 @@ class TestBeforeAnythingIsSent:
         path = plate(tmp_path / "short.gcode.3mf", [WHITE, BLACK], grams=[5.0, 14.0])
         held = _start(path, adapter)
         again = next(o["call"] for o in held["options"] if o["action"] == "print_from_slot")
-        with _Tools(adapter):
-            result = server.start_print(**again["arguments"])
+        result = _start(path, adapter, **{k: v for k, v in again["arguments"].items() if k != "file_name"})
         assert result.get("success"), result
         assert "about 10 g left and its black needs 14 g" in _message(result)
 
@@ -255,10 +284,18 @@ class TestTheTerminal:
         with mock.patch.object(cli_main, "_get_adapter_from_ctx", return_value=adapter), _Tools(adapter):
             return CliRunner().invoke(cli_main.cli, ["print", str(path), "--skip-preflight", *more], input="y\n")
 
-    def test_kiln_print_picks_the_slots_itself(self, port, tmp_path) -> None:
+    def test_kiln_print_picks_the_slots_itself(self, port, tmp_path, monkeypatch) -> None:
+        """The person at the terminal is shown the plate and its slots and says yes."""
+        from kiln.preview_gate import get_preview_gate
+
+        monkeypatch.delenv("KILN_SKIP_PREVIEW_GATE")
+        monkeypatch.setattr("kiln.cli.print_gate._person_is_present", lambda: True)
         adapter = _adapter(report())
-        said = self._print(plate(tmp_path / "test2.gcode.3mf", FIVE), adapter)
+        path = plate(tmp_path / "test2.gcode.3mf", FIVE)
+        token = get_preview_gate().issue(str(path), door="stage").token
+        said = self._print(path, adapter, "--preview-token", token)
         assert said.exit_code == 0, said.output
+        assert "Plate 1" in said.output
         [sent] = starts(adapter)
         assert {key: sent.get(key) for key in PRINTERS_ECHO} == PRINTERS_ECHO
 
@@ -308,19 +345,91 @@ class TestNobodyThere:
         print_signoff.require_signoff(adapter)
         return adapter
 
-    def _go(self, adapter: BambuAdapter, path: Path, source: str) -> Any:
+    def _go(self, adapter: BambuAdapter, path: Path, source: str, *, bound: bool = True) -> Any:
+        """Upload, then start under a yes of *source* to this exact file, plate and slots."""
+        from kiln.resume_provenance import file_sha256
+
         assert adapter.upload_file(str(path)).success
-        print_signoff.grant("test", path.name, "p3c", source=source, door="stage")
+        digest = file_sha256(path)
+        binding = adapter.tool_slot_approval(str(path), 1, None) if bound else None
+        print_signoff.grant(
+            "test", path.name, "p3c", source=source, door="stage", yes_sha256=digest, preview_sha256=digest,
+            approval_id=print_signoff.new_approval_id(), tool_slot_approval=binding,
+        )
         try:
             return adapter.start_print(path.name, local_file_path=str(path))
         finally:
             print_signoff.clear()
 
-    @pytest.mark.parametrize("source", UNASKED)
+    @pytest.mark.parametrize("source", [s for s in UNASKED if s != "resume"])
     def test_the_first_one_waits_for_a_person(self, rack, tmp_path, source) -> None:
         result = self._go(rack, plate(tmp_path / "two.gcode.3mf", [WHITE, BLACK]), source)
         assert not result.success and not starts(rack), result
         assert result.code == ATTENDED_CODE and "watch the first color change" in result.message
+
+    @pytest.mark.parametrize("source", [*UNASKED, *sorted(print_signoff.PERSON_NOW_SOURCES)])
+    def test_no_yes_to_this_plate_and_its_slots_sends_nothing(self, rack, tmp_path, source) -> None:
+        """A yes that does not name this exact file, plate and slots starts nothing, and a resume is no such yes."""
+        for bound in ((False, True) if source == "resume" else (False,)):
+            result = self._go(rack, plate(tmp_path / "two.gcode.3mf", [WHITE, BLACK]), source, bound=bound)
+            assert not result.success and result.refused_before_send and not starts(rack), result
+            # A resume is no yes to a new start, bound to a plate or not.
+            wanted = {several_filaments.APPROVAL_CODE} | ({print_signoff.CODE_NOT_CONFIRMED} if bound else set())
+            assert result.code in wanted and ("ask kiln to start" in result.message.lower() or "preview_token" in result.message), result
+
+    @pytest.mark.parametrize("missing", ["approval_id", "door", "described", "picture"])
+    def test_a_bound_yes_missing_one_fact_starts_nothing_even_after_one_came_out(
+        self, rack, tmp_path, missing,
+    ) -> None:
+        """With a print in several colors already seen to finish here, a yes
+        bound to this exact plate and spools still starts nothing when it has
+        no id of its own (the queue's stored copy), no door, a door that only
+        described the plate, or no picture."""
+        from kiln.resume_provenance import file_sha256
+
+        _finished(rack, grams=[2.0, 3.0])
+        path = plate(tmp_path / "two.gcode.3mf", [WHITE, BLACK])
+        assert rack.upload_file(str(path)).success
+        digest = file_sha256(path)
+        facts = {
+            "door": "stage", "yes_sha256": digest, "preview_sha256": digest,
+            "approval_id": print_signoff.new_approval_id(),
+            "tool_slot_approval": rack.tool_slot_approval(str(path), 1, None),
+        }
+        assert facts["tool_slot_approval"]
+        if missing == "described":
+            facts["door"] = "described"
+        else:
+            facts[{"picture": "preview_sha256"}.get(missing, missing)] = ""
+        print_signoff.grant("test", path.name, "p3c", source="queued_job", **facts)
+        try:
+            result = rack.start_print(path.name, local_file_path=str(path))
+        finally:
+            print_signoff.clear()
+        assert not result.success and result.refused_before_send and not starts(rack), result
+        assert result.code == several_filaments.APPROVAL_CODE
+
+    def test_one_yes_starts_one_print(self, rack, tmp_path) -> None:
+        from kiln.resume_provenance import file_sha256
+
+        path = plate(tmp_path / "two.gcode.3mf", [WHITE, BLACK])
+        assert rack.upload_file(str(path)).success
+        digest, approval_id = file_sha256(path), print_signoff.new_approval_id()
+        binding = rack.tool_slot_approval(str(path), 1, None)
+        results = []
+        for _ in range(2):
+            print_signoff.grant(
+                "test", path.name, "p3c", source="user_elicited", door="stage", yes_sha256=digest,
+                preview_sha256=digest, approval_id=approval_id, tool_slot_approval=binding,
+            )
+            try:
+                results.append(rack.start_print(path.name, local_file_path=str(path)))
+            finally:
+                print_signoff.clear()
+            _push(rack, report())
+        assert results[0].success, results[0]
+        assert not results[1].success and results[1].refused_before_send, results[1]
+        assert [s["ams_mapping"] for s in starts(rack)] == [[133, 134]]
 
     @pytest.mark.parametrize("source", sorted(print_signoff.PERSON_NOW_SOURCES))
     def test_a_persons_own_yes_starts_it(self, rack, tmp_path, source) -> None:
@@ -344,8 +453,10 @@ class TestNobodyThere:
             setattr(rack, print_signoff._REQUIRED_ATTR, False)
             assert _start(first, rack).get("success")
             print_signoff.require_signoff(rack)
+            rack._kiln_registered_name = "p3c"  # type: ignore[attr-defined]
         else:
             assert self._go(rack, first, "user_elicited").success
+        _push(rack, report())
         after = plate(tmp_path / "after.gcode.3mf", [WHITE, BLACK])
         assert self._go(rack, after, "always_allow").code == ATTENDED_CODE
         get_db()._conn.execute("UPDATE print_outcomes SET outcome = 'success', determined_by = 'observed'")
@@ -365,10 +476,12 @@ class TestNobodyThere:
         result = self._go(rack, plate(tmp_path / "two.gcode.3mf", [WHITE, BLACK]), "always_allow")
         assert not result.success and result.code == ATTENDED_CODE
 
-    def test_the_queue_keeps_the_job_and_says_why(self) -> None:
-        from kiln.scheduler import START_WAIT_CODES
+    def test_the_queue_waits_only_where_waiting_can_start_it(self) -> None:
+        from kiln.scheduler import PERSON_NOW_CODES, START_WAIT_CODES
 
-        assert ATTENDED_CODE in START_WAIT_CODES
+        assert {ATTENDED_CODE, several_filaments.PRINTER_HOLD_CODE} <= START_WAIT_CODES
+        assert several_filaments.APPROVAL_CODE in PERSON_NOW_CODES
+        assert not PERSON_NOW_CODES & START_WAIT_CODES
 
 
 class TestAYesGivenInThisCall:
@@ -450,6 +563,9 @@ class TestThePersonIsAsked:
         from tests._approval_bench import PRINTER, open_shop, reset
 
         self.adapter = _adapter(report())
+        from kiln.queue import PrintQueue
+
+        monkeypatch.setattr(server, "_queue", PrintQueue(db_path=str(tmp_path / "queue.db")))
         yield open_shop(monkeypatch, tmp_path, **{PRINTER: self.adapter})
         reset()
 
@@ -476,6 +592,425 @@ class TestThePersonIsAsked:
         assert "no loaded slot" not in question
         assert [s["ams_mapping"] for s in starts(self.adapter)] == [PRINTERS_ECHO["ams_mapping"]]
 
+    @pytest.mark.parametrize("colors", [[WHITE, BLACK], [WHITE]], ids=["two-colors", "one-color"])
+    def test_a_standing_window_asks_about_a_plate_of_several_colors_only(
+        self, shop, tmp_path, monkeypatch, colors,
+    ) -> None:
+        """A standing window answers for a print in one color as before.  A
+        print from several tool slots is asked about once, with the window
+        named, and starts on that one yes: never a refusal that sends the
+        person back to the call that was just refused."""
+        from kiln import consent_windows
+        from kiln.print_consent import CHOICE_THIS_PRINT, DialogAnswer
+        from tests._approval_bench import PRINTER
+
+        asked: list[str] = []
+
+        async def _person(ctx, message, **_kw):
+            asked.append(message)
+            return DialogAnswer("accept", "", choice=CHOICE_THIS_PRINT)
+
+        monkeypatch.setattr(server, "host_can_ask_the_user", lambda *_a: True)
+        monkeypatch.setattr("kiln.screen_code.host_dialog_hook", lambda *a, **k: None)
+        monkeypatch.setattr(server, "ask_user_to_confirm", _person)
+        with monkeypatch.context() as here:
+            here.setattr(consent_windows, "person_at_terminal", lambda: True)
+            consent_windows.open_window(seconds=3600, scope=(PRINTER,))
+        path = str(plate(tmp_path / "window.gcode.3mf", colors))
+        shop.upload(path)
+        started = shop.call("start_print", file_name=Path(path).name, preview_token=shop.token(path))
+        assert started.get("success") is True, started
+        assert len(starts(self.adapter)) == 1
+        if len(colors) == 1:
+            assert asked == []
+            return
+        [question] = asked
+        assert "a print in several colors on this printer needs a yes to this plate and its spools" in question
+        assert "white PLA from slot 2" in question and "black PLA from slot 3" in question
+
+    @staticmethod
+    def _permission(monkeypatch, kind: str) -> None:
+        """A standing permission for the printer on this computer: a window, or always allow (its
+        look at the bed stood in as clear)."""
+        from kiln import consent_windows, plate_state
+        from tests._approval_bench import PRINTER
+
+        with monkeypatch.context() as here:
+            here.setattr(consent_windows, "person_at_terminal", lambda: True)
+            here.setattr(consent_windows, "always_allow_is_yours", lambda: True)
+            if kind == "window":
+                consent_windows.open_window(seconds=3600, scope=(PRINTER,))
+            else:
+                consent_windows.open_always(printer_name=PRINTER, typed_name=PRINTER, told_no_camera=True)
+        monkeypatch.setattr(consent_windows, "always_allow_is_yours", lambda: True)
+        monkeypatch.setattr(consent_windows, "look_at_bed", lambda name: plate_state.UnaskedStartLook("clear", "printer"))
+
+    @staticmethod
+    def _account(monkeypatch, path: str, kind: str) -> list[str]:
+        """The signed-in account holds *kind* for this print (its answer stood in); returns the
+        asks this computer puts to the account."""
+        import time
+
+        from kiln import bridge_client
+        from kiln.resume_provenance import file_sha256
+
+        answer = bridge_client.AccountAnswer(
+            allowed=True, kind=kind, id="auth-1", grantor="account:someone", expires_at=time.time() + 3600,
+            issued_at=time.time(),
+        )
+        digest = file_sha256(Path(path))
+        monkeypatch.setattr(server, "_read_the_account", lambda _f, _a: (digest, answer))
+        monkeypatch.setattr(bridge_client, "record_start", lambda **_kw: "event-1")
+        from kiln import consent_windows, plate_state
+
+        monkeypatch.setattr(consent_windows, "look_at_bed", lambda name: plate_state.UnaskedStartLook("clear", "printer"))
+        posted: list[str] = []
+
+        async def _ask(tool_name, file_value, *_a, **_k):
+            posted.append(file_value)
+            return ""
+
+        monkeypatch.setattr(server, "_ask_the_account", _ask)
+        return posted
+
+    @pytest.mark.parametrize("colors", [[WHITE, BLACK], [WHITE]], ids=["two-colors", "one-color"])
+    @pytest.mark.parametrize("kind", ["machine_always", "machine_window", "approval"])
+    def test_a_yes_the_account_holds_asks_about_the_plate_and_starts_it(
+        self, shop, tmp_path, monkeypatch, kind, colors,
+    ) -> None:
+        """Always allow, a window or an approval held by the signed-in account answers for a print
+        in one color as before; a print from several tool slots is asked about once, on its plate
+        and spools, with the account's yes named, and starts on that one yes."""
+        from kiln.print_consent import CHOICE_THIS_PRINT, DialogAnswer
+
+        asked: list[str] = []
+
+        async def _person(ctx, message, **_kw):
+            asked.append(message)
+            return DialogAnswer("accept", "", choice=CHOICE_THIS_PRINT)
+
+        monkeypatch.setattr(server, "host_can_ask_the_user", lambda *_a: True)
+        monkeypatch.setattr("kiln.screen_code.host_dialog_hook", lambda *a, **k: None)
+        monkeypatch.setattr(server, "ask_user_to_confirm", _person)
+        path = str(plate(tmp_path / "account.gcode.3mf", colors))
+        shop.upload(path)
+        self._account(monkeypatch, path, kind)
+        started = shop.call("start_print", file_name=Path(path).name, preview_token=shop.token(path))
+        assert started.get("success") is True, started
+        if len(colors) == 1:
+            assert asked == [] and len(starts(self.adapter)) == 1
+            return
+        [question] = asked
+        assert "Kiln account:" in question and _ASKS_FOR_THIS_PLATE in question, question
+        assert "white PLA from slot 2" in question and "black PLA from slot 3" in question
+        assert [s["ams_mapping"] for s in starts(self.adapter)] == [[133, 134]]
+
+    @pytest.mark.parametrize("kind", ["window", "always", "machine_always", "machine_window", "approval"])
+    def test_with_no_dialog_the_code_on_the_screen_carries_the_plate_and_starts_it(
+        self, shop, tmp_path, monkeypatch, kind,
+    ) -> None:
+        """An app that draws no dialog, with a standing permission on (this computer's or the
+        account's): the code is shown beside the plate and spools, the reply says what is on the
+        screen and what to do with it, nothing starts until the code is typed, and then it starts
+        once on those spools.  Nothing is put to the account, whose yes cannot start it."""
+        path = str(plate(tmp_path / "coded.gcode.3mf", [WHITE, BLACK]))
+        shop.upload(path)
+        if kind in ("window", "always"):
+            self._permission(monkeypatch, kind)
+            posted: list[str] = []
+        else:
+            posted = self._account(monkeypatch, path, kind)
+        first = shop.call("start_print", file_name=Path(path).name, preview_token=shop.token(path))
+        said = first["error"]["message"]
+        assert first["error"]["code"] == "PREVIEW_NOT_CONFIRMED", first
+        assert "code was just shown" in said and "give_print_code" in said, said
+        assert "does not cover a print in several colors" in said and not said.startswith("Kiln did not start"), said
+        assert "To stop being asked" not in said and "couldn't send this approval" not in said, said
+        assert "consent window" not in said, said  # a window does not start this print either
+        assert "2h or today" not in said, said
+        assert starts(self.adapter) == [] and posted == []
+        [banner] = shop.banners
+        assert "Plate 1." in banner and "white PLA from slot 2" in banner and "black PLA from slot 3" in banner, banner
+        assert "2h" not in banner and "without asking" not in banner, banner
+        shop.type_the_code()
+        started = shop.call("start_print", file_name=Path(path).name, preview_token=shop.token(path))
+        assert started.get("success") is True, started
+        assert [s["ams_mapping"] for s in starts(self.adapter)] == [[133, 134]]
+
+    def _queue_two_jobs(
+        self, shop, tmp_path, monkeypatch, first: list[str], *, named: bool, copy: bool = True, read_back: str = "always",
+        then_one: bool = True, asked: list[str] | None = None,
+    ):
+        """Queue *first* and, with *then_one*, a print in one color after it through ``submit_job``,
+        the person saying yes in the dialog, and run the queue.  *copy* false leaves this computer with no copy of the
+        first file; the printer hands its own back ``always``, only ``at_turn`` (not while it is
+        added) or ``never``.  Returns ``(first_add, jobs, tried)``."""
+        from kiln.events import EventBus
+        from kiln.print_consent import CHOICE_THIS_PRINT, DialogAnswer
+        from kiln.scheduler import JobScheduler
+        from tests._approval_bench import PRINTER
+
+        async def _person(ctx, message, **_kw):
+            if asked is not None:
+                asked.append(message)
+            return DialogAnswer("accept", "", choice=CHOICE_THIS_PRINT)
+
+        monkeypatch.setattr(server, "host_can_ask_the_user", lambda *_a: True)
+        monkeypatch.setattr("kiln.screen_code.host_dialog_hook", lambda *a, **k: None)
+        monkeypatch.setattr(server, "ask_user_to_confirm", _person)
+        tried: list[str] = []
+        real_start = self.adapter.start_print
+
+        def _start(file_name, **kw):
+            tried.append(os.path.basename(file_name))
+            return real_start(file_name, **kw)
+
+        monkeypatch.setattr(self.adapter, "start_print", _start)
+        held: dict[str, bytes] = {}
+        hands_back = {"now": read_back == "always"}
+        monkeypatch.setattr(
+            self.adapter, "read_print_file",
+            lambda name: held.get(os.path.basename(name)) if hands_back["now"] else None,
+        )
+        target = {"printer_name": PRINTER} if named else {}
+        adds = []
+        for name, colors in (("first.gcode.3mf", first), ("next.gcode.3mf", [WHITE]))[: 2 if then_one else 1]:
+            path = str(plate(tmp_path / name, colors))
+            shop.upload(path)
+            held[name] = Path(path).read_bytes()
+            token = shop.token(path)
+            if name == "first.gcode.3mf" and not copy:
+                server._UPLOADED_FROM.pop(name, None)
+                Path(path).unlink()
+            adds.append(shop.call("submit_job", file_name=name, preview_token=token, **target))
+        hands_back["now"] = read_back != "never"
+        queue = server._get_queue()
+        scheduler = JobScheduler(queue, server._get_registry(), EventBus(), poll_interval=0.01)
+        for _ in range(4):
+            scheduler.tick()
+        return adds[0], [queue.get_job(a.get("job_id")) if a.get("job_id") else None for a in adds], tried
+
+    @pytest.mark.parametrize("named", [True, False], ids=["printer-named", "no-printer-named"])
+    def test_a_queued_print_in_several_colors_ends_once_and_the_next_job_prints(
+        self, shop, tmp_path, monkeypatch, named,
+    ) -> None:
+        """A print in several colors that reaches the queue (a file whose copy could not be read
+        while it was added, named for a printer or for none) ends at its turn, once: tried
+        once, nothing sent for it, the sentence says how to start it, and the next job prints."""
+        from kiln.queue import JobStatus
+
+        added, (two, one), tried = self._queue_two_jobs(
+            shop, tmp_path, monkeypatch, [WHITE, BLACK], named=named, copy=False, read_back="at_turn",
+        )
+        assert added.get("success") is True, added
+        assert two.status is JobStatus.FAILED, two
+        assert two.error.startswith("Kiln did not start first.gcode.3mf:"), two.error
+        assert "needs a yes to this sliced plate" in two.error and "Nothing was sent to the printer" in two.error
+        assert "ask kiln to start" in two.error.lower(), two.error
+        assert tried.count("first.gcode.3mf") == 1, tried
+        assert one.status in (JobStatus.PRINTING, JobStatus.COMPLETED), one  # the stand-in reports idle again
+        assert [s["param"] for s in starts(self.adapter)] == ["Metadata/plate_1.gcode"]
+
+    @pytest.mark.parametrize("read_back", ["always", "at_turn", "never"])
+    def test_a_print_in_one_color_kiln_holds_no_copy_of_is_queued_as_before(
+        self, shop, tmp_path, monkeypatch, read_back,
+    ) -> None:
+        """A file this computer holds no copy of is never called a print in several colors: it is
+        queued as before.  At its turn the printer's own copy is read and it starts; when the
+        printer cannot hand it back, Kiln says it has no copy of the file, and starts nothing."""
+        from kiln.queue import JobStatus
+
+        added, (first,), tried = self._queue_two_jobs(
+            shop, tmp_path, monkeypatch, [WHITE], named=True, copy=False, read_back=read_back, then_one=False,
+        )
+        assert added.get("success") is True, added
+        assert "several colors" not in json.dumps([first.error, first.metadata.get("waiting")], default=str)
+        if read_back == "never":
+            assert first.status is JobStatus.QUEUED and starts(self.adapter) == [], first
+            return
+        assert first.status in (JobStatus.PRINTING, JobStatus.COMPLETED), first
+        assert tried.count("first.gcode.3mf") == 1, tried
+        assert [s["param"] for s in starts(self.adapter)] == ["Metadata/plate_1.gcode"]
+
+    @pytest.mark.parametrize("color", [WHITE, BLACK, ORANGE], ids=["white", "black", "orange"])
+    def test_a_queued_print_in_one_color_is_sent_from_the_spool_its_question_named(
+        self, shop, tmp_path, monkeypatch, color,
+    ) -> None:
+        """The slot the person is asked about for a queued print in one color is the slot the
+        printer is sent."""
+        import re
+
+        from kiln.queue import JobStatus
+
+        asked: list[str] = []
+        added, (job,), _tried = self._queue_two_jobs(
+            shop, tmp_path, monkeypatch, [color], named=True, then_one=False, asked=asked,
+        )
+        assert added.get("success") is True and job.status in (JobStatus.PRINTING, JobStatus.COMPLETED), job
+        [question] = asked
+        named = [int(n) for n in re.findall(r"from slot (\d)", question)]
+        assert len(named) == 1 and [131 + named[0]] == starts(self.adapter)[0]["ams_mapping"], (
+            question, starts(self.adapter),
+        )
+
+    @pytest.mark.parametrize("case", ["one-color", "two-colors", "no-copy", "unreadable"])
+    def test_only_a_file_read_as_several_colors_is_held_back_when_it_is_added(self, shop, tmp_path, case) -> None:
+        """What the queue and a watched folder ask when a file is added: a file Kiln has no copy of,
+        or cannot read, is never called a print in several colors."""
+        path = tmp_path / "added.gcode.3mf"
+        if case == "unreadable":
+            path.write_bytes(b"not a sliced plate")
+        else:
+            plate(path, [WHITE, BLACK] if case == "two-colors" else [WHITE])
+        held = several_filaments.queue_refusal(self.adapter, path.name, None if case == "no-copy" else str(path))
+        if case == "two-colors":
+            assert held is not None and held["code"] == several_filaments.APPROVAL_CODE
+            assert held["reason"].startswith("Kiln did not add added.gcode.3mf to the queue:"), held
+            return
+        assert held is None, held
+
+    def test_a_plate_of_copies_in_several_colors_ends_once_naming_the_part(self, shop, tmp_path, monkeypatch) -> None:
+        """A queued run of copies whose next plate slices to several colors ends at its first
+        refusal: sliced once, nothing sent, and the sentence names the person's part, not the
+        plate Kiln sliced, and the one thing to ask."""
+        import shutil
+
+        import trimesh
+
+        from kiln.events import EventBus
+        from kiln.monitor_twin import note_sliced
+        from kiln.print_consent import CHOICE_THIS_PRINT, DialogAnswer
+        from kiln.queue import JobStatus
+        from kiln.scheduler import JobScheduler
+        from kiln.slicer import SliceResult
+        from tests._approval_bench import PRINTER
+
+        async def _person(ctx, message, **_kw):
+            return DialogAnswer("accept", "", choice=CHOICE_THIS_PRINT)
+
+        monkeypatch.setattr(server, "host_can_ask_the_user", lambda *_a: True)
+        monkeypatch.setattr("kiln.screen_code.host_dialog_hook", lambda *a, **k: None)
+        monkeypatch.setattr(server, "ask_user_to_confirm", _person)
+        one = plate(tmp_path / "one.gcode.3mf", [WHITE])
+        shop.upload(str(one))
+        queued_one = shop.call("submit_job", file_name=one.name, printer_name=PRINTER, preview_token=shop.token(str(one)))
+        queue = server._get_queue()
+        signoff = (queue.get_job(queued_one["job_id"]).metadata or {}).get("preview_signoff")
+        queue.cancel(queued_one["job_id"])
+        made = plate(tmp_path / "made.gcode.3mf", [WHITE, BLACK])
+        sliced: list[str] = []
+
+        def _slice(path, **_kw):
+            sliced.append(path)
+            target = tmp_path / f"plate_{len(sliced)}.gcode.3mf"
+            shutil.copyfile(made, target)
+            note_sliced(path, str(target))
+            return SliceResult(success=True, output_path=str(target), slicer="stand-in", message="sliced")
+
+        monkeypatch.setattr("kiln.slicer.slice_file", _slice)
+        monkeypatch.setattr("kiln.slicer_profiles.resolve_slicer_profile", lambda *a, **k: None)
+        monkeypatch.setattr(server, "_map_printer_hint_to_profile_id", lambda *a, **k: None)
+        monkeypatch.setattr(server, "preflight_check", lambda *a, **k: {"ready": True, "summary": "ready"})
+        model = tmp_path / "bracket.stl"
+        trimesh.creation.box(extents=(20, 20, 5)).export(model)
+        queued = server._queue_fill_rest(
+            str(model), 2, printer_name=PRINTER, printer_id=None, overrides=None, slicer_path=None,
+            spacing_mm=10.0, signoff=signoff,
+        )
+        scheduler = JobScheduler(queue, server._get_registry(), EventBus(), poll_interval=0.01, retry_backoff_base=0.0)
+        scheduler._spawn = lambda work: work()
+        for _ in range(10):
+            scheduler.tick()
+        job = queue.get_job(queued["job_id"])
+        assert job.status is JobStatus.FAILED, job
+        assert len(sliced) == 1, sliced
+        assert starts(self.adapter) == []
+        assert "bracket.stl" in job.error and "plate_" not in job.error, job.error
+        assert "Nothing was sent to the printer" in job.error and "ask Kiln to print" in job.error, job.error
+
+    @pytest.mark.parametrize("named", [True, False], ids=["printer-named", "no-printer-named"])
+    def test_a_print_in_several_colors_is_refused_before_anyone_is_asked_to_queue_it(
+        self, shop, tmp_path, monkeypatch, named,
+    ) -> None:
+        """Adding a print in several colors to the queue is refused before the person is asked
+        anything, in the sentence that says how to start it; nothing is queued.  With no printer
+        named, the sentence says Kiln cannot tell whose spools it would use, and to name one."""
+        from kiln.print_consent import CHOICE_THIS_PRINT, DialogAnswer
+        from tests._approval_bench import PRINTER
+
+        asked: list[str] = []
+
+        async def _person(ctx, message, **_kw):
+            asked.append(message)
+            return DialogAnswer("accept", "", choice=CHOICE_THIS_PRINT)
+
+        monkeypatch.setattr(server, "host_can_ask_the_user", lambda *_a: True)
+        monkeypatch.setattr("kiln.screen_code.host_dialog_hook", lambda *a, **k: None)
+        monkeypatch.setattr(server, "ask_user_to_confirm", _person)
+        two_path = str(plate(tmp_path / "two.gcode.3mf", [WHITE, BLACK]))
+        shop.upload(two_path)
+        target = {"printer_name": PRINTER} if named else {}
+        held = shop.call("submit_job", file_name="two.gcode.3mf", preview_token=shop.token(two_path), **target)
+        said = held["error"]["message"]
+        assert asked == [] and not shop.codes, asked
+        assert held["error"]["code"] == several_filaments.APPROVAL_CODE
+        assert said.startswith("Kiln did not add two.gcode.3mf to the queue:"), said
+        assert "ask Kiln to start two.gcode.3mf" in said, said
+        if named:
+            assert "cannot be started from the queue" in said and "Nothing was sent to the printer" in said
+            assert "The file is at " in said
+        else:
+            assert "names no printer" in said and f"on {PRINTER}" in said and "name that printer" in said, said
+        assert server._get_queue().list_jobs() == []
+        assert starts(self.adapter) == []
+
+    def test_a_watched_folder_says_once_that_a_person_must_start_it_and_goes_on(
+        self, shop, tmp_path, monkeypatch,
+    ) -> None:
+        """A file in several colors dropped in a watched folder is sent once,
+        refused once with the sentence that says how to start it, never sent
+        again, and the next dropped file for the printer still prints."""
+        import time
+
+        import kiln.cli.main as cli_main
+        import kiln.cli.print_gate as cli_gate
+
+        drop = tmp_path / "drop"
+        drop.mkdir()
+        plate(drop / "a_two.gcode.3mf", [WHITE, BLACK])
+        plate(drop / "b_one.gcode.3mf", [WHITE])
+        uploads: list[str] = []
+        real_upload = self.adapter.upload_file
+
+        def _upload(path):
+            uploads.append(Path(path).name)
+            return real_upload(path)
+
+        monkeypatch.setattr(self.adapter, "upload_file", _upload)
+        from tests._approval_bench import PRINTER
+
+        monkeypatch.setattr(cli_main, "_load_fleet_adapters", lambda printer_filter=None: ({PRINTER: self.adapter}, []))
+        monkeypatch.setattr(cli_main, "_route_printer_for_job", lambda **kw: (PRINTER, None, None))
+        monkeypatch.setattr(cli_gate, "confirm_standing_auto_print_at_terminal", lambda **kw: None)
+        done = {"n": 0}
+
+        def _sleep(_seconds):
+            done["n"] += 1
+            if done["n"] >= 4:
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(time, "sleep", _sleep)
+        result = CliRunner().invoke(
+            cli_main.cli, ["ingest", "watch", "--dir", str(drop), "--auto-queue", "--printer", PRINTER],
+        )
+        assert result.exit_code == 0, result.output
+        said = result.output
+        assert said.count("Kiln did not add a_two.gcode.3mf to the queue") == 1, said
+        assert "ask Kiln to start a_two.gcode.3mf" in said and "Waiting:" not in said
+        assert uploads.count("a_two.gcode.3mf") == 0, uploads
+        assert f"Dispatched: b_one.gcode.3mf -> {PRINTER}" in said, said
+        assert [s["command"] for s in starts(self.adapter)] == ["project_file"]
+
     def test_a_slot_nobody_picked_a_color_for_is_never_called_gray(self, port, tmp_path, monkeypatch) -> None:
         from kiln.print_consent import slice_facts_words
 
@@ -486,7 +1021,7 @@ class TestThePersonIsAsked:
         assert "PLA from slot 4" in slice_facts_words(facts) and "gray" not in slice_facts_words(facts)
 
     def test_nobody_is_asked_for_a_yes_to_a_print_kiln_has_a_question_about(self, shop, tmp_path) -> None:
-        self.adapter._last_status = report(s4=_UNPICKED_SLOT)
+        _push(self.adapter, report(s4=_UNPICKED_SLOT))
         path = str(plate(tmp_path / "gray.gcode.3mf", [WHITE, GRAY]))
         shop.upload(path)
         held = shop.call("start_print", file_name=Path(path).name, preview_token=shop.token(path))

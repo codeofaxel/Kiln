@@ -803,3 +803,18 @@ class TestWhatAnAgentReads:
         from kiln.skill_manifest import generate_manifest
 
         assert any("look_at_plate()" in rule and "only when the picture cannot tell" in rule for rule in generate_manifest().agent_rules)
+
+
+def test_the_shared_server_looks_at_no_plate_and_reaches_no_printer(monkeypatch):
+    """On Kiln's shared server there is no plate to look at: nothing is
+    resolved, and a printer that cannot be reached elsewhere still answers
+    nothing to look at."""
+    import kiln.server as srv
+    from kiln import consent_windows as cw
+
+    reached: list[str] = []
+    monkeypatch.setattr(srv, "_resolve_adapter", lambda name: reached.append(name) or (_ for _ in ()).throw(RuntimeError("x")))
+    monkeypatch.setenv("KILN_HOSTED_MULTITENANT", "1")
+    assert cw.look_before_an_asked_start("workshop") is None and reached == []
+    monkeypatch.delenv("KILN_HOSTED_MULTITENANT")
+    assert cw.look_before_an_asked_start("workshop") is None and reached == ["workshop"]

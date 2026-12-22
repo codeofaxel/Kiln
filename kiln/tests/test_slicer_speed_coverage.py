@@ -1301,12 +1301,28 @@ def _lifted_share(moves: list[_Move], lift: float) -> float:
     return len(risen) / len(long)
 
 
+#: The tallest layer any bundled profile lays: the tag's top lands within it.
+_TALLEST_LAYER_MM = 0.4
+
+
+def _tag_top(moves: list[_Move]) -> float:
+    """The height the slicer laid the tag's flat top at: the top-surface
+    layer nearest the tag's own top, whatever the layer heights."""
+    heights = {
+        round(m.end[2], 3) for m in moves
+        if m.lays and "top" in m.feature and abs(m.end[2] - _TAG_TOP_MM) <= _TALLEST_LAYER_MM
+    }
+    assert heights, "the part's flat top was not read"
+    return min(heights, key=lambda z: (abs(z - _TAG_TOP_MM), -z))
+
+
 def _crossings(moves: list[_Move]) -> list[float]:
     """How far each travel runs over a finished top at the height that top
     was laid, in mm, longest first."""
+    top = _tag_top(moves)
     finished: dict[tuple[int, int], float] = {}
     for move in moves:
-        if move.lays and move.end[2] >= _TAG_TOP_MM - 0.05:
+        if move.lays and move.end[2] >= top - 0.05:
             for cell in move.cells():
                 finished[cell] = max(finished.get(cell, 0.0), move.end[2])
     laid: dict[tuple[int, int], float] = {}
@@ -1316,12 +1332,18 @@ def _crossings(moves: list[_Move]) -> list[float]:
         if move.lays:
             out.append(over)
             over = 0.0
-            if move.end[2] >= _TAG_TOP_MM - 0.05:
+            if move.end[2] >= top - 0.05:
                 laid.update(dict.fromkeys(move.cells(), move.end[2]))
             continue
-        nozzle = min(move.start[2], move.end[2])
+        # A move that rises or falls as it goes is judged by its height over
+        # each cell, read at that cell's place along the move.
         cells = move.cells()
-        touched = sum(1 for cell in cells if cell in laid and laid[cell] == finished[cell] and nozzle <= laid[cell] + 0.02)
+        (*_, z0), (*_, z1) = move.start, move.end
+        touched = sum(
+            1 for i, cell in enumerate(cells)
+            if cell in laid and laid[cell] == finished[cell]
+            and z0 + (z1 - z0) * (i + 0.5) / len(cells) <= laid[cell] + 0.02
+        )
         over += move.length * touched / len(cells)
     return sorted((round(mm, 1) for mm in out if mm > 0), reverse=True)
 
@@ -1329,9 +1351,10 @@ def _crossings(moves: list[_Move]) -> list[float]:
 def _one_way_share(moves: list[_Move]) -> float:
     """Of the neighboring lines on the tag's flat top, the share laid in the
     commoner order: 1.0 when every line overlaps the one before it."""
+    height = _tag_top(moves)
     top = [
         m for m in moves
-        if m.lays and "top" in m.feature and abs(m.end[2] - _TAG_TOP_MM) < 0.05 and m.length > 2.0
+        if m.lays and "top" in m.feature and abs(m.end[2] - height) < 0.01 and m.length > 2.0
     ]
     assert len(top) > 20, "the part's flat top was not read"
     (x0, y0, _), (x1, y1, _) = top[len(top) // 2].start, top[len(top) // 2].end
@@ -1354,6 +1377,51 @@ def _one_way_share(moves: list[_Move]) -> float:
     return max(ways) / sum(ways)
 
 
+def _over_a_top(*travel: tuple[tuple[float, float, float], tuple[float, float, float]]) -> list[float]:
+    """The crossings measured for *travel* run over a 10 mm line of finished
+    top laid along X at the tag's height, with no slicer involved."""
+    top = _TAG_TOP_MM
+    moves = [_Move((0.0, 0.0, top), (10.0, 0.0, top), True, "top surface")]
+    moves += [_Move(a, b, False, "") for a, b in travel]
+    moves.append(_Move((20.0, 0.0, top), (21.0, 0.0, top), True, "top surface"))
+    return _crossings(moves)
+
+
+class TestACrossingIsJudgedAtItsHeight:
+    """A travel over a finished top is judged by the nozzle's height at each
+    point it passes, not by the lowest end of the move."""
+
+    def test_a_flat_drag_across_the_top_is_counted(self) -> None:
+        top = _TAG_TOP_MM
+        assert max(_over_a_top(((0.0, 0.0, top), (10.0, 0.0, top)))) > _LONGEST_CROSSING_MM
+
+    def test_a_travel_that_rises_off_the_top_is_not_counted_as_a_drag(self) -> None:
+        top = _TAG_TOP_MM
+        crossings = _over_a_top(((0.0, 0.0, top), (10.0, 0.0, top + 1.0)))
+        assert max(crossings, default=0.0) <= _LONGEST_CROSSING_MM
+
+    def test_a_travel_that_comes_down_onto_the_top_counts_the_low_part(self) -> None:
+        # The last fifth of the descent is low enough to drag, about 2 mm;
+        # the flat 2 mm after it alone would pass, so only the descent's low
+        # end carries the total over the limit.
+        top = _TAG_TOP_MM
+        crossings = _over_a_top(
+            ((0.0, 0.0, top + 0.1), (10.0, 0.0, top)),
+            ((10.0, 0.0, top), (8.0, 0.0, top)),
+        )
+        assert max(crossings) > _LONGEST_CROSSING_MM
+
+
+#: G-code flavors a slicer cannot write.  A profile in such a flavor is not
+#: judged with that slicer, and the pair is named in the class's own test.
+_FLAVORS_NOT_WRITTEN = {"Bambu Studio": frozenset({"reprapfirmware"})}
+
+
+#: (slicer, printer) -> (why, the printer's profile) for each pair the lift
+#: judgment left out, as the slices were made.
+_LEFT_OUT: dict[tuple[str, str], tuple[str, str]] = {}
+
+
 @pytest.fixture(scope="module")
 def lift_slices(tmp_path_factory: pytest.TempPathFactory) -> dict[tuple[str, str], tuple[dict, list[_Move]]]:
     """(slicer, printer) -> the effective settings and the moves of the file
@@ -1366,7 +1434,13 @@ def lift_slices(tmp_path_factory: pytest.TempPathFactory) -> dict[tuple[str, str
     sp_mod._cache.clear()
     sp_mod._loaded = False
     inis = {pid: resolve_slicer_profile(pid) for pid in _profiles_in_hand()}
-    jobs = [(name, path, pid) for name, path in _SLICERS.items() if path for pid in inis]
+    _LEFT_OUT.clear()
+    for name, path in _SLICERS.items():
+        for pid in inis if path else ():
+            flavor = _ini(inis[pid]).get("gcode_flavor", "")
+            if flavor in _FLAVORS_NOT_WRITTEN.get(name, ()):
+                _LEFT_OUT[(name, pid)] = (f"{name} writes no {flavor} G-code", inis[pid])
+    jobs = [(name, path, pid) for name, path in _SLICERS.items() if path for pid in inis if (name, pid) not in _LEFT_OUT]
 
     def run(job: tuple[str, str, str]):
         name, path, pid = job
@@ -1410,6 +1484,20 @@ class TestEverySlicerLiftsOverWhatItFinished:
             if (crossed := [mm for mm in _crossings(moves) if mm > _LONGEST_CROSSING_MM])
         }
         assert not dragged, dragged
+
+    def test_a_pair_left_out_is_one_the_slicer_refuses(self, slicer: str, lift_slices, tmp_path: Path) -> None:
+        """A profile left out for its G-code flavor is refused by that slicer,
+        so leaving it out hides nothing."""
+        from kiln.slicer import SlicerError, slice_file
+
+        pairs = {pid: made for (name, pid), made in _LEFT_OUT.items() if name == slicer}
+        if not pairs:
+            pytest.skip(f"every profile in hand is judged with {slicer}")
+        model = _write_tag_and_block(tmp_path / "tag.stl")
+        for pid, (why, profile) in pairs.items():
+            print(f"not judged: {slicer} x {pid}: {why}")
+            with pytest.raises(SlicerError, match="(?i)gcode_flavor"):
+                slice_file(model, output_dir=str(tmp_path), profile=profile, slicer_path=_SLICERS[slicer], timeout=600)
 
     def test_a_flat_top_is_laid_one_way(self, slicer: str, lift_slices) -> None:
         """Every line of a flat top overlaps the last one on the same side,

@@ -132,6 +132,10 @@ ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
         "said by Kiln's hosted server about the person's own computer, whose command "
         "line that process cannot know",
     ),
+    ("shown_color.py", "kiln print"): (
+        1,
+        "Start names the door a preview is for, the key _FED_IN_FILE_ORDER uses; never shown or typed",
+    ),
 }
 
 

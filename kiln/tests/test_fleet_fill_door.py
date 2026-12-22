@@ -95,10 +95,11 @@ def _isolated(tmp_path, monkeypatch):
 @pytest.fixture()
 def world(tmp_path, monkeypatch):
     import kiln.server as srv
-    from kiln import account_plan
+    from kiln import account_plan, print_signoff
     from kiln.persistence import KilnDB
     from kiln.plugins import recovery_tools
 
+    print_signoff._reset_for_tests()  # no yes from an earlier test rides this one's calls
     reg, q = PrinterRegistry(), PrintQueue()
     monkeypatch.setattr(srv, "_get_registry", lambda: reg)
     monkeypatch.setattr(srv, "_get_queue", lambda: q)
