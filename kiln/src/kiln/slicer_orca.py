@@ -26,10 +26,11 @@ import logging
 import math
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from kiln.slicer_material import CONCEPT_KEYS
 from kiln.slicer_profiles import (
     ORCA_PLATE_TYPES,
     TEMPERATURE_KEYS,
@@ -840,7 +841,7 @@ def _routines(routines: Mapping[str, str] | None, machine: Mapping[str, Any]) ->
 
 
 def plate_temperatures(
-    settings: Mapping[str, Any], maker: Any = None, *, maker_values: bool = False,
+    settings: Mapping[str, Any], maker: Any = None, *, maker_values: bool = False, stated: Collection[str] = (),
 ) -> dict[str, list[str]]:
     """The filament preset's bed temperature for each build plate, by setting
     name (``cool_plate_temp``, ``cool_plate_temp_initial_layer``, ...).
@@ -854,7 +855,9 @@ def plate_temperatures(
     slicer's own check of the chosen plate still has the maker's mark.
     With *maker_values*, a plate the maker states a temperature for gets
     the maker's, and Kiln's one value stays only where the maker states
-    none: the slice whose whole file the maker's slicer writes.
+    none: the slice whose whole file the maker's slicer writes.  *stated*
+    names the settings the caller chose: a bed temperature among them is
+    theirs, and every plate the maker allows gets it.
     """
     out: dict[str, list[str]] = {}
     bed = settings.get("bed_temperature")
@@ -864,7 +867,7 @@ def plate_temperatures(
             out[f"{plate}_temp"] = _as_list(str(bed))
         if bed_first is not None:
             out[f"{plate}_temp_initial_layer"] = _as_list(str(bed_first))
-    if maker_values:
+    if maker_values and not set(stated).intersection(CONCEPT_KEYS["bed"]):
         for plate, (theirs, theirs_first) in (getattr(maker, "plates", None) or {}).items():
             if plate not in _PLATE_TYPES:
                 continue
@@ -892,6 +895,7 @@ def settings_to_orca_presets(
     maker_plate_values: bool = False,
     machine_facts: Mapping[str, Any] | None = None,
     process_facts: Mapping[str, Any] | None = None,
+    stated: Collection[str] = (),
 ) -> OrcaPresets:
     """Translate Kiln's flat PrusaSlicer settings into Orca presets.
 
@@ -937,6 +941,10 @@ def settings_to_orca_presets(
             more than one filament its slicer writes whole
             (:func:`kiln.maker_slicer.whole_file_process_facts`); a setting
             the caller states by that name is the caller's.
+        stated: The names of the settings the caller chose
+            (:attr:`kiln.slicer_profiles.ProfileOrigin.stated`): a bed
+            temperature among them is kept on every plate the maker allows
+            (:func:`plate_temperatures`).
 
     Returns:
         An :class:`OrcaPresets` with the preset bodies filled in.
@@ -1152,9 +1160,9 @@ def settings_to_orca_presets(
     filament[_FILAMENT_MAX_VOLUMETRIC_SPEED] = [f"{min(limits):g}" if limits else "0"]
 
     slot_makers = list(makers or ())
-    filament.update(
-        plate_temperatures(settings, slot_makers[0] if slot_makers else None, maker_values=maker_plate_values)
-    )
+    filament.update(plate_temperatures(
+        settings, slot_makers[0] if slot_makers else None, maker_values=maker_plate_values, stated=stated,
+    ))
     # The settings the maker's routines read about the filament, wherever the
     # settings above state none of their own.
     from_maker: set[str] = set()
@@ -1228,7 +1236,7 @@ def settings_to_orca_presets(
         slot.update(own[i - 1])
         if len(slot_makers) >= 2:
             maker = slot_makers[i - 1] if i <= len(slot_makers) else None
-            for_slot = plate_temperatures(settings, maker, maker_values=maker_plate_values)
+            for_slot = plate_temperatures(settings, maker, maker_values=maker_plate_values, stated=stated)
             slot.update({k: v for k, v in for_slot.items() if k not in served_filament})
             theirs = getattr(maker, "facts", None) or {}
             slot.update({k: v for k, v in theirs.items() if k in from_maker})
@@ -1281,6 +1289,7 @@ def write_orca_presets(
     maker_plate_values: bool = False,
     machine_facts: Mapping[str, Any] | None = None,
     process_facts: Mapping[str, Any] | None = None,
+    stated: Collection[str] = (),
 ) -> OrcaPresets:
     """Serialize *settings* to preset files in *out_dir*.
 
@@ -1302,6 +1311,7 @@ def write_orca_presets(
         maker_plate_values=maker_plate_values,
         machine_facts=machine_facts,
         process_facts=process_facts,
+        stated=stated,
     )
     os.makedirs(out_dir, mode=0o700, exist_ok=True)
 

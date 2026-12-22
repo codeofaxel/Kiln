@@ -2662,6 +2662,7 @@ def _slice_with_orca(
             )
 
         from kiln.maker_slicer import is_slicer
+        from kiln.slicer_profiles import profile_origin
 
         presets = write_orca_presets(
             settings,
@@ -2673,8 +2674,10 @@ def _slice_with_orca(
             nozzles=nozzles,
             routines=routines,
             makers=getattr(plate, "makers", None),
-            # The maker's slicer writes this whole file: its plates' temperatures are the maker's too.
+            # The maker's slicer writes this whole file: its plates' temperatures are the maker's too,
+            # unless the bed's is one the caller chose.
             maker_plate_values=whole_file,
+            stated=profile_origin(profile).stated,
             machine_facts=_whole_file_machine_facts(slicer, profile, filaments=max(slots, 1)) if whole_file else None,
             process_facts=_whole_file_process_facts(slicer, profile, filaments=slots) if whole_file else None,
             bed_type_name=(
