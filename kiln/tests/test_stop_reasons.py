@@ -319,4 +319,4 @@ def test_the_cancel_engine_and_the_wait_tool_carry_the_question():
 
     assert "ending_question.attach(out, outcome_printer_name(adapter), cancelling=True)" in inspect.getsource(
         server._cancel_print_on)
-    assert "ending_question.attach(result)" in inspect.getsource(server._wait_for_the_print)
+    assert "ending_question.attach(result, printer_name)" in inspect.getsource(server._wait_for_the_print)

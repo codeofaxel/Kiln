@@ -20427,12 +20427,12 @@ def _wait_for_the_print(
         if result.get("outcome") in ("failed", "cancelled"):
             from kiln import ending_question
 
-            ending_question.attach(result)
+            ending_question.attach(result, printer_name)
         elif result.get("outcome") == "completed":
             from kiln import ending_question
 
             # A finished print owes no question of its own.
-            ending_question.attach(result, ending_can_owe=False)
+            ending_question.attach(result, printer_name, ending_can_owe=False)
         if _goal_ctx is not None:
             result["design_goal"] = _goal_ctx
         _offer_last_look(result)
