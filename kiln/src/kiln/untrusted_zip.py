@@ -12,8 +12,9 @@ per-member read ceiling, whatever size the member's header declares; an
 honest member reads byte-identical.
 
 **The shape pre-check** at open refuses, before a byte is decompressed: too
-many members, a compression method other than stored or deflated, and an
-absurd declared total.  The caps are generous, so a real file of any size
+many members, a member named more than once (a reader that goes by name would
+read the last of them once for each), a compression method other than stored
+or deflated, and an absurd declared total.  The caps are generous, so a real file of any size
 the upload doors accept is never refused.
 
 **Honest bounds.**  The read ceiling bounds a whole ``read()``; a reader that
@@ -102,6 +103,11 @@ class UntrustedZipFile(zipfile.ZipFile):
         if len(infos) > max_members:
             raise UntrustedArchiveError(
                 f"archive names {len(infos)} members (limit {max_members})"
+            )
+        if len({info.filename for info in infos}) < len(infos):
+            raise UntrustedArchiveError(
+                "this file holds two entries with the same name, which no program that makes these files writes. "
+                "Save it again from the program that made it"
             )
         total = 0
         for info in infos:

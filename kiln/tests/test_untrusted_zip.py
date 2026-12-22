@@ -15,6 +15,7 @@ import os
 import struct
 import subprocess
 import sys
+import warnings
 import zipfile
 from pathlib import Path
 
@@ -109,6 +110,18 @@ class TestHostileArchivesRefused:
         path = _zip(tmp_path / "flood.3mf", {f"m{i}.model": b"x" for i in range(20)})
         with pytest.raises(UntrustedArchiveError, match="members"):
             UntrustedZipFile(path, max_members=10)
+
+    def test_a_member_named_more_than_once_is_refused(self, tmp_path):
+        """A reader that goes by name would read the last of them once for
+        each: many empty entries, then a large one of the same name."""
+        path = tmp_path / "twice.3mf"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # the writer says so too
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+                for body in (b"", b"", _TINY_MODEL):
+                    zf.writestr("3D/3dmodel.model", body)
+        with pytest.raises(UntrustedArchiveError, match="two entries with the same name"):
+            UntrustedZipFile(str(path))
 
     def test_declared_total_over_cap_is_refused(self, tmp_path):
         # Incompressible so the TOTAL cap is what refuses it.

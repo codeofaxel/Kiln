@@ -10,7 +10,7 @@ import shutil
 import struct
 import tempfile
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -1513,14 +1513,88 @@ class _CopyVolume:
     extruder: int
     flip: bool
     name: str
+    #: What the part is, as ``model_settings.config`` words it.
+    kind: str = "normal_part"
 
 
-def _plate_build_objects(zf: Any, tp: Any) -> list[tuple[Any, list[_CopyVolume]]] | None:
+class PartsNotRead(ValueError):
+    """The file holds a volume that is not plastic, and Kiln cannot read
+    which of its triangles that volume is."""
+
+
+#: A volume's kind in ``Slic3r_PE_model.config``, and the word for it in
+#: ``model_settings.config``.
+_KIND_OF_VOLUME = {
+    "ModelPart": "normal_part",
+    "NegativeVolume": "negative_part",
+    "ParameterModifier": "modifier_part",
+    "SupportBlocker": "support_blocker",
+    "SupportEnforcer": "support_enforcer",
+}
+#: The kinds that hold no settings of their own: they cut, or say where
+#: supports go.
+_MARKS = frozenset({"negative_part", "support_blocker", "support_enforcer"})
+
+
+def _prusa_runs(config: Any) -> dict[int, list[tuple[int | None, int | None, str | None, int, str]]]:
+    """Per object of a ``Slic3r_PE_model.config``: each volume's first and
+    last triangle, kind (``None`` for one it does not know), filament and
+    name."""
+    runs: dict[int, list[tuple[int | None, int | None, str | None, int, str]]] = {}
+    for obj in config.iter("object"):
+        oid = _int_value(obj.get("id"))
+        if oid is None:
+            continue
+        whole = {md.get("key"): md.get("value") for md in obj.findall("metadata")}
+        volumes = runs.setdefault(oid, [])
+        for volume in obj.findall("volume"):
+            own = {md.get("key"): md.get("value") for md in volume.findall("metadata")}
+            volumes.append((
+                _int_value(volume.get("firstid")), _int_value(volume.get("lastid")),
+                _KIND_OF_VOLUME.get(
+                    own.get("volume_type") or ("ParameterModifier" if own.get("modifier") == "1" else "ModelPart")
+                ),
+                _int_value(own.get("extruder")) or _int_value(whole.get("extruder")) or 1,
+                own.get("name") or whole.get("name") or "",
+            ))
+    return runs
+
+
+def _cut_into_volumes(volume: _CopyVolume, runs: list[Any]) -> list[_CopyVolume] | None:
+    """*volume*, one mesh holding several parts, as one volume per run of its
+    triangles; ``None`` when the runs do not cover the mesh in order, or one
+    is of a kind Kiln does not know."""
+    import numpy as np
+
+    info = volume.info
+    cut: list[_CopyVolume] = []
+    at = 0
+    for first, last, kind, extruder, name in runs:
+        if kind is None or first != at or last is None or not first <= last < len(info.tri_idx):
+            return None
+        at = last + 1
+        corners, own = np.unique(info.tri_idx[first:at], return_inverse=True)
+        cut.append(replace(
+            volume, kind=kind, extruder=extruder, name=name,
+            info=replace(
+                info, vertices=info.vertices[corners], tri_idx=own.reshape(-1, 3), tri_sig=info.tri_sig[first:at],
+            ),
+        ))
+    return cut if at == len(info.tri_idx) else None
+
+
+def _plate_build_objects(
+    zf: Any, tp: Any, *, whole: bool = False, marks: bool = False,
+) -> list[tuple[Any, list[_CopyVolume]]] | None:
     """Every build object of the opened 3MF *zf* with its placed parts (mesh,
     world transform, extruder, mirror flag, name), in build order, for both
     plate rewrites; ``None`` when the file cannot be read that way (no model,
     a refused sidecar, a part that is not plain, a PrusaSlicer object of
-    several volumes, an object placed twice, or past the reader's budget)."""
+    several volumes, an object placed twice, or past the reader's budget).
+    *whole* reads a PrusaSlicer object of several volumes as its volumes,
+    each of its own kind, an object placed twice as two, and leaves out one
+    the file says not to print.  *marks* reads a part that cuts, or says
+    where supports go, as what it is."""
     archive = tp._ModelArchive(zf, [], keep_mesh=True)
     root_transform = archive.root_transform_mm()
     if archive.root is None or root_transform is None:
@@ -1555,9 +1629,14 @@ def _plate_build_objects(zf: Any, tp: Any) -> list[tuple[Any, list[_CopyVolume]]
                     part_el.get("subtype") or "normal_part", ext,
                 )
     prusa_extruder: dict[int, int] = {}
+    runs = _prusa_runs(prusa) if whole and prusa is not None else {}
+    named = {
+        _int_value(obj.get("id")): md.get("value")
+        for obj in (prusa.iter("object") if runs else ()) for md in obj.findall("metadata") if md.get("key") == "name"
+    }
     if prusa is not None:
         for obj in prusa.iter("object"):
-            if len(obj.findall("volume")) > 1:
+            if len(obj.findall("volume")) > 1 and not whole:
                 return None
             oid = _int_value(obj.get("id"))
             for md in obj.iter("metadata"):
@@ -1570,7 +1649,13 @@ def _plate_build_objects(zf: Any, tp: Any) -> list[tuple[Any, list[_CopyVolume]]
     entry_budget = tp._MAX_KEPT_MESH_ENTRIES
     placements = entries = 0
     items: list[tuple[Any, list[_CopyVolume]]] = []
-    for placed in archive.placements(root_transform=root_transform):
+    prints = [
+        item.get("printable") != "0"
+        for item in archive.root.model_el.iterfind(f"{{{tp._CORE_NS}}}build/{{{tp._CORE_NS}}}item")
+    ]
+    for placed in archive.placements(
+        root_transform=root_transform, keep=(lambda n: n >= len(prints) or prints[n]) if whole else None,
+    ):
         placements += 1
         if placements > placement_budget:
             logger.info(
@@ -1579,7 +1664,7 @@ def _plate_build_objects(zf: Any, tp: Any) -> list[tuple[Any, list[_CopyVolume]]
             )
             return None
         if not placed.ancestry:
-            items.append((placed, []))
+            items.append((replace(placed, name=placed.name or named.get(placed.object_id)), []))
         info = archive.mesh(placed)
         if info is None or not items:
             continue
@@ -1598,7 +1683,7 @@ def _plate_build_objects(zf: Any, tp: Any) -> list[tuple[Any, list[_CopyVolume]]
         subtype, part_ext = part_config.get(
             (root.object_id, placed.object_id), ("normal_part", None),
         )
-        if subtype != "normal_part":
+        if subtype != "normal_part" and not (marks and subtype in _MARKS):
             return None
         m = placed.transform
         determinant = (
@@ -1619,9 +1704,15 @@ def _plate_build_objects(zf: Any, tp: Any) -> list[tuple[Any, list[_CopyVolume]]
             # A mirror turns every triangle inside out.
             flip=determinant < 0,
             name=placed.name or "",
+            kind=subtype,
         ))
+        if runs.get(placed.object_id):
+            cut = _cut_into_volumes(items[-1][1].pop(), runs[placed.object_id])
+            if cut is None:
+                return None
+            items[-1][1].extend(cut)
     roots = [(root.part, root.object_id) for root, _ in items]
-    if len(set(roots)) != len(roots):
+    if len(set(roots)) != len(roots) and not whole:
         return None
     return items
 
@@ -1715,20 +1806,70 @@ def _write_prusa_multipart_copy(input_path: str, out_path: str) -> bool:
     return True
 
 
-def one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: bool = False) -> bool:
+def one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: bool = False, marks: bool = False) -> bool:
     """Write *out_path*: *input_path* with every build object joined into ONE
     object of parts, each keeping its place on the bed, filament and painting.
     *as_kiln_plate* also writes a single-object plate keeping only the
     source's pictures and the stops placed at layer heights, none of another
-    slicer's settings.  ``False``, nothing written, with fewer than two objects
-    (and not *as_kiln_plate*) or parts it cannot read; slice the original."""
+    slicer's settings.  *marks* keeps a part that cuts, or says where supports
+    go.  ``False``, nothing written, with fewer than two objects (and not
+    *as_kiln_plate*) or parts it cannot read; slice the original."""
     try:
-        return _write_one_object_copy(input_path, out_path, as_kiln_plate=as_kiln_plate)
+        return _write_one_object_copy(input_path, out_path, as_kiln_plate=as_kiln_plate, marks=marks)
     except Exception:  # noqa: BLE001 — the caller slices the original instead
         logger.debug("one-object copy skipped", exc_info=True)
         with contextlib.suppress(OSError):
             if os.path.exists(out_path):
                 os.remove(out_path)
+        return False
+
+
+def volumes_stated_copy(input_path: str, out_path: str, *, one_filament: bool = False) -> dict[str, int] | None:
+    """Write *out_path*: the 3MF PrusaSlicer saved at *input_path*, each
+    object with its parts, their filaments, kinds and painting stated in
+    ``model_settings.config``, and its modifiers left out.  *one_filament*
+    states every part on the first filament, unpainted.
+
+    Returns how many volumes were left out, by kind, or ``None``, nothing
+    written, when the file has nothing to state (it already carries that
+    settings file, or prints in one filament and only holds parts that
+    print) or cannot be read part by part; slice the original.
+
+    :raises PartsNotRead: it cannot be read part by part, and holds a volume
+        that is not plastic.
+    """
+    kinds: list[str | None] = []
+    try:
+        with UntrustedZipFile(input_path) as zf:
+            config = None if _sidecar_root(zf, _BAMBU_CONFIG) is not None else _sidecar_root(zf, _PRUSA_CONFIG)
+        if config is None or config is _REFUSED:
+            return None
+        kinds = [kind for runs in _prusa_runs(config).values() for _, _, kind, _, _ in runs]
+        if one_filament and all(kind == "normal_part" for kind in kinds):
+            return None
+        written = _write_one_object_copy(input_path, out_path, as_kiln_plate=True, apart=True, one_filament=one_filament)
+    except Exception:  # noqa: BLE001 — the caller slices the original instead
+        logger.debug("volumes not stated for %s", input_path, exc_info=True)
+        written = False
+        with contextlib.suppress(OSError):
+            if os.path.exists(out_path):
+                os.remove(out_path)
+    if not written:
+        if any(kind not in (None, "normal_part") for kind in kinds):
+            raise PartsNotRead(input_path)
+        return None
+    modifiers = kinds.count("modifier_part")
+    return {"modifier_part": modifiers} if modifiers else {}
+
+
+def cuts_a_shape(path: str) -> bool:
+    """Whether the 3MF at *path* states a part that cuts a shape out of
+    another, so what prints is smaller than its parts."""
+    try:
+        with UntrustedZipFile(path) as zf:
+            config = _sidecar_root(zf, _BAMBU_CONFIG)
+        return config not in (None, _REFUSED) and any(p.get("subtype") == "negative_part" for p in config.iter("part"))
+    except Exception:  # noqa: BLE001 — a file that cannot be read states nothing
         return False
 
 
@@ -1746,29 +1887,40 @@ def plate_parts_readable(input_path: str) -> bool:
     return bool(items) and any(volumes for _, volumes in items)
 
 
-def _write_one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: bool = False) -> bool:
+def _write_one_object_copy(
+    input_path: str, out_path: str, *, as_kiln_plate: bool = False, apart: bool = False,
+    one_filament: bool = False, marks: bool = False,
+) -> bool:
+    """*apart* keeps every build object an object of its own, and its parts
+    but the modifiers."""
     import io
 
     from kiln import threemf_parser as tp
 
     with UntrustedZipFile(input_path) as zf:
-        items = _plate_build_objects(zf, tp)
+        items = _plate_build_objects(zf, tp, whole=apart, marks=marks)
         if items is None or len(items) < (1 if as_kiln_plate else 2):
             return False
-        volumes = [volume for _, part_volumes in items for volume in part_volumes]
-        if not volumes:
+        kept = [(root, [v for v in part_volumes if v.kind != "modifier_part"]) for root, part_volumes in items]
+        if apart:
+            groups = [(_xml_escape(root.name or f"Object {n}"), own) for n, (root, own) in enumerate(kept, start=1) if own]
+        else:
+            groups = [("Plate", [volume for _, own in kept for volume in own])]
+        # Each object written: its name, its parts placed, and its own id.
+        objects: list[tuple[str, list[tuple[_CopyVolume, Any]], int, float, float]] = []
+        parts_written = sum(len(own) for _, own in groups)
+        if not parts_written:
             return False
-        placed = [(volume, tp._transform_columns(volume.placed.transform, volume.info.vertices)) for volume in volumes]
-        # The joined object stands where the plate's parts stand: its build
-        # transform carries the center of their footprint, and each part's
-        # vertices are written relative to that center.
-        x_lo = min(float(xs.min()) for _, (xs, _, _) in placed)
-        x_hi = max(float(xs.max()) for _, (xs, _, _) in placed)
-        y_lo = min(float(ys.min()) for _, (_, ys, _) in placed)
-        y_hi = max(float(ys.max()) for _, (_, ys, _) in placed)
-        cx, cy = (x_lo + x_hi) / 2.0, (y_lo + y_hi) / 2.0
-        joined_id = len(placed) + 1
-        names = [_xml_escape(volume.name) or f"Part {k}" for k, (volume, _) in enumerate(placed, start=1)]
+        for n, (object_name, own) in enumerate(groups, start=1):
+            placed = [(volume, tp._transform_columns(volume.placed.transform, volume.info.vertices)) for volume in own]
+            # The object stands where its parts stand: its build transform
+            # carries the center of their footprint, and each part's
+            # vertices are written relative to that center.
+            x_lo = min(float(xs.min()) for _, (xs, _, _) in placed)
+            x_hi = max(float(xs.max()) for _, (xs, _, _) in placed)
+            y_lo = min(float(ys.min()) for _, (_, ys, _) in placed)
+            y_hi = max(float(ys.max()) for _, (_, ys, _) in placed)
+            objects.append((object_name, placed, parts_written + n, (x_lo + x_hi) / 2.0, (y_lo + y_hi) / 2.0))
 
         dropped = {_BAMBU_CONFIG, _PRUSA_CONFIG, "[content_types].xml", "_rels/.rels"}
         with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as out:
@@ -1785,42 +1937,47 @@ def _write_one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: boo
                     ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n'
                     " <resources>\n"
                 )
-                for k, (volume, (xs, ys, zs)) in enumerate(placed, start=1):
-                    info = volume.info
-                    model.write(
-                        f' <object id="{k}" type="model" name="{names[k - 1]}">\n'
-                        "  <mesh>\n   <vertices>\n"
-                    )
-                    for x, y, z in zip((xs - cx).tolist(), (ys - cy).tolist(), zs.tolist(), strict=True):
-                        model.write(f'    <vertex x="{x:.6f}" y="{y:.6f}" z="{z:.6f}"/>\n')
-                    model.write("   </vertices>\n   <triangles>\n")
-                    tri = info.tri_idx[:, [0, 2, 1]] if volume.flip else info.tri_idx
-                    paint = [info.signatures[i][2] for i in info.tri_sig.tolist()]
-                    for (a, b, c), state in zip(tri.tolist(), paint, strict=True):
-                        painted = f' paint_color="{_xml_escape(state)}"' if state else ""
-                        model.write(f'    <triangle v1="{a}" v2="{b}" v3="{c}"{painted}/>\n')
-                    model.write("   </triangles>\n  </mesh>\n </object>\n")
-                model.write(f' <object id="{joined_id}" type="model" name="Plate">\n  <components>\n')
-                for k in range(1, len(placed) + 1):
-                    model.write(f'   <component objectid="{k}" transform="{_translation(0.0, 0.0, 0.0)}"/>\n')
-                model.write("  </components>\n </object>\n </resources>\n <build>\n")
-                model.write(f'  <item objectid="{joined_id}" transform="{_translation(cx, cy, 0.0)}"/>\n')
-                model.write(" </build>\n</model>\n")
-            settings = [
-                '<?xml version="1.0" encoding="utf-8"?>',
-                "<config>",
-                f'  <object id="{joined_id}">',
-                '    <metadata key="name"     value="Plate"/>',
-                f'    <metadata key="extruder" value="{placed[0][0].extruder}"/>',
-            ]
-            for k, (volume, _) in enumerate(placed, start=1):
-                settings += [
-                    f'    <part id="{k}" subtype="normal_part">',
-                    f'      <metadata key="name"     value="{names[k - 1]}"/>',
-                    f'      <metadata key="extruder" value="{volume.extruder}"/>',
-                    "    </part>",
-                ]
-            settings += ["  </object>", "</config>"]
+                settings = ['<?xml version="1.0" encoding="utf-8"?>', "<config>"]
+                build: list[str] = []
+                k = 0
+                for object_name, placed, object_id, cx, cy in objects:
+                    first = k + 1
+                    settings += [
+                        f'  <object id="{object_id}">',
+                        f'    <metadata key="name"     value="{object_name}"/>',
+                        f'    <metadata key="extruder" value="{1 if one_filament else placed[0][0].extruder}"/>',
+                    ]
+                    for volume, (xs, ys, zs) in placed:
+                        k += 1
+                        info = volume.info
+                        part_name = _xml_escape(volume.name) or f"Part {k}"
+                        model.write(
+                            f' <object id="{k}" type="model" name="{part_name}">\n'
+                            "  <mesh>\n   <vertices>\n"
+                        )
+                        for x, y, z in zip((xs - cx).tolist(), (ys - cy).tolist(), zs.tolist(), strict=True):
+                            model.write(f'    <vertex x="{x:.6f}" y="{y:.6f}" z="{z:.6f}"/>\n')
+                        model.write("   </vertices>\n   <triangles>\n")
+                        tri = info.tri_idx[:, [0, 2, 1]] if volume.flip else info.tri_idx
+                        paint = [None if one_filament else info.signatures[i][2] for i in info.tri_sig.tolist()]
+                        for (a, b, c), state in zip(tri.tolist(), paint, strict=True):
+                            painted = f' paint_color="{_xml_escape(state)}"' if state else ""
+                            model.write(f'    <triangle v1="{a}" v2="{b}" v3="{c}"{painted}/>\n')
+                        model.write("   </triangles>\n  </mesh>\n </object>\n")
+                        settings += [
+                            f'    <part id="{k}" subtype="{volume.kind}">',
+                            f'      <metadata key="name"     value="{part_name}"/>',
+                            f'      <metadata key="extruder" value="{1 if one_filament else volume.extruder}"/>',
+                            "    </part>",
+                        ]
+                    settings.append("  </object>")
+                    model.write(f' <object id="{object_id}" type="model" name="{object_name}">\n  <components>\n')
+                    for part in range(first, k + 1):
+                        model.write(f'   <component objectid="{part}" transform="{_translation(0.0, 0.0, 0.0)}"/>\n')
+                    model.write("  </components>\n </object>\n")
+                    build.append(f'  <item objectid="{object_id}" transform="{_translation(cx, cy, 0.0)}"/>\n')
+                model.write(f" </resources>\n <build>\n{''.join(build)} </build>\n</model>\n")
+            settings.append("</config>")
             out.writestr("Metadata/model_settings.config", "\n".join(settings))
             for member in zf.namelist():
                 low = member.lower()

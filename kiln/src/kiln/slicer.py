@@ -39,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -2768,7 +2769,7 @@ def _slice_with_orca(
             # Where the plate lands is read back after the slice.
             as_project = False
             if input_abs.lower().endswith(".3mf"):
-                from kiln.multicolor_3mf import one_object_copy
+                from kiln.multicolor_3mf import cuts_a_shape, one_object_copy
                 from kiln.printers.bed_fit import compute_3mf_geometry_bbox
                 from kiln.project_plates import saved_purge_settings
 
@@ -2778,7 +2779,7 @@ def _slice_with_orca(
                 as_kilns_project = os.path.join(work_dir, "kiln_plate_project.3mf")
                 if (
                     version
-                    and one_object_copy(input_abs, joined, as_kiln_plate=True)
+                    and one_object_copy(input_abs, joined, as_kiln_plate=True, marks=True)
                     and creality_as_project(
                         joined, as_kilns_project, machine_path=presets.machine_path,
                         process_path=presets.process_path, filament_paths=presets.filament_paths,
@@ -2786,12 +2787,16 @@ def _slice_with_orca(
                     )
                 ):
                     sliced_input, as_project = as_kilns_project, True
+                    if cuts_a_shape(joined):
+                        # Sliced where it was placed, and what is left after
+                        # the cut is no measure of that.
+                        plate_expected = None
                 else:
                     # Its version unread, or a plate Kiln cannot rebuild: the
                     # plate goes as a plain plate, which Creality Print may
                     # move, and a project another slicer saved as Kiln's own.
                     project = is_project_3mf(input_abs)
-                    if one_object_copy(input_abs, joined, as_kiln_plate=project):
+                    if one_object_copy(input_abs, joined, as_kiln_plate=project, marks=True):
                         sliced_input = joined
                     elif project:
                         raise SlicerError(CREALITY_PROJECT_REFUSED_SAID)
@@ -3467,15 +3472,54 @@ def _printed_parts_for_prusa(input_abs: str) -> tuple[str, dict[str, int]] | Non
     return only
 
 
-def _say_left_out(result: SliceResult, left_out: dict[str, int]) -> SliceResult:
-    """*result* saying which volumes of the project PrusaSlicer was not handed."""
+def _volumes_stated(input_abs: str, *, one_filament: bool) -> tuple[str, dict[str, int]] | None:
+    """*input_abs*, a 3MF PrusaSlicer saved, with each part's filament and
+    kind stated (:func:`kiln.multicolor_3mf.volumes_stated_copy`), and what
+    was left out of it.  ``None`` for a file with nothing to state.
+
+    :raises SlicerError: the file holds a volume that is not plastic, and
+        Kiln cannot read which of its triangles that is.
+    """
+    from kiln.multicolor_3mf import PartsNotRead, volumes_stated_copy
+    from kiln.output_paths import kiln_output_dir
+    from kiln.project_plates import _folder_of_its_own
+
+    try:
+        folder = _folder_of_its_own(input_abs, f"parts stated {one_filament}", kiln_output_dir("kiln_printed_parts"))
+    except OSError:
+        logger.debug("no folder for a copy of %s", input_abs, exc_info=True)
+        return None
+    out = os.path.join(folder, os.path.basename(input_abs))
+    writing = f"{out}.{os.getpid()}.{threading.get_ident()}"
+    try:
+        left_out = volumes_stated_copy(input_abs, writing, one_filament=one_filament)
+        if left_out is None:
+            return None
+        os.replace(writing, out)
+    except PartsNotRead as exc:
+        raise SlicerError(
+            f"{os.path.basename(input_abs)} holds a shape that is not meant to print, such as a support blocker or a "
+            "cut, and Kiln cannot tell it from the part, so it would print as plastic. Slice it with PrusaSlicer, "
+            "or open it there and save it again."
+        ) from exc
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(writing)
+    return out, left_out
+
+
+def _say_left_out(
+    result: SliceResult, left_out: dict[str, int],
+    why: str = "PrusaSlicer reads only the parts of a project that print",
+) -> SliceResult:
+    """*result* saying which volumes of the project the slicer was not handed, and *why*."""
     if left_out:
         # Named from Kiln's own words only: a kind is text from the file.
         listed = ", ".join(
             f"{int(count)} {_NEVER_PRINTS.get(kind, 'other volume')}{'s' if count != 1 else ''}"
             for kind, count in sorted(left_out.items())
         )
-        note = f"Left out, because PrusaSlicer reads only the parts of a project that print: {listed}."
+        note = f"Left out, because {why}: {listed}."
         result.message = f"{result.message.rstrip('.')}. {note}" if result.message else note
     return result
 
@@ -4008,6 +4052,15 @@ def _slice_file(
 
             _carry_layer(input_abs, printed_only[0])
             input_abs = printed_only[0]
+    left_out_why: dict[str, str] = {}
+    if ext == ".3mf" and slicer_cli_family(slicer) == _CLI_BAMBU:
+        stated = _volumes_stated(input_abs, one_filament=slots_needed < 2 or feeds_one is True)
+        if stated is not None:
+            from kiln.slicer_layer import carry as _carry_layer
+
+            _carry_layer(input_abs, stated[0])
+            input_abs, left_out = stated
+            left_out_why = {"why": "its settings are PrusaSlicer's own"}
 
     # Creality Print slices a project file only with the settings saved in it
     # (kiln.slicer_creality.is_project_3mf), never with Kiln's settings for
@@ -4340,7 +4393,7 @@ def _slice_file(
                     _unrecorded.reset(quiet)
                 if brim_kept and made.success and made.output_path:
                     brim_again = brim_joins_pieces(made.output_path, drawn, brim_kept, apart=True)
-        result = _say_left_out(say_project_plate(made, taken), left_out)
+        result = _say_left_out(say_project_plate(made, taken), left_out, **left_out_why)
         _say_unstated_colors(result)
         _say_brim_joined(result, asked_brim, brim_join, brim_kept, brim_again)
         if brim_kept != 0.0:
