@@ -726,9 +726,11 @@ _EVERY = 1_000_000
 
 def search(words: str) -> list[HeldVersion]:
     """Every version on this computer whose name, prompt or notes hold
-    *words*, any case, newest first and each once."""
+    *words*, any case, newest first and each once.  A design with no name is
+    found by the words of its id too."""
     if not _here():
         return []
+    from kiln.design_names import shown_as
     from kiln.history_vault import _open_version_store
 
     found: list[HeldVersion] = []
@@ -758,7 +760,7 @@ def search(words: str) -> list[HeldVersion]:
     wanted = str(words or "").lower()
     said = (
         h for h in _under_its_name(_each_once(found))
-        if wanted in " ".join(str(t) for t in (h.name, h.recipe.get("prompt"), h.recipe.get("notes")) if t).lower()
+        if wanted in " ".join(str(t) for t in (h.name, shown_as(h.name, h.design_id), h.recipe.get("prompt"), h.recipe.get("notes")) if t).lower()
     )
     return sorted(said, key=lambda h: h.created_at, reverse=True)
 

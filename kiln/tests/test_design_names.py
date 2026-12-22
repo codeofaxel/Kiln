@@ -100,3 +100,53 @@ def test_a_piece_keeps_its_own_name_and_names_no_design(library):
     _file(library, 2, "left half", files=(".kiln_recipe.v2.json",), provenance=piece)
     assert kept_name(ID) is None
     assert name_for(ID, {"name": "left half", "provenance": piece}) == "left half"
+
+
+READABLE = {
+    "kiln-screw-top-jar-80": "Kiln screw top jar 80",
+    "blender-donut-p3c": "Blender donut p3c",
+    "ashtray-01bc4d8dcd": "Ashtray",
+    "pen_cup-ef6fe5d6fd": "Pen cup",
+    "keychain-ef6fe5d6fd-v2": "Keychain v2",
+    "mug-0f8fad5b-d9cb-469f-a165-70867728950e": "Mug",
+    "cautions-97836": "Cautions 97836",
+    "tray-20261120": "Tray 20261120",
+    "face": "Face",
+    "decade-clock": "Decade clock",
+    "cafe-beef": "Cafe beef",
+}
+WORDLESS = [ID, "0f8fad5b-d9cb-469f-a165-70867728950e", "01bc4d8dcd", "p3c", "v1", "80", "p3c-v1-80", "", None]
+
+
+def test_the_words_of_an_id_are_read_and_a_code_is_not():
+    from kiln.design_names import readable_id
+
+    assert {i: readable_id(i) for i in READABLE} == READABLE
+    assert [readable_id(i) for i in WORDLESS] == [None] * len(WORDLESS)
+
+
+def test_an_unnamed_design_is_found_by_the_words_of_its_id(library, tools):
+    jar, tray = "kiln-screw-top-jar-80", "ashtray-01bc4d8dcd"
+    _file(library, 1, jar, design=jar)
+    _file(library, 1, tray, design=tray)
+    _file(library, 1, ID)
+    before = {p: p.read_bytes() for p in library.rglob("*") if p.is_file()}
+    for query, design, shown in (("screw top", jar, READABLE[jar]), ("jar", jar, READABLE[jar]),
+                                 ("Ashtray", tray, "Ashtray"), ("01bc4d8dcd", tray, "Ashtray")):
+        (found,) = tools["search_design_versions"](query=query)["versions"]
+        assert (found["design_id"], found["name"], found["name_chosen"]) == (design, shown, False)
+    (listed,) = tools["list_design_versions"](design_id=tray)["versions"]
+    assert (listed["name"], listed["name_chosen"]) == ("Ashtray", False)
+    assert {p: p.read_bytes() for p in library.rglob("*") if p.is_file()} == before
+
+
+def test_a_title_made_from_an_id_is_never_saved_and_a_real_name_replaces_it(library, tools):
+    jar = "kiln-screw-top-jar-80"
+    _file(library, 1, jar, design=jar)
+    assert kept_name(jar) is None
+    assert tools["save_design_version"](design_id=jar, scad_source="cube(9);")["ok"]
+    assert _name_in(library, ".kiln_recipe.json", jar) == jar
+    _file(library, 3, "Pantry Jar", design=jar)
+    listed = tools["list_design_versions"](design_id=jar)["versions"]
+    assert {(v["name"], v["name_chosen"]) for v in listed} == {("Pantry Jar", True)}
+    assert tools["search_design_versions"](query="screw top")["versions"] == []

@@ -8,11 +8,56 @@ here which one is.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import Any
 
 #: What a design nobody has named is kept under in a Kiln account.
 UNTITLED = "Untitled design"
+
+#: Between the parts of an id: anything but a letter or a digit.
+_BETWEEN = re.compile(r"[\W_]+")
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+_HEX = re.compile(r"[0-9a-f]{8,}", re.IGNORECASE)
+_LETTERS = re.compile(r"[^\W\d_]{3,}")
+
+
+def _is_hash(part: str) -> bool:
+    """Whether one part of an id is a code: 10 or more hex digits, or 8 or 9
+    that mix letters and digits.  A date (20261120) is not one, and neither
+    is a word spelled from a to f (cafe, decade)."""
+    if not _HEX.fullmatch(part):
+        return False
+    return len(part) >= 10 or not (part.isdigit() or part.isalpha())
+
+
+def _is_word(part: str) -> bool:
+    """Whether one part of an id is a word: three or more letters together,
+    with a vowel among them (y counts, and any letter past plain a to z)."""
+    return not _is_hash(part) and any(
+        any(c in "aeiouy" or not c.isascii() for c in run.casefold()) for run in _LETTERS.findall(part)
+    )
+
+
+def readable_id(design_id: Any) -> str | None:
+    """The words of an id, as a title: ``kiln-screw-top-jar-80`` is "Kiln
+    screw top jar 80", ``ashtray-01bc4d8dcd`` is "Ashtray".  ``None`` for an
+    id with no word in it.  Never a name the person chose: any real name is
+    shown before it, and it is only ever shown, never saved."""
+    if not isinstance(design_id, str):
+        return None
+    parts = [p for p in _BETWEEN.split(_UUID.sub(" ", design_id)) if p and not _is_hash(p)]
+    if not any(_is_word(p) for p in parts):
+        return None
+    title = " ".join(parts)
+    return title[0].upper() + title[1:]
+
+
+def shown_as(name: Any, design_id: Any) -> str:
+    """What a design is shown as: its real *name*, else its id's words, else
+    what was kept, else the id.  For showing only; a save asks
+    :func:`name_for`."""
+    return own_name(name, design_id) or readable_id(design_id) or str(name or "").strip() or str(design_id or "")
 
 
 def own_name(name: Any, *ids: Any) -> str | None:
@@ -58,4 +103,4 @@ def name_for(design_id: Any, recipe: Any) -> str | None:
     return own if own is not None or is_a_piece(recipe) else kept_name(design_id)
 
 
-__all__ = ["UNTITLED", "kept_name", "name_for", "newest_name", "own_name"]
+__all__ = ["UNTITLED", "kept_name", "name_for", "newest_name", "own_name", "readable_id", "shown_as"]

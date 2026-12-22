@@ -259,6 +259,18 @@ def _register_on_branch(
     return registration
 
 
+def _shown(entry: dict[str, Any], design_id: str, kept: str | None = None) -> dict[str, Any]:
+    """*entry* under the name its design is shown by (*kept*, when it has one
+    and this version was kept without).  ``name_chosen`` is false for a name
+    no person gave."""
+    from kiln.design_names import own_name, shown_as
+
+    if "name" not in entry:
+        return entry
+    name = own_name(entry["name"], design_id) or kept
+    return {**entry, "name": name or shown_as(entry["name"], design_id), "name_chosen": name is not None}
+
+
 def _version_entry(held: Any) -> dict[str, Any]:
     """A version as the version list and the version search show one."""
     from datetime import datetime, timezone
@@ -594,6 +606,7 @@ class _VersionToolsPlugin:
                 included.  Read ``scope`` before treating ``count`` as
                 the design's whole history.
             """
+            from kiln.design_names import kept_name
             from kiln.design_recipe import list_recipe_versions
             from kiln.held_versions import versions_of
             from kiln.store_scope import DESIGN_VERSIONS, scoped_store_response
@@ -607,7 +620,8 @@ class _VersionToolsPlugin:
                 versions.extend(_version_entry(v) for v in versions_of(design_id) if v.number not in numbered)
                 versions.sort(key=lambda v: v["version"] if isinstance(v.get("version"), int) else 0)
                 # newest first, then apply limit
-                versions = list(reversed(versions))[:limit]
+                kept = kept_name(design_id)
+                versions = [_shown(v, design_id, kept) for v in list(reversed(versions))[:limit]]
                 return scoped_store_response(
                     {
                         "ok": True,
@@ -934,7 +948,7 @@ class _VersionToolsPlugin:
                 _designs_root()
                 matches: list[dict[str, Any]] = [
                     {
-                        **_version_entry(held),
+                        **_shown(_version_entry(held), held.design_id),
                         "design_id": held.design_id,
                         "prompt": held.recipe.get("prompt") or "",
                         "parameters": held.recipe.get("parameters") or {},
