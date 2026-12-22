@@ -462,6 +462,7 @@ def test_plans_and_billing_open_the_web_billing_page(monkeypatch, command):
 
     opened: list[str] = []
     monkeypatch.setattr(webbrowser, "open", opened.append)
+    monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: False)  # a person's own run
 
     out = CliRunner().invoke(_root(), [command])
 
@@ -496,6 +497,7 @@ def account(monkeypatch):
 
     monkeypatch.setattr(plan, "_ask_account", ask)
     monkeypatch.setattr(webbrowser, "open", state["opened"].append)
+    monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: False)  # a person's own run
     return state
 
 

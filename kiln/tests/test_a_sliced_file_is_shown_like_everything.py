@@ -169,7 +169,8 @@ def terminal(monkeypatch):
     monkeypatch.setattr("kiln.cli.main.validate_printer_config", lambda cfg: (True, None))
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
     opened: list[str] = []
-    monkeypatch.setattr(print_gate.click, "launch", lambda target: opened.append(target))
+    monkeypatch.setattr(print_gate.click, "launch", lambda target: opened.append(target) or 0)
+    monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: False)  # a person's own run
     return CliRunner(), printer, opened
 
 
@@ -220,6 +221,68 @@ def test_only_the_slicers_pictures_are_said_to_be_the_slicers(tmp_path, monkeypa
 # ---------------------------------------------------------------------------
 # The terminal shows before it asks, and asks once
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("how", "answers", "starts"),
+    [
+        ("held_back", "n\n", False),
+        ("failed", "n\n", False),
+        ("held_back", "y\ny\n", True),
+        ("opened", "y\n", True),
+    ],
+)
+def test_the_preview_counts_as_seen_only_when_it_opened_or_they_say_they_looked(
+    terminal, tmp_path, monkeypatch, stage_pictures, how, answers, starts,
+):
+    runner, printer, opened = terminal
+    _signed_out(monkeypatch)
+    monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: how == "held_back")
+    monkeypatch.setattr(print_gate.click, "launch", lambda target: opened.append(target) or (1 if how == "failed" else 0))
+    recorded: list = []
+    real = print_gate.set_consent
+    monkeypatch.setattr(print_gate, "set_consent", lambda consent: recorded.append(consent) or real(consent))
+    path = sliced_archive(tmp_path / "keychain.gcode.3mf")
+
+    result = runner.invoke(cli, ["print", path], input=answers)
+
+    asked = "Have you opened the preview of keychain.gcode.3mf and looked at it?" in result.output
+    assert asked is (how != "opened"), result.output
+    assert ("Kiln did not open the preview of keychain.gcode.3mf. It is here: " in result.output) is asked
+    assert len(opened) == (0 if how == "held_back" else 1)
+    if starts:
+        assert result.exit_code == 0, result.output
+        assert printer.started == ["keychain.gcode.3mf"] and len(recorded) == 1
+    else:
+        assert result.exit_code != 0
+        assert printer.started == [] and recorded == []
+        assert "Start printing" not in result.output
+
+
+@pytest.mark.parametrize("stop", ["interrupt", "eof"])
+def test_stopping_at_the_preview_look_question_is_no_look(terminal, tmp_path, monkeypatch, stage_pictures, stop):
+    runner, printer, _opened = terminal
+    _signed_out(monkeypatch)
+    monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: True)
+    if stop == "interrupt":
+        real_confirm = print_gate.click.confirm
+
+        def confirm(question, *a, **k):
+            if question.startswith("Have you"):
+                raise print_gate.click.Abort  # click says Ctrl-C as Abort
+            return real_confirm(question, *a, **k)
+
+        monkeypatch.setattr(print_gate.click, "confirm", confirm)
+    recorded: list = []
+    monkeypatch.setattr(print_gate, "set_consent", recorded.append)
+    path = sliced_archive(tmp_path / "keychain.gcode.3mf")
+
+    result = runner.invoke(cli, ["print", path], input="" if stop == "eof" else "y\n")
+
+    assert result.exit_code != 0
+    assert "Have you opened the preview of keychain.gcode.3mf" in result.output or stop == "interrupt"
+    assert printer.started == [] and recorded == []
+    assert "Start printing" not in result.output
 
 
 def test_signed_out_the_stage_pictures_are_shown_and_a_yes_starts(terminal, tmp_path, monkeypatch, stage_pictures):

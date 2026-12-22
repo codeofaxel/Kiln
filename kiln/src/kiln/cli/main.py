@@ -1926,6 +1926,13 @@ def cli(ctx: click.Context, printer: str | None) -> None:
     ctx.ensure_object(dict)
     ctx.obj["printer"] = printer
     ctx.call_on_close(_drop_print_records)
+    invoked = ctx.invoked_subcommand
+    if invoked not in ("serve", "rest", "bridge"):
+        # What this command shows a person is a look at this terminal, and
+        # counts nowhere else; the servers show to an AI app.
+        from kiln.preview_evidence import shown_at_the_terminal
+
+        ctx.with_resource(shown_at_the_terminal())
 
     # Terms-of-use gate (one-time, account-aware).  Once accepted, is_current()
     # short-circuits on the local record so this never prompts again.  Onboarding,
@@ -1935,7 +1942,6 @@ def cli(ctx: click.Context, printer: str | None) -> None:
     # block a user over a DB/network hiccup), but a user who is SHOWN the terms
     # and declines/aborts must BLOCK — so _enforce_terms_gate's own SystemExit /
     # click.Abort / KeyboardInterrupt are NOT swallowed here.
-    invoked = ctx.invoked_subcommand
     # Help is --help only (Kiln does not alias -h to help; -h is --host on the
     # auth command).  Matching '-h' here would let `kiln <cmd> -h <host>` bypass.
     help_requested = "--help" in sys.argv[1:]
@@ -15062,8 +15068,7 @@ def preview(file_path: str, open: bool, json_mode: bool) -> None:
                 click.echo(f"  {p}")
 
         if open and image_paths:
-
-            run_program.run(["open", image_paths[0]], check=False)  # noqa: S603, S607
+            run_program.show(image_paths[0], lambda image: run_program.run(["open", image], check=False))  # noqa: S603, S607
     except Exception as exc:
         click.echo(
             format_error(

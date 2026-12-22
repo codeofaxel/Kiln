@@ -740,6 +740,7 @@ class TestAtATerminal:
         monkeypatch.setattr(consent_windows, "person_at_terminal", lambda: True)
         opened: list[str] = []
         monkeypatch.setattr(click, "launch", lambda target, *a, **k: opened.append(str(target)) or 0)
+        monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: False)  # a person's own run
         monkeypatch.setattr(
             "kiln.cli.print_gate.show_at_terminal", lambda path, **_k: __import__("kiln.cli.print_gate", fromlist=["Shown"]).Shown(),
         )
@@ -773,6 +774,66 @@ class TestAtATerminal:
         shop.printer.sees = b""
         said = self._ask(shop, capsys)
         assert "Bed: Kiln could not see it: " in said and terminal[1] == []
+
+
+    @pytest.mark.parametrize("how", ["held_back", "failed", "opened"])
+    def test_a_picture_of_the_bed_counts_only_when_it_opened(self, shop, monkeypatch, capsys, how):
+        """Held back or failed to open: Kiln says so, asks whether they looked,
+        and a no records nothing and asks nothing more.  Opened: one look, as before."""
+        import click
+
+        from kiln.cli import print_gate
+
+        monkeypatch.setattr(consent_windows, "person_at_terminal", lambda: True)
+        monkeypatch.setattr(print_gate, "show_at_terminal", lambda path, **_k: print_gate.Shown())
+        monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: how == "held_back")
+        opened: list[str] = []
+        monkeypatch.setattr(click, "launch", lambda target, *a, **k: opened.append(str(target)) or (1 if how == "failed" else 0))
+        questions: list[str] = []
+        monkeypatch.setattr(click, "confirm", lambda question, **_k: questions.append(question) or not question.startswith("Have you"))
+        recorded: list = []
+        real = print_gate.set_consent
+        monkeypatch.setattr(print_gate, "set_consent", lambda consent: recorded.append(consent) or real(consent))
+        path = shop.file()
+        shop.upload(path)
+        if how == "opened":
+            assert print_gate.confirm_print_at_terminal(tool="print", file_path=path, printer_name=PRINTER) is True
+            assert len(opened) == 1 and len(recorded) == 1 and len(questions) == 1
+            assert "Kiln did not open" not in capsys.readouterr().out
+            return
+        with pytest.raises(SystemExit):
+            print_gate.confirm_print_at_terminal(tool="print", file_path=path, printer_name=PRINTER)
+        said = capsys.readouterr().out
+        assert "Kiln did not open the picture of the bed. It is here: " in said
+        assert questions == ["Have you opened the picture of the bed and looked at it?"]
+        assert recorded == [] and len(opened) == (1 if how == "failed" else 0)
+
+
+    @pytest.mark.parametrize("stop", ["interrupt", "eof", "error"])
+    def test_stopping_at_the_bed_look_question_is_no_look(self, shop, monkeypatch, stop):
+        import click
+
+        from kiln.cli import print_gate
+
+        monkeypatch.setattr(consent_windows, "person_at_terminal", lambda: True)
+        monkeypatch.setattr(print_gate, "show_at_terminal", lambda path, **_k: print_gate.Shown())
+        monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: True)
+        questions: list[str] = []
+
+        def confirm(question, **_k):
+            questions.append(question)
+            if question.startswith("Have you"):
+                raise click.Abort() if stop != "error" else RuntimeError(stop)  # click says Ctrl-C and end of input as Abort
+            return True
+
+        monkeypatch.setattr(click, "confirm", confirm)
+        recorded: list = []
+        monkeypatch.setattr(print_gate, "set_consent", recorded.append)
+        path = shop.file()
+        shop.upload(path)
+        with pytest.raises(SystemExit):
+            print_gate.confirm_print_at_terminal(tool="print", file_path=path, printer_name=PRINTER)
+        assert questions == ["Have you opened the picture of the bed and looked at it?"] and recorded == []
 
 
 class TestWhatAnAgentReads:

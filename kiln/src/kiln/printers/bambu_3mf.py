@@ -2164,7 +2164,7 @@ def _archive_triangles(path: str, colors: list[str]) -> list[Any]:
     """The archive's own model, colored as the archive declares."""
     from kiln.threemf_parser import parse_colored_3mf
 
-    mesh = parse_colored_3mf(path)
+    mesh = parse_colored_3mf(path, placed=True)
     triangles = list(mesh.triangles)
     if not mesh.colors_found and colors:
         # One declared color and an unpainted model: the whole plate is it.

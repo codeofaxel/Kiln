@@ -80,6 +80,7 @@ def _command(monkeypatch, args: list[str]) -> str:
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
     monkeypatch.setattr(print_gate, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(print_gate.click, "launch", lambda *_a, **_k: None)
+    monkeypatch.setattr(print_gate, "_opened", lambda _target: True)  # the picture opened
     return CliRunner().invoke(cli, args, input="n\n").output
 
 

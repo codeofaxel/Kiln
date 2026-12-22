@@ -28,6 +28,7 @@ from typing import Any
 
 import click
 
+from kiln import run_program
 from kiln.cli.output import format_error
 from kiln.print_consent import (
     SOURCE_CI_BYPASS,
@@ -80,6 +81,37 @@ def _audit(tool: str, action: str, details: dict[str, Any]) -> None:
         logger.debug("audit write failed for %s/%s", tool, action)
 
 
+def _opened(target: str) -> bool:
+    """Whether *target* was opened on this screen: the opener reported
+    success.  A window held back, a failed open or an error is ``False``."""
+    try:
+        return run_program.show(target, click.launch) == 0
+    except Exception as exc:  # noqa: BLE001 — a failed open is a picture not shown
+        logger.debug("could not open %s: %s", target, exc)
+        return False
+
+
+def show_or_ask_for_a_look(target: str, what: str, *, tool: str = "") -> None:
+    """Open *target*, the picture or link of *what*, before the start
+    question.  When it was not opened, say where it is and that Kiln did not
+    open it, and ask the person whether they opened it and looked; a no, an
+    interrupt, the end of input or an error ends the command with nothing
+    sent to the printer."""
+    if _opened(target):
+        return
+    click.echo(f"Kiln did not open {what}. It is here: {target}")
+    try:
+        looked = click.confirm(f"Have you opened {what} and looked at it?", default=False)
+    except (Exception, KeyboardInterrupt):  # noqa: BLE001 — an interrupt, end of input or error is no look
+        looked = False
+    if looked:
+        return
+    if tool:
+        _audit(tool, "consent_refused", {"target": target, "action": "not_looked"})
+    click.echo(f"Nothing was sent to the printer. Open {what}, then run the same command again.")
+    sys.exit(1)
+
+
 def render_for_terminal(file_path: str) -> tuple[list[str], str | None]:
     """``(image paths, viewer link)`` for a local file; ``([], None)`` otherwise.
 
@@ -117,18 +149,19 @@ def _is_print_file(file_path: str) -> bool:
     return _holds_plates(file_path) > 0
 
 
-def _live_link_on_record(file_path: str, plate_number: int = 1) -> str | None:
-    """A browser link already issued for this print that is still good."""
+def _live_link_on_record(file_path: str, plate_number: int = 1) -> tuple[str, float] | None:
+    """``(link, expires at)``: a browser link an AI app on this computer
+    already issued for this print that is still good."""
     try:
         import time
 
-        from kiln.preview_evidence import DOOR_URL, evidence_for
+        from kiln.preview_evidence import DOOR_URL, SHOWN_IN_APP, evidence_for
 
-        link = evidence_for(file_path, plate_number).get(DOOR_URL) or {}
+        link = evidence_for(file_path, plate_number, shown_at=SHOWN_IN_APP).get(DOOR_URL) or {}
         url = link.get("viewer_url")
         expires = link.get("expires_at")
         if isinstance(url, str) and url and isinstance(expires, (int, float)) and expires > time.time() + 60:
-            return url
+            return url, float(expires)
     except Exception:  # noqa: BLE001 -- no link on record
         logger.debug("no link on record for %s", file_path, exc_info=True)
     return None
@@ -146,7 +179,16 @@ def show_at_terminal(
     plates is shown as plate *plate_number*, the one that prints.  *start*
     (:class:`kiln.shown_color.Start`) is the start the look is for: the part,
     or the model it will be sliced from, is drawn in the spool that start
-    prints it from.  Never raises."""
+    prints it from.  A look shown anywhere else is no look here: what the
+    terminal counts is only what it shows now.  Never raises."""
+    from kiln import preview_evidence
+
+    with preview_evidence.shown_at_the_terminal():
+        return _show_here(file_path, issue=issue, printer_name=printer_name, plate_number=plate_number, start=start)
+
+
+def _show_here(file_path: str, *, issue: bool, printer_name: str | None, plate_number: int, start: Any) -> Shown:
+    """:func:`show_at_terminal`, inside the terminal's own looks."""
     name = os.path.basename(file_path or "") or (file_path or "this file")
     described = (
         f"No preview could be rendered for {name} — Kiln is describing this "
@@ -188,14 +230,30 @@ def show_at_terminal(
             refused_why = f"{name} holds no plate {plate}"
         else:
             link = stage_link_for(target, wait_s=_LINK_WAIT_S)
-            viewer_url = (link or {}).get("viewer_url") or _live_link_on_record(file_path, plate_number)
+            viewer_url = (link or {}).get("viewer_url")
+            earlier_link = None if viewer_url else _live_link_on_record(file_path, plate_number)
+            if earlier_link:
+                # An app's link, opened here before the question: shown here.
+                viewer_url = earlier_link[0]
+                preview_evidence.record(
+                    preview_evidence.DOOR_URL, target, viewer_url=viewer_url, expires_at=earlier_link[1],
+                )
             if not viewer_url:
                 refused_why = refusal_sentence(last_refusal(target))
+    earlier = None
+    if not images and not viewer_url:
+        # Nothing drawn here: a still an AI app showed is opened here before
+        # the question, or the job is described.
+        earlier = preview_evidence.still_shown_in_an_app(file_path, plate_number)
+        if earlier:
+            images, renderer = [str(earlier["picture"])], str(earlier["renderer"])
+            preview_evidence.record(
+                preview_evidence.DOOR_PNG, file_path, plate_number=plate_number, renderer=renderer, views=1,
+                picture=images[0], shown_sha=earlier.get("shown_sha"),
+            )
     shown = Shown(images=images, viewer_url=viewer_url)
     if issue:
-        doors = ((preview_evidence.DOOR_URL,) if viewer_url else ()) + (
-            preview_evidence.DOOR_PNG, preview_evidence.DOOR_STAGE,
-        )
+        doors = ((preview_evidence.DOOR_URL,) if viewer_url else ()) + (preview_evidence.DOOR_PNG,)
         for door in doors:
             refusal, _verdict = preview_evidence.judge(
                 file_path, door, host_renders=False, panel_proven=False, plate_number=plate_number,
@@ -215,7 +273,9 @@ def show_at_terminal(
         lines.append(f"Kiln's 3D view of {name}, to turn over in your browser: {viewer_url}")
     elif refused_why:
         lines.append(f"No 3D view in your browser: {refused_why}.")
-    if images and shown.door != "described" and renderer in preview_evidence.STAGE_RENDERERS:
+    if earlier and shown.door != "described":
+        lines.append(f"A picture of {name} made earlier on this computer, as Kiln's 3D stage draws it:")
+    elif images and shown.door != "described" and renderer in preview_evidence.STAGE_RENDERERS:
         lines.append(f"Pictures of {name} as Kiln's 3D stage draws it:")
     elif images and renderer == "slicer_thumbnails":
         lines.append(str(result.get("not_drawn") or result.get("message") or ""))
@@ -226,8 +286,6 @@ def show_at_terminal(
         lines.append(f"The pictures are {result['drawn']}.")
     if images and result.get("shown_in") and renderer != "slicer_thumbnails":
         lines.append(f"Colors: {result['shown_in']}.")
-    if shown.door == preview_evidence.DOOR_STAGE and not viewer_url and not images:
-        lines.append(f"{name} was shown on Kiln's 3D stage in your AI app within the last hour.")
     if shown.door == "described":
         if not images and result.get("error"):
             lines.append(str(result["error"]))
@@ -238,13 +296,14 @@ def show_at_terminal(
     return shown
 
 
-def show_the_bed(printer_name: str | None, *, queued: bool = False) -> None:
+def show_the_bed(printer_name: str | None, *, queued: bool = False, tool: str = "") -> None:
     """Show the person at this terminal the bed the print would start on, or
     say why Kiln cannot, and that checking it is theirs, before the question.
     Nobody but them judges the picture here.  Says nothing for a printer that
     is not ready to start a print, a bed they have just said is clear, or a
-    *queued* job that waits for its plate to be cleared.
-    Never raises."""
+    *queued* job that waits for its plate to be cleared.  A picture of the
+    bed goes through :func:`show_or_ask_for_a_look` for *tool*.  Raises
+    nothing; a no to that look question ends the command."""
     try:
         from kiln import consent_windows, plate_state
         from kiln.print_consent import BED_ROW, note_asked_look, row_label
@@ -269,7 +328,7 @@ def show_the_bed(printer_name: str | None, *, queued: bool = False) -> None:
         note_asked_look(aimed, look)
         if look.frame and look.verdict in (plate_state.LOOK_NEEDED, plate_state.LOOK_UNSURE):
             click.echo(f"{row_label(BED_ROW)}: here it is now: {look.frame}. Check that it is empty before you say yes.")
-            click.launch(look.frame)
+            show_or_ask_for_a_look(look.frame, "the picture of the bed", tool=tool)
         elif said := plate_state.bed_row(look):
             click.echo(f"{row_label(BED_ROW)}: {said}.")
     except Exception as exc:  # noqa: BLE001 -- the question is asked either way
@@ -337,12 +396,9 @@ def confirm_print_at_terminal(
     if recovery is not None:
         click.echo(f"{row_label('part_on_the_plate')}: {recovery.for_the_person()}")
         if recovery.offer.snapshot_path:
-            try:
-                click.launch(recovery.offer.snapshot_path)
-            except Exception as exc:  # noqa: BLE001 — the path is printed either way
-                logger.debug("could not open the picture of the plate: %s", exc)
+            show_or_ask_for_a_look(recovery.offer.snapshot_path, "the picture of the plate", tool=tool)
     else:
-        show_the_bed(printer_name, queued="queue" in tool)
+        show_the_bed(printer_name, queued="queue" in tool, tool=tool)
     token = preview_token
     named = (spools or {}).get("plate_number")
     plate_number = named if isinstance(named, int) and named >= 1 else 1
@@ -375,10 +431,7 @@ def confirm_print_at_terminal(
                 click.echo(line)
         opened = shown.viewer_url or (shown.images[0] if shown.images else None)
         if opened:
-            try:
-                click.launch(opened)
-            except Exception as exc:  # noqa: BLE001 — the path is printed either way
-                logger.debug("could not open preview: %s", exc)
+            show_or_ask_for_a_look(opened, f"the preview of {name}", tool=tool)
         token = shown.token
     question = asked
     said = slice_facts_words(facts, slots=True)

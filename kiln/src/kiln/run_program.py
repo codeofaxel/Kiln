@@ -307,6 +307,25 @@ def call(args: Any, **kwargs: Any) -> int:
     return _as_given(subprocess.call, args, kwargs)
 
 
+def _held_off_screen() -> bool:
+    """Whether this run is a test or a sandboxed run, which opens nothing on the screen."""
+    from kiln.dev_home_guard import _pytest_running, sandboxed
+
+    return _pytest_running() or sandboxed()
+
+
+def show(target: str, open_with: Callable[[str], Any]) -> Any:
+    """Open *target*, a file or a web address, with *open_with*; what it returned.
+
+    In a test or a sandboxed run nothing is opened: one line on standard
+    error says where *target* is, and the answer is ``None``.
+    """
+    if _held_off_screen():
+        sys.stderr.write(f"Kiln opens no window in a test or sandbox run. It is here: {target}\n")
+        return None
+    return open_with(target)
+
+
 #: Whether the fork-free browser has been put first in :mod:`webbrowser`.
 _browser_registered = False
 
@@ -328,7 +347,7 @@ def _hand_to_open(url: str) -> bool:
 
 def open_url(url: str, **how: Any) -> bool:
     """Open *url* in the person's browser (:func:`webbrowser.open`, given
-    *how*); whether it was handed over.
+    *how*, through :func:`show`); whether it was handed over.
 
     On macOS, unless ``BROWSER`` names a browser, a browser that hands the
     address to ``open`` started here is put first in :mod:`webbrowser`'s
@@ -346,4 +365,4 @@ def open_url(url: str, **how: Any) -> bool:
 
         webbrowser.register("kiln-open", None, _Open("kiln-open"), preferred=True)
         _browser_registered = True
-    return bool(webbrowser.open(url, **how))
+    return bool(show(url, lambda address: webbrowser.open(address, **how)))

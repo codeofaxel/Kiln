@@ -1922,7 +1922,8 @@ class _MeshToolsPlugin:
             - An STL, OBJ or 3MF is drawn as itself; a STEP file is drawn
               from Kiln's mesh of it.
             - A sliced ``.gcode.3mf`` is drawn as the model it carries — the
-              file going to the printer, in its paint — with the slicer's
+              file going to the printer, in its paint, or in the filament
+              each part prints from when it prints in several — with the slicer's
               skirt, brim, prime tower and supports under EXTRAS while this
               machine still holds that slice's G-code.
             - A print file with no model of its own (raw G-code, or an
@@ -1937,8 +1938,10 @@ class _MeshToolsPlugin:
             for that same file — the panel's own fetch is the evidence the
             gate reads.  On a host that draws no panel, or until a panel has
             fetched since the server started, the result also carries
-            ``viewer_url``: hand it over, and use ``door="url"``.  ``shown``
-            says which door this result took.
+            ``viewer_url``: hand it over, and use ``door="url"``.  With no
+            panel and no link (signed out, or offline), the result carries
+            ``pictures`` made on this computer: show them, and use
+            ``door="png"``.  ``shown`` says which door this result took.
 
             ``visualize_model`` is the still-picture door: renders to check
             yourself, and the sign-off only when neither this panel nor a
@@ -1967,7 +1970,8 @@ class _MeshToolsPlugin:
                 name the same plate to ``issue_preview_token`` and
                 ``start_print``.
             :returns: ``stage_mesh_path`` (the file the stage draws),
-                ``shows`` and ``message``, plus ``came_from`` for a file a
+                ``shows`` and ``message``, ``colors`` for a print file in
+                several filaments, plus ``came_from`` for a file a
                 generator or a marketplace download brought in; the stage
                 adds ``artifact``, ``shown`` and, when the link is the
                 stage, ``viewer_url``.
@@ -2017,9 +2021,9 @@ class _MeshToolsPlugin:
                 "shows": shows,
                 "message": (
                     f"Kiln's 3D stage shows {shows}. `shown` says whether the "
-                    "host drew the inline panel or the `viewer_url` is the stage "
-                    "for now. Before a print, once the person has looked, issue "
-                    "the preview token for this same file."
+                    "host drew the inline panel, the `viewer_url` is the stage "
+                    "for now, or still `pictures` show it. Before a print, once "
+                    "the person has looked, issue the preview token for this same file."
                 ),
             }
             # Which way up it stands, judged but never rewritten here: this
@@ -2031,8 +2035,20 @@ class _MeshToolsPlugin:
             # A file that arrived from a generator or a marketplace says
             # where it came from (kiln.arrival).
             announce(result, file_path)
+            if staged.lower().endswith(".gcode.3mf") and not drawn_from_lines(staged):
+                # A print file in several filaments is drawn in theirs, or
+                # says why it is drawn in one.
+                from kiln.multicolor_3mf import print_file_colors_sentence
+
+                said = print_file_colors_sentence(staged)
+                if said:
+                    result["colors"] = said
             from kiln.runtime_env import is_hosted_multitenant
 
+            if not is_hosted_multitenant():
+                # With no panel and no browser link, the answer carries still
+                # pictures made on this computer.
+                result[local_stage.STILLS_WHEN_NO_DOOR] = True
             if browser_link and not is_hosted_multitenant():
                 from kiln.preview_evidence import record_not_seen
 

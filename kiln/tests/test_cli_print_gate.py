@@ -147,11 +147,15 @@ def _mesh_with_png_on_record(tmp_path, monkeypatch):
     image = tmp_path / "plate_iso.png"
     preview_evidence.record("png", str(mesh), renderer="stage_paint", shown_sha="abc")
     preview_evidence.record_url_refusal(str(mesh), "signed_out")
-    monkeypatch.setattr(
-        "kiln.model_visualizer.visualize_model",
-        lambda path, **_k: {"success": True, "renderer": "stage_paint", "views": [{"path": str(image)}]},
-    )
+
+    def _rendered(path, **_k):
+        # The renderer records its own look, where it is shown.
+        preview_evidence.record("png", str(path), renderer="stage_paint", shown_sha="abc")
+        return {"success": True, "renderer": "stage_paint", "views": [{"path": str(image)}]}
+
+    monkeypatch.setattr("kiln.model_visualizer.visualize_model", _rendered)
     monkeypatch.setattr(print_gate.click, "launch", lambda target: None)
+    monkeypatch.setattr(print_gate, "_opened", lambda _target: True)  # the picture opened
     return mesh, image
 
 

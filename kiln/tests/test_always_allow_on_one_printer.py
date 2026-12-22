@@ -1673,8 +1673,12 @@ class TestTheBedIsLookedAt:
         token = _previewed(path)
         answers: list[str] = []
         monkeypatch.setattr(click, "confirm", lambda question, **_k: answers.append(question) or True)
+        # A person's own terminal, where the picture of the bed opens.
+        opened: list[str] = []
+        monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: False)
+        monkeypatch.setattr(click, "launch", lambda target: opened.append(target) or 0)
         assert cli_gate("print", path, token, printer_name="garage", json_mode=True) is None
-        assert len(answers) == 1
+        assert len(answers) == 1 and len(opened) == 1 and opened[0].endswith(".png"), (answers, opened)
         # Nobody at the terminal: the refusal, and no question.
         monkeypatch.setattr(consent_windows, "person_at_terminal", lambda: False)
         print_consent.drop_consent()

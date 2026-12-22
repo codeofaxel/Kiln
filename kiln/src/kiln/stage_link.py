@@ -23,6 +23,7 @@ hands the bytes over and returns the link:
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import logging
 import os
@@ -630,9 +631,10 @@ def stage_link_for(
             slow = time.monotonic() < _slow_until
             upload = _Upload(_SLOW_WAIT_S if slow else _INLINE_WAIT_S)
             _inflight[cache_key] = upload
+            # The upload records its link where the caller shows it.
             threading.Thread(
-                target=_run_upload,
-                args=(upload, cache_key, path, token, printer_id, slice_tag, arrival),
+                target=contextvars.copy_context().run,
+                args=(_run_upload, upload, cache_key, path, token, printer_id, slice_tag, arrival),
                 name="kiln-stage-link",
                 daemon=True,
             ).start()

@@ -151,7 +151,7 @@ _ANGLE_ROTATIONS: dict[str, tuple[float, float, float]] = {
     "wedge_iso": (55, 0, 35),
     "front": (90, 0, 0),
     "right": (90, 0, 90),
-    "top": (15, 0, 10),
+    "top": (15, 0, 0),
     "bottom": (170, 0, 15),
     "back": (90, 0, 180),
 }
@@ -197,7 +197,7 @@ def _adapt_angles_to_bbox(
         angles["back"] = (tilt, 0, 180)
     elif aspect > _TALL_ASPECT_RATIO:
         # Tall — pull top/bottom further off-axis to catch detail.
-        angles["top"] = (30, 0, 10)
+        angles["top"] = (30, 0, 0)
         angles["bottom"] = (150, 0, 15)
 
     return angles
@@ -216,13 +216,14 @@ def _get_bounding_box(scad_path: str) -> _BoundingBoxInfo:
     """Get model bounding box and return camera center + distance.
 
     For STL files: parses the binary/ASCII STL header directly.
+    For 3MF files: the plate as it prints, every piece where it sits.
     For SCAD files with ``import("...")``: reads the embedded STL path.
     For pure parametric SCAD: compiles to a temp STL via OpenSCAD to get
     the real bounding box.  Falls back to default distance if all else fails.
     """
     try:
         stl_path = None
-        if scad_path.lower().endswith(".stl"):
+        if scad_path.lower().endswith((".stl", ".3mf")):
             stl_path = scad_path
         elif scad_path.lower().endswith(".scad"):
             content = Path(scad_path).read_text(encoding="utf-8")
@@ -236,6 +237,10 @@ def _get_bounding_box(scad_path: str) -> _BoundingBoxInfo:
 
         if stl_path and os.path.isfile(stl_path) and stl_path.lower().endswith(".stl"):
             return _distance_from_stl(stl_path)
+        if stl_path and os.path.isfile(stl_path) and stl_path.lower().endswith(".3mf"):
+            from kiln.threemf_parser import parse_colored_3mf
+
+            return _bbox_from_triangles(parse_colored_3mf(stl_path, placed=True).triangles)
 
     except Exception:
         logger.debug("Bounding box detection failed", exc_info=True)
@@ -893,6 +898,12 @@ def visualize_model(
             shown_in.said if not result.get("from_lines") or stage_paints_lines_in_one_color()
             else "drawn in colors for each kind of line, not in the filament's"
         )
+    if is_print and ext == ".3mf" and isinstance(result, dict) and result.get("success") and not result.get("from_lines"):
+        from kiln.multicolor_3mf import print_file_colors_sentence
+
+        said = print_file_colors_sentence(path)
+        if said:
+            result["colors"] = said
     return result
 
 
@@ -1012,7 +1023,7 @@ def _visualize_model(
             from kiln.colored_renderer import render_colored_mesh_multi_angle
             from kiln.threemf_parser import parse_colored_3mf
 
-            mesh = parse_colored_3mf(file_path)
+            mesh = parse_colored_3mf(file_path, placed=True)
             if mesh.colors_found and allow_stage:
                 logger.debug(
                     "3MF has per-face colors (%d unique) — stage first, colored renderer after",

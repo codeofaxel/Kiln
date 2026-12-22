@@ -402,8 +402,20 @@ def _read(state: Any, job: Any) -> _Reading:
     )
 
 
-#: The endings a record holds, in the printer's words.
-_ENDINGS = {"success": "completed", "failed": "failed", "cancelled": "cancelled"}
+def _ended_as(row: dict[str, Any]) -> str | None:
+    """How the print on *row* ended, in the printer's words (``completed``,
+    ``failed``, ``cancelled``), as the ending rule reads the record; ``None``
+    when the record holds no ending the rule gives a verdict on."""
+    from kiln.failure_vocabulary import ending_verdict
+    from kiln.printers.base import JobResult
+
+    outcome = str(row.get("outcome") or "")
+    if outcome == JobResult.CANCELLED.value:
+        return outcome
+    verdict = ending_verdict(outcome, row.get("failure_mode"), row.get("determined_by"))
+    if verdict == "success":
+        return JobResult.COMPLETED.value
+    return JobResult.FAILED.value if verdict is not None and outcome == JobResult.FAILED.value else None
 
 
 def _is_of(row: Any, reading: _Reading) -> bool:
@@ -424,8 +436,10 @@ def _is_of(row: Any, reading: _Reading) -> bool:
     if reading.printing:
         return True
     # A person's word is about the part, not about how the printer stopped.
-    ended = None if row.get("determined_by") == "user_reported" else _ENDINGS.get(str(row.get("outcome") or ""))
-    if ended is not None and reading.ending in _ENDINGS.values() and ended != reading.ending:
+    from kiln.printers.base import JobResult
+
+    ended = None if row.get("determined_by") == "user_reported" else _ended_as(row)
+    if ended is not None and reading.ending in {r.value for r in JobResult} and ended != reading.ending:
         return False
     kept, shown = row.get("layer_at_end"), reading.job.get("current_layer")
     return not (isinstance(kept, int) and isinstance(shown, int) and abs(kept - shown) > 1)
@@ -765,7 +779,7 @@ def _report(adapter: Any, reading: _Reading, material: str | None) -> PrintRepor
     took = _took(adapter, job, row)
     ending = reading.ending or ENDING_UNKNOWN
     if ending == ENDING_UNKNOWN and row:
-        ending = _ENDINGS.get(str(row.get("outcome") or ""), ending)
+        ending = _ended_as(row) or ending
     report = PrintReport(
         ended=ending, elapsed_seconds=took, remaining="none", material_heading="Material used", material=unknown,
         whole=whole,

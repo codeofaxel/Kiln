@@ -128,7 +128,7 @@ def _load_triangles(mesh_path: str) -> tuple[list[Triangle], FaceColors | None]:
             raise ValueError(
                 "3MF preview requires kiln.threemf_parser but the module could not be imported."
             )
-        mesh = parse_colored_3mf(mesh_path)
+        mesh = parse_colored_3mf(mesh_path, placed=True)
         triangles: list[Triangle] = []
         colors: FaceColors = []
         for ct in mesh.triangles:

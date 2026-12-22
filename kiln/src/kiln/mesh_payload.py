@@ -126,7 +126,9 @@ VERTEX COLORS
 mesh whose visual carries them (PLY/OBJ), or a multi-part Scene whose parts
 do.  A multicolor 3MF is the Scene case, and trimesh does not carry its part
 colors, so the Scene is flattened HERE, with per-part colors baked to
-per-vertex RGBA (3MF part colors via :func:`kiln.threemf_parser.object_display_colors`).
+per-vertex RGBA (3MF part colors via :func:`kiln.threemf_parser.object_display_colors`,
+and for a sliced print file in several filaments, the filament each part
+prints from, :func:`kiln.multicolor_3mf.print_file_part_colors`).
 A PAINTED 3MF — objects whose color varies per triangle, whether written
 as core-spec per-triangle references (``compose_painted_3mf``) or as the
 slicer ``paint_color`` / ``slic3rpe:mmu_segmentation`` attribute — has
@@ -305,9 +307,12 @@ def _scene_to_single_mesh(scene: Any, path: Path) -> Any:
 
     sidecar: dict[str, tuple[int, int, int]] = {}
     if path.suffix.lower() == ".3mf":
+        from kiln.multicolor_3mf import print_file_part_colors
         from kiln.threemf_parser import object_display_colors
 
-        sidecar = object_display_colors(str(path))
+        # A print file a slicer re-wrote states its colors only as the
+        # filament each part prints from.
+        sidecar = object_display_colors(str(path)) or print_file_part_colors(str(path)).colors
 
     parts: list[Any] = []
     part_rgba: list[Any] = []

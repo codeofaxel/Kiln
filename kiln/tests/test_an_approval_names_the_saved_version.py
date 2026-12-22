@@ -525,6 +525,7 @@ def test_the_terminal_asks_about_the_saved_version(tmp_path, monkeypatch):
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
     monkeypatch.setattr(print_gate, "render_for_terminal", lambda path: ([], None))
     monkeypatch.setattr(print_gate, "_audit", lambda *a, **k: None)
+    monkeypatch.setattr(print_gate, "_opened", lambda _target: True)  # the picture opened
     monkeypatch.setattr(print_gate.click, "confirm", lambda question, default=False: asked.append(question) or False)
     v3 = _saved_tag(tmp_path)
     with pytest.raises(SystemExit):

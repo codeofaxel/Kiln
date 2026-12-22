@@ -286,6 +286,13 @@ _REPEAT_WINDOW_S = 120.0
 #: The key ``show_on_stage`` sets when the person could not see the panel.
 BROWSER_LINK_ASKED = "browser_link_asked"
 
+#: The key ``show_on_stage`` sets so a result with no panel and no link
+#: carries still pictures made on this computer.
+STILLS_WHEN_NO_DOOR = "stills_when_no_door"
+
+#: The angles of the still pictures that stand in for a missing door.
+_STAND_IN_ANGLES = ("isometric", "front", "top")
+
 #: Tokens whose panel has fetched (or whose geometry rode the result): the
 #: person has that drawing on screen.  A repeat is only called one when the
 #: result above was actually drawn — a panel that never loaded left nothing
@@ -1519,6 +1526,51 @@ def _shown(
     return {"door": "none", "file": file, "reason": reason}
 
 
+def _stills_in_place_of_a_door(sc: dict, mesh: str, signed_out: str | None) -> None:
+    """Make still pictures of *mesh* on this computer and put them on *sc*
+    when no panel and no browser link can show it.
+
+    Pictures in the stage's own look count as the look a print needs
+    (``issue_preview_token(door="png")``); the ``shown`` block says so, and
+    why the browser link was not given.  Pictures that cannot stand in for
+    the stage, or none at all, leave *sc* as it was.  Never raises.
+    """
+    try:
+        from kiln.model_visualizer import host_window_deadline, visualize_model
+        from kiln.preview_evidence import STAGE_RENDERERS
+        from kiln.stage_link import last_refusal, refusal_sentence
+
+        made = visualize_model(
+            mesh, angles=list(_STAND_IN_ANGLES), share_link=False, deadline=host_window_deadline(),
+        )
+        views = [v for v in made.get("views") or [] if v.get("path") and not v.get("error")]
+        if not made.get("success") or not views or made.get("renderer") not in STAGE_RENDERERS:
+            return
+        if signed_out == "expired":
+            why = "the 3D view in the browser needs a Kiln sign-in, and this install's sign-in has expired"
+        elif signed_out:
+            why = "the 3D view in the browser needs a Kiln sign-in, and this install is signed out"
+        else:
+            why = f"no browser link could be given: {refusal_sentence(last_refusal(mesh))}"
+        shown = {
+            "door": "still",
+            "file": Path(mesh).name,
+            "reason": (
+                f"{why[0].upper()}{why[1:]}, so these still pictures, made on this computer, "
+                "show it instead. Show the person the pictures; once they have looked, issue "
+                "the preview token for this same file with door='png'."
+            ),
+            "pictures": [str(v["path"]) for v in views],
+            "renderer": made["renderer"],
+        }
+        if signed_out:
+            shown["sign_in"] = dict(SIGN_IN_DOOR)
+        sc["shown"] = shown
+        sc["pictures"] = shown["pictures"]
+    except Exception:  # noqa: BLE001 -- the stage's answer stands without them
+        logger.debug("still pictures in place of a door not made", exc_info=True)
+
+
 #: The in-chat sign-in, for an agent reading a ``shown`` block whose door is
 #: ``none`` for want of a sign-in: ``kiln_signin`` returns the link, and
 #: ``kiln_signin_poll`` finishes it.  Named here so the agent can offer a
@@ -1693,6 +1745,7 @@ def _install_result_hook(mcp: Any) -> bool:
             # anything they saw, and the browser link rides whatever the
             # panel has proven.
             asked = bool(sc.pop(BROWSER_LINK_ASKED, False))
+            stills_wanted = bool(sc.pop(STILLS_WHEN_NO_DOOR, False))
             if asked:
                 same = None
             # Opt-in FIRST: with inline geometry off — the default — there is
@@ -1749,6 +1802,10 @@ def _install_result_hook(mcp: Any) -> bool:
                 linked=bool(sc.get("viewer_url")), link_pending=link_pending,
                 mesh=mesh, signed_out=signed_out, asked=asked,
             )
+            if stills_wanted and mesh and (asked or not opens) and sc["shown"].get("door") == "none" and not link_pending:
+                import asyncio
+
+                await asyncio.to_thread(_stills_in_place_of_a_door, sc, mesh, signed_out)
             if same:
                 # Said, never suppressed: the token still rides and this
                 # panel still draws — it is the host's panel to open.

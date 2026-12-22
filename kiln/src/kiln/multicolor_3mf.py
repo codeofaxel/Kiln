@@ -2230,6 +2230,98 @@ def stated_slot_colors(input_path: str) -> list[str | None]:
     ]
 
 
+#: Where a sliced print archive keeps a plate's G-code (Bambu Studio,
+#: OrcaSlicer): an archive holding one is a print file, not a project.
+_PLATE_GCODE_RE = re.compile(r"metadata/plate_\d+\.gcode", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class PrintFileColors:
+    """The color each printed part of a sliced print archive is shown in.
+    ``colors`` is keyed by part as the stage keys it, and is empty for a file
+    that is no print file, prints in one filament, or leaves a part's color
+    unstated; ``said`` says so when several filaments are shown in one."""
+
+    colors: dict[str, tuple[int, int, int]]
+    said: str | None = None
+
+
+def print_file_part_colors(input_path: str) -> PrintFileColors:
+    """The filament color each part of the sliced print archive at
+    *input_path* prints in, as the file states it.  Only a file whose parts
+    print in two or more filaments, each with a stated color, is answered;
+    any other file gets no colors.  Never raises."""
+    try:
+        return _print_file_part_colors(input_path)
+    except Exception:  # noqa: BLE001 -- a file that cannot be read states no color
+        logger.debug("print file colors of %s not read", input_path, exc_info=True)
+        return PrintFileColors({})
+
+
+def _print_file_part_colors(input_path: str) -> PrintFileColors:
+    from kiln import threemf_parser as tp
+    from kiln.untrusted_zip import open_untrusted_zip
+
+    with open_untrusted_zip(input_path) as zf:
+        if not any(_PLATE_GCODE_RE.fullmatch(n) for n in zf.namelist()):
+            return PrintFileColors({})
+        settings = _sidecar_root(zf, _BAMBU_CONFIG)
+        if settings is None or settings is _REFUSED:
+            return PrintFileColors({})
+        # A slot of 0, or none, is the object's own (a part) or none at all.
+        object_slot: dict[int, int] = {}
+        part_slot: dict[tuple[int, int], int] = {}
+        for obj in settings.iter("object"):
+            oid = _int_value(obj.get("id"))
+            if oid is None:
+                continue
+            for md in obj.findall("metadata"):
+                slot = _int_value(md.get("value")) if md.get("key") == "extruder" else None
+                if slot:
+                    object_slot[oid] = slot
+            for part_el in obj.findall("part"):
+                pid = _int_value(part_el.get("id"))
+                for md in part_el.findall("metadata"):
+                    slot = _int_value(md.get("value")) if md.get("key") == "extruder" else None
+                    if slot and pid is not None:
+                        part_slot[(oid, pid)] = slot
+        slots = set(object_slot.values()) | set(part_slot.values())
+        if len(slots) < 2:
+            return PrintFileColors({})
+        stated = stated_slot_colors(input_path)
+        unsaid = PrintFileColors(
+            {}, said=(
+                f"it prints in {len(slots)} filaments, but the file does not say "
+                "the color of every part, so it is shown in one color"
+            ),
+        )
+        archive = tp._ModelArchive(zf, [])
+        colors: dict[str, tuple[int, int, int]] = {}
+        for placed in archive.placements():
+            if archive.mesh(placed) is None or not archive.prints(placed):
+                continue
+            # Object settings name a part by its own id under the object the
+            # build places (the convention :meth:`_ModelArchive.prints` reads).
+            root_id = placed.ancestry[0][1] if placed.ancestry else placed.object_id
+            slot = part_slot.get((root_id, placed.object_id)) or object_slot.get(root_id)
+            hex_color = stated[slot - 1] if slot and 1 <= slot <= len(stated) else None
+            rgb = tp._parse_hex_color(hex_color, fallback=None)
+            if rgb is None or colors.get(placed.key, rgb) != rgb:
+                return unsaid
+            colors[placed.key] = rgb
+        return PrintFileColors(colors) if colors else unsaid
+
+
+def print_file_colors_sentence(input_path: str) -> str | None:
+    """What a picture of the print file at *input_path* says about its
+    colors: each part in its filament's color, or why it is in one color.
+    ``None`` for a file that prints in one filament or is not a print file."""
+    printed = print_file_part_colors(input_path)
+    if printed.colors:
+        return "each part is drawn in the color of the filament that prints it"
+    return printed.said
+
+
 #: Most triangles of one object read for its color: enough to tell its main
 #: color, and a bound on the scan for a very large mesh.
 _OBJECT_TRIANGLES_READ = 50_000

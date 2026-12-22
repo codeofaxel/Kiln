@@ -160,6 +160,7 @@ def test_open_url_on_macos_puts_the_spawned_open_first(monkeypatch):
 
     monkeypatch.setattr(run_program, "_avoids_fork", lambda: True)
     monkeypatch.setattr(run_program, "_browser_registered", False)
+    monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: False)  # a person's own run
     monkeypatch.setattr(webbrowser, "_tryorder", list(webbrowser._tryorder or []))
     monkeypatch.setattr(webbrowser, "_browsers", dict(webbrowser._browsers))
     monkeypatch.delenv("BROWSER", raising=False)

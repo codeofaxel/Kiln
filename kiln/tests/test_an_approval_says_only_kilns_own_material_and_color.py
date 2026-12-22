@@ -61,6 +61,7 @@ def _terminal(file_path: str, monkeypatch, *, material: str | None = None) -> st
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
     monkeypatch.setattr(print_gate, "render_for_terminal", lambda path: ([], None))
     monkeypatch.setattr(print_gate, "_audit", lambda *a, **k: None)
+    monkeypatch.setattr(print_gate, "_opened", lambda _target: True)  # the picture opened
     monkeypatch.setattr(print_gate.click, "echo", lambda text="", **_k: said.append(str(text)))
     monkeypatch.setattr(print_gate.click, "confirm", lambda question, default=False: said.append(question) or False)
     with pytest.raises(SystemExit):

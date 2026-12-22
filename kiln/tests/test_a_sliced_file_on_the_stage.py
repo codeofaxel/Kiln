@@ -235,10 +235,10 @@ class TestAPrintArchiveWithNoModelOfItsOwn:
         refusal, _ = preview_evidence.judge(archive, "stage", host_renders=True, panel_proven=True)
         assert refusal is None, refusal
 
-    def test_an_archive_whose_plate_cannot_be_told_is_never_said_to_print_nothing(self, tmp_path, monkeypatch):
-        """Two plates and no model: which one prints is not known, so the
-        archive is refused as carrying no model of its own, never told it
-        lays down no plastic."""
+    def test_an_archive_of_two_plates_and_no_model_draws_the_plate_that_prints(self, tmp_path, monkeypatch):
+        """Two plates and no model: a start that names no plate prints plate
+        1, so plate 1 is drawn from its printed lines, and a named plate is
+        that plate; neither is said to lay down no plastic."""
         import zipfile
 
         two = tmp_path / "two.gcode.3mf"
@@ -247,9 +247,10 @@ class TestAPrintArchiveWithNoModelOfItsOwn:
             zf.writestr("Metadata/plate_1.gcode", _LAYERS)
             zf.writestr("Metadata/plate_2.gcode", _LAYERS)
         monkeypatch.setattr(preview_evidence, "stage_draws_sliced_files", lambda: True)
-        staged, why = preview_evidence.stage_file_for(str(two))
-        assert staged is None
-        assert "no model of its own" in why and "lays down no plastic" not in why
+        for named, plate in ((None, 1), (2, 2)):
+            staged, why = preview_evidence.stage_file_for(str(two), named)
+            assert staged is not None and staged.endswith(f"two_plate{plate}.gcode"), (staged, why)
+            assert why.startswith(f"plate {plate} of the 2 plates") and "lays down no plastic" not in why, why
 
     def test_a_stage_that_cannot_draw_lines_still_refuses_it_in_words(self, tmp_path):
         archive = _placeholder_archive(tmp_path)

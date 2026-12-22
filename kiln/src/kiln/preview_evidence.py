@@ -24,6 +24,11 @@ so the record lives under ``~/.kiln`` where every Kiln server on this
 machine reads it, keyed by the file's content hash, so a re-sliced file
 does not inherit the old sign-off.
 
+A look counts only where it was shown.  Looks shown in an AI app count at
+the app's doors; a look shown at a terminal counts for that terminal
+command alone (:func:`shown_at_the_terminal`), and neither counts at the
+other.
+
 On the hosted deploy nothing is recorded and nothing is read: every door
 reads as "no evidence", the same as a fresh install.
 
@@ -36,12 +41,15 @@ Which file the stage draws for a given file is one answer,
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import logging
 import os
 import re
 import threading
 import time
+import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +96,37 @@ NO_MODEL_REMEDY = (
 _MAX_ENTRIES = 256
 _mem: dict[str, dict[str, Any]] = {}
 _lock = threading.Lock()
+
+#: Where a look is shown: in an AI app, or at a terminal.
+SHOWN_IN_APP = "app"
+SHOWN_AT_TERMINAL = "terminal"
+#: This program, so a terminal command counts only the looks it showed.
+_THIS_PROGRAM = uuid.uuid4().hex
+_shown_at: contextvars.ContextVar[str] = contextvars.ContextVar("kiln_look_shown_at", default=SHOWN_IN_APP)
+
+
+@contextlib.contextmanager
+def shown_at_the_terminal() -> Iterator[None]:
+    """Inside this block, looks are recorded and counted as this terminal
+    command's own: a look shown anywhere else does not count here, and one
+    shown here counts nowhere else."""
+    token = _shown_at.set(SHOWN_AT_TERMINAL)
+    try:
+        yield
+    finally:
+        _shown_at.reset(token)
+
+
+def _door_key(door: str, where: str | None = None) -> str:
+    """The key a look through *door* is kept under, for where it is shown."""
+    return door if (where or _shown_at.get()) == SHOWN_IN_APP else f"{door}@{SHOWN_AT_TERMINAL}"
+
+
+def _counts_here(facts: dict[str, Any] | None, where: str) -> dict[str, Any] | None:
+    """*facts*, a look kept under *where*'s key, when it may count there."""
+    if where == SHOWN_AT_TERMINAL and isinstance(facts, dict) and facts.get("program") != _THIS_PROGRAM:
+        return None
+    return facts
 
 _MESH_SUFFIXES = frozenset({".stl", ".3mf", ".obj"})
 
@@ -224,7 +263,9 @@ def record(
         digest = _look_hash(file_path, plate_number)
         if not digest:
             return None
-        _update(digest, str(file_path), door, {"at": time.time(), **facts})
+        where = _shown_at.get()
+        mark = {"program": _THIS_PROGRAM} if where == SHOWN_AT_TERMINAL else {}
+        _update(digest, str(file_path), _door_key(door, where), {"at": time.time(), **facts, **mark})
         return digest
     except Exception:  # noqa: BLE001
         logger.debug("preview evidence not recorded", exc_info=True)
@@ -504,15 +545,19 @@ def _fresh(facts: dict[str, Any] | None) -> dict[str, Any] | None:
     return facts
 
 
-def evidence_for(file_path: str | os.PathLike[str], plate_number: int | None = None) -> dict[str, Any]:
+def evidence_for(
+    file_path: str | os.PathLike[str], plate_number: int | None = None, *, shown_at: str | None = None,
+) -> dict[str, Any]:
     """Everything on record for *file_path*, its design mesh included; for an
     archive of several plates, what is on record for the plate that prints
     (*plate_number*, else plate 1).
 
     Each door key holds the freshest record from the file itself or from
     the mesh it was sliced from, or ``None``.  Stale records read as
-    absent — see :data:`EVIDENCE_TTL_S`.
+    absent — see :data:`EVIDENCE_TTL_S`.  The looks are those shown where
+    this is asked (*shown_at*, else :func:`shown_at_the_terminal` or an app).
     """
+    where = shown_at or _shown_at.get()
     from kiln.print_plate import FIRST_PLATE, plate_that_prints
 
     path = str(file_path)
@@ -547,8 +592,11 @@ def evidence_for(file_path: str | os.PathLike[str], plate_number: int | None = N
         if design_entry:
             sources.append(design_entry)
     for key in (DOOR_STAGE, DOOR_URL, DOOR_PNG, "url_refusal"):
+        kept = key if key == "url_refusal" else _door_key(key, where)
         for src in sources:
-            facts = _fresh(src.get(key))
+            facts = _fresh(src.get(kept))
+            if kept != key:
+                facts = _counts_here(facts, where)
             if facts and (out[key] is None or facts["at"] > out[key]["at"]):
                 out[key] = facts
     for src in sources:
@@ -560,6 +608,19 @@ def evidence_for(file_path: str | os.PathLike[str], plate_number: int | None = N
         # the panel a result opens fetches again by itself.
         out[DOOR_STAGE] = None
     return out
+
+
+def still_shown_in_an_app(file_path: str | os.PathLike[str], plate_number: int | None = None) -> dict[str, Any] | None:
+    """The freshest still in the stage's own look that an AI app on this
+    computer showed of *file_path* (or its plate *plate_number*), whose
+    picture is still here, or ``None``.  At a terminal it is no look until
+    the terminal has shown it."""
+    facts = evidence_for(file_path, plate_number, shown_at=SHOWN_IN_APP).get(DOOR_PNG)
+    if isinstance(facts, dict) and facts.get("renderer") in STAGE_RENDERERS and os.path.isfile(
+        str(facts.get("picture") or "")
+    ):
+        return facts
+    return None
 
 
 def stage_unavailable_reason(
@@ -823,7 +884,8 @@ def _stale_note(path: str, door: str, plate_number: int | None = None) -> str:
     the refusal says re-open rather than implying nothing ever happened."""
     digest = _look_hash(path, plate_number)
     entry = _entry(digest) if digest else None
-    facts = (entry or {}).get(door)
+    where = _shown_at.get()
+    facts = _counts_here((entry or {}).get(_door_key(door, where)), where)
     if isinstance(facts, dict) and isinstance(facts.get("at"), (int, float)):
         return f" in the last hour (last {_age(facts)})"
     return ""
