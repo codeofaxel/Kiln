@@ -46,7 +46,7 @@ import math
 import os
 import tempfile
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import product
 from pathlib import Path
 from typing import Any
@@ -972,8 +972,6 @@ def _color_print_file(
 
     :raises ColoredModelError: its colors are not ones one print file holds.
     """
-    from dataclasses import replace
-
     from kiln.multicolor_3mf import ColorPart, placed_bbox, plate_bed
 
     parts = [
@@ -1062,6 +1060,8 @@ class FileToSlice:
     #: file whose colors no filament can be, that it prints in one color and
     #: why.
     note: str = ""
+    #: How many plain colors the file has that this one shape does not carry.
+    colors_lost: int = 0
     #: The bed it was laid out for, and the source's own size and time then.
     laid_out_for: Any = None
     source_was: tuple[int, int] = (0, 0)
@@ -1090,9 +1090,9 @@ def file_to_slice(path: str, *, printer_id: str | None = None, bed: tuple[float,
     says why it prints in one color.  The copy is recorded as the same part,
     so a yes for the file and its place in a design's history cover it.
 
-    ``None`` for any other file.  A file this call has already made is
-    answered for by the path it was made at as well, so a door that hands on
-    the made file still says what it was read from.
+    ``None`` for any other file.  A file this call has already made, and a
+    copy of it only moved on the bed, is answered for by its own path, so a
+    door that hands one on still says what it was read from.
 
     :raises ColoredModelError: the file cannot be read, holds nothing, or is
         too small to print.
@@ -1101,15 +1101,16 @@ def file_to_slice(path: str, *, printer_id: str | None = None, bed: tuple[float,
     gltf = Path(source).suffix.lower() in GLTF_TYPES and os.path.isfile(source)
     now = (os.stat(source).st_size, os.stat(source).st_mtime_ns) if gltf else (0, 0)
     laid_out_for = printer_id or bed
-    for made in reversed(_made.get()):
-        if os.path.realpath(made.path) == os.path.realpath(source):
-            return made
-        if gltf and (made.source, made.source_was, made.laid_out_for) == (source, now, laid_out_for) and os.path.isfile(made.path):
-            return made
+    from kiln.print_signoff import COPY_CONVERTED, approved_part, note_copy
+
     if not gltf:
-        return None
+        part = approved_part(source) if _made.get() else ""
+        made = next((m for m in reversed(_made.get()) if part and os.path.realpath(m.source) == part), None)
+        return replace(made, path=source) if made is not None else None
+    for made in reversed(_made.get()):
+        if (made.source, made.source_was, made.laid_out_for) == (source, now, laid_out_for) and os.path.isfile(made.path):
+            return made
     from kiln.output_paths import kiln_output_dir
-    from kiln.print_signoff import COPY_CONVERTED, note_copy
     from kiln.project_plates import _folder_of_its_own
     from kiln.tool_context import call_memo
 
@@ -1135,7 +1136,8 @@ def file_to_slice(path: str, *, printer_id: str | None = None, bed: tuple[float,
                 note = f"{_plain_words.one_full_stop(why)}  As it is, it prints in one color.  {note}"
         path = os.path.join(folder, Path(source).stem + Path(written).suffix)
         os.replace(written, path)
-    made = FileToSlice(source, path, split, note, laid_out_for, now)
+    lost = len(seen.colors) if split is None and len(seen.colors) > 1 else 0
+    made = FileToSlice(source, path, split, note, lost, laid_out_for, now)
     note_copy(source, made.path, how=COPY_CONVERTED)
     try:
         from kiln import arrival, declared_color

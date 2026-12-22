@@ -1898,6 +1898,36 @@ def _say_colors_flattened(
     result.message = f"{sentence} {result.message}".strip()
 
 
+def say_copies_are_one_mesh(result: SliceResult, input_path: str) -> SliceResult:
+    """*result*, a slice of copies laid out as ONE mesh of the file at
+    *input_path*, saying that the file's colors are not in it, and carrying
+    the note its start is held by (:func:`carry_color_notes`).  Unchanged for
+    a file that prints in one color as it is."""
+    from kiln.colored_model import GLTF_TYPES, file_colors
+    from kiln.multicolor_3mf import detect_3mf_multicolor
+
+    ext = Path(input_path).suffix.lower()
+    colors = 0
+    if ext == ".3mf":
+        evidence = detect_3mf_multicolor(input_path) or {}
+        colors = int(evidence.get("filaments_used") or evidence.get("filament_slots_needed") or 0)
+    elif ext in GLTF_TYPES:
+        seen = file_colors(input_path)
+        colors = len(seen.colors) if seen is not None else 0
+    if colors < 2 or not result.success or result.multicolor_flattened is not None:
+        return result
+    said = (
+        f"Sliced in ONE color: this file has {colors} colors, and its copies are laid out as one mesh, which "
+        "prints in one filament. Slice one copy to print it in its colors. Starting this print asks first."
+    )
+    result.multicolor_flattened = {
+        "multicolor_input": True, "colors_flattened": True, "colors_in_file": colors, "distinct_tools": 1, "said": said,
+    }
+    result.message = f"{said} {result.message}".strip()
+    carry_color_notes(result)
+    return result
+
+
 #: The G-code line saying where each filament's color came from, when any
 #: came from somewhere other than the file: ``file``, ``loaded`` or
 #: ``not_stated`` per slot, comma-separated (:func:`slot_color_sources`).
@@ -3030,6 +3060,13 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
                 _carry_swaps(result, swaps)
             else:
                 _offer_swaps(result, input_path, kwargs)
+            if colored is not None and colored.colors_lost and result.multicolor_flattened is None:
+                # More colors than one print holds: its start asks first, as
+                # it does for every file whose colors were folded together.
+                result.multicolor_flattened = {
+                    "multicolor_input": True, "colors_flattened": True, "colors_in_file": colored.colors_lost,
+                    "distinct_tools": 1, "said": colored.note,
+                }
             carry_into_gcode(input_path, result.output_path)
             carry_color_notes(result)
             _keep_swaps_on_record(result)
@@ -3390,7 +3427,7 @@ def say_colored_model(result: SliceResult, colored: Any | None) -> SliceResult:
     colors together says that first instead (:func:`multicolor_flatten_note`)."""
     if colored is None or not result.success:
         return result
-    folded = result.multicolor_flattened is not None
+    folded = colored.split is not None and result.multicolor_flattened is not None
     said = colored.say(in_color=not folded)
     if not said or said in result.message:
         return result

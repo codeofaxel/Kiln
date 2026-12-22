@@ -303,8 +303,50 @@ class TestFacesOfOneSurfaceArePaintedOnIt:
 
         assert reply["success"], reply
         assert handed[-1].endswith(".stl")
-        assert "As it is, it prints in one color." in reply["message"]
+        assert "As it is, it prints in one color." in reply["message"].split("Sliced.")[0]
         assert "model_colors" not in reply
+        # Its start is held, as for every file whose colors were folded.
+        from kiln.printers.print_gate import COLORS_FLATTENED_CODE, _colors_flattened_verdict
+
+        assert reply["multicolor_flattened"]["colors_in_file"] == strips
+        held = _colors_flattened_verdict(reply.get("raw_gcode_path") or reply["output_path"], "strips", None)
+        assert held is not None and held["code"] == COLORS_FLATTENED_CODE
+
+
+class TestCopiesLaidOutAsOneMeshSayTheColorsAreGone:
+    """``--copies`` with a slicer that cannot repeat a part itself."""
+
+    def _copies(self, path: str, monkeypatch) -> dict[str, Any]:
+        from click.testing import CliRunner
+
+        from kiln.cli.main import cli
+
+        orca = engine.SlicerInfo(path="/fake/OrcaSlicer", name="orcaslicer", version="OrcaSlicer-2.3.2:")
+        monkeypatch.setattr(engine, "find_slicer", lambda path=None: orca)
+        run = CliRunner().invoke(cli, ["slice", path, "--copies", "2", "--printer-id", "bambu_a1mini", "--json"])
+        assert run.exit_code == 0, run.output
+        return json.loads(run.stdout)["data"]
+
+    @pytest.mark.parametrize("kind", ["glb", "3mf"])
+    def test_it_says_one_color_and_the_start_is_held(self, kind, tmp_path, handed, monkeypatch):
+        from kiln.printers.print_gate import COLORS_FLATTENED_CODE, _colors_flattened_verdict
+
+        path = two_bodies(tmp_path)
+        if kind == "3mf":
+            made = _tool("compose_multicolor_3mf", model_path=path, output_path=str(tmp_path / "stack.3mf"))
+            path = made["output_path"]
+        reply = self._copies(path, monkeypatch)
+
+        assert handed[-1].endswith(".stl")
+        assert reply["message"].startswith("Sliced in ONE color: this file has 2 colors")
+        held = _colors_flattened_verdict(reply["output_path"], "stack", None)
+        assert held is not None and held["code"] == COLORS_FLATTENED_CODE
+
+    def test_copies_of_a_one_color_file_say_nothing_of_colors(self, tmp_path, handed, monkeypatch):
+        reply = self._copies(one_color(tmp_path), monkeypatch)
+
+        assert "color" not in reply["message"]
+        assert "multicolor_flattened" not in reply
 
 
 class TestAFileWithOneColorIsOneShape:
@@ -344,6 +386,7 @@ class TestColorsNoFilamentCanBeAreSaid:
         assert handed[-1].endswith(".stl")
         assert why in reply["message"].split("Sliced.")[0]
         assert "it prints in one color" in reply["message"].split("Sliced.")[0]
+        assert "multicolor_flattened" not in reply
 
     @every_door
     def test_a_speck_is_refused_with_what_to_do(self, door, tmp_path, handed):

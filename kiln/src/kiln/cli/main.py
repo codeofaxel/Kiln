@@ -5838,7 +5838,7 @@ def slice(
     # A project of several plates is sliced one plate at a time: the plate
     # named is taken out as a file of its own before anything reads the
     # model, so the plan, the checks and the slicer all meet that plate.
-    from kiln.slicer import ProjectPlateError, say_project_plate, take_project_plate
+    from kiln.slicer import ProjectPlateError, say_copies_are_one_mesh, say_project_plate, take_project_plate
 
     try:
         taken_plate = take_project_plate(input_file, plate_number, None)
@@ -5986,6 +5986,8 @@ def slice(
             )
 
         say_project_plate(result, taken_plate)
+        if copy_strategy == "stl_mesh_duplication":
+            say_copies_are_one_mesh(result, input_file)
 
         if not print_after:
             if json_mode:
