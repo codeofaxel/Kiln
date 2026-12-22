@@ -1974,6 +1974,44 @@ def colors_flattened_note(head: Sequence[str]) -> dict[str, Any] | None:
     return {"in_file": int(note["in_file"]), "printed": max(int(note.get("printed") or 1), 1)}
 
 
+def _one_filament_color(
+    input_path: str, input_abs: str, profile: str | None, multicolor: dict[str, Any] | None,
+) -> str | None:
+    """The ``#RRGGBB`` a print in one filament is stated to be in: the color
+    the part was asked for, the file's own, or the person's own profile's.
+    ``""`` when nobody stated one, and ``None`` for a file of several
+    filaments.  Never raises."""
+    if int((multicolor or {}).get("filament_slots_needed", 0)) >= 2:
+        return None
+    from kiln.color_distance import normalize_hex
+
+    try:
+        from kiln.declared_color import read as read_color
+
+        asked = read_color(input_path) or read_color(input_abs)
+        stated = [asked.hex6 if asked is not None else None]
+        if input_abs.lower().endswith(".3mf"):
+            from kiln.multicolor_3mf import one_filament_color
+
+            stated.append(one_filament_color(input_abs))
+        if profile and os.path.isfile(profile):
+            own = ini_to_settings(profile).get("filament_colour", "")  # spelling-ok: slicer key
+            stated.append(re.split(r"[;,]", own)[0].strip().strip('"'))
+        return next((f"#{hex6}" for color in stated if (hex6 := normalize_hex(color))), "")
+    except Exception:  # noqa: BLE001 -- a color that cannot be read is not stated
+        logger.debug("the filament color of %s was not read", input_abs, exc_info=True)
+        return ""
+
+
+def _note_unstated_color(gcode_path: str, color: str | None) -> None:
+    """Say in the G-code that nobody stated its one filament's color
+    (:data:`SLOT_COLORS_LINE`), when *color* is ``""``."""
+    if color == "":
+        from kiln.made_with import put_near_the_top
+
+        put_near_the_top(gcode_path, [SLOT_COLORS_LINE + "not_stated"])
+
+
 def _say_unstated_colors(result: SliceResult) -> None:
     """*result* saying, in its message, which filaments the file gave no
     color for and neither did the printer (:data:`UNSTATED_COLOR`)."""
@@ -2492,6 +2530,7 @@ def _slice_with_orca(
     whole_file: bool = False,
     tower_extra_mm: float = 0.0,
     towers_tried: list[tuple[float, float, float] | None] | None = None,
+    one_color: str | None = None,
 ) -> SliceResult:
     """Slice through the BambuStudio/OrcaSlicer command line.
 
@@ -2505,6 +2544,9 @@ def _slice_with_orca(
     included (:func:`kiln.maker_slicer.slicer_for_file_routines`): the print
     package it makes with the slice is kept, as it is for more than one
     nozzle.
+
+    *one_color* is the color of a print in one filament, ``""`` when nobody
+    stated one (:func:`_one_filament_color`).
 
     *figure* is the figure the filament preset weighs the print by, marked
     on the sliced file (:func:`_record_slice`).
@@ -2584,7 +2626,7 @@ def _slice_with_orca(
         # slice, wherever the input entered); detecting here again would
         # re-read the whole model XML.  Absent or below two slots, the
         # slice proceeds single-filament, exactly as before.
-        filament_colors: list[str] | None = None
+        filament_colors: list[str] | None = None if one_color is None else [one_color or UNSTATED_COLOR]
         sources: list[dict[str, Any]] | None = None
         wipe_xy: tuple[float, float] | None = None
         tower: tuple[float, float, float] | None = None
@@ -2821,6 +2863,7 @@ def _slice_with_orca(
             made_package = out_file + ".made.3mf"
             shutil.move(str(written), made_package)
 
+    _note_unstated_color(out_file, one_color)
     _record_slice(profile, part_path or input_abs, out_file, drawn_as=drawn_as, figure=figure)
     if made_package is not None:
         _keep_print_package(made_package, out_file)
@@ -4614,6 +4657,7 @@ def _slice_decided(
     either way): its routines go into the machine preset, and the result
     and the sliced file's record say which slicer it was."""
     chosen = several if several is not None else maker
+    one_color = _one_filament_color(input_path, input_abs, slicer_profile, multicolor)
     # Two command lines, one function.  Everything below this point is the
     # Slic3r dialect; an Orca/BambuStudio binary needs a different argv AND a
     # different preset format, so it gets its own runner rather than a flag
@@ -4650,6 +4694,7 @@ def _slice_decided(
                         **({"part_path": sliced_input} if prepare is not None else {}),
                         **({"plate": plate} if plate is not None else {}),
                         figure=filament.figure or None,
+                        **({"one_color": one_color} if one_color is not None else {}),
                         **({"tower_extra_mm": tower_extra_mm, "towers_tried": towers_tried} if tower_extra_mm else {}),
                     )
                     break
@@ -4732,6 +4777,7 @@ def _slice_decided(
             supports=supports,
             drawn=drawn,
             input_path=input_path,
+            one_color=one_color,
         )
         result.layer = layer_witnessed(layer, result.output_path)
         if no_tower:
@@ -4869,8 +4915,12 @@ def _slice_with_slic3r(
     supports: SliceSupports,
     drawn: str | None,
     input_path: str,
+    one_color: str | None = None,
 ) -> SliceResult:
     """The PrusaSlicer-dialect run of :func:`slice_file`.
+
+    *one_color* is the color of a print in one filament, ``""`` when nobody
+    stated one (:func:`_one_filament_color`).
 
     *slic3r_input* is the file handed to the slicer (*input_abs*, or its
     multi-part copy); everything recorded and reported names *input_abs*.
@@ -4888,6 +4938,9 @@ def _slice_with_slic3r(
         if not os.path.isfile(slicer_profile):
             raise SlicerError(f"Profile file not found: {os.path.basename(slicer_profile)}")
         cmd.extend(["--load", slicer_profile])
+
+    if one_color is not None:
+        cmd.extend(["--filament-colour", one_color or UNSTATED_COLOR])  # spelling-ok: slicer flag
 
     if extra_args:
         cmd.extend(extra_args)
@@ -4926,6 +4979,7 @@ def _slice_with_slic3r(
             raise _layer_too_tall(os.path.basename(slicer.path))
         raise slicer_stopped(0, reason)
 
+    _note_unstated_color(out_file, one_color)
     _record_slice(profile, input_abs, out_file, drawn_as=drawn, figure=filament.figure or None)
 
     message = f"Sliced {Path(input_abs).name} -> {Path(out_file).name}"

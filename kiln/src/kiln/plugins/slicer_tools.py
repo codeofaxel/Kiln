@@ -291,13 +291,16 @@ def _attach_bed_fit(response: dict, gate_info: dict | None) -> None:
     and neither does a gate that reported nothing.  A sliced file that
     prints past the edge of the bed is said in ``warnings`` as well, and so
     is a part that was not checked because Kiln knows no bed for the
-    printer (``VOLUME_UNKNOWN``).
+    printer (``VOLUME_UNKNOWN``), and a part that prints at the very edge
+    of the bed.
     """
     if isinstance(gate_info, dict) and gate_info and gate_info.get("gate") != "skipped_no_printer":
         response["bed_fit"] = gate_info
         said = [gate_info["prints_past_bed"]] if gate_info.get("prints_past_bed") else []
         if gate_info.get("error_code") == "VOLUME_UNKNOWN" and gate_info.get("error_message"):
             said.append(gate_info["error_message"])
+        if gate_info.get("at_the_edge"):
+            said.append(gate_info["at_the_edge"])
         if said:
             # A new list: a door's own warnings may be shared with another block.
             response["warnings"] = [*response.get("warnings", []), *said]
@@ -2140,6 +2143,7 @@ def _placed_slice(
         if isinstance(info.get("bed_fit"), dict):
             info["bed_fit"]["skirt_dropped"] = edge_note
         result.message = f"{result.message.rstrip('.')}. {edge_note}" if result.message else edge_note
+    _caution_a_part_at_the_edge(result, info, effective_printer_id, skirt_dropped=bool(edge_note))
     # The quiet start's plan and the lift floor, for whichever door wraps
     # the file next: the plan when the verdict carries one this account may
     # use, the floor whenever there is one (it is a safety number, and the
@@ -2149,6 +2153,28 @@ def _placed_slice(
     if plate_gate and finish:
         _finish_for_the_printer(result, effective_printer_id, adapter, effective_input)
     return result, None, info
+
+
+def _caution_a_part_at_the_edge(
+    result: Any, info: dict[str, Any], printer_id: str | None, *, skirt_dropped: bool,
+) -> None:
+    """Say that the part prints at the edge of the bed
+    (:func:`kiln.printers.bed_fit.at_the_edge_sentence`), on the slice's own
+    message, which every door shows, and in the bed-fit block where a door
+    carries one.  Never raises."""
+    try:
+        from kiln.printers.bed_fit import at_the_edge_sentence, sliced_file_bed
+
+        bed = sliced_file_bed(result.output_path, printer_id) if printer_id else None
+        said = at_the_edge_sentence(result.output_path, bed.volume, skirt_dropped=skirt_dropped) if bed else None
+    except Exception:  # noqa: BLE001 -- a report never fails the slice
+        _logger.debug("the part's distance from the bed's edge was not read", exc_info=True)
+        return
+    if not said:
+        return
+    if isinstance(info.get("bed_fit"), dict):
+        info["bed_fit"]["at_the_edge"] = said
+    result.message = f"{result.message.rstrip('.')}. {said}" if result.message else said
 
 
 def _finish_for_the_printer(
@@ -3300,7 +3326,9 @@ class _SlicerToolsPlugin:
             can then be uploaded to a printer with ``upload_file`` and printed
             with ``start_print``.  A skirt that would print past the edge of
             the bed is dropped and the part sliced again (``bed_fit``'s
-            ``skirt_dropped`` says so); a brim that would is refused
+            ``skirt_dropped`` says so), and a part at the very edge is said
+            in ``warnings`` (``bed_fit``'s ``at_the_edge``): show it to the
+            person.  A brim that would print past the edge is refused
             (``BRIM_PAST_BED``) with the width that fits.
             """
             if err := _srv._check_auth("slicer"):

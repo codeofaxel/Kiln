@@ -1027,6 +1027,7 @@ def _try_compose_3mf(
                 extruder=zone.index + 1,
                 name=f"zone_{zone.index}",
                 color=zone.color,
+                placed=False,
             )
         )
 

@@ -12,6 +12,8 @@ Contract
   share, before a print package is made from the file, so a package's plate
   holds the same bytes and its checksum is made over them.
 * :func:`print_of_sentence` is the same answer for a reply.
+* :func:`put_near_the_top` writes another step's comment lines in the same
+  place.
 
 Safety invariants
 -----------------
@@ -21,7 +23,7 @@ Safety invariants
   nothing else a caller or a model file supplied: no name, note, link, prompt
   or path.  An id that is not short plain text (:data:`_PLAIN_ID`) is not
   written.
-* The lines are for a person to read.  Nothing in Kiln reads them back: which
+* The stamp's lines are for a person to read.  Nothing in Kiln reads them back: which
   design a file is a print of is :mod:`kiln.held_versions`' answer, whatever
   the file says.  Lines of these names already standing between the file's
   blocks before its first command are taken out.
@@ -141,27 +143,35 @@ def stamp_gcode(gcode_path: str | None, *model_paths: str | None) -> dict[str, A
     sliced from *model_paths*.  Returns the design the file is a print of
     (:func:`design_of_model`).  Never raises."""
     design = design_of_model(*model_paths)
+    put_near_the_top(gcode_path, head_lines(design))
+    return design
+
+
+def put_near_the_top(gcode_path: str | None, lines: list[str]) -> bool:
+    """Write comment *lines* into the G-code at *gcode_path*, below its header
+    block; whether they were written.  Never raises."""
     path = str(gcode_path or "")
     try:
         from kiln.binary_gcode import holds_binary_gcode
 
         if not path.lower().endswith(".gcode") or not os.path.isfile(path) or holds_binary_gcode(path):
-            return design
+            return False
         made = path + ".stamping"
         try:
             with open(path, "rb") as src, open(made, "wb") as out:
-                top = _top_with(src, head_lines(design))
+                top = _top_with(src, lines)
                 if top is None:
-                    return design
+                    return False
                 out.write(top)
                 shutil.copyfileobj(src, out, 1 << 20)
             os.replace(made, path)
+            return True
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(made)
     except Exception:  # noqa: BLE001 -- the slice stands without the lines
         logger.debug("print file not stamped", exc_info=True)
-    return design
+    return False
 
 
 def print_of_sentence(design: dict[str, Any] | None) -> str:

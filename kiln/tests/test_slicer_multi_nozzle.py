@@ -782,7 +782,7 @@ def _plate_at(tmp_path: Path, *xs: float) -> str:
     """One 20 mm cube per filament, its left edge at each of *xs*, as a 3MF."""
     name = "_".join(f"{x:g}" for x in xs)
     parts = [
-        ColorPart(_cube(tmp_path / f"{name}_{i}.stl", x), extruder=i + 1, name=f"part{i}") for i, x in enumerate(xs)
+        ColorPart(_cube(tmp_path / f"{name}_{i}.stl", x), extruder=i + 1, name=f"part{i}", placed=True) for i, x in enumerate(xs)
     ]
     composed = compose_multicolor_3mf(parts, output_path=str(tmp_path / f"plate_{name}.3mf"))
     assert composed["success"], composed

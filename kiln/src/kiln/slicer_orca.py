@@ -906,7 +906,8 @@ def settings_to_orca_presets(
             per slot (identical but for name and ``filament_colour``),
             plus the prime-tower and line-width process keys the painted
             path needs — see the multicolor block comment above.  ``None``
-            or a single entry emits the classic single filament.
+            or a single entry emits the classic single filament, in that
+            entry's color when there is one.
         wipe_tower_xy: Prime tower corner position in bed coordinates;
             multicolor slices place it explicitly.  Ignored for
             single-filament.
@@ -1211,6 +1212,8 @@ def settings_to_orca_presets(
         process.update({key: value for key, value in process_facts.items() if key not in settings})
 
     if not multicolor:
+        if filament_colors:
+            filament["filament_colour"] = [str(filament_colors[0])]  # spelling-ok: slicer key
         return OrcaPresets(machine=machine, process=process, filament=filament)
 
     # One preset per slot, identical but for identity, color, and any

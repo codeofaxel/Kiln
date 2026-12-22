@@ -264,10 +264,10 @@ def test_compose_slic3rpe_extruder_in_build_section(stl_a: Path, stl_b: Path, tm
 
 
 def test_compose_identity_transform_in_build(stl_a: Path, tmp_path: Path):
-    """Parts must carry identity transform (no translation applied)."""
+    """A part placed where it stands carries an identity transform (no translation applied)."""
     out = str(tmp_path / "out.3mf")
     compose_multicolor_3mf(
-        [ColorPart(stl_path=str(stl_a), extruder=1)],
+        [ColorPart(stl_path=str(stl_a), extruder=1, placed=True)],
         output_path=out,
     )
     with zipfile.ZipFile(out) as zf:

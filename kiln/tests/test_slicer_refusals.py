@@ -63,7 +63,7 @@ def _cube_in_the_corner(tmp_path: Path) -> str:
     fits, and a skirt around it lands at negative X and Y."""
     cube = _box(tmp_path / "cube.stl", (0, 0, 0), (20, 20, 20))
     composed = compose_multicolor_3mf(
-        [ColorPart(cube, extruder=1, name="cube")], output_path=str(tmp_path / "corner.3mf"),
+        [ColorPart(cube, extruder=1, name="cube", placed=True)], output_path=str(tmp_path / "corner.3mf"),
     )
     assert composed["success"], composed
     return composed["output_path"]

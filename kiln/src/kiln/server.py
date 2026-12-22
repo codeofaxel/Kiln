@@ -22732,6 +22732,9 @@ def compose_multicolor_3mf(
             * ``name`` (str) — label shown in the slicer object list
             * ``color`` (str) — hex preview color e.g. ``"#AAAAAA"`` (display only)
             * ``material`` (str) — filament label e.g. ``"PLA Gray"`` (display only)
+            * ``x``, ``y`` (float) — how far to move the part on the plate, in
+              mm.  Left out of every part, parts that print as one object
+              sit in the middle of the plate.
 
         output_path: Where to write the .3mf.  Left out, Kiln saves it in
             its own temporary folder under the design's name, never over
@@ -22854,6 +22857,7 @@ def _compose_color_parts(
                 x=float(p.get("x", 0.0)),
                 y=float(p.get("y", 0.0)),
                 z=float(p.get("z", 0.0)),
+                placed=p.get("x") is not None or p.get("y") is not None,
                 # A name split from a model file is its author's words.
                 name_from_file=split is not None,
             )

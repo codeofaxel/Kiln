@@ -324,6 +324,9 @@ class ColorPart:
     #: The name was read from a model file, so its author wrote it: a
     #: sentence that carries it fences it (:mod:`kiln.quoted_text`).
     name_from_file: bool = False
+    #: Whether someone chose this place: ``False`` when nobody did, ``None``
+    #: when it was not said (a part at ``x`` 0 and ``y`` 0 is then not placed).
+    placed: bool | None = None
 
     def said(self) -> str:
         """The part as one of Kiln's sentences names it."""
@@ -854,6 +857,34 @@ def _plate_translation(
     return (0.0 + tx, 0.0 + ty, 0.0 + tz)
 
 
+def _middle_translation(
+    min_x: float, max_x: float,
+    min_y: float, max_y: float,
+    min_z: float,
+    plate_width: float, plate_depth: float,
+) -> tuple[float, float, float]:
+    """The translation that puts one object nobody placed in the middle of
+    the plate, as a slicer puts a loose STL.  Its height is kept, unless it
+    reaches below the plate."""
+    tx = plate_width / 2.0 - (min_x + max_x) / 2.0
+    ty = plate_depth / 2.0 - (min_y + max_y) / 2.0
+    tz = -min_z if min_z < -_BED_EPSILON_MM else 0.0
+    if abs(tx) <= _BED_EPSILON_MM and abs(ty) <= _BED_EPSILON_MM and tz == 0.0:
+        return (0.0, 0.0, 0.0)
+    return (0.0 + tx, 0.0 + ty, 0.0 + tz)
+
+
+def _nobody_placed(parts: list[ColorPart], objects: int) -> bool:
+    """Whether *parts* print as one object that nobody placed: one part with
+    no position, or parts that touch, each said to have none."""
+    if objects != 1:
+        return False
+    if len(parts) == 1:
+        part = parts[0]
+        return part.placed is False or (part.placed is None and part.x == 0.0 and part.y == 0.0)
+    return all(part.placed is False for part in parts)
+
+
 # ---------------------------------------------------------------------------
 # Bounding box helper
 # ---------------------------------------------------------------------------
@@ -957,6 +988,7 @@ def auto_arrange_parts(
             x=px,
             y=py,
             z=float(spec.get("z", 0.0)),
+            placed=True,
         ))
     return result
 
@@ -1046,6 +1078,10 @@ def compose_multicolor_3mf(
     design_name: str = "",
 ) -> dict[str, Any]:
     """Compose a multi-color / multi-material .3mf from multiple STL files.
+
+    Parts that print as one object and were given no position
+    (:func:`_nobody_placed`) sit in the middle of the plate.  Any other
+    layout that fits the plate is kept where it was put.
 
     With no *output_path*, the file is saved in Kiln's own folder under
     *design_name* (left out, the first part's file name), and the message
@@ -1163,7 +1199,9 @@ def compose_multicolor_3mf(
         g_max_y = max(g_max_y, max(v[1] for v in vertices) + part.y)
         g_min_z = min(g_min_z, min(v[2] for v in vertices) + part.z)
         g_max_z = max(g_max_z, max(v[2] for v in vertices) + part.z)
-    bed_tx, bed_ty, bed_tz = _plate_translation(
+    groups = _touching_groups(parsed)
+    to_the_bed = _middle_translation if _nobody_placed([p for p, _, _ in parsed], len(groups)) else _plate_translation
+    bed_tx, bed_ty, bed_tz = to_the_bed(
         g_min_x, g_max_x, g_min_y, g_max_y, g_min_z, plate_w, plate_d,
     )
     from kiln.printers.bed_fit import plate_fit
@@ -1209,7 +1247,6 @@ def compose_multicolor_3mf(
     # -----------------------------------------------------------------------
     # Build and write the 3MF ZIP archive
     # -----------------------------------------------------------------------
-    groups = _touching_groups(parsed)
     members: list[tuple[str, str | bytes]] = [
         ("[Content_Types].xml",             _CONTENT_TYPES),
         ("_rels/.rels",                     _RELS),
@@ -1926,7 +1963,8 @@ def compose_painted_3mf(
     printer_id: str | None = None,
     color_only: bool = False,
 ) -> dict[str, Any]:
-    """Compose a 3MF of ONE object whose colors vary per triangle.
+    """Compose a 3MF of ONE object whose colors vary per triangle, in the
+    middle of the plate.
 
     *color_only* is the caller's word that the colors ARE the look (a
     picture or regions painted on, not a carved mark's faces): the file then
@@ -1976,12 +2014,12 @@ def compose_painted_3mf(
             palette.append(rgb_hex)
         tri_pindex.append(palette.index(rgb_hex))
 
-    # Place the object ON the plate
+    # Place the object in the middle of the plate
     plate_width, plate_depth = _resolve_plate(plate_width, plate_depth, printer_id)
     xs = [v[0] for v in vertices]
     ys = [v[1] for v in vertices]
     zs = [v[2] for v in vertices]
-    tx, ty, tz = _plate_translation(
+    tx, ty, tz = _middle_translation(
         min(xs), max(xs), min(ys), max(ys), min(zs), plate_width, plate_depth,
     )
 
@@ -2555,6 +2593,23 @@ _MAX_FILAMENT_SLOTS = PAINTED_STATE_MAX
 
 def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
     """Cheap structural scan: does this 3MF ask for more than one filament?"""
+    return _filament_evidence(input_path)
+
+
+def one_filament_color(input_path: str) -> str | None:
+    """The ``#RRGGBB`` a 3MF printed in one filament states for it, or
+    ``None`` when it states none.  Never raises."""
+    evidence = _filament_evidence(input_path, one_filament=True)
+    if evidence is None:
+        return None
+    slot = min(evidence.get("filament_numbers") or [1])
+    colors = multicolor_filament_colors(evidence, max(slot, 1))
+    return colors[-1] if colors else None
+
+
+def _filament_evidence(input_path: str, *, one_filament: bool = False) -> dict[str, Any] | None:
+    """What a 3MF says of its filaments; ``None`` for a file of one filament
+    unless *one_filament* asks for that too."""
     try:
         from kiln.threemf_parser import _decode_paint_states
 
@@ -2616,7 +2671,7 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
             evidence["paint_filaments"] = paint_filaments
         if palette_colors >= 2:
             evidence["palette_colors"] = palette_colors
-        if not evidence:
+        if not evidence and not one_filament:
             return None
 
         if palette:
@@ -2636,7 +2691,9 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
         evidence["filament_slots_needed"] = min(slots, _MAX_FILAMENT_SLOTS)
         # The filaments the parts and the painting print in, counted once each.
         used = extruders | {state for state in paint_states if state > 0}
-        if len(used) >= 2:
+        if one_filament:
+            evidence["filament_numbers"] = sorted(used)
+        elif len(used) >= 2:
             evidence["filaments_used"] = len(used)
             evidence["filament_numbers"] = sorted(used)
         return evidence
