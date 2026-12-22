@@ -924,6 +924,9 @@ def _drawn_mesh_for(input_abs: str) -> str:
 #: Set while a slice is made only to be read and thrown away: it is not
 #: counted and leaves no record.
 _unrecorded: contextvars.ContextVar[bool] = contextvars.ContextVar("kiln_slice_unrecorded", default=False)
+#: The saved design the slice just recorded is a print of
+#: (:func:`kiln.made_with.stamp_gcode`), for that slice's own reply.
+_print_of: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("kiln_slice_print_of", default=None)
 
 
 def _record_slice(
@@ -954,6 +957,9 @@ def _record_slice(
     The mesh noted is the one the slice is drawn as (*drawn_as*, see
     :func:`_drawn_mesh_for`), with the file the slicer read beside it when
     the two differ.
+
+    The sliced file says near its top that Kiln prepared it and which saved
+    design it is a print of (:mod:`kiln.made_with`).
     """
     if figure and out_file:
         from kiln.material_used import mark_file
@@ -961,6 +967,11 @@ def _record_slice(
         mark_file(out_file, figure)
     if _unrecorded.get():
         return
+    if out_file:
+        # Before the file is hashed for its record or packaged.
+        from kiln.made_with import stamp_gcode
+
+        _print_of.set(stamp_gcode(out_file, input_abs, drawn_as))
     try:
         from kiln.daily_stats import record_event
 
@@ -2922,6 +2933,7 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
         swaps = _planned_swaps(input_path, kwargs) if swap_spools else None
         if swaps is not None:
             kwargs["one_feed"] = True
+        _print_of.set(None)
         result = _slice_file(input_path, **kwargs)
         packaged = _package_holding(result.output_path) if result.success else None
         if result.success and result.output_path:
@@ -2942,6 +2954,11 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
 
             note_ironing(result)
             _note_handling(result, kwargs)
+            from kiln.made_with import print_of_sentence
+
+            print_of = print_of_sentence(_print_of.get())
+            if print_of:
+                result.message = f"{result.message.rstrip('.')}. {print_of}".lstrip(". ")
             written = apply_to_gcode(input_path, result.output_path)
             if written and written.get("stops"):
                 layers = ", ".join(f"{stop['layer']} (Z {stop['z_mm']:g} mm)" for stop in written["stops"])

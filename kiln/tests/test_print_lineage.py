@@ -170,6 +170,10 @@ class TestTheStamp:
         _model, out = _slice_here(home)
         after = _text(out)
         assert _commands(after) == _commands(GCODE)
+        # The one line under the slicer's first says Kiln prepared the file (kiln.made_with).
+        first, said, rest = after.split("\n", 2)
+        assert said.startswith("; kiln_prepared_with = Kiln ")
+        after = f"{first}\n{rest}"
         assert after.startswith(GCODE), "the slicer's own bytes are kept, in order"
         added = after[len(GCODE):].splitlines()
         assert len(added) == 1 and added[0].startswith("; kiln_lineage = ")

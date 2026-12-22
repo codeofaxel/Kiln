@@ -413,7 +413,10 @@ class TestSliceMulticolorCopies:
         assert result.success is True and os.path.isfile(result.output_path)
         assert result.output_path.endswith("cube_multicolor.gcode")
         with open(result.output_path) as f:
-            assert f.read().startswith(ONE_PRINT)
+            # The one line under the slicer's first says Kiln prepared the file (kiln.made_with).
+            first, said, rest = f.read().split("\n", 2)
+            assert said.startswith("; kiln_prepared_with = Kiln ")
+            assert f"{first}\n{rest}".startswith(ONE_PRINT)
 
     def test_a_plate_that_came_back_in_one_filament_is_refused_in_plain_words(self, tmp_path):
         one_color = "\n".join(line for line in ONE_PRINT.splitlines() if line not in ("T0", "T1"))
