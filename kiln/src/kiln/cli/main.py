@@ -431,12 +431,11 @@ def _tray_colors_for(adapter: Any, trays: list[int]) -> list[str]:
 
     held: dict[int, str] = {}
     try:
-        from kiln.bambu_trays import tray_id
         from kiln.multi_material import multi_material_status
 
         for tray in multi_material_status(adapter).slots:
             if tray.hex6:
-                held[tray_id(tray.unit, tray.slot)] = "#" + str(tray.hex6).lstrip("#")[:6].upper()
+                held[tray.tray_id] = "#" + str(tray.hex6).lstrip("#")[:6].upper()
     except Exception:  # noqa: BLE001 -- an unread unit leaves every tray gray
         pass
     return [held.get(int(tid), UNSTATED_COLOR) for tid in trays]
@@ -922,11 +921,12 @@ def _drop_print_records() -> None:
     clear.
     """
     try:
-        from kiln import print_signoff
+        from kiln import plate_state, print_signoff
         from kiln.print_consent import drop_consent
 
         drop_consent()
         print_signoff.clear()
+        plate_state.note_plate_word_answer("")  # their word on the bed was this command's
     except Exception:  # noqa: BLE001 — the command is over; nothing to report to
         logger.debug("print records not dropped at command close", exc_info=True)
 
@@ -939,6 +939,7 @@ def cli_gate(
     printer_name: str | None,
     json_mode: bool,
     material: str | None = None,
+    spools: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The CLI's door to the one preview gate — the same verdict the MCP
     doors get, worded for a terminal, exiting on a no.
@@ -949,7 +950,9 @@ def cli_gate(
     token) and a person's yes.  A token typed on the command line is the
     first fact only — the person at the terminal is still asked for the
     second, and a shell with nobody at it gets the refusal, unless a
-    standing window a person opened covers this printer.
+    standing window a person opened covers this printer.  *spools* are the
+    feed and the trays the command names (``use_ams``, ``ams_mapping``,
+    ``plate_number``), so the question says the color that prints.
     """
     from kiln.cli.config import configured_printer_name
     from kiln.print_signoff import CODE_NOT_CONFIRMED
@@ -979,7 +982,7 @@ def cli_gate(
 
         if confirm_print_at_terminal(
             tool=tool, file_path=file_path, printer_name=printer_name, json_mode=json_mode,
-            preview_token=preview_token, material=material,
+            preview_token=preview_token, material=material, spools=spools,
         ):
             return None
     message = message.replace(
@@ -3345,9 +3348,15 @@ def report(
 def files(ctx: click.Context, json_mode: bool) -> None:
     """List G-code files on the printer."""
     try:
+        from kiln.printers.base import file_list_note
+
         adapter = _get_adapter_from_ctx(ctx)
         file_list = adapter.list_files()
-        click.echo(format_files([f.to_dict() for f in file_list], json_mode=json_mode))
+        click.echo(
+            format_files(
+                [f.to_dict() for f in file_list], json_mode=json_mode, not_listed=file_list_note(adapter)
+            )
+        )
     except click.ClickException:
         raise
     except PrinterError as exc:
@@ -3977,6 +3986,11 @@ def print_cmd(
             window = cli_gate(
                 "kiln print", f, preview_tokens[i] if i < len(preview_tokens) else None,
                 printer_name=ctx.obj.get("printer"), json_mode=json_mode,
+                spools={
+                    "use_ams": True if ams_mapping is not None else use_ams,
+                    "ams_mapping": f"[{ams_mapping.strip().strip(',')}]" if ams_mapping else None,
+                    "plate_number": plate_number,
+                },
             )
             if os.path.isfile(f):
                 if not json_mode:
@@ -4847,6 +4861,7 @@ def filament_wipe(material, temperature, slot, wait_seconds, keep_hot, plate_cle
     try:
         from kiln.plugins.filament_handling_tools import wipe_nozzle as _wipe
 
+        _the_persons_own_word(plate_clear)
         _emit_filament_result(
             _wipe(material=material, temperature=temperature, slot=slot,
                   wait_seconds=wait_seconds, keep_hot=keep_hot, plate_clear=plate_clear,
@@ -4883,6 +4898,7 @@ def home_cmd(axes, wait_seconds, step, plan_only, plate_clear, printer_name, jso
     try:
         from kiln.plugins.homing_tools import home_axes as _home
 
+        _the_persons_own_word(plate_clear)
         result = _home(axes=axes, wait_seconds=wait_seconds, step=step, plan_only=plan_only,
                        plate_clear=plate_clear, printer_name=printer_name)
         if not result.get("success", False):
@@ -4923,6 +4939,7 @@ def park_cmd(wait_seconds, step, plan_only, plate_clear, printer_name, json_mode
     try:
         from kiln.plugins.homing_tools import park_head as _park
 
+        _the_persons_own_word(plate_clear)
         result = _park(wait_seconds=wait_seconds, step=step, plan_only=plan_only,
                        plate_clear=plate_clear, printer_name=printer_name)
         if not result.get("success", False):
@@ -4938,6 +4955,16 @@ def park_cmd(wait_seconds, step, plan_only, plate_clear, printer_name, json_mode
     except Exception as exc:
         click.echo(format_error(f"Failed to park: {_plain_words.said(exc)}", json_mode=json_mode))
         sys.exit(1)
+
+
+def _the_persons_own_word(said: bool) -> None:
+    """Note, for this command, whether a person at this terminal says the
+    plate is clear.  The words of a command run with nobody at the terminal
+    are not that."""
+    from kiln import consent_windows, plate_state
+
+    here = bool(said) and consent_windows.person_at_terminal()
+    plate_state.note_plate_word_answer(plate_state.WORD_CONFIRMED if here else "")
 
 
 @cli.group("plate")
@@ -5003,6 +5030,7 @@ def plate_clear_cmd(note, printer_name, json_mode) -> None:
     try:
         from kiln.plugins.homing_tools import clear_plate
 
+        _the_persons_own_word(True)
         _emit_plate_result(clear_plate(printer_name=printer_name, note=note), json_mode,
                            failed="The plate could not be recorded as clear.")
     except click.ClickException:
@@ -5653,6 +5681,10 @@ def slice(
         window = cli_gate(
             "kiln slice --print-after", input_file, preview_token,
             printer_name=ctx.obj.get("printer"), json_mode=json_mode, material=material,
+            spools={
+                "use_ams": True if ams_mapping is not None else use_ams,
+                "ams_mapping": f"[{ams_mapping.strip().strip(',')}]" if ams_mapping else None,
+            },
         )
     else:
         window = None
@@ -9695,18 +9727,18 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
                         )
 
         if ams_data and ams_data.get("units"):
-            from kiln.bambu_trays import read_tray_id, tray_name
-            from kiln.bambu_trays import tray_id as _tray_id
+            from kiln.bambu_trays import read_tray_id, reading_slots
 
             # The report's ``feeding`` record is the printer's own tray id;
             # each tray carries its unit's slot, so the feeding tray is found
             # by computing the same id from unit and slot.
             record = ams_data.get("feeding") if "feeding" in ams_data else None
             feeding = (
-                read_tray_id(record.get("tray_id")) if isinstance(record, dict)
+                read_tray_id(record.get("tray_id"), reading=ams_data) if isinstance(record, dict)
                 else None if "feeding" in ams_data
-                else read_tray_id(ams_data.get("tray_now"))
+                else read_tray_id(ams_data.get("tray_now"), reading=ams_data)
             )
+            placed = {(found.unit, found.slot): found for found in reading_slots(ams_data)}
             slots: list[dict] = []
             for position, unit in enumerate(ams_data["units"]):
                 unit_id = int(unit.get("unit_id", position))
@@ -9717,10 +9749,10 @@ def material_show(ctx: click.Context, json_mode: bool, live: bool) -> None:
                 humidity_known = bool(unit.get("humidity_known"))
                 for tray in unit.get("trays", []):
                     try:
-                        tid = _tray_id(unit_id, int(tray.get("slot", 0)))
-                        name = tray_name(unit_id, int(tray.get("slot", 0)))
-                    except (TypeError, ValueError):
+                        found = placed[(unit_id, int(tray.get("slot", 0)))]
+                    except (TypeError, ValueError, KeyError):
                         continue
+                    tid, name = found.tray_id, found.name
                     color_hex = tray.get("tray_color", "")
                     # Convert RRGGBBAA hex to readable color name or short hex.
                     color_display = f"#{color_hex[:6]}" if len(color_hex) >= 6 else color_hex
@@ -14638,14 +14670,19 @@ def ams(ctx: click.Context, json_mode: bool) -> None:
                         remain = tray.get("remain", tray.get("remaining"))
                         if tray.get("remaining_known") and isinstance(remain, (int, float)):
                             level = f"{remain}% remaining"
+                            if tray.get("remaining_grams") is not None:
+                                level += f", {tray['remaining_grams']:g} g" + (
+                                    " (entered at the printer)"
+                                    if tray.get("remaining_source") == "entered_at_printer" else ""
+                                )
                         else:
                             level = "remaining not reported"
                             untracked = True
                         click.echo(f"  Slot {slot}: {material} ({color}) — {level}")
                 if untracked:
                     click.echo(
-                        "  Tip: remaining % is only known for spools with a "
-                        "Bambu RFID tag."
+                        "  Tip: the amount left is known for a spool with a Bambu "
+                        "tag, or one whose amount was entered at the printer."
                     )
             # The report's own answer first, then the raw tray_now.
             feeding = result.get("feeding") if "feeding" in result else None

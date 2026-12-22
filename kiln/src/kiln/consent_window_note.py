@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 
 #: The structured key agents read.
 RESULT_KEY = "standing_window"
+#: What the bed was known to be, on a print the person was asked about.
+BED_CHECK_KEY = "bed_check"
 
 
 def note_for(printer_name: str | None) -> dict[str, Any] | None:
@@ -159,12 +161,23 @@ def asking_anyway_line(printer: str, look: Any, *, always: bool) -> str:
     return f"{lead}, but {unvouched_bed(look)}, so it is asking you this time."
 
 
-def bed_check_line(evidence: dict[str, Any] | None) -> str:
+def bed_check_line(evidence: dict[str, Any] | None, *, asked: bool = False) -> str:
     """One sentence on what the bed was known to be for a print nobody
-    was asked about; ``""`` when nothing is known."""
+    was asked about, or (*asked*) for one the person said yes to; ``""``
+    when nothing is known."""
     if not evidence:
         return ""
+    if asked and not evidence.get("checked"):
+        why = str(evidence.get("why") or "")
+        if evidence.get("camera") is None:
+            return "Kiln had no picture of the bed, so checking it was left to you."
+        if evidence.get("judged_by"):
+            return f"{why[:1].upper()}{why[1:]}, so checking it was left to you."
+        return f"Kiln could not see the bed, so checking it was left to you. Why: {why}."
     if evidence.get("checked") and not evidence.get("frame"):
+        if evidence.get("judged_by") in ("agent", "human"):
+            who = "you" if evidence["judged_by"] == "human" else "your assistant"
+            return f"Before it started, {who} checked the bed through the camera. The picture was not kept."
         if evidence.get("judged_by") == "person_via_assistant":
             return "Before it started, you told your assistant the bed was clear."
         return "Before it started, you said the bed was clear."
@@ -280,7 +293,10 @@ def _attach(inner: Any, ctx: Any, name: str | None, arguments: dict | None) -> N
         except Exception:  # noqa: BLE001
             aimed = printer_name or "default"
         block = note_for(aimed)
-        if block is None:
+        from kiln.print_consent import asked_look_noted
+
+        looked = asked_look_noted(aimed)
+        if block is None and looked is None:
             return
 
         from kiln.local_stage import _result_as_dict
@@ -296,7 +312,15 @@ def _attach(inner: Any, ctx: Any, name: str | None, arguments: dict | None) -> N
             sc = dict(sc)
         if not sc:
             return
-        sc[RESULT_KEY] = for_outcome(block, outcome_of(name, args, sc), aimed)
+        outcome = outcome_of(name, args, sc)
+        if block is not None:
+            sc[RESULT_KEY] = for_outcome(block, outcome, aimed)
+        elif not outcome:
+            return
+        if looked is not None and outcome:
+            # The look taken before the person was asked about this print.
+            evidence = looked.evidence()
+            sc[BED_CHECK_KEY] = {**evidence, "note": bed_check_line(evidence, asked=True)}
         set_result_structured_content(inner, sc)
     except Exception:  # noqa: BLE001 -- a note must never break a result
         logger.debug("standing window note not attached", exc_info=True)

@@ -531,6 +531,46 @@ def _fetch_printer_copy(adapter: Any, file_name: str) -> str | None:
         raise _ReadBackFailed(f"Kiln couldn't make a copy of the printer's file on this computer: {_plain_words.said(exc)}.") from exc
 
 
+def _keeps_the_job_inside(adapter: Any, file_name: str) -> bool:
+    """Whether *adapter* reads its printer's files back and cannot read this
+    one, because the printer keeps it in storage nothing else can reach."""
+    inside = getattr(adapter, "keeps_job_inside", None)
+    try:
+        return callable(inside) and inside(file_name) is True
+    except Exception:  # noqa: BLE001 -- a printer that cannot say is judged as before
+        return False
+
+
+def _copy_of_what_was_sent(adapter: Any, file_name: str) -> str | None:
+    """For a job the printer cannot hand back: a temp copy, owned by this
+    start, of the file on this computer that Kiln sent it under *file_name*
+    (:func:`kiln.resume_provenance.sent_file`), or ``None``.  The copy is
+    compared again after it is made, so what is judged is what was sent."""
+    import shutil
+    import tempfile
+
+    from kiln.resume_provenance import file_sha256, sent_file
+
+    try:
+        source = sent_file(adapter, file_name)
+        if source is None:
+            return None
+        sent = file_sha256(source)
+        low = str(source).lower()
+        suffix = ".gcode.3mf" if low.endswith(".gcode.3mf") else os.path.splitext(low)[1] or ".gcode"
+        with tempfile.NamedTemporaryFile(prefix="kiln-sent-copy-", suffix=suffix, delete=False) as fh:
+            with open(source, "rb") as src:
+                shutil.copyfileobj(src, fh)
+            copied = fh.name
+        if sent and file_sha256(copied) == sent and sent_file(adapter, file_name) == source:
+            return copied
+        with contextlib.suppress(OSError):
+            os.unlink(copied)
+    except Exception:  # noqa: BLE001 -- no copy, and the start is judged without one, as before
+        _logger.debug("print_gate: no copy of what was sent as %s", file_name, exc_info=True)
+    return None
+
+
 def _resolve_material(kwargs: dict[str, Any]) -> str | None:
     for k in ("material", "material_id", "expected_material"):
         v = kwargs.get(k)
@@ -2115,6 +2155,10 @@ def run_adapter_gate(
             fetched = _fetch_printer_copy(adapter, file_name)
         except _ReadBackFailed as exc:
             return _read_back_refusal(file_name, printer_id, str(exc), override)
+    from_here = False
+    if job is None and fetched is None and _keeps_the_job_inside(adapter, file_name):
+        fetched = _copy_of_what_was_sent(adapter, file_name)
+        from_here = fetched is not None
     inspected = job if job is not None else fetched
     if inspected and (missing := _printed_plate_verdict(inspected, file_name, plate_number)):
         return missing
@@ -2223,7 +2267,9 @@ def run_adapter_gate(
         elif fetched:
             with contextlib.suppress(OSError):
                 os.unlink(fetched)
-    if fetched:
+    if from_here:
+        verdict["inspected"] = "sent_copy"
+    elif fetched:
         verdict["inspected"] = "printer_copy"
         if verdict.get("blocked") and verdict.get("code") not in (*_PAIRING_CODES, FILAMENT_CHANGER_CODE):
             verdict["reason"] = (

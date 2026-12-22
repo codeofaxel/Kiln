@@ -537,6 +537,17 @@ class PrintWatchdog:
             warmup_timeout_s=float(warmup_timeout_s),
             drop_tail=" — likely clog or heater failure",
         )
+        # The printer's overall nozzle figure, on a printer that reads the
+        # tool in use apart from it: judged by the same rules, so a heater
+        # that figure shows is never out of sight.
+        self._reported_tool = _HeaterWatch(
+            prefix="tool",
+            label="Hotend",
+            drop_c=self._tool_drop_c,
+            no_rise_timeout_s=self._no_rise_timeout_s,
+            warmup_timeout_s=float(warmup_timeout_s),
+            drop_tail=" — likely clog or heater failure",
+        )
         self._bed = _HeaterWatch(
             prefix="bed",
             label="Bed",
@@ -940,6 +951,7 @@ class PrintWatchdog:
             self._yellow_seen.clear()
             # Clear warmup tracking so the next print checks afresh.
             self._tool.reset()
+            self._reported_tool.reset()
             self._bed.reset()
             return None
 
@@ -955,13 +967,16 @@ class PrintWatchdog:
         if tool_number != self._tool_number:
             self._tool_number = tool_number
             self._tool.reset()
+            self._reported_tool.reset()
         for watch, actual_key, target_key in (
             (self._tool, "tool_temp_actual", "tool_temp_target"),
+            (self._reported_tool, "reported_nozzle_temp_actual", "reported_nozzle_temp_target"),
             (self._bed, "bed_temp_actual", "bed_temp_target"),
         ):
-            verdict = watch.evaluate(
-                _getattr(state, actual_key), _getattr(state, target_key), now
-            )
+            target = _getattr(state, target_key)
+            if watch is self._reported_tool and (not isinstance(target, (int, float)) or isinstance(target, bool)):
+                continue
+            verdict = watch.evaluate(_getattr(state, actual_key), target, now)
             if verdict.red is not None:
                 return verdict.red
             if verdict.warning is not None and verdict.warning.rule not in self._yellow_seen:

@@ -147,7 +147,10 @@ def _mesh_with_png_on_record(tmp_path, monkeypatch):
     image = tmp_path / "plate_iso.png"
     preview_evidence.record("png", str(mesh), renderer="stage_paint", shown_sha="abc")
     preview_evidence.record_url_refusal(str(mesh), "signed_out")
-    monkeypatch.setattr(print_gate, "render_for_terminal", lambda path: ([str(image)], None))
+    monkeypatch.setattr(
+        "kiln.model_visualizer.visualize_model",
+        lambda path, **_k: {"success": True, "renderer": "stage_paint", "views": [{"path": str(image)}]},
+    )
     monkeypatch.setattr(print_gate.click, "launch", lambda target: None)
     return mesh, image
 
@@ -217,7 +220,8 @@ def test_a_person_who_says_yes_starts_the_print_through_the_judged_door(cli_env,
     assert result.exit_code == 0, result.output
     assert printer.started == ["plate.3mf"]
     assert str(image) in result.output
-    assert "You have seen the preview" in result.output
+    assert "as Kiln's 3D stage draws it" in result.output
+    assert result.output.count("Start printing") == 1
     rec = next(d for _, a, d in audits if a == "consent_granted")
     assert rec["consent"] == SOURCE_TERMINAL
     assert rec["door"] == "png"
@@ -246,7 +250,7 @@ def test_a_token_on_the_command_line_is_the_preview_not_the_yes(cli_env, audits,
     mesh, _ = _mesh_with_png_on_record(tmp_path, monkeypatch)
     token = server.issue_preview_token(str(mesh), door="png")["token"]
     rendered: list[str] = []
-    monkeypatch.setattr(print_gate, "render_for_terminal", lambda path: rendered.append(path) or ([], None))
+    monkeypatch.setattr(print_gate, "show_at_terminal", lambda path, **_k: rendered.append(path) or print_gate.Shown())
 
     result = runner.invoke(cli, ["print", str(mesh), "--preview-token", token, "--json"])
     assert result.exit_code != 0, result.output

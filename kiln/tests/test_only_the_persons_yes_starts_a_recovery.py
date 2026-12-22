@@ -157,6 +157,9 @@ WRITES: dict[str, list[tuple[str, object]]] = {
     "remember_camera": [("a camera is remembered", lambda m: plate_state.remember_camera(m, "printer"))],
     "keep_catalog_word": [("a catalog word is kept", lambda m: plate_state.keep_catalog_word("kilntest", "fitted"))],
     "hand_over_frame": [("a frame is handed over", _frame_handed_over)],
+    "_remember_frame": [("the bed is looked at before the person is asked", plate_state.look_before_asking)],
+    "mark_person_says_not_clear": [("a person says it is not clear", plate_state.mark_person_says_not_clear)],
+    "mark_clear_passed_on": [("their word that it is clear is passed on", plate_state.mark_clear_passed_on)],
 }
 
 _ALL_WRITES = [(f"{writer}: {label}", call) for writer, rows in WRITES.items() for label, call in rows]

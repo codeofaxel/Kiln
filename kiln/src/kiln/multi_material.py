@@ -272,9 +272,12 @@ def _bambu_feeding(info: dict[str, Any]) -> tuple[tuple[int, int] | None, bool]:
         feeding = info.get("feeding")
         if not isinstance(feeding, dict):
             return None, False
-        ref = read_tray_id(feeding.get("tray_id"))
+        if feeding.get("tray_id") is None and feeding.get("unit") is not None and feeding.get("slot") is not None:
+            # A slot of a unit a start cannot name still says where the filament comes from.
+            return (int(feeding["unit"]), int(feeding["slot"])), False
+        ref = read_tray_id(feeding.get("tray_id"), reading=info)
     else:
-        ref = read_tray_id(info.get("tray_now"))
+        ref = read_tray_id(info.get("tray_now"), reading=info)
     if ref is None:
         return None, False
     if ref.external:

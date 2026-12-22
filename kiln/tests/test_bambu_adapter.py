@@ -1767,7 +1767,9 @@ class TestBambuAdapterSnapshot:
         mock_run.side_effect = subprocess.TimeoutExpired(cmd="ffmpeg", timeout=10)
         with pytest.raises(PrinterError, match="didn't send a picture in time") as caught:
             adapter.get_snapshot()
-        assert "timed out after 5s" in caught.value.detail
+        from kiln.printers.base import STREAM_FIRST_FRAME_WAIT
+
+        assert f"timed out after {STREAM_FIRST_FRAME_WAIT:g}s" in caught.value.detail
 
     @mock.patch("kiln.printers.bambu._find_ffmpeg", return_value="/usr/bin/ffmpeg")
     def test_capabilities_with_ffmpeg(self, mock_ffmpeg) -> None:

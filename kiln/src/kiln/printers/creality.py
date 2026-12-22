@@ -881,6 +881,9 @@ class CrealityAdapter(PrinterAdapter):
     def list_files(self) -> list[PrinterFile]:
         return self._backend.list_files()
 
+    def file_list_note(self) -> str | None:
+        return self._backend.file_list_note()
+
     def upload_file(self, file_path: str) -> UploadResult:
         return self._backend.upload_file(file_path)
 

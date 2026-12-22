@@ -45,6 +45,7 @@ from kiln.printers.base import (
     UploadResult,
     camera_request,
     canonical_model_key,
+    nothing_sent_yet,
     picture_from_answer,
     shown_address,
 )
@@ -545,7 +546,8 @@ class ElegooAdapter(PrinterAdapter):
         timeout: float | None = None,
     ) -> dict[str, Any] | None:
         """Send an SDCP command and optionally wait for a response."""
-        ws = self._ensure_ws()
+        with nothing_sent_yet():
+            ws = self._ensure_ws()
         request_id = str(uuid.uuid4())
 
         payload: dict[str, Any] = {

@@ -101,6 +101,13 @@ def _find_tray(
     return None
 
 
+
+def _amount_source_words(source: Any) -> str:
+    """Where an amount left on a spool came from, in words."""
+    if source == "entered_at_printer":
+        return "the amount you entered at the printer; the spool has no tag to read"
+    return "read from the spool's tag"
+
 class _MaterialToolsPlugin:
     """Material inspection and print-health tools.
 
@@ -197,7 +204,12 @@ class _MaterialToolsPlugin:
                     "tray_now": tray_now,
                     "message": "Active material unknown — the external spool is feeding (no RFID/AMS data).",
                 }
-            active = _feeding_tray(feeding_id)
+            fed = ams.get("feeding") if isinstance(ams.get("feeding"), dict) else {}
+            # The reading's own unit and slot name a slot the tray id alone may not (a unit of another kind).
+            if isinstance(fed.get("unit"), int) and isinstance(fed.get("slot"), int):
+                active: tuple[int, int] | None = (fed["unit"], fed["slot"])
+            else:
+                active = _feeding_tray(feeding_id)
             # The legacy fields (tray_now, tray_pre, tray_tar) are trusted
             # only when the report's own feeding field did not speak.
             block_spoke = str(ams.get("feeding_source") or "") == "extruder"
@@ -272,8 +284,11 @@ class _MaterialToolsPlugin:
                 }
 
             unit_index, tray_index = active
-            slot_index = tray_id(unit_index, tray_index)
-            slot_name = tray_name(unit_index, tray_index)
+            if fed.get("unit") == unit_index and fed.get("slot") == tray_index and fed.get("name"):
+                slot_index, slot_name = fed.get("tray_id"), str(fed["name"])
+            else:
+                slot_index = tray_id(unit_index, tray_index)
+                slot_name = tray_name(unit_index, tray_index)
             tray_data = _find_tray(all_trays, unit_index, tray_index)
 
             if tray_data is None:
@@ -286,7 +301,7 @@ class _MaterialToolsPlugin:
                     "active_unit": unit_index,
                     "active_tray": tray_index,
                     "message": (
-                        f"AMS {describe_tray_id(slot_index)} is active but its tray "
+                        f"AMS {describe_tray_id(slot_index, reading=ams)} is active but its tray "
                         f"data is unavailable."
                     ),
                 }
@@ -294,10 +309,12 @@ class _MaterialToolsPlugin:
             material: str = tray_data.get("tray_type", "unknown") or "unknown"
             color: str | None = tray_data.get("tray_color")
             remaining: int | None = tray_data.get("remain")
-            # `remain` is a real reading only for an RFID-tagged spool —
-            # the AMS has no scale.  AMS Lite and untagged spools report a
-            # placeholder; the adapter flags those as remaining_known=False.
+            # The AMS has no scale: an amount left is the spool tag's, or one
+            # the person entered at the printer; the adapter says which, and
+            # flags a placeholder as remaining_known=False.
             remaining_known: bool = bool(tray_data.get("remaining_known"))
+            remaining_grams = tray_data.get("remaining_grams")
+            remaining_source = tray_data.get("remaining_source")
             nozzle_temp_min: int | None = tray_data.get("nozzle_temp_min")
             nozzle_temp_max: int | None = tray_data.get("nozzle_temp_max")
 
@@ -307,10 +324,12 @@ class _MaterialToolsPlugin:
                 parts.append(f"color #{color}")
             if remaining is not None and remaining_known:
                 parts.append(f"{remaining}% remaining")
+            if remaining_known and remaining_grams is not None:
+                parts.append(f"{remaining_grams:g} g left ({_amount_source_words(remaining_source)})")
             # "tray 5 (slot B2)": the printer's id first, Studio's name
             # beside it, so a person with two units is never told "slot 2"
             # and left to guess which unit's.
-            parts.append(f"from AMS {describe_tray_id(slot_index)}")
+            parts.append(f"from AMS {describe_tray_id(slot_index, reading=ams)}")
             message = f"{', '.join(parts)}."
 
             # ``active_slot`` is the printer's own tray id -- the one
@@ -332,6 +351,9 @@ class _MaterialToolsPlugin:
                 result["color"] = color
             if remaining is not None and remaining_known:
                 result["remaining_percent"] = remaining
+            if remaining_known and remaining_grams is not None:
+                result["remaining_grams"] = remaining_grams
+                result["remaining_source"] = remaining_source
             if nozzle_temp_min is not None and nozzle_temp_max is not None:
                 result["nozzle_temp_range"] = [nozzle_temp_min, nozzle_temp_max]
 

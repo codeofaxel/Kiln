@@ -244,6 +244,12 @@ class PrintQueue:
                     return SubmitResult(job=existing, replayed=True)
 
             job_id = uuid.uuid4().hex[:12]
+            # From here the job holds the yes it was queued with.
+            from kiln.print_signoff import handed_to_the_queue
+
+            signoff = handed_to_the_queue((metadata or {}).get("preview_signoff"))
+            if signoff is not None:
+                metadata = {**(metadata or {}), "preview_signoff": signoff}
             job = PrintJob(
                 id=job_id,
                 file_name=file_name,

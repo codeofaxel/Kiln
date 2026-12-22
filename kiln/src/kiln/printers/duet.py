@@ -35,9 +35,11 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    answered_with,
     head_of,
     may_send_again,
     not_sent_again,
+    nothing_sent_yet,
     over_cap,
     reported_bytes,
     where_parts,
@@ -370,9 +372,7 @@ class DuetAdapter(PrinterAdapter):
                         )
                     else:
                         said = "The Duet board didn't complete the request. Check `printer_status`, then try again."
-                    error = PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}")
-                    error.status_code = sc  # type: ignore[attr-defined]
-                    raise error
+                    raise answered_with(PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}"), response)
 
                 # Retryable HTTP status -- fall through to backoff
                 response.close()
@@ -448,7 +448,7 @@ class DuetAdapter(PrinterAdapter):
         """True when *exc* means "could not reach or authenticate", not "absent"."""
         if isinstance(exc.cause, (ReqConnectionError, Timeout)):
             return True
-        return getattr(exc, "status_code", None) == 401
+        return exc.http_status == 401
 
     def _generation(self) -> int:
         """Return the firmware generation (``3`` or ``2``), detecting it once."""
@@ -953,7 +953,7 @@ class DuetAdapter(PrinterAdapter):
         try:
             response = self._request("GET", "/rr_download", params={"name": target}, stream=True)
         except PrinterError as exc:
-            if getattr(exc, "status_code", None) == 404:
+            if exc.http_status == 404:
                 raise read_back.read_failed(file_name, f"the printer has no file at {target}") from exc
             raise read_back.read_failed(file_name, exc) from exc
         try:
@@ -1030,7 +1030,7 @@ class DuetAdapter(PrinterAdapter):
         try:
             return self._request("GET", "/rr_download", params={"name": path}, stream=True)
         except PrinterError as exc:
-            if getattr(exc, "status_code", None) == 404:
+            if exc.http_status == 404:
                 raise PrinterError("Kiln couldn't read that file: the printer has no file there.", cause=exc) from exc
             raise
 
@@ -1095,7 +1095,9 @@ class DuetAdapter(PrinterAdapter):
     def _start_print_impl(self, file_name: str, **_kwargs: Any) -> PrintResult:
         """Begin printing a file that already exists on the printer."""
         target = _qualify(file_name)
-        self._run_gcode(f'M32 "{_escape_rrf_string(target)}"')
+        with nothing_sent_yet():
+            quoted = _escape_rrf_string(target)
+        self._run_gcode(f'M32 "{quoted}"')
         return PrintResult(success=True, message=f"Started printing {target}.")
 
     def pause_print(self) -> PrintResult:

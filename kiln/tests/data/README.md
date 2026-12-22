@@ -21,3 +21,13 @@ BambuStudio, OrcaSlicer and PrusaSlicer are AGPL-3.0, as is Kiln.
   warning and food-contact word as the public materials file states them, so a
   change to the file that drops or rewords one fails
   (`tests/test_ventilation_safety_floor.py`).
+
+- `bambu_tool_rack_idle_report.json` — one idle status report of a Bambu
+  printer with a tool rack and its own AMS, trimmed to the sections the
+  adapter's readers use, with made-up identifiers and address
+  (`tests/test_bambu_report_readings.py`).
+
+- `bambu_tool_rack_loaded_report.json`, `bambu_tool_rack_printing_report.json`
+  — the same kind of printer with filament loaded in slot 1 and no tool on the
+  head, and printing from that slot; trimmed the same way, with made-up
+  identifiers and address (`tests/test_bambu_one_color_start_by_slot.py`).

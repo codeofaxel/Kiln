@@ -45,6 +45,7 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    answered_with,
     camera_request,
     head_of,
     may_send_again,
@@ -891,7 +892,7 @@ class MoonrakerAdapter(PrinterAdapter):
                                 else f"The printer refused it: {printer_said}")
                     else:
                         said = "Moonraker didn't complete the request. Check `printer_status`, then try again."
-                    raise PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}")
+                    raise answered_with(PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}"), response)
 
                 # Retryable HTTP status -- fall through to backoff.
                 last_exc = PrinterError(

@@ -75,17 +75,18 @@ _SLICED_SUFFIXES = frozenset({".gcode", ".gco", ".bgcode"})
 def drawn_from_lines(path: str | os.PathLike[str]) -> bool:
     """Whether the stage draws the print file at *path* from its own printed
     lines: a G-code file, or a sliced print archive (``.gcode.3mf``) that
-    carries no model of its own (none, or a placeholder).  Never raises."""
+    carries no model of its own (none, or a placeholder), or a model that is
+    not what its plate prints.  Never raises."""
     name = os.fspath(path)
     suffix = Path(name).suffix.lower()
     if suffix in _SLICED_SUFFIXES:
         return True
     if suffix != ".3mf":
         return False
-    from kiln.printers.bambu_3mf import carries_placeholder_model
+    from kiln.printers.bambu_3mf import carries_placeholder_model, model_is_not_the_print
 
     try:
-        return carries_placeholder_model(name)
+        return carries_placeholder_model(name) or model_is_not_the_print(name)
     except Exception:  # noqa: BLE001 -- an archive that breaks the reader is not drawn from its lines
         return False
 
@@ -478,6 +479,7 @@ def stage_link_for(
     evidence: bool = True,
     bearer: str | None = None,
     min_life_s: float | None = None,
+    wait_s: float | None = None,
 ) -> dict[str, Any] | None:
     """Return ``{"viewer_url", "expires_at"}`` for a local mesh, or ``None``.
 
@@ -505,6 +507,10 @@ def stage_link_for(
     something that lives longer asks for more, and gets a fresh upload —
     cheap, since the upload is content-addressed — when the cached one
     would die first.
+
+    *wait_s* is how long this caller will wait for the upload, counted from
+    its start, when that is longer than the door's own wait: a person at a
+    terminal waits for the link they are about to be shown.
 
     Waits :data:`_INLINE_WAIT_S` at most (see the module's design notes).
     ``None`` with ``pending`` on record means the upload is still running
@@ -635,7 +641,7 @@ def stage_link_for(
     # One wait per upload, shared: a second caller in the same tool call is
     # owed only what is left of it, and one that arrives after it ran out
     # is answered at once.
-    left = upload.allowance - (time.monotonic() - upload.started)
+    left = max(upload.allowance, wait_s or 0.0) - (time.monotonic() - upload.started)
     if left > 0:
         upload.done.wait(left)
     with upload.said:

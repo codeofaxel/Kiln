@@ -359,20 +359,26 @@ def format_files(
     files: list[dict[str, Any]],
     *,
     json_mode: bool = False,
+    not_listed: str | None = None,
 ) -> str:
     """Format a list of printer files.
 
-    Expects dicts from ``PrinterFile.to_dict()``.
+    Expects dicts from ``PrinterFile.to_dict()``.  *not_listed* is the
+    printer's note on files the list leaves out; with it an empty list is
+    never said as "no files".
     """
     if json_mode:
+        data: dict[str, Any] = {"files": files, "count": len(files)}
+        if not_listed:
+            data["not_listed"] = not_listed
         return json.dumps(
-            {"status": "success", "data": {"files": files, "count": len(files)}},
+            {"status": "success", "data": data},
             indent=2,
             sort_keys=False,
         )
 
     if not files:
-        msg = "No files on printer."
+        msg = f"Kiln has no files to list for this printer. {not_listed}" if not_listed else "No files on printer."
         if RICH_AVAILABLE:
             return _render(Panel(msg, title="Files", border_style="yellow"))
         return msg
@@ -398,7 +404,8 @@ def format_files(
             est_time = f.get("estimated_time_seconds")
             est_str = format_time(est_time) if est_time is not None else ""
             table.add_row(name, size, date_str, est_str)
-        return _render(table)
+        shown = _render(table)
+        return f"{shown}\n{not_listed}" if not_listed else shown
 
     lines = [f"{'Name':<40} {'Size':>10} {'Date':<16} {'Est. Time'}"]
     lines.append("-" * 80)
@@ -416,6 +423,8 @@ def format_files(
         est_time = f.get("estimated_time_seconds")
         est_str = format_time(est_time) if est_time is not None else ""
         lines.append(f"{name:<40} {size:>10} {date_str:<16} {est_str}")
+    if not_listed:
+        lines.append(not_listed)
     return "\n".join(lines)
 
 

@@ -292,3 +292,26 @@ def test_the_compiled_helper_is_required_in_the_release_wheel_and_said_elsewhere
         zf.writestr(helper, b"")
     assert _severities(wheel)["mac_notifier_helper"] == "ok"
     assert _severities(wheel, release=True)["mac_notifier_helper"] == "ok"
+
+
+def test_a_release_wheel_whose_helper_has_no_icon_or_name_is_refused(tmp_path):
+    """A helper with its program and signature but no icon posts print codes
+    with a blank square where Kiln's logo goes; with no Info.plist the Mac
+    does not know it is Kiln at all."""
+    app = "kiln/data/notifier/Kiln.app/Contents/"
+    wheel = tmp_path / "kiln3d-0.0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as zf:
+        zf.writestr("kiln/__init__.py", "")
+        zf.writestr(app + "MacOS/kiln-notifier", b"")
+        zf.writestr(app + "_CodeSignature/CodeResources", b"")
+
+    release = _severities(wheel, release=True)
+    assert release["mac_notifier_helper"] == release["mac_notifier_signature"] == "ok"
+    assert release["mac_notifier_icon"] == release["mac_notifier_info"] == "missing"
+    assert _severities(wheel)["mac_notifier_icon"] == "not_built"
+
+    with zipfile.ZipFile(wheel, "a") as zf:
+        zf.writestr(app + "Resources/Kiln.icns", b"")
+        zf.writestr(app + "Info.plist", b"")
+    release = _severities(wheel, release=True)
+    assert release["mac_notifier_icon"] == release["mac_notifier_info"] == "ok"

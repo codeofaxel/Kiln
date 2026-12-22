@@ -38,6 +38,7 @@ from kiln.printers.base import (
     WaitingForUser,
     canonical_model_key,
     hardware_stop_waiting,
+    nothing_sent_yet,
     reheat_before_resume,
 )
 from kiln.printers.command_verdict import CommandVerdict
@@ -424,7 +425,8 @@ class SerialPrinterAdapter(PrinterAdapter):
         wait_for_ok: bool = True,
     ) -> str:
         """Send a single G-code command and collect the response."""
-        self._ensure_connected()
+        with nothing_sent_yet():
+            self._ensure_connected()
         assert self._serial is not None
 
         effective_timeout = timeout if timeout is not None else self._timeout
@@ -1101,6 +1103,7 @@ class SerialPrinterAdapter(PrinterAdapter):
                     f"The printer could not open {fence(file_name)} on its card, so nothing was started. "
                     "Check the name in the printer's list of files, or upload the file again."
                 ),
+                start_withheld=True,
                 code="CARD_FILE_NOT_OPENED",
             )
         if int(opened.group("size")) == 0:
@@ -1110,6 +1113,7 @@ class SerialPrinterAdapter(PrinterAdapter):
                     f"{fence(file_name)} is empty on the printer's card, so nothing was started. "
                     "Upload the file again, then start it."
                 ),
+                start_withheld=True,
                 code="CARD_FILE_EMPTY",
             )
         self._send_command("M24")

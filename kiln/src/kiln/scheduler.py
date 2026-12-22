@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln import print_signoff
 from kiln.bed_leveling import LEVELING_DUE_CODE
 from kiln.cli_command import kiln_command
 from kiln.emergency_start import LATCHED_CODE
@@ -479,6 +480,14 @@ def describe_wait(
     return {"kind": "in_line", "ahead": ahead, "sentence": f"{_cap(name)} {_verb(name, 'is', 'are')} {place}."}
 
 
+def _start_unanswered(printer_name: str) -> str:
+    """Why a job whose start was sent and never answered is not sent again."""
+    return (
+        f"Kiln told {printer_name} to start this print and did not hear whether it did, so it may be printing. "
+        "Kiln won't send it a second time. Look at the printer; if it is not printing, queue the job again."
+    )
+
+
 class JobScheduler:
     """Background scheduler that dispatches print jobs to printers."""
 
@@ -907,6 +916,8 @@ class JobScheduler:
         """The print pipeline every fill runs."""
         fill = dict((job.metadata or {}).get("fill") or {})
         result, error = None, None
+        unanswered = False
+        watching = print_signoff.watch_for_a_start()
         try:
             from kiln.pipelines import reslice_and_print
             from kiln.slicer import owner_asks
@@ -932,6 +943,15 @@ class JobScheduler:
             )
         except Exception as exc:  # noqa: BLE001 -- said on the job, never lost
             error = exc
+        finally:
+            unanswered = print_signoff.start_went_unanswered()
+            print_signoff.stop_watching(watching)
+        if unanswered and not getattr(result, "success", False):
+            with self._lock:
+                self._preparing.discard(job.id)
+                self._active_jobs.pop(job.id, None)
+            self._fail_permanently(job.id, _start_unanswered(printer_name), [], printer_name=None)
+            return
         try:
             self._finish_fill_job(job, printer_name, result, error)
         except Exception:  # noqa: BLE001
@@ -1449,7 +1469,8 @@ class JobScheduler:
         if held:
             plate_blocks[printer_name] = {
                 "state": state, "version": version, "jobs": held,
-                "camera": bool(plate_state.knows_a_camera(adapter)),
+                # A look settles nothing after a person said it is not clear.
+                "camera": bool(plate_state.knows_a_camera(adapter)) and not state.person_not_clear,
             }
         return startable
 
@@ -1556,6 +1577,10 @@ class JobScheduler:
         if cached is not None and cached[0] == version:
             return cached[1]
         beside = ((job.metadata or {}).get("fill") or {}).get("beside_plate")
+        if plate_state.not_clear_hold(adapter, file_name=job.file_name) is not None:
+            code = plate_state.START_NOT_YET_CODE
+            self._plate_answers[key] = (version, code)
+            return code
         if isinstance(beside, str) and beside:
             code = None if version[1] == beside else plate_state.PLATE_CHANGED_CODE
             self._plate_answers[key] = (version, code)
@@ -2007,6 +2032,7 @@ class JobScheduler:
                     printer_name,
                 )
                 continue
+            watching = print_signoff.watch_for_a_start()
             try:
                 adapter = self._registry.get(printer_name)
                 self._queue.mark_starting(next_job.id, printer_name=printer_name)
@@ -2110,12 +2136,19 @@ class JobScheduler:
                     break
                 self._requeue_or_fail(next_job.id, f"Failed to start print on {printer_name}: {_plain_words.said(exc)}", failed)
             except PrinterError as exc:
+                if print_signoff.start_went_unanswered():
+                    self._fail_permanently(next_job.id, _start_unanswered(printer_name), failed, printer_name=None)
+                    continue
                 error_msg = f"Failed to start print on {printer_name}: {_plain_words.said(exc)}"
                 self._requeue_or_fail(next_job.id, error_msg, failed)
             except Exception as exc:
                 logger.exception("Unexpected error dispatching job %s", next_job.id)
+                if print_signoff.start_went_unanswered():
+                    self._fail_permanently(next_job.id, _start_unanswered(printer_name), failed, printer_name=None)
+                    continue
                 self._requeue_or_fail(next_job.id, str(exc), failed)
             finally:
+                print_signoff.stop_watching(watching)
                 printer_mutex.release()
 
         if has_pending:

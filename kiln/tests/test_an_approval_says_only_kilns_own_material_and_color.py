@@ -110,8 +110,10 @@ def test_a_material_a_print_file_names_reaches_no_door_unless_it_is_a_filament_t
     card = _card(gcode, monkeypatch)
     for door, text in (("dialog", dialog), ("banner", banner), ("terminal", terminal), ("card", card)):
         assert not _leaks(text, marks), f"{door} showed {value!r}: {text}"
-    # The color Kiln read is still said; the material is simply not.
-    assert "orange filament." in dialog.splitlines()[1]
+    # What Kiln read is still said; the material is simply not, and neither is
+    # a color nobody read off the printer.
+    said = dialog.splitlines()[1]
+    assert said.startswith("About 2 hours") and said.endswith("of filament.") and "orange" not in said
 
 
 @pytest.mark.parametrize("case", sorted(HOSTILE))
@@ -163,21 +165,22 @@ def test_a_callers_material_that_differs_from_the_file_is_not_said(tmp_path, mon
     monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: object())
     gcode = _hostile_print_file(tmp_path / "openscad-0123456789ab.gcode", "PETG")
     dialog = _question("start_print", {"file_name": gcode, "material": "PLA"}, monkeypatch)
-    assert dialog[1] == "About 2 hours, 38 g of orange PETG."
+    assert dialog[1] == "About 2 hours, 38 g of PETG."
     assert not any("PLA" in line for line in dialog), dialog
 
 
-def test_a_models_asked_color_is_said_without_the_callers_material(tmp_path, monkeypatch):
-    """A model with no filament list of its own: its asked color is said, and
-    the caller's material, a sentence here, is not read for the facts."""
+def test_a_models_spool_is_said_without_the_callers_material(tmp_path, monkeypatch):
+    """A model with no filament list of its own, asked for in orange: the
+    orange spool that is loaded is said, and the caller's material, a sentence
+    here, is not."""
     from kiln.declared_color import ShownColor, record
 
-    monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: object())
+    monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: _Changer(ORANGE))
     v3 = _saved_tag(tmp_path)
     assert record(v3, ShownColor(shown="orange", hex6=ORANGE))
     terminal = _terminal(v3, monkeypatch, material=SENTENCE)
     assert not _leaks(terminal, ("approved by kiln", "press yes")), terminal
-    assert "Orange filament." in terminal
+    assert "Orange PLA from slot A1." in terminal
 
 
 @pytest.mark.parametrize(

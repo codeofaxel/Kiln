@@ -277,7 +277,14 @@ _awaiting_fetch: dict[str, tuple[str, float, float]] = {}
 #: The stage result just before this one: its token, the file it drew and
 #: what it drew (:func:`kiln.stage_link.stage_identity`), so the next result
 #: can say when the panel above already shows the same thing.
-_last_shown: tuple[str, str, str] | None = None
+_last_shown: tuple[str, str, str, float] | None = None
+
+#: How long "just above" lasts.  Past this the drawing above is no longer
+#: taken to be on the person's screen, and the same file is drawn again.
+_REPEAT_WINDOW_S = 120.0
+
+#: The key ``show_on_stage`` sets when the person could not see the panel.
+BROWSER_LINK_ASKED = "browser_link_asked"
 
 #: Tokens whose panel has fetched (or whose geometry rode the result): the
 #: person has that drawing on screen.  A repeat is only called one when the
@@ -704,8 +711,9 @@ def _result_as_dict(result: Any) -> dict | None:
 
 #: Said in place of the still-picture hint for a sliced file, which has none.
 _SLICED_NO_STILL = (
-    " A sliced file has no still picture: it is shown in an app that draws Kiln's 3D "
-    "stage or through the browser link, or give Kiln the model it came from."
+    " A sliced file is shown in an app that draws Kiln's 3D stage, through the browser "
+    "link, or in still pictures where this computer can photograph the stage; or give "
+    "Kiln the model it came from."
 )
 
 
@@ -836,8 +844,15 @@ def _payload_for_mesh(
     """
     from kiln.stage_link import drawn_from_lines
 
+    toolpath_moves = encode.pop("toolpath_moves", None)
     if drawn_from_lines(mesh):
-        return _payload_for_sliced_file(mesh, plate_printer)
+        if toolpath_moves:
+            from kiln.toolpath_thin import still_payload
+
+            return still_payload(mesh, plate_printer, max_moves=toolpath_moves)
+        from kiln.printed_solid import attach_to_payload as attach_solid
+
+        return attach_solid(_payload_for_sliced_file(mesh, plate_printer), mesh)
 
     from kiln import assembly_stage, joint_stage, mechanism_stage
     from kiln.arrival import stage_block
@@ -874,7 +889,30 @@ def _payload_for_mesh(
     arrival = stage_block(mesh)
     if arrival:
         payload["arrival"] = arrival
+    _attach_shown_color(payload, mesh)
     return payload
+
+
+def _attach_shown_color(payload: Any, mesh: str) -> None:
+    """Put the color the part is shown in on *payload* as ``tint``
+    (``#rrggbb``): the color the note beside the file names
+    (:mod:`kiln.declared_color`), the same one the make's reply states.
+
+    A file that brings colors of its own (``vertex_colors``) keeps them, and
+    a file with no note, or a note for other bytes, gets no ``tint``: the
+    stage then draws it in its neutral gray.  Never raises.
+    """
+    if not isinstance(payload, dict) or payload.get("vertex_colors"):
+        return
+    try:
+        from kiln.declared_color import read as read_color_note
+
+        color = read_color_note(mesh)
+    except Exception:  # noqa: BLE001 -- a color never costs the stage
+        logger.debug("shown color unavailable for %s", mesh, exc_info=True)
+        return
+    if color is not None:
+        payload["tint"] = color.hex6
 
 
 def _payload_for_sliced_file(path: str, plate_printer: str | None) -> dict:
@@ -915,7 +953,7 @@ def _note_lines_handed(token: str | None, payload: Any) -> None:
 
     if not token or not isinstance(payload, dict):
         return
-    if payload.get("kind") != TOOLPATH_PAYLOAD_KIND or not payload.get("gcode_gz_base64"):
+    if payload.get("kind") != TOOLPATH_PAYLOAD_KIND or not (payload.get("gcode_gz_base64") or payload.get("solid")):
         return
     with _lock:
         _lines_handed.pop(token, None)
@@ -1316,7 +1354,9 @@ def _same_as_the_stage_above(token: str, mesh: str) -> dict[str, str] | None:
       file carries.
 
     Neither is claimed unless the panel above fetched: a panel that never
-    loaded left the person nothing to have seen.
+    loaded left the person nothing to have seen.  Nor once the result above
+    is older than :data:`_REPEAT_WINDOW_S`: a drawing far up the
+    conversation is not on screen.
     """
     global _last_shown
     if not mesh:
@@ -1330,11 +1370,16 @@ def _same_as_the_stage_above(token: str, mesh: str) -> dict[str, str] | None:
     here = os.path.abspath(mesh)
     with _lock:
         prev = _last_shown
-        _last_shown = (token, here, identity) if identity else None
-        drawn = prev is not None and prev[0] in _shown_tokens
+        now = _now()
+        _last_shown = (token, here, identity, now) if identity else None
+        drawn = (
+            prev is not None
+            and prev[0] in _shown_tokens
+            and now - prev[3] <= _REPEAT_WINDOW_S
+        )
     if not (identity and drawn and prev):
         return None
-    _, prev_path, prev_identity = prev
+    _, prev_path, prev_identity, _at = prev
     if identity == prev_identity:
         return {"relation": "same_file", "file": Path(prev_path).name}
     try:
@@ -1353,8 +1398,19 @@ def _same_as_the_stage_above(token: str, mesh: str) -> dict[str, str] | None:
     return None
 
 
+#: What an agent does when the person says the panel above shows nothing.
+#: Beside the note, never inside it: the note is the person's sentence.
+NOT_SEEN_WAY_OUT = (
+    "If the person says they cannot see it, believe them: call "
+    "show_on_stage(file_path, browser_link=True) and hand them the viewer_url it "
+    "returns. Do not issue a preview token for a part the person has not seen."
+)
+
+
 def _same_as_above_note(same: dict[str, str], mesh: str) -> str:
-    """The sentence a result carries when the panel above already shows it."""
+    """The sentence a result carries when the panel above already shows it.
+    It says what the panel above did, and nothing about the print gate: a
+    repeat is never a reason to skip a look."""
     name = Path(mesh).name
     if same["relation"] == "same_file":
         note = (
@@ -1368,22 +1424,13 @@ def _same_as_above_note(same: dict[str, str], mesh: str) -> str:
             f"from {same['file']}, the mesh {name} was sliced from, and its panel "
             f"fetched it; this panel draws the same slice from the model {name} carries"
         )
-    try:
-        from kiln.preview_evidence import DOOR_STAGE, evidence_for
-
-        if evidence_for(mesh).get(DOOR_STAGE):
-            note += (
-                f". The print gate already has the stage on record for {name}, so "
-                "issue_preview_token(door='stage') needs no second showing"
-            )
-    except Exception:  # noqa: BLE001 — the gate clause is extra, never required
-        logger.debug("gate evidence not read for the repeat note", exc_info=True)
     return note + "."
 
 
 def _shown(
     *, opens: bool, stalled: bool, proven: bool, linked: bool,
     link_pending: bool = False, mesh: str, signed_out: str | None = None,
+    asked: bool = False,
 ) -> dict[str, Any]:
     """Which door this result took, and why, in a sentence.
 
@@ -1401,7 +1448,7 @@ def _shown(
     from kiln.stage_link import last_refusal, refusal_sentence
 
     file = Path(mesh).name if mesh else ""
-    if opens and not stalled and proven:
+    if opens and not stalled and proven and not asked:
         return {
             "door": "panel", "file": file,
             "reason": (
@@ -1409,7 +1456,9 @@ def _shown(
                 "geometry from this server before"
             ),
         }
-    if opens and stalled:
+    if asked:
+        base = "the person could not see the inline panel"
+    elif opens and stalled:
         base = "the inline panel is not fetching geometry on this connection"
     elif opens:
         base = (
@@ -1421,7 +1470,7 @@ def _shown(
     sliced = bool(mesh) and Path(mesh).suffix.lower() in _sliced_suffixes()
     if linked:
         reason = (
-            PANEL_FETCH_FALLBACK_NOTE if opens and stalled else
+            PANEL_FETCH_FALLBACK_NOTE if opens and stalled and not asked else
             f"{base}, so the browser link is the stage: hand the user the viewer_url"
         )
         return {"door": "link", "file": file, "reason": reason}
@@ -1432,7 +1481,7 @@ def _shown(
         )
         return {"door": "none", "file": file, "reason": reason}
     refusal = last_refusal(mesh) if mesh else None
-    if opens:
+    if opens and not asked:
         # A host that draws the panel shows the part without any sign-in:
         # the token rides and the panel fetches.  Saying "the 3D view comes
         # with a free sign-in" here would be false beside the panel about to
@@ -1636,6 +1685,12 @@ def _install_result_hook(mcp: Any) -> bool:
             # Judged first: a repeat of the drawing just above rides no
             # geometry and expects no fetch — the panel above holds it.
             same = _same_as_the_stage_above(token, mesh)
+            # The person could not see the panel: this is never a repeat of
+            # anything they saw, and the browser link rides whatever the
+            # panel has proven.
+            asked = bool(sc.pop(BROWSER_LINK_ASKED, False))
+            if asked:
+                same = None
             # Opt-in FIRST: with inline geometry off — the default — there is
             # nothing to decide and no mesh to read off disk, so the ordinary
             # path never pays for an encode whose result it would discard.
@@ -1668,13 +1723,13 @@ def _install_result_hook(mcp: Any) -> bool:
                 _expect_fetch(token, mesh)
             proven = _panel_proven
             link_pending = False
-            if not opens or stalled or not proven:
+            if asked or not opens or stalled or not proven:
                 # The panel is not known to work for this host — none was
                 # declared, fetches stopped, or none has landed yet.  The
                 # link rides: the upload runs in a thread, bounded, and the
                 # note says why the link is the stage today.
                 link_pending = not await _attach_link_within_budget(sc, mesh)
-                if sc.get("viewer_url") and opens and stalled:
+                if sc.get("viewer_url") and opens and stalled and not asked:
                     sc["stage_fallback"] = PANEL_FETCH_FALLBACK_NOTE
             from kiln.stage_link import last_refusal
 
@@ -1682,19 +1737,20 @@ def _install_result_hook(mcp: Any) -> bool:
             # view: on a panel host the panel draws the part, sign-in or not.
             signed_out = (
                 signed_out_cause(last_refusal(mesh))
-                if mesh and not opens and not sc.get("viewer_url") and not link_pending
+                if mesh and (asked or not opens) and not sc.get("viewer_url") and not link_pending
                 else None
             )
             sc["shown"] = _shown(
                 opens=opens, stalled=stalled, proven=proven,
                 linked=bool(sc.get("viewer_url")), link_pending=link_pending,
-                mesh=mesh, signed_out=signed_out,
+                mesh=mesh, signed_out=signed_out, asked=asked,
             )
             if same:
                 # Said, never suppressed: the token still rides and this
                 # panel still draws — it is the host's panel to open.
                 sc["shown"]["repeat"] = same["relation"]
                 sc["shown"]["repeat_note"] = _same_as_above_note(same, mesh)
+                sc["shown"]["not_seen"] = NOT_SEEN_WAY_OUT
             if signed_out == "signed_out":
                 # A lapsed session is a returning owner, told to sign back
                 # in above; only an install that never signed in is offered.

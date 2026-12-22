@@ -499,6 +499,7 @@ def _consent_from_authority(block: Any, *, file_name: str, printer_name: Any):
         PrintConsent,
         as_start_event_id,
     )
+    from kiln.print_signoff import new_approval_id
 
     if not isinstance(block, dict):
         return None
@@ -553,6 +554,8 @@ def _consent_from_authority(block: Any, *, file_name: str, printer_name: Any):
         # The record the servers made for this start; the print's row keeps
         # it so the ending names the start it ends.
         start_event_id=as_start_event_id(block.get("event_id")),
+        # One approval starts one print; a delegation starts many.
+        approval_id=new_approval_id() if kind == "approval" else "",
     )
 
 
@@ -600,7 +603,7 @@ def _default_tool_caller() -> ToolCaller:
         if two_goals is not None:
             raise ValueError(two_goals)
         args, _ = as_declared(declared, args)
-        return tool.fn(**args)
+        return _server.run_relayed(name, lambda: tool.fn(**args))
 
     return call_tool
 

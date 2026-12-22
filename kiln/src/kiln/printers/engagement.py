@@ -78,6 +78,7 @@ GATED_ACTIONS = frozenset(
         "get_speed_profile",
         # Reads what the machine holds and how it is set.
         "list_files",
+        "file_list_note",
         "read_print_file",
         "print_file_identity",
         "print_history",
@@ -958,6 +959,7 @@ def take_announcement() -> dict[str, Any] | None:
 _READ_ACTIONS = frozenset(
     {
         "list_files",
+        "file_list_note",
         "read_print_file",
         "print_file_identity",
         "print_history",

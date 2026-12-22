@@ -352,6 +352,22 @@ def host_can_ask_the_user(mcp: Any, ctx: Any = None) -> bool:
     return getattr(caps, "elicitation", None) is not None
 
 
+async def say_while_working(ctx: Any, message: str) -> None:
+    """Tell the connected app, in one line, what a call is waiting for.  Sent
+    as progress on the call, so only an app that asked for progress gets it.
+    Never raises."""
+    try:
+        report = getattr(ctx, "report_progress", None)
+        if report is None:
+            return
+        try:
+            await report(0, None, message)
+        except TypeError:  # an SDK whose progress carries no words
+            await report(0)
+    except Exception:  # noqa: BLE001 -- a line that could not be shown changes nothing
+        _logger.debug("progress line not sent", exc_info=True)
+
+
 #: A yes sooner than this after the question was put was not read by a
 #: person.  Reading the shortest question the dialog asks takes longer.
 #: ``KILN_DIALOG_MIN_READ_S`` overrides it (``0`` turns the rule off: a

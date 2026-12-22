@@ -568,7 +568,7 @@ class TestTheStageAboveAlreadyShowsIt:
         second = _show(archive)
         assert second["shown"]["repeat"] == "same_file"
         assert "already drew jar.gcode.3mf" in second["shown"]["repeat_note"]
-        assert "print gate already has the stage on record for jar.gcode.3mf" in second["shown"]["repeat_note"]
+        assert "print gate" not in second["shown"]["repeat_note"], "a repeat is no reason to skip a look"
         refusal, _ = preview_evidence.judge(archive, "stage", host_renders=True, panel_proven=True)
         assert refusal is None, "the note's gate clause must be what the gate says"
 

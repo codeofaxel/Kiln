@@ -97,6 +97,7 @@ __all__ = [
     "recovery_on_plate",
     "yes_for_this_print",
     "report_unrecognized",
+    "sent_file",
     "sent_sha256",
     "stated_source",
     "try_record_resume",
@@ -190,6 +191,8 @@ _read_back: dict[tuple[str, str, str], tuple[float, bool]] = {}
 #: (machine, printer-side name) -> the SHA-256 of the bytes Kiln last sent
 #: under that name, for every upload (:func:`note_sent`).
 _sent: dict[tuple[str, str], str] = {}
+#: When each of those was sent (:func:`kiln.upload_manifest.record_sent`).
+_sent_when: dict[tuple[str, str], float] = {}
 _MAX_SENT = 256
 
 
@@ -626,10 +629,11 @@ def note_upload(adapter: Any, remote_name: Any, *, digest: str | None, sent: str
                 record.uploaded_as.pop(name, None)
 
 
-def note_sent(adapter: Any, remote_name: Any, digest: str | None) -> None:
+def note_sent(adapter: Any, remote_name: Any, digest: str | None, *, path: str = "") -> None:
     """After an upload to *adapter* under *remote_name*: Kiln sent the bytes
     *digest* names there (``None``: the upload failed, so what the name holds
-    is not known).  Never raises."""
+    is not known), from the file at *path*.  Kept on this computer too, so
+    another Kiln here, or this one started again, knows it.  Never raises."""
     name = _name(remote_name)
     if not name:
         return
@@ -637,23 +641,78 @@ def note_sent(adapter: Any, remote_name: Any, digest: str | None) -> None:
         key = (_machine(adapter), name)
     except Exception:  # noqa: BLE001
         return
+    when = _write_down(adapter, name, digest or "", path if digest else "")
     with _lock:
         _sent.pop(key, None)
+        _sent_when.pop(key, None)
         if digest:
             _sent[key] = digest
+            _sent_when[key] = when or time.time()
             while len(_sent) > _MAX_SENT:
-                _sent.pop(next(iter(_sent)))
+                oldest = next(iter(_sent))
+                _sent.pop(oldest)
+                _sent_when.pop(oldest, None)
+
+
+def _write_down(adapter: Any, name: str | None, digest: str, path: str = "") -> float:
+    """Keep what *name* holds on *adapter*'s machine for every Kiln on this
+    computer.  A machine with no identity of its own is not written down."""
+    try:
+        from kiln.registry import stable_machine_fingerprint
+        from kiln.upload_manifest import record_sent
+
+        machine = "" if _hosted() else stable_machine_fingerprint(adapter)
+        return record_sent(machine, name, sha256=digest, path=path) if machine else 0.0
+    except Exception:  # noqa: BLE001 -- bookkeeping never blocks an upload
+        logger.debug("upload not written down", exc_info=True)
+        return 0.0
+
+
+def _on_record(adapter: Any, file_name: Any) -> dict[str, Any] | None:
+    """What this computer has on record for *file_name* on *adapter*'s machine."""
+    try:
+        from kiln.registry import stable_machine_fingerprint
+        from kiln.upload_manifest import last_sent
+
+        machine = "" if _hosted() else stable_machine_fingerprint(adapter)
+        return last_sent(machine, _name(file_name)) if machine else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def sent_sha256(adapter: Any, file_name: Any) -> str | None:
     """The SHA-256 of the bytes Kiln last sent to *adapter*'s machine under
-    *file_name*, or ``None`` when Kiln does not know what that name holds."""
+    *file_name*, or ``None`` when Kiln does not know what that name holds.
+    An upload another Kiln on this computer made later is the later word."""
     try:
         key = (_machine(adapter), _name(file_name))
     except Exception:  # noqa: BLE001
         return None
     with _lock:
-        return _sent.get(key)
+        sent, when = _sent.get(key), _sent_when.get(key, 0.0)
+    if sent is None:
+        return None
+    later = _on_record(adapter, file_name)
+    if later is not None and when and later["ts"] > when:
+        return later["sha256"] or None
+    return sent
+
+
+def sent_file(adapter: Any, file_name: Any) -> str | None:
+    """The file on this computer that Kiln sent to *adapter*'s machine as
+    *file_name*, or ``None``.
+
+    Only the very bytes the printer was sent: the newest upload under that
+    name on that machine, with nothing on record since that replaced or
+    deleted it, from a file that still holds those bytes.  A file of the
+    same name sent to another printer, or changed since, is never it."""
+    found = _on_record(adapter, file_name)
+    if found is None or not found["sha256"] or not found["sent_path"]:
+        return None
+    known = sent_sha256(adapter, file_name)
+    if known is not None and known != found["sha256"]:
+        return None
+    return found["sent_path"] if file_sha256(found["sent_path"]) == found["sha256"] else None
 
 
 def continuation_started(adapter: Any, file_name: Any) -> tuple[str, str] | None:
@@ -687,9 +746,11 @@ def forget_printer_names(adapter: Any, name: Any = None) -> None:
     except Exception:  # noqa: BLE001
         return
     one = _name(name) if name is not None else None
+    _write_down(adapter, one, "")
     with _lock:
         for key in [k for k in _sent if k[0] == machine and (one is None or k[1] == one)]:
             _sent.pop(key, None)
+            _sent_when.pop(key, None)
         for record in _records:
             if record.machine != machine:
                 continue

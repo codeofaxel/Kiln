@@ -669,7 +669,8 @@ def test_the_code_banner_says_the_colors_without_the_slots(tmp_path, monkeypatch
     gcode = _saved_print(tmp_path, (ORANGE, WHITE))
     _title, subtitle, message = _banner("start_print", {"file_name": gcode}, monkeypatch)
     assert subtitle == "“KILN tag” v3 on Bambu Lab A1"
-    assert message.startswith("About 2 hours, 38 g, orange and white PLA. Type the code")
+    assert message.startswith("About 2 hours, 38 g, orange and white PLA. Bed: ")
+    assert message.index("Check that it is empty before you say yes.") < message.index("Type the code")
     assert "slot" not in message
 
 
@@ -751,6 +752,9 @@ def test_every_door_says_the_same_words(tmp_path, monkeypatch, changer):
     from kiln.bridge_client import _sha256_of
 
     gcode = _saved_print(tmp_path, (ORANGE, WHITE))
+    # The terminal's print leaves the trays to the printer's own code, which
+    # feeds them in the file's order.
+    monkeypatch.setattr(changer, "_build_ams_mapping_from_3mf", lambda path, plate=1: [0, 1], raising=False)
     dialog = _question("start_print", {"file_name": gcode}, monkeypatch)
     echoed, terminal = _terminal(gcode, monkeypatch)
     _title, subtitle, message = _banner("start_print", {"file_name": gcode}, monkeypatch)

@@ -809,6 +809,8 @@ def _advance(session: dict[str, Any], adapter: Any, answer: Any,
         if not _is_yes(answer):
             return _reply(session, "Take everything off the plate and tell me when it's empty.", options=["it's empty"])
         plate_state.mark_clear(adapter, "human", note="bench session: the owner says the plate is empty")
+        if plate_state.only_the_person_can(adapter):
+            return _their_own_word(session, adapter)
         _next_step(session)
         answer = None
         step = session["step"]
@@ -1054,6 +1056,8 @@ def _advance(session: dict[str, Any], adapter: Any, answer: Any,
         if answer is None or not _is_yes(answer):
             return _reply(session, "Take the square off the plate and tell me when it's empty.", options=["it's empty"])
         plate_state.mark_clear(adapter, "human", note="bench session: the owner took the test square off")
+        if plate_state.only_the_person_can(adapter):
+            return _their_own_word(session, adapter)
         _next_step(session)
         # The next step may be the second print, whose branch sits above
         # this one: go round again with no answer.
@@ -1594,6 +1598,20 @@ _WALK_DOES = {"home": "homes", "park": "parks its head"}
 _TRY_AGAIN = {"try again", "again", "retry"}
 
 
+def _their_own_word(session: dict[str, Any], adapter: Any) -> dict[str, Any]:
+    """The plate step again, after a person said the bed is not clear: that is
+    theirs to take back, not an answer passed on to this session."""
+    from kiln import plate_state
+    from kiln.cli_command import kiln_command
+
+    return _reply(
+        session,
+        f"You said at {plate_state.read(adapter).not_clear_clock()} that the bed is not clear, so Kiln needs that "
+        f"from you: type `{kiln_command('plate clear')}` at a terminal, then tell me it's empty.",
+        options=["it's empty"], why_asked_again=plate_state.only_the_person_can(adapter),
+    )
+
+
 def _walk_verbs() -> tuple[str, ...]:
     from kiln.printers.motion_walk import WALK_VERBS
 
@@ -1787,6 +1805,8 @@ def _advance_walk(session: dict[str, Any], adapter: Any, answer: Any) -> dict[st
             return _reply(session, "Take everything off the plate and tell me when it's empty. When you do, Kiln "
                           "sends the first step.", options=["it's empty"])
         plate_state.mark_clear(adapter, "human", note="walk: the owner says the plate is empty")
+        if plate_state.only_the_person_can(adapter):
+            return _their_own_word(session, adapter)
         return _walk_send(session, adapter, int(session.get("next_n") or 1))
 
     # ---- after a step: did it do what Kiln said? ----------------------------------

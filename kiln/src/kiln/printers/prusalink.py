@@ -36,6 +36,7 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    answered_with,
     head_of,
     may_send_again,
     not_sent_again,
@@ -435,16 +436,16 @@ class PrusaLinkAdapter(PrinterAdapter):
 
                 if response.status_code not in _RETRYABLE_STATUS_CODES:
                     if response.status_code == 401:
-                        raise PrinterError(
+                        raise answered_with(PrinterError(
                             f"Prusa Link at {self._host} didn't accept the API key: it's wrong "
                             f"or missing. The key is the PrusaLink password, "
                             f"{need_where('prusalink', 'api_key')}. Then update it with: "
                             f"{kiln_command('auth --name <name> --host', self._host)} "
                             f"--type prusalink --api-key <YOUR_KEY>",
                             detail="HTTP 401",
-                        )
+                        ), response)
                     if response.status_code == 403 and _BAD_API_KEY_MARKER in (response.text or ""):
-                        raise PrusaLinkAuthError(
+                        raise answered_with(PrusaLinkAuthError(
                             f"Prusa Link at {self._host} refused the API key. That is how PrusaLink on a Raspberry Pi "
                             f"(MK3S/MK2.5) answers a wrong or empty key. Its API key is not the "
                             f"login the setup wizard made and is empty until you make one, "
@@ -452,7 +453,7 @@ class PrusaLinkAdapter(PrinterAdapter):
                             f"with: {kiln_command('auth --name <name> --host', self._host)} "
                             f"--type prusalink --api-key <YOUR_KEY>",
                             detail=f"HTTP 403: {_BAD_API_KEY_MARKER}",
-                        )
+                        ), response)
                     if response.status_code == 403:
                         endpoint_hint = (
                             " This was a file request: if checking status and cancelling work "
@@ -461,29 +462,29 @@ class PrusaLinkAdapter(PrinterAdapter):
                             if path.startswith("/api/v1/files/")
                             else ""
                         )
-                        raise PrinterError(
+                        raise answered_with(PrinterError(
                             f"Prusa Link at {self._host} refused this request. The API key "
                             f"may not allow it, or this firmware may not support it. Check "
                             f"the key: it is the PrusaLink password, "
                             f"{need_where('prusalink', 'api_key')}.{endpoint_hint}",
                             detail=f"HTTP 403 on {method} {path}",
-                        )
+                        ), response)
                     if response.status_code == 404:
-                        raise PrinterError(
+                        raise answered_with(PrinterError(
                             f"{self._host} doesn't offer what Kiln asked for, which usually "
                             f"means older Prusa Link firmware. Update the printer's firmware "
                             f"and try again.",
                             detail=f"HTTP 404 on {method} {path}",
-                        )
+                        ), response)
                     if response.status_code == 409:
-                        raise PrinterError(
+                        raise answered_with(PrinterError(
                             "The printer is busy with something else. Wait a moment and try again.",
                             detail=f"HTTP 409 on {method} {path}",
-                        )
-                    raise PrinterError(
+                        ), response)
+                    raise answered_with(PrinterError(
                         "Prusa Link didn't complete the request.",
                         detail=f"HTTP {response.status_code} on {method} {path}: {response.text[:300]}",
-                    )
+                    ), response)
 
                 last_exc = PrinterError(
                     "Prusa Link didn't complete the request.",
@@ -562,7 +563,7 @@ class PrusaLinkAdapter(PrinterAdapter):
 
     @staticmethod
     def _is_http_error(exc: PrinterError, status_code: int) -> bool:
-        return f"HTTP {status_code}" in f"{exc} {getattr(exc, 'detail', '') or ''}"
+        return exc.http_status == status_code
 
     @classmethod
     def _is_storage_fallback_error(cls, exc: PrinterError) -> bool:
@@ -955,10 +956,13 @@ class PrusaLinkAdapter(PrinterAdapter):
         else:
             root_list = ", ".join(roots)
             detail = f" Last error: {last_fallback_error}" if last_fallback_error else ""
-            raise PrinterError(
+            refused = PrinterError(
                 f"Kiln couldn't start the print for '{file_name}' from Prusa storage roots "
                 f"({root_list}). The file may require its API path/8.3 name.{detail}",
             )
+            # Every storage answered its own request with a refusal.
+            refused.http_status = last_fallback_error.http_status if last_fallback_error else None
+            raise refused
 
         return PrintResult(
             success=True,

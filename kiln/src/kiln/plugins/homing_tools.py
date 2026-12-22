@@ -251,7 +251,8 @@ def park_head(
             the full home (Z included) stand in for the park on a machine
             whose Z home touches the plate.  Written to the plate record,
             as on ``home_axes``: the plate reads ``clear`` until the next
-            print starts.  Never set it on a person's behalf.
+            print starts.  Never set it on a person's behalf.  Not taken
+            while their own "it is not clear" stands.
         printer_name: Which printer.  Omit for the default one.
     """
     args = {"wait_seconds": wait_seconds, "step": step, "plan_only": plan_only,
@@ -335,6 +336,8 @@ def clear_plate(*, printer_name: str | None = None, note: str = "") -> dict[str,
             return _srv._unknown_printer_error(printer_name, "plate")
         mark_clear(adapter, "human", note=note)
         state = plate_occupancy(adapter)
+        if state.person_not_clear:
+            return _not_taken(adapter, target_name, "person_said_not", state.not_clear_clock())
         if not state.clear:
             return _srv._error_dict(
                 "The plate could not be recorded as clear: " + (state.note or "the record did not take."),
@@ -404,8 +407,12 @@ def look_at_plate(
     printer_name: str | None = None,
     seen: str | None = None,
     person_says: str | None = None,
+    because: str | None = None,
 ) -> dict[str, Any] | list[Any]:
     """Look at the build plate through the machine's camera, and record what is there.
+
+    Look here before you ask a person whether the bed is clear.  Ask them
+    only when the picture cannot tell you, and say what you could not see.
 
     Two steps, one tool.  Called WITHOUT ``seen`` it fetches a frame and
     hands it to you as a picture, after a short text record that names
@@ -413,6 +420,15 @@ def look_at_plate(
     records nothing.  Look at it, then call again with ``seen="clear"``
     (nothing on the plate) or ``seen="occupied"`` (something is), and that
     answer becomes the plate record with you named as the one who looked.
+    ``clear`` is taken only for a picture handed to you in the last ten
+    minutes, with no print started or ended since.
+
+    When the picture does not show it -- too dark, blurred, something in the
+    way, the bed partly out of the frame, a picture of another printer, or
+    you cannot see pictures here -- say ``seen="cannot_tell"`` with
+    ``because``.  Nothing is recorded as clear, and the next start asks the
+    person, telling them why.  The first picture can take about 15 seconds
+    on some printers.
 
     The picture shows whatever the camera sees, the room around the
     printer included.  This tool saves it only on this computer and hands
@@ -424,13 +440,12 @@ def look_at_plate(
     come straight here with ``seen``.  A record days old most likely
     describes a part someone took off -- look before you ask a person.
 
-    A print held with ``ALWAYS_ALLOW_LOOK_FIRST`` carries a frame the same
-    way: nobody is being asked about it (always allow, or a standing window
-    while the plate record names a part), so the bed is looked at first.  Judge that frame here with ``seen`` and start the print again;
-    the picture is kept with the print's record.  Beside a part on record,
-    ``seen="as_recorded"`` says that part is all that is on the bed.  If
-    you cannot tell, say ``occupied`` -- the person is then the one who
-    decides.
+    A print held with ``BED_LOOK_FIRST`` (the person has not been asked yet)
+    or ``ALWAYS_ALLOW_LOOK_FIRST`` (nobody is being asked: always allow, or a
+    standing window while the plate record names a part) carries a frame the
+    same way.  Judge that frame here with ``seen`` and start the print again
+    with the same preview token.  Beside a part on record,
+    ``seen="as_recorded"`` says that part is all that is on the bed.
 
     A recovery held with ``RECOVERY_NEEDS_A_YES`` (a file that picks a
     stopped print up again on its part) carries a frame too, and that one is
@@ -438,21 +453,23 @@ def look_at_plate(
     it; no answer here does.  ``seen="clear"`` there says the part is gone,
     and the recovery is dropped: the print starts over from the beginning.
 
-    When the PERSON tells you the bed is clear -- typed to you in a chat,
-    after a refusal that says a part is on it -- pass their words exactly
-    as ``person_says``.  They have to say it flatly ("bed clear", "the
-    plate is empty"); a hedge or a question is not that.  Where this app
-    can show a dialog, Kiln asks the person itself and records their
-    answer; otherwise the words are recorded as passed on by you, kept on
-    the record.  Never write these words yourself: if they have not said
-    it, ask them.  It settles a plate the record says is occupied; a plate
-    with no such record is settled by looking.
+    When the PERSON tells you the bed is clear -- typed to you in a chat --
+    pass their words exactly as ``person_says``.  They have to say it flatly
+    ("bed clear", "the plate is empty"); a hedge or a question is not that.
+    Over a part on record, where this app can show a dialog, Kiln asks the
+    person itself and records their answer; otherwise the words are recorded
+    as passed on by you, kept on the record, and the question about the
+    print says so.  Never write these words yourself: if they have not said
+    it, ask them.  When always allow is on, a plate with no part on record
+    is settled by looking.  When they say it is NOT clear, pass that too:
+    from then on nothing starts on that bed, and no look, flag or passed-on
+    word takes it back.  They are asked themselves: in a dialog now, or in
+    the question about the next print.
 
     Kiln ships no vision model and judges nothing here.  The eyes are
     yours; this tool is the camera and the pen.  Say what you actually see:
-    a plate you are not sure about is ``occupied``, because the cost of a
-    wrong "clear" is a print driven into a part and the cost of a wrong
-    "occupied" is one question.
+    a wrong "clear" is a print driven into a part, and a "cannot tell" is
+    one question to the person.
 
     Works on any printer with a camera Kiln can read -- the machine's own,
     or one registered against it with ``camera_snapshot_url``, which works
@@ -464,9 +481,14 @@ def look_at_plate(
         seen: Omit to fetch the picture.  ``"clear"`` or ``"occupied"`` to
             record what you saw in the picture you were just given;
             ``"as_recorded"`` when the plate record names parts and they
-            are all that is on it.
-        person_says: The person's own words that the bed is clear, exactly
-            as they typed them.  Not with ``seen``.
+            are all that is on it; ``"cannot_tell"`` when the picture does
+            not show whether it is empty.
+        person_says: The person's own words that the bed is clear, or that
+            it is not, exactly as they typed them.  Not with ``seen``.
+        because: With ``seen="cannot_tell"``, what stopped you: ``dark``,
+            ``blurred``, ``blocked``, ``out_of_frame``, ``other_printer``,
+            ``old``, ``no_eyes`` (you cannot see pictures here) or
+            ``unsure``.  The person is told it.
 
     Returns the ``plate`` record and a ``look`` block saying whether a
     frame was available and which camera it came from -- followed, when a
@@ -511,7 +533,8 @@ def look_at_plate(
                 "plate": plate_state.read(adapter).to_dict(),
                 "next": (
                     "Look at the picture, then call look_at_plate again with seen=\"clear\" if the plate is "
-                    "empty or seen=\"occupied\" if anything is on it. If you cannot tell, say occupied."
+                    "empty, seen=\"occupied\" if anything is on it, or seen=\"cannot_tell\" with because if the "
+                    "picture does not show the bed well enough to say."
                 ),
             }
             # The picture travels as an image block, never as text, so the
@@ -521,10 +544,18 @@ def look_at_plate(
 
         if seen not in plate_state.SEEN_VERDICTS:
             return _srv._error_dict(
-                '`seen` must be `clear` (nothing on the plate), `occupied` (something is on it), or '
-                '`as_recorded` (only the parts the plate record names).',
+                '`seen` must be `clear` (nothing on the plate), `occupied` (something is on it), '
+                '`as_recorded` (only the parts the plate record names), or `cannot_tell` (the picture does not show it).',
                 code="INVALID_INPUT",
             )
+        if because is not None and (seen != plate_state.SEEN_CANNOT_TELL or because not in plate_state.CANNOT_TELL_WHY):
+            return _srv._error_dict(
+                "`because` goes with `seen=\"cannot_tell\"` and is one of: "
+                + ", ".join(plate_state.CANNOT_TELL_WHY) + ".",
+                code="INVALID_INPUT",
+            )
+        if (refused := plate_state.why_not_taken(adapter, seen)) is not None:
+            return _not_taken(adapter, target_name, *refused)
         before = plate_state.read(adapter)
         if seen == plate_state.SEEN_AS_RECORDED and not (before.occupied and before.jobs):
             return _srv._error_dict(
@@ -539,8 +570,20 @@ def look_at_plate(
         # A person's own statement has its own doors (`kiln plate clear`,
         # plate_clear=true on home_axes or park_head, their words passed as
         # person_says) and is recorded as theirs.
-        status = plate_state.mark_from_camera(adapter, seen=seen, judged_by="agent")
+        status = plate_state.mark_from_camera(adapter, seen=seen, judged_by="agent", because=because or "")
         state = plate_state.read(adapter)
+        if seen == plate_state.SEEN_CANNOT_TELL and status is not None:
+            return {
+                "success": True, "printer_name": target_name, "plate": state.to_dict(),
+                "recorded_as": "a picture that could not tell",
+                "next": (
+                    f"The record says {before.parts_named()} is still on the bed. Ask the person whether the bed is "
+                    "empty, say what you could not see, and pass their exact words as person_says."
+                    if before.occupied else
+                    "Start the print again. The person is asked about it then, and told to check the bed because "
+                    "the picture could not show it; do not ask them separately."
+                ),
+            }
         written = "occupied" if seen == plate_state.SEEN_AS_RECORDED else seen
         if status is None or state.status != written:
             return _srv._error_dict(
@@ -578,12 +621,28 @@ def look_at_plate(
 def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str, Any]:
     """The plate record's door for a person's "the bed is clear", typed in
     a chat.  Three refusals, then one write: words that do not say it; a
-    plate the record does not say is occupied (that one is settled by
-    looking); and a person who, asked directly by their app, said no."""
+    plate with no part on record while prints start there with nobody asked
+    (that one is settled by looking); and a person who, asked directly by
+    their app, said no.  Words that say it is NOT clear, and that no, are
+    recorded as theirs, and only their word changes them."""
     import kiln.server as _srv
-    from kiln import plate_state
+    from kiln import consent_windows, plate_state
+    from kiln.cli_command import kiln_command
 
     words = " ".join(words.split())
+    if plate_state.says_plate_is_not_clear(words):
+        plate_state.mark_person_says_not_clear(adapter, note=f'passed on by the assistant; the person typed: "{words}"')
+        _srv._audit(
+            "look_at_plate", "plate_said_not_clear", details={"printer": target_name, "words": words},
+        )
+        return {
+            "success": True, "printer_name": target_name, "plate": plate_state.read(adapter).to_dict(),
+            "recorded_as": "the person's words that the bed is not clear, passed on by you",
+            "next": (
+                "Nothing starts onto this bed until the person says it is clear. When they do, pass their exact "
+                "words as person_says."
+            ),
+        }
     if not plate_state.says_plate_is_clear(words):
         return _srv._error_dict(
             "Those words do not say the bed is clear, so nothing was recorded. Pass exactly what the "
@@ -592,7 +651,7 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
             code="INVALID_INPUT",
         )
     state = plate_state.read(adapter)
-    if not state.occupied:
+    if not state.occupied and consent_windows.looks_before_an_unasked_start(target_name):
         return _srv._error_dict(
             f"Kiln's record does not say a part is on {target_name}'s bed, so there is nothing for the "
             "person's word to settle. Before a print starts with nobody asked, the bed is looked at: call "
@@ -601,12 +660,30 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
         )
     answered = plate_state.plate_word_answer()
     if answered == plate_state.WORD_DECLINED:
+        plate_state.mark_person_says_not_clear(adapter, note="asked in their app, the person did not say it is empty")
         return _srv._error_dict(
             f"Kiln asked the person directly whether {target_name}'s bed is empty, and they did not say "
-            "yes. Nothing was recorded; the bed stays as it was.",
+            "yes. The bed stays as it was, and only they can say it is clear.",
             code="PLATE_WORD_NOT_CONFIRMED", extra={"plate": state.to_dict()},
         )
     direct = answered == plate_state.WORD_CONFIRMED
+    if state.person_not_clear and not direct:
+        # They said it is not clear, and this app cannot ask them: their word
+        # is passed on, and the question about the next print confirms it.
+        plate_state.mark_clear_passed_on(adapter, note=f'passed on by the assistant; the person typed: "{words}"')
+        _srv._audit(
+            "look_at_plate", "plate_clear_passed_on", details={"printer": target_name, "words": words},
+        )
+        return {
+            "success": True, "printer_name": target_name, "plate": plate_state.read(adapter).to_dict(),
+            "recorded_as": "the person's words, passed on by you",
+            "next": (
+                f"They said at {state.not_clear_clock()} that it is not clear, so Kiln asks them itself: start the "
+                "print again, and the question about it says so. Until they answer, nothing starts here without "
+                "asking: no window, always allow or queued job. (Or they can type "
+                f"`{kiln_command('plate clear')}` at a terminal.)"
+            ),
+        }
     before, dropped = state, plate_state.recoveries_waiting(adapter, state)
     plate_state.mark_clear(
         adapter,
@@ -643,6 +720,28 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
         up_line = f" {answer['next_up']['sentence']} Tell the person; do not start it again." if "next_up" in answer else ""
         answer["next"] = plate_state.recoveries_dropped_sentence(dropped, before) + up_line
     return answer
+
+
+def _not_taken(adapter: Any, target_name: str, why: str, when: str) -> dict[str, Any]:
+    """The answer to an assistant's ``seen`` that Kiln does not record
+    (:func:`kiln.plate_state.why_not_taken`): the plate stays as it was."""
+    import kiln.server as _srv
+    from kiln import plate_state
+
+    if why == "person_said_not":
+        message = (
+            f"The person did not say {target_name}'s bed is clear at {when}, so nothing else settles it and nothing "
+            f"starts on it: only they can say it is: {plate_state.THEY_SAY_SO}. Nothing was recorded."
+        )
+        code = "PLATE_PERSON_SAID_NOT_CLEAR"
+    else:
+        message = (
+            f"Kiln has given you no picture of {target_name}'s bed in the last ten minutes, or a print started or "
+            "ended since it did, so there is nothing to say this about. Nothing was recorded. Call `look_at_plate` "
+            "with no `seen`, look at the picture, and say what you see."
+        )
+        code = "PLATE_LOOK_FIRST"
+    return _srv._error_dict(message, code=code, extra={"plate": plate_state.read(adapter).to_dict()})
 
 
 def _picture(found: Any) -> Any:

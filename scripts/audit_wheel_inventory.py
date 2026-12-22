@@ -180,6 +180,20 @@ EXPECTED_GROUPS: list[GroupExpectation] = [
         why="a Mac refuses to run the helper with its signature missing",
         release_built=True,
     ),
+    GroupExpectation(
+        name="mac_notifier_icon",
+        glob="kiln/data/notifier/Kiln.app/Contents/Resources/Kiln.icns",
+        mode="exact_file",
+        why="print codes on a Mac show a blank square where Kiln's icon goes",
+        release_built=True,
+    ),
+    GroupExpectation(
+        name="mac_notifier_info",
+        glob="kiln/data/notifier/Kiln.app/Contents/Info.plist",
+        mode="exact_file",
+        why="a Mac does not know the helper is Kiln, so it posts under no name and no icon",
+        release_built=True,
+    ),
     # The agent skill file.  skill_manifest.get_skill_definition_path() looks
     # for it at kiln/data/SKILL.md; the source of truth is the repository's
     # root SKILL.md, which kiln/setup.py copies in at build time.  The copy

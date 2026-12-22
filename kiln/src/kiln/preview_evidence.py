@@ -229,6 +229,27 @@ def record_url_refusal(file_path: str | os.PathLike[str], reason: str) -> None:
         logger.debug("preview link refusal not recorded", exc_info=True)
 
 
+#: The key a person's "I could not see it" is kept under, per file.
+NOT_SEEN = "stage_not_seen"
+
+
+def record_not_seen(file_path: str | os.PathLike[str]) -> None:
+    """The person said the inline panel did not show *file_path*.
+
+    While this stands (as long as any record, :data:`EVIDENCE_TTL_S`) a
+    panel's fetch does not count as a look at these bytes: a panel can
+    fetch and still show the person nothing.  The browser link or the still
+    is the door.  Never raises.  Records nothing on the hosted deploy."""
+    if _shared_disk():
+        return
+    try:
+        digest = _file_hash(file_path)
+        if digest:
+            _update(digest, str(file_path), NOT_SEEN, {"at": time.time()})
+    except Exception:  # noqa: BLE001
+        logger.debug("not-seen word not recorded", exc_info=True)
+
+
 # ---------------------------------------------------------------------------
 # Reading
 # ---------------------------------------------------------------------------
@@ -381,11 +402,13 @@ def _resolve_stage_file(file_path: str | os.PathLike[str]) -> tuple[str | None, 
     suffix = Path(path).suffix.lower()
     from kiln.printers.bambu_3mf import carries_placeholder_model
 
-    if suffix in _MESH_SUFFIXES and not (suffix == ".3mf" and carries_placeholder_model(path)):
+    if suffix in _MESH_SUFFIXES and not (suffix == ".3mf" and _drawn_from_lines(path)):
         if name.lower().endswith(".gcode.3mf"):
             return path, f"the model inside {name}, the file going to the printer" + _extras_clause(path), False
         return path, f"{name} itself", False
-    if suffix == ".3mf":
+    if suffix == ".3mf" and not carries_placeholder_model(path):
+        carried = "a model that is not what its plate prints"
+    elif suffix == ".3mf":
         carried = (
             "no model of its own (Kiln writes a 1 mm placeholder cube there when it "
             "wraps G-code sliced from an STL)"
@@ -460,6 +483,7 @@ def evidence_for(file_path: str | os.PathLike[str]) -> dict[str, Any]:
         DOOR_URL: None,
         DOOR_PNG: None,
         "url_refusal": None,
+        NOT_SEEN: None,
     }
     if _shared_disk():
         return out
@@ -482,6 +506,14 @@ def evidence_for(file_path: str | os.PathLike[str]) -> dict[str, Any]:
             facts = _fresh(src.get(key))
             if facts and (out[key] is None or facts["at"] > out[key]["at"]):
                 out[key] = facts
+    for src in sources:
+        said = _fresh(src.get(NOT_SEEN))
+        if said and (out[NOT_SEEN] is None or said["at"] > out[NOT_SEEN]["at"]):
+            out[NOT_SEEN] = said
+    if out[NOT_SEEN] is not None:
+        # The person's word outranks the panel's fetch, whichever came last:
+        # the panel a result opens fetches again by itself.
+        out[DOOR_STAGE] = None
     return out
 
 
@@ -519,6 +551,10 @@ def stage_unavailable_reason(
             "geometry from this server since it started — a host holding a "
             "tool list cached before a restart_server draws none; reconnect "
             "the Kiln MCP server in the host, or open a new chat"
+        )
+    if evidence_for(file_path).get(NOT_SEEN) is not None:
+        return (
+            f"the person said this app's panel did not show {os.path.basename(str(file_path))}"
         )
     staged, why = stage_file_for(file_path)
     return None if staged else why
@@ -579,14 +615,16 @@ def judge(
     if no_model and ev[DOOR_STAGE] is None and ev[DOOR_URL] is None and ev[DOOR_PNG] is None:
         return _refusal(f"{name} can't be approved for printing: {NO_MODEL_REMEDY}.", CODE_NOT_STAGEABLE), verdict
 
-    # A sliced file drawn from its own lines has two doors, the panel and
-    # the browser link, and no still picture.  Where this host draws no
-    # panel and the link was refused, no door is left: said once, with what
-    # works, in place of a sentence that names a door that cannot open.
+    # A sliced file drawn from its own lines is shown on the panel, through
+    # the browser link, or in a photograph of the stage.  Where this host
+    # draws no panel, the link was refused and no photograph was taken, no
+    # door is left: said once, with what works, in place of a sentence that
+    # names a door that cannot open.
     if (
         _staged == os.path.abspath(path)
         and _drawn_from_lines(path)
         and ev[DOOR_STAGE] is None
+        and (ev[DOOR_PNG] is None or ev[DOOR_PNG].get("renderer") not in STAGE_RENDERERS)
         and ev["url_refusal"] is not None
         and not _live_link(ev[DOOR_URL])
         and stage_unavailable_reason(path, host_renders=host_renders, panel_proven=panel_proven) is not None
@@ -617,10 +655,19 @@ def judge(
     url_line = (
         f"call show_on_stage(file_path) on {name} — on a host that draws no panel its "
         "result carries a viewer_url while this machine is signed in — hand the user "
-        "that link, then call issue_preview_token again with door='url'"
+        "that link, then call issue_preview_token again with door='url'; on a host "
+        "whose panel the person cannot see, show_on_stage(file_path, browser_link=True) "
+        "hands a fresh link"
+    )
+    not_seen_line = (
+        f"the person said this app's panel did not show {name}, so a panel's fetch does "
+        "not count for it for now: call show_on_stage(file_path, browser_link=True), hand "
+        "the user its viewer_url, then call issue_preview_token again with door='url'"
     )
 
     if door == DOOR_STAGE:
+        if ev[NOT_SEEN] is not None:
+            return _refusal(f"{not_seen_line[0].upper()}{not_seen_line[1:]}.", CODE_NOT_USED), verdict
         if ev[DOOR_STAGE] is None:
             stale = _stale_note(path, DOOR_STAGE)
             return _refusal(
@@ -650,7 +697,9 @@ def judge(
         return _refusal(
             f"The inline stage was already served for {name} ({_age(ev[DOOR_STAGE])}); "
             "call issue_preview_token again with door='stage' — PNG renders are the "
-            "fallback, not the record.",
+            "fallback, not the record. If the person could not see the panel, call "
+            "show_on_stage(file_path, browser_link=True) instead: it hands a browser link "
+            "and the panel's fetch stops counting for this file.",
             CODE_SKIPPED,
         ), verdict
     link = ev[DOOR_URL]

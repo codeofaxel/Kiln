@@ -515,6 +515,9 @@ def _load_viewer_frame_mesh(file_path: str):
     if not payload or "positions" not in payload or payload.get("downgraded") or payload.get("decimated_from"):
         logger.debug("stage paint: %s is past the %d-face cap", file_path, _MAX_FACES)
         return None
+    from kiln.shown_color import apply as _in_shown_colors
+
+    _in_shown_colors(payload)
     v = _np.frombuffer(base64.b64decode(payload["positions"]), dtype="<f4")
     f = _np.frombuffer(base64.b64decode(payload["indices"]), dtype="<u4")
     v = v.astype(_np.float64).reshape(-1, 3)

@@ -273,7 +273,7 @@ class TestAnAppWithNoPanel:
         assert "pose" not in sc, "a sliced file stands the way its slicer placed it"
         reason = sc["shown"]["reason"]
         assert "visualize_model" not in reason
-        assert "sliced file has no still picture" in reason
+        assert "still pictures where this computer can photograph the stage" in reason
 
     def test_the_gate_says_once_what_works(self, found):
         self._shown_with_no_panel(found)

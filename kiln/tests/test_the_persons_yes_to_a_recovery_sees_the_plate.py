@@ -178,11 +178,16 @@ def test_a_start_held_without_the_yes_hands_over_the_same_kind_of_look(machine, 
     assert 'seen="clear"' not in held["error"]["message"], "the picture is the person's to judge"
 
 
-def test_a_print_that_is_not_a_recovery_takes_no_picture(machine, tmp_path, dialog, camera_calls):
+def test_a_print_that_is_not_a_recovery_is_asked_about_without_a_recovery_check(machine, tmp_path, dialog, camera_calls):
+    """An ordinary print's bed is looked at once, before anybody is asked;
+    the question that follows carries no recovery check and no picture."""
     plain = tmp_path / "bracket.gcode"
     plain.write_bytes(b"G28\nG1 X10 Y10\n")
     name = machine.upload_file(str(plain)).file_name
+    held = _consent(name)
+    assert held["error"]["code"] == "BED_LOOK_FIRST" and dialog == [] and len(camera_calls) == 1
+    plate_state.mark_from_camera(machine, seen="clear", judged_by="agent")
     _consent(name)
     [message] = dialog
     assert CHECK not in message and not _frames_named(message)
-    assert camera_calls == []
+    assert len(camera_calls) == 1

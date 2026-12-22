@@ -37,6 +37,7 @@ here raises into a caller.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -44,8 +45,9 @@ import re
 import tempfile
 import time
 import zipfile
+from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -71,11 +73,28 @@ CAMERA_SOURCE_PREFIX = "camera:"
 #: rather than written as an anonymous look.
 CAMERA_JUDGES = ("agent", "human")
 #: What eyes may say about a frame of the plate.  ``as_recorded``: only the
-#: parts the record already names are on it.
+#: parts the record already names are on it.  ``cannot_tell``: the picture
+#: does not show whether the plate is empty.  It changes no record; the next
+#: start asks the person.
 SEEN_CLEAR = "clear"
 SEEN_OCCUPIED = "occupied"
 SEEN_AS_RECORDED = "as_recorded"
-SEEN_VERDICTS = (SEEN_CLEAR, SEEN_OCCUPIED, SEEN_AS_RECORDED)
+SEEN_CANNOT_TELL = "cannot_tell"
+SEEN_VERDICTS = (SEEN_CLEAR, SEEN_OCCUPIED, SEEN_AS_RECORDED, SEEN_CANNOT_TELL)
+
+#: Why a picture could not tell, by the word an agent passes
+#: (``look_at_plate(seen="cannot_tell", because=...)``), as the person who is
+#: asked instead reads it.
+CANNOT_TELL_WHY = {
+    "dark": "the picture is too dark",
+    "blurred": "the picture is blurred",
+    "blocked": "something is in the way of the camera",
+    "out_of_frame": "the whole bed is not in the picture",
+    "other_printer": "the picture is not of this printer",
+    "old": "the picture does not look like the bed as it is now",
+    "no_eyes": "it cannot see pictures here",
+    "unsure": "the picture does not show whether it is empty",
+}
 
 #: How long a recorded part has to have sat before a refusal says it has
 #: most likely been taken off: a finished print is rarely left on a plate
@@ -109,6 +128,13 @@ LOOK_GOOD_FOR_SECONDS = 10 * 60.0
 #: a "clear" rested on.  This many, newest first; older ones are removed.
 KEPT_LOOKS = 50
 _LOOKS_DIR = "plate_looks"
+#: How long a start asked about again uses the picture already handed over
+#: for it, and how long it goes by a camera that gave nothing.
+SAME_LOOK_FOR_SECONDS = 5 * 60.0
+BLIND_FOR_SECONDS = 2 * 60.0
+#: A camera that gives the very same picture, byte for byte, this long after
+#: the first time is showing an old one.
+STUCK_CAMERA_AFTER_SECONDS = 60.0
 
 #: The block the 3D stage draws an occupied plate from, and the shape the
 #: placement verdict's ``occupancy`` carries (:mod:`kiln._pro_placement_bridge`).
@@ -315,6 +341,14 @@ class PlateState:
     #: just been handed over: ``{"frame": path, "frame_at": iso}``.  Empty
     #: for a record nobody looked at a picture for.
     look: dict[str, Any] = field(default_factory=dict)
+    #: When a person last said this plate is NOT clear.  It stands until a
+    #: person says it is, directly (:func:`_write_state`): no look, no flag
+    #: on a call and no words passed on take it off, and nothing starts onto
+    #: the plate meanwhile (:func:`not_clear_hold`).
+    person_not_clear: str | None = None
+    #: While that stands: when an assistant passed on the person's word that
+    #: the plate is clear now.  The question about the next print confirms it.
+    clear_passed_on: str | None = None
 
     def __post_init__(self) -> None:
         if not self.jobs and self.job is not None:
@@ -352,16 +386,25 @@ class PlateState:
         """The look this record rests on, when it is one a start may rest
         on: the plate was SEEN clear, in a frame Kiln still holds, taken
         within :data:`LOOK_GOOD_FOR_SECONDS`.  ``None`` for anything less
-        -- a clear nobody looked for, a look with no frame, an old one."""
+        -- a clear nobody looked for, a look with no frame, an old one.  A
+        picture not kept because the person asked for no record is a look
+        too; its ``frame`` is ``None``."""
         if not (self.clear and self.from_camera):
             return None
+        judged = self._judged_frame()
+        return None if judged is None else {**judged, "judged_by": self.looked_by}
+
+    def _judged_frame(self) -> dict[str, Any] | None:
+        """``{"frame", "frame_at"}`` of the picture this record was judged
+        from, while it is one a start may rest on; ``None`` otherwise."""
         frame, taken = self.look.get("frame"), self.look.get("frame_at")
-        if not (isinstance(frame, str) and frame and isinstance(taken, str) and os.path.isfile(frame)):
+        unkept = frame is None and self.look.get("not_kept") is True
+        if not isinstance(taken, str) or not (unkept or (isinstance(frame, str) and frame and os.path.isfile(frame))):
             return None
         age = _seconds_since(taken)
         if age is None or age > LOOK_GOOD_FOR_SECONDS:
             return None
-        return {"frame": frame, "frame_at": taken, "judged_by": self.looked_by}
+        return {"frame": None if unkept else frame, "frame_at": taken}
 
     def fresh_judgement(self) -> dict[str, Any] | None:
         """For an occupied record: the look it rests on, when eyes judged a
@@ -371,14 +414,11 @@ class PlateState:
         anything less."""
         if not (self.occupied and self.from_camera):
             return None
-        frame, taken = self.look.get("frame"), self.look.get("frame_at")
-        if not (isinstance(frame, str) and frame and isinstance(taken, str) and os.path.isfile(frame)):
-            return None
-        age = _seconds_since(taken)
-        if age is None or age > LOOK_GOOD_FOR_SECONDS:
+        judged = self._judged_frame()
+        if judged is None:
             return None
         seen = SEEN_AS_RECORDED if self.look.get("seen") == SEEN_AS_RECORDED and self.jobs else SEEN_OCCUPIED
-        return {"seen": seen, "frame": frame, "frame_at": taken, "judged_by": self.looked_by}
+        return {"seen": seen, **judged, "judged_by": self.looked_by}
 
     def parts_named(self) -> str:
         """``jar v2`` / ``jar v2 and coaster``: the parts on record, as a sentence names them."""
@@ -412,6 +452,25 @@ class PlateState:
         if when.date() == datetime.now().astimezone().date():
             return when.strftime("%H:%M")
         return when.strftime("%b %d %H:%M")
+
+    def not_clear_sentence(self) -> str:
+        """Why nothing starts while a person's "not clear" stands."""
+        return (
+            f"The person did not say the bed is clear at {self.not_clear_clock()}, so nothing starts on it until they "
+            "say it is."
+        )
+
+    @property
+    def waits_for_their_answer(self) -> bool:
+        """A word that the plate is clear, passed on within
+        :data:`LOOK_GOOD_FOR_SECONDS`, over the person's own "not clear":
+        theirs to confirm."""
+        age = _seconds_since(self.clear_passed_on) if self.person_not_clear and self.clear_passed_on else None
+        return age is not None and age <= LOOK_GOOD_FOR_SECONDS
+
+    def not_clear_clock(self) -> str:
+        """When a person last said this plate is not clear, as :meth:`since_clock` says a time."""
+        return replace(self, since=self.person_not_clear).since_clock()
 
     def age_hours(self) -> float | None:
         """Hours since this record was written, or ``None`` when it cannot say."""
@@ -578,6 +637,7 @@ class PlateState:
             # The picture a camera-sourced record was judged from, kept on
             # this computer; ``None`` when no picture stands behind it.
             "look": dict(self.look) or None,
+            **({"person_said_not_clear": self.person_not_clear} if self.person_not_clear else {}),
         }
 
     @classmethod
@@ -602,6 +662,10 @@ class PlateState:
             jobs=tuple(jobs),
             note=str(data.get("note") or ""),
             look=dict(data["look"]) if isinstance(data.get("look"), dict) else {},
+            **{
+                key: data[key] for key in ("person_not_clear", "clear_passed_on")
+                if data["status"] == "occupied" and isinstance(data.get(key), str)
+            },
         )
 
 
@@ -631,6 +695,27 @@ def read(adapter: Any) -> PlateState:
     except Exception:  # noqa: BLE001
         logger.debug("plate-state read failed", exc_info=True)
         return PlateState(machine=machine)
+
+
+def not_clear_hold(adapter: Any, *, resume: bool = False, file_name: str | None = None) -> PlateState | None:
+    """The plate, while a person's "it is not clear" holds this start;
+    ``None`` otherwise.
+
+    Whatever the start rests on -- a yes, a standing window, always allow, a
+    queued job, a file planned beside the part, an assistant's look -- it
+    waits for the person to say the plate is clear.  A *resume* of the job
+    paused there goes on, and a recovery of the part on it keeps its own rule
+    (:func:`start_hold`: only the person's yes to that recovery).  Reads the
+    record only; an unreadable one holds nothing.  Never raises."""
+    if resume:
+        return None
+    try:
+        state = read(adapter)
+        if not state.person_not_clear or (file_name and _recovery_of_this_plate(adapter, file_name)):
+            return None
+        return state
+    except Exception:  # noqa: BLE001 -- an unreadable record holds nothing, as every other plate rule
+        return None
 
 
 def start_hold(
@@ -670,6 +755,8 @@ def start_hold(
         if file_name and _resume_kiln_made(adapter, file_name) is not None:
             return RECOVERY_PART_GONE_CODE, state
         return None
+    if not_clear_hold(adapter, file_name=file_name) is not None:
+        return START_NOT_YET_CODE, state
     contract = quiet_start_contract_for(file_name, local_path=local_path)
     if contract is not None:
         planned_plate = str(contract.get("planned_for_plate") or "")
@@ -885,10 +972,15 @@ def plate_occupancy(adapter: Any) -> PlateState:
 def _write_state(
     adapter: Any, *, status: str, source: str, job: PlateJob | None, note: str,
     jobs: tuple[PlateJob, ...] | list[PlateJob] | None = None,
-    look: dict[str, Any] | None = None, replaces: bool = False,
+    look: dict[str, Any] | None = None, replaces: bool = False, person_not_clear: str | None = None,
+    clear_passed_on: str | None = None, confirmed: bool = False,
 ) -> None:
     """Write this machine's plate row.  *replaces*: the parts written are a
-    new print in place of every part on record, whatever their names."""
+    new print in place of every part on record, whatever their names.
+    *person_not_clear*: when a person said the plate is not clear.  One on
+    record is carried along by every write, and no write takes the plate off
+    ``occupied`` over it unless the person answered themselves: *confirmed*,
+    or :data:`WORD_CONFIRMED` for the call being served."""
     machine = machine_id(adapter)
     if not machine:
         return
@@ -896,6 +988,9 @@ def _write_state(
     try:
         store = _read_store() or {"machines": {}}
         before = PlateState.from_dict(machine, store.get("machines", {}).get(machine))
+        if before.person_not_clear and status != "occupied" and not (confirmed or plate_word_answer() == WORD_CONFIRMED):
+            logger.info("the plate stays as it was: a person said it is not clear, and only they can say it is")
+            return
         row: dict[str, Any] = {
             "status": status,
             "source": source,
@@ -906,6 +1001,10 @@ def _write_state(
         }
         if look:
             row["look"] = look
+        if status == "occupied" and (told := person_not_clear or before.person_not_clear):
+            row["person_not_clear"] = told
+            if clear_passed_on:
+                row["clear_passed_on"] = clear_passed_on
         store.setdefault("machines", {})[machine] = row
         # Any record written is about the plate as it is now; a frame
         # handed over before it belongs to no later look.
@@ -1054,15 +1153,68 @@ def says_plate_is_clear(words: str | None) -> bool:
     return bool(_A_CLEAR.search(text)) and not _NOT_A_CLEAR.search(text)
 
 
-def mark_clear(adapter: Any, source: str, *, note: str = "") -> None:
+#: Words that say, flatly, that the plate is NOT empty.
+_SAYS_NOT_CLEAR = re.compile(
+    r"\b(not|isn'?t|ain'?t|aren'?t) (yet |quite |really |all )?(clear|cleared|empty)\b"
+    r"|\b(still|something|part|parts|print|piece) (is |are |'?s )?(still )?(on|there|stuck)\b"
+)
+
+
+def says_plate_is_not_clear(words: str | None) -> bool:
+    """Whether a person's typed words say the plate is NOT empty: "not
+    clear", "the last part is still on it".  A question says nothing."""
+    text = " ".join(str(words or "").lower().split())
+    return bool(text) and len(text) <= 200 and "?" not in text and bool(_SAYS_NOT_CLEAR.search(text))
+
+
+def mark_person_says_not_clear(adapter: Any, *, note: str = "") -> None:
+    """A person says the plate is not empty, or was asked and did not say it
+    is.  The parts on record stay on it.  Nothing starts onto it after this
+    (:func:`not_clear_hold`) and no look settles it (:func:`why_not_taken`):
+    only a person's word does."""
+    previous = read(adapter)
+    jobs = list(previous.jobs) if previous.occupied else []
+    _write_state(
+        adapter, status="occupied", source=SAID_DIRECTLY, job=jobs[-1] if jobs else None, jobs=jobs, note=note,
+        person_not_clear=_now_iso(),
+    )
+
+
+def mark_clear_passed_on(adapter: Any, *, note: str = "") -> None:
+    """An assistant passes on that the person now says the plate is clear,
+    over their own "not clear".  That word stands; the next question about a
+    print here asks them (:data:`LOOK_CONFIRM`), and nothing starts unasked."""
+    previous = read(adapter)
+    jobs = list(previous.jobs)
+    _write_state(
+        adapter, status="occupied", source=previous.source, job=jobs[-1] if jobs else None, jobs=jobs, note=note,
+        clear_passed_on=_now_iso(),
+    )
+
+
+def only_the_person_can(adapter: Any) -> str:
+    """Why this call's claim that the plate is clear is not taken: a person
+    said it is not, and this call does not carry their own answer.  ``""``
+    when nothing stands in the way."""
+    state = read(adapter)
+    if not state.person_not_clear or plate_word_answer() == WORD_CONFIRMED:
+        return ""
+    return f"The person did not say the bed is clear at {state.not_clear_clock()}, so only they can say it is: {THEY_SAY_SO}."
+
+
+def mark_clear(adapter: Any, source: str, *, note: str = "", confirmed: bool = False) -> None:
     """A person says the plate is empty.  It stays clear until the next print starts.
+
+    After a person said it is NOT clear, this is taken only with their own
+    answer (*confirmed*, or :data:`WORD_CONFIRMED`: a dialog they answered, a
+    terminal they are at).  A claim that they said so is not that.
 
     The record answers the row question for home X and park.  It never
     answers for a Z home that presses the nozzle onto the plate: that
     motion reads ``plate_clear`` on its own call, every time (see
     :meth:`~kiln.printers.base.PrinterAdapter._plate_gate`).
     """
-    _write_state(adapter, status="clear", source=source, job=None, note=note)
+    _write_state(adapter, status="clear", source=source, job=None, note=note, confirmed=confirmed)
 
 
 # ---------------------------------------------------------------------------
@@ -1087,6 +1239,8 @@ class PlateLook:
     image_b64: str | None = None
     media_type: str | None = None
     why: str = ""
+    #: When Kiln asked the camera for this picture.
+    taken_at: str = ""
 
     @property
     def possible(self) -> bool:
@@ -1304,6 +1458,7 @@ def look(adapter: Any) -> PlateLook:
         except Exception:  # noqa: BLE001 -- the reason stands without the pointer
             found_how = ""
         return PlateLook(False, None, why=f"{why}. {found_how}".rstrip(". ") if found_how else why)
+    taken_at = _now_iso()
     try:
         frame = adapter.get_snapshot()
     except Exception as exc:  # noqa: BLE001
@@ -1334,20 +1489,54 @@ def look(adapter: Any) -> PlateLook:
         logger.debug("plate look: snapshot screening failed", exc_info=True)
     import base64 as _base64
 
+    image_b64 = _base64.b64encode(frame).decode("ascii")
+    stuck = _same_picture_ago(adapter, image_b64)
+    if stuck:
+        return PlateLook(False, camera, why=f"the camera gave the same picture it gave {stuck}, so it may be stuck")
     return PlateLook(
-        True, camera, image_b64=_base64.b64encode(frame).decode("ascii"),
-        media_type="image/png" if frame[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg",
+        True, camera, image_b64=image_b64,
+        media_type="image/png" if frame[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg", taken_at=taken_at,
     )
 
 
+def _in_words_ago(seconds: float) -> str:
+    """``3 minutes ago`` / ``2 hours ago`` / ``4 days ago``."""
+    minutes = int(seconds // 60)
+    if minutes < 120:
+        return "a minute ago" if minutes < 2 else f"{minutes} minutes ago"
+    return f"{minutes // 60} hours ago" if minutes < 48 * 60 else f"{minutes // (24 * 60)} days ago"
+
+
+def _picture_digest(image_b64: str | None) -> str:
+    return hashlib.sha256(str(image_b64 or "").encode("ascii", "replace")).hexdigest()
+
+
+def _same_picture_ago(adapter: Any, image_b64: str) -> str:
+    """How long ago this machine's camera first gave this very picture, when
+    that is too long ago for it to be a picture of now; ``""`` otherwise.
+    Compared with the last picture handed over (:func:`hand_over_frame`), of
+    which only a digest is kept.  Never raises, writes nothing."""
+    try:
+        last = (_read_store().get("last_pictures") or {}).get(machine_id(adapter))
+        if not isinstance(last, dict) or last.get("digest") != _picture_digest(image_b64):
+            return ""
+        age = _seconds_since(str(last.get("at") or ""))
+        return _in_words_ago(age) if age is not None and age >= STUCK_CAMERA_AFTER_SECONDS else ""
+    except Exception:  # noqa: BLE001 -- a picture that cannot be compared is taken as it is
+        logger.debug("plate look: picture not compared", exc_info=True)
+        return ""
+
+
 def mark_from_camera(
-    adapter: Any, *, seen: str, judged_by: str, note: str = "", job: PlateJob | None = None,
+    adapter: Any, *, seen: str, judged_by: str, note: str = "", job: PlateJob | None = None, because: str = "",
 ) -> str | None:
     """Record what a look saw.  Returns the new status, or ``None`` when refused.
 
     *seen* is ``"clear"`` (the plate is empty), ``"occupied"`` (something is
-    on it) or ``"as_recorded"`` (only the parts the record names, which is
-    written as ``occupied`` and refused when the record names none);
+    on it), ``"as_recorded"`` (only the parts the record names, which is
+    written as ``occupied`` and refused when the record names none) or
+    ``"cannot_tell"`` (the record stands as it is, *because* is a word of
+    :data:`CANNOT_TELL_WHY`, and the next start asks the person);
     *judged_by* is ``"agent"`` or ``"human"`` -- who actually looked.
     An unrecognised value for either is refused rather than written, because
     a record nobody can attribute is worse than no record.
@@ -1366,8 +1555,15 @@ def mark_from_camera(
     source = f"{CAMERA_SOURCE_PREFIX}{judged_by}"
     try:
         previous = read(adapter)
+        if seen == SEEN_CANNOT_TELL:
+            return previous.status if _note_cannot_tell(adapter, judged_by=judged_by, because=because) else None
         if seen == SEEN_AS_RECORDED and not (previous.occupied and previous.jobs):
             logger.debug("plate look refused: as_recorded with no part on record")
+            return None
+        if previous.person_not_clear and seen != SEEN_OCCUPIED:
+            # After a person's "not clear", a look can only agree with it or
+            # say it could not tell.
+            logger.debug("plate look refused: a person said it is not clear")
             return None
         # The picture this verdict is about: the frame last handed over for
         # this machine, kept so a person can see what the verdict rested on.
@@ -1413,6 +1609,13 @@ def camera_could_settle(adapter: Any) -> str | None:
 SAY_SO = (
     f"`{kiln_command('plate clear')}`, or plate_clear=true on park_head; or, in a chat, the person's own words that it "
     "is clear, passed exactly as typed to look_at_plate(person_says=...)"
+)
+
+
+#: The same, after the person said it is NOT clear: what only they can do.
+THEY_SAY_SO = (
+    f"`{kiln_command('plate clear')}`, typed by them at a terminal; or, in a chat, their own words that it is clear, "
+    "passed exactly as typed to look_at_plate(person_says=...)"
 )
 
 
@@ -1467,22 +1670,103 @@ def hand_over_frame(adapter: Any, found: PlateLook) -> str | None:
     """Save a look's frame for eyes to judge, and remember that THIS frame
     is the one now in front of them -- so the verdict that follows
     (:func:`mark_from_camera`) is recorded against the picture it was
-    about.  The path, or ``None`` when there is no frame to hand over."""
+    about.  The path, or ``None`` when there is no frame to hand over.  A
+    frame taken before the record was last written is about an older plate:
+    it is handed over and no verdict is recorded against it."""
     path = save_frame(found)
     machine = machine_id(adapter)
     if not path or not machine:
         _note_picture(adapter, path)
         return path
-    if _note_picture(adapter, path):
-        # A print not kept: the picture goes to eyes and is linked to nothing.
-        return path
+    taken = found.taken_at or _now_iso()
+    # A print not kept: the picture goes to eyes, and only the time it was
+    # taken is remembered.
+    not_kept = _note_picture(adapter, path)
     try:
         store = _read_store() or {"machines": {}}
-        store.setdefault("frames", {})[machine] = {"path": path, "at": _now_iso()}
+        since = read(adapter).since
+        if not since or (_seconds_since(taken) or 0.0) <= (_seconds_since(since) or 0.0) + 1.0:
+            store.setdefault("frames", {})[machine] = (
+                {"path": None, "at": taken, "not_kept": True} if not_kept else {"path": path, "at": taken}
+            )
+        pictures = store.setdefault("last_pictures", {})
+        digest = _picture_digest(found.image_b64)
+        if not not_kept and (pictures.get(machine) or {}).get("digest") != digest:
+            pictures[machine] = {"digest": digest, "at": taken}
         _write_store(store)
     except Exception:  # noqa: BLE001 -- the frame is still handed over; only the link to a verdict is lost
         logger.debug("plate look: handed-over frame not remembered", exc_info=True)
     return path
+
+
+def _remember_frame(machine: str, row: dict[str, Any]) -> None:
+    """Keep *row* as the last look at this machine's plate.  Never raises."""
+    try:
+        store = _read_store() or {"machines": {}}
+        store.setdefault("frames", {})[machine] = row
+        _write_store(store)
+    except Exception:  # noqa: BLE001 -- not remembered costs one more look
+        logger.debug("plate look: last look not remembered", exc_info=True)
+
+
+def _last_look(adapter: Any, *, within: float) -> dict[str, Any] | None:
+    """The last look at this machine's plate, when it was taken within
+    *within* seconds and no record has been written since (a write forgets
+    it): ``{"path", "at"}`` for a frame handed over, with ``not_kept`` for a
+    print not kept, ``cannot_tell`` once eyes said so, or ``blind`` with the
+    reason a camera gave nothing.  ``None`` otherwise.  Never raises."""
+    machine = machine_id(adapter)
+    if not machine:
+        return None
+    try:
+        row = (_read_store().get("frames") or {}).get(machine)
+        if not isinstance(row, dict) or not isinstance(row.get("at"), str):
+            return None
+        age = _seconds_since(row["at"])
+        return dict(row) if age is not None and age <= within else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _note_cannot_tell(adapter: Any, *, judged_by: str, because: str) -> bool:
+    """Record that eyes could not tell from the frame last handed over.
+    ``False`` when there is no such frame."""
+    if not picture_in_hand(adapter):
+        return False
+    row = _last_look(adapter, within=LOOK_GOOD_FOR_SECONDS) or {}
+    why = because if because in CANNOT_TELL_WHY else "unsure"
+    _remember_frame(machine_id(adapter), {**row, "cannot_tell": {"by": judged_by, "because": why}})
+    return True
+
+
+def cannot_tell_why(row: dict[str, Any] | None) -> str:
+    """The reason eyes could not tell from *row* (:func:`_last_look`), as a
+    sentence names it; ``""`` when they did not say so."""
+    told = (row or {}).get("cannot_tell")
+    return CANNOT_TELL_WHY.get(str(told.get("because")), CANNOT_TELL_WHY["unsure"]) if isinstance(told, dict) else ""
+
+
+def why_not_taken(adapter: Any, seen: str) -> tuple[str, str] | None:
+    """Why an assistant's *seen* is not taken now, or ``None`` when it is.
+
+    ``("person_said_not", when)``: a person said the plate is not clear, so
+    ``clear`` and ``as_recorded`` are not an assistant's to say.
+    ``("no_picture", "")``: ``clear`` and ``cannot_tell`` are about a picture
+    of this plate handed over within :data:`LOOK_GOOD_FOR_SECONDS` and since
+    the record was last written (a print that started or ended since
+    included), and there is none.  ``occupied`` is always taken."""
+    state = read(adapter)
+    if state.person_not_clear and seen in (SEEN_CLEAR, SEEN_AS_RECORDED):
+        return "person_said_not", state.not_clear_clock()
+    if seen in (SEEN_CLEAR, SEEN_CANNOT_TELL) and not picture_in_hand(adapter):
+        return "no_picture", ""
+    return None
+
+
+def picture_in_hand(adapter: Any) -> bool:
+    """Whether eyes hold a picture of this plate a verdict can be about."""
+    row = _last_look(adapter, within=LOOK_GOOD_FOR_SECONDS)
+    return row is not None and not row.get("blind")
 
 
 def _note_picture(adapter: Any, path: str | None) -> bool:
@@ -1513,19 +1797,16 @@ def _keep_judged_frame(adapter: Any) -> dict[str, Any] | None:
     kept: ``{"frame": path, "frame_at": iso}``.  ``None`` when no frame
     was handed over within :data:`LOOK_GOOD_FOR_SECONDS` -- a verdict with
     no recent picture behind it is recorded as before, with no look.  While
-    the machine's print is one not kept, no picture is kept."""
-    machine = machine_id(adapter)
-    if not machine or _not_kept_here(adapter):
+    the machine's print is one not kept, no picture is kept: only when it was
+    taken, with ``not_kept``."""
+    handed = _last_look(adapter, within=LOOK_GOOD_FOR_SECONDS)
+    if handed is None or handed.get("blind"):
         return None
+    if handed.get("not_kept") or _not_kept_here(adapter):
+        return {"frame": None, "frame_at": handed["at"], "not_kept": True}
     try:
-        handed = (_read_store().get("frames") or {}).get(machine)
-        if not isinstance(handed, dict):
-            return None
-        path, taken = handed.get("path"), handed.get("at")
-        if not (isinstance(path, str) and isinstance(taken, str) and os.path.isfile(path)):
-            return None
-        age = _seconds_since(taken)
-        if age is None or age > LOOK_GOOD_FOR_SECONDS:
+        path, taken = handed.get("path"), handed["at"]
+        if not (isinstance(path, str) and os.path.isfile(path)):
             return None
         import shutil
 
@@ -1551,9 +1832,14 @@ LOOK_OCCUPIED = "occupied"     # a part is there that no record names; the start
 LOOK_MORE = "more_than_recorded"  # seen holding more than the parts on record, or eyes could not tell
 LOOK_NEEDED = "needed"         # a frame is ready; eyes have not judged it yet
 LOOK_BLIND = "blind"           # there is a camera, and it gave nothing usable
+LOOK_UNSURE = "cannot_tell"    # eyes judged the frame, and it does not show whether the plate is empty
+LOOK_CONFIRM = "confirm"       # the person said it is not clear, and is said to say now that it is
 #: The verdicts on which nobody's eyes vouch for the plate: the person is asked.
-LOOK_ASKS_THE_PERSON = (LOOK_BLIND, LOOK_MORE)
-LOOK_VERDICTS = (LOOK_NO_CAMERA, LOOK_CLEAR, LOOK_AS_RECORDED, LOOK_OCCUPIED, LOOK_MORE, LOOK_NEEDED, LOOK_BLIND)
+LOOK_ASKS_THE_PERSON = (LOOK_BLIND, LOOK_MORE, LOOK_UNSURE, LOOK_CONFIRM)
+LOOK_VERDICTS = (
+    LOOK_NO_CAMERA, LOOK_CLEAR, LOOK_AS_RECORDED, LOOK_OCCUPIED, LOOK_MORE, LOOK_NEEDED, LOOK_BLIND, LOOK_UNSURE,
+    LOOK_CONFIRM,
+)
 
 
 def unvouched(look: Any) -> bool:
@@ -1566,7 +1852,9 @@ def unvouched(look: Any) -> bool:
 
 @dataclass(frozen=True)
 class UnaskedStartLook:
-    """The plate, for a print about to start with no person asked.
+    """The plate, for a print about to start: with no person asked
+    (:func:`look_for_unasked_start`), or before one is
+    (:func:`look_before_asking`).
 
     ``beside`` names the parts on record when the plate holds some."""
 
@@ -1588,7 +1876,9 @@ class UnaskedStartLook:
                 "frame_at": self.frame_at, "judged_by": self.judged_by,
             }
             return {**seen, "beside": self.beside} if self.verdict == LOOK_AS_RECORDED else seen
-        return {"checked": False, "camera": self.camera, "why": self.why or self.verdict}
+        unseen = {"checked": False, "camera": self.camera, "why": self.why or self.verdict}
+        # The picture eyes could not tell from, and whose eyes.
+        return {**unseen, "frame": self.frame, "judged_by": self.judged_by} if self.verdict == LOOK_UNSURE else unseen
 
 
 def look_for_unasked_start(adapter: Any) -> UnaskedStartLook:
@@ -1618,9 +1908,11 @@ def look_for_unasked_start(adapter: Any) -> UnaskedStartLook:
     """
     try:
         camera = camera_of(adapter)
+        state = read(adapter)
+        if state.person_not_clear:
+            return _said_not_clear(state, camera)
         if camera is None:
             return UnaskedStartLook(LOOK_NO_CAMERA, why="this printer has no camera Kiln can use")
-        state = read(adapter)
         if state.occupied and not state.jobs:
             return UnaskedStartLook(LOOK_OCCUPIED, camera)
         beside = state.parts_named() if state.occupied else ""
@@ -1632,19 +1924,166 @@ def look_for_unasked_start(adapter: Any) -> UnaskedStartLook:
                     return UnaskedStartLook(LOOK_AS_RECORDED, camera, beside=beside, **judged)
                 why = f"the bed was seen with something on it besides {beside}, or it could not be told"
                 return UnaskedStartLook(LOOK_MORE, camera, why=why, beside=beside)
-        else:
-            fresh = state.fresh_look() or state.fresh_say_so()
-            if fresh is not None:
-                return UnaskedStartLook(LOOK_CLEAR, camera, **fresh)
-        found = look(adapter)
-        path = hand_over_frame(adapter, found)
-        if not found.available or not path:
-            why = (found.why or "it gave no picture").rstrip(". ")
-            return UnaskedStartLook(LOOK_BLIND, camera, why=why, beside=beside)
-        return UnaskedStartLook(LOOK_NEEDED, camera, frame=path, frame_at=_now_iso(), beside=beside)
+        elif (settled := _settled_clear(adapter, state, camera)) is not None:
+            return settled
+        return (
+            _could_not_tell(adapter, camera, beside) or _blind_just_now(adapter, camera, beside)
+            or _look_now(adapter, camera, beside)
+        )
     except Exception as exc:  # noqa: BLE001 -- a look that failed has seen nothing
         logger.debug("look for an unasked start failed", exc_info=True)
         return UnaskedStartLook(LOOK_BLIND, None, why=f"Kiln could not look ({_plain_words.said(exc)})")
+
+
+def _said_not_clear(state: PlateState, camera: str | None) -> UnaskedStartLook:
+    """The plate while a person's "not clear" stands: no picture is taken,
+    and the start gate refuses (:func:`not_clear_hold`).  With their word that
+    it is clear passed on since, they are asked."""
+    if state.waits_for_their_answer:
+        return ask_them_to_confirm(state, camera)
+    return UnaskedStartLook(LOOK_OCCUPIED, camera, why=state.not_clear_sentence().rstrip("."))
+
+
+def ask_them_to_confirm(state: PlateState, camera: str | None = None) -> UnaskedStartLook:
+    """The look of a start whose question is where the person takes back
+    their own "not clear": their yes to it is that word.  ``frame_at`` says
+    which "not clear", so a yes given before it never answers for it."""
+    since = ", and your assistant says you told it that it is now" if state.waits_for_their_answer else ""
+    return UnaskedStartLook(
+        LOOK_CONFIRM, camera, frame_at=state.clear_passed_on or state.person_not_clear,
+        why=f"you said at {state.not_clear_clock()} that it is not clear{since}",
+    )
+
+
+def _settled_clear(adapter: Any, state: PlateState, camera: str | None) -> UnaskedStartLook | None:
+    """The plate as clear on a person's word or a look, each just given;
+    ``None`` otherwise.  A later picture that could not tell stands over an
+    earlier look that could, and never over a person's word."""
+    fresh = state.fresh_say_so()
+    if fresh is None and _could_not_tell(adapter, camera or "", "") is None:
+        fresh = state.fresh_look()
+    return None if fresh is None else UnaskedStartLook(LOOK_CLEAR, camera, **fresh)
+
+
+def _could_not_tell(adapter: Any, camera: str, beside: str) -> UnaskedStartLook | None:
+    """The look eyes judged and could not tell from, while it stands."""
+    last = _last_look(adapter, within=LOOK_GOOD_FOR_SECONDS)
+    why = cannot_tell_why(last)
+    if not why:
+        return None
+    return UnaskedStartLook(
+        LOOK_UNSURE, camera, frame=last.get("path"), frame_at=last["at"], judged_by=last["cannot_tell"].get("by"),
+        why=f"your assistant looked at the bed and could not tell whether it is empty ({why})", beside=beside,
+    )
+
+
+def _blind_just_now(adapter: Any, camera: str, beside: str) -> UnaskedStartLook | None:
+    """The camera's failure to give a picture, while a start asked about
+    again goes by it instead of waiting for the camera once more."""
+    last = _last_look(adapter, within=BLIND_FOR_SECONDS)
+    if last is None or not last.get("blind"):
+        return None
+    return UnaskedStartLook(LOOK_BLIND, camera, why=str(last["blind"]), beside=beside)
+
+
+def _look_now(adapter: Any, camera: str, beside: str) -> UnaskedStartLook:
+    """A frame fetched now and handed over to be judged, or a blind camera
+    and why."""
+    found = look(adapter)
+    path = hand_over_frame(adapter, found)
+    if not found.available or not path:
+        why = (found.why or "it gave no picture").rstrip(". ")
+        return UnaskedStartLook(LOOK_BLIND, camera, why=why, beside=beside)
+    return UnaskedStartLook(LOOK_NEEDED, camera, frame=path, frame_at=found.taken_at or _now_iso(), beside=beside)
+
+
+def look_before_asking(adapter: Any, *, before_the_camera: Callable[[], None] | None = None) -> UnaskedStartLook:
+    """The plate, for a start a person is about to be asked about.
+    *before_the_camera* is called when the camera is about to be asked for a
+    picture, and not when no picture is needed.
+
+    What :func:`look_for_unasked_start` answers, with three differences.  A
+    person's own word that the plate is empty, given within
+    :data:`LOOK_GOOD_FOR_SECONDS`, settles it with no picture, camera or
+    not.  A plate recorded as holding something nobody named is looked at
+    too, unless eyes have just seen it or a person said it is not clear.
+    And a start asked about again within :data:`SAME_LOOK_FOR_SECONDS` uses
+    the picture already handed over, or the camera's failure to give one
+    (:data:`BLIND_FOR_SECONDS`), instead of asking the camera again.  Never
+    raises, never moves a head, never writes the plate record.
+    """
+    try:
+        camera = camera_of(adapter)
+        state = read(adapter)
+        if state.person_not_clear:
+            return _said_not_clear(state, camera)
+        beside = state.parts_named() if state.occupied else ""
+        if state.occupied:
+            judged = state.fresh_judgement()
+            if judged is not None:
+                if judged.pop("seen") == SEEN_AS_RECORDED:
+                    return UnaskedStartLook(LOOK_AS_RECORDED, camera, beside=beside, **judged)
+                if not state.jobs:
+                    return UnaskedStartLook(LOOK_OCCUPIED, camera)
+                why = f"the bed was seen with something on it besides {beside}"
+                return UnaskedStartLook(LOOK_MORE, camera, why=why, beside=beside)
+        elif (settled := _settled_clear(adapter, state, camera)) is not None:
+            return settled
+        if camera is None:
+            return UnaskedStartLook(LOOK_NO_CAMERA, why="Kiln has no camera to look at it with", beside=beside)
+        unsure = _could_not_tell(adapter, camera, beside)
+        if unsure is not None:
+            return unsure
+        last = _last_look(adapter, within=SAME_LOOK_FOR_SECONDS)
+        if last is not None and isinstance(last.get("path"), str) and os.path.isfile(last["path"]):
+            return UnaskedStartLook(LOOK_NEEDED, camera, frame=last["path"], frame_at=last["at"], beside=beside)
+        found = _blind_just_now(adapter, camera, beside)
+        if found is None:
+            if before_the_camera is not None:
+                before_the_camera()
+            found = _look_now(adapter, camera, beside)
+            if found.verdict == LOOK_BLIND and (machine := machine_id(adapter)):
+                _remember_frame(machine, {"path": None, "at": _now_iso(), "blind": found.why})
+        if found.verdict == LOOK_BLIND and knows_a_camera(adapter) is None:
+            # Printer software that can serve a camera says so with none
+            # plugged in: with none known, that is a printer with no camera.
+            return UnaskedStartLook(LOOK_NO_CAMERA, why="Kiln has no picture of it", beside=beside)
+        return found
+    except Exception as exc:  # noqa: BLE001 -- a look that failed has seen nothing
+        logger.debug("look before asking failed", exc_info=True)
+        return UnaskedStartLook(LOOK_BLIND, None, why=f"Kiln could not look ({_plain_words.said(exc)})")
+
+
+def bed_row(look: UnaskedStartLook | None, *, why_said: bool = False) -> str | None:
+    """The line a person reads about the bed before they say yes to a print,
+    or ``None`` when nothing is left for them to check.
+
+    Asked for only when no eyes could settle it: no camera, a camera that
+    gave nothing, or a picture that does not show it.  Also said, and not
+    asked, when the assistant passed on the person's own word.  *why_said*:
+    another line already says why."""
+    if look is None:
+        return None
+    if look.verdict == LOOK_CLEAR and look.judged_by == "person_via_assistant":
+        return "your assistant says you told it the bed is clear. Say no if you did not"
+    if not left_to_the_person(look):
+        return None
+    why = f"Kiln could not see it: {look.why}" if look.verdict == LOOK_BLIND else look.why
+    if look.verdict == LOOK_CONFIRM:
+        return f"{why[:1].upper()}{why[1:]}. Say yes only if it is empty"
+    said = [] if why_said or not why else [why]
+    if look.beside:
+        # Only a print planned beside that part starts while it is on record.
+        said.append(f"Kiln's record says {look.beside} is still on it")
+        said.append("Check that nothing else is before you say yes")
+    else:
+        said.append("Check that it is empty before you say yes")
+    return ". ".join(f"{line[:1].upper()}{line[1:]}" for line in said)
+
+
+def left_to_the_person(look: UnaskedStartLook | None) -> bool:
+    """Whether a start on *look* asks the person to check the bed themselves."""
+    return look is not None and (look.verdict == LOOK_NO_CAMERA or unvouched(look))
 
 
 def offer_look(adapter: Any, state: PlateState | None = None, *, say_so: str = SAY_SO) -> LookOffer:
@@ -1685,6 +2124,20 @@ def offer_look(adapter: Any, state: PlateState | None = None, *, say_so: str = S
                 " -- a finished part is rarely left on a plate that long, so it has most likely been taken off. "
                 if likely_gone else ". "
             )
+        if state.person_not_clear:
+            return LookOffer(
+                sentence=only_the_person_can(adapter) or f"{THEY_SAY_SO}.",
+                look=PlateLook(False, camera_of(adapter), why="the person said the bed is not clear"),
+                recorded_ago=ago, likely_gone=False,
+            )
+        if why := cannot_tell_why(_last_look(adapter, within=LOOK_GOOD_FOR_SECONDS)):
+            return LookOffer(
+                sentence=(
+                    f"{age}The picture could not settle it ({why}). Ask the person whether the bed is empty, and say "
+                    f"what you could not see: {say_so}."
+                ),
+                look=PlateLook(False, camera_of(adapter), why=why), recorded_ago=ago, likely_gone=likely_gone,
+            )
         found = look(adapter)
         path = hand_over_frame(adapter, found)
         if found.camera is None:
@@ -1701,7 +2154,8 @@ def offer_look(adapter: Any, state: PlateState | None = None, *, say_so: str = S
                 sentence = (
                     f"{age}Here is the plate now, through {whose}: {path} (or call look_at_plate to see it). "
                     'Look at the picture, then call look_at_plate with seen="clear" if the plate is empty, or '
-                    'seen="occupied" if anything is on it or you cannot tell -- and ask again. '
+                    'seen="occupied" if anything is on it, or seen="cannot_tell" if the picture does not show it -- '
+                    'and ask again. '
                     f"(Standing at the machine? Say so yourself: {say_so}.)"
                 )
             else:
@@ -1864,7 +2318,8 @@ def recoveries_dropped_sentence(names: list[str], state: PlateState) -> str:
 
 
 def mark_unknown(adapter: Any, why: str) -> None:
-    """Forget what was known; the next motion asks again."""
+    """Forget what was known; the next motion asks again.  A person's "not
+    clear" is not forgotten this way (:func:`_write_state`)."""
     _write_state(adapter, status="unknown", source="reset", job=None, note=why)
 
 

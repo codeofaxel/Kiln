@@ -784,6 +784,9 @@ class TestTheToolsSayIt:
         mark_occupied(a, PART)
         job = world.queue.submit("bracket.gcode", printer_name="A")
         world.sched.tick()
+        from kiln import plate_state
+
+        plate_state.hand_over_frame(a, plate_state.PlateLook(True, "printer", image_b64="aGk=", media_type="image/png"))
         out = self._tools(monkeypatch, server, a)["look_at_plate"](seen="clear")
         assert out["success"] is True, out
         assert out["next_up"]["job_id"] == job

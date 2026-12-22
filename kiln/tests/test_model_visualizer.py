@@ -128,11 +128,20 @@ def test_visualize_file_not_found():
 
 
 def test_visualize_unsupported_format(tmp_path: Path):
-    gcode = tmp_path / "test.gcode"
-    gcode.write_text("G28\n")
-    result = visualize_model(str(gcode))
+    other = tmp_path / "test.txt"
+    other.write_text("G28\n")
+    result = visualize_model(str(other))
     assert result["success"] is False
     assert result["code"] == "UNSUPPORTED_FORMAT"
+
+
+def test_a_gcode_file_nothing_can_draw_says_so(tmp_path: Path):
+    gcode = tmp_path / "test.gcode"
+    gcode.write_text("G28\n")
+    result = visualize_model(str(gcode), share_link=False)
+    assert result["success"] is False
+    assert result["code"] == "NOT_DRAWN"
+    assert result["error"].startswith("Kiln couldn't draw test.gcode here")
 
 
 def test_visualize_invalid_angles(tmp_stl: Path):
@@ -441,35 +450,35 @@ def bambu_3mf(tmp_path: Path) -> Path:
     return _make_bambu_wrapped_3mf(tmp_path / "coaster_bedcentered.3mf")
 
 
-class TestBambuWrapped3MFDetection:
-    def test_recognizes_bambu_wrapper(self, bambu_3mf: Path):
-        from kiln.model_visualizer import _is_bambu_wrapped_3mf
-        assert _is_bambu_wrapped_3mf(str(bambu_3mf)) is True
+class TestThePrintFileRule:
+    """Whether an archive's model is the print is read in the file, by the
+    one rule the stage and the link door use (``drawn_from_lines``)."""
 
-    def test_plain_3mf_not_flagged(self, tmp_path: Path):
-        """A 3MF without plate_1.gcode is not a Bambu wrapper."""
+    def test_a_placeholder_model_is_not_the_print(self, tmp_path: Path):
+        from kiln.stage_link import drawn_from_lines
+
+        path = tmp_path / "wrapped.gcode.3mf"
         import zipfile as _zipfile
-        from kiln.model_visualizer import _is_bambu_wrapped_3mf
+        with _zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("3D/3dmodel.model", "<model><resources></resources></model>")
+            zf.writestr("Metadata/plate_1.gcode", "G28\n")
+        assert drawn_from_lines(str(path)) is True
+
+    def test_a_plain_3mf_is_its_model(self, tmp_path: Path):
+        """A 3MF without plate_1.gcode is not a print file."""
+        import zipfile as _zipfile
+
+        from kiln.stage_link import drawn_from_lines
         path = tmp_path / "geom.3mf"
         with _zipfile.ZipFile(path, "w") as zf:
             zf.writestr("3D/3dmodel.model", b"<model>" + b"X" * 10000 + b"</model>")
-        assert _is_bambu_wrapped_3mf(str(path)) is False
+        assert drawn_from_lines(str(path)) is False
 
-    def test_real_mesh_wrapper_not_flagged(self, tmp_path: Path):
-        """An archive with a real-sized 3dmodel.model is not a wrapper
-        even if it happens to contain a plate_1.gcode for some reason."""
-        from kiln.model_visualizer import _is_bambu_wrapped_3mf
-        path = _make_bambu_wrapped_3mf(
-            tmp_path / "mesh.3mf",
-            placeholder_model_size=500_000,
-        )
-        assert _is_bambu_wrapped_3mf(str(path)) is False
-
-    def test_corrupt_archive_not_flagged(self, tmp_path: Path):
-        from kiln.model_visualizer import _is_bambu_wrapped_3mf
+    def test_corrupt_archive_is_not_read_as_a_print(self, tmp_path: Path):
+        from kiln.stage_link import drawn_from_lines
         path = tmp_path / "corrupt.3mf"
         path.write_bytes(b"not a zip")
-        assert _is_bambu_wrapped_3mf(str(path)) is False
+        assert drawn_from_lines(str(path)) is False
 
 
 class TestBambuThumbnailExtraction:

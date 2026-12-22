@@ -11,8 +11,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kiln.bambu_trays import TRAYS_PER_UNIT as _TRAYS_PER_UNIT
+from kiln.bambu_trays import reading_slots as _reading_slots
 from kiln.bambu_trays import tray_id as _bambu_tray_id
-from kiln.bambu_trays import tray_name as _bambu_tray_name
 from kiln.color_distance import delta_e_76, hex_to_lab, normalize_hex
 from kiln.gcode import slicer_filament_types
 from kiln.gcode_metadata import read_member_text, sliced_gcode_member
@@ -258,10 +258,14 @@ class Tray:
     remain: int | None = None
     unit: int = 0
     name: str | None = None
+    #: The id a start names the tray by, where the reading gave one.
+    start_id: int | None = None
 
     @property
     def tray_id(self) -> int:
         """The printer's id for this tray (see :func:`kiln.bambu_trays.tray_id`)."""
+        if self.start_id is not None:
+            return self.start_id
         return _bambu_tray_id(self.unit, self.slot)
 
     @property
@@ -281,38 +285,26 @@ def loaded_trays(ams_info: dict[str, Any] | None) -> list[Tray]:
     out: list[Tray] = []
     if not isinstance(ams_info, dict):
         return out
-    for position, unit in enumerate(ams_info.get("units", []) or []):
-        if not isinstance(unit, dict):
+    # A slot a start cannot name (a unit of unknown kind) is not a tray to plan with.
+    for found in _reading_slots(ams_info):
+        tray = found.tray
+        material = str(tray.get("tray_type", "") or "").strip()
+        if not material or found.tray_id is None:
             continue
+        hex6 = normalize_hex(tray.get("tray_color"))
+        if hex6 == _UNREAD_SENTINEL:
+            hex6 = None
+        remain: int | None
         try:
-            unit_id = int(unit.get("unit_id", position))
+            remain = int(tray.get("remain")) if tray.get("remaining_known", True) else None
         except (TypeError, ValueError):
-            unit_id = position
-        for tray in unit.get("trays", []) or []:
-            if not isinstance(tray, dict):
-                continue
-            material = str(tray.get("tray_type", "") or "").strip()
-            if not material:
-                continue
-            try:
-                slot = int(tray.get("slot", -1))
-            except (TypeError, ValueError):
-                continue
-            if slot < 0:
-                continue
-            hex6 = normalize_hex(tray.get("tray_color"))
-            if hex6 == _UNREAD_SENTINEL:
-                hex6 = None
-            remain: int | None
-            try:
-                remain = int(tray.get("remain")) if tray.get("remaining_known", True) else None
-            except (TypeError, ValueError):
-                remain = None
-            try:
-                name = _bambu_tray_name(unit_id, slot)
-            except ValueError:
-                continue
-            out.append(Tray(slot=slot, material=material.upper(), hex6=hex6, remain=remain, unit=unit_id, name=name))
+            remain = None
+        out.append(
+            Tray(
+                slot=found.slot, material=material.upper(), hex6=hex6, remain=remain, unit=found.unit,
+                name=found.name, start_id=found.tray_id if found.kind is not None else None,
+            )
+        )
     out.sort(key=lambda t: (t.unit, t.slot))
     return out
 
@@ -322,17 +314,7 @@ def empty_slots(ams_info: dict[str, Any] | None) -> list[str]:
     out: list[str] = []
     if not isinstance(ams_info, dict):
         return out
-    for position, unit in enumerate(ams_info.get("units", []) or []):
-        if not isinstance(unit, dict):
-            continue
-        for tray in unit.get("trays", []) or []:
-            if not isinstance(tray, dict) or str(tray.get("tray_type", "") or "").strip():
-                continue
-            try:
-                out.append(_bambu_tray_name(int(unit.get("unit_id", position)), int(tray.get("slot", -1))))
-            except (TypeError, ValueError):
-                continue
-    return out
+    return [found.name for found in _reading_slots(ams_info) if not found.loaded]
 
 
 # ---------------------------------------------------------------------------
@@ -532,6 +514,65 @@ def plan_ams_mapping(
     if not plan.unmatched:
         plan.mapping = mapping
     return plan
+
+
+@dataclass(frozen=True)
+class Feed:
+    """Which loaded tray each filament of a start prints from."""
+
+    #: One per filament, in the file's order; ``None`` for one whose tray
+    #: cannot be told.
+    trays: list[Tray | None] = field(default_factory=list)
+    #: The filaments no loaded tray holds.
+    unheld: list[int] = field(default_factory=list)
+    #: Whether a color is part of what *unheld* lacks.  A color a slicer
+    #: wrote into a file of one filament is nobody's choice, so a loaded
+    #: spool of the right plastic is never short of it.
+    by_color: bool = False
+
+
+def trays_that_feed(
+    wanted: Sequence[Filament],
+    trays: Sequence[Tray],
+    *,
+    mapping: Sequence[int] | None = None,
+    material: str | None = None,
+    held_to_color: bool = False,
+) -> Feed:
+    """The loaded tray each of *wanted* prints from.
+
+    With *mapping* (tray ids in filament order) each filament's tray is the
+    one it names.  Without, it is the start's own choice: the tray each
+    filament's color and plastic matches, and for one filament whose color
+    matches none and was not chosen by anyone (*held_to_color*), the loaded
+    spool of *material*, else the first one loaded.  A tray that cannot be
+    told is ``None``, never a guess."""
+    if not wanted:
+        return Feed()
+    unknown: list[Tray | None] = [None] * len(wanted)
+    if not trays:
+        return Feed(unknown)
+    by_id = {t.tray_id: t for t in trays}
+    no_such_plastic = [
+        i for i, f in enumerate(wanted)
+        if f.material and all(same_plastic(f.material, t.material) is False for t in trays)
+    ]
+    if mapping is not None:
+        fed = [by_id.get(v) for v in mapping[: len(wanted)]] if len(mapping) >= len(wanted) else unknown
+        return Feed(fed, no_such_plastic)
+    if any(f.hex6 for f in wanted):
+        plan = plan_ams_mapping(list(wanted), list(trays))
+        if plan.ok or held_to_color or len(wanted) >= 2:
+            fed = [by_id.get(m["slot"]) if m.get("slot") is not None else None for m in plan.matches]
+            return Feed(fed, list(plan.unmatched), by_color=True)
+    if len(wanted) >= 2:
+        return Feed(unknown, no_such_plastic)
+    if material:
+        of_it = [t for t in trays if same_plastic(material, t.material)]
+        if not of_it:
+            return Feed(unknown, [0])
+        return Feed([max(of_it, key=lambda t: -1 if t.remain is None else t.remain)])
+    return Feed([trays[0]], no_such_plastic)
 
 
 # ---------------------------------------------------------------------------

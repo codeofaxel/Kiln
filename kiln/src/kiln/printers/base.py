@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import enum
+import functools
 import logging
 import math
 import os
@@ -103,6 +104,12 @@ class PrinterError(Exception):
     (:func:`kiln.failure_kind.named_code`); neither belongs in the message.
     """
 
+    #: True on an error for a command that never left this computer.
+    nothing_sent: bool = False
+    #: The HTTP status the printer's web server answered this very request
+    #: with (:func:`answered_with`); ``None`` when no answer to it is known.
+    http_status: int | None = None
+
     def __init__(
         self, message: str, *, cause: Exception | None = None, detail: str = "", code: str | None = None
     ) -> None:
@@ -110,6 +117,34 @@ class PrinterError(Exception):
         self.cause = cause
         self.detail = detail
         self.code = code
+
+
+def never_sent(error: PrinterError) -> PrinterError:
+    """*error*, marked as one for a command that never left this computer."""
+    error.nothing_sent = True
+    return error
+
+
+def answered_with(error: PrinterError, response: Any) -> PrinterError:
+    """*error*, carrying the status *response* answered its request with
+    (``http_status``, which :func:`kiln.known_stop.sent_nothing` reads).  A
+    request that was sent on to another address carries none: that status is
+    the other address's."""
+    sent_on = getattr(response, "history", None)
+    if not (isinstance(sent_on, (list, tuple)) and sent_on):
+        error.http_status = response.status_code
+    return error
+
+
+@contextlib.contextmanager
+def nothing_sent_yet():
+    """Mark any :class:`PrinterError` raised inside as one for a command that
+    never left this computer (:func:`never_sent`)."""
+    try:
+        yield
+    except PrinterError as exc:
+        never_sent(exc)
+        raise
 
 
 #: The request methods that only read.  Any other request may make the printer act.
@@ -665,6 +700,11 @@ TEMPERATURE_FIELDS: tuple[str, ...] = (
     "chamber_temp_target",
 )
 
+#: Kept with the temperatures above and blanked with them, never shown: the
+#: printer's own overall nozzle figure where the tool in use is read apart
+#: from it, for the watches that judged that figure.
+_REPORTED_NOZZLE_FIELDS: tuple[str, ...] = ("reported_nozzle_temp_actual", "reported_nozzle_temp_target")
+
 
 @dataclass(frozen=True)
 class ActiveSlotReading:
@@ -817,6 +857,19 @@ class NozzleClumpingDetection:
         return self.enabled is not None
 
 
+def file_list_note(adapter: Any) -> str | None:
+    """The note *adapter* gives about its file list (:meth:`PrinterAdapter.file_list_note`), or ``None``; never raises."""
+    read = getattr(adapter, "file_list_note", None)
+    if not callable(read):
+        return None
+    try:
+        note = read()
+    except Exception:  # noqa: BLE001 -- a note beside the list never breaks the list
+        logger.debug("file list note unavailable", exc_info=True)
+        return None
+    return note.strip() if isinstance(note, str) and note.strip() else None
+
+
 def active_tool_of(state: Any) -> int | None:
     """The tool a reading's tool temperatures belong to, counted from 0, or ``None`` when it does not say."""
     number = getattr(state, "active_tool", None)
@@ -864,6 +917,16 @@ class PrinterState:
     # Filament being loaded or unloaded beside an idle job state; the job
     # state itself is unchanged.  See :class:`FilamentActivity`.
     filament_activity: FilamentActivity | None = None
+    # The step the printer itself states it is on, as its own number, with the
+    # plan of steps it sent for the job when it sent one: ``{"number", "plan"}``.
+    reported_stage: dict[str, Any] | None = None
+    # What a person needs told about the tool temperatures above, when they
+    # are not plainly the nozzle in use.
+    tool_temp_note: str | None = None
+    # The printer's overall nozzle figure, kept only where the tool in use is
+    # read from its own record instead; never in :meth:`to_dict`.
+    reported_nozzle_temp_actual: float | None = None
+    reported_nozzle_temp_target: float | None = None
 
     def __post_init__(self) -> None:
         """Promote an expired reading to ``STALE``, whoever built it."""
@@ -919,7 +982,7 @@ class PrinterState:
 
         if not (self.state is PrinterStatus.STALE or not self.connected):
             return
-        for name in TEMPERATURE_FIELDS:
+        for name in (*TEMPERATURE_FIELDS, *_REPORTED_NOZZLE_FIELDS, "tool_temp_note"):
             setattr(self, name, None)
         if self.connected and self.temperature_note is None:
             self.temperature_note = describe_unknown_temperatures(
@@ -983,11 +1046,13 @@ class PrinterState:
             "state_stale_after_seconds", "cause", "remedy",
             "temperature_note", "fault_note", "fault_remedy", "faults",
             "chamber_sensor", "chamber_note", "active_tool",
-            "filament_activity",
+            "filament_activity", "reported_stage", "tool_temp_note",
         )
         for key in _EXTENDED:
             if data.get(key) is None:
                 data.pop(key, None)
+        for key in _REPORTED_NOZZLE_FIELDS:
+            data.pop(key, None)
         return data
 
     def is_stale(self, max_age: float | None = None) -> bool:
@@ -1439,6 +1504,9 @@ class PrintResult:
     message: str
     job_id: str | None = None
     refused_before_send: bool = False
+    #: The start command was never sent: a step the printer takes first (its
+    #: card opening the file) did not succeed.
+    start_withheld: bool = False
     #: How a started print is kept (:mod:`kiln.print_keeping`): ``kept``,
     #: ``local`` or ``none``; ``None`` on anything but a start.
     print_kept: str | None = None
@@ -1452,6 +1520,7 @@ class PrintResult:
         out = asdict(self)
         if not self.refused_before_send:
             out.pop("refused_before_send", None)
+        out.pop("start_withheld", None)
         for key in ("print_kept", "print_kept_said", "verdict"):
             if out.get(key) is None:
                 out.pop(key, None)
@@ -2186,13 +2255,17 @@ _CHECK_IT_IS_ON = "Check it's on and on the same network as this computer."
 _SNAPSHOT_ADDRESS = "Check the address you gave Kiln is the camera's snapshot address, not its web page."
 
 
+#: How long a camera stream is given to hand over its first whole frame.
+STREAM_FIRST_FRAME_WAIT = 15.0
+
+
 def capture_rtsp_frame(
     stream_url: str,
     *,
     ffmpeg: str,
     who: str = "the camera",
     then: str = _CHECK_IT_IS_ON,
-    timeout: float = 5.0,
+    timeout: float = STREAM_FIRST_FRAME_WAIT,
 ) -> bytes:
     """One JPEG frame cut from a camera stream by the program at *ffmpeg*.
 
@@ -2541,6 +2614,56 @@ def reheat_before_resume(adapter: Any) -> tuple[PrintResult | None, bool]:
     return reheat(adapter)
 
 
+def _says_whether_it_sent(start: Any) -> Any:
+    """Every end of the start step says what became of it
+    (:func:`kiln.print_signoff.note_start_step_ended`), so a start known to
+    have sent the printer nothing leaves the person's yes good."""
+
+    @functools.wraps(start)
+    def _start_print(self: PrinterAdapter, file_name: str, **kwargs: Any) -> PrintResult:
+        from kiln.print_signoff import note_start_step_ended
+
+        try:
+            result = start(self, file_name, **kwargs)
+        except Exception:
+            # What the start command itself raised is judged where it is sent
+            # (:func:`_tell_the_printer`); anything raised after it is not
+            # about it.
+            note_start_step_ended(nothing_left=False, unanswered=True)
+            raise
+        note_start_step_ended(
+            nothing_left=getattr(result, "success", None) is False
+            and (getattr(result, "refused_before_send", False) is True or getattr(result, "start_withheld", False) is True),
+        )
+        return result
+
+    return _start_print
+
+
+def _tell_the_printer(adapter: PrinterAdapter, file_name: str, kwargs: dict[str, Any]) -> PrintResult:
+    """Send the start command.  One that raised and is known to have started
+    nothing (:func:`_start_never_left`) gives back the yes it used."""
+    from kiln.print_signoff import note_start_step_ended
+
+    try:
+        return adapter._start_print_impl(file_name, **kwargs)
+    except Exception as exc:
+        if _start_never_left(exc):
+            note_start_step_ended(nothing_left=True)
+        raise
+
+
+def _start_never_left(exc: BaseException) -> bool:
+    """Whether a start command that raised *exc* is known to have started
+    nothing: the adapter says the command was not sent (``nothing_sent``), or
+    :func:`kiln.known_stop.sent_nothing` does.  Read from what the request
+    recorded, never from the words of an answer.  Anything else, a lost reply
+    or a server's own fault included, is not known."""
+    from kiln.known_stop import sent_nothing
+
+    return getattr(exc, "nothing_sent", False) is True or sent_nothing(exc)
+
+
 class PrinterAdapter(ABC):
     """Abstract base for all printer backend adapters."""
 
@@ -2865,6 +2988,15 @@ class PrinterAdapter(ABC):
     def list_files(self) -> list[PrinterFile]:
         """Return a list of files available on the printer / print server."""
 
+    def file_list_note(self) -> str | None:
+        """What a reader of :meth:`list_files` must be told about files the list may leave out.
+
+        ``None`` when the list is everything the printer holds.  A sentence
+        means an empty list is not "no files", and a name missing from the
+        list is not "not on the printer".  Read after :meth:`list_files`.
+        """
+        return None
+
     # -- file management ------------------------------------------------
 
     @abstractmethod
@@ -2873,6 +3005,7 @@ class PrinterAdapter(ABC):
 
     # -- print control --------------------------------------------------
 
+    @_says_whether_it_sent
     def start_print(self, file_name: str, **kwargs: Any) -> PrintResult:
         """Begin printing a file that already exists on the printer.
 
@@ -2983,9 +3116,16 @@ class PrinterAdapter(ABC):
 
             out_of_service = None
             if signoff_required(self):
+                from kiln.plate_state import START_NOT_YET_CODE, not_clear_hold
+
+                held_plate = not_clear_hold(
+                    self, resume=verified_resume(file_name, kwargs, adapter=self), file_name=file_name,
+                )
                 local_copy = kept[0] if kept else _resolve_local_job(file_name, kwargs)
                 out_of_service = (
-                    unattended_refusal(self, file_name, person_asked)
+                    # The person's own "the bed is not clear", for every start.
+                    ({"reason": held_plate.not_clear_sentence(), "code": START_NOT_YET_CODE} if held_plate else None)
+                    or unattended_refusal(self, file_name, person_asked)
                     or loaded_plastic.unattended_refusal(self, file_name, local_copy, person_asked)
                     or nozzle_size_check.recorded_size_refusal(self, file_name, local_copy, person_asked)
                     or filament_change.unattended_refusal(
@@ -3026,13 +3166,17 @@ class PrinterAdapter(ABC):
                 impl_kwargs = with_judged_plate(file_name, kwargs, kept)
             except Exception:  # noqa: BLE001 — the plate is help for routing, never a reason to refuse
                 impl_kwargs = kwargs
-            # From here the printer is told to start: a person's yes for this
-            # print is used, whatever the printer answers.  A mark that cannot
-            # be made is a start that is not made.
-            from kiln.print_signoff import note_start_sent
+            # From here the printer is told to start: the person's yes for
+            # this print is used, once.  A yes that has already started one
+            # starts no other.
+            from kiln.print_signoff import begin_send
 
-            note_start_sent()
-            result = self._start_print_impl(file_name, **impl_kwargs)
+            used = begin_send()
+            if used is not None:
+                return CodedPrintResult(
+                    success=False, message=used["reason"], refused_before_send=True, code=used["code"],
+                )
+            result = _tell_the_printer(self, file_name, impl_kwargs)
         finally:
             _discard_copies(kept)
         if getattr(result, "success", False):
@@ -4032,6 +4176,15 @@ class PrinterAdapter(ABC):
             mark_clear(self, "human")
         except Exception:  # noqa: BLE001 -- the record never blocks the motion
             logger.debug("plate_clear could not be recorded", exc_info=True)
+        self._refuse_over_the_persons_no(options)
+
+    def _refuse_over_the_persons_no(self, options: dict[str, Any]) -> None:
+        """Refuse a motion let across the plate by ``plate_clear`` while a person's own "it is not clear" stands."""
+        from kiln.plate_state import only_the_person_can
+
+        if options.get("plate_clear") is True and not options.get("plan_only") and (why := only_the_person_can(self)):
+            self._count_motion_refusal("PLATE_CLEAR_REQUIRED", "person_said_not_clear")
+            raise PlateClearRequired(f"Nothing was sent. {why}")
 
     def _plate_gate(
         self,
@@ -4049,6 +4202,7 @@ class PrinterAdapter(ABC):
         """Refuse a motion the plate record says would meet a part."""
         from kiln.plate_state import raise_clearance_mm
 
+        self._refuse_over_the_persons_no(options)
         if options.get("plate_clear") is True:
             return None
         if clearance_mm is None:
@@ -5648,7 +5802,7 @@ def _note_resume_upload(
         for name in names:
             note_upload(adapter, name, digest=digest if name == saved_as else None, sent=sent)
             # What every name holds now: the bytes sent, or unknown.
-            note_sent(adapter, name, sent if ok and name == saved_as else None)
+            note_sent(adapter, name, sent if ok and name == saved_as else None, path=sent_path)
     except Exception:  # noqa: BLE001 -- bookkeeping never blocks an upload
         logger.debug("resume record: upload not noted", exc_info=True)
 

@@ -38,6 +38,7 @@ from kiln.printers.base import (
     PrintHistory,
     PrintResult,
     UploadResult,
+    answered_with,
     head_of,
     may_send_again,
     not_sent_again,
@@ -588,9 +589,7 @@ class OctoPrintAdapter(PrinterAdapter):
                                 else f"OctoPrint refused it: {octoprint_said}")
                     else:
                         said = "OctoPrint didn't complete the request. Check `printer_status`, then try again."
-                    answered = PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}")
-                    answered.http_status = sc  # type: ignore[attr-defined] -- the status this request was answered with
-                    raise answered
+                    raise answered_with(PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}"), response)
 
                 # Retryable HTTP status -- fall through to backoff.
                 last_exc = PrinterError(

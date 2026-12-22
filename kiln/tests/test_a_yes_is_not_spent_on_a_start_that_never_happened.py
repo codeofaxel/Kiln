@@ -5,8 +5,8 @@ real start step (the slicer and the printer are stood in):
 
 * a part Kiln only moves onto the bed is the part the person was shown, so
   their yes and its preview start it with no second question;
-* a start refused before the printer is told to start leaves a typed code
-  good for the next start of that same print on that same printer.
+* a start refused before the printer is told to start leaves the person's
+  yes good for the next start of that same print on that same printer.
 """
 
 from __future__ import annotations
@@ -152,127 +152,127 @@ def test_a_copy_moved_onto_the_bed_keeps_the_color_and_the_source_of_the_part(tm
     assert arrival.read(moved).by == "Printables"
 
 
-class TestAYesIsHandedBackOnlyWhenNothingWasStarted:
-    """The yes comes back only from a call known to have started nothing.
+class TestAYesIsKeptOnlyWhenNothingWasStarted:
+    """The yes is kept only from a call known to have started nothing.
     Anything else keeps it used, so one yes never starts two prints."""
 
     @pytest.fixture(autouse=True)
     def _clean(self, monkeypatch):
-        from kiln import print_signoff, screen_code
+        from kiln import kept_yes, print_signoff, screen_code
+        from kiln.print_consent import reset_consent, set_consent
 
-        monkeypatch.setenv("KILN_SCREEN_CODE", "1")
-        monkeypatch.setattr(screen_code, "_show_hook", lambda issued: True)
-        monkeypatch.setattr(screen_code, "screen_available", lambda: True)
-        monkeypatch.setattr(screen_code, "MIN_READ_S", 0.0)
         monkeypatch.setattr(server, "_audit", lambda *a, **k: None)
         screen_code._reset_for_tests()
         print_signoff._reset_for_tests()
+        # The yes each test sets lives as long as the test: the next test
+        # starts with none, as a call does.
+        held = set_consent(None)
+        held_yes = server._this_calls_yes.set(None)
         yield
+        server._this_calls_yes.reset(held_yes)
+        reset_consent(held)
         screen_code._reset_for_tests()
         print_signoff._reset_for_tests()
+        kept_yes._reset_for_tests()
 
-    def _a_typed_yes(self):
-        """A code shown, typed, and taken by the call now being served."""
-        from kiln import screen_code
+    def _a_yes(self, source: str = "user_code"):
+        """A person's yes to tag.stl on the workshop printer, held by the
+        call now being served."""
+        from kiln import print_signoff
+        from kiln.print_consent import PrintConsent, set_consent
 
-        screen_code.issue(tool="slice_and_print", file_name="tag.stl", file_sha256="", printer_name="workshop")
-        code = next(iter(screen_code._live.values())).code
-        assert screen_code.answer(code)["outcome"] == screen_code.ANSWERED
-        answered = screen_code.take_answer("tag.stl", "workshop")
-        assert answered is not None
-        server._code_yes_taken.set(answered)
-        return answered
+        set_consent(PrintConsent(
+            tool="slice_and_print", file_name="tag.stl", printer_name="workshop", source=source,
+            approval_id=print_signoff.new_approval_id(),
+        ))
+        server._note_this_calls_yes("tag.stl", "workshop", {"kind": "slice"})
 
-    def _ended(self, tool: str, result, *, returned: bool = True, marks=()) -> bool:
+    def _ended(self, tool: str, result, *, returned: bool = True, stopped: bool = False, marks=()) -> bool:
         """End a call of *tool* that made *marks* on the way, and say
-        whether the yes is waiting again."""
-        from kiln import print_signoff, screen_code
+        whether the yes is kept for the next start."""
+        from kiln import kept_yes, print_signoff
 
         watching = print_signoff.watch_for_a_start()
-        self._a_typed_yes()
+        self._a_yes()
         for mark in marks:
             mark()
-        server._keep_an_unused_code_yes(tool, result, returned=returned)
-        print_signoff.stop_watching(watching)
-        return bool(screen_code.status()["answered_waiting"])
+        unused = server._settle_this_calls_yes(tool, result, returned=returned, stopped=stopped)
+        print_signoff.stop_watching(watching, unused=unused)
+        return bool(kept_yes.waiting())
 
     REFUSED = {"success": False, "error": "not ready"}
 
-    def test_a_refusal_before_the_start_step_hands_it_back(self):
-        assert self._ended("slice_and_print", self.REFUSED) is True
+    @pytest.mark.parametrize(
+        "tool", sorted((set(server._CONSENT_FILE_ARG) | set(server._CONSENT_BUILT_PLATE)) - server._RUN_TOOLS),
+    )
+    def test_a_refusal_before_the_start_step_keeps_it_at_every_door(self, tool):
+        assert self._ended(tool, self.REFUSED) is True
 
-    def test_a_start_step_that_refused_before_sending_hands_it_back(self):
+    def test_a_start_step_that_refused_before_sending_keeps_it(self):
         from kiln import print_signoff
 
-        marks = (print_signoff.note_start_step_entered, print_signoff.note_refused_before_send)
+        marks = (print_signoff.note_start_step_entered, lambda: print_signoff.note_start_step_ended(nothing_left=False))
         assert self._ended("start_print", self.REFUSED, marks=marks) is True
 
     def test_a_start_that_was_sent_keeps_it_used(self):
         from kiln import print_signoff
 
-        marks = (print_signoff.note_start_step_entered, print_signoff.note_start_sent)
+        marks = (print_signoff.note_start_step_entered, print_signoff.begin_send)
         assert self._ended("slice_and_print", self.REFUSED, marks=marks) is False
+
+    def test_a_start_that_was_sent_and_never_left_keeps_it(self):
+        from kiln import print_signoff
+
+        marks = (
+            print_signoff.note_start_step_entered, print_signoff.begin_send,
+            lambda: print_signoff.note_start_step_ended(nothing_left=True),
+        )
+        assert self._ended("slice_and_print", self.REFUSED, marks=marks) is True
 
     def test_a_start_step_that_ended_some_other_way_keeps_it_used(self):
         from kiln import print_signoff
 
         assert self._ended("slice_and_print", self.REFUSED, marks=(print_signoff.note_start_step_entered,)) is False
 
-    def test_a_yes_written_down_for_a_later_start_keeps_it_used(self):
+    def test_a_print_left_in_the_queue_keeps_it_used(self):
         from kiln import print_signoff
 
-        def _queued():
+        assert self._ended("submit_job", self.REFUSED, marks=(print_signoff.note_left_for_later,)) is False
+
+    def test_a_yes_written_down_with_no_name_of_its_own_keeps_it_used(self):
+        from kiln import print_signoff
+
+        def _stored():
             print_signoff.record_for(print_signoff.grant("submit_job", "tag.stl", "workshop", source="user_code"))
 
-        assert self._ended("slice_and_print", self.REFUSED, marks=(_queued,)) is False
+        assert self._ended("slice_and_print", self.REFUSED, marks=(_stored,)) is False
 
-    @pytest.mark.parametrize("tool", ["submit_job", "plan_multi_copy_split", "fleet_submit_job", "retry_print_with_fix"])
-    def test_a_tool_that_may_start_later_or_elsewhere_keeps_it_used(self, tool):
-        assert self._ended(tool, self.REFUSED) is False
+    def test_a_call_that_raised_before_the_start_step_keeps_it(self):
+        assert self._ended("slice_and_print", None, returned=False) is True
 
-    def test_a_call_that_raised_keeps_it_used(self):
-        assert self._ended("slice_and_print", None, returned=False) is False
+    def test_a_call_cut_off_keeps_it_used(self):
+        """Work a cut-off call began may still be going on."""
+        assert self._ended("slice_and_print", None, returned=False, stopped=True) is False
 
     @pytest.mark.parametrize("result", [{"success": True}, {"status": "queued"}, "done", None, []])
     def test_an_answer_that_is_not_a_refusal_keeps_it_used(self, result):
         assert self._ended("slice_and_print", result) is False
 
     def test_a_call_nobody_is_watching_keeps_it_used(self):
-        from kiln import screen_code
+        from kiln import kept_yes
 
-        self._a_typed_yes()
-        server._keep_an_unused_code_yes("slice_and_print", self.REFUSED, returned=True)
-        assert screen_code.status()["answered_waiting"] == []
+        self._a_yes()
+        server._settle_this_calls_yes("slice_and_print", self.REFUSED, returned=True)
+        assert kept_yes.waiting() == []
 
-    def test_one_answer_is_handed_back_once(self):
-        from kiln import screen_code
+    def test_a_yes_for_a_run_of_several_printers_is_not_kept(self):
+        """It starts a print on each of them: it is not one print's yes."""
+        from kiln import kept_yes
+        from kiln.print_consent import PrintConsent, set_consent
 
-        answered = self._a_typed_yes()
-        assert screen_code.give_back(answered) is True
-        assert screen_code.take_answer("tag.stl", "workshop") is answered
-        assert screen_code.give_back(answered) is False
-        assert screen_code.status()["answered_waiting"] == []
-
-    def test_only_tools_that_start_inside_the_call_are_on_the_list(self):
-        """Each tool on the list has no way to a queue or a pipeline: its
-        own body names neither.  A tool that grows one comes off the list."""
-        import ast
-        import inspect
-
-        from kiln.plugins import slicer_tools
-
-        sources = {"slice_and_print": inspect.getsource(slicer_tools), "start_print": inspect.getsource(server)}
-        assert set(sources) == set(server._CODE_YES_RETURNED_BY)
-        for tool, source in sources.items():
-            body = next(
-                n for n in ast.walk(ast.parse(source))
-                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == tool
-            )
-            called = {
-                getattr(c.func, "attr", None) or getattr(c.func, "id", "")
-                for c in ast.walk(body) if isinstance(c, ast.Call)
-            }
-            assert not called & {"submit_job", "record_for", "grant_from_record", "run_pipeline", "enqueue"}, (tool, called)
+        set_consent(PrintConsent(tool="plan_multi_copy_split", file_name="tag.stl", printer_name=None))
+        server._note_this_calls_yes("tag.stl", "", {})
+        assert server._this_calls_yes.get() is None and kept_yes.waiting() == []
 
     def test_every_adapter_starts_through_the_shared_step(self):
         """The marks are made in the one start step; an adapter with a start

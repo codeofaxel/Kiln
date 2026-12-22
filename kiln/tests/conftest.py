@@ -1200,10 +1200,12 @@ def _isolate_printer_copies(tmp_path_factory, monkeypatch):
     printer at the same address with a file of the same name would otherwise
     be answered from another test's copy, or another run's.
     """
-    from kiln import printer_copy, resume_provenance
+    from kiln import kept_yes, printer_copy, resume_provenance, upload_manifest
 
     folder = tmp_path_factory.mktemp("printer-copies")
     monkeypatch.setattr(printer_copy, "_folder", lambda: str(folder))
+    monkeypatch.setattr(upload_manifest, "_DEFAULT_MANIFEST_PATH", folder / "upload_manifest.json")
+    kept_yes._reset_for_tests()
     with resume_provenance._lock:
         resume_provenance._sent.clear()
     yield

@@ -538,6 +538,10 @@ class PrintConsent:
     #: The print's own row takes it at the start, so its ending can name
     #: the start it ends.
     start_event_id: str = ""
+    #: The name of this one yes to one print
+    #: (:func:`kiln.print_signoff.new_approval_id`): it starts one print and
+    #: no more.  ``""`` for a yes that covers more than one (a window, a run).
+    approval_id: str = ""
 
     def scope_covers(self, printer_name: str | None) -> bool:
         if self.scope is None:
@@ -687,6 +691,11 @@ def set_consent(consent: PrintConsent | None):
     return _current.set(consent)
 
 
+def current_consent() -> PrintConsent | None:
+    """The yes recorded for the call being served, whatever print it is for."""
+    return _current.get()
+
+
 _START_EVENT_ID = re.compile(r"evt_[0-9a-f]{16}")
 
 
@@ -827,6 +836,41 @@ def unasked_look_noted(printer_name: str | None) -> Any | None:
     if time.monotonic() - noted[1] > _UNASKED_LOOK_READ_WITHIN_S:
         return None
     return noted[2]
+
+
+#: The look at the plate taken before a person is asked about this call's
+#: print, and the answer that holds the start when it cannot go on yet:
+#: ``(printer, look, held)``.  Set by the asker; the gate returns *held*, and
+#: the result says what the look was.
+_asked_look: ContextVar[tuple[str, Any, dict[str, Any] | None] | None] = ContextVar(
+    "kiln_print_consent_asked_look", default=None,
+)
+
+
+def note_asked_look(printer_name: str | None, look: Any, *, held: dict[str, Any] | None = None) -> None:
+    """Record the look taken before this call's print is asked about, and
+    *held*, the answer to give instead of asking; ``look=None`` with no
+    *held* forgets both."""
+    _asked_look.set(None if look is None and held is None else (_norm(printer_name), look, held))
+
+
+def asked_look_noted(printer_name: str | None) -> Any | None:
+    """The look noted before this call's print was asked about, or ``None``."""
+    noted = _asked_look.get()
+    return noted[1] if noted is not None and noted[0] == _norm(printer_name) else None
+
+
+def held_this_call() -> dict[str, Any] | None:
+    """The answer that holds the print of the call being served, whichever
+    printer it is aimed at, or ``None``."""
+    noted = _asked_look.get()
+    return noted[2] if noted is not None else None
+
+
+def held_before_asking(printer_name: str | None) -> dict[str, Any] | None:
+    """The answer that holds this call's print before anybody is asked, or ``None``."""
+    noted = _asked_look.get()
+    return noted[2] if noted is not None and noted[0] == _norm(printer_name) else None
 
 
 def unasked_look(printer_name: str | None) -> Any:
@@ -1199,6 +1243,9 @@ PRINT_ROW_LABELS: dict[str, str] = {
     "colours": "Colors",  # spelling-ok: wire key
     "check": "The part",
 }
+#: The row about the bed (:func:`kiln.plate_state.bed_row`), beside the ones
+#: about the print itself.
+BED_ROW = "bed"
 
 
 def row_label(name: str) -> str:
@@ -1320,7 +1367,8 @@ class SliceFacts:
     print file and the printer: ``seconds`` and ``grams`` as the file's
     slicer states them, ``filaments`` as ``(color, material, slot)`` in the
     order the print uses them (``("orange", "PLA", "slot A1")``; a part is
-    ``""`` when it is not known), ``missing`` for each filament the print
+    ``""`` when it is not known; the color is the loaded spool's, never the
+    one the file was sliced with), ``missing`` for each filament the print
     needs that no loaded slot holds (``"white PLA"``), and ``swaps`` for the
     times a one-spool printer stops for the person to change the filament.
     A fact that is not known is left empty, never guessed."""
@@ -1480,8 +1528,12 @@ def _filament_words(color: str, material: str, slot: str, *, with_slot: bool) ->
 
 def _colors_only(filaments: tuple[tuple[str, str, str], ...]) -> str:
     """``orange and white PLA``, or ``orange PLA and white PETG`` when the
-    plastics differ."""
+    plastics differ.  With no color known they are counted: ``3 PLA
+    filaments``."""
     materials = {material for _color, material, _slot in filaments}
+    if len(filaments) > 1 and not any(color for color, _m, _s in filaments):
+        kind = next(iter(materials)) if len(materials) == 1 else ""
+        return f"{len(filaments)} {kind + ' ' if kind else ''}filaments"
     if len(materials) == 1 and all(color for color, _m, _s in filaments):
         material = next(iter(materials))
         return _listed([color for color, _m, _s in filaments]) + f" {material or 'filament'}"
@@ -1527,7 +1579,7 @@ def slice_facts_words(facts: SliceFacts | None, *, slots: bool = True) -> str:
 def slots_words(facts: SliceFacts | None) -> str:
     """Each filament and the slot it comes from, for the details of a print
     of more filaments than :data:`FILAMENTS_NAMED_MAX`; ``""`` otherwise."""
-    if facts is None or len(facts.filaments) <= FILAMENTS_NAMED_MAX:
+    if facts is None or len(facts.filaments) <= FILAMENTS_NAMED_MAX or not any(c or s for c, _m, s in facts.filaments):
         return ""
     return ", ".join(_filament_words(c, m, s, with_slot=True) for c, m, s in facts.filaments)
 
@@ -1628,6 +1680,7 @@ def drop_consent() -> None:
     _not_asked.set("")
     _window_outcome.set(None)
     _unasked_look.set(None)
+    _asked_look.set(None)
 
 
 def _reset_for_tests() -> None:

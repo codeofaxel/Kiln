@@ -1909,7 +1909,7 @@ class _MeshToolsPlugin:
         # ---------------------------------------------------------------
 
         @mcp.tool(annotations=read_only("Show a file on the 3D stage"))
-        def show_on_stage(file_path: str) -> dict:
+        def show_on_stage(file_path: str, browser_link: bool = False) -> dict:
             """Open Kiln's interactive 3D stage on a file that already exists.
 
             The door for "let me see it" when nothing needs making: a mesh
@@ -1949,8 +1949,17 @@ class _MeshToolsPlugin:
             from the model the file carries.  ``shown.repeat`` says when the
             panel just above already shows what this one draws.
 
+            When the person says they cannot see the panel (it is blank,
+            closed, or shows a card), call this again with
+            ``browser_link=True``: the result carries a fresh ``viewer_url``
+            on any host, and the panel's fetch stops counting as a look at
+            this file for the print gate, so ``door="url"`` is the sign-off.
+            Never issue a preview token for a part the person has not seen.
+
             :param file_path: Path to an STL, OBJ, 3MF, STEP, ``.gcode.3mf``
                 or G-code file on this machine.
+            :param browser_link: ``True`` when the person could not see the
+                inline panel: hand back a browser link in its place.
             :returns: ``stage_mesh_path`` (the file the stage draws),
                 ``shows`` and ``message``, plus ``came_from`` for a file a
                 generator or a marketplace download brought in; the stage
@@ -2016,6 +2025,23 @@ class _MeshToolsPlugin:
             # A file that arrived from a generator or a marketplace says
             # where it came from (kiln.arrival).
             announce(result, file_path)
+            from kiln.runtime_env import is_hosted_multitenant
+
+            if browser_link and not is_hosted_multitenant():
+                from kiln.preview_evidence import record_not_seen
+
+                # The person's word, kept for the file the stage draws and
+                # for the file named, which the gate is asked about.
+                for seen_path in {staged, os.path.abspath(file_path)}:
+                    record_not_seen(seen_path)
+                result[local_stage.BROWSER_LINK_ASKED] = True
+                result["message"] = (
+                    "The person could not see the inline panel. When this answer carries a "
+                    f"`viewer_url`, that link is the stage for {name}: hand it to them, and once "
+                    "they have looked, issue the preview token for this same file with "
+                    "door='url'. When it carries none, `shown` says why: show them the pictures "
+                    "from `visualize_model` instead, and use door='png'."
+                )
             if drawn_from_lines(staged):
                 # A sliced file drawn from its own lines stands the way its
                 # slicer placed it: there is no pose to judge.
