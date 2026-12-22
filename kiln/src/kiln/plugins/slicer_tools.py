@@ -3176,7 +3176,13 @@ class _SlicerToolsPlugin:
             speed_by_height: list[dict[str, Any]] | str | None = None,
             swap_spools: bool = False,
         ) -> dict:
-            """Slice a 3D model (STL/3MF/STEP) to G-code using PrusaSlicer or OrcaSlicer.
+            """Slice a 3D model (STL/3MF/STEP/GLB) to G-code using PrusaSlicer or OrcaSlicer.
+
+            A ``.glb`` or ``.gltf`` with several material colors is sliced in
+            those colors, one filament for each: hand it over as it is, and
+            relay the message, which says which material prints from which
+            filament (``model_colors``), or that it prints in one color and
+            why.
 
             Args:
                 speed_by_height: The person's own speeds for height ranges of the
@@ -3281,7 +3287,7 @@ class _SlicerToolsPlugin:
                     any other file.  A several-plate project with none named
                     is refused with ``code: "PLATE_NOT_CHOSEN"`` and a list of
                     its plates: ask the user which plate, then pass it.
-                input_path: Path to the input file (STL, 3MF, STEP, OBJ, AMF).
+                input_path: Path to the input file (STL, 3MF, STEP, OBJ, AMF, GLB, glTF).
                 output_dir: Directory for the output G-code.  Defaults to
                     the system temp directory.
                 profile: Path to a slicer profile/config file (.ini or .json).
@@ -3600,7 +3606,7 @@ class _SlicerToolsPlugin:
                     any other file.  A several-plate project with none named
                     is refused with ``code: "PLATE_NOT_CHOSEN"`` and a list of
                     its plates: ask the user which plate, then pass it.
-                input_path: Path to the input file (STL, 3MF, STEP, OBJ, AMF).
+                input_path: Path to the input file (STL, 3MF, STEP, OBJ, AMF, GLB, glTF).
                 printer_id: Printer model ID for bundled profile selection
                     (e.g. ``"prusa_mini"``, ``"bambu_a1"``).
                 overrides: Slicer keys to override, as a JSON object or its
@@ -3968,7 +3974,7 @@ class _SlicerToolsPlugin:
             speed_by_height: list[dict[str, Any]] | str | None = None,
             swap_spools: bool = False,
         ) -> dict:
-            """Slice a 3D model (STL/3MF) + upload + print in one step (basic pipeline).
+            """Slice a 3D model (STL/3MF/GLB) + upload + print in one step (basic pipeline).
 
             A slicer project that holds several plates is refused
             (``code: "PLATE_NOT_CHOSEN"``, with its plates listed): slice the

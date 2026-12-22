@@ -208,7 +208,7 @@ class _EstimateToolsPlugin:
                     any other file.  A several-plate project with none named
                     is refused with ``code: "PLATE_NOT_CHOSEN"`` and a list of
                     its plates: ask the user which plate, then pass it.
-                input_path: Path to the input file (STL, OBJ, 3MF, STEP, AMF).
+                input_path: Path to the input file (STL, OBJ, 3MF, STEP, AMF, GLB, glTF).
                 printer_id: Optional printer model ID for bundled profile
                     auto-selection (e.g. ``"bambu_a1"``, ``"prusa_mini"``).
                 profile: Path to a slicer profile/config file (.ini or .json).

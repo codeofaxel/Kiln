@@ -17,7 +17,8 @@ Covered:
   refused with nothing merged; a stated assignment is used;
 * a picture-mapped material and vertex colors are refused by name;
 * a door that reads such a file for anything else says its colors were
-  seen and which tool prints them.
+  seen and how to print them: a glTF by slicing it as it is, an OBJ through
+  the tool that makes its color print file.
 """
 
 from __future__ import annotations
@@ -440,12 +441,13 @@ class TestOtherDoorsSayTheColorsWereSeen:
         finally:
             leave_tool(token)
 
-    def test_a_glb_read_by_another_door_names_its_colors_and_the_tool(self, tmp_path):
-        reply = self._read_under("slice_model", _two_color_glb(tmp_path / "stack.glb"))
+    def test_a_glb_read_by_another_door_names_its_colors_and_says_to_slice_it(self, tmp_path):
+        reply = self._read_under("analyze_printability", _two_color_glb(tmp_path / "stack.glb"))
 
         assert "2 material colors" in reply["file_colors"]
         assert f"{_q('Body')} #FF0000" in reply["file_colors"]
-        assert "compose_multicolor_3mf(model_path=...)" in reply["file_colors"]
+        assert "Slice the file as it is" in reply["file_colors"]
+        assert "one color" not in reply["file_colors"]
 
     def test_an_obj_read_by_another_door_names_its_colors(self, tmp_path):
         obj = _write_obj(
@@ -455,6 +457,7 @@ class TestOtherDoorsSayTheColorsWereSeen:
         reply = self._read_under("validate_and_prepare", obj)
 
         assert f"{_q('Body')} #FF0000, {_q('Cap')} #0000FF" in reply["file_colors"]
+        assert "compose_multicolor_3mf(model_path=...)" in reply["file_colors"]
 
     def test_a_one_color_file_says_nothing(self, tmp_path):
         glb = _write_glb(tmp_path / "one.glb", [(_BODY, 0)], [_flat("Body", _RED)])
@@ -512,11 +515,14 @@ class TestOtherDoorsSayTheColorsWereSeen:
 
         from kiln.cli.main import cli
 
-        path = _two_color_glb(tmp_path / "stack.glb")
+        path = _write_obj(
+            tmp_path / "stack.obj", [(_BODY, "Body"), (_CAP_A, "Cap")],
+            {"Body": (1.0, 0.0, 0.0), "Cap": (0.0, 0.0, 1.0)},
+        )
         with patch("kiln.slicer.slice_file", side_effect=RuntimeError("no slicer in this test")):
             run = CliRunner().invoke(cli, ["slice", path, "--json"])
 
-        assert f"{_q('stack.glb')} has 2 material colors" in run.stderr
+        assert f"{_q('stack.obj')} has 2 material colors" in run.stderr
         assert "compose_multicolor_3mf" in run.stderr
         assert "material colors" not in run.stdout
 

@@ -22704,7 +22704,8 @@ def compose_multicolor_3mf(
     MTL file beside it, as a modelling program saves a multi-color object.
     Each material in the file becomes a part in its own color, named as the
     file names it, at the size and standing the way it was modelled; one
-    filament per distinct color, in the file's order.  Nothing is exported
+    filament per distinct color, in the file's order.  Materials that are
+    faces of one surface are painted on one object.  Nothing is exported
     by hand.  The result's ``model_colors`` says which material prints from
     which filament; relay its ``say``.  A material colored by a picture
     wrapped on the surface, or colors stored on the points, are not printed
@@ -22902,14 +22903,14 @@ def _compose_color_parts(
         bed, plate_width, plate_depth, plate_printer = plate_for_door(
             None, plate_width, plate_depth, instead="",
         )
-    result = _compose(
+    # Parts split from one file are named for that file, not for the pieces,
+    # and are painted on one object when they are faces of one surface.
+    result = (_compose if split is None else split.compose)(
         color_parts,
         output_path=output_path or None,
         plate_width=plate_width,
         plate_depth=plate_depth,
         printer_id=plate_printer,
-        # Parts split from one file are named for that file, not for the pieces.
-        design_name=Path(split.source).stem if split is not None else "",
     )
     if isinstance(result, dict):
         result[REPLY_KEY] = bed.to_dict()

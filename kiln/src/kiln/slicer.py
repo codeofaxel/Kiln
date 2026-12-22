@@ -3704,7 +3704,8 @@ def _slice_file(
             (1 for the first).  Such a project is never sliced on a guess:
             with none named the slice is refused and the refusal lists the
             plates.  Leave unset for any other file.
-        input_path: Path to the input file (STL, 3MF, STEP, OBJ, AMF).
+        input_path: Path to the input file (STL, 3MF, STEP, OBJ, AMF; a glTF
+            is made into one of these first, :func:`slice_file`).
         output_dir: Directory for the output G-code file.  Defaults to
             the system temp directory.
         output_name: Override the output file name.  Defaults to the
