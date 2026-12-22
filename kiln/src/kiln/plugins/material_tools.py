@@ -421,6 +421,7 @@ class _MaterialToolsPlugin:
             # 2. Printer state
             # ------------------------------------------------------------------
             state_dict: dict[str, Any] | None = None
+            state: Any = None
             try:
                 state = adapter.get_state()
                 state_dict = state.to_dict()
@@ -525,14 +526,18 @@ class _MaterialToolsPlugin:
                 job = adapter.get_job()
                 job_dict = job.to_dict()
 
+                from kiln.print_figures import current_reading
+
+                # A state that could not be read is no current reading.
+                current = state is not None and current_reading(state)
                 progress_parts: list[str] = []
                 if job.completion is not None:
-                    from kiln.print_figures import progress_words
+                    from kiln.print_figures import headline
 
-                    progress_parts.append(progress_words(job.completion, job.current_layer, job.total_layers))
+                    progress_parts.append(headline(state, job_dict))
                 if job.current_layer is not None and job.total_layers is not None:
                     progress_parts.append(f"layer {job.current_layer}/{job.total_layers}")
-                if job.print_time_left_seconds is not None:
+                if job.print_time_left_seconds is not None and current:
                     minutes_left = job.print_time_left_seconds // 60
                     hours_left, mins_left = divmod(minutes_left, 60)
                     if hours_left:
@@ -544,7 +549,7 @@ class _MaterialToolsPlugin:
                 # When it should really end, by this printer's own record.
                 from kiln.learned_print_time import attach_time_left
 
-                learned_left = attach_time_left(job_dict, adapter)
+                learned_left = attach_time_left(job_dict, adapter) if current else None
 
                 checks["progress"] = {
                     "status": "ok",

@@ -27,7 +27,7 @@ _OCCUPANCY_MAX_LINES = 5_000_000
 _LIFT_FEEDRATE = 600  # mm/min — deliberate, not a travel move
 _TRAVEL_FEEDRATE = 6000
 
-_G28_RE = re.compile(r"^\s*G28(?!\d)(?P<rest>[^;]*)", re.IGNORECASE)
+_G28_RE = re.compile(r"^\s*(?:N\d+\s*)?G\s*0*28(?!\d)(?P<rest>[^;*]*)", re.IGNORECASE)
 
 
 def homes_z(command: str) -> bool:

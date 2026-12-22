@@ -1,9 +1,7 @@
 """A print sent into a Bambu printer's internal storage starts by its name.
 
 A printer with no USB stick takes its job into internal storage, where
-nothing can read it back.  Every start by name used to be judged without the
-file, so a start that had to know the file's filaments was refused for a
-record "that could not be read" while the file sat whole on this computer.
+nothing can read it back.
 Kiln keeps which file it sent to which printer under which name, and a start
 by that name is judged on exactly that file: the same bytes, unchanged since,
 sent to that printer.  A same-named file sent elsewhere, or changed since, is

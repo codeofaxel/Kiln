@@ -523,7 +523,7 @@ def test_the_terminal_asks_about_the_saved_version(tmp_path, monkeypatch):
 
     asked: list[str] = []
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
-    monkeypatch.setattr(print_gate, "render_for_terminal", lambda path: ([], None))
+    monkeypatch.setattr(print_gate, "show_at_terminal", lambda *_a, **_k: print_gate.Shown())
     monkeypatch.setattr(print_gate, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(print_gate, "_opened", lambda _target: True)  # the picture opened
     monkeypatch.setattr(print_gate.click, "confirm", lambda question, default=False: asked.append(question) or False)
@@ -631,7 +631,7 @@ def _terminal(file_path: str, monkeypatch) -> tuple[list[str], str]:
     echoed: list[str] = []
     asked: list[str] = []
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
-    monkeypatch.setattr(print_gate, "render_for_terminal", lambda path: ([], None))
+    monkeypatch.setattr(print_gate, "show_at_terminal", lambda *_a, **_k: print_gate.Shown())
     monkeypatch.setattr(print_gate, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(print_gate.click, "echo", lambda text="", **_k: echoed.append(str(text)))
     monkeypatch.setattr(print_gate.click, "confirm", lambda question, default=False: asked.append(question) or False)

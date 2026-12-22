@@ -59,7 +59,7 @@ def _terminal(file_path: str, monkeypatch, *, material: str | None = None) -> st
 
     said: list[str] = []
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
-    monkeypatch.setattr(print_gate, "render_for_terminal", lambda path: ([], None))
+    monkeypatch.setattr(print_gate, "show_at_terminal", lambda *_a, **_k: print_gate.Shown())
     monkeypatch.setattr(print_gate, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(print_gate, "_opened", lambda _target: True)  # the picture opened
     monkeypatch.setattr(print_gate.click, "echo", lambda text="", **_k: said.append(str(text)))

@@ -259,14 +259,9 @@ _REPORT_HEATERS = (*(f"tool{n}" for n in range(10)), "bed", "chamber")
 #: The range each kind of number may take; outside it, or not a number, it goes.  A heater reads
 #: between 50 degrees below zero and 600 degrees.
 _REPORT_RANGES = {"temperature": (-50.0, 600.0)}
-#: What the daily report keeps of OctoPrint's replies about the printer and
-#: the job: the machine's own readings and states, field by field, each in
-#: its shape.  Anything not named here goes, whatever a plugin or a new
-#: version adds.  Never kept: a file, a folder, a job's or a profile's name,
-#: a person's name, the printer's port, an error's words, OctoPrint's offset
-#: settings and what the job's file says about itself; nor what says
-#: something about the person's day and nothing about the machine: how far a
-#: print is and how long it has run or has left.
+#: What the daily report keeps of OctoPrint's replies: the machine's own readings and states, each in its
+#: shape.  Anything not named here goes: any file, folder, job, profile or person's name, the port, an error's
+#: words, offset settings, what the job's file says, and how far or how long a print is.
 _STATUS_READINGS: dict[str, Any] = {
     "printer": {
         "temperature": dict.fromkeys(_REPORT_HEATERS, {"actual": "temperature", "target": "temperature"}),
@@ -278,10 +273,8 @@ _STATUS_READINGS: dict[str, Any] = {
 #: OctoPrint's own version and its API's, as two or three numbers: the
 #: first of one digit, the others of one or two.
 _OCTOPRINT_VERSION = re.compile(r"\d(?:\.\d{1,2}){1,2}")
-#: A printer firmware's name, as OctoPrint passes it on: a maker's word Kiln
-#: knows, then its version of two to four numbers, the first of one digit and
-#: the others of one or two.  Only that word and the version's numbers are
-#: kept; a name that starts any other way is not sent.
+#: A printer firmware's name, as OctoPrint passes it on: a maker's word Kiln knows, then a version of two to
+#: four numbers, the first one digit, the others one or two.  Only those are kept; any other name is not sent.
 _FIRMWARE_NAME = re.compile(r"(Marlin|Prusa-Firmware) v?(\d(?:\.\d{1,2}){1,3})(?= |$)")
 _FIRMWARE_WORDS = {"Marlin": "marlin", "Prusa-Firmware": "prusa_firmware"}
 #: How OctoPrint's own simulated printer names its firmware.  A simulated
@@ -992,13 +985,10 @@ class OctoPrintAdapter(PrinterAdapter):
             return None
 
     def complete_status_report(self) -> None:
-        """Ask OctoPrint for its own version and the printer's firmware when
-        they have not been heard today.
+        """Ask OctoPrint for its version and the printer's firmware when not asked today.
 
-        For the daily courier, before it makes the day's report: two short
-        requests, like every reading this adapter makes, each waiting at most
-        :data:`_REPORT_ASK_S` seconds and never tried again.  Never on a
-        thread that reads the printer, never raises.
+        For the daily courier, before it makes the day's report: two short requests, each waiting at most
+        :data:`_REPORT_ASK_S` seconds, never retried.  Never on a thread that reads the printer, never raises.
         """
         with contextlib.suppress(Exception):
             today = date.today().isoformat()
@@ -1013,18 +1003,11 @@ class OctoPrintAdapter(PrinterAdapter):
                 self._report_version = {**version, **(firmware or {})}
 
     def status_report(self) -> dict[str, Any] | None:
-        """What this printer and OctoPrint last said about themselves, holding
-        only the machine's readings and states (:data:`_STATUS_READINGS`).
+        """What this printer and OctoPrint last said, readings and states only (:data:`_STATUS_READINGS`).
 
-        Built from readings already heard in the last
-        :data:`_REPORT_FRESH_S` seconds; it asks the printer nothing.  ``None``
-        when the printer has not been heard from lately, or when OctoPrint
-        says its printer is one it simulates.  OctoPrint names no serial, so
-        the address this printer was set up with stands in for one: it never
-        leaves, it only tells this printer apart on this computer by a
-        one-way code, and the report is checked against it before it goes.
-        ``own`` names this printer's own address and API key, which must
-        never leave in any writing; it is never sent.
+        Asks the printer nothing; ``None`` when unheard for :data:`_REPORT_FRESH_S` seconds, or when simulated.
+        No serial is named, so the address stands in: it never leaves, only a one-way code of it is used, here.
+        ``own`` names the address and API key, which must never leave in any writing; it is never sent.
         """
         with self._report_lock:
             if self._report_simulated:

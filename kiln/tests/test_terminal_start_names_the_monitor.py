@@ -80,12 +80,13 @@ def _assert_names_the_monitor(text: str, *, printer: str | None = None) -> None:
         assert f'`watch_print(printer_name="{printer}")`' in text, text
         assert f"`kiln --printer {printer} monitor`" in text, text
     assert "report the print's progress in that report's format" in text, text
+    assert "await_print_completion" in text and "every 10 minutes or every 10% of the print" in text, text
     assert WEB_MONITOR_URL in text, text
 
 
 def _assert_monitor_block(block: dict, *, printer: str | None = None) -> None:
     assert block["watched_by_kiln"] is False
-    assert block["tools"] == ["monitor_print", "watch_print"]
+    assert block["tools"] == ["monitor_print", "watch_print", "await_print_completion"]
     assert block["printer_name"] == printer
     assert block["command"] == ("kiln monitor" if printer is None else f"kiln --printer {printer} monitor")
     assert block["web"] == WEB_MONITOR_URL
@@ -160,6 +161,7 @@ class TestKilnGenerateAndPrint:
         monkeypatch.delenv("KILN_SKIP_PREVIEW_GATE", raising=False)
         monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
         monkeypatch.setattr(print_gate, "render_for_terminal", lambda path: ([], None))
+        monkeypatch.setattr(print_gate, "_opened", lambda _target: True)  # the preview opened
         monkeypatch.setattr(print_gate, "_audit", lambda *a: None)
         printer = MagicMock()
         printer.upload_file.return_value = SimpleNamespace(

@@ -549,8 +549,8 @@ class TestPrinterStateStaleness:
         assert state.is_stale() is True
         note = state.staleness_note()
         assert note is not None
-        assert "312s" in note
-        assert "PRINTING" in note
+        assert "about 5 minutes old" in note
+        assert "printing" in note
 
     def test_threshold_is_the_shared_constant_and_is_overridable(self):
         state = PrinterState(

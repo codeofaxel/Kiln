@@ -101,6 +101,11 @@ ArtifactFetcher = Callable[[str], str]           # cloud token -> local file pat
 #: settings; no argument here names a file on this computer, skips a check,
 #: holds a heater on or forces a resume.  Adding to it is a security review,
 #: pinned by ``kiln/tests/test_bridge_runs_only_its_own_list.py``.
+#: The relayed call that is not a tool: showing a handed code is the
+#: bridge's own (:func:`show_code`), so nothing but a relayed call reaches
+#: it.  Listed in :data:`BRIDGE_OWN_ARGUMENTS`.
+SHOW_CODE = "show_print_code"
+
 BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         # Reading the printers and what is loaded in them.
@@ -153,6 +158,19 @@ BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
 
 #: The tools :data:`BRIDGE_ARGUMENTS` lets a relayed call run.
 BRIDGE_TOOLS: frozenset[str] = frozenset(BRIDGE_ARGUMENTS)
+#: Calls that are the bridge's own work and not a tool, each with the only
+#: arguments it may carry.  Kept apart from :data:`BRIDGE_ARGUMENTS`, which
+#: names tools the web or an app may ask for: these are sent by Kiln's
+#: servers alone.  A code to show on this computer's screen, for a print
+#: waiting on the person's account, is display only: this computer does not
+#: check it, no reply carries it, and it starts nothing.  No argument is put
+#: on the banner as words: the part's size arrives as three numbers
+#: (``size_mm``), which this computer words.
+BRIDGE_OWN_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "show_print_code": frozenset({"ask", "code", "printer_name", "size_mm"}),
+    }
+)
 
 #: The code a refused relayed call carries back to the server, for a tool or
 #: an argument off the list; a refused argument also names it (``argument``).
@@ -164,6 +182,8 @@ def bridge_refusal(tool: str, args: Any) -> dict | None:
     ``None`` when it will.  Judged on the call as it arrived, before the
     bridge fetches anything or fills any argument itself."""
     allowed = BRIDGE_ARGUMENTS.get(tool)
+    if allowed is None:
+        allowed = BRIDGE_OWN_ARGUMENTS.get(tool)
     if allowed is None:
         return {
             "message": (
@@ -269,7 +289,7 @@ def handle_relay_request(
             if tool == "slice_and_print":
                 args.update(owner_words(authority))
         ran = True
-        result = call_tool(tool, args)
+        result = show_code(args) if tool == SHOW_CODE else call_tool(tool, args)
         # The answer leaves this computer here, whichever tool gave it.
         return {"request_id": request_id, "ok": True, "result": scrub_relayed(result)}
     except Exception as exc:  # deliberately broad — one call must not kill the ws
@@ -280,6 +300,50 @@ def handle_relay_request(
             from kiln.print_consent import reset_consent
 
             reset_consent(reset)
+
+
+#: The shape of a waiting ask's id.
+_ASK_ID_SHAPE = re.compile(r"[A-Za-z0-9_-]{1,80}")
+#: The answer for an ask or a printer that is not this computer's.
+NO_ASK_HERE_CODE = "NO_ASK_HERE"
+
+
+def show_code(args: dict[str, Any]) -> dict[str, Any]:
+    """Show the handed ``code`` on this computer's screen for the waiting
+    ask ``ask``, on ``printer_name``, which must be one of this computer's.
+    Nothing handed over is put on the banner as words: the part is named by
+    its size, ``size_mm`` (three lengths in millimeters, worded here; with
+    none, no code is shown), and the printer the way its owner names it.
+    The reply says whether a code is on the screen (``code_shown``) and
+    never carries it."""
+    from kiln import screen_code
+    from kiln import server as _server
+    from kiln.runtime_env import is_hosted_multitenant
+
+    ask = str(args.get("ask") or "").strip()
+    printer = str(args.get("printer_name") or "").strip()
+    known = False
+    if _ASK_ID_SHAPE.fullmatch(ask) and printer and not is_hosted_multitenant():
+        try:
+            known = printer in _server._get_registry()
+        except Exception:  # noqa: BLE001 -- a printer that cannot be looked up is not one of this computer's
+            known = False
+    if not known:
+        return {"success": False, "error": {
+            "code": NO_ASK_HERE_CODE,
+            "message": "No print is waiting for a code on this computer.",
+        }}
+    shown = screen_code.show_handed_code(
+        code=str(args.get("code") or ""), ask=ask, size_mm=args.get("size_mm"), printer_name=printer,
+        printer_label=_server._printer_label_for_a_person(printer), host="an AI app",
+    )
+    outcome = shown.get("outcome")
+    reply: dict[str, Any] = {"success": True, "code_shown": outcome}
+    if outcome == screen_code.SHOWN:
+        reply["may_go_unseen"] = bool(screen_code.may_go_unseen())
+    elif outcome == screen_code.COOLDOWN:
+        reply["seconds_left"] = int(shown.get("seconds_left") or 60)
+    return reply
 
 
 #: The code a relayed print that names no saved make is answered with.
@@ -590,7 +654,10 @@ def _default_tool_caller() -> ToolCaller:
         # The same list :func:`handle_relay_request` reads, asked again here so
         # a second way into this caller cannot run a tool the list leaves out.
         if name not in BRIDGE_TOOLS:
-            raise ValueError(bridge_refusal(name, args)["message"])
+            refused = bridge_refusal(name, args)
+            # A call of the bridge's own is not refused as a relayed frame,
+            # and is still not a tool: this caller runs tools only.
+            raise ValueError(refused["message"] if refused else f"{name[:64]} is not a tool this computer runs.")
         tool = _server.mcp._tool_manager._tools.get(name)
         if tool is None:
             raise ValueError(f"tool {name!r} is not available on this machine")
@@ -921,6 +988,16 @@ def _alias_beside_a_saved_name(registry: Any, name: str) -> bool:
     return bool(others)
 
 
+def _shows_codes() -> bool:
+    """Whether a print's code can be put on this computer's screen."""
+    try:
+        from kiln import screen_code
+
+        return bool(screen_code.screen_available())
+    except Exception:  # noqa: BLE001 -- unsure: say nothing, and no code is handed over
+        return False
+
+
 class BridgeClient:
     """Holds the outbound relay websocket and dispatches inbound calls.
 
@@ -1223,10 +1300,15 @@ class BridgeClient:
                 await self._announce_if_changed(ws)
 
     async def _announce(self, ws, printers: tuple[str, ...]) -> None:
-        """Tell the relay which printers are here.  Best-effort: a frame that
-        cannot be sent leaves the relay routing this computer as it was."""
+        """Tell the relay which printers are here, and that this computer
+        has a screen a print's code can be shown on, when it has one.
+        Best-effort: a frame that cannot be sent leaves the relay routing
+        this computer as it was."""
         with contextlib.suppress(Exception):
-            await ws.send(json.dumps({"announce": {"printers": list(printers)}}))
+            said: dict[str, Any] = {"printers": list(printers)}
+            if _shows_codes():
+                said["shows_codes"] = True
+            await ws.send(json.dumps({"announce": said}))
             self._announced = printers
 
     async def _announce_when_ready(self, ws) -> None:

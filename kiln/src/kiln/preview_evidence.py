@@ -272,6 +272,31 @@ def record(
         return None
 
 
+def withdraw(
+    door: str, file_path: str | os.PathLike[str], *, token: str, plate_number: int | None = None,
+) -> bool:
+    """Take back the look *door* recorded for *file_path* under the panel
+    *token*: the panel says it never drew it.  A look recorded since, by
+    another panel or another door, stands.  Never raises."""
+    if _shared_disk():
+        return False
+    try:
+        digest = _look_hash(file_path, plate_number)
+        key = _door_key(door)
+        with _lock:
+            entries = _read_ledger()
+            entry = dict(entries.get(digest) or _mem.get(digest) or {}) if digest else {}
+            if not token or (entry.get(key) or {}).get("token") != token:
+                return False
+            del entry[key]
+            entries[digest] = _mem[digest] = entry
+            _write_ledger(entries)
+        return True
+    except Exception:  # noqa: BLE001
+        logger.debug("preview evidence not withdrawn", exc_info=True)
+        return False
+
+
 def record_url_refusal(
     file_path: str | os.PathLike[str], reason: str, *, plate_number: int | None = None,
 ) -> None:

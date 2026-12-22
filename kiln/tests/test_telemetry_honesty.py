@@ -151,15 +151,15 @@ class TestStalenessLeads:
     def test_the_note_names_what_the_printer_was_doing(
         self, adapter: BambuAdapter
     ) -> None:
-        """"PRINTING describes then" is the fact; "STALE describes then" is not."""
+        """What it was doing is the fact; "stale" is not something it was doing."""
         _push(adapter, gcode_state="RUNNING")
         _age(adapter, MEASURED_STALE_AGE)
 
         note = adapter.get_state().staleness_note()
 
         assert note is not None
-        assert "PRINTING" in note
-        assert "STALE" not in note
+        assert '"printing" describes then' in note
+        assert "stale" not in note.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -642,8 +642,8 @@ class TestPrinterStatusTool:
         assert out["printer"]["last_known_state"] == "idle"
         assert out["printer"]["remedy"]
         # The sentence still names what it was doing, and how old it is.
-        assert "1396s old" in out["telemetry_warning"]
-        assert "IDLE" in out["telemetry_warning"]
+        assert "about 23 minutes old" in out["telemetry_warning"]
+        assert '"idle" describes then' in out["telemetry_warning"]
         # And the job block beside it no longer contradicts itself.
         assert out["job"]["active"] is False
         assert out["job"]["ended_as"] == "cancelled"

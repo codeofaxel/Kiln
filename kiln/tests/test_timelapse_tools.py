@@ -174,7 +174,7 @@ class TestPrintStatusLite:
 
         result = printer_status(detail="lite")
         assert result["printer"]["state_age_seconds"] == 312.0
-        assert "312s old" in result["telemetry_warning"]
+        assert "about 5 minutes old" in result["telemetry_warning"]
 
     @patch("kiln.server._get_adapter")
     def test_fresh_reading_says_nothing_about_staleness(self, mock_get_adapter):

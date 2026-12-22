@@ -333,35 +333,24 @@ _REPORT_RANGES: dict[str, tuple[float, float]] = {
     # A fan's turns a minute.
     "rpm": (0.0, 60_000.0),
 }
-#: The shape a value in a status report may have.  A kind in
-#: :data:`_REPORT_RANGES` is a number in that range and ``flag`` a yes or no;
-#: the others are text of one fixed form or from one fixed list.  A value of
-#: any other shape goes.
+#: The shape a value in a status report may have: a number in a :data:`_REPORT_RANGES` range, a
+#: yes or no (``flag``), or text of one fixed form or from one fixed list.  Any other shape goes.
 _REPORT_SHAPES: dict[str, Any] = {
     "klipper_state": frozenset({"ready", "startup", "shutdown", "error", "disconnected"}),
     "print_state": frozenset({"standby", "printing", "paused", "complete", "cancelled", "error"}),
     "idle_state": frozenset({"idle", "printing", "ready"}),
     "axes": re.compile(r"x?y?z?"),
     "head": re.compile(r"extruder\d{0,2}"),
-    # Only a release (``v0.13.0``), or a build counted from one with its
-    # commit (``v0.13.0-708-g7046bd0``): its first number of one digit, the
-    # others of one or two.  A bare commit, as a Klipper installed without its
-    # tags says, is not sent.
+    # A release (``v0.13.0``) or a build counted from one with its commit (``v0.13.0-708-g7046bd0``):
+    # first number one digit, the others one or two.  A bare commit is not sent.
     "version": re.compile(r"v?\d(?:\.\d{1,2}){1,3}(?:-\d{1,6}-g[0-9a-f]{7,40})?(?:-dirty)?"),
 }
 _HEATER: dict[str, Any] = {"temperature": "degrees", "target": "degrees", "power": "fraction"}
 #: Klipper's own names for a printer's heads.
 _HEADS = ("extruder", *(f"extruder{n}" for n in range(1, 8)))
-#: What a status report keeps of each Klipper object, field by field: the
-#: machine's readings and its states.  An object or a field not named here
-#: goes, and so does everything a person writes into Klipper: file and job
-#: names, messages, macro names and their text, names given to sensors and
-#: fans, and the whole configuration with every limit, size and tuning set
-#: in it, which is close to unique for a printer someone built.  The one name
-#: kept is ``temperature_sensor chamber``, the enclosure sensor Kiln
-#: itself reads, and only by that exact name.  What says something about the
-#: person's day and nothing about the machine goes too: how far a print is,
-#: its layers, and how long it, or the printer's state, has lasted.
+#: What a status report keeps of each Klipper object: the machine's readings and states.  Anything not
+#: named here goes, as does all a person writes into Klipper (names, messages, macros, the configuration)
+#: and how far or how long a print is.  Of sensor names only ``temperature_sensor chamber`` is kept.
 _REPORT_OBJECTS: dict[str, Any] = {
     "webhooks": {"state": "klipper_state"},
     "print_stats": {"state": "print_state"},
@@ -1146,19 +1135,11 @@ class MoonrakerAdapter(PrinterAdapter):
                     _report_fold(self._held_status, status)
 
     def status_report(self) -> dict[str, Any] | None:
-        """What this printer last said about itself, holding only its readings
-        and its states (:data:`_REPORT_OBJECTS`).
+        """What this printer last said about itself, readings and states only (:data:`_REPORT_OBJECTS`).
 
-        Made from replies Kiln already holds: it asks the printer nothing.
-        ``None`` until the printer has answered with its info and its state,
-        so the version that goes with the report is held too.  Klipper's
-        replies carry no serial, so the address this printer was set up with
-        stands in for one: it never leaves, it only tells this printer apart
-        on this computer by a one-way code, and the report is checked against
-        it before it goes.  ``own`` lists this printer's own values that must
-        never leave in any writing (its address, host name, key and camera
-        address); the courier checks the report against them and never sends
-        the list itself.
+        Asks the printer nothing; ``None`` until it has answered with its info and its state.  Klipper names
+        no serial, so its address stands in: it never leaves, only a one-way code of it is used, here.  ``own``
+        lists the values that must never leave in any writing: the report is checked against it, and it is never sent.
         """
         monitor = getattr(self, "_ws_monitor", None)
         pushed = monitor.get_cached_state() if monitor is not None else None

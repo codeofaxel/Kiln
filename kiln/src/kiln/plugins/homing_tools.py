@@ -329,6 +329,7 @@ def clear_plate(*, printer_name: str | None = None, note: str = "") -> dict[str,
     plus the queued job the cleared plate lets start next.
     """
     import kiln.server as _srv
+    from kiln.cli_command import kiln_command
     from kiln.plate_state import ASSISTANT_ONLY, plate_occupancy, say_clear
     from kiln.registry import PrinterNotFoundError
 
@@ -342,8 +343,8 @@ def clear_plate(*, printer_name: str | None = None, note: str = "") -> dict[str,
             if state.person_not_clear:
                 return _not_taken(adapter, target_name, "person_said_not", state.not_clear_clock())
             return _srv._error_dict(
-                "The plate was not recorded as clear: nobody at this terminal said so. Run `kiln plate clear` "
-                "yourself at a terminal, or answer Kiln's question about the bed when a print starts.",
+                "The plate was not recorded as clear: nobody at this terminal said so. Run "
+                f"`{kiln_command('plate clear')}` yourself at a terminal, or answer Kiln's question about the bed when a print starts.",
                 code="PLATE_CLEAR_NEEDS_THE_PERSON",
             )
         state = plate_occupancy(adapter)

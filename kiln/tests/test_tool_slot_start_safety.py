@@ -251,10 +251,10 @@ def test_a_stale_slot_list_starts_nothing_even_with_a_yes(tmp_path, monkeypatch)
         ({"gcode_state": "SOMETHING_NEW"}, "SEVERAL_COLORS_PRINTER_NOT_READY",
          "does not say that it is ready for a new print", "Look at the printer's screen"),
         ({"gcode_state": "FAILED", "print_error": 0x0500C011}, "SEVERAL_COLORS_PRINTER_NOT_READY",
-         "error 0500C011", "clear the error"),
+         "error 0500-C011", "clear the error"),
         # A code that is not a fault (slot 1 ran out) on a print that failed: still showing, so still held.
         ({"gcode_state": "FAILED", "print_error": 0x2A008006}, "SEVERAL_COLORS_PRINTER_NOT_READY",
-         "last print stopped with error 2A008006", "clear the error"),
+         "last print stopped with error 2A00-8006", "clear the error"),
         ({"gcode_state": "FAILED", "print_error": 0x0300400C, "hms": [{"attr": 0x03000000, "code": 0x00010004}]},
          "SEVERAL_COLORS_PRINTER_NOT_READY", "fault that stops printing", "clear the error"),
         ({"print_error": None}, "SEVERAL_COLORS_PRINTER_NOT_READY",

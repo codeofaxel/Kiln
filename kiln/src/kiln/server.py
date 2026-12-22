@@ -921,8 +921,8 @@ def _build_instructions() -> str:
         "tell you, and say what you could not see. This app draws an "
         "approval dialog before every print (you never answer it), and the print "
         "must have been previewed first. In that dialog the person can also allow "
-        "prints on a printer for a while (every "
-        "printer on the fleet tier); inside that standing window prints are still "
+        "prints on a printer for a while (on the "
+        "fleet tier, all printers); inside that standing window prints are still "
         "previewed but not asked about, and every print result carries a "
         "`standing_window` block naming it. When the person says to close it, call "
         "`revoke_consent_window`; `consent_window_status` shows what is open. "
@@ -4980,10 +4980,13 @@ def _say_the_approval_stands(tool_name: str, answer: Any) -> Any:
         if consent is None or not consent.approval_id or not _started_nothing(answer, returned=True):
             return answer
         from kiln.approved_bytes import CODE_NOT_APPROVED
-        from kiln.several_filaments import APPROVAL_CODE
+        from kiln.several_filaments import APPROVAL_CODE, ASK_CODE, SHORT_CODE, SLOT_CODE
 
+        # A spool changed to answer a slot refusal is a new print to say yes to.
         error = answer.get("error") if isinstance(answer.get("error"), dict) else {}
-        if error.get("code") in (CODE_NOT_APPROVED, "APPROVAL_ALREADY_USED", APPROVAL_CODE):
+        if error.get("code") in (
+            CODE_NOT_APPROVED, "APPROVAL_ALREADY_USED", APPROVAL_CODE, ASK_CODE, SLOT_CODE, SHORT_CODE,
+        ):
             return answer
         return {**answer, APPROVAL_KEY: dict(_APPROVAL_STILL_STANDS)}
     except Exception:  # noqa: BLE001 -- a line that cannot be added changes nothing
@@ -9778,7 +9781,10 @@ def monitor_print(
 
     Use for quick status checks. Returns a fixed-format text report with
     progress, temps, speed, errors, material, cost, camera snapshot, and
-    health commentary. For structured data + AI vision inspection, use
+    health commentary. While a print runs the person is shown this whole
+    report every 10 minutes or every 10% of the print, whichever comes first
+    (``await_print_completion`` hands it over when it is due), unless they
+    asked for another pace. For structured data + AI vision inspection, use
     ``monitor_print_vision``. For persistent background monitoring, use
     ``watch_print``.
 
@@ -9843,12 +9849,6 @@ def monitor_print(
         print_error = sd.get("print_error", 0)
 
         # --- Format values ---
-        # The printer's counter has not started while its layers have: the
-        # job block's own verdict (JobProgress.progress_pending), read off
-        # the same flag the inline monitor and the web Monitor read, so the
-        # three surfaces hide the percent together and lead with the layer
-        # and time left.
-        progress_pending = bool(jd.get("progress_pending"))
         layer_str = (
             f"{current_layer} / {total_layers}" if current_layer is not None and total_layers is not None else "N/A"
         )
@@ -9865,7 +9865,8 @@ def monitor_print(
         # should end by this printer's own record (kiln.learned_print_time).
         from kiln.learned_print_time import attach_time_left
 
-        _learned_left = attach_time_left(jd, adapter)
+        _unread = _print_figures.unread_words(state, job)
+        _learned_left = attach_time_left(jd, adapter) if _print_figures.current_reading(state) else None
         _no_reading = "unknown (read the printer's display)" if temperature_note else "N/A"
         nozzle_str = (
             f"{tool_actual:.0f}°C → {tool_target:.0f}°C target"
@@ -9958,19 +9959,11 @@ def monitor_print(
         #     telemetry is fresh and the state is RUNNING: a stalled print.
         import time as _time_mod
         _now = _time_mod.time()
-        _stale_warning = describe_stale_state(
+        _stale_warning = _unread or describe_stale_state(
             sd.get("state_age_seconds"),
             sd.get("last_known_state", state_str),
             sd.get("state_stale_after_seconds") or STALE_STATE_WARN_AGE,
         ) or ""
-        # The same sentence printer_status gives for a stale reading whose
-        # last job had ended, beside the staleness sentence it follows from.
-        try:
-            _held_note = stuck_job_note(state, job)
-        except Exception:  # noqa: BLE001 — never break a monitor read
-            _held_note = None
-        if _held_note:
-            _stale_warning = f"{_stale_warning} {_held_note}".strip()
         _motion_note = progress_stall_note(adapter, state, job)
         if _motion_note:
             _stale_warning = f"{_stale_warning} {_motion_note}".strip()
@@ -10103,7 +10096,9 @@ def monitor_print(
             starting_up=in_own_start_up(state, job),
         )
         if _stale_warning:
-            comment = f"{_stale_warning} {comment}"
+            # A printer not heard from is said once, not again as its state.
+            _state_only = _unread and comment.startswith("Printer state:")
+            comment = _stale_warning if _state_only else f"{_stale_warning} {comment}"
         # While a Bambu is still in its own start block (layer 0), one line
         # naming the stage of that routine the printer appears to be in.
         # Absent off Bambu and once the first layer is down.  See
@@ -10126,12 +10121,7 @@ def monitor_print(
 
         # --- Assemble report ---
         lines = [
-            (
-                f"Print Status — layer {layer_str}, the printer's own progress "
-                "counter reads 0 and has not started counting yet"
-                if progress_pending
-                else f"Print Status — {_print_figures.progress_words(completion, current_layer, total_layers)}"
-            ),
+            f"Print Status — {_print_figures.headline(state, jd, figures)}",
             # The file's name is the file's, not Kiln's: fenced where it enters.
             f"- File: {fence(file_name) if file_name != 'N/A' else file_name}",
             f"- Layer: {layer_str}",
@@ -10210,7 +10200,9 @@ def monitor_print(
             ]
         )
         report = "\n".join(lines)
+        from kiln import report_clock
 
+        report_clock.shown(adapter, state, job)
         return report
 
     except PrinterNotFoundError:
@@ -13027,6 +13019,10 @@ def run_calibration(options: list[str] | None = None) -> dict:
         return err
     try:
         adapter = _get_adapter()
+        from kiln.gcode import calibration_refusal
+
+        if (refused := calibration_refusal(adapter)) is not None:
+            return _error_dict(refused, code="PRINTER_BUSY")
         result = adapter.run_calibration(options=options)
         _audit("run_calibration", "executed", details={"options": options})
         from kiln.level_bed import signin_fields
@@ -16036,7 +16032,14 @@ def send_gcode(commands: str, dry_run: bool = False, past_the_melt_limit: bool =
     connected (unless ``dry_run`` is ``True``).
 
     G-code is validated before sending.  Commands that exceed temperature
-    limits or modify firmware settings are blocked.  Use ``validate_gcode``
+    limits or modify firmware settings are blocked.  Unless the printer
+    gives a current reading that it is idle, only temperatures, fans, speed
+    and flow, reports, messages, a pause and a filament change are sent,
+    one command per line; a paused print, or a printer Kiln cannot read,
+    also takes plain moves, with any Z move relative and apart (``G91``,
+    ``G1 Z<positive>``, ``G90``, sent together), up to 25 mm apart in one
+    pause.  Anything else is refused as
+    ``GCODE_MOTION_MID_PRINT``.  Use ``validate_gcode``
     to preview what would be allowed without actually sending.  A feedrate
     override (``M220 S<n>``) above the sliced speed is held to what the
     running print's file lets the nozzle melt; ``commands_sent`` and
@@ -16095,7 +16098,7 @@ def send_gcode(commands: str, dry_run: bool = False, past_the_melt_limit: bool =
         # A printer whose model Kiln does not know is held to the floor
         # set_temperature holds it to (kiln.gcode.validate_commands).
         _live_model = _resolve_printer_model_live() or _PRINTER_MODEL
-        validation = validate_commands(cmd_list, _live_model or None)
+        validation = validate_commands(cmd_list, _live_model or None, printer=adapter)
 
         # Out-of-bounds X/Y moves (including negative coordinates) are
         # refused as blockers unless KILN_SKIP_BOUNDS_CHECK=1.
@@ -16196,8 +16199,11 @@ def send_gcode(commands: str, dry_run: bool = False, past_the_melt_limit: bool =
             return {
                 "success": False,
                 "error": {
-                    "code": "GCODE_BLOCKED",
-                    "message": "G-code blocked by safety validator.",
+                    "code": validation.code,
+                    "message": (
+                        "G-code blocked by safety validator." if validation.code == "GCODE_BLOCKED"
+                        else " ".join(validation.errors)
+                    ),
                 },
                 "blocked_commands": validation.blocked_commands,
                 "errors": validation.errors,
@@ -19888,28 +19894,36 @@ _JOB_WAIT_WORDS = {
 @mcp.tool(annotations=creates("Wait for the print to finish"))
 def await_print_completion(
     job_id: str | None = None,
-    timeout: int = 7200,
+    timeout: int | None = None,
     poll_interval: int = 15,
     goal_id: str = "",
+    printer_name: str | None = None,
+    report_every_minutes: float | None = None,
+    stop_watching: bool = False,
 ) -> dict:
-    """Wait for the current print to finish and return the final status.
+    """Follow a print to its end: call it again and again until the print is over.
 
-    Polls the printer (or a specific queued job) until it reaches a
-    terminal state: completed, failed, cancelled, or the timeout is
-    exceeded.  This lets agents fire-and-forget a print and pick up the
-    result later without managing their own polling loop.
+    Comes back with ``outcome: "report_due"`` whenever the person is owed
+    Kiln's report: every 10 minutes or every 10% of the print, whichever
+    comes first, and at each checkpoint of the start's watch plan.  Show
+    ``report`` whole, as written, then do what ``next`` says.  It also comes
+    back at once at a pause, a fault or a hardware stop, at the end of the
+    print, and at the timeout.  ``next`` always says what to do; keep
+    calling until the print has ended or the person says "stop watching".
 
     A host that runs tools in the background (the MCP tasks extension) gets
     a task back instead of a blocked call: keep working,
-    and the host says when the wait returns.  There one call can wait as
-    long as the plan needs, up to the whole print.  Closing that app ends
+    and the host says when the wait returns.  Closing that app ends
     the wait, never the print.
 
     Args:
         job_id: Optional job ID from ``submit_job()``.  When provided,
             tracks that specific job through the queue/scheduler.  When
             omitted, monitors the printer directly for idle/error state.
-        timeout: Maximum seconds to wait (default 7200 = 2 hours).
+        timeout: Maximum seconds to wait.  Omitted, it is what the app
+            Kiln is running in allows one tool call (45 where that is not
+            known), and 7200 on a host that runs the wait in the
+            background.  Where each call blocks, no wait runs past 600.
         poll_interval: Seconds between status checks (default 15).
         goal_id: Optional saved-goal id from ``design_session``.  When
             the brief resolves, the terminal-outcome response gains a
@@ -19917,13 +19931,22 @@ def await_print_completion(
             safety notes — so the agent surfacing the print result can
             answer "did this match the goal?" without a separate
             lookup.  Best-effort: missing kiln-pro silently skips.
+        printer_name: The printer to follow.  Omit for the default printer.
+        report_every_minutes: The person's own cadence, when they gave one:
+            it replaces every 10 minutes and every 10% for the rest of this
+            print.  0 is no reports, only a pause, a fault and the end.
+            Omit it otherwise.
+        stop_watching: The person said to stop watching this print.  Call
+            once with true: Kiln keeps that for this print, answers at
+            once, and no later tool result asks for its report.
 
-    Returns a dict with ``outcome`` (completed / failed / cancelled /
-    unknown / timeout), final printer state, ``elapsed_seconds`` (how long
-    this wait lasted), completion percentage history, and (when ``goal_id``
-    resolves) a ``design_goal`` block.  ``print_figures.say`` holds the
-    print's own lines, to show as written: how long it took, the material it
-    used and its cost, each a figure Kiln knows or "not known".
+    Returns a dict with ``outcome`` (report_due / completed / failed /
+    cancelled / unknown / timeout), printer state, ``elapsed_seconds`` (how
+    long this wait lasted), completion percentage history, and (when
+    ``goal_id`` resolves) a ``design_goal`` block.  ``print_figures.say``
+    holds a finished print's own lines, to show as written: how long it took,
+    the material it used and its cost, each a figure Kiln knows or "not
+    known".
 
     ``completed``, ``failed`` and ``cancelled`` are said only when the
     printer named that ending, went idle showing a fault, or went idle with
@@ -19948,7 +19971,57 @@ def await_print_completion(
     """
     if err := _check_auth("print"):
         return err
+    from kiln import mcp_tasks as _tasks
+    from kiln import report_clock as _clock
 
+    watched: Any = None
+    try:
+        # A job is watched on the printer it is on, once it is on one.
+        on = _get_queue().get_job(job_id).printer_name if job_id is not None else printer_name
+        watched = _resolve_adapter(on) if job_id is None or on else None
+    except Exception:  # noqa: BLE001 -- the wait below answers for a job or printer that cannot be found
+        logger.debug("await_print_completion: printer not resolved at entry", exc_info=True)
+    if stop_watching:
+        if watched is None:
+            return _error_dict(
+                "Kiln could not tell which printer that print is on, so it kept nothing. Name the printer and ask again.",
+                code="PRINTER_NOT_FOUND",
+            )
+        kept = _clock.stop(watched)
+        return {
+            "success": True,
+            "outcome": "stopped",
+            "kept": kept,
+            "message": "Kiln has stopped following this print for you. The print keeps going.",
+            "next": "Call this wait no more for this print unless the person asks to watch it again.",
+        }
+    if not _tasks.host_runs_tasks():
+        from kiln.agent_host import connected_host
+        from kiln.watch_plan import REPORT_EVERY_S as _longest
+        from kiln.watch_plan import wait_for_host
+
+        # Where each call blocks, a wait fits what the app allows one tool call, and never runs past one report.
+        timeout = wait_for_host(connected_host()).seconds if timeout is None else min(timeout, _longest)
+    elif timeout is None:
+        timeout = 7200
+    mine = _clock.enter_wait(_clock.wait_key(watched, job_id), timeout)
+    try:
+        return _wait_for_the_print(job_id, timeout, poll_interval, goal_id, printer_name, report_every_minutes, mine)
+    finally:
+        _clock.leave_wait(mine)
+
+
+def _wait_for_the_print(
+    job_id: str | None,
+    timeout: int,
+    poll_interval: int,
+    goal_id: str,
+    printer_name: str | None,
+    report_every_minutes: float | None,
+    mine: Any,
+) -> dict:
+    """:func:`await_print_completion`'s wait, once the caller is let in; *mine* is this call's place among the
+    waits on its print."""
     start = time.time()
     progress_log: list[dict] = []
     last_pct: float | None = None
@@ -19967,7 +20040,7 @@ def await_print_completion(
     printer_model_at_entry: str | None = None
     material_at_entry: str | None = None
     try:
-        adapter = _get_adapter()
+        adapter = _resolve_adapter(printer_name)
         jd_at_entry = adapter.get_job().to_dict()
         file_name_at_entry = jd_at_entry.get("file_name")
         material_at_entry = jd_at_entry.get("material") or (
@@ -20049,6 +20122,65 @@ def await_print_completion(
         return result
 
     from kiln import mcp_tasks as _mcp_tasks
+    from kiln import report_clock
+
+    every_s = None if report_every_minutes is None else max(0.0, float(report_every_minutes)) * 60
+    print_is_on = False
+
+    def _again(name: str | None) -> str:
+        """This wait, as the agent calls it again."""
+        from kiln.watch_plan import LOCAL_WAIT_TOOL, call_of
+
+        # The app's own timeout is offered again: one it chose and saw return is one it allows.
+        more = {} if _mcp_tasks.host_runs_tasks() else {"timeout": report_clock.longest_wait(timeout)}
+        if job_id is not None:
+            more = {"job_id": job_id, **more}
+        if report_every_minutes is not None:
+            # The person's pace is said again, so a restart in between does not lose it.
+            more["report_every_minutes"] = report_every_minutes
+        return call_of(LOCAL_WAIT_TOOL, None if job_id is not None else name, **more)
+
+    def _tell_now(name: str | None) -> str:
+        from kiln.watch_plan import MONITOR_TOOL, call_of
+
+        return (
+            f"Tell the person now, with the whole report from {call_of(MONITOR_TOOL, name)}. "
+            f"Once they have seen to it, call {_again(name)} again."
+        )
+
+    def _report_due(watched: Any, name: str | None, state: Any, job: Any, owed: Any, elapsed: float) -> dict:
+        """The answer when the person is owed Kiln's report: the report itself."""
+        from kiln import local_monitor
+        from kiln.printers.base import unread_note
+        from kiln.watch_plan import MONITOR_TOOL, after_a_report, call_of
+
+        out: dict[str, Any] = {
+            "success": True, "outcome": "report_due", "because": owed.because,
+            "state": state.state.value, "elapsed_seconds": round(elapsed, 1),
+        }
+        # A reading too old to vouch for is said as that, and its percent is not passed on as today's.
+        if (unread := unread_note(state)) is not None:
+            out["unread"] = unread
+        else:
+            out["completion"] = job.completion
+        if owed.checkpoints:
+            out["look"] = list(owed.checkpoints)
+        written = monitor_print(printer_name=name, goal_id=goal_id)
+        # Counted here too: a report that could not be written is not asked for on every reading.
+        report_clock.shown(watched, state, job)
+        monitor_call = call_of(MONITOR_TOOL, name)
+        if not isinstance(written, str):
+            error = written.get("error") if isinstance(written, dict) else None
+            said = error.get("message") if isinstance(error, dict) else None
+            out["message"] = said or "Kiln could not write this report."
+            out["next"] = f"Tell the person that, call {monitor_call} to try the report again, then call {_again(name)} again."
+            return out
+        out["report"], out["live_monitor"] = local_monitor.carried_report(written, name)
+        panel = out["live_monitor"]["panel"]
+        out["next"] = after_a_report(
+            _again(name), monitor_call, panel_open={"open": True, "closed": False}.get(panel),
+        )
+        return out
 
     def _pause(elapsed: float) -> dict | None:
         """Wait one poll; the stopped answer when the host stopped this wait."""
@@ -20075,7 +20207,27 @@ def await_print_completion(
 
     while True:
         elapsed = time.time() - start
+        if report_clock.superseded(mine):
+            # The app gave up on this call and began another: that one reports.
+            return {
+                "success": True,
+                "outcome": "stopped",
+                "message": "A newer wait on this print took over. The print keeps going.",
+                "next": (
+                    "Tell the person in one line that another chat is following this print now and its reports come "
+                    "there. Do not call this wait again unless they ask."
+                ),
+                "elapsed_seconds": round(elapsed, 1),
+            }
         if elapsed >= timeout:
+            if print_is_on:
+                # Nothing new, so nothing for the person: only what the agent needs to go on.
+                return {
+                    "success": True,
+                    "outcome": "timeout",
+                    **({} if last_pct is None else {"completion": round(last_pct)}),
+                    "next": f"Say nothing; call {_again(printer_name)} again.",
+                }
             return _attach_goal({
                 "success": True,
                 "outcome": "timeout",
@@ -20131,16 +20283,31 @@ def await_print_completion(
                         "progress_log": progress_log[-20:],
                     })
 
-                # Still running — log progress
+                # Still running: the report is owed on its own printer's reading.
+                if job.status in (JobStatus.PRINTING, JobStatus.PAUSED):
+                    print_is_on = True
+                    try:
+                        on = _resolve_adapter(job.printer_name)
+                        on_state, on_job = on.get_state(), on.get_job()
+                    except (PrinterError, PrinterNotFoundError, RuntimeError):
+                        logger.debug("the job's printer was not read", exc_info=True)
+                    else:
+                        last_pct = on_job.completion
+                        owed = report_clock.look(on, on_state, on_job, every_s=every_s)
+                        if owed.because:
+                            return _report_due(on, job.printer_name, on_state, on_job, owed, elapsed)
                 _say_progress(_JOB_WAIT_WORDS.get(job.status, "Printing"), elapsed)
                 if (stopped := _pause(elapsed)) is not None:
                     return stopped
                 continue
 
             # --- Direct printer tracking (no job_id) ---
-            adapter = _get_adapter()
+            adapter = _resolve_adapter(printer_name)
             state = adapter.get_state()
             job_progress = adapter.get_job()
+            owed = report_clock.look(adapter, state, job_progress, every_s=every_s)
+            # A pause that began between two waits is one that began while the person was being told.
+            seen_running = seen_running or owed.was_running
 
             pct = job_progress.completion
             if pct is not None and pct != last_pct:
@@ -20190,6 +20357,7 @@ def await_print_completion(
                         "outcome": "needs_person",
                         "fault": banner,
                         "message": banner["note"],
+                        "next": _tell_now(printer_name),
                         "state": PrinterStatus.PAUSED.value,
                         "completion": pct,
                         "elapsed_seconds": round(elapsed, 1),
@@ -20205,6 +20373,7 @@ def await_print_completion(
                             "person now. It keeps its place until someone "
                             "resumes or cancels it."
                         ),
+                        "next": _tell_now(printer_name),
                         "state": PrinterStatus.PAUSED.value,
                         "completion": pct,
                         "elapsed_seconds": round(elapsed, 1),
@@ -20212,6 +20381,7 @@ def await_print_completion(
                     }
             elif state.confirmed_state == PrinterStatus.PRINTING:
                 seen_running = True
+            print_is_on = owed.on
 
             # ``confirmed_state``: it looks through a FAULT headline, so a
             # fault raised while the machine kept working still matches here,
@@ -20266,9 +20436,13 @@ def await_print_completion(
                     "outcome": "unknown",
                     "state": state.state.value,
                     "message": _PRINTER_UNREACHABLE_MESSAGE,
+                    "next": f"Tell the person that as written, then call {_again(printer_name)} again: it may be back.",
                     "elapsed_seconds": round(elapsed, 1),
                     "progress_log": progress_log[-20:],
                 })
+
+            if owed.because:
+                return _report_due(adapter, printer_name, state, job_progress, owed, elapsed)
 
             # Written only while the wait goes on: a print that has ended was
             # answered above, and is never shown as printing.
@@ -20283,8 +20457,10 @@ def await_print_completion(
             # never gets here.  Answer with the queue's own reason rather
             # than an "unexpected error".
             return _error_dict(_plain_words.sentence(exc), code="HOSTED_UNAVAILABLE")
+        except PrinterNotFoundError:
+            return _error_dict(f"Printer {printer_name!r} not found in registry.", code="PRINTER_NOT_FOUND")
         except (PrinterError, RuntimeError) as exc:
-            return _printer_failure(exc, "poll the print status", otherwise="Check that the printer is online.")
+            return _printer_failure(exc, "poll the print status", printer_name=printer_name, otherwise="Check that the printer is online.")
         except Exception as exc:
             logger.exception("Unexpected error in await_print_completion")
             return _error_dict(f"Kiln couldn't keep waiting for the print to finish: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")

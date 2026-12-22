@@ -907,6 +907,11 @@ class TestPreflightCheck:
         assert result["temperatures"]["tool_actual"] == 24.5
 
 
+def _reads_idle(adapter):
+    adapter.get_state.return_value = PrinterState(connected=True, state=PrinterStatus.IDLE)
+    return adapter
+
+
 # ---------------------------------------------------------------------------
 # send_gcode()
 # ---------------------------------------------------------------------------
@@ -916,7 +921,7 @@ class TestSendGcode:
 
     @patch("kiln.server._get_adapter")
     def test_single_command_octoprint(self, mock_get_adapter):
-        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter = _reads_idle(MagicMock(spec=OctoPrintAdapter))
         mock_get_adapter.return_value = adapter
 
         result = send_gcode("G28")
@@ -926,7 +931,7 @@ class TestSendGcode:
 
     @patch("kiln.server._get_adapter")
     def test_multiple_commands_newline(self, mock_get_adapter):
-        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter = _reads_idle(MagicMock(spec=OctoPrintAdapter))
         mock_get_adapter.return_value = adapter
 
         result = send_gcode("G28\nG1 X10 Y10\nM104 S200")
@@ -936,7 +941,7 @@ class TestSendGcode:
 
     @patch("kiln.server._get_adapter")
     def test_empty_commands(self, mock_get_adapter):
-        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter = _reads_idle(MagicMock(spec=OctoPrintAdapter))
         mock_get_adapter.return_value = adapter
 
         result = send_gcode("")
@@ -945,7 +950,7 @@ class TestSendGcode:
 
     @patch("kiln.server._get_adapter")
     def test_whitespace_only(self, mock_get_adapter):
-        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter = _reads_idle(MagicMock(spec=OctoPrintAdapter))
         mock_get_adapter.return_value = adapter
 
         result = send_gcode("   \n  \n  ")
@@ -954,7 +959,7 @@ class TestSendGcode:
 
     @patch("kiln.server._get_adapter")
     def test_commands_with_extra_whitespace(self, mock_get_adapter):
-        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter = _reads_idle(MagicMock(spec=OctoPrintAdapter))
         mock_get_adapter.return_value = adapter
 
         result = send_gcode("  G28  \n\n  G1 Z10  \n")
@@ -963,7 +968,7 @@ class TestSendGcode:
 
     @patch("kiln.server._get_adapter")
     def test_printer_error(self, mock_get_adapter):
-        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter = _reads_idle(MagicMock(spec=OctoPrintAdapter))
         adapter.capabilities.can_send_gcode = True
         adapter.send_gcode.side_effect = PrinterError("printer busy")
         mock_get_adapter.return_value = adapter
@@ -974,7 +979,7 @@ class TestSendGcode:
     @patch("kiln.server._get_adapter")
     def test_moonraker_adapter(self, mock_get_adapter):
         """send_gcode works with MoonrakerAdapter via adapter.send_gcode."""
-        adapter = MagicMock(spec=MoonrakerAdapter)
+        adapter = _reads_idle(MagicMock(spec=MoonrakerAdapter))
         adapter.capabilities.can_send_gcode = True
         mock_get_adapter.return_value = adapter
 
@@ -986,7 +991,7 @@ class TestSendGcode:
     @patch("kiln.server._get_adapter")
     def test_unsupported_adapter(self, mock_get_adapter):
         """send_gcode returns UNSUPPORTED when capabilities.can_send_gcode is False."""
-        adapter = MagicMock()
+        adapter = _reads_idle(MagicMock())
         adapter.name = "other_printer"
         adapter.capabilities.can_send_gcode = False
         mock_get_adapter.return_value = adapter
@@ -1535,7 +1540,7 @@ class TestSendGcodeWithValidation:
 
     @patch("kiln.server._get_adapter")
     def test_blocked_command_returns_gcode_blocked(self, mock_get_adapter):
-        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter = _reads_idle(MagicMock(spec=OctoPrintAdapter))
         mock_get_adapter.return_value = adapter
 
         result = send_gcode("M112")
@@ -1548,7 +1553,7 @@ class TestSendGcodeWithValidation:
 
     @patch("kiln.server._get_adapter")
     def test_blocked_high_hotend_temp(self, mock_get_adapter):
-        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter = _reads_idle(MagicMock(spec=OctoPrintAdapter))
         mock_get_adapter.return_value = adapter
 
         result = send_gcode("M104 S999")
@@ -1559,7 +1564,7 @@ class TestSendGcodeWithValidation:
 
     @patch("kiln.server._get_adapter")
     def test_blocked_eeprom_save(self, mock_get_adapter):
-        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter = _reads_idle(MagicMock(spec=OctoPrintAdapter))
         mock_get_adapter.return_value = adapter
 
         result = send_gcode("M500")
@@ -1570,7 +1575,7 @@ class TestSendGcodeWithValidation:
     @patch("kiln.server._get_adapter")
     def test_warnings_included_in_success(self, mock_get_adapter):
         """Commands that trigger warnings (e.g. G28) should succeed but include warnings."""
-        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter = _reads_idle(MagicMock(spec=OctoPrintAdapter))
         mock_get_adapter.return_value = adapter
 
         result = send_gcode("G28")
@@ -1581,7 +1586,7 @@ class TestSendGcodeWithValidation:
     @patch("kiln.server._get_adapter")
     def test_no_warnings_field_when_clean(self, mock_get_adapter):
         """Safe command with no warnings should not have a warnings key."""
-        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter = _reads_idle(MagicMock(spec=OctoPrintAdapter))
         mock_get_adapter.return_value = adapter
 
         result = send_gcode("G1 X10 Y10 Z5 F1200")
@@ -1592,7 +1597,7 @@ class TestSendGcodeWithValidation:
     @patch("kiln.server._get_adapter")
     def test_partial_block_blocks_all(self, mock_get_adapter):
         """If any command in a batch is blocked, nothing is sent."""
-        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter = _reads_idle(MagicMock(spec=OctoPrintAdapter))
         mock_get_adapter.return_value = adapter
 
         result = send_gcode("G28\nM112\nG1 X10")
@@ -1603,7 +1608,7 @@ class TestSendGcodeWithValidation:
     @patch("kiln.server._get_adapter")
     def test_firmware_settings_blocked(self, mock_get_adapter):
         """M500, M501, M502 should all be blocked."""
-        adapter = MagicMock(spec=OctoPrintAdapter)
+        adapter = _reads_idle(MagicMock(spec=OctoPrintAdapter))
         mock_get_adapter.return_value = adapter
 
         for cmd in ["M500", "M501", "M502"]:
@@ -4408,8 +4413,8 @@ class TestMonitorPrintStaleness:
         with patch("kiln.server._get_adapter", return_value=adapter):
             result = monitor_print(include_snapshot=False)
 
-        assert "Telemetry is 312s old" in result
-        assert "PRINTING describes then, not now" in result
+        assert "This reading is about 5 minutes old" in result
+        assert '"printing" describes then, not now' in result
         # The error the frozen cache was hiding still leads the commentary.
         assert "Error" in result
 
@@ -4422,7 +4427,7 @@ class TestMonitorPrintStaleness:
         with patch("kiln.server._get_adapter", return_value=adapter):
             result = monitor_print(include_snapshot=False)
 
-        assert "Telemetry is" not in result
+        assert "This reading is" not in result
 
     def test_untracked_age_adds_no_warning(self):
         """A polling adapter reports no age; the report reads as before."""
@@ -4433,7 +4438,7 @@ class TestMonitorPrintStaleness:
         with patch("kiln.server._get_adapter", return_value=adapter):
             result = monitor_print(include_snapshot=False)
 
-        assert "Telemetry is" not in result
+        assert "This reading is" not in result
 
     def test_elapsed_history_is_kept_per_printer(self):
         """Not one slot on the function object, shared by every machine:

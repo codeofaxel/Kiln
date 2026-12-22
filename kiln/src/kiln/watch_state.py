@@ -276,6 +276,67 @@ def watched_printer_faults() -> list[dict[str, Any]]:
     return faults
 
 
+def _ride(inner: Any, key: str, payload: Any, note: str) -> None:
+    """Put *payload* on a tool result under *key*, and *note* as a text block.
+    A result that already carries the key is left alone."""
+    from kiln.local_stage import _result_as_dict
+    from kiln.mcp_compat import result_structured_content, set_result_structured_content
+
+    sc = result_structured_content(inner)
+    if not isinstance(sc, dict):
+        # Seed from the tool's own output: a host that prefers
+        # structuredContent shows THIS and nothing else, so seeding
+        # with only the banner would hide the result it rides on.
+        sc = _result_as_dict(inner) or {}
+    else:
+        sc = dict(sc)
+    if key in sc:
+        return
+    if sc:
+        sc[key] = payload
+        set_result_structured_content(inner, sc)
+    content = getattr(inner, "content", None)
+    if note and isinstance(content, list):
+        try:
+            from mcp.types import TextContent
+
+            content.append(TextContent(type="text", text=note))
+        except Exception:  # noqa: BLE001 — the structured key still carries it
+            logger.debug("banner text block not appended", exc_info=True)
+
+
+#: The key a late print report rides under (:func:`_attach_late_report`).
+RESULT_LATE_REPORT_KEY = "print_report_due"
+
+
+def _attach_late_report(inner: Any, ctx: Any, name: str | None) -> None:
+    """Say on this tool result that the person is owed a print report, when
+    the agent stopped waiting on a running print and none has been shown for
+    longer than the rule allows (:func:`kiln.report_clock.overdue`): an agent
+    doing other work with Kiln is told on the call it is making.  The live
+    panel's own polls are read by no agent and never use the line up.  Never
+    raises.
+    """
+    try:
+        from kiln.mcp_compat import result_is_error
+        from kiln.runtime_env import is_hosted_multitenant
+
+        if (name or "").startswith("kiln_monitor") or result_is_error(inner) or is_hosted_multitenant():
+            return
+        from kiln.report_clock import overdue
+        from kiln.watch_plan import LOCAL_WAIT_TOOL, MONITOR_TOOL, STOP_PHRASE, call_of
+
+        for printer in overdue():
+            said = (
+                f"The person is owed a report on the print that is on{f' {printer}' if printer else ''}: call "
+                f"{call_of(MONITOR_TOOL, printer)} now and show them the whole report, then go back to "
+                f"{call_of(LOCAL_WAIT_TOOL, printer)}. If they said \"{STOP_PHRASE}\", leave it."
+            )
+            _ride(inner, RESULT_LATE_REPORT_KEY, said, said)
+    except Exception:  # noqa: BLE001 — a reminder must never break a tool result
+        logger.debug("late report line not attached", exc_info=True)
+
+
 def _attach_fault_banner(inner: Any, ctx: Any, name: str | None) -> None:
     """Put the standing fault on this tool result, whatever the tool was.
 
@@ -291,11 +352,7 @@ def _attach_fault_banner(inner: Any, ctx: Any, name: str | None) -> None:
     raises -- a banner must never break the result it rides on.
     """
     try:
-        from kiln.mcp_compat import (
-            result_is_error,
-            result_structured_content,
-            set_result_structured_content,
-        )
+        from kiln.mcp_compat import result_is_error
 
         if result_is_error(inner):
             return
@@ -309,31 +366,8 @@ def _attach_fault_banner(inner: Any, ctx: Any, name: str | None) -> None:
         faults = watched_printer_faults()
         if not faults:
             return
-        from kiln.local_stage import _result_as_dict
-
-        sc = result_structured_content(inner)
-        if not isinstance(sc, dict):
-            # Seed from the tool's own output: a host that prefers
-            # structuredContent shows THIS and nothing else, so seeding
-            # with only the banner would hide the result it rides on.
-            sc = _result_as_dict(inner) or {}
-        else:
-            sc = dict(sc)
-        if RESULT_FAULT_KEY in sc:
-            return
-        payload: Any = faults[0] if len(faults) == 1 else faults
-        if sc:
-            sc[RESULT_FAULT_KEY] = payload
-            set_result_structured_content(inner, sc)
         note = "\n".join(str(f.get("note") or "") for f in faults).strip()
-        content = getattr(inner, "content", None)
-        if note and isinstance(content, list):
-            try:
-                from mcp.types import TextContent
-
-                content.append(TextContent(type="text", text=note))
-            except Exception:  # noqa: BLE001 — the structured key still carries it
-                logger.debug("fault banner text block not appended", exc_info=True)
+        _ride(inner, RESULT_FAULT_KEY, faults[0] if len(faults) == 1 else faults, note)
     except Exception:  # noqa: BLE001 — a banner must never break a tool result
         logger.debug("printer fault banner not attached", exc_info=True)
 
@@ -343,7 +377,7 @@ def install_fault_banner(mcp: Any) -> bool:
     try:
         from kiln.mcp_compat import wrap_call_tool_result
 
-        return bool(wrap_call_tool_result(mcp, _attach_fault_banner))
+        return bool(wrap_call_tool_result(mcp, _attach_fault_banner)) and bool(wrap_call_tool_result(mcp, _attach_late_report))
     except Exception:  # noqa: BLE001 — optional surface, never fatal
         logger.debug("printer fault banner hook not installed", exc_info=True)
         return False

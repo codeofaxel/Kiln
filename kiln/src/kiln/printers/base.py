@@ -528,8 +528,8 @@ def describe_stale_remedy(
 ) -> str:
     """What to DO about an expired reading, in one sentence."""
     return (
-        f"Nothing has arrived for {state_age_seconds:.0f}s, against the "
-        f"{stale_after_seconds:.0f}s this printer's own reporting pace "
+        f"Nothing has arrived for {silence_in_words(state_age_seconds)}, against the "
+        f"{silence_in_words(stale_after_seconds)} this printer's own reporting pace "
         f"allows for. Look at the machine before acting on anything below."
     )
 
@@ -544,9 +544,9 @@ def describe_stale_state(
         return None
     # This sentence says nothing about temperatures ON PURPOSE
     return (
-        f"Telemetry is {state_age_seconds:.0f}s old — the printer has not "
-        f"reported since, so {str(state_label).upper()} describes then, not "
-        f"now. Verify against the machine before acting."
+        f"This reading is {silence_in_words(state_age_seconds)} old: the printer "
+        f"has not reported since, so \"{str(state_label).lower()}\" describes then, not "
+        f"now. Look at the printer before acting."
     )
 
 
@@ -555,7 +555,7 @@ def describe_unknown_temperatures(state_age_seconds: float | None) -> str:
     if state_age_seconds is None:
         since = "the printer has stopped reporting"
     else:
-        since = f"the printer has not reported for {state_age_seconds:.0f}s"
+        since = f"the printer has not reported for {silence_in_words(state_age_seconds)}"
     return (
         f"Kiln does not know the hotend or bed temperature: {since}. The "
         "printer's own display is the only authority — read it before "
@@ -604,7 +604,7 @@ def describe_fault_remedy(fix: str | None = None, *, doing: Any = None) -> str:
     if status is PrinterStatus.PAUSED:
         return (
             f"{first or 'Put right what the printer names, then '}tap Resume on the printer's screen or use "
-            "resume_print. To stop the print instead, use cancel_print."
+            "`resume_print`. To stop the print instead, use `cancel_print`."
         )
     if status in (PrinterStatus.PRINTING, PrinterStatus.BUSY):
         return (
@@ -3212,7 +3212,8 @@ class PrinterAdapter(ABC):
             if strict_start:
                 blocked = {"reason": (
                     f"Kiln did not start {fence(file_name)} because it could not complete the file safety check. "
-                    "Check the sliced file and run the check again before approving a start."
+                    "Nothing was sent to the printer. Start it again; if this repeats, slice the file again "
+                    "through Kiln."
                 )}
         if blocked is not None:
             _discard_copies(kept)
@@ -3280,10 +3281,9 @@ class PrinterAdapter(ABC):
                     success=False, message=unsigned["reason"], refused_before_send=True, code=unsigned["code"],
                 )
             return PrintResult(success=False, message=unsigned["reason"], refused_before_send=True)
-        # What the person said about this printer holds for a print nobody
-        # asked for in this call: repair, plastic, nozzle, leveling; a file
-        # that stops for spool swaps, and a tool-slot printer's first print in
-        # several colors, wait for a person.
+        # For a print nobody asked for in this call, what the person said about this printer
+        # holds: repair, plastic, nozzle, leveling.  A file that stops for spool swaps, and a
+        # tool-slot printer's first print in several colors, wait for a person.
         try:
             from kiln import bed_leveling, filament_change, loaded_plastic, nozzle_size_check, several_filaments
             from kiln.machine_repairs import unattended_refusal

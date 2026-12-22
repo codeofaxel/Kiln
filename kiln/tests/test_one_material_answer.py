@@ -668,6 +668,11 @@ _NOT_READERS = {
     ("printers/bambu_3mf.py", "    M1002 set_filament_type:"): "a command Kiln writes at a filament change",
     ("slicer.py", "; filament_type = "): "a merged file's header, written",
     ("design_cache.py", "filament_type = ? COLLATE NOCASE"): "a database column",
+    (
+        "toolpath_thin.py",
+        r"^\s*;\s*(?:FEATURE|TYPE|LAYER|CHANGE_LAYER|LAYER_CHANGE|Z_HEIGHT|HEIGHT|WIDTH)\b"
+        r"|filament_colou?r|extruder_colou?r|filament_type",
+    ): "keeps the file's own lines in the copy with fewer moves; reads no value from them",
 }
 
 

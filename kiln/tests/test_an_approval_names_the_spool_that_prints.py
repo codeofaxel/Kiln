@@ -63,7 +63,7 @@ def _terminal(file_path: str, monkeypatch, *, spools: dict | None = None, tool: 
 
     said: list[str] = []
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
-    monkeypatch.setattr(print_gate, "render_for_terminal", lambda path: ([], None))
+    monkeypatch.setattr(print_gate, "show_at_terminal", lambda *_a, **_k: print_gate.Shown())
     monkeypatch.setattr(print_gate, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(print_gate.click, "echo", lambda text="", **_k: said.append(str(text)))
     monkeypatch.setattr(print_gate.click, "confirm", lambda question, default=False: said.append(question) or False)
@@ -215,7 +215,7 @@ def test_kiln_print_at_the_terminal_names_the_loaded_spool_not_the_files_color(m
     )
     monkeypatch.setattr("kiln.cli.main.validate_printer_config", lambda cfg: (True, None))
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
-    monkeypatch.setattr(print_gate, "render_for_terminal", lambda path: ([], None))
+    monkeypatch.setattr(print_gate, "show_at_terminal", lambda *_a, **_k: print_gate.Shown())
     monkeypatch.setattr(print_gate, "_audit", lambda *a, **k: None)
 
     said = CliRunner().invoke(cli, ["print", green_file, *trays], input="n\n").output

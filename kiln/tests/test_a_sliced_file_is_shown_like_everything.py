@@ -342,7 +342,8 @@ def test_with_nothing_that_can_draw_it_the_job_is_described_and_a_yes_starts(ter
     assert result.exit_code == 0, result.output
     _asked_once(result.output)
     assert "slicer's own small pictures of the plate" in result.output
-    assert "describing this job, not showing it" in result.output
+    assert "so they do not count as its preview" in result.output
+    assert "Have you opened" not in result.output and "not showing it" not in result.output
     assert printer.started == ["other.gcode.3mf"]
 
 

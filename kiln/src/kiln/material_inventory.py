@@ -884,7 +884,9 @@ def printer_reported_grams(adapter: Any, material_type: str | None = None) -> tu
     if feeding is not None:
         trays = [t for t in trays if t.get("tray_id") == feeding.get("tray_id")]
     elif material_type:
-        trays = [t for t in trays if str(t.get("tray_type", "")).upper() == material_type.upper()]
+        from kiln.ams_routing import same_plastic
+
+        trays = [t for t in trays if same_plastic(material_type, t.get("tray_type"))]
     counted = [t for t in trays if t.get("remaining_known") and t.get("remaining_grams") is not None]
     if len(counted) != 1:
         return None

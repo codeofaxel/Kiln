@@ -266,11 +266,9 @@ _REPORT_SHAPES: dict[str, Any] = {
 _FLAG = "flag"
 #: A temperature in degrees; a speed or flow setting in percent; a fan's turns a minute.
 _DEGREES, _PERCENT, _FAN = (-50.0, 600.0), (0.0, 1000.0), (0.0, 20_000.0)
-#: What a status report keeps, field by field, each in its shape or between its two numbers.
-#: Anything else the printer sends goes: its serial number and host name, the storage's name and
-#: path, the job's id, file, name and times of day, and any field newer firmware adds.  So does
-#: what says something about the person's day and nothing about the machine: how far a print is,
-#: how long it has run, and where the head is.
+#: What a status report keeps, each field in its shape or between its two numbers.  Anything else the printer
+#: sends goes: its serial and host name, the storage's name and path, the job's id, file, name and times, how
+#: far a print is or how long it has run, where the head is, and any field newer firmware adds.
 _STATUS_READINGS: dict[str, Any] = {
     "printer": {
         "state": "state",

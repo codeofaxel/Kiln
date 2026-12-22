@@ -484,7 +484,45 @@ def _fetch_arrived(token: str) -> None:
         _awaiting_fetch.pop(token, None)
         _fetches_stalled = False
         _panel_proven = True
+        gave_up = token in _gave_up
+    if not gave_up:
+        _drawn(token)
+
+
+#: Tokens whose panel said it showed no part (it gave up waiting, or the part
+#: would not draw).  From then on handing the part over is no look; the panel
+#: says when it has drawn it.
+_gave_up: dict[str, None] = {}
+#: Tokens whose part this process handed over, and whether being handed it is
+#: being shown it (:func:`_shown_by_handing_over`).
+_handed_over: dict[str, bool] = {}
+_PANEL_WORDS_MAX = 64
+
+
+def _panel_said(token: str, mesh: str, drawn: bool) -> dict:
+    """The panel's own word on whether the part for *token* is on screen.
+    ``False`` takes back the look the hand-over recorded; ``True`` after that
+    records it, believed only for a part this process handed over."""
+    from kiln import preview_evidence
+
+    if not drawn:
+        with _lock:
+            _gave_up.pop(token, None)
+            _gave_up[token] = None
+            while len(_gave_up) > _PANEL_WORDS_MAX:
+                _gave_up.pop(next(iter(_gave_up)))
+            _shown_tokens.pop(token, None)
+        preview_evidence.withdraw("stage", mesh, token=token)
+        return {"success": True}
+    with _lock:
+        believed = _handed_over.get(token, False)
+        if believed:
+            _gave_up.pop(token, None)
+    if not believed:
+        return {"success": False, "error": "Nothing was handed over for that token."}
+    preview_evidence.record("stage", mesh, via="panel_drawn", token=token)
     _drawn(token)
+    return {"success": True}
 
 
 def _drawn(token: str) -> None:
@@ -1166,29 +1204,43 @@ def _register_payload_verb(mcp: Any) -> bool:
             meta={"ui": {"resourceUri": MESH_VIEWER_RESOURCE_URI,
                          "visibility": ["app"]}},
         )
-        def kiln_viewer_payload(artifact_token: str, drawn_layers: int | None = None) -> dict:
+        def kiln_viewer_payload(
+            artifact_token: str, drawn_layers: int | None = None, drawn: bool | None = None,
+        ) -> dict:
             """Internal support for Kiln's inline 3D viewer.
 
             Returns the viewer-grade mesh payload for a token the viewer was
             handed.  Called by the rendered panel itself; not useful to call
             directly.  With ``drawn_layers`` the panel is saying it has drawn
             that many layers of a sliced file, and nothing is returned.
+            With ``drawn`` it is saying whether the part is on screen: false
+            when it gave up or could not draw it, true once it has after all.
             """
             mesh = resolve(artifact_token)
             if not mesh:
                 return {"success": False, "error": "Unknown or expired viewer token."}
             if drawn_layers is not None:
                 return _sliced_file_drawn(artifact_token, mesh, drawn_layers)
+            if drawn is not None:
+                return _panel_said(artifact_token, mesh, bool(drawn))
             try:
                 payload = _payload_for_mesh(mesh)
             except Exception as exc:  # noqa: BLE001
                 return {"success": False, "error": f"Kiln couldn't read that model: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc)}
-            # The panel fetched this geometry: the strongest evidence the
-            # stage showed it.  Recorded by this door, for the print gate.
+            # The panel fetched this geometry: the stage is taken to have
+            # shown it unless the panel says otherwise (_panel_said).
+            # Recorded by this door, for the print gate.
             from kiln.preview_evidence import record as _record_evidence
 
-            if _shown_by_handing_over(payload):
-                _record_evidence("stage", mesh, via="panel_fetch")
+            shows = _shown_by_handing_over(payload)
+            with _lock:
+                _handed_over.pop(artifact_token, None)
+                _handed_over[artifact_token] = shows
+                while len(_handed_over) > _PANEL_WORDS_MAX:
+                    _handed_over.pop(next(iter(_handed_over)))
+                gave_up = artifact_token in _gave_up
+            if shows and not gave_up:
+                _record_evidence("stage", mesh, via="panel_fetch", token=artifact_token)
             _note_lines_handed(artifact_token, payload)
             # ...and proof that fetches reach this process at all, which
             # is what the link fallback waits on.  Beside the result, never
@@ -1731,6 +1783,8 @@ def _install_result_hook(mcp: Any) -> bool:
                 return
             artifact = dict(sc.get("artifact") or {})
             artifact["artifact_token"] = token
+            # This server takes the panel's word on what it drew (_panel_said).
+            artifact["panel_says_drawn"] = True
             sc["artifact"] = artifact
             renders = host_renders_apps(mcp, ctx)
             _log_signal_once(mcp, renders, ctx)
@@ -1752,7 +1806,9 @@ def _install_result_hook(mcp: Any) -> bool:
             # nothing to decide and no mesh to read off disk, so the ordinary
             # path never pays for an encode whose result it would discard.
             if same:
-                _drawn(token)
+                # A repeat draws nothing, so it never stands for the next one:
+                # the same part shown again draws for itself.
+                pass
             elif inline_geometry_enabled() and opens:
                 payload = _inline_payload(token)
                 if payload is not None:
@@ -1873,6 +1929,8 @@ def _reset_for_tests() -> None:
     _last_shown = None
     _shown_tokens.clear()
     _lines_handed.clear()
+    _gave_up.clear()
+    _handed_over.clear()
     _tokens.clear()
     _awaiting_fetch.clear()
     _fetches_stalled = False

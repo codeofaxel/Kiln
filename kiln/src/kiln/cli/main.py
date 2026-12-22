@@ -494,10 +494,11 @@ def _cli_placed_slice(
 
 def _cli_slots_refusal(
     adapter: Any, json_mode: bool, path: str, *, use_ams: bool | None = None, ams_mapping: str | list[int] | None = None,
-    plate_number: int | None = None,
+    plate_number: int | None = None, material: str | None = None,
 ) -> None:
     """Exit with what holds a print its loaded slots cannot feed, before
-    anyone is asked about it and before the file is sent."""
+    anyone is asked about it and before the file is sent.  *material* is the
+    plastic the command names."""
     from kiln.server import _tool_slots_first
 
     if isinstance(ams_mapping, str):
@@ -506,14 +507,14 @@ def _cli_slots_refusal(
         except ValueError:
             return
     held = _tool_slots_first(
-        adapter, path, use_ams=use_ams, ams_mapping=ams_mapping or None,
+        adapter, path, use_ams=use_ams, ams_mapping=ams_mapping or None, material=material,
         plate_number=plate_number if plate_number != 1 else None,
     )
     if held is None:
         return
     said = " ".join(held.get("warnings") or [])
     trays = ", ".join(
-        f"slot {o['slot']} is {o['tray_id']}" for o in {o.get("tray_id"): o for o in held.get("options") or []}.values()
+        f"slot {o['slot']} is tray {o['tray_id']}" for o in {o.get("tray_id"): o for o in held.get("options") or []}.values()
         if o.get("tray_id") is not None
     )
     if trays:
@@ -1096,11 +1097,13 @@ def _unwatched_start(ctx: click.Context, started: Any) -> dict[str, Any] | None:
         "Kiln is not watching this print: its watchdog stays with prints a running Kiln starts, "
         f"and this command ends here. In an AI app, open Kiln's live monitor with `monitor_print{arg}` "
         f"(it shows the live panel and the report), start a background watch with `watch_print{arg}`, "
-        "and report the print's progress in that report's format. At a terminal, watch it with "
+        f"and report the print's progress in that report's format: `await_print_completion{arg}` follows the print "
+        "to the end and comes back with the whole report every 10 minutes or every 10% of the print. "
+        "At a terminal, watch it with "
         f"`{command}`, or open the live monitor at {WEB_MONITOR_URL}."
     )
     return {
-        "watched_by_kiln": False, "tools": ["monitor_print", "watch_print"], "printer_name": name,
+        "watched_by_kiln": False, "tools": ["monitor_print", "watch_print", "await_print_completion"], "printer_name": name,
         "command": command, "web": WEB_MONITOR_URL, "note": note,
     }
 
@@ -2340,6 +2343,20 @@ def _sharing_status_lines() -> list[str]:
     return lines
 
 
+def _sharing_state_now() -> tuple[str, bool]:
+    """``(sentence, whether anything is shared)``: sharing on this computer as
+    it is, whoever or whatever decided it."""
+    from kiln.sharing_consent import COMMUNITY_ENV, TELEMETRY_ENV, resolve
+
+    results, daily = resolve(COMMUNITY_ENV), resolve(TELEMETRY_ENV)
+    if results == daily:
+        return f"Sharing is {'on' if results else 'off'} now on this computer.", results
+    return (
+        f"Sharing is partly on now on this computer: print results are {'on' if results else 'off'} and the daily "
+        f"usage report is {'on' if daily else 'off'}."
+    ), True
+
+
 def _sharing_confirmable() -> bool:
     """A person is at this terminal to confirm, not a program running Kiln."""
     try:
@@ -2351,8 +2368,8 @@ def _sharing_confirmable() -> bool:
 @sharing.command(name="on")
 def sharing_on() -> None:
     """Share anonymous print results, a daily usage report and, while signed in, each printer's cleaned status report (asks you to confirm)."""
-    from kiln.sharing_consent import record_answer
-    from kiln.sharing_nudge import QUESTION
+    from kiln.sharing_consent import COMMUNITY_ENV, TELEMETRY_ENV, record_answer, resolve
+    from kiln.sharing_nudge import WHAT_IS_SHARED
 
     # Turning sharing on is the person's consent, so it is confirmed at a
     # terminal they are sitting at.  An agent running this through its own
@@ -2365,12 +2382,24 @@ def sharing_on() -> None:
             err=True,
         )
         raise SystemExit(1)
-    click.echo(QUESTION)
-    if not click.confirm("Turn sharing on?", default=False):
-        click.echo("Left as it was.")
+    state, shares = _sharing_state_now()
+    click.echo(state)
+    click.echo(WHAT_IS_SHARED)
+    if shares:
+        # On already: a no turns it off, so it takes a typed answer.
+        yes = click.confirm("Share all of this? A no turns sharing off.", default=None)
+    else:
+        yes = click.confirm("Turn sharing on?", default=False)
+    if not yes and not shares:
+        click.echo("Sharing stays off. Nothing was changed.")
         return
-    record_answer(True, via="cli-confirmed")
-    click.echo("Sharing is on. Thank you: this helps Kiln get every print right.")
+    record_answer(yes, via="cli-confirmed" if yes else "cli")
+    if not yes:
+        click.echo("Sharing is off.")
+    elif all(resolve(env) for env in (COMMUNITY_ENV, TELEMETRY_ENV)):
+        click.echo("Sharing is on. Thank you: this helps Kiln get every print right.")
+    else:
+        click.echo("Your yes is kept, but a setting on this computer keeps some of it off:")
     for line in _sharing_status_lines():
         click.echo(f"  {line}")
 
@@ -3214,7 +3243,7 @@ def report(
 
     while True:
         try:
-            from kiln.print_figures import REPLY_KEY, progress_words, report_of
+            from kiln.print_figures import REPLY_KEY, current_reading, headline, report_of, unread_words
             from kiln.printers.base import read_status
 
             state, job = read_status(adapter)
@@ -3230,7 +3259,11 @@ def report(
             remaining_s = jd.get("print_time_left_seconds")
             from kiln.learned_print_time import attach_time_left
 
-            learned_left = attach_time_left(jd, adapter)
+            unread = unread_words(state, job)
+            is_current = current_reading(state)
+            learned_left = attach_time_left(jd, adapter) if is_current else None
+            if not is_current:
+                remaining_s = None
             tool_actual = sd.get("tool_temp_actual")
             tool_target = sd.get("tool_temp_target")
             bed_actual = sd.get("bed_temp_actual")
@@ -3287,6 +3320,8 @@ def report(
                 changing_tool=bool(sd.get("changing_tool")),
                 starting_up=in_own_start_up(sd, jd),
             )
+            if unread is not None:
+                comment = unread if comment.startswith("Printer state:") else f"{unread} {comment}"
 
             if json_mode:
                 data = {
@@ -3338,7 +3373,7 @@ def report(
                 error_str = f"Code {print_error}" if print_error and print_error > 0 and not pause_said else "None"
 
                 lines = [
-                    f"Print Status \u2014 {progress_words(completion, current_layer, total_layers)}",
+                    f"Print Status \u2014 {headline(state, jd, figures)}",
                     f"- File: {file_name}",
                     f"- Layer: {layer_str}",
                     f"- Time elapsed: {figures.elapsed} | Remaining: {figures.remaining}",
@@ -4199,6 +4234,11 @@ def calibrate(ctx: click.Context, json_mode: bool, options: tuple[str, ...]) -> 
     """
     try:
         adapter = _get_adapter_from_ctx(ctx)
+        from kiln.gcode import calibration_refusal
+
+        if (refused := calibration_refusal(adapter)) is not None:
+            click.echo(format_error(refused, code="PRINTER_BUSY", json_mode=json_mode))
+            sys.exit(1)
         opt_list: list[str] | None = list(options) if options else None
         result = adapter.run_calibration(options=opt_list)
         click.echo(format_action("calibrate", result.to_dict(), json_mode=json_mode))
@@ -5290,7 +5330,7 @@ def gcode(ctx: click.Context, commands: tuple, past_the_melt_limit: bool, json_m
         # door judges a command; with no model saved, the floor the
         # temperature commands hold an unidentified printer to.
         model = _saved_printer_model(ctx.obj.get("printer"))
-        validation = validate_commands(cmd_list, model or None)
+        validation = validate_commands(cmd_list, model or None, printer=adapter)
 
         if not validation.valid:
             data = {
@@ -5300,7 +5340,7 @@ def gcode(ctx: click.Context, commands: tuple, past_the_melt_limit: bool, json_m
             click.echo(
                 format_error(
                     "G-code blocked by safety validator: " + "; ".join(validation.errors),
-                    code="GCODE_BLOCKED",
+                    code=validation.code,
                     json_mode=json_mode,
                 )
             )
@@ -6019,7 +6059,9 @@ def slice(
         # the upload; the slice on disk is kept.  A file wrapped with the
         # quiet-start plan for this plate passes to the gate.
         _cli_start_refusal(adapter, json_mode, file_name=os.path.basename(upload_path), local_path=upload_path)
-        _cli_slots_refusal(adapter, json_mode, upload_path, use_ams=use_ams, ams_mapping=parsed_ams_mapping)
+        _cli_slots_refusal(
+            adapter, json_mode, upload_path, use_ams=use_ams, ams_mapping=parsed_ams_mapping, material=material,
+        )
 
         if not json_mode:
             click.echo(f"Uploading {upload_path}...")

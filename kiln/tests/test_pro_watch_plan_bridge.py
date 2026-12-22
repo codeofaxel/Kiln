@@ -218,9 +218,37 @@ def test_the_plan_is_carried_in_the_starts_own_shape(wire, tmp_path):
     assert out["notes"] == ["This printer's camera loses the part when the bed moves back."]
     assert "upgrade_hint" not in out and "cooled" not in out
     how = out["how"]
-    assert floor["wait_with"] in how and "Watch to the end" in how and "`between`" in how
-    assert "tell the person how it ended" in how and wp.STOP_PHRASE in how
-    assert "show the live monitor once, now (monitor_print)" in how and "Hold to notes throughout" in how
+    assert floor["wait_with"] in how and "until the print ends" in how and "whole report as written" in how
+    assert "how the print ended" in how and wp.STOP_PHRASE in how and "camera_note" in how
+    assert "open the live monitor now with monitor_print()" in how and "Hold to notes throughout" in how
+    assert out["report"] == floor["report"] and out["cost"]["reports"] == 10
+
+
+def test_the_sentence_a_signed_in_person_hears_carries_the_waits():
+    """What the start carries for a served plan: a long print on an app that blocks on each wait."""
+    floor = wp.build_watch_plan(estimated_s=72000)
+    out = bridge._carried(floor, _answer(watch_until_s=72000)["plan"], {}, 72000)
+    assert out["say_once"].startswith("I'll look 3 times during this print.")
+    assert "a short check about every 2 minutes between them (at most about 600 turns in all)" in out["say_once"]
+    assert out["cost"]["reports"] == 120 and out["cost"]["wakeups"] == 600
+    quiet = bridge._carried(wp.build_watch_plan(estimated_s=72000, background=True), _answer(watch_until_s=72000)["plan"], {}, 72000)
+    assert quiet["say_once"] == "I'll look 3 times during this print."
+
+
+@pytest.mark.parametrize(("wait_s", "turns", "an_hour"), [(285, 360, 18), (585, 240, 12)])
+def test_a_served_plan_counts_every_wait_up_to_each_report(wait_s, turns, an_hour):
+    floor = wp.build_watch_plan(wait_s=wait_s, estimated_s=72000)
+    out = bridge._carried(floor, _answer(watch_until_s=72000)["plan"], {}, 72000)
+    assert (out["cost"]["reports"], out["cost"]["wakeups"], out["cost"]["wakeups_per_hour"]) == (120, turns, an_hour)
+    assert f"(at most about {turns} turns in all)" in out["say_once"]
+
+
+def test_a_served_plans_sentence_says_the_waits_cost_turns_too():
+    """Signed in, the person once heard the reports and not the turns."""
+    said = bridge._waits_sentence(120, False, {"reports": 120, "wakeups": 600, "wakeups_per_hour": 30})
+    assert "about every 2 minutes between them (at most about 600 turns in all)" in said
+    assert bridge._waits_sentence(120, True, {"reports": 120, "wakeups": 600, "wakeups_per_hour": 30}) == ""
+    assert bridge._waits_sentence(600, False, {"reports": 120, "wakeups": 120, "wakeups_per_hour": 6}) == ""
 
 
 def test_nothing_else_in_an_answer_is_carried(wire, tmp_path):
@@ -435,8 +463,8 @@ def test_the_plan_is_asked_for_in_one_place():
                 if name in _called(fn) and fn.name != name:
                     callers[name].add(f"{rel}:{fn.name}")
     assert callers == {
-        "watch_plan_for": {"print_start_verdict.py:_watch_plan"},
-        "build_watch_plan": {"print_start_verdict.py:_watch_plan"},
+        "watch_plan_for": {"print_start_verdict.py:_plan_for"},
+        "build_watch_plan": {"print_start_verdict.py:_plan_for"},
     }
 
 

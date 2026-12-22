@@ -1,0 +1,377 @@
+"""When a running print's next report is owed, and what to look at in it.
+
+A person watching a print through an agent is shown Kiln's whole report every
+ten minutes or every tenth of the print, whichever comes first; at each
+checkpoint of the start's watch plan (one reached within two minutes of a
+report rides the next report); and at once when the print pauses or
+the printer names a fault it was not naming before.  The person's own pace,
+once given, replaces the ten minutes and the tenth for the rest of the print.
+The numbers are :mod:`kiln.watch_plan`'s.
+
+The wait (``await_print_completion``) asks :func:`look` on every reading and
+comes back when something is owed.  ``monitor_print`` calls :func:`shown`, so
+a report the agent fetched by itself counts.  :func:`overdue` names the
+prints whose report is late, for the line that rides other tools' results.
+
+One record per machine, in this process only: a restart forgets it, and the
+first reading after that owes a report to a print already ten minutes in.
+Nothing here reads a printer.
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from kiln.watch_plan import REPORT_EVERY_PERCENT, REPORT_EVERY_S
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "Look", "Wait", "begin", "enter_wait", "leave_wait", "longest_wait", "look", "name_to_call", "overdue", "reset",
+    "shown", "stop", "superseded", "wait_key",
+]
+
+#: How long after a start command the printer may still describe the job
+#: before it, so a changed job is the one that was started.
+_SETTLE_S = 600.0
+#: How long after it no checkpoint has been reached, whatever layer the
+#: printer still names.
+_NO_LAYER_YET_S = 120.0
+#: How far progress falls before it is another print's.
+_ANOTHER_PRINT_PERCENT = 5.0
+#: A checkpoint reached this soon after a report rides the next report.
+_RIDES_S = 120.0
+#: How late a report is before :func:`overdue` names it, and how many times
+#: one print's is named: an agent told this often has been told to stop.
+_LATE_S = 60.0
+_LATE_TIMES = 3
+
+
+@dataclass
+class _Print:
+    """What has been shown of one machine's print."""
+
+    began_at: float
+    started_here: bool = False
+    #: The plan's checkpoints nobody has been shown yet.
+    looks: list[dict[str, Any]] = field(default_factory=list)
+    #: The person's own cadence in seconds: 0 is none, ``None`` is Kiln's.
+    every_s: float | None = None
+    name: str | None = None
+    job_id: str | None = None
+    percent: float | None = None
+    paused: bool | None = None
+    resumed_at: float | None = None
+    #: When the first layer or the first percent of it was seen.
+    laying_at: float | None = None
+    codes: frozenset[str] | None = None
+    shown_at: float | None = None
+    shown_percent: float = 0.0
+    named_late_at: float | None = None
+    named_late: int = 0
+    #: Somebody is following this print: it was started here, or a wait was called on it.
+    followed: bool = False
+    #: The person said to stop watching this print.
+    stopped: bool = False
+
+    @property
+    def last_at(self) -> float:
+        return self.began_at if self.shown_at is None else self.shown_at
+
+
+@dataclass(frozen=True)
+class Look:
+    """One reading, judged.  ``because`` is empty when nothing is owed."""
+
+    because: str = ""
+    checkpoints: tuple[dict[str, Any], ...] = ()
+    #: The print was running when Kiln last read it.
+    was_running: bool = False
+    #: A print is on, as far as Kiln has heard.
+    on: bool = False
+
+
+_lock = threading.Lock()
+_prints: dict[str, _Print] = {}
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _key(adapter: Any) -> str:
+    from kiln.registry import machine_fingerprint
+
+    try:
+        return machine_fingerprint(adapter)
+    except Exception:  # noqa: BLE001 -- a machine with no identity is its own object
+        return f"object:{id(adapter):x}"
+
+
+def _number(value: Any) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _codes(state: Any) -> frozenset[str]:
+    faults = getattr(state, "faults", None)
+    codes = {str(f["code"]) for f in faults if isinstance(f, dict) and f.get("code")} if isinstance(faults, list) else set()
+    error = getattr(state, "print_error", None)
+    if isinstance(error, int) and error:
+        codes.add(str(error))
+    return frozenset(codes)
+
+
+def begin(adapter: Any, plan: dict[str, Any] | None) -> None:
+    """The printer took a print started here; *plan* is its watch plan.  Never raises."""
+    if adapter is None:
+        return
+    try:
+        plan = plan or {}
+        finish = (plan.get("finish") or {}).get("look")
+        looks = [dict(c) for c in plan.get("checkpoints") or () if isinstance(c, dict) and (finish is None or c.get("id") != finish)]
+        with _lock:
+            _prints[_key(adapter)] = _Print(
+                began_at=_now(), started_here=True, followed=True, looks=looks, name=name_to_call(adapter),
+            )
+    except Exception:  # noqa: BLE001 -- bookkeeping never touches a start
+        logger.debug("report clock not started", exc_info=True)
+
+
+def name_to_call(adapter: Any) -> str | None:
+    """The name a tool has to be given to reach *adapter*, or ``None`` when a
+    call that names no printer reaches it."""
+    server = sys.modules.get("kiln.server")
+    name = getattr(adapter, "_kiln_registered_name", None)
+    if server is None or not isinstance(name, str) or not name or server._adapter is adapter:
+        return None
+    try:
+        unnamed = server._get_registry().get(server._resolve_effective_printer_name(None))
+    except Exception:  # noqa: BLE001 -- no printer an unnamed call reaches
+        return name
+    return None if unnamed is adapter else name
+
+
+def _read(adapter: Any, state: Any, job: Any, now: float) -> tuple[_Print | None, bool]:
+    """The record of the print this reading is about, brought up to date, and
+    whether it was running at the reading before.  ``None`` with no print on."""
+    from kiln.printers.base import PrinterStatus, confirmed_state_of
+
+    run, key = confirmed_state_of(state), _key(adapter)
+    record = _prints.get(key)
+    if run in (PrinterStatus.IDLE, PrinterStatus.ERROR):
+        # A printer that has not begun the job it just took still reads idle.
+        if record is not None and (record.paused is not None or now - record.began_at > _SETTLE_S):
+            del _prints[key]
+        return None, False
+    if run not in (PrinterStatus.PRINTING, PrinterStatus.PAUSED):
+        # No fresh word on it: the print last seen is still the one on.
+        return (record if record is not None and record.paused is not None else None), False
+
+    percent, job_id = _number(getattr(job, "completion", None)), getattr(job, "job_id", None)
+    job_id = job_id if isinstance(job_id, str) and job_id else None
+    if record is not None and (
+        (job_id and record.job_id and job_id != record.job_id)
+        or (percent is not None and record.percent is not None and percent < record.percent - _ANOTHER_PRINT_PERCENT)
+    ):
+        if record.started_here and now - record.began_at < _SETTLE_S:
+            record.job_id = record.percent = record.laying_at = None
+            record.shown_percent = 0.0
+        else:
+            record = None
+    if record is None:
+        elapsed = _number(getattr(job, "print_time_seconds", None)) or 0.0
+        # A print found running owes its first report by the clock: what it had printed before is not news.
+        record = _prints[key] = _Print(
+            began_at=now - min(max(elapsed, 0.0), REPORT_EVERY_S), name=name_to_call(adapter), shown_percent=percent or 0.0,
+        )
+
+    paused = run == PrinterStatus.PAUSED
+    was_running = record.paused is False
+    if record.paused and not paused:
+        record.resumed_at = now
+    record.paused = paused
+    record.job_id = job_id or record.job_id
+    record.percent = percent if percent is not None else record.percent
+    if record.laying_at is None and (percent or _number(getattr(job, "current_layer", None))):
+        record.laying_at = now
+    if record.codes is None:
+        record.codes = _codes(state)
+    return record, was_running
+
+
+def _reached(record: _Print, job: Any, now: float) -> list[dict[str, Any]]:
+    """The plan's unseen checkpoints this reading has come to: by the
+    printer's own layer where the checkpoint names one, else by the clock."""
+    if record.started_here and now - record.began_at < _NO_LAYER_YET_S:
+        return []
+    layer = _number(getattr(job, "current_layer", None))
+    counted_from = {"start": record.began_at, "resume": record.resumed_at}
+    out = []
+    for point in record.looks:
+        at_s, at_layer = _number(point.get("at_s")), _number(point.get("layer"))
+        since = counted_from.get(str(point.get("relative_to") or "start"), record.laying_at)
+        on_time = at_s is not None and since is not None and now - since >= at_s
+        if at_layer is None or layer is None:
+            here = on_time
+        else:
+            here = layer > at_layer or (layer == at_layer and (on_time or at_s is None or bool(point.get("approximate"))))
+        if here:
+            out.append(point)
+    return out
+
+
+def look(adapter: Any, state: Any, job: Any, *, every_s: float | None = None) -> Look:
+    """Whether this reading owes the person a report, and why.
+
+    *every_s* is the person's own cadence and holds for the rest of the
+    print: it replaces the clock and the tenth, and 0 leaves only a pause, a
+    new fault and the ending.  Asking marks nothing as shown.
+    """
+    now = _now()
+    with _lock:
+        record, was_running = _read(adapter, state, job, now)
+        if record is None:
+            return Look()
+        record.followed, record.stopped = True, False
+        if every_s is not None:
+            record.every_s = max(0.0, float(every_s))
+        if was_running and record.paused:
+            return Look("the print paused", was_running=True, on=True)
+        if _codes(state) - (record.codes or frozenset()):
+            return Look("the printer is reporting something new", was_running=was_running, on=True)
+        if record.every_s == 0:
+            return Look(was_running=was_running, on=True)
+        # A checkpoint brings a report of its own at Kiln's pace; just after a report, and at
+        # the person's pace, it rides the next one.
+        reached = tuple(_reached(record, job, now))
+        since = now - record.last_at
+        if reached and record.every_s is None and since >= _RIDES_S:
+            return Look("the print came to a checkpoint of its watch plan", reached, was_running, True)
+        every = REPORT_EVERY_S if record.every_s is None else record.every_s
+        if since >= every:
+            return Look(f"{_minutes(every)} since the last report", reached, was_running, True)
+        if record.every_s is None and record.percent is not None:
+            gained = record.percent - record.shown_percent
+            if gained >= REPORT_EVERY_PERCENT:
+                return Look(f"another {gained:.0f}% of the print is done", reached, was_running, True)
+        return Look(was_running=was_running, on=True)
+
+
+def _minutes(seconds: float) -> str:
+    count = max(1, round(seconds / 60))
+    return "1 minute" if count == 1 else f"{count} minutes"
+
+
+def shown(adapter: Any, state: Any, job: Any) -> None:
+    """The whole report on this reading went to the agent.  Never raises."""
+    try:
+        now = _now()
+        with _lock:
+            record, _ = _read(adapter, state, job, now)
+            if record is None:
+                return
+            done = _reached(record, job, now)
+            record.looks = [p for p in record.looks if p not in done]
+            record.codes = (record.codes or frozenset()) | _codes(state)
+            record.shown_at, record.shown_percent = now, record.percent or 0.0
+            record.named_late = 0
+    except Exception:  # noqa: BLE001 -- bookkeeping never breaks a report
+        logger.debug("report not noted", exc_info=True)
+
+
+def overdue() -> list[str | None]:
+    """The printers whose print is owed a report that is late, each by the name
+    a call reaches it with (:func:`name_to_call`), once per interval and
+    :data:`_LATE_TIMES` times at most between two reports.
+
+    Only a print somebody was following is named (one started here, or one a
+    wait was called on) and has not been told to stop: a look at a printer's status enrolls nobody, and a
+    fleet's queue never fills a conversation with reports nobody asked for.
+    """
+    now = _now()
+    late: list[str | None] = []
+    with _lock:
+        for record in _prints.values():
+            every = REPORT_EVERY_S if record.every_s is None else record.every_s
+            if not every or not record.followed or record.stopped:
+                continue
+            if now - record.last_at < every + _LATE_S:
+                continue
+            if record.named_late >= _LATE_TIMES or (
+                record.named_late_at is not None and now - record.named_late_at < every
+            ):
+                continue
+            record.named_late_at, record.named_late = now, record.named_late + 1
+            late.append(record.name)
+    return late
+
+
+@dataclass
+class Wait:
+    """One call of the wait on a print."""
+
+    key: str
+    began: float
+    timeout: float
+
+
+_waits: dict[str, Wait] = {}
+
+
+def wait_key(adapter: Any, job_id: str | None) -> str:
+    """What the waits on one print share: its job, else its machine."""
+    return f"job:{job_id}" if job_id else _key(adapter)
+
+
+def enter_wait(key: str, timeout: float) -> Wait:
+    """A wait on *key* (:func:`wait_key`) begins.  The newest wait on a print
+    is the one that reports; an older one still running was given up on."""
+    with _lock:
+        mine = _waits[key] = Wait(key, _now(), float(timeout))
+    return mine
+
+
+def superseded(mine: Wait) -> bool:
+    """A newer wait on the same print has begun since *mine* did."""
+    with _lock:
+        return _waits.get(mine.key) is not mine
+
+
+def leave_wait(mine: Wait) -> None:
+    with _lock:
+        if _waits.get(mine.key) is mine:
+            del _waits[mine.key]
+
+
+def longest_wait(asked: float) -> int:
+    """The timeout to offer an app that just waited *asked* seconds: its own,
+    never past one report's interval."""
+    return max(1, int(min(asked, REPORT_EVERY_S)))
+
+
+def stop(adapter: Any) -> bool:
+    """The person said to stop watching the print on *adapter*: kept for that
+    print, so no later tool result asks for its report.  ``False`` when Kiln
+    holds no print there.  Never raises."""
+    try:
+        with _lock:
+            record = _prints.get(_key(adapter))
+            if record is None:
+                return False
+            record.stopped = True
+            return True
+    except Exception:  # noqa: BLE001 -- bookkeeping never breaks an answer
+        logger.debug("stop not noted", exc_info=True)
+        return False
+
+
+def reset() -> None:
+    """Forget every print and every wait (tests)."""
+    with _lock:
+        _prints.clear()
+        _waits.clear()

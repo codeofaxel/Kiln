@@ -725,6 +725,19 @@ requires_printer_compatibility_overlay = pytest.mark.skipif(
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
+def _no_print_report_is_owed_from_another_test():
+    """The record of what a person was shown of a print is per process
+    (``kiln.report_clock``); a test starts and ends with none."""
+    clock = sys.modules.get("kiln.report_clock")
+    if clock is not None:
+        clock.reset()
+    yield
+    clock = sys.modules.get("kiln.report_clock")
+    if clock is not None:
+        clock.reset()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_print_watchers():
     """No test may inherit a watch an earlier test left running.
 

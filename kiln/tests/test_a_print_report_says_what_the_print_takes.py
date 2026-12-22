@@ -571,8 +571,11 @@ class TestEveryDoorSaysTheSame:
         with (
             mock.patch.object(server, "_get_adapter", return_value=running),
             mock.patch("kiln.mcp_tasks.wait", side_effect=lambda _s: bool(_finish(running, clock))),
+            # A wait that runs to the end of the print: the app runs it in the
+            # background, and the person asked to hear at the end only.
+            mock.patch("kiln.mcp_tasks.host_runs_tasks", return_value=True),
         ):
-            said = _tool("await_print_completion", poll_interval=1)
+            said = _tool("await_print_completion", poll_interval=1, report_every_minutes=0)
         assert said["outcome"] == "completed"
         assert said["print_figures"]["say"] == FINISHED_SIGN
         assert said["print_figures"]["used_grams"] == 24.75

@@ -671,6 +671,8 @@ def test_bridge_client_constructs_without_importing_server(monkeypatch, tmp_path
     fake.ensure_runtime_config = lambda: configured.append("cfg")
     fake.register_configured_printers = lambda: None
     tool = types.SimpleNamespace(fn=lambda **kw: {"echo": kw})
+    relayed: list[str] = []
+    fake.run_relayed = lambda name, call: (relayed.append(name), call())[1]
     fake.mcp = types.SimpleNamespace(
         _tool_manager=types.SimpleNamespace(_tools={"printer_status": tool}),
     )
@@ -683,6 +685,7 @@ def test_bridge_client_constructs_without_importing_server(monkeypatch, tmp_path
     assert configured == ["cfg"]
     assert caller is not None
     assert caller("printer_status", {"printer_name": "x"}) == {"echo": {"printer_name": "x"}}
+    assert relayed == ["printer_status"], "the call went through the server's relayed-call door"
     assert fresh._ensure_tool_caller() is caller and configured == ["cfg"]
     assert fresh._tools_refusal() == {}
 

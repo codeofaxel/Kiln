@@ -4902,13 +4902,17 @@ class BambuAdapter(PrinterAdapter):
 
     def _fresh_tool_slots_locked(self) -> tuple[dict[str, Any], str]:
         """Read the separately numbered slots and tools from the current report."""
+        from kiln.several_filaments import ANOTHER_UNIT
+
         budget = min(self._cadence.stale_after_seconds(), STALE_STATE_WARN_AGE)
         ages = [self._field_age_locked(key) for key in ("ams_slots", "rack_tools")]
         if any(age is None or age > budget for age in ages):
             return {}, "the printer has not supplied a fresh report of its filament slots and tools"
         units = _raw_units(self._last_status)
-        if len(units) != 1 or not isinstance(units[0], dict):
-            return {}, "this printer must report its AMS 3P alone, with no other filament unit attached"
+        if len(units) > 1:
+            return {}, ANOTHER_UNIT
+        if not units or not isinstance(units[0], dict):
+            return {}, "the printer did not report a complete list of its AMS 3P slots"
         unit = units[0]
         trays = unit.get("tray")
         if _unit_kind(unit.get("id"), unit.get("info")) != _KIND_AMS_3P or not isinstance(trays, list):
@@ -4927,11 +4931,11 @@ class BambuAdapter(PrinterAdapter):
 
     @staticmethod
     def _tool_slots_report_refusal(name: str, why: str, *, remedy: str = "", code: str = "") -> CodedPrintResult:
-        from kiln.several_filaments import SLOT_CODE
+        from kiln.several_filaments import ANOTHER_UNIT, ANOTHER_UNIT_REMEDY, SLOT_CODE
 
-        remedy = remedy or (
-            "Check the loaded spools on the printer and refresh its status in Kiln before asking to start again."
-        )
+        remedy = remedy or (ANOTHER_UNIT_REMEDY if why == ANOTHER_UNIT else (
+            "Check the loaded spools on the printer, ask Kiln for the printer's status, then ask to start it again."
+        ))
         return CodedPrintResult(
             success=False, refused_before_send=True, code=code or SLOT_CODE,
             message=f"Kiln did not start {name}: {why}. Nothing was sent to the printer. {remedy}",
@@ -4951,7 +4955,7 @@ class BambuAdapter(PrinterAdapter):
         """The refusal for this start in several filaments that does not depend on the approval: the
         file, the printer's slots and tools, and the printer's own state.  ``None`` when none applies."""
         from kiln.printers.print_gate import _resolve_local_job
-        from kiln.several_filaments import NOT_YET_CODE, job_of_file
+        from kiln.several_filaments import ANOTHER_UNIT, NOT_YET_CODE, job_of_file
 
         name = os.path.basename(file_name)
         local = _resolve_local_job(file_name, kwargs)
@@ -4963,14 +4967,15 @@ class BambuAdapter(PrinterAdapter):
             )
         with self._state_lock:
             units = _raw_units(self._last_status)
+        if len(units) > 1:
+            return self._tool_slots_report_refusal(name, ANOTHER_UNIT, code=NOT_YET_CODE)
         if any(
             not isinstance(unit, dict) or _unit_kind(_int_or_none(unit.get("id")), unit.get("info")) != _KIND_AMS_3P
             for unit in units
         ):
             return self._tool_slots_report_refusal(
-                name, "it prints in more than one filament, and the printer reports another filament unit besides "
-                "its AMS 3P, or one Kiln does not know; with it attached, Kiln starts prints in one filament only "
-                "for now", code=NOT_YET_CODE,
+                name, "it prints in more than one filament, and the printer reports a filament unit Kiln does not "
+                "know; with it attached, Kiln starts prints in one filament only for now", code=NOT_YET_CODE,
                 remedy="Start it from the printer's own screen, where you choose the slots.",
             )
         mapping, use_ams = kwargs.get("ams_mapping"), kwargs.get("use_ams")
@@ -5034,7 +5039,7 @@ class BambuAdapter(PrinterAdapter):
         self, name: str, local_path: str, plate: int, command: dict[str, Any],
     ) -> tuple[PrintResult | None, float]:
         """Check the approved bytes and the current machine before publishing once."""
-        from kiln.emergency_start import start_refusal
+        from kiln.emergency_start import start_refusal as _stopped
         from kiln.print_signoff import starting_tool_slot_approval
         from kiln.resume_provenance import sent_sha256
         from kiln.several_filaments import approval_slots, decide, job_of_file
@@ -5056,7 +5061,7 @@ class BambuAdapter(PrinterAdapter):
             return self._approval_refusal(name, "the approved file could not be read on this computer"), 0
         if job is None or sha.hexdigest() != approval.get("sha256") or sent_sha256(self, name) != sha.hexdigest():
             return self._approval_refusal(name, "the file is not the one that was approved and sent to the printer"), 0
-        if stopped := start_refusal(self):
+        if stopped := _stopped(self):
             return CodedPrintResult(
                 success=False, message=stopped["reason"], code=stopped["code"], refused_before_send=True,
             ), 0
@@ -5133,7 +5138,7 @@ class BambuAdapter(PrinterAdapter):
             )
         if stopped_by_a_fault(hms, error):
             return (
-                f"the printer reports a fault that stops printing (error {error:08X})" if error else
+                f"the printer reports a fault that stops printing (error {format_error_code(error)})" if error else
                 "the printer reports a fault that stops printing",
                 "Read and clear the error on the printer's screen, then ask to start it again.",
             )
@@ -5142,7 +5147,7 @@ class BambuAdapter(PrinterAdapter):
             return None
         if state == "failed":
             return (
-                f"the printer's last print stopped with error {error:08X}, and the printer still shows it",
+                f"the printer's last print stopped with error {format_error_code(error)}, and the printer still shows it",
                 "Read and clear the error on the printer's screen, then ask to start it again.",
             )
         if state == "pause":

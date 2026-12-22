@@ -425,6 +425,9 @@ class TestCheckPrintHealth:
         assert result["success"] is True
         assert result["health"] == "critical"
         assert result["checks"]["printer_connected"]["status"] == "critical"
+        progress = result["checks"]["progress"]
+        assert progress["status"] == "ok" and "layer 10/100" in progress["detail"]
+        assert "remaining" not in progress["detail"] and "learned_time_left" not in progress
 
     def test_idle_printer_returns_healthy(self, material_tools_fns):
         """Idle, connected, no active targets, no errors → healthy."""

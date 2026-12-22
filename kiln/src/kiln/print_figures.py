@@ -96,6 +96,71 @@ def progress_words(completion: Any, current_layer: Any = None, total_layers: Any
     return f"{pct:.0f}% complete"
 
 
+def headline(state: Any, job_block: dict[str, Any], report: PrintReport | None = None) -> str:
+    """What a report's first line says of the print: how far along it is;
+    how far it was, and how long ago, when Kiln has not heard from the printer
+    since; or that nothing is printing."""
+    layer, layers = job_block.get("current_layer"), job_block.get("total_layers")
+    if job_block.get("progress_pending"):
+        at = f"{layer} / {layers}" if layer is not None and layers is not None else "N/A"
+        words = f"layer {at}, the printer's own progress counter reads 0 and has not started counting yet"
+    else:
+        words = progress_words(job_block.get("completion"), layer, layers)
+    silent = _silent_for(state)
+    if silent is not None:
+        then = "how far along it was is not known" if words.startswith("progress not") else f"{words} then"
+        return f"last heard {silent} ago: {then}"
+    if _out_of_reach(state):
+        then = "" if words.startswith("progress not") else f"; when last heard: {words}"
+        return f"the printer cannot be reached{then}"
+    return "nothing is printing" if report is not None and report.nothing_printing else words
+
+
+def current_reading(state: Any) -> bool:
+    """Whether *state* is a reading of the printer as it is now."""
+    return _no_reading_because(state) is None
+
+
+def unread_words(state: Any, job: Any) -> str | None:
+    """What a report says of a printer Kiln has not heard from lately;
+    ``None`` for a current reading."""
+    from kiln.printers.base import stuck_job_note, unread_note
+
+    if _silent_for(state) is None:
+        return None
+    held = stuck_job_note(state, job)
+    if held:
+        return held
+    last = getattr(getattr(state, "last_known_state", None), "value", None)
+    return unread_note(state, last_heard=f"When Kiln last heard, it was {last}. " if last else "")
+
+
+def _silent_for(state: Any) -> str | None:
+    """How long ago the printer was last heard, in words, for a reading that
+    is no longer current; ``None`` for any other."""
+    from kiln.printers.base import silence_in_words, unread_note
+
+    if unread_note(state) is None:
+        return None
+    age = _positive(state.state_age_seconds)
+    return silence_in_words(age) if age is not None else "some time"
+
+
+def _out_of_reach(state: Any) -> bool:
+    """Whether this reading says the printer itself could not be reached."""
+    from kiln.printers.base import PrinterState, PrinterStatus
+
+    return isinstance(state, PrinterState) and state.state is PrinterStatus.OFFLINE
+
+
+def _no_reading_because(state: Any) -> str | None:
+    """Why Kiln has no current reading of the printer; ``None`` when it has."""
+    silent = _silent_for(state)
+    if silent is not None:
+        return f"Kiln has not heard from the printer for {silent}"
+    return "Kiln cannot reach the printer" if _out_of_reach(state) else None
+
+
 def duration(seconds: Any) -> str:
     """*seconds* in words (``~1h 3min``, ``~36 min``, ``~45s``), or
     :data:`NOT_KNOWN`."""
@@ -685,6 +750,8 @@ class PrintReport:
     used_grams: float | None = None
     filament_usd: float | None = None
     electricity_usd: float | None = None
+    #: Whether the reading shows a printer with no print on it.
+    nothing_printing: bool = False
     lines: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -715,6 +782,17 @@ class PrintReport:
         return out
 
 
+def _as_last_heard(report: PrintReport, why: str) -> PrintReport:
+    """*report* from a reading that is not current (*why*): what was true
+    when it was taken is not said as true now."""
+    if report.nothing_printing:
+        unknown = _not_known(why)
+        return PrintReport(elapsed=unknown, remaining=NOT_KNOWN, material=unknown, cost=NOT_KNOWN)
+    if report.ended:
+        return report
+    return replace(report, elapsed_seconds=None, elapsed=_not_known(why), remaining=NOT_KNOWN)
+
+
 def _said(report: PrintReport) -> PrintReport:
     """*report* with its three lines written."""
     return replace(report, lines=[
@@ -730,7 +808,9 @@ def report_of(adapter: Any, state: Any, job: Any, *, material: str | None = None
     printer.  *material* is what the print is known to be made in when
     neither its record nor its file names it.  Never raises."""
     try:
-        return _said(_report(adapter, _read(state, job), material))
+        report = _report(adapter, _read(state, job), material)
+        why = _no_reading_because(state)
+        return _said(report if why is None else _as_last_heard(report, why))
     except Exception:  # noqa: BLE001 -- a report is never lost to these lines
         logger.debug("print figures not worked out", exc_info=True)
         return _said(PrintReport())
@@ -745,7 +825,7 @@ def _report(adapter: Any, reading: _Reading, material: str | None) -> PrintRepor
         return PrintReport(elapsed_seconds=own, elapsed=duration(own), remaining=_left(job))
     if not reading.printing and reading.ending is None:
         none = "none, nothing is printing"
-        return PrintReport(elapsed=none, remaining="none", material=none, cost="none")
+        return PrintReport(elapsed=none, remaining="none", material=none, cost="none", nothing_printing=True)
 
     # A printer that names no print is asked first: the record could be of another one.
     whole = None if reading.names else _from_printer(adapter, job, material)
@@ -852,7 +932,7 @@ def fill_elapsed(job_block: dict[str, Any], adapter: Any, state: Any, job: Any) 
         if _own_seconds(job_block) is not None or not job_block.get("file_name"):
             return
         reading = _read(state, job)
-        if reading.printing is None:
+        if reading.printing is None or (reading.printing and _no_reading_because(state) is not None):
             return
         row = _record_of(adapter, reading)
         seconds = _going_for(reading.job, row) if reading.printing else _took(adapter, reading.job, row)

@@ -252,6 +252,19 @@ def _stated_length_s(local: str | None) -> float | None:
 
 def _watch_plan(adapter: Any, file_name: str, print_file: str | None = None) -> dict[str, Any] | None:
     """The watch plan this start carries, or ``None`` if none could be built.
+    The clock of what the person is shown starts here (:mod:`kiln.report_clock`)."""
+    from kiln import report_clock
+
+    plan = _plan_for(adapter, file_name, print_file)
+    report_clock.begin(adapter, plan)
+    for used in ("wait_note", "wait_setting"):
+        # Already said in the plan's own words.
+        (plan or {}).pop(used, None)
+    return plan
+
+
+def _plan_for(adapter: Any, file_name: str, print_file: str | None) -> dict[str, Any] | None:
+    """The plan :func:`_watch_plan` starts the clock of.
 
     Kiln's servers are asked for it (:mod:`kiln._pro_watch_plan_bridge`);
     when they do not answer, the plan is the one :mod:`kiln.watch_plan`
@@ -262,11 +275,19 @@ def _watch_plan(adapter: Any, file_name: str, print_file: str | None = None) -> 
     """
     try:
         from kiln.mcp_tasks import host_runs_tasks
+        from kiln.report_clock import name_to_call
         from kiln.watch_plan import build_watch_plan
 
         local = _local_print_file(file_name, print_file)
         length = _stated_length_s(local)
-        floor = build_watch_plan(background=host_runs_tasks(), estimated_s=length)
+        from kiln.agent_host import connected_host
+        from kiln.watch_plan import wait_for_host
+
+        fits = wait_for_host(connected_host())
+        floor = build_watch_plan(
+            wait_s=fits.seconds, background=host_runs_tasks(), estimated_s=length,
+            printer=name_to_call(adapter), wait_note=fits.note, wait_setting=fits.setting,
+        )
     except Exception:  # noqa: BLE001 -- a plan nobody could build is no plan
         logger.debug("watch plan unavailable", exc_info=True)
         return None

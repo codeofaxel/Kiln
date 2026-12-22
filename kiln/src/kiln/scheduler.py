@@ -29,6 +29,7 @@ from kiln.printers.progress_motion import (
     stall_threshold_seconds,
 )
 from kiln.queue import JobStatus, PrintQueue
+from kiln.quoted_text import fence
 from kiln.registry import PrinterNotFoundError, PrinterRegistry
 from kiln.several_filaments import APPROVAL_CODE, ASK_CODE, ATTENDED_CODE, PRINTER_HOLD_CODE, SHORT_CODE, SLOT_CODE
 
@@ -1042,11 +1043,12 @@ class JobScheduler:
             pass
         if code in PERSON_NOW_CODES:
             # Waiting never starts it: the run ends here, said about the person's part.
+            part = fence(job.file_name)
             self._fail_permanently(job.id, (
-                f"The copies of {job.file_name} did not start on {printer_name}: the next plate prints in several "
+                f"The copies of {part} did not start on {printer_name}: the next plate prints in several "
                 "colors, and on this printer a print in several colors starts only on a yes to its sliced plate and "
                 "the spools it prints from, given as it starts. Nothing was sent to the printer. To print them, ask "
-                f"Kiln to print the copies of {job.file_name} on {printer_name}: Kiln slices the plate, shows it "
+                f"Kiln to print the copies of {part} on {printer_name}: Kiln slices the plate, shows it "
                 "with its spools and asks."
             ), [])
             return

@@ -8,10 +8,9 @@ slot each filament prints from, or a refusal: one sentence saying what
 happened, what Kiln can print instead and what to do next.
 
 What starts: one plastic in up to five colors, each color in a loaded slot of
-its own, on tools with the one nozzle size and the one plastic such prints have
-come out in (:data:`PLASTIC`, :data:`NOZZLE_MM`).  Anything Kiln cannot read is
-a refusal.  Until the printer has finished one such print it starts only with a
-person there (:func:`unattended_refusal`).
+its own, on tools with one nozzle size and one plastic (:data:`PLASTIC`,
+:data:`NOZZLE_MM`).  Anything Kiln cannot read is a refusal.  Such a print
+starts only on a yes to its sliced plate and the spools it prints from.
 """
 
 from __future__ import annotations
@@ -91,6 +90,13 @@ ATTENDED_CODE = "FIRST_SEVERAL_COLORS_NEEDS_A_PERSON"
 APPROVAL_CODE = "SEVERAL_COLORS_NEED_THIS_PLATE_APPROVED"
 #: The printer's door, a fault or its state keeps the start from being sent.
 PRINTER_HOLD_CODE = "SEVERAL_COLORS_PRINTER_NOT_READY"
+
+#: A second filament unit beside the AMS 3P, and what to do: one wording.
+ANOTHER_UNIT = (
+    "this printer has another filament unit beside its AMS 3P, and Kiln prints in several colors here only with "
+    "the AMS 3P alone for now"
+)
+ANOTHER_UNIT_REMEDY = "Unplug the other unit and start again, or print it in one color through Kiln."
 
 CODES = frozenset({ASK_CODE, SLOT_CODE, SHORT_CODE, NOT_YET_CODE, ATTENDED_CODE, APPROVAL_CODE, PRINTER_HOLD_CODE})
 
@@ -296,9 +302,7 @@ def _not_yet(job: Job, reading: Any, name: str) -> Decision | None:
     units = {(s.unit, s.kind) for s in found}
     if len(units) > 1:
         return _refuse(NOT_YET_CODE, (
-            f"{_lead(name)}: this printer has another filament unit beside its AMS 3P, and Kiln prints in "
-            "several colors here only with the AMS 3P alone for now. Unplug the other unit and start again, "
-            "or print it in one color through Kiln."
+            f"{_lead(name)}: {ANOTHER_UNIT}. {ANOTHER_UNIT_REMEDY}"
         ))
     if not job.several:
         return None
@@ -676,8 +680,7 @@ def unattended_refusal(
     return {
         "reason": (
             f"{shown} prints in several colors, and {where} hasn't finished one of those through Kiln yet, so Kiln "
-            "did not start it without you. Start this one yourself and watch the first color change; once one has "
-            "finished, Kiln can start them on its own."
+            "did not start it without you. Ask Kiln to start it: Kiln shows the sliced plate and its spools and asks."
         ),
         "code": ATTENDED_CODE,
     }

@@ -310,6 +310,8 @@ class TestServerDoors:
         from kiln.server import send_gcode
 
         adapter = _connected()
+        # Homing goes only to a printer Kiln has read as idle.
+        _push(adapter, gcode_state="IDLE")
         get_adapter.return_value = adapter
 
         result = send_gcode("G28")

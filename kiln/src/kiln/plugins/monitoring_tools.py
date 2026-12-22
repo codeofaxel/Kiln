@@ -985,6 +985,7 @@ class _MonitoringToolsPlugin:
             failure_confidence: float | None = None,
             auto_pause: bool | None = None,
             show_panel: bool = False,
+            goal_id: str = "",
         ) -> dict:
             """Snapshot + structured data for AI visual inspection of an in-progress print.
 
@@ -1015,6 +1016,8 @@ class _MonitoringToolsPlugin:
                     one opened by an earlier call is still live above.  Pass only
                     when the person asks to see the panel again.  Read by the
                     inline monitor's result hook (``kiln.local_monitor``), not here.
+                goal_id: Optional saved-goal id from ``design_session``: names the
+                    print's material when neither its record nor its file does.
             """
             from kiln.printers import PrinterError, PrinterStatus
             from kiln.registry import PrinterNotFoundError
@@ -1157,7 +1160,11 @@ class _MonitoringToolsPlugin:
                             )
 
                 # -- Material, cost and time --------------------------------
-                result[REPLY_KEY] = report_of(adapter, state, job).to_dict()
+                from kiln.recorded_version import of_goal
+
+                result[REPLY_KEY] = report_of(
+                    adapter, state, job, material=of_goal(goal_id).material or None,
+                ).to_dict()
 
                 # Publish agent-inspection event — fires once per
                 # explicit monitor_print_vision call.  Distinct from

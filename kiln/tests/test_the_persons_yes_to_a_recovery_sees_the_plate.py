@@ -146,7 +146,7 @@ def test_the_terminal_names_the_picture_and_opens_it_before_it_asks(machine, tmp
     name = _recovery(machine, tmp_path)
     order: list[tuple[str, str]] = []
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
-    monkeypatch.setattr(print_gate, "render_for_terminal", lambda _path: ([], None))
+    monkeypatch.setattr(print_gate, "show_at_terminal", lambda *_a, **_k: print_gate.Shown())
     monkeypatch.setattr(click, "echo", lambda message="", **_k: order.append(("said", str(message))))
     monkeypatch.setattr(click, "launch", lambda target, **_k: order.append(("opened", str(target))) or 0)
     monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: False)  # a person's own run
@@ -180,7 +180,7 @@ def test_the_picture_of_the_plate_counts_only_when_it_opened(machine, tmp_path, 
     questions: list[str] = []
     opened: list[str] = []
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
-    monkeypatch.setattr(print_gate, "render_for_terminal", lambda _path: ([], None))
+    monkeypatch.setattr(print_gate, "show_at_terminal", lambda *_a, **_k: print_gate.Shown())
     monkeypatch.setattr(click, "echo", lambda message="", **_k: said.append(str(message)))
     monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: how == "held_back")
     monkeypatch.setattr(click, "launch", lambda target, **_k: opened.append(str(target)) or (1 if how == "failed" else 0))
@@ -206,7 +206,7 @@ def test_stopping_at_the_plate_look_question_is_no_look(machine, tmp_path, monke
     name = _recovery(machine, tmp_path)
     questions: list[str] = []
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
-    monkeypatch.setattr(print_gate, "render_for_terminal", lambda _path: ([], None))
+    monkeypatch.setattr(print_gate, "show_at_terminal", lambda *_a, **_k: print_gate.Shown())
     monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: True)
 
     def confirm(question, default=False):

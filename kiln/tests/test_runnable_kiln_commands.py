@@ -106,6 +106,10 @@ ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "the audit log's name for the door a window was opened through, not an instruction",
     ),
+    ("plugins/homing_tools.py", "kiln plate"): (
+        1,
+        "the plate record's note of the door the plate was cleared through, not an instruction",
+    ),
     ("outbound_guard.py", "kiln manual"): (
         1,
         "describes what a CLI sender sends, in the senders roster; nobody is asked to run it",

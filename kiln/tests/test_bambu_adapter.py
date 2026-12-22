@@ -35,6 +35,7 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    silence_in_words,
 )
 
 # ---------------------------------------------------------------------------
@@ -4317,8 +4318,8 @@ class TestTelemetryVintage:
         # Tied to the age actually reported, not to a literal: the read
         # itself takes measurable time now that an expired cache is
         # re-asked before being called stale.
-        assert f"{state.state_age_seconds:.0f}s old" in note
-        assert "PRINTING" in note
+        assert f"{silence_in_words(state.state_age_seconds)} old" in note
+        assert "printing" in note
         # And it rides the serialized form every reporting surface reads.
         assert state.to_dict()["state_age_seconds"] == state.state_age_seconds
 

@@ -1080,9 +1080,12 @@ class _UtilityToolsPlugin:
                         "defaulting it. Served by kiln-pro, free."
                     ),
                     "monitor": (
-                        "printer_status(detail=\"lite\") to poll a print (run "
+                        "await_print_completion to follow a print to the end: it "
+                        "comes back with Kiln's whole report every 10 minutes or "
+                        "10% of the print, to show the user as written; "
+                        "printer_status(detail=\"lite\") for a quick read (run "
                         "state + every fault code under `faults`), "
-                        "printer_snapshot, await_print_completion. A fault the "
+                        "printer_snapshot. A fault the "
                         "printer stops for rides EVERY tool result as "
                         "`printer_fault` while Kiln's watchdog sees it -- tell "
                         "the user the moment you see one; ams_status carries no "

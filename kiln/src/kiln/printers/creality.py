@@ -847,13 +847,10 @@ class CrealityAdapter(PrinterAdapter):
         return self._backend.get_printer_config()
 
     def status_report(self) -> dict[str, Any] | None:
-        """The Moonraker backend's status report, made from the one list every
-        Klipper printer's report is held to
-        (:data:`kiln.printers.moonraker._REPORT_OBJECTS`).  Only the parts
-        mainline Klipper lays out are on it: what Creality's own firmware adds,
-        such as its filament box, is never read into the report and never
-        leaves.  Asks the printer nothing.  ``own`` also names the address
-        this printer was set up with and its key, which never leave."""
+        """The Moonraker backend's status report, held to the list every Klipper printer's is
+        (:data:`kiln.printers.moonraker._REPORT_OBJECTS`).  What Creality's own firmware adds, such as its
+        filament box, is never read into it.  Asks the printer nothing.  ``own`` also names the address this
+        printer was set up with and its key, which never leave."""
         handed = self._backend.status_report()
         if isinstance(handed, dict):
             own = [*(handed.get("own") or []), self._input_host, self._api_key, urlparse(self._input_host).hostname]

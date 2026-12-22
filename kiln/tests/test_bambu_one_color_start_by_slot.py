@@ -555,6 +555,16 @@ class TestTheAmountLeft:
         assert "entered at the printer" in said["message"]
         assert said["active_slot_name"] == "1" and "HT-E" not in said["message"]
 
+    @pytest.mark.parametrize("asked", ["PLA+", "Silk PLA", "pla"])
+    def test_a_spool_is_counted_under_every_name_its_plastic_goes_by(self, asked: str) -> None:
+        """A PLA+ or silk PLA spool is loaded as PLA, so the amount the
+        printer reports for it answers a job asking by either name."""
+        from kiln import material_inventory as inventory
+
+        reported = inventory.printer_reported_grams(_rack(), asked)
+        assert reported is not None and reported[0] == 990.0
+        assert inventory.printer_reported_grams(_rack(), "PLA-CF") is None
+
     def test_the_amount_entered_at_the_printer_counts_in_the_check_before_a_print(self, tmp_path: Path) -> None:
         from kiln import material_inventory as inventory
 

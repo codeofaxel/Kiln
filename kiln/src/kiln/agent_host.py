@@ -168,6 +168,11 @@ class AgentHost(NamedTuple):
         return facts
 
 
+#: What the connected host said of itself at the handshake, or ``None``
+#: before a host has made a call.  Read in this process only.
+_host: AgentHost | None = None
+
+
 def token(value: Any) -> str:
     """A name, version or model hint as a map-key token, or ``unknown``.
 
@@ -354,13 +359,13 @@ def record_once(mcp: Any, ctx: Any = None) -> AgentHost | None:
     counts hosts that were used, not process starts
     (``surface_sessions["mcp"]``).
     """
-    global _recorded, _recorded_label, _app  # noqa: PLW0603
+    global _recorded, _recorded_label, _app, _host  # noqa: PLW0603
     if _recorded:
         return None
     host = describe(mcp, ctx)
     if host is None:
         return None
-    _app = app_word(host.name)
+    _app, _host = app_word(host.name), host
     try:
         from kiln.daily_stats import record_agent_host
 
@@ -402,6 +407,19 @@ def app_from_shell(env: Any = None) -> str:
         return app
     except Exception:  # noqa: BLE001 -- an app that cannot be named is unnamed
         return ""
+
+
+def connected_host() -> AgentHost | None:
+    """What the app driving this process said of itself at the handshake
+    (its own name and version), or ``None`` when no app has made a call or
+    the server is shared by many accounts.  For choices made on this
+    computer; :func:`connected_app` is the word that may leave it."""
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        return None if is_hosted_multitenant() else _host
+    except Exception:  # noqa: BLE001 -- cannot tell names no host
+        return None
 
 
 def connected_app() -> str:

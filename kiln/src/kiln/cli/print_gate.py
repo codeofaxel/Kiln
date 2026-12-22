@@ -135,6 +135,9 @@ class Shown:
     door: str = "described"
     #: What the person is told about what was shown, one line each.
     lines: list[str] = field(default_factory=list)
+    #: The pictures are plain ones: opened for the person, and no look at the
+    #: print, so nobody is asked whether they looked.
+    plain: bool = False
 
 
 def _is_print_file(file_path: str) -> bool:
@@ -268,6 +271,9 @@ def _show_here(file_path: str, *, issue: bool, printer_name: str | None, plate_n
                 break
     elif viewer_url or renderer in preview_evidence.STAGE_RENDERERS:
         shown.door = preview_evidence.DOOR_URL if viewer_url else preview_evidence.DOOR_PNG
+    shown.plain = bool(
+        images and not viewer_url and shown.door == "described" and renderer not in preview_evidence.STAGE_RENDERERS
+    )
     lines = shown.lines
     if viewer_url:
         lines.append(f"Kiln's 3D view of {name}, to turn over in your browser: {viewer_url}")
@@ -280,13 +286,18 @@ def _show_here(file_path: str, *, issue: bool, printer_name: str | None, plate_n
     elif images and renderer == "slicer_thumbnails":
         lines.append(str(result.get("not_drawn") or result.get("message") or ""))
     elif images:
-        lines.append(f"Plain pictures of {name}, not Kiln's 3D view of it:")
+        lines.append(f"Pictures of {name}:")
     lines.extend(f"  {path}" for path in images)
     if images and result.get("drawn"):
         lines.append(f"The pictures are {result['drawn']}.")
     if images and result.get("shown_in") and renderer != "slicer_thumbnails":
         lines.append(f"Colors: {result['shown_in']}.")
-    if shown.door == "described":
+    if shown.plain:
+        lines.append(
+            f"These are plain pictures of {name}, not Kiln's 3D view, so they do not count as its preview. "
+            f"Approve only if you know what {name} is."
+        )
+    elif shown.door == "described":
         if not images and result.get("error"):
             lines.append(str(result["error"]))
         lines.append(
@@ -430,7 +441,9 @@ def confirm_print_at_terminal(
             if line:
                 click.echo(line)
         opened = shown.viewer_url or (shown.images[0] if shown.images else None)
-        if opened:
+        if opened and shown.plain:
+            _opened(opened)
+        elif opened:
             show_or_ask_for_a_look(opened, f"the preview of {name}", tool=tool)
         token = shown.token
     question = asked
@@ -466,17 +479,14 @@ def confirm_print_at_terminal(
             approval_id=print_signoff.new_approval_id() if facts.tool_slot_approval else "",
         )
     )
-    from kiln.server import _preview_gate_error
+    from kiln.server import _plate_yes_for, _preview_gate_error
 
     block = _preview_gate_error(tool, file_path, token, printer_name=printer_name, plate_number=plate_number)
     if block is not None:
         refusal = block.get("error") if isinstance(block.get("error"), dict) else {}
         logger.debug("terminal start refused after a yes: %s", refusal or block)
-        click.echo(click.style(
-            f"Nothing was sent to the printer: Kiln couldn't use the preview shown here for this start. "
-            f"Run the same command again to see {name} and answer again.",
-            fg="red",
-        ))
+        plate_missed = not facts.tool_slot_approval and _plate_yes_for(file_path) is not None
+        click.echo(click.style(_refused_after_a_yes(refusal, name, plate_missed=plate_missed), fg="red"))
         sys.exit(1)
     cleared = print_signoff.current()
     _audit(
@@ -488,6 +498,26 @@ def confirm_print_at_terminal(
         },
     )
     return True
+
+
+def _refused_after_a_yes(refusal: dict[str, Any], name: str, *, plate_missed: bool = False) -> str:
+    """What the person who just said yes is told when the start is refused:
+    the refusal's own reason; asking again is the way on only for a preview
+    that no longer covers the start (or, *plate_missed*, for a plate whose
+    spools were not known when they were asked)."""
+    code, message = refusal.get("code"), str(refusal.get("message") or "").strip()
+    if code == "PREVIEW_NOT_CONFIRMED" and plate_missed and not refusal.get("changed_part"):
+        return (
+            f"Nothing was sent to the printer: {name} prints in several colors, which needs a yes to its sliced plate "
+            "and the spools it prints from, and Kiln could not read them when it asked you. Run the same command "
+            "again: Kiln asks with them shown."
+        )
+    if code == "PREVIEW_TOKEN_INVALID" or not message:
+        return (
+            f"Nothing was sent to the printer: Kiln couldn't use the preview shown here for this start. "
+            f"Run the same command again to see {name} and answer again."
+        )
+    return message if "nothing was sent" in message.lower() else f"Nothing was sent to the printer. {message}"
 
 
 def _ci_bypass_set() -> bool:

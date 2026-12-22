@@ -170,6 +170,9 @@ class Issued:
     #: (:data:`kiln.kept_yes.Terms`).  The answer covers a start of that
     #: print and no other.
     terms: dict[str, Any] = field(default_factory=dict)
+    #: For a print: the code says yes to this print alone, so the banner
+    #: offers no "for a while".
+    this_print_only: bool = False
 
     def live(self, now: float | None = None) -> bool:
         return (now if now is not None else time.time()) < self.expires_at
@@ -208,6 +211,7 @@ def _reset_for_tests() -> None:
     with _lock:
         _live.clear()
         _answered.clear()
+        _handed.clear()
         _cooldown_until.clear()
         _issued_times.clear()
     _last_kiln_status = None
@@ -292,7 +296,7 @@ def banner_text(issued: Issued) -> tuple[str, str, str]:
         "".join(f"{said} " for said in (issued.missing, about, issued.facts, bed) if said)
         + "Type the code in your chat to print it."
         # A print approved for its plate and spools is asked about every time.
-        + ("" if (issued.terms or {}).get("tool_slot_approval") else " Add 2h or today to keep printing without asking."),
+        + ("" if issued.this_print_only or (issued.terms or {}).get("tool_slot_approval") else " Add 2h or today to keep printing without asking."),
     )
 
 
@@ -718,6 +722,89 @@ def issue(
         _issued_times[pkey] = times
     logger.info("screen code shown for %s on %s (%s)", issued.file_name, issued.printer_name or "default", tool)
     return {"outcome": SHOWN, "again": False, "reshown": False, "expires_in": int(CODE_TTL_S)}
+
+
+#: ``{ask: shown_at}`` for codes this computer was handed to show.
+_handed: dict[str, float] = {}
+
+#: The longest side a handed code's part may give, in millimeters.
+_HANDED_SIZE_MAX_MM = 100_000.0
+
+
+def size_words(size_mm: Any) -> str | None:
+    """A part's three lengths in millimeters as a banner says them
+    (``"60 x 40 x 8.5 mm"``), or ``None`` for anything that is not three
+    finite lengths, none below zero and at least one above it."""
+    import math
+
+    if not isinstance(size_mm, (list, tuple)) or len(size_mm) != 3:
+        return None
+    lengths: list[float] = []
+    for value in size_mm:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        length = float(value)
+        if not math.isfinite(length) or length < 0 or length > _HANDED_SIZE_MAX_MM:
+            return None
+        lengths.append(length)
+    if max(lengths) <= 0:
+        return None
+    said = [f"{v:.1f}".rstrip("0").rstrip(".") if v < 10 else f"{v:.0f}" for v in lengths]
+    return " x ".join(said) + " mm"
+
+
+def show_handed_code(
+    *, code: str, ask: str, size_mm: Any, printer_name: str, printer_label: str = "", host: str = "",
+) -> dict[str, Any]:
+    """Show a code this computer was handed, for a print waiting on the
+    person's account.  The code is not this computer's: it is checked where
+    it was made, nothing here answers it, and it is not kept once shown.
+    The banner is a print's own (:func:`banner_text`), naming the part by
+    its size (*size_mm*, three lengths in millimeters, worded here by
+    :func:`size_words`) and the printer; with no size, no code is shown.
+    The code says yes to that one print.
+    Outcomes: ``shown``, ``cooldown`` (``seconds_left``), ``unavailable``
+    (``reason``).  A printer is shown codes no more often than its own are
+    (:data:`MAX_ISSUES_PER_HOUR`), and one ask's code again at most every
+    :data:`RESHOW_EVERY_S`."""
+    if not screen_available():
+        return {"outcome": UNAVAILABLE, "reason": "no_screen"}
+    if not re.fullmatch(rf"\d{{{CODE_DIGITS}}}", str(code or "")) or not str(ask or "").strip():
+        return {"outcome": UNAVAILABLE, "reason": "not_a_code"}
+    size = size_words(size_mm)
+    if size is None:
+        return {"outcome": UNAVAILABLE, "reason": "no_size"}
+    now = time.time()
+    pkey = _printer_key(printer_name)
+    with _lock:
+        _prune(now)
+        for key in [k for k, at in _handed.items() if now - at >= CODE_TTL_S]:
+            del _handed[key]
+        until = _cooldown_until.get(pkey, 0.0)
+        if until > now:
+            return {"outcome": COOLDOWN, "seconds_left": int(until - now) + 1}
+        last = _handed.get(ask)
+        if last is not None and now - last < RESHOW_EVERY_S:
+            return {"outcome": SHOWN, "again": True, "reshown": False}
+        times = [t for t in _issued_times.get(pkey, []) if now - t < 3600.0]
+        if last is None and len(times) >= MAX_ISSUES_PER_HOUR:
+            _cooldown_until[pkey] = now + COOLDOWN_S
+            _issued_times[pkey] = times
+            return {"outcome": COOLDOWN, "seconds_left": int(COOLDOWN_S)}
+        issued = Issued(
+            named=f"Your {size} part", this_print_only=True, code=str(code), tool="slice_and_print", file_name=f"ask-{ask}",
+            file_sha256="", printer_name=str(printer_name or ""), host=host,
+            issued_at=now, issued_mono=time.monotonic(), expires_at=now + CODE_TTL_S, shown_at=now,
+            printer_label=str(printer_label or ""),
+        )
+        if not _show(issued):
+            return {"outcome": UNAVAILABLE, "reason": "banner_failed"}
+        if last is None:
+            times.append(now)
+            _issued_times[pkey] = times
+        _handed[ask] = now
+    logger.info("handed code shown on %s for a print waiting on the account", printer_name or "default")
+    return {"outcome": SHOWN, "again": last is not None, "reshown": last is not None}
 
 
 # ---------------------------------------------------------------------------

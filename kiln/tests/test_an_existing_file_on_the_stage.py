@@ -209,6 +209,62 @@ def _panel_fetches(sc: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _panel_says(sc: dict, drawn: bool) -> dict:
+    """The rendered panel's own word on whether the part is on screen."""
+    from kiln.mcp_compat import FastMCP
+
+    verb = FastMCP("panel")
+    local_stage._register_payload_verb(verb)
+    return verb._tool_manager._tools["kiln_viewer_payload"].fn(sc["artifact"]["artifact_token"], drawn=drawn)
+
+
+class TestALookThePanelNeverShowedIsNoLook:
+    """Kiln counts a part as seen when it hands it to the panel.  A panel
+    that then shows a card instead of the part says so, and the look comes
+    off the record: the next result does not say the panel above has it, and
+    the print gate holds no look nobody had."""
+
+    @staticmethod
+    def _gate(path: str) -> dict | None:
+        return preview_evidence.judge(path, "stage", host_renders=True, panel_proven=True)[0]
+
+    def test_a_panel_that_gave_up_takes_its_look_back(self, tmp_path):
+        block = _block(tmp_path / "block.stl")
+        first = _show(block)
+        assert first["artifact"]["panel_says_drawn"] is True, "the panel is told this server takes its word"
+        _panel_fetches(first)
+        assert self._gate(block) is None
+        assert _panel_says(first, drawn=False) == {"success": True}
+        assert self._gate(block) is not None, "nobody saw it"
+        assert "repeat" not in _show(block)["shown"], "the next result must not say the panel above has it"
+
+    def test_a_late_part_that_is_drawn_after_all_counts_again(self, tmp_path):
+        block = _block(tmp_path / "block.stl")
+        first = _show(block)
+        _panel_says(first, drawn=False)
+        _panel_fetches(first)
+        assert self._gate(block) is not None, "handed over late is not shown yet"
+        assert _panel_says(first, drawn=True) == {"success": True}
+        assert self._gate(block) is None
+        assert _show(block)["shown"]["repeat"] == "same_file"
+
+    def test_a_panel_cannot_vouch_for_a_part_it_was_never_handed(self, tmp_path):
+        block = _block(tmp_path / "block.stl")
+        first = _show(block)
+        assert _panel_says(first, drawn=True)["success"] is False
+        assert self._gate(block) is not None
+
+    def test_one_panel_giving_up_leaves_another_panels_look(self, tmp_path):
+        block = _block(tmp_path / "block.stl")
+        first = _show(block)
+        _panel_fetches(first)
+        _panel_fetches(_show(_sliced_archive(tmp_path)))
+        again = _show(block)
+        _panel_fetches(again)
+        assert _panel_says(first, drawn=False) == {"success": True}
+        assert self._gate(block) is None, "the later panel drew it and has not said otherwise"
+
+
 class TestAnExistingFileReachesTheStage:
     """The door exists, is stamped like every stage door, and draws the
     right file for each kind of file a person might be about to print."""
@@ -598,7 +654,7 @@ class TestTheStageAboveAlreadyShowsIt:
             "the repeat's panel shows a card and fetches nothing; that is not a stall"
         )
         third = _show(archive)
-        assert third["shown"]["repeat"] == "same_file", "a repeat of a repeat is still on the stage above"
+        assert "repeat" not in third["shown"], "the panel above is a repeat's card: it drew nothing, so this one draws"
         assert third["shown"]["door"] == "panel", third["shown"]
 
     def test_the_rule_every_door_shares(self, tmp_path):

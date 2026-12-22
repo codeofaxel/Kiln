@@ -23,6 +23,7 @@ from click.testing import CliRunner
 
 from kiln import print_signoff, server, several_filaments
 from kiln.printers.bambu import BambuAdapter
+from kiln.quoted_text import fence
 from kiln.server import _ASKS_FOR_THIS_PLATE
 from kiln.several_filaments import ASK_CODE, ATTENDED_CODE, NOT_YET_CODE, SHORT_CODE, SLOT_CODE
 from tests._tool_slot_prints import (
@@ -269,7 +270,7 @@ class TestBeforeAnythingIsSent:
         adapter = _adapter(raw)
         result = _start(plate(tmp_path / "two.gcode.3mf", [WHITE, BLACK]), adapter)
         assert not result.get("success") and not starts(adapter)
-        assert _code(result) == NOT_YET_CODE and "another filament unit" in _message(result)
+        assert _code(result) == NOT_YET_CODE and "Unplug the other unit" in _message(result)
 
     def test_a_file_kiln_cannot_read_is_never_started_on_a_guess(self) -> None:
         adapter = _adapter(report())
@@ -283,6 +284,31 @@ class TestTheTerminal:
 
         with mock.patch.object(cli_main, "_get_adapter_from_ctx", return_value=adapter), _Tools(adapter):
             return CliRunner().invoke(cli_main.cli, ["print", str(path), "--skip-preflight", *more], input="y\n")
+
+    @pytest.mark.parametrize(("material", "sent"), [("PETG", False), ("PLA", True)])
+    def test_a_slice_in_a_plastic_no_slot_holds_is_not_sent(self, port, tmp_path, material, sent) -> None:
+        """`kiln slice --material PETG --print-after` stops where every slot
+        holds PLA, and the same command for PLA goes on."""
+        from kiln.cli import main as cli_main
+
+        adapter = _adapter(report())
+        sliced = plate(tmp_path / "part.gcode.3mf", [""], types=[material])  # a slice nobody picked a color for
+        model = tmp_path / "part.stl"
+        model.write_text("solid part\nendsolid part\n")
+        plan = {
+            "profile_path": None, "extra_args": [], "material": material, "printer_id": None,
+            "support_style": None, "support_reason": None,
+        }
+        made = mock.Mock(output_path=str(sliced), message="Sliced", filament=None, nozzle=None)
+        with mock.patch.object(cli_main, "_get_adapter_from_ctx", return_value=adapter), \
+             mock.patch.object(cli_main, "_resolve_slice_plan", return_value=plan), \
+             mock.patch.object(cli_main, "_cli_placed_slice", return_value=(made, {"plate": "unknown"})), \
+             mock.patch.object(adapter, "upload_file", side_effect=RuntimeError("the file was sent")) as upload:
+            said = CliRunner().invoke(cli_main.cli, [
+                "slice", str(model), "--material", material, "--print-after", "--skip-validation",
+            ])
+        assert upload.called is sent, said.output
+        assert said.exit_code == 1 and ("PETG" in said.output or sent), said.output
 
     def test_kiln_print_picks_the_slots_itself(self, port, tmp_path, monkeypatch) -> None:
         """The person at the terminal is shown the plate and its slots and says yes."""
@@ -304,7 +330,7 @@ class TestTheTerminal:
         with mock.patch.object(adapter, "upload_file") as upload:
             said = self._print(plate(tmp_path / "ask.gcode.3mf", [WHITE, GRAY]), adapter)
         assert said.exit_code == 1 and not upload.called and not starts(adapter)
-        assert "Nobody has picked a color for slot 4" in said.output and "slot 4 is 135" in said.output
+        assert "Nobody has picked a color for slot 4" in said.output and "slot 4 is tray 135" in said.output
 
 
 # ---------------------------------------------------------------------------
@@ -365,7 +391,7 @@ class TestNobodyThere:
     def test_the_first_one_waits_for_a_person(self, rack, tmp_path, source) -> None:
         result = self._go(rack, plate(tmp_path / "two.gcode.3mf", [WHITE, BLACK]), source)
         assert not result.success and not starts(rack), result
-        assert result.code == ATTENDED_CODE and "watch the first color change" in result.message
+        assert result.code == ATTENDED_CODE and "Ask Kiln to start it: Kiln shows the sliced plate" in result.message
 
     @pytest.mark.parametrize("source", [*UNASKED, *sorted(print_signoff.PERSON_NOW_SOURCES)])
     def test_no_yes_to_this_plate_and_its_slots_sends_nothing(self, rack, tmp_path, source) -> None:
@@ -925,7 +951,8 @@ class TestThePersonIsAsked:
         assert job.status is JobStatus.FAILED, job
         assert len(sliced) == 1, sliced
         assert starts(self.adapter) == []
-        assert "bracket.stl" in job.error and "plate_" not in job.error, job.error
+        assert job.error.count(fence("bracket.stl")) == 2, "the part's own name is quoted, not read as words"
+        assert "plate_" not in job.error, job.error
         assert "Nothing was sent to the printer" in job.error and "ask Kiln to print" in job.error, job.error
 
     @pytest.mark.parametrize("named", [True, False], ids=["printer-named", "no-printer-named"])

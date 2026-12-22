@@ -38,6 +38,7 @@ from kiln.served_answer import (
     fields,
     sentence,
 )
+from kiln.watch_plan import how_to_watch, report_every_s, short_wait_said, waits_per_report, waits_said
 
 logger = logging.getLogger(__name__)
 
@@ -321,7 +322,11 @@ def _carried(floor: dict[str, Any], plan: dict[str, Any], answer: dict[str, Any]
     wait_with, wait_s = floor.get("wait_with"), int(floor.get("wait_s") or 1)
     background = bool(floor.get("background"))
     cost = dict(floor.get("cost") or {})
-    cost["wakeups"] = len(checkpoints) if background else (int(math.ceil(until / wait_s)) if until else None)
+    every = report_every_s(until)
+    cost["reports"] = int(math.ceil(until / every)) if until else None
+    each = 1 if background else waits_per_report(every, wait_s)
+    cost["wakeups"] = cost["reports"] * each if until else None
+    cost["wakeups_per_hour"] = int(math.ceil(3600 / every)) * each
     watch: dict[str, Any] = {
         "default": floor.get("default", "on"),
         "mode": "to_the_end",
@@ -332,8 +337,15 @@ def _carried(floor: dict[str, Any], plan: dict[str, Any], answer: dict[str, Any]
         "estimated_s": int(estimated_s) if isinstance(estimated_s, (int, float)) and estimated_s > 0 else None,
         "checkpoints": checkpoints,
         "cost": cost,
-        "say_once": _text(plan["say_once"], 1200),
-        "how": _how(wait_with, wait_s, background, floor.get("stop_phrase")),
+        "say_once": _text(plan["say_once"], 1200) + _waits_sentence(
+            wait_s, background, cost, str(floor.get("wait_setting") or ""),
+        ),
+        "printer_name": floor.get("printer_name"),
+        "report": floor.get("report"),
+        "how": how_to_watch(
+            wait_with=str(wait_with), wait_s=wait_s, background=background, printer=floor.get("printer_name"),
+            served=True, wait_note=str(floor.get("wait_note") or ""),
+        ),
         "stop_phrase": floor.get("stop_phrase"),
         "key_moments": {"schema": SCHEMA},
     }
@@ -362,27 +374,19 @@ def _carried(floor: dict[str, Any], plan: dict[str, Any], answer: dict[str, Any]
     return watch
 
 
+def _waits_sentence(wait_s: int, background: bool, cost: dict[str, Any], setting: str = "") -> str:
+    """The sentence a served plan's words gain on a door that blocks on each
+    wait: the waits between reports are turns the person pays for too."""
+    if background:
+        return ""
+    said = waits_said(wait_s, cost.get("reports"), cost.get("wakeups"), int(cost.get("wakeups_per_hour") or 0))
+    if not said:
+        return ""
+    return f" On this app that is the reports{said}, each one a turn on your AI plan.{short_wait_said(wait_s, setting)}"
+
+
 def _own_link(link: str) -> bool:
     return link.startswith(("https://kiln3d.com/", "https://www.kiln3d.com/", "https://app.kiln3d.com/"))
-
-
-def _how(wait_with: Any, wait_s: int, background: bool, stop_phrase: Any) -> str:
-    waiting = (
-        f"call {wait_with} with a timeout of the seconds until the next checkpoint and carry on: your app runs it "
-        "in the background and tells you when it returns, early when something changes."
-        if background
-        else f"keep calling {wait_with} with a wait of at most {wait_s} seconds; it returns early when something "
-        "changes. Between checkpoints say nothing and wait again."
-    )
-    return (
-        f"Say say_once once, then upgrade_hint once when there is one, and show the live monitor once, now "
-        f"(monitor_print). Then {waiting} Watch to the end. Hold to notes throughout. Look at "
-        "each checkpoint: at its at_s, or, when it is approximate or names no time, when the printer's reading "
-        "reaches its layer; after a stop go by the layer. Check what the checkpoint lists, and when camera is "
-        "false say what camera_note says instead of judging the picture. After the listed checkpoints follow "
-        "`between`. Speak only at a checkpoint, on a change or fault, and at the end; when the wait says the "
-        f"print has ended, tell the person how it ended. \"{stop_phrase}\" ends the watch."
-    )
 
 
 def _basic(floor: dict[str, Any], miss: Miss) -> dict[str, Any]:

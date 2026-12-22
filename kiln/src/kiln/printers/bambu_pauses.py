@@ -28,7 +28,7 @@ class Pause:
     fix: str | None = None
 
 
-_RESUME = "tap Resume on the printer's screen or use resume_print"
+_RESUME = "tap Resume on the printer's screen or use `resume_print`"
 
 _DOOR = Pause(
     kind="door",
