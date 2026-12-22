@@ -104,6 +104,9 @@ class PrintStartVerdict:
     #: one, else :data:`CODE_NOT_SENT` or :data:`CODE_PRINTER_DID_NOT_START`.
     #: Empty for a start that was not refused.
     code: str = ""
+    #: One line on the spool a print in one filament is sent from, and whether
+    #: it is the file's color; ``None`` where Kiln named no slot.
+    spool: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -149,6 +152,8 @@ class PrintStartVerdict:
             out["what_you_will_see"] = list(self.what_you_will_see)
         if self.watch is not None:
             out["watch"] = dict(self.watch)
+        if self.spool:
+            out["spool"] = self.spool
         return out
 
 
@@ -385,6 +390,7 @@ def resolve_print_start(
             # attached to a refusal below: no start, nothing to watch.
             what_you_will_see=_what_you_will_see(adapter) if vendor_start_block else None,
             watch=_watch_plan(adapter, file_name, print_file),
+            spool=spool if isinstance(spool := getattr(result, "spool_said", None), str) else None,
         )
 
     if status in _REFUTES_START:

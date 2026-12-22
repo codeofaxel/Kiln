@@ -21,6 +21,7 @@ Nothing here reads a printer.
 from __future__ import annotations
 
 import logging
+import re
 import sys
 import threading
 import time
@@ -32,8 +33,8 @@ from kiln.watch_plan import REPORT_EVERY_PERCENT, REPORT_EVERY_S
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "Look", "Wait", "begin", "enter_wait", "leave_wait", "longest_wait", "look", "name_to_call", "overdue", "reset",
-    "shown", "stop", "superseded", "wait_key",
+    "Look", "Wait", "begin", "changed", "changes", "enter_wait", "leave_wait", "longest_wait", "look", "name_to_call",
+    "overdue", "reset", "shown", "stop", "superseded", "wait_key",
 ]
 
 #: How long after a start command the printer may still describe the job
@@ -50,6 +51,10 @@ _RIDES_S = 120.0
 #: one print's is named: an agent told this often has been told to stop.
 _LATE_S = 60.0
 _LATE_TIMES = 3
+#: Longer than this between two readings, and what the print did in between is not known.
+_UNWATCHED_S = 120.0
+#: A heater this far under what it is set to is one the report says is not there yet.
+_FAR_BELOW_C = 10.0
 
 
 @dataclass
@@ -70,6 +75,16 @@ class _Print:
     #: When the first layer or the first percent of it was seen.
     laying_at: float | None = None
     codes: frozenset[str] | None = None
+    #: What the printer last said of how it runs: its file, its settings, and its faults and notes.
+    running: tuple[Any, ...] | None = None
+    #: The fans at the last reading and at the last report, and the words of that report.
+    fans: tuple[Any, ...] | None = None
+    fans_shown: tuple[Any, ...] | None = None
+    said: tuple[str, ...] | None = None
+    read_at: float | None = None
+    #: How many changes Kiln has made or seen, or could not rule out, and how many of them a report has followed.
+    changes: int = 0
+    changes_shown: int = 0
     shown_at: float | None = None
     shown_percent: float = 0.0
     named_late_at: float | None = None
@@ -83,6 +98,11 @@ class _Print:
     def last_at(self) -> float:
         return self.began_at if self.shown_at is None else self.shown_at
 
+    @property
+    def changed(self) -> bool:
+        """Something changed since the last report; with no report yet there is nothing to compare with."""
+        return self.shown_at is None or self.changes != self.changes_shown or self.fans != self.fans_shown
+
 
 @dataclass(frozen=True)
 class Look:
@@ -94,6 +114,13 @@ class Look:
     was_running: bool = False
     #: A print is on, as far as Kiln has heard.
     on: bool = False
+    #: The print or how it runs changed since the last report, or Kiln cannot tell that it did not.
+    changed: bool = False
+
+    @property
+    def key_moment(self) -> bool:
+        """A checkpoint of the watch plan, or a change since the last report."""
+        return self.changed or bool(self.checkpoints)
 
 
 _lock = threading.Lock()
@@ -124,6 +151,72 @@ def _codes(state: Any) -> frozenset[str]:
     if isinstance(error, int) and error:
         codes.add(str(error))
     return frozenset(codes)
+
+
+#: What the printer reports of its settings, its step and its notes.
+_SAYS = (
+    "speed_profile", "speed_magnitude", "tool_temp_target", "bed_temp_target", "chamber_temp_target", "active_tool",
+    "changing_tool", "pause_kind", "fault_note", "fault_remedy", "cause", "remedy", "temperature_note", "tool_temp_note",
+    "chamber_note",
+)
+_FANS = ("cooling_fan_speed", "aux_fan_speed", "chamber_fan_speed")
+
+
+def _plain(state: Any, names: tuple[str, ...]) -> tuple[Any, ...]:
+    said = (getattr(state, name, None) for name in names)
+    return tuple(s if isinstance(s, (str, int, float)) else None for s in said)
+
+
+def _running(state: Any, job: Any) -> tuple[Any, ...]:
+    """How the printer says it is running: file, settings, tool, step, faults and notes."""
+    stage = getattr(state, "reported_stage", None)
+    step = stage.get("number") if isinstance(stage, dict) else None
+    return (*_plain(job, ("file_name",)), *_plain(state, _SAYS), step, _codes(state))
+
+
+def _says_its_settings(state: Any) -> bool:
+    """Whether this reading names the speed, both heaters' settings and the part fan, so a change to one would show."""
+    speed = _plain(state, ("speed_magnitude", "speed_profile"))
+    return speed != (None, None) and None not in _plain(state, ("tool_temp_target", "bed_temp_target", "cooling_fan_speed"))
+
+
+def _far_below(state: Any) -> bool:
+    """Whether the nozzle or the bed is far under what it is set to."""
+    for heater in ("tool", "bed"):
+        actual, target = (_number(getattr(state, f"{heater}_temp_{which}", None)) for which in ("actual", "target"))
+        if actual is not None and target and actual < target - _FAR_BELOW_C:
+            return True
+    return False
+
+
+#: Lines of a report that only count along with the print, or name its picture's file.
+_COUNTS_ALONG = ("- Time elapsed:", "- Kiln expects:", "Camera:")
+
+
+def _words(report: str) -> tuple[str, ...]:
+    """What *report* says, its figures aside."""
+    return tuple(re.sub(r"\d+(?:\.\d+)?", "", line) for line in report.splitlines() if not line.startswith(_COUNTS_ALONG))
+
+
+def changed(adapter: Any) -> None:
+    """Kiln sent the printer a command that acts on its print, or is holding it at a gentler speed.  Never raises."""
+    if not _prints:
+        return
+    try:
+        key = _key(adapter)
+        with _lock:
+            if (record := _prints.get(key)) is not None:
+                record.changes += 1
+    except Exception:  # noqa: BLE001 -- bookkeeping never touches a command
+        logger.debug("change not noted", exc_info=True)
+
+
+def changes(adapter: Any) -> int:
+    """How many changes this machine's print has had: more than before means one happened in between, or may have."""
+    key = _key(adapter)
+    with _lock:
+        record = _prints.get(key)
+        return 0 if record is None else record.changes
 
 
 def begin(adapter: Any, plan: dict[str, Any] | None) -> None:
@@ -169,7 +262,9 @@ def _read(adapter: Any, state: Any, job: Any, now: float) -> tuple[_Print | None
             del _prints[key]
         return None, False
     if run not in (PrinterStatus.PRINTING, PrinterStatus.PAUSED):
-        # No fresh word on it: the print last seen is still the one on.
+        # No fresh word on it: the print last seen is still the one on, and what happened since is not known.
+        if record is not None:
+            record.changes += 1
         return (record if record is not None and record.paused is not None else None), False
 
     percent, job_id = _number(getattr(job, "completion", None)), getattr(job, "job_id", None)
@@ -181,6 +276,7 @@ def _read(adapter: Any, state: Any, job: Any, now: float) -> tuple[_Print | None
         if record.started_here and now - record.began_at < _SETTLE_S:
             record.job_id = record.percent = record.laying_at = None
             record.shown_percent = 0.0
+            record.changes += 1
         else:
             record = None
     if record is None:
@@ -194,6 +290,16 @@ def _read(adapter: Any, state: Any, job: Any, now: float) -> tuple[_Print | None
     was_running = record.paused is False
     if record.paused and not paused:
         record.resumed_at = now
+    running = _running(state, job)
+    if record.running is not None and (record.paused != paused or record.running != running):
+        record.changes += 1
+    elif paused or _far_below(state):
+        record.changes += 1  # waiting, or not running as set: each report of it has its picture
+    elif not _says_its_settings(state) or (record.read_at is not None and now - record.read_at > _UNWATCHED_S):
+        # Something may have changed that no reading shows.
+        record.changes += 1
+    record.running, record.read_at = running, now
+    record.fans = _plain(state, _FANS)
     record.paused = paused
     record.job_id = job_id or record.job_id
     record.percent = percent if percent is not None else record.percent
@@ -241,9 +347,9 @@ def look(adapter: Any, state: Any, job: Any, *, every_s: float | None = None) ->
         if every_s is not None:
             record.every_s = max(0.0, float(every_s))
         if was_running and record.paused:
-            return Look("the print paused", was_running=True, on=True)
+            return Look("the print paused", was_running=True, on=True, changed=True)
         if _codes(state) - (record.codes or frozenset()):
-            return Look("the printer is reporting something new", was_running=was_running, on=True)
+            return Look("the printer is reporting something new", was_running=was_running, on=True, changed=True)
         if record.every_s == 0:
             return Look(was_running=was_running, on=True)
         # A checkpoint brings a report of its own at Kiln's pace; just after a report, and at
@@ -251,14 +357,14 @@ def look(adapter: Any, state: Any, job: Any, *, every_s: float | None = None) ->
         reached = tuple(_reached(record, job, now))
         since = now - record.last_at
         if reached and record.every_s is None and since >= _RIDES_S:
-            return Look("the print came to a checkpoint of its watch plan", reached, was_running, True)
+            return Look("the print came to a checkpoint of its watch plan", reached, was_running, True, record.changed)
         every = REPORT_EVERY_S if record.every_s is None else record.every_s
         if since >= every:
-            return Look(f"{_minutes(every)} since the last report", reached, was_running, True)
+            return Look(f"{_minutes(every)} since the last report", reached, was_running, True, record.changed)
         if record.every_s is None and record.percent is not None:
             gained = record.percent - record.shown_percent
             if gained >= REPORT_EVERY_PERCENT:
-                return Look(f"another {gained:.0f}% of the print is done", reached, was_running, True)
+                return Look(f"another {gained:.0f}% of the print is done", reached, was_running, True, record.changed)
         return Look(was_running=was_running, on=True)
 
 
@@ -267,8 +373,8 @@ def _minutes(seconds: float) -> str:
     return "1 minute" if count == 1 else f"{count} minutes"
 
 
-def shown(adapter: Any, state: Any, job: Any) -> None:
-    """The whole report on this reading went to the agent.  Never raises."""
+def shown(adapter: Any, state: Any, job: Any, report: str | None = None) -> None:
+    """The whole report on this reading, *report* when its words are at hand, went to the agent.  Never raises."""
     try:
         now = _now()
         with _lock:
@@ -276,9 +382,14 @@ def shown(adapter: Any, state: Any, job: Any) -> None:
             if record is None:
                 return
             done = _reached(record, job, now)
+            words = record.said if report is None else _words(report)
+            if done or record.fans != record.fans_shown or words != record.said:
+                record.changes += 1  # the report came to something the wait may not have seen
+            record.fans_shown, record.said = record.fans, words
             record.looks = [p for p in record.looks if p not in done]
             record.codes = (record.codes or frozenset()) | _codes(state)
             record.shown_at, record.shown_percent = now, record.percent or 0.0
+            record.changes_shown = record.changes
             record.named_late = 0
     except Exception:  # noqa: BLE001 -- bookkeeping never breaks a report
         logger.debug("report not noted", exc_info=True)

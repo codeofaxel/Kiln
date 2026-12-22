@@ -189,10 +189,12 @@ def test_the_accounts_card_names_the_plastic_and_no_color(monkeypatch, green_fil
 
 
 @pytest.mark.parametrize("tool", ["start_monitored_print", "submit_job"])
-def test_a_door_that_leaves_the_spools_to_the_printers_code_says_the_first_one(monkeypatch, green_file, tool):
-    _loaded(monkeypatch, _Changer(WHITE, GREEN))
+@pytest.mark.parametrize(("loaded", "says"), [((WHITE, GREEN), "green"), ((WHITE, ORANGE), "white")], ids=["held", "first"])
+def test_a_door_that_leaves_the_spools_to_kiln_says_the_one_it_is_sent_from(monkeypatch, green_file, tool, loaded, says):
+    """The spool of the file's color when one is loaded, else the first."""
+    _loaded(monkeypatch, _Changer(*loaded))
     text = " / ".join(_banner(tool, {"file_name": green_file}, monkeypatch))
-    assert "2 g of white PLA" in text, text
+    assert f"2 g of {says} PLA" in text, text
 
 
 @pytest.mark.parametrize("trays", [["--ams-mapping", "0"], ["--use-ams"], []], ids=["slot_named", "ams_on", "auto"])

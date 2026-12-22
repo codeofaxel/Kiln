@@ -1648,6 +1648,9 @@ class PrintResult:
     print_kept: str | None = None
     #: The one line a start says about how it is kept, when it says one.
     print_kept_said: str | None = None
+    #: One line on the spool a started print in one filament is sent from;
+    #: ``spool`` in a reply, as every door names it.
+    spool_said: str | None = None
     #: A bed leveling's answer: ``leveled``, ``not_leveled`` or ``unconfirmed``.
     verdict: str | None = None
 
@@ -1657,6 +1660,8 @@ class PrintResult:
         if not self.refused_before_send:
             out.pop("refused_before_send", None)
         out.pop("start_withheld", None)
+        if said := out.pop("spool_said"):
+            out["spool"] = said
         for key in ("print_kept", "print_kept_said", "verdict"):
             if out.get(key) is None:
                 out.pop(key, None)
@@ -1963,6 +1968,19 @@ def _observed(adapter: Any, action: str, result: Any) -> Any:
     return result
 
 
+#: Commands that leave the running print as it was.
+_LEAVES_THE_PRINT_ALONE = frozenset({"ask_printer", "delete_file", "set_light", "upload_file"})
+
+
+def _note_print_changed(adapter: Any, action: str) -> None:
+    """Kiln sent the printer *action*: the next report of its print comes with a picture."""
+    if action in _LEAVES_THE_PRINT_ALONE:
+        return
+    from kiln.report_clock import changed
+
+    changed(adapter)
+
+
 def _make_engagement_gated(action: str, original):
     """Wrap *original* so it consults the single-printer engagement first."""
     import functools
@@ -1986,7 +2004,10 @@ def _make_engagement_gated(action: str, original):
 
                 _raise_if_held(self, action)
                 _raise_if_refused(check_command(self, action))
-                return await original(self, *args, **kwargs)
+                try:
+                    return await original(self, *args, **kwargs)
+                finally:
+                    _note_print_changed(self, action)
 
         _gated_async._kiln_engagement_wrapped = True  # type: ignore[attr-defined]
         return _gated_async
@@ -2005,7 +2026,10 @@ def _make_engagement_gated(action: str, original):
 
             _raise_if_held(self, action)
             _raise_if_refused(check_command(self, action))
-            return _observed(self, action, original(self, *args, **kwargs))
+            try:
+                return _observed(self, action, original(self, *args, **kwargs))
+            finally:  # a command that failed may still have reached the printer
+                _note_print_changed(self, action)
 
     _gated._kiln_engagement_wrapped = True  # type: ignore[attr-defined]
     return _gated
@@ -3149,6 +3173,11 @@ class PrinterAdapter(ABC):
         """For such a start, the refusal that does not depend on the approval, or ``None``."""
         return None
 
+    def _spool_for_the_start(self, file_name: str, kwargs: dict[str, Any]) -> Any:
+        """The slot a start in one filament is sent from
+        (:class:`kiln.spool_pick.SpoolStart`), or ``None`` where Kiln names none."""
+        return None
+
     @_says_whether_it_sent
     def start_print(self, file_name: str, **kwargs: Any) -> PrintResult:
         """Begin printing a file that already exists on the printer.
@@ -3345,6 +3374,23 @@ class PrinterAdapter(ABC):
                 impl_kwargs = with_judged_plate(file_name, kwargs, kept)
             except Exception:  # noqa: BLE001 — the plate is help for routing, never a reason to refuse
                 impl_kwargs = kwargs
+            try:
+                spool = self._spool_for_the_start(file_name, impl_kwargs)
+            except Exception:  # noqa: BLE001 -- nothing starts on a spool nobody settled
+                import logging as _logging
+
+                _logging.getLogger(__name__).debug("the spool for this start was not settled", exc_info=True)
+                from kiln.print_signoff import starting_spool
+                from kiln.spool_pick import not_settled, unread_yes
+
+                spool = (unread_yes if starting_spool() else not_settled)(impl_kwargs, file_name)
+            if spool is not None:
+                if spool.refused is not None:
+                    return CodedPrintResult(
+                        success=False, message=spool.refused["reason"], refused_before_send=True,
+                        code=spool.refused["code"],
+                    )
+                impl_kwargs = spool.kwargs
             # From here the printer is told to start: the person's yes for
             # this print is used, once.  A yes that has already started one
             # starts no other.
@@ -3358,6 +3404,8 @@ class PrinterAdapter(ABC):
             result = _tell_the_printer(self, file_name, impl_kwargs)
         finally:
             _discard_copies(kept)
+        if spool is not None and spool.said and getattr(result, "success", False):
+            result.spool_said = spool.said
         if getattr(result, "success", False):
             try:
                 from kiln.printers.print_gate import unfinished_note
@@ -4482,7 +4530,9 @@ class PrinterAdapter(ABC):
         """The name the printer keeps *file_name* under, for a file Kiln sent
         it.  Most printers keep the name a file was sent with; one that
         stores it under a name of its own (a USB printer's card) answers that
-        name for the local file's name or path.  Asks the machine nothing."""
+        name for the local file's name or path, and raises
+        :class:`PrinterError` when several files it was sent share the name.
+        Asks the machine nothing."""
         return file_name
 
     def motion_facts(self) -> Any:

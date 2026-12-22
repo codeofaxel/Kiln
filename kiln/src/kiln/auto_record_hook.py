@@ -76,6 +76,7 @@ outcome.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -571,6 +572,8 @@ def fire_terminal_state_hook(
             # Kiln reasoned from that reading, not one the printer named.
             outcome, determined_by = "success", "inferred"
 
+    from kiln.print_links import link_soon
+
     reached = _reached_plastic(prev_lc, outcome, job)
     reached_written = _note_reached_plastic(printer_name, file_name or job_id, reached)
 
@@ -582,6 +585,7 @@ def fire_terminal_state_hook(
         )
         if result is not None and not reached_written:
             _note_reached_plastic(printer_name, file_name or job_id, reached, settled=True)
+        link_soon()
         return result
 
     # Lazy import to avoid an import cycle at module load.
@@ -626,6 +630,7 @@ def fire_terminal_state_hook(
 
     if not reached_written:
         _note_reached_plastic(printer_name, file_name or job_id, reached, settled=True)
+    link_soon()
 
     _logger.info(
         "auto_record_hook: recorded outcome=%r for job_id=%r "
@@ -874,101 +879,86 @@ def open_pending_outcome(
         return None
 
 
-#: Files that ARE a model: their own bytes can name the kept version exactly.
-_MODEL_FILE_SUFFIXES = frozenset({".stl", ".3mf", ".obj", ".step", ".stp"})
+def _saved_version_of(
+    file_name: str | None, part: dict[str, Any], local_paths: list[str] | tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """The saved version *file_name* is a print of, by this computer's own
+    records; ``{}`` when they cannot say so for certain.
 
-
-def _identity_of_models(models: list[Any]) -> dict[str, Any]:
-    """The kept version whose model is exactly the bytes of one of *models*.
-
-    Each existing file is hashed and matched to the version whose kept model
-    is exactly those bytes (the design history,
-    :class:`kiln.history_vault.HistoryVault`).  Never a file name.  Two
-    versions sharing one model name the design and no version; a model no
-    version keeps, or records that cannot be read, name nothing.
+    *part* is the slice's record (:func:`kiln.print_lineage.resolve`), which
+    keeps the hash the model had when it was sliced.  Only a slice with no
+    record is read off the slice ledger, which keeps paths: a model written
+    since that slice is another model, so it is not asked.  A file nobody
+    here sliced is asked by its own bytes.  Which version holds them, and
+    which version a moved or changed copy came from, is
+    :mod:`kiln.held_versions`' one answer, never a file name.  This is what
+    lets a reprint, a retry or a print started any other way land on the
+    version it really printed.
     """
-    try:
-        import hashlib
+    from kiln import held_versions
 
-        shas: list[str] = []
-        for model in models:
-            if isinstance(model, str) and os.path.isfile(model):
-                digest = hashlib.sha256()
-                with open(model, "rb") as fh:
-                    for chunk in iter(lambda: fh.read(1 << 20), b""):
-                        digest.update(chunk)
-                shas.append(digest.hexdigest())
-    except Exception:  # noqa: BLE001 -- identity never blocks a print
-        _logger.debug("version of the model not resolved", exc_info=True)
-        return {}
-    return _identity_of_mesh_shas(shas)
+    paths = _models_in_ledger(file_name)
+    shas = [part.get(key) for key in ("model_sha256", "part_sha256") if part.get(key)]
+    if not shas:
+        for path in [*paths, *local_paths]:
+            with contextlib.suppress(OSError):
+                shas.append(held_versions.file_sha256(path))
+    for sha in shas:
+        found = held_versions.traced([sha], paths=paths, settle=True)
+        if found:
+            return found
+    return {}
 
 
-def _identity_of_mesh_shas(shas: list[str]) -> dict[str, Any]:
-    """The kept version whose model's content hash is one of *shas*, by the
-    rule :func:`_identity_of_models` states."""
-    try:
-        from kiln.history_vault import HistoryVault, _kiln_home
-
-        if not shas or not (_kiln_home() / "history_vault.db").is_file():
-            return {}
-        vault = HistoryVault()
-        try:
-            found = {(r["version_id"], r["design_id"]) for sha in shas for r in vault.versions_with_mesh(sha)}
-        finally:
-            vault.close()
-    except Exception:  # noqa: BLE001 -- identity never blocks a print
-        _logger.debug("version of the model not resolved", exc_info=True)
-        return {}
-    if len(found) == 1:
-        version_id, design_id = next(iter(found))
-        return {"version_id": version_id, "design_id": design_id}
-    designs = {d for _v, d in found}
-    return {"design_id": designs.pop()} if len(designs) == 1 else {}
-
-
-def _version_of_sliced_model(file_name: str | None) -> dict[str, Any]:
-    """The kept version a printer-side file was sliced from, read off this
-    computer's own records; ``{}`` when they cannot say so for certain.
-
-    The chain is exact at every step: the slice ledger names the model the
-    G-code (or its wrap) was made from (:func:`kiln.monitor_twin.sliced_entry_for`,
-    written by this computer's slicer), and the model's bytes are matched to
-    the version whose kept model is exactly those bytes
-    (:func:`_identity_of_models`).  A file Kiln did not slice here names
-    nothing.  This is what lets a reprint, a retry or a print started any
-    other way land on the version it really printed.
-    """
+def _models_in_ledger(file_name: str | None) -> list[str]:
+    """The model files the slice ledger says *file_name* was sliced from
+    (:func:`kiln.monitor_twin.sliced_entry_for`), leaving out any written
+    since that slice."""
     if not file_name:
+        return []
+    from datetime import datetime
+
+    from kiln.monitor_twin import sliced_entry_for
+
+    entry = sliced_entry_for(file_name) or {}
+    try:
+        sliced_at = datetime.fromisoformat(str(entry.get("at"))).timestamp()
+    except ValueError:
+        return []
+    kept = []
+    for path in (entry.get("input"), entry.get("source")):
+        # A second of slack: some file systems keep whole seconds.
+        if isinstance(path, str) and os.path.isfile(path) and os.stat(path).st_mtime <= sliced_at + 1.0:
+            kept.append(path)
+    return kept
+
+
+def saved_version_of_print_file(file_path: str | None) -> dict[str, Any]:
+    """The kept design, and version when it is certain, that *file_path* is a
+    print of: ``{"design_id", "version_id"}``, or ``{}``.
+
+    The same identity the print's own row gets at its start
+    (:func:`print_identity_at_start`), asked before or after the print.
+    Never raises.
+    """
+    if not isinstance(file_path, str) or not file_path.strip():
         return {}
     try:
-        from kiln.monitor_twin import sliced_entry_for
+        from kiln import print_lineage
 
-        entry = sliced_entry_for(file_name)
+        here = [file_path] if os.path.isfile(file_path) else []
+        part = print_lineage.resolve(os.path.basename(file_path), local_paths=here, keep_foreign=False)
+        return _saved_version_of(os.path.basename(file_path), part, here)
     except Exception:  # noqa: BLE001 -- identity never blocks a print
-        _logger.debug("slice ledger not read", exc_info=True)
+        _logger.debug("version of %r not resolved", file_path, exc_info=True)
         return {}
-    if not entry:
-        return {}
-    return _identity_of_models([entry.get("input"), entry.get("source")])
 
 
 def version_of_print_file(file_path: str | None) -> str | None:
-    """The kept version *file_path* is a print of, or ``None``.
-
-    The same identity the print's own row gets at its start
-    (:func:`print_identity_at_start`), asked BEFORE the print by a door that
-    chooses a machine for it: a sliced file through the slice ledger
-    (:func:`_version_of_sliced_model`), a model file through its own bytes.
-    Exactly one version or none: a design with two versions of one model
-    names no version.  Never raises.
-    """
-    if not isinstance(file_path, str) or not file_path.strip():
-        return None
-    found = _version_of_sliced_model(os.path.basename(file_path))
-    if not found.get("version_id") and os.path.splitext(file_path)[1].lower() in _MODEL_FILE_SUFFIXES:
-        found = _identity_of_models([file_path])
-    version_id = found.get("version_id")
+    """The kept version *file_path* is a print of, or ``None``, for a door
+    that chooses a machine for it.  Exactly one version or none: a design with
+    two versions of one model names no version.  Never raises."""
+    version_id = saved_version_of_print_file(file_path).get("version_id")
     return version_id if isinstance(version_id, str) and version_id else None
 
 
@@ -990,10 +980,6 @@ def print_identity_at_start(
         value = kwargs.get(key)
         if isinstance(value, str) and value.strip():
             out[key] = value.strip()
-    # Nothing named the version: the file this computer sliced says which
-    # kept version it is, exactly or not at all (_version_of_sliced_model).
-    if "version_id" not in out and "design_id" not in out:
-        out.update(_version_of_sliced_model(file_name))
     # Which part this file is a print of, by the one resolver
     # (kiln.print_lineage): the slice's record, a file with no model behind
     # it, or nothing.  Pinned to this start, so the ending is answered by
@@ -1002,19 +988,16 @@ def print_identity_at_start(
         from kiln import print_lineage
         from kiln.printers.print_gate import _plate_number
 
-        part = print_lineage.resolve(
-            file_name, local_paths=print_lineage.local_copies(file_name, kwargs),
-            plate_number=_plate_number(kwargs or {}),
-        )
+        local = print_lineage.local_copies(file_name, kwargs)
+        part = print_lineage.resolve(file_name, local_paths=local, plate_number=_plate_number(kwargs or {}))
         if part.get("lineage_id"):
             out["lineage_id"] = part["lineage_id"]
             out["part_source"] = part["part"]
             print_lineage.note_print_started(file_name, part["lineage_id"])
-            # The slice ledger keeps the last few slices; the slice's own
-            # record keeps the model's bytes by their hash, so an older
-            # slice still lands on the version it printed.
-            if "version_id" not in out and "design_id" not in out and part.get("model_sha256"):
-                out.update(_identity_of_mesh_shas([part["model_sha256"]]))
+        # Nothing named the version: this computer's records say which saved
+        # version the file is, exactly or not at all.
+        if "version_id" not in out and "design_id" not in out:
+            out.update(_saved_version_of(file_name, part, local))
     except Exception:  # noqa: BLE001 -- identity never blocks a print
         _logger.debug("print lineage not resolved at start", exc_info=True)
     # The row's id on the person's account, when the door that started the

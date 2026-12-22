@@ -30,6 +30,7 @@ import click
 
 from kiln import run_program
 from kiln.cli.output import format_error
+from kiln.drawable_mesh import DRAWABLE_MESH_SUFFIXES
 from kiln.print_consent import (
     SOURCE_CI_BYPASS,
     SOURCE_STANDING_OPT_IN,
@@ -41,7 +42,7 @@ from kiln.print_consent import (
 logger = logging.getLogger(__name__)
 
 #: Formats the visualizer can draw.  Everything else is described, not shown.
-_RENDERABLE = (".stl", ".3mf", ".obj", ".scad", ".gcode", ".gco", ".bgcode")
+_RENDERABLE = (*sorted(DRAWABLE_MESH_SUFFIXES), ".scad", ".gcode", ".gco", ".bgcode")
 
 #: The pictures a print file is shown in at a terminal.
 _PRINT_FILE_ANGLES = ("isometric", "front", "top")
@@ -476,6 +477,7 @@ def confirm_print_at_terminal(
                 facts.tool_slot_approval["sha256"] if facts.tool_slot_approval else _sha256_of_local(file_path)
             ),
             tool_slot_approval=facts.tool_slot_approval,
+            spool=facts.spool,
             approval_id=print_signoff.new_approval_id() if facts.tool_slot_approval else "",
         )
     )

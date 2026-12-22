@@ -1,19 +1,13 @@
 """``repair_guide`` -- the maker's own repair guide, one step at a time, at every door.
 
-The maker's power-off warning first, then the maker's steps in the maker's
-words with the maker's picture (a URL, attributed -- never copied), the
-maker's own check at the end.
+What the person gets: the maker's power-off warning first, then the maker's
+steps in the maker's words with every one of the maker's pictures for the step
+(credited, shown in the chat through ``kiln.pictures_to_show``, never kept),
+the maker's own check at the end; and, when no guide comes back, the maker's
+own site and why.
 
-The guides live in kiln-pro; public Kiln keeps the mechanism and is pinned
-here against a stub table shaped exactly like kiln-pro's (the A1 / A1 mini
-filament-cutter page).  Two conditions:
-
-* kiln-pro present (the bridge answers): plan, step 0, the power-off gate,
-  every step with its picture and attribution, the next step, the doctor
-  count, the one sentence ``troubleshoot_printer`` adds;
-* public only (the bridge is silent): the maker's own maintenance index
-  where public Kiln knows it, else "your maker publishes no guide Kiln can
-  step through" -- never a generic procedure dressed as the maker's.
+Every guide here is made up: an invented maker, model, page and wording,
+carrying only what the test needs.
 """
 
 from __future__ import annotations
@@ -26,153 +20,79 @@ from typing import Any
 import pytest
 
 import kiln._pro_guide_bridge as guide_bridge
+from kiln import pictures_to_show
 from kiln.plugins import repair_guide_tools as rg
 
 #: The real probe, kept before the autouse fixture stubs it, for the tests of the probe itself.
 _REAL_PROBE = rg._probe_picture
 
-SLUG = "bambu:a1-mini/maintenance/filament-cutter-replacement"
-SOURCE = "https://wiki.bambulab.com/en/a1-mini/maintenance/filament-cutter-replacement"
-IMG = "https://wiki.bambulab.com/a1m/replace-filament-cutter/"
-POWER_OFF = (
-    "It's crucial to power off the printer before performing any maintenance work on the printer "
-    "and its electronics, including tool head wires, because leaving the printer on while conducting "
-    "such tasks can cause a short circuit, which can lead to additional electronic damage and safety hazards."
-)
-BLADE = "Important! The blade has sharp corners and there is a risk of cutting yourself. Please proceed with caution!"
+PICTURES = pictures_to_show.PICTURES_KEY
+MODEL = "example_one"
+SLUG = "made-up-guide"
+PAGE = "https://example.com/guide"
+PICTURE = "https://example.com/one.png"
+SECOND = "https://example.com/two.png"
+POWER_OFF = "Switch the printer off at the wall."
+CAUTION = "Mind the edge."
+CODE = "1234-5678"
 
-#: The cutter page as kiln-pro's table carries it.
-CUTTER_GUIDE: dict[str, Any] = {
-    "vendor": "bambu",
-    "source_url": SOURCE,
-    "source_title": "Filament Cutter Replacement Guide",
-    "fetched_at": "2026-09-17",
-    "model_ids": ["bambu_a1_mini", "bambu_a1"],
-    "machine": "A1 mini / A1",
-    "applies_also_to": "Please note that this guide also applies to the A1 3D printer.",
-    "topic": "cutter",
-    "fixes_codes": [],
-    "tools": ["H2.0 Allen key"],
-    "interval": "We recommend replacing the filament cutter every 10-15 spools of filament used (or quicker) to ensure the cutting performance is unaffected.",
-    "parts": ["Bambu Lab Filament Cutter for A1 Series (spares included in the box at purchase)"],
+GUIDE: dict[str, Any] = {
+    "vendor": "example printers",
+    "maker_page_url": PAGE,
+    "maker_page_title": "Changing the widget",
+    "topic": "belts",
     "power_off_warning": POWER_OFF,
-    "warnings": ["The blade has sharp corners and there is a risk of cutting yourself. Please proceed with caution!"],
+    "warnings": ["Work on a flat table."],
     "steps": [
-        {"n": 1, "title": "Remove the toolhead front cover",
-         "do": "Grab the base of the front cover and gently pull towards you. The clips holding the cover in place will be released, allowing you to remove the front cover.",
-         "image_url": IMG + "remove_the_print_head_front_cover.jpeg",
-         "image_alt": "the toolhead front cover, base pulled toward the viewer to release the clips", "verify": None},
-        {"n": 2, "title": "Release the filament cutter lever",
-         "do": "Start by holding the filament cutter pressed to allow for easy removal of the single screw holding it in place. Keep holding the lever pressed until the screw is completely removed, then gently release the cutter.",
-         "image_url": IMG + "press_the_filament_cutter_lever_and_remove_the_screw.jpeg",
-         "image_alt": "the cutter lever held pressed while the single retaining screw is driven out", "verify": None},
-        {"n": 3, "title": "Remove the filament cutter blade",
-         "do": "Start by gently pushing the blade in the direction indicated in the image below, then remove it upwards.",
-         "image_url": IMG + "remove_the_filament_cutter_blade_from_lever.jpeg",
-         "image_alt": "the blade pushed along the lever slot, then lifted out upwards",
-         "warning": BLADE, "verify": None},
-        {"n": 4, "title": "Optional: Clean the extruder gear",
-         "do": "We also recommend cleaning the metallic extruder gear, and the yellow gear before proceeding with installing the new filament cutter.",
-         "no_image": True, "verify": None},
-        {"n": 5, "title": "Install the toolhead front cover",
-         "do": "Attach it on the top of the toolhead by aligning the clips, then gently push on the bottom side. You will hear the clips when the installation is complete.",
-         "image_url": IMG + "attach_the_front_cover.jpeg",
-         "image_alt": "the front cover hooked on at the top of the toolhead and pressed home at the bottom",
-         "verify": "press the filament cutter lever a few times, and ensure the motion is smooth and the lever returns to the initial position"},
+        {"n": 1, "title": "Open the lid", "do": "Lift the lid.", "image_url": PICTURE, "image_alt": "the lid, open"},
+        {"n": 2, "title": "Swap the widget", "do": "Swap the widget.", "warning": CAUTION},
+        {"n": 3, "title": "Close the lid", "do": "Close the lid.", "verify": "The lid clicks."},
     ],
 }
-
-#: A guide the maker runs with the printer ON (a cold pull): no power-off sentence.
-POWERED_GUIDE: dict[str, Any] = {
-    "vendor": "prusa",
-    "source_url": "https://help.prusa3d.com/article/cold-pull_2075",
-    "source_title": "Cold pull",
-    "fetched_at": "2026-09-17",
-    "model_ids": ["prusa_mk4"],
-    "machine": "MK4S/MK3.9S",
-    "applies_also_to": None,
-    "topic": "nozzle",
-    "fixes_codes": [],
-    "tools": [],
-    "interval": None,
-    "parts": [],
-    "power_off_warning": None,
-    "warnings": ["The nozzle is hot."],
-    "steps": [
-        {"n": 1, "title": "Heat the nozzle", "do": "Preheat the nozzle.", "no_image": True, "verify": None},
-        {"n": 2, "title": "Pull", "do": "Pull the filament out in one motion.", "no_image": True, "verify": None},
-    ],
-}
-
-#: A second cutter page the maker publishes for the A1 only (the lever, not the blade).
-LEVER_SLUG = "bambu:a1/maintenance/filament_cutter_lever_replacement"
-LEVER_GUIDE: dict[str, Any] = {
-    **CUTTER_GUIDE,
-    "source_url": "https://wiki.bambulab.com/en/a1/maintenance/filament_cutter_lever_replacement",
-    "source_title": "Filament Cutter Lever Replacement",
-    "model_ids": ["bambu_a1"],
-    "machine": "A1",
-    "applies_also_to": None,
-    "steps": [{"n": 1, "title": "Remove the lever", "do": "Remove the lever.", "no_image": True, "verify": None}],
-}
-
-TABLE = {SLUG: CUTTER_GUIDE, LEVER_SLUG: LEVER_GUIDE, "prusa:article/cold-pull_2075": POWERED_GUIDE}
-CODE_MAP = {"12008001": (SLUG, 1)}
+#: Kiln's note as a served guide carries it for a job people do with the printer on.
+POWERED_NOTE = "Kiln's note, not the maker's: this job may need the printer on. Before you open it, turn it off and unplug it."
+POWERED = {**GUIDE, "topic": "lubrication", "power_off_warning": None, "power_note_by": "kiln",
+           "warnings": [POWERED_NOTE, "It is hot."]}
+#: A first step with two pictures.
+TWO_PICTURES = {**GUIDE, "steps": [
+    {"n": 1, "title": "Open the lid", "do": "Lift the lid.",
+     "images": [{"url": PICTURE, "alt": "the lid"}, {"url": SECOND, "alt": "the hinge"}]},
+]}
 
 
-class _StubReader:
-    """kiln-pro's reader, over the stub table, with the same four calls the bridge makes."""
+class _Served:
+    """What Kiln's servers answer: whatever the test put here, whoever asks."""
 
-    def _mine(self, printer_id):
-        key = printer_id.lower().replace("-", "_")
-        return {s: g for s, g in TABLE.items() if key in g["model_ids"]}
+    def __init__(self) -> None:
+        self.guide: dict[str, Any] | None = GUIDE
+        self.choices: list[dict[str, Any]] | None = None
+        self.coverage: dict[str, Any] = {"maker": "Example Printers", "count": 1, "topics": ["belts"]}
+        self.for_code: dict[str, Any] | None = None
 
-    def find_guide(self, printer_id, *, topic="", code="", guide=""):
-        mine = self._mine(printer_id)
-        if guide and guide in mine:
-            return guide, mine[guide], 1
-        if code:
-            mapped = self.guide_for_code(code)
-            if mapped and mapped[0] in mine:
-                return mapped[0], mine[mapped[0]], mapped[1]
-        want = topic.strip().lower()
-        matches = [(slug, g) for slug, g in sorted(mine.items()) if want and want == g["topic"]]
-        if len(matches) == 1:
-            return matches[0][0], matches[0][1], 1
-        return matches or None
-
-    def section_of(self, slug):
-        return slug.split(":", 1)[-1].split("/", 1)[0]
-
-    def guide_for_caller(self, slug):
-        return dict(TABLE[slug]) if slug in TABLE else None
-
-    def guide_for_code(self, code, *, namespace=None):
-        hex_only = "".join(c for c in code.split()[0].upper() if c in "0123456789ABCDEF") if code else ""
-        return CODE_MAP.get(hex_only)
-
-    def coverage(self, printer_id):
-        mine = self._mine(printer_id)
-        return {
-            "maker": "Bambu Lab" if printer_id.startswith("bambu") else ("Prusa Research" if mine else None),
-            "count": len(mine),
-            "topics": sorted({g["topic"] for g in mine.values()}),
-            "publishes": "photo_guides_per_model" if printer_id.startswith(("bambu", "prusa", "creality")) else None,
-            "maker_guides_in_table": None,
-            "maker_index_url": {"bambu_p2s": "https://wiki.bambulab.com/en/p2s/maintenance"}.get(printer_id),
-        }
+    def __call__(self, tool: str, **_question: Any) -> dict[str, Any]:
+        if tool == "fault_reading":
+            return {"success": True, "reading": None, "guide": self.for_code}
+        found = self.guide and {"slug": SLUG, "guide": self.guide, "start_at_step": 1}
+        answer = {"success": True, "found": found, "coverage": self.coverage}
+        if self.choices:
+            answer["choices"] = self.choices
+        return json.loads(json.dumps(answer))
 
 
 @pytest.fixture
-def with_pro(monkeypatch):
-    """kiln-pro present: the bridge reads the stub table."""
-    monkeypatch.setattr(guide_bridge, "_reader", lambda: _StubReader())
-
-
-@pytest.fixture
-def without_pro(monkeypatch):
-    """A public-only install: the bridge is silent."""
+def signed_out(monkeypatch):
+    """A plain install that has not signed in."""
     monkeypatch.setattr(guide_bridge, "_reader", lambda: None)
+
+
+@pytest.fixture
+def served(signed_out, monkeypatch) -> _Served:
+    """A plain install Kiln's servers answer."""
+    import kiln.server as srv
+
+    answers = _Served()
+    monkeypatch.setattr(srv, "_pro_api_call", answers)
+    return answers
 
 
 @pytest.fixture(autouse=True)
@@ -189,243 +109,240 @@ def _no_auth(monkeypatch):
     monkeypatch.setattr(srv, "_check_auth", lambda *a, **k: None)
 
 
-def _steps_of(answer):
-    return [s["step"] for s in answer["steps"]]
+def _step(n: int, printer_id: str = MODEL) -> dict[str, Any]:
+    return rg.repair_guide(printer_id, topic="belts", step=n, power_off_confirmed=True)
 
 
 # ---------------------------------------------------------------------------
-# 1. kiln-pro present: the walkthrough
+# 1. a guide arrives: the walkthrough
 # ---------------------------------------------------------------------------
 
 
 class TestPlan:
-    def test_the_plan_is_the_header_and_the_titles_and_serves_no_step(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter", plan_only=True)
-        assert out["success"] is True
-        assert out["maker"] == "Bambu Lab"
-        assert out["guide"] == SLUG
-        assert out["maker_page_title"] == "Filament Cutter Replacement Guide"
-        assert out["maker_page_url"] == SOURCE
-        assert out["applies_also_to"] == "Please note that this guide also applies to the A1 3D printer."
-        assert out["tools"] == ["H2.0 Allen key"]
-        assert "10-15 spools" in out["interval"]
-        assert out["parts"] == CUTTER_GUIDE["parts"]
-        assert out["printer_must_be_off"] is True
-        assert out["step_zero"]["text"] == POWER_OFF
-        assert _steps_of(out) == [1, 2, 3, 4, 5]
-        assert [s["title"] for s in out["steps"]][0] == "Remove the toolhead front cover"
+    def test_the_plan_is_the_header_and_the_titles_and_serves_no_step(self, served):
+        served.guide = {**GUIDE, "applies_also_to": "Also for the Two.", "tools": ["a spoon"], "interval": "yearly", "parts": ["a widget"]}
+        out = rg.repair_guide(MODEL, topic="belts", plan_only=True)
+        assert out["success"] is True and out["maker"] == "Example Printers" and out["guide"] == SLUG
+        assert out["maker_page_title"] == "Changing the widget" and out["maker_page_url"] == PAGE
+        assert out["applies_also_to"] == "Also for the Two." and out["tools"] == ["a spoon"]
+        assert out["interval"] == "yearly" and out["parts"] == ["a widget"]
+        assert out["printer_must_be_off"] is True and out["step_zero"]["text"] == POWER_OFF
+        assert out["steps"] == [{"step": s["n"], "title": s["title"]} for s in GUIDE["steps"]]
         # Nothing of a step's body is served by the plan.
         assert "do" not in out and "image_url" not in out
         # The person hears plain words; the argument name is for the agent only.
-        assert "power_off_confirmed" not in out["how_to_step"]
-        assert "say so" in out["how_to_step"]
+        assert "power_off_confirmed" not in out["how_to_step"] and "say so" in out["how_to_step"]
         assert "power_off_confirmed=True" in out["agent_note"]
 
-    def test_the_plan_says_the_pictures_are_the_makers_and_not_copied(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter", plan_only=True)
-        assert "Bambu Lab" in out["image_note"] and "cache" in out["image_note"]
-
-    def test_the_a1_gets_the_same_guide_the_page_says_it_applies_to(self, with_pro):
-        out = rg.repair_guide("bambu_a1", guide=SLUG, plan_only=True)
-        assert out["guide"] == SLUG and out["printer_id"] == "bambu_a1"
+    def test_the_plan_says_the_pictures_are_the_makers_and_never_kept(self, served):
+        out = rg.repair_guide(MODEL, topic="belts", plan_only=True)
+        assert "Example Printers" in out["image_note"] and "never keeps" in out["image_note"]
 
 
-class TestMoreThanOneGuideMatches:
-    def test_two_pages_for_one_topic_are_listed_never_picked(self, with_pro):
-        out = rg.repair_guide("bambu_a1", topic="cutter", plan_only=True)
-        assert out["success"] is True and out["guide"] is None
-        assert sorted(c["guide"] for c in out["choices"]) == sorted([LEVER_SLUG, SLUG])
-        by_slug = {c["guide"]: c for c in out["choices"]}
-        assert by_slug[LEVER_SLUG]["section"] == "a1" and by_slug[SLUG]["section"] == "a1-mini"
-        assert by_slug[SLUG]["applies_also_to"] == CUTTER_GUIDE["applies_also_to"]
-        assert by_slug[SLUG]["machine"] == "A1 mini / A1" and by_slug[LEVER_SLUG]["machine"] == "A1"
-        assert "guide=" in out["kiln_note"]
-        assert "steps" not in out and "step_zero" not in out
+class TestMoreThanOneGuideComesBack:
+    def test_the_person_is_shown_the_list_and_asked(self, served):
+        served.choices = [{"guide": "made-up-a"}, {"guide": "made-up-b"}]
+        served.guide = None
+        out = rg.repair_guide(MODEL, topic="belts", plan_only=True)
+        assert out["success"] is True and out["guide"] is None and out["choices"] == served.choices
+        assert "guide=" in out["kiln_note"] and "steps" not in out and "step_zero" not in out
 
-    def test_the_chosen_slug_selects_it_at_every_door(self, with_pro):
-        out = rg.repair_guide("bambu_a1", guide=LEVER_SLUG, step=1, power_off_confirmed=True)
-        assert out["guide"] == LEVER_SLUG and out["do"] == "Remove the lever."
+    def test_the_persons_choice_is_asked_for_by_name(self, served, monkeypatch):
         from click.testing import CliRunner
 
+        import kiln.server as srv
         from kiln.cli.main import cli
 
-        result = CliRunner().invoke(cli, ["machine", "repair-guide", "--guide", LEVER_SLUG, "--printer-id", "bambu_a1", "--plan", "--json"])
+        asked = []
+        monkeypatch.setattr(srv, "_pro_api_call", lambda tool, **kw: asked.append(kw.get("guide")) or served(tool, **kw))
+        assert rg.repair_guide(MODEL, guide=SLUG, step=1, power_off_confirmed=True)["do"] == "Lift the lid."
+        result = CliRunner().invoke(cli, ["machine", "repair-guide", "--guide", SLUG, "--printer-id", MODEL, "--plan", "--json"])
         assert result.exit_code == 0, result.output
-        assert json.loads(result.output[result.output.index("{"):])["data"]["guide"] == LEVER_SLUG
-
-    def test_a_code_still_picks_its_guide_without_asking(self, with_pro):
-        out = rg.repair_guide("bambu_a1", hms_code="1200-8001", plan_only=True)
-        assert out["guide"] == SLUG and "choices" not in out
-
-    def test_a_slug_for_another_model_is_not_borrowed(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", guide=LEVER_SLUG, topic="cutter", plan_only=True)
-        assert out["guide"] == SLUG
+        assert asked == [SLUG, SLUG]
 
 
 class TestStepZeroIsTheMakersWarning:
-    def test_step_zero_is_the_power_off_sentence_verbatim(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter", step=0)
-        assert out["step"] == 0
-        assert out["text"] == POWER_OFF
-        assert out["maker_words"] is True
-        assert out["printer_must_be_off"] is True
-        assert out["also"] == CUTTER_GUIDE["warnings"]
-        assert out["next_step"]["step"] == 1
+    def test_step_zero_is_the_power_off_sentence_verbatim(self, served):
+        out = rg.repair_guide(MODEL, topic="belts", step=0)
+        assert out["step"] == 0 and out["text"] == POWER_OFF
+        assert out["maker_words"] is True and out["printer_must_be_off"] is True
+        assert out["also"] == GUIDE["warnings"] and out["next_step"]["step"] == 1
         assert "power_off_confirmed" not in out["next_step"]["requires"]
         assert "power_off_confirmed=True" in out["next_step"]["agent_note"]
 
-    def test_the_default_call_is_step_zero(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter")
+    def test_the_default_call_is_step_zero(self, served):
+        out = rg.repair_guide(MODEL, topic="belts")
         assert out["step"] == 0 and out["text"] == POWER_OFF
 
-    @pytest.mark.parametrize("step", [1, 3, 5])
-    def test_no_step_is_reached_without_a_persons_power_off_word(self, with_pro, step):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter", step=step)
-        assert out["success"] is False
-        assert out["error"]["code"] == "POWER_OFF_REQUIRED"
+    @pytest.mark.parametrize("step", [1, 2, 3])
+    def test_no_step_is_reached_without_a_persons_power_off_word(self, served, step):
+        out = rg.repair_guide(MODEL, topic="belts", step=step)
+        assert out["success"] is False and out["error"]["code"] == "POWER_OFF_REQUIRED"
         # The refusal itself serves step 0, so the warning is read before
         # anything is unscrewed however the door was knocked on.
         assert POWER_OFF in out["error"]["message"]
         assert "power_off_confirmed" not in out["error"]["message"]
         assert "power_off_confirmed=True" in out["agent_note"]
-        assert out["step_zero"]["text"] == POWER_OFF
-        assert out["power_off_required"] is True
+        assert out["step_zero"]["text"] == POWER_OFF and out["power_off_required"] is True
 
-    def test_a_powered_job_does_not_invent_a_power_off_and_says_whose_words(self, with_pro):
-        out = rg.repair_guide("prusa_mk4", topic="nozzle", step=0)
-        assert out["printer_must_be_off"] is False
-        assert out["maker_words"] is False
-        assert "Kiln's own note" in out["text"] and "no power-off sentence" in out["text"]
-        assert out["also"] == ["The nozzle is hot."]
+    def test_a_job_done_with_the_printer_on_opens_with_kilns_note_and_nothing_to_confirm(self, served):
+        served.guide = POWERED
+        out = rg.repair_guide(MODEL, topic="lubrication", step=0)
+        assert out["printer_must_be_off"] is False and out["maker_words"] is False
+        assert out["text"] == POWERED_NOTE and out["also"] == ["It is hot."]
+        assert "requires" not in out["next_step"]
+        assert "power_off_confirmed" not in json.dumps(out)
+        plan = rg.repair_guide(MODEL, topic="lubrication", plan_only=True)
+        assert "Power off" not in plan["how_to_step"] and "power_off_confirmed" not in plan["agent_note"]
         # Its steps need no power-off word, and step 0 rides with each one.
-        step = rg.repair_guide("prusa_mk4", topic="nozzle", step=1)
-        assert step["success"] is True and step["do"] == "Preheat the nozzle."
-        assert step["step_zero"]["also"] == ["The nozzle is hot."]
+        step = rg.repair_guide(MODEL, topic="lubrication", step=1)
+        assert step["success"] is True and step["do"] == "Lift the lid."
+        assert step["step_zero"]["text"] == POWERED_NOTE
+
+    @pytest.mark.parametrize("power", [
+        {"power_off_warning": "Kiln's note, not the maker's: turn it off and unplug it.", "power_note_by": "kiln"},
+        {"power_off_warning": None},
+    ])
+    def test_a_page_with_no_word_about_power_still_asks_and_never_speaks_for_the_maker(self, served, power):
+        served.guide = {**GUIDE, **power}
+        zero = rg.repair_guide(MODEL, topic="belts", step=0)
+        assert zero["printer_must_be_off"] is True and zero["maker_words"] is False
+        assert zero["text"].startswith("Kiln's note, not the maker's: ") and "unplug it" in zero["text"]
+        assert zero["also"] == GUIDE["warnings"]
+        refused = rg.repair_guide(MODEL, topic="belts", step=1)
+        assert refused["error"]["code"] == "POWER_OFF_REQUIRED" and zero["text"] in refused["error"]["message"]
+        plan = rg.repair_guide(MODEL, topic="belts", plan_only=True)
+        for answer in (zero, refused, plan):
+            said = json.dumps(answer)
+            assert "verbatim" not in said and "runs it" not in said
+        assert _step(1)["success"] is True
 
 
 class TestOneStepPerCall:
-    def test_a_step_is_the_makers_words_the_makers_picture_and_the_next_step(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter", step=1, power_off_confirmed=True)
-        assert out["success"] is True
-        assert out["step"] == 1
-        assert out["title"] == "Remove the toolhead front cover"
-        assert out["do"] == CUTTER_GUIDE["steps"][0]["do"]
-        assert out["image_url"] == IMG + "remove_the_print_head_front_cover.jpeg"
-        assert out["image_alt"] == CUTTER_GUIDE["steps"][0]["image_alt"]
-        assert out["image_attribution"] == f"Image: Bambu Lab, {SOURCE}"
-        assert out["next_step"] == {"step": 2, "title": "Release the filament cutter lever"}
-        assert out["done"] is False
+    def test_a_step_is_the_makers_words_the_makers_picture_and_the_next_step(self, served):
+        out = _step(1)
+        assert out["success"] is True and out["step"] == 1
+        assert out["title"] == "Open the lid" and out["do"] == "Lift the lid."
+        assert out["image_url"] == PICTURE and out["image_alt"] == "the lid, open"
+        assert out["image_attribution"] == f"Image: Example Printers, {PAGE}"
+        assert out["next_step"] == {"step": 2, "title": "Swap the widget"} and out["done"] is False
         # The header rides with every step, so the printer is named off and the page cited.
-        assert out["printer_must_be_off"] is True and out["maker_page_url"] == SOURCE
+        assert out["printer_must_be_off"] is True and out["maker_page_url"] == PAGE
         # No other step's words leak into this one.
-        assert "screw" not in out["do"]
+        assert "Swap the widget." not in json.dumps(out)
 
-    def test_every_pictured_step_carries_the_attribution_line(self, with_pro):
-        for n in (1, 2, 3, 5):
-            out = rg.repair_guide("bambu_a1_mini", topic="cutter", step=n, power_off_confirmed=True)
-            assert out["image_url"].startswith("https://wiki.bambulab.com/")
-            assert out["image_attribution"] == f"Image: Bambu Lab, {SOURCE}"
-            assert out["image_alt"]
+    def test_a_steps_picture_is_handed_over_for_the_person_with_the_makers_credit(self, served):
+        assert _step(1)[PICTURES] == [
+            {"url": PICTURE, "alt": "the lid, open", "credit": f"Image: Example Printers, {PAGE}", "page_url": PAGE},
+        ]
 
-    def test_the_makers_inline_warning_rides_with_its_step(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter", step=3, power_off_confirmed=True)
-        assert out["warning"] == BLADE
+    def test_every_picture_of_a_step_comes_in_the_makers_order(self, served):
+        served.guide = TWO_PICTURES
+        out = _step(1)
+        assert [p["url"] for p in out[PICTURES]] == [PICTURE, SECOND]
+        assert out["image_url"] == PICTURE and "every one" in out["agent_note"]
 
-    def test_kilns_words_appear_only_where_the_picture_cannot_say_it(self, with_pro):
-        pictured = rg.repair_guide("bambu_a1_mini", topic="cutter", step=1, power_off_confirmed=True)
-        assert "kiln_note" not in pictured
-        unpictured = rg.repair_guide("bambu_a1_mini", topic="cutter", step=4, power_off_confirmed=True)
+    def test_a_picture_of_another_model_says_so(self, served):
+        served.guide = {**GUIDE, "steps": [{"n": 1, "title": "Open the lid", "do": "Lift the lid.", "images": [
+            {"url": PICTURE, "alt": "the lid", "shows_model_ids": ["example_two"]}]}]}
+        assert "shows the example_two, not your example_one" in _step(1)[PICTURES][0]["note"]
+        assert "note" not in _step(1, "example_two")[PICTURES][0]
+
+    def test_a_picture_gone_from_the_makers_site_leaves_the_other_and_says_so(self, served, monkeypatch):
+        served.guide = TWO_PICTURES
+        monkeypatch.setattr(rg, "_probe_picture", lambda url: "gone" if url == SECOND else "live")
+        out = _step(1)
+        assert [p["url"] for p in out[PICTURES]] == [PICTURE]
+        assert "1 of Example Printers's pictures" in out["kiln_note"]
+
+    def test_the_makers_inline_warning_rides_with_its_step(self, served):
+        assert _step(2)["warning"] == CAUTION
+
+    def test_kilns_words_appear_only_where_the_picture_cannot_say_it(self, served):
+        assert "kiln_note" not in _step(1)
+        unpictured = _step(2)
         assert unpictured["no_image"] is True and "image_url" not in unpictured
         assert "no picture" in unpictured["kiln_note"]
 
-    def test_the_last_step_ends_with_the_makers_own_check(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter", step=5, power_off_confirmed=True)
-        assert out["done"] is True and out["next_step"] is None
-        assert out["verify"].startswith("press the filament cutter lever a few times")
+    @pytest.mark.parametrize("words", [None, "", "  "])
+    def test_a_step_with_no_words_says_so_and_sends_the_person_to_the_makers_page(self, served, words):
+        served.guide = {**GUIDE, "steps": [
+            {"n": 1, "title": "Open the lid", "do": words, "warning": CAUTION}, {"n": 2, "title": "Close it", "do": "Close it."}]}
+        out = _step(1)
+        assert out["no_words"] is True and out["do"] is None and out["warning"] == CAUTION
+        assert "no written words for this step" in out["kiln_note"] and PAGE in out["kiln_note"]
+        assert "follow the words" not in out["kiln_note"] and "never fill the step in" in out["agent_note"]
+        worded = _step(2)
+        assert "no_words" not in worded and "follow the words" in worded["kiln_note"]
 
-    def test_a_step_past_the_end_is_refused_by_name(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter", step=9, power_off_confirmed=True)
+    def test_the_last_step_ends_with_the_makers_own_check(self, served):
+        out = _step(3)
+        assert out["done"] is True and out["next_step"] is None and out["verify"] == "The lid clicks."
+
+    def test_a_step_past_the_end_is_refused_by_name(self, served):
+        out = _step(9)
         assert out["success"] is False and out["error"]["code"] == "INVALID_INPUT"
-        assert "steps 0 to 5" in out["error"]["message"]
-
-    def test_a_person_partway_in_skips_ahead_with_step_and_kiln_never_assumes(self, with_pro):
-        # The plan starts at 1 even though the code maps to the guide: where
-        # the person is ("the screw is already out") is theirs to say.
-        plan = rg.repair_guide("bambu_a1_mini", hms_code="1200-8001", plan_only=True)
-        assert plan["start_at_step"] == 1 and plan["hms_code"] == "12008001"
-        out = rg.repair_guide("bambu_a1_mini", hms_code="1200-8001", step=3, power_off_confirmed=True)
-        assert out["step"] == 3 and out["title"] == "Remove the filament cutter blade"
+        assert "steps 0 to 3" in out["error"]["message"]
 
 
-class TestACodeFindsTheGuide:
-    def test_hms_code_maps_to_the_guide(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", hms_code="1200-8001 290420", plan_only=True)
-        assert out["guide"] == SLUG and out["hms_code"] == "12008001"
-
-    def test_a_code_written_in_topic_is_read_as_one(self, with_pro):
-        out = rg.repair_guide("bambu_a1", topic="1200-8001", plan_only=True)
-        assert out["guide"] == SLUG and "choices" not in out
-
-    def test_a_code_that_maps_to_another_models_guide_does_not_borrow_it(self, with_pro):
-        out = rg.repair_guide("prusa_mk4", hms_code="1200-8001", plan_only=True)
-        assert out["guide"] is None
+class TestAFaultCode:
+    @pytest.mark.parametrize("asked", [{"hms_code": f"{CODE} 290420"}, {"topic": CODE}])
+    def test_a_code_in_either_place_is_read_as_one(self, served, asked):
+        out = rg.repair_guide(MODEL, plan_only=True, **asked)
+        assert out["guide"] == SLUG and out["hms_code"] == "12345678" and out["start_at_step"] == 1
 
 
 class TestNoGuideIsAnswered:
-    def test_a_topic_the_table_lacks_names_what_the_maker_does_have(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", topic="belts")
+    def test_a_topic_with_no_guide_names_what_the_maker_does_have(self, served):
+        served.guide = None
+        out = rg.repair_guide(MODEL, topic="nozzle")
         assert out["success"] is True and out["guide"] is None
-        assert out["coverage"]["count"] == 1 and out["coverage"]["topics"] == ["cutter"]
+        assert out["coverage"]["count"] == 1 and out["coverage"]["topics"] == ["belts"]
         assert "none for this topic" in out["kiln_note"]
 
-    def test_nothing_to_repair_is_asked_for(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini")
+    def test_nothing_to_repair_is_asked_for(self, served):
+        out = rg.repair_guide(MODEL)
         assert out["success"] is False and out["error"]["code"] == "INVALID_INPUT"
 
-    def test_no_printer_is_asked_for(self, with_pro, monkeypatch):
+    def test_no_printer_is_asked_for(self, served, monkeypatch):
         monkeypatch.setattr("kiln.printer_model_resolver.resolve_printer_model_for", lambda name: None)
-        out = rg.repair_guide(topic="cutter")
+        out = rg.repair_guide(topic="belts")
         assert out["success"] is False and out["error"]["code"] == "PRINTER_MODEL_REQUIRED"
 
-    def test_the_named_printers_declared_model_is_used(self, with_pro, monkeypatch):
+    def test_the_named_printers_declared_model_is_used(self, served, monkeypatch):
         seen = []
         monkeypatch.setattr(
             "kiln.printer_model_resolver.resolve_printer_model_for",
             lambda name: seen.append(name) or "A1 mini",
         )
-        out = rg.repair_guide(topic="cutter", printer_name="shop", plan_only=True)
-        assert seen == ["shop"]
-        assert out["printer_id"] == "bambu_a1_mini" and out["guide"] == SLUG
+        out = rg.repair_guide(topic="belts", printer_name="shop", plan_only=True)
+        assert seen == ["shop"] and out["printer_id"] == "bambu_a1_mini" and out["guide"] == SLUG
 
 
 # ---------------------------------------------------------------------------
-# 2. public only: honest, and a funnel, never a leak
+# 2. no answer: the maker's own site, and why
 # ---------------------------------------------------------------------------
 
 
-class TestPublicOnly:
-    def test_the_makers_own_index_is_the_answer_where_kiln_knows_it(self, without_pro):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter")
-        assert out["success"] is True and out["guide"] is None
-        assert out["maker"] == "Bambu Lab"
-        # Public Kiln alone knows the maker's landing page, never which page
-        # serves which model -- that curation is kiln-pro's.
-        assert out["maker_index_url"] == "https://wiki.bambulab.com/en/home"
-        assert out["coverage"] is None
-        # Signed out, so Kiln could not ask whether the maker has a guide:
-        # it says why, and never that the maker publishes none.
+class TestSignedOut:
+    def test_the_makers_own_site_is_the_answer_where_kiln_knows_it(self, signed_out):
+        out = rg.repair_guide("bambu_a1_mini", topic="belts")
+        assert out["success"] is True and out["guide"] is None and out["maker"] == "Bambu Lab"
+        assert out["maker_index_url"] == "https://wiki.bambulab.com/en/home" and out["coverage"] is None
+        # Kiln could not ask, so it says why, and never that the maker publishes none.
         assert rg.NO_GUIDE_SENTENCE not in out["kiln_note"]
         assert "Kiln can't get the guide right now because Kiln is signed out" in out["kiln_note"]
-        assert out["kiln_note"].endswith("Bambu Lab's own pages are at maker_index_url.")
-        assert out["why"] == "signed_out"
+        # No guide to carry the care, so the answer itself does.
+        assert "own pages are here: https://wiki.bambulab.com/en/home Before any repair, let the hot end" in out["kiln_note"]
+        assert "turn the printer off and unplug it" in out["kiln_note"] and out["why"] == "signed_out"
 
-    def test_a_maker_kiln_has_no_index_for_gets_the_sentence_alone(self, without_pro):
+    def test_a_maker_kiln_has_no_site_for_gets_the_sentence_alone(self, signed_out):
         out = rg.repair_guide("some_unknown_make_zz", topic="nozzle")
         assert rg.NO_GUIDE_SENTENCE not in out["kiln_note"]
         assert out["kiln_note"].startswith("Kiln steps through the maker's own repair guide")
         assert "maker_index_url" not in out
 
-    def test_every_maker_kiln_supports_has_a_landing_page(self, without_pro):
+    def test_every_maker_kiln_supports_has_a_landing_page(self, signed_out):
         """No supported printer is left without its maker's front door, and
         a project's own docs stand in for a maker's."""
         import json
@@ -440,17 +357,15 @@ class TestPublicOnly:
             maker, url = rg.maker_index(printer_id)
             assert maker and url, printer_id
 
-    def test_an_unprefixed_creality_id_finds_its_maker(self, without_pro):
+    def test_an_unprefixed_creality_id_finds_its_maker(self, signed_out):
         assert rg.maker_index("k1") == ("Creality", "https://wiki.creality.com/en/home")
         assert rg.maker_index("ender3_v2")[0] == "Creality" and rg.maker_index("cr10_se")[0] == "Creality"
         assert rg.maker_index("qidi_q2c") == ("QIDI", "https://wiki.qidi3d.com/en/home")
 
-    def test_with_kiln_pro_the_empty_answer_names_the_models_own_page(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", topic="belts")
-        assert out["coverage"]["count"] == 1  # a guide exists, other topic
-        out = rg.repair_guide("bambu_p2s", topic="belts")
-        assert out["maker_index_url"] == "https://wiki.bambulab.com/en/p2s/maintenance"
-        assert rg.coverage_line("bambu_p2s")[0].endswith("https://wiki.bambulab.com/en/p2s/maintenance")
+    def test_an_empty_answer_names_the_page_it_came_with(self, served):
+        served.guide, served.coverage = None, {"maker": "Example Printers", "count": 0, "topics": [], "maker_index_url": PAGE}
+        assert rg.repair_guide(MODEL, topic="belts")["maker_index_url"] == PAGE
+        assert rg.coverage_line(MODEL)[0].endswith(PAGE)
 
     def test_public_kiln_carries_no_per_model_page_map(self):
         src = inspect.getsource(rg)
@@ -464,7 +379,7 @@ class TestPublicOnly:
             "elegoo": "https://wiki.elegoo.com/", "qidi": "https://wiki.qidi3d.com/",
             "creality": "https://wiki.creality.com/", "aon3d": "https://docs.aon3d.com/",
             "visionminer": "https://wiki.visionminer.com/",
-            "intamsys": "https://help.intamsys.com/", "ankermake": "https://support.ankermake.com/",
+            "intamsys": "https://help.intamsys.com/", "ankermake": "https://support.eufymake.com/",
             "flashforge": "https://wiki.flashforge.com/", "sovol": "https://wiki.sovol3d.com/",
             "artillery": "https://www.artillery3d.com/", "voron": "https://docs.vorondesign.com/",
             "ratrig": "https://wiki.ratrig.com/", "klipper": "https://www.klipper3d.org/",
@@ -475,20 +390,18 @@ class TestPublicOnly:
 
     def test_public_kiln_carries_no_step_and_fetches_no_picture(self):
         """The plugin asks the maker's server whether a picture is still there
-        (a HEAD, no body) and never reads, proxies or re-serves the bytes."""
+        (a HEAD, no body) and never reads the bytes itself: a picture reaches
+        the chat only through ``kiln.pictures_to_show``, on the person's own
+        computer."""
         src = inspect.getsource(rg)
-        for fetcher in ("requests", "httpx", "base64", ".read()"):
+        for fetcher in ("requests", "httpx", "base64", ".read()", "urlopen"):
             assert fetcher not in src, f"the plugin must not fetch or proxy pictures ({fetcher})"
-        assert 'method="HEAD"' in src
-        assert src.count("urlopen(") == 1
-        # No step body of any maker's guide lives in public Kiln.
-        assert "Grab the base of the front cover" not in src
-        assert "/a1m/replace-filament-cutter/" not in src
+        assert src.count("still_there(") == 1
 
-    def test_the_bridge_is_silent_without_kiln_pro(self, without_pro):
-        assert guide_bridge.find_guide("bambu_a1_mini", topic="cutter") is None
-        assert guide_bridge.guide_for_code("12008001") is None
-        assert guide_bridge.coverage("bambu_a1_mini") is None
+    def test_the_bridge_has_nothing_to_say_signed_out(self, signed_out):
+        assert guide_bridge.find_guide(MODEL, topic="belts") is None
+        assert guide_bridge.guide_for_code(CODE) is None
+        assert guide_bridge.coverage(MODEL) is None
 
 
 # ---------------------------------------------------------------------------
@@ -497,31 +410,31 @@ class TestPublicOnly:
 
 
 class TestCliDoor:
-    def test_kiln_repair_runs_the_same_tool(self, with_pro):
+    def test_kiln_repair_runs_the_same_tool(self, served):
         from click.testing import CliRunner
 
         from kiln.cli.main import cli
 
-        result = CliRunner().invoke(cli, ["machine", "repair-guide", "cutter", "--printer-id", "bambu_a1_mini", "--plan", "--json"])
+        result = CliRunner().invoke(cli, ["machine", "repair-guide", "belts", "--printer-id", MODEL, "--plan", "--json"])
         assert result.exit_code == 0, result.output
         payload = json.loads(result.output[result.output.index("{"):])
         assert payload["status"] == "success"
         assert payload["data"]["guide"] == SLUG and payload["data"]["step_zero"]["text"] == POWER_OFF
 
-    def test_kiln_repair_step_needs_the_power_off_flag_and_exits_nonzero_without_it(self, with_pro):
+    def test_kiln_repair_step_needs_the_power_off_flag_and_exits_nonzero_without_it(self, served):
         from click.testing import CliRunner
 
         from kiln.cli.main import cli
 
-        refused = CliRunner().invoke(cli, ["machine", "repair-guide", "cutter", "--printer-id", "bambu_a1_mini", "--step", "2"])
+        refused = CliRunner().invoke(cli, ["machine", "repair-guide", "belts", "--printer-id", MODEL, "--step", "1"])
         assert refused.exit_code == 1 and "power off" in refused.output.lower()
         assert "power_off_confirmed" not in refused.output
-        served = CliRunner().invoke(
-            cli, ["machine", "repair-guide", "1200-8001", "--printer-id", "bambu_a1_mini", "--step", "2", "--power-off-confirmed", "--json"],
+        done = CliRunner().invoke(
+            cli, ["machine", "repair-guide", CODE, "--printer-id", MODEL, "--step", "1", "--power-off-confirmed", "--json"],
         )
-        assert served.exit_code == 0, served.output
-        payload = json.loads(served.output[served.output.index("{"):])
-        assert payload["data"]["step"] == 2 and payload["data"]["image_attribution"].startswith("Image: Bambu Lab, ")
+        assert done.exit_code == 0, done.output
+        payload = json.loads(done.output[done.output.index("{"):])
+        assert payload["data"]["step"] == 1 and payload["data"]["image_attribution"].startswith("Image: Example Printers, ")
 
     def test_the_cli_door_calls_the_shared_runtime_config(self):
         from kiln.cli import main as cli_main
@@ -532,39 +445,35 @@ class TestCliDoor:
 class _DoctorAdapter:
     name = "bambu"
 
-    def __init__(self, declared="bambu_a1_mini"):
-        self._printer_model = declared
-
     def declared_printer_model(self):
-        return self._printer_model
+        return "bambu_a1_mini"
 
 
 class TestDoctorDoor:
-    def test_the_line_counts_the_makers_guides_where_kiln_pro_has_them(self, with_pro):
-        detail, warn = rg.coverage_line("bambu_a1_mini")
-        assert warn is False
-        assert detail.startswith("Bambu Lab: 1 guide(s) for this model")
-        assert "cutter" in detail and "kiln machine repair-guide" in detail
+    def test_the_line_counts_the_makers_guides(self, served):
+        detail, warn = rg.coverage_line(MODEL)
+        assert warn is False and detail.startswith("Example Printers: 1 guide(s) for this model")
+        assert "belts" in detail and "kiln machine repair-guide" in detail
 
-    def test_the_line_is_honest_without_kiln_pro(self, without_pro):
+    def test_the_line_is_honest_signed_out(self, signed_out):
         detail, warn = rg.coverage_line("bambu_a1_mini")
-        assert warn is True
-        assert "https://wiki.bambulab.com/en/home" in detail
+        assert warn is True and "https://wiki.bambulab.com/en/home" in detail
         # Not asked, so no claim either way about the maker's guides, and no
         # plan named: the guides are not a paid feature.
         assert rg.NO_GUIDE_SENTENCE not in detail and "Kiln Pro" not in detail
         assert "Kiln can't check which of the maker's guides it can step through right now (Kiln is signed out)" in detail
 
-    def test_the_line_is_honest_for_a_maker_with_nothing(self, with_pro):
-        detail, warn = rg.coverage_line("some_unknown_make_zz")
-        assert warn is True and detail == rg.NO_GUIDE_SENTENCE
+    def test_the_line_is_honest_for_a_maker_with_nothing(self, served):
+        served.coverage = {"count": 0, "topics": []}
+        assert rg.coverage_line("some_unknown_make_zz") == (rg.NO_GUIDE_SENTENCE, True)
 
-    def test_the_line_points_a_bare_maker_at_its_own_site(self, with_pro):
+    def test_the_line_points_a_bare_maker_at_its_own_site(self, served):
+        served.coverage = {"count": 0, "topics": []}
         detail, warn = rg.coverage_line("voron_trident")
         assert warn is True and detail.startswith(rg.NO_GUIDE_SENTENCE)
         assert "https://docs.vorondesign.com/" in detail
 
-    def test_kiln_doctor_reports_the_capability(self, with_pro, monkeypatch):
+    def test_kiln_doctor_reports_the_capability(self, served, monkeypatch):
         from click.testing import CliRunner
 
         from kiln.cli.main import cli
@@ -576,30 +485,29 @@ class TestDoctorDoor:
         data = json.loads(output[output.index("{"):])
         check = next((c for c in data["checks"] if c["name"] == "repair_guides"), None)
         assert check is not None, [c["name"] for c in data["checks"]]
-        assert check["warn"] is False and check["detail"].startswith("Bambu Lab: 1 guide(s)")
+        assert check["warn"] is False and check["detail"].startswith("Example Printers: 1 guide(s)")
 
 
 class TestTroubleshootCrossLink:
-    def test_a_mapped_code_adds_one_sentence_naming_the_door(self, with_pro):
+    def test_a_code_with_a_guide_adds_one_sentence_naming_the_door(self, served):
         import kiln.server as srv
 
-        out = srv.troubleshoot_printer("bambu_a1_mini", hms_code="1200-8001")
-        assert out["hms_code"] == "1200_8001"
+        served.for_code = {"slug": SLUG, "start_at_step": 2}
+        out = srv.troubleshoot_printer("bambu_a1_mini", hms_code=CODE)
+        assert out["hms_code"] == "1234_5678"
         line = out["repair_guide_next_step"]
         assert line.startswith("Kiln can walk you through the maker's guide")
-        assert "repair_guide(" in line and "step=1" in line and "power-off" in line
+        assert "repair_guide(" in line and "step=2" in line and "power-off" in line
 
-    def test_no_sentence_without_kiln_pro(self, without_pro):
+    def test_no_sentence_signed_out(self, signed_out):
         import kiln.server as srv
 
-        out = srv.troubleshoot_printer("bambu_a1_mini", hms_code="1200-8001")
-        assert "repair_guide_next_step" not in out
+        assert "repair_guide_next_step" not in srv.troubleshoot_printer("bambu_a1_mini", hms_code=CODE)
 
-    def test_no_sentence_for_a_code_no_guide_claims(self, with_pro):
+    def test_no_sentence_for_a_code_with_no_guide(self, served):
         import kiln.server as srv
 
-        out = srv.troubleshoot_printer("bambu_a1_mini", hms_code="1200-8007")
-        assert "repair_guide_next_step" not in out
+        assert "repair_guide_next_step" not in srv.troubleshoot_printer("bambu_a1_mini", hms_code=CODE)
 
 
 class TestRegistration:
@@ -642,16 +550,18 @@ class TestRegistration:
         assert "_resolve_control_target" not in src and "send_gcode" not in src
 
 
-def test_the_stub_table_matches_kiln_pros_shape():
-    """Every key the plugin reads exists on the stub, spelled as the table spells it."""
-    keys = {"vendor", "source_url", "source_title", "fetched_at", "model_ids", "machine", "applies_also_to", "topic",
-            "fixes_codes", "tools", "interval", "parts", "power_off_warning", "warnings", "steps"}
-    assert set(CUTTER_GUIDE) == keys
-    for step in CUTTER_GUIDE["steps"]:
-        assert ("image_url" in step) != step.get("no_image", False)
-        if "image_url" in step:
-            assert step["image_alt"]
-
+def test_no_sentence_for_a_person_names_a_field(served, monkeypatch):
+    served.guide = TWO_PICTURES
+    said = []
+    for probe in (lambda u: "gone", lambda u: "gone" if u == PICTURE else "unverified", lambda u: "not_showable", lambda u: "refused"):
+        rg._picture_status_cache.clear()
+        monkeypatch.setattr(rg, "_probe_picture", probe)
+        said.append(_step(1)["kiln_note"])
+    served.guide, served.coverage = None, {"maker": "Example Printers", "count": 0, "topics": [], "maker_index_url": PAGE}
+    guide_bridge._coverage.clear()
+    said.append(rg.repair_guide(MODEL, topic="belts")["kiln_note"])
+    for text in said:
+        assert "_url" not in text and "header" not in text and PAGE in text, text
 
 
 class TestAPictureIsConfirmedBeforeItIsShown:
@@ -659,123 +569,207 @@ class TestAPictureIsConfirmedBeforeItIsShown:
     once per picture; gone means the step says so and points at the maker's
     page, unreachable means the picture stays, marked."""
 
-    def _step(self, monkeypatch, status):
-        rg._picture_status_cache.clear()
-        monkeypatch.setattr(rg, "_probe_picture", lambda url: status)
-        return rg.repair_guide("bambu_a1_mini", topic="cutter", step=1, power_off_confirmed=True)
+    def test_a_live_picture_is_served_with_its_attribution(self, served):
+        step = _step(1)
+        assert step["image_url"] == PICTURE and step["image_status"] == "live" and "kiln_note" not in step
 
-    def test_a_live_picture_is_served_with_its_attribution(self, with_pro, monkeypatch):
-        step = self._step(monkeypatch, "live")
-        assert step["image_url"].startswith("https://wiki.bambulab.com/")
-        assert step["image_status"] == "live"
-        assert step["image_attribution"].startswith("Image: Bambu Lab, https://wiki.bambulab.com/")
-        assert "kiln_note" not in step
-
-    def test_a_gone_picture_is_not_offered_and_the_step_says_so(self, with_pro, monkeypatch):
-        step = self._step(monkeypatch, "gone")
+    def test_a_gone_picture_is_not_offered_and_the_step_says_so(self, served, monkeypatch):
+        monkeypatch.setattr(rg, "_probe_picture", lambda url: "gone")
+        step = _step(1)
         assert "image_url" not in step and "image_attribution" not in step
         assert step["no_image"] is True and step["picture_gone"] is True
-        assert "no longer at the address" in step["kiln_note"]
-        assert "maker_page_url" in step["kiln_note"]
-        assert step["maker_page_url"].startswith("https://wiki.bambulab.com/")
+        assert "no longer at the address" in step["kiln_note"] and PAGE in step["kiln_note"]
         # The maker's words are untouched: no prose stands in for the photo.
-        assert step["do"].startswith("Grab the base of the front cover")
+        assert step["do"] == "Lift the lid."
 
-    def test_an_unreachable_server_keeps_the_picture_but_says_it_is_unverified(self, with_pro, monkeypatch):
-        step = self._step(monkeypatch, "unverified")
-        assert step["image_url"] and step["image_status"] == "unverified"
-        assert "could not reach" in step["kiln_note"]
+    def test_an_unreachable_server_keeps_the_picture_but_says_it_is_unverified(self, served, monkeypatch):
+        monkeypatch.setattr(rg, "_probe_picture", lambda url: "unverified")
+        step = _step(1)
+        assert step["image_url"] and step["image_status"] == "unverified" and "could not reach" in step["kiln_note"]
 
-    def test_the_probe_is_asked_once_per_picture(self, with_pro, monkeypatch):
+    def test_the_probe_is_asked_once_per_picture(self, served, monkeypatch):
         calls = []
         rg._picture_status_cache.clear()
         monkeypatch.setattr(rg, "_probe_picture", lambda url: calls.append(url) or "live")
         for _ in range(3):
-            rg.repair_guide("bambu_a1_mini", topic="cutter", step=1, power_off_confirmed=True)
+            rg.repair_guide(MODEL, topic="belts", step=1, power_off_confirmed=True)
         assert len(calls) == 1
 
-    def test_only_404_and_410_mean_gone(self, monkeypatch):
-        import urllib.error
+    def test_a_picture_that_could_not_be_checked_is_asked_about_again_later(self, monkeypatch):
+        clock, answers = [1000.0], ["unverified", "live"]
+        rg._picture_status_cache.clear()
+        monkeypatch.setattr(rg.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(rg, "_probe_picture", lambda url: answers.pop(0))
+        assert rg.picture_status("https://example.com/a.png") == "unverified"
+        assert rg.picture_status("https://example.com/a.png") == "unverified"  # held for now
+        clock[0] += rg._UNVERIFIED_RETRY_S + 1
+        assert rg.picture_status("https://example.com/a.png") == "live"
 
-        def raising(code):
-            def opener(request, timeout):
-                raise urllib.error.HTTPError(request.full_url, code, "x", {}, None)
-            return opener
+    def test_a_step_with_many_pictures_asks_about_them_side_by_side(self, monkeypatch):
+        """Each stand-in probe waits until a second one is running, so asking
+        one after another fails instead of only being slow."""
+        import threading
 
-        for code, expected in ((404, "gone"), (410, "gone"), (402, "unverified"), (403, "unverified"), (500, "unverified")):
-            monkeypatch.setattr(rg.urllib.request, "urlopen", raising(code))
-            assert _REAL_PROBE("https://wiki.bambulab.com/x.jpeg") == expected, code
+        together = threading.Barrier(2, timeout=5)
 
-    def test_a_picture_named_in_the_makers_own_language_is_still_probed(self, monkeypatch):
-        """Creality names pictures in Chinese; the probe must ask for them, not crash."""
+        def probe(url):
+            together.wait()
+            return "gone" if url.endswith("1.png") else "live"
+
+        rg._picture_status_cache.clear()
+        monkeypatch.setattr(rg, "_probe_picture", probe)
+        assert rg._picture_statuses([f"https://example.com/{n}.png" for n in range(4)]) == ["live", "gone", "live", "live"]
+
+    def _site(self, monkeypatch, answer):
+        """A maker's site that gives *answer*; the paths it was asked for."""
+        import http.client
+        import socket
+        import ssl
+
         asked = []
 
-        class _Ok:
-            status = 200
+        class Response:
+            status = answer
 
-            def __enter__(self):
-                return self
+            def getheader(self, _name):
+                return None
 
-            def __exit__(self, *a):
-                return False
+            def read(self, _n):
+                return b""
 
-        def opener(request, timeout):
-            asked.append(request.full_url)
-            return _Ok()
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(None, None, None, None, ("93.184.216.34", 443))])
+        monkeypatch.setattr(ssl, "create_default_context", lambda: None)
+        monkeypatch.setattr(http.client.HTTPSConnection, "__init__", lambda self, *a, **k: None)
+        monkeypatch.setattr(http.client.HTTPSConnection, "close", lambda self: None)
+        monkeypatch.setattr(http.client.HTTPSConnection, "request",
+                            lambda self, method, path, headers: asked.append((method, path, headers)))
+        monkeypatch.setattr(http.client.HTTPSConnection, "getresponse", lambda self: Response())
+        return asked
 
-        monkeypatch.setattr(rg.urllib.request, "urlopen", opener)
-        assert _REAL_PROBE("https://wiki.creality.com/products/k2plus/喷嘴更换/喷嘴更换英文3.png") == "live"
-        assert asked == ["https://wiki.creality.com/products/k2plus/%E5%96%B7%E5%98%B4%E6%9B%B4%E6%8D%A2/%E5%96%B7%E5%98%B4%E6%9B%B4%E6%8D%A2%E8%8B%B1%E6%96%873.png"]
+    def test_only_404_and_410_mean_gone(self, monkeypatch):
+        for code, expected in ((404, "gone"), (410, "gone"), (402, "refused"), (403, "refused"), (429, "refused"), (500, "unverified")):
+            self._site(monkeypatch, code)
+            assert _REAL_PROBE("https://example.com/x.jpeg") == expected, code
+
+    def test_a_picture_named_in_the_makers_own_language_is_still_probed(self, monkeypatch):
+        """A maker may name pictures in Chinese; the probe must ask for them, not crash."""
+        asked = self._site(monkeypatch, 200)
+        assert _REAL_PROBE("https://example.com/喷嘴/3.png") == "live"
+        assert [a[:2] for a in asked] == [("HEAD", "/%E5%96%B7%E5%98%B4/3.png")]
 
     def test_no_network_is_unverified_never_gone(self, monkeypatch):
-        def boom(request, timeout):
+        import socket
+
+        def boom(*_a, **_k):
             raise OSError("no route to host")
-        monkeypatch.setattr(rg.urllib.request, "urlopen", boom)
-        assert _REAL_PROBE("https://wiki.bambulab.com/x.jpeg") == "unverified"
+        monkeypatch.setattr(socket, "getaddrinfo", boom)
+        assert _REAL_PROBE("https://example.com/x.jpeg") == "unverified"
+
+    def test_an_address_off_the_public_web_never_reaches_the_answer(self, served):
+        """Pictures, the guide's page and the maker's page alike."""
+        odd = ["file:///etc/hosts", "javascript:alert(1)", "http://192.168.1.1/admin", "https://printer.local/x.png"]
+        served.guide = {**GUIDE, "maker_page_url": odd[2], "steps": [
+            {"n": 1, "title": "one", "do": "Do it.", "warning": CAUTION, "images": [{"url": u, "alt": "x"} for u in [*odd, PICTURE]]},
+            {"n": 2, "title": "two", "do": "Do it.", "images": [{"url": u, "alt": "x"} for u in odd]},
+        ]}
+        mixed, none = _step(1), _step(2)
+        assert [p["url"] for p in mixed[PICTURES]] == [PICTURE] and mixed["image_url"] == PICTURE
+        assert "left out 4" in mixed["kiln_note"] and mixed["warning"] == CAUTION
+        assert none["no_image"] is True and "picture_gone" not in none and "left out 4" in none["kiln_note"]
+        for out in (mixed, none):
+            assert out["maker_page_url"] is None
+            assert not [u for u in odd if u in json.dumps(out)]
 
     def test_the_probe_can_be_switched_off_for_air_gapped_installs(self, monkeypatch):
         monkeypatch.setenv("KILN_REPAIR_GUIDE_PROBE", "0")
-        monkeypatch.setattr(rg.urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not be called")))
-        assert _REAL_PROBE("https://wiki.bambulab.com/x.jpeg") == "unverified"
+        monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not be called")))
+        assert _REAL_PROBE("https://example.com/x.jpeg") == "unverified"
 
 
 # --- the last step and the repair record ---
 
 
 class TestTheLastStepPointsAtTheRepairRecord:
-    """The repair record's design names repair_guide's closing line: a guide
-    walked to its end is the moment a person has just fixed the printer, and
-    the record (set_machine_repair) is how Kiln stops judging the machine by
-    the prints before the fix.  The branch built the record and left the
-    guide's last step saying nothing about it."""
+    """A guide walked to its end is the moment a person has just fixed the
+    printer, and the record (set_machine_repair) is how Kiln stops judging the
+    machine by the prints before the fix."""
 
-    def test_the_last_step_offers_the_mark_with_the_suggested_kind(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter", step=5, power_off_confirmed=True,
-                              printer_name="shop")
+    def test_the_last_step_offers_the_mark_with_the_suggested_kind(self, served):
+        out = rg.repair_guide(MODEL, topic="belts", step=3, power_off_confirmed=True, printer_name="shop")
         assert out["done"] is True
         record = out["record_the_repair"]
         assert record["tool"] == "set_machine_repair" and record["status"] == "done"
-        assert record["kind"] == "other" and record["machine_name"] == "shop"
+        assert record["kind"] == "belts" and record["machine_name"] == "shop"
         # And the terminal's own words for the same mark.
-        assert record["command"] == "kiln machine repair shop done --kind other"
+        assert record["command"] == "kiln machine repair shop done --kind belts"
         # The person's word, never Kiln's: the agent asks before it marks.
         assert "ask" in record["agent_note"]
 
-    def test_no_other_step_carries_it(self, with_pro):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter", step=1, power_off_confirmed=True)
-        assert "record_the_repair" not in out
+    def test_no_other_step_carries_it(self, served):
+        assert "record_the_repair" not in _step(1)
 
     def test_the_suggested_kinds_are_the_records_own_words(self):
         from kiln.machine_repairs import KINDS
 
         assert set(rg.REPAIR_KIND_OF_TOPIC.values()) <= set(KINDS)
 
-    def test_routine_care_offers_no_mark(self, with_pro, monkeypatch):
+    def test_routine_care_offers_no_mark(self, served):
         """A lubrication or a bed level is care, not a repair: routine care
         would let anyone wipe a bad record."""
-        care = {**POWERED_GUIDE, "topic": "lubrication"}
-        monkeypatch.setattr(guide_bridge, "_reader", lambda: _StubReader())
-        monkeypatch.setattr(guide_bridge, "find_guide", lambda *a, **k: {
-            "slug": "prusa:mk4/lube", "guide": care, "start_at_step": 1})
-        out = rg.repair_guide("prusa_mk4", topic="lubrication", step=2)
+        served.guide = POWERED
+        out = _step(3)
         assert out["done"] is True and "record_the_repair" not in out
+
+
+class TestWhatTheServersSayAboutScrews:
+    def test_it_rides_with_its_step_and_the_check_with_the_last_step_only(self, served):
+        screws, check = {"say": "Keep these screws together."}, {"say": "Look at your bench."}
+        served.guide = {**GUIDE, "steps": [
+            {**GUIDE["steps"][0], "screws": screws, "before_power_on": check}, GUIDE["steps"][1],
+            {**GUIDE["steps"][2], "before_power_on": check}]}
+        first, last = _step(1), _step(3)
+        assert first["screws"] == screws and "before_power_on" not in first
+        assert last["before_power_on"] == check and last["done"] is True and "screws" not in last
+
+
+def test_the_printer_is_named_from_the_catalog_never_a_generic_row(served, monkeypatch):
+    import kiln.printer_intelligence as pi
+
+    generic = pi.get_printer_intel("default")
+    monkeypatch.setattr(pi, "get_printer_intel", lambda _pid: generic)
+    assert _step(1, "bambu_a1")["printer"] == "Bambu Lab A1"
+
+
+class TestAGuideReadOnThisComputer:
+    """Where the guides are on this computer nothing is asked of the servers,
+    and the person gets the same answer."""
+
+    def _here(self, monkeypatch, found):
+        import kiln.server as srv
+
+        asked = []
+
+        class _Reader:
+            def find_guide(self, *_a, **_k):
+                return found
+
+            def guide_for_caller(self, _slug, printer_id=""):
+                asked.append(printer_id)
+                return {**GUIDE, "source_url": PAGE}
+
+            def section_of(self, _slug):
+                return None
+
+        monkeypatch.setattr(guide_bridge, "_reader", lambda: _Reader())
+        monkeypatch.setattr(srv, "_pro_api_call", lambda *a, **k: pytest.fail("asked the servers"))
+        return asked
+
+    def test_one_guide_is_stepped_through_for_the_persons_model(self, monkeypatch):
+        asked = self._here(monkeypatch, (SLUG, {}, 1))
+        out = _step(1)
+        assert out["do"] == "Lift the lid." and out["maker_page_url"] == PAGE and asked == [MODEL]
+
+    def test_several_are_listed_for_the_person(self, monkeypatch):
+        self._here(monkeypatch, [("made-up-a", {}), ("made-up-b", {})])
+        out = rg.repair_guide(MODEL, topic="belts")
+        assert [c["guide"] for c in out["choices"]] == ["made-up-a", "made-up-b"]

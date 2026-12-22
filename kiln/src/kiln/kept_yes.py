@@ -28,6 +28,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from kiln.spool_pick import same_spool
+
 logger = logging.getLogger(__name__)
 
 #: How long after a person's yes it can still start its print: as long as a
@@ -91,6 +93,8 @@ def same_print(told: Terms, now: Terms) -> bool:
         if told.get(fact) != now.get(fact):
             return False
     if (told.get("machine") or "") != (now.get("machine") or ""):
+        return False
+    if not same_spool(told.get("spool"), now.get("spool")):
         return False
     if not _said(told.get("material") or "", now.get("material") or ""):
         return False

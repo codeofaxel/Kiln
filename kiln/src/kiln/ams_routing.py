@@ -30,6 +30,9 @@ __all__ = [
     "advise_colors",
     "empty_slots",
     "first_spool_said",
+    "may_feed",
+    "no_plastic_said",
+    "plastic_note",
     "loaded_trays",
     "normalize_hex",
     "plan_ams_mapping",
@@ -37,6 +40,9 @@ __all__ = [
     "read_file_filaments",
     "same_plastic",
     "spool_miss",
+    "tray_for",
+    "tray_to_name",
+    "unsure_of",
 ]
 
 MATCH_DELTA_E = 28.0
@@ -673,6 +679,50 @@ class Feed:
     by_color: bool = False
 
 
+def unsure_of(wanted: str | None, tray: Tray) -> bool:
+    """Whether the printer names *tray*'s plastic and Kiln cannot tell if that
+    is *wanted*.  A blank or unread plastic is not named, so not this."""
+    return bool(wanted) and tray.material.upper() != UNREAD_MATERIAL and same_plastic(wanted, tray.material) is None
+
+
+def may_feed(want: Filament | None, trays: Sequence[Tray]) -> list[Tray]:
+    """The loaded spools a print in *want* may come from: those of its plastic
+    and those whose plastic the printer does not state, else those Kiln cannot
+    tell (:func:`unsure_of`).  Never one known to be another plastic."""
+    if want is None or not want.material:
+        return list(trays)
+    may = [t for t in trays if same_plastic(want.material, t.material) is not False]
+    return [t for t in may if not unsure_of(want.material, t)] or may
+
+
+def tray_for(want: Filament | None, trays: Sequence[Tray]) -> tuple[Tray | None, bool]:
+    """``(tray, matched)`` for a print in one filament, out of the spools it
+    :func:`may_feed` from: the one of *want*'s color, else the first of its
+    plastic, else the first.  ``(None, False)`` when every spool is known to
+    be another plastic."""
+    may = may_feed(want, trays)
+    if want is not None and want.hex6:
+        plan = plan_ams_mapping([want], may)
+        if plan.ok and plan.mapping:
+            for tray in may:
+                if tray.tray_id == plan.mapping[0]:
+                    return tray, True
+    if want is not None and want.material:
+        may.sort(key=lambda t: same_plastic(want.material, t.material) is not True)
+    return (may[0] if may else None), False
+
+
+def tray_to_name(want: Filament, trays: Sequence[Tray]) -> Tray | None:
+    """The spool a question names before the print is sliced: :func:`tray_for`'s,
+    or ``None`` when *want* names no plastic and the spool turns on which one
+    the print is sliced for."""
+    if want.material:
+        return tray_for(want, trays)[0]
+    each = [tray_for(Filament(hex6=want.hex6, material=t.material), trays) for t in trays]
+    found = {t for t, matched in each if matched} or {t for t, _matched in each}
+    return found.pop() if len(found) == 1 else None
+
+
 def trays_that_feed(
     wanted: Sequence[Filament],
     trays: Sequence[Tray],
@@ -700,7 +750,7 @@ def trays_that_feed(
         fed = [by_id.get(v) for v in mapping[: len(wanted)]] if len(mapping) >= len(wanted) else unknown
         return Feed(fed, no_such_plastic)
     if any(f.hex6 for f in wanted):
-        plan = plan_ams_mapping(list(wanted), list(trays))
+        plan = plan_ams_mapping(list(wanted), may_feed(wanted[0], trays) if len(wanted) == 1 else list(trays))
         if plan.ok or held_to_color or len(wanted) >= 2:
             fed = [by_id.get(m["slot"]) if m.get("slot") is not None else None for m in plan.matches]
             return Feed(fed, list(plan.unmatched), by_color=True)
@@ -711,7 +761,7 @@ def trays_that_feed(
         if not of_it:
             return Feed(unknown, [0])
         return Feed([max(of_it, key=lambda t: -1 if t.remain is None else t.remain)])
-    return Feed([trays[0]], no_such_plastic)
+    return Feed([tray_for(wanted[0], trays)[0]], no_such_plastic)
 
 
 # ---------------------------------------------------------------------------
@@ -724,6 +774,10 @@ _COUNT_WORDS = ("none", "one", "two", "three", "four", "five", "six", "seven", "
 #: Asks whether each loaded plastic suits the part: ``(job's plastic, loaded
 #: plastics) -> {"verdicts": {plastic: {"suits", "why"}}, "missed": str}`` or ``None``.
 Judge = Callable[[str, list[str]], Any]
+
+
+#: The refusal of a print whose plastic no loaded spool is.
+MATERIAL_NOT_LOADED_CODE = "AMS_MATERIAL_NOT_LOADED"
 
 
 @dataclass
@@ -976,7 +1030,7 @@ def _color_in_other_plastic(want: Filament, name: str | None, shade: list[Tray],
                 for t in picks.values()] if reslice else []
     load = _option("load_spool", material=want.material, color=name, hex6=want.hex6)
     options = [*reslices, load] if offered else [load, *reslices]
-    return SpoolMiss("AMS_MATERIAL_NOT_LOADED", message, options)
+    return SpoolMiss(MATERIAL_NOT_LOADED_CODE, message, options)
 
 
 def _plastic_not_loaded(want: Filament, name: str | None, trays: list[Tray], sliced: bool,
@@ -1016,20 +1070,61 @@ def _plastic_not_loaded(want: Filament, name: str | None, trays: list[Tray], sli
     for t in stand_ins.values():
         options.append(_option("reslice_for", tray=t, material=t.material, color=_color_name(t.hex6) if t.hex6 else None,
                                hex6=t.hex6, **check.fields(t.material)))
-    return SpoolMiss("AMS_MATERIAL_NOT_LOADED", message, options)
+    return SpoolMiss(MATERIAL_NOT_LOADED_CODE, message, options)
 
 
-def first_spool_said(file_material: str | None, tray: Tray) -> str | None:
-    """What a door says when a file that names only its own plastic prints from *tray*, the first spool loaded."""
+def first_spool_said(file_material: str | None, tray: Tray | None, *, first: bool = True) -> str | None:
+    """What a door says when a file that names only its own plastic prints from *tray* (:func:`tray_for`).
+    *first* is whether it is the first spool loaded, of any plastic."""
     if not file_material or str(file_material).upper() == UNREAD_MATERIAL:
         return None
+    if tray is None:
+        return f"This file was made for {plastic_words(file_material)}, and no loaded slot holds it."
     slot = tray.name or str(tray.slot + 1)
     if same_plastic(file_material, tray.material) is True:
         spool = _spool(_color_name(tray.hex6) if tray.hex6 else None, tray.material)
-        return f"Printing from slot {slot}, {spool}: the first spool loaded."
-    return (f"This file was made for {plastic_words(file_material)}, but no plastic was named, so it would print "
-            f"from the first spool loaded: slot {slot}, which holds {plastic_words(tray.material)}. "
-            "If that's not what you want, cancel and tell me which slot to use.")
+        which = "the first spool loaded" if first else f"the first {plastic_words(tray.material)} spool loaded"
+        return f"Printing from slot {slot}, {spool}: {which}."
+    spool = f"slot {slot}, {_color_name(tray.hex6)}" if tray.hex6 else f"slot {slot}"
+    if tray.material.upper() == UNREAD_MATERIAL:
+        return f"Printing from {spool}: the printer does not say what plastic it holds."
+    return f"Printing from {spool}. {plastic_note(file_material, tray)}"
+
+
+def _reported_type(tray: Tray) -> str:
+    """The plastic the printer names for *tray*, as an approval may show it;
+    ``""`` for words that are no filament type, which are never shown."""
+    from kiln.print_consent import facts_material
+
+    return facts_material(tray.material)
+
+
+def plastic_note(wanted: str | None, tray: Tray) -> str:
+    """One sentence when *tray* is not known to be the plastic a file is made
+    for; ``""`` when it is, or either is not stated."""
+    if not wanted or tray.material.upper() == UNREAD_MATERIAL:
+        return ""
+    same, made = same_plastic(wanted, tray.material), f"The file is made for {plastic_words(wanted)}"
+    called = _reported_type(tray)
+    if same is None:
+        return (f"{made}, and Kiln can't tell whether that spool is {plastic_words(wanted)}"
+                + (f": the printer calls it {called}." if called else "."))
+    return "" if same else f"{made}, and that spool is another plastic" + (f", {called}." if called else ".")
+
+
+def no_plastic_said(want: Filament, trays: Sequence[Tray]) -> str:
+    """Why a start nobody is asked about waits: no loaded spool is known to be
+    *want*'s plastic.  ``""`` when one is, or may be."""
+    tray, _matched = tray_for(want, trays)
+    if tray is None:
+        miss = spool_miss([want], trays, color_counts=False, reslice=False) if trays else None
+        return miss.message if miss is not None else ""
+    if not unsure_of(want.material, tray):
+        return ""
+    unsure = [f"{_reported_type(t) or 'an unfamiliar plastic'} in {t.where}" for t in trays if unsure_of(want.material, t)]
+    kind = plastic_words(want.material)
+    return (f"This print needs {kind}, and Kiln can't tell whether a loaded spool is {kind}: the printer says "
+            f"{_listed(unsure)}. Load {_a(kind)} spool, or start the print yourself and say yes to that spool.")
 
 
 def _parts_missing(wanted: list[Filament], trays: list[Tray], plan: AmsPlan, names: list[str | None],

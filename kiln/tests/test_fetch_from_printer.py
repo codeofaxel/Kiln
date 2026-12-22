@@ -777,6 +777,30 @@ class TestSeveralPrinters:
         assert said.count("Kiln Business") == 1 and "each printer's files" in said, said
         assert len(bench.door.asked) == 1
 
+    @pytest.mark.parametrize("quiet_at", [1, 2, 3])
+    def test_servers_gone_quiet_partway_leave_each_copied_printer_its_own_answer(self, bench, quiet_at):
+        for name in "abc":
+            _printer(bench, name, x_txt=f"from {name}".encode())
+        looks: list[int] = []
+
+        def look(body: dict[str, Any]) -> Any:
+            looks.append(1)
+            if len(looks) >= quiet_at:
+                return urllib.error.HTTPError("https://api.kiln3d.com/x", 503, "Unavailable", {}, None)
+            return {"success": True, "stage": "look", "look": [{"id": 0, "op": "list", "where": {"path": "/a"}}]}
+
+        bench.door.answers["look"] = look
+        bench.door.answers["pick"] = {"success": True, "stage": "pick", "fetch": [{"from": 0, "entry": 0}]}
+        answer = _fetch(printer_names=["a", "b", "c"])
+
+        assert answer["success"] is False
+        assert answer["printers_not_asked"] == list("abc")[quiet_at:]
+        asked = answer.get("printers", [])
+        assert [reply["printer"] for reply in asked] == (list("abc")[:quiet_at] if quiet_at > 1 else [])
+        for reply in asked[:-1]:
+            assert Path(reply["files"][0]["path"]).read_bytes() == f"from {reply['printer']}".encode()
+        assert not asked or asked[-1]["success"] is False
+
     def test_all_means_every_registered_machine(self, bench, monkeypatch):
         _printer(bench, "a", x_txt=b"from a")
         monkeypatch.setattr(srv, "_get_registry", lambda: SimpleNamespace(list_machines=lambda: ["a"]))

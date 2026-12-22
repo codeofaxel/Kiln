@@ -797,8 +797,10 @@ class _UtilityToolsPlugin:
                     "order is placed only after the person's own confirmation."
                 )
             from kiln.bench import AGENT_LEARN_LINE
+            from kiln.skill_manifest import PRINT_UPDATE_LINE
 
             _quick_start_base.append(f"8. {AGENT_LEARN_LINE}")
+            _quick_start_base.append(f"9. {PRINT_UPDATE_LINE}")
             if _openscad_action_needed:
                 _openscad_step = (
                     f"0. IMPORTANT: {openscad_guidance.get('message', 'Install/upgrade OpenSCAD')} "

@@ -554,6 +554,14 @@ class PrinterRegistry:
                     by_machine[fp] = name
             return sorted(by_machine.values())
 
+    def machine_name(self, name: str) -> str:
+        """The name *name*'s machine goes by in :meth:`list_machines` and
+        :meth:`get_idle_printers`: *name* itself, or, for another name of the
+        same machine, the one its owner chose.  A name that is not registered
+        is returned as given."""
+        names = self.aliases_of(name)
+        return next((n for n in names if n != ACTIVE_ALIAS), names[0] if names else name)
+
     def aliases_of(self, name: str) -> list[str]:
         """Return every registered name pointing at *name*'s machine."""
         with self._lock:

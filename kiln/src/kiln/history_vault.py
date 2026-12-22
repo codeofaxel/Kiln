@@ -103,9 +103,9 @@ def _kiln_home() -> Path:
 
 def _designs_root() -> Path:
     """Where the version tools keep the design library, read from them."""
-    from kiln.plugins.version_tools import _DESIGNS_ROOT
+    from kiln.plugins.version_tools import library_root
 
-    return Path(os.path.expanduser(_DESIGNS_ROOT))
+    return Path(library_root())
 
 
 def _design_folder(design_id: Any) -> Path | None:
@@ -754,6 +754,14 @@ class HistoryVault:
                 str(r["version_id"])
                 for r in self._conn.execute("SELECT version_id FROM versions WHERE design_id = ?", (design_id,))
             }
+
+    def every_version(self) -> list[dict[str, Any]]:
+        """Every version these records keep, each with its recipe."""
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute("SELECT * FROM versions").fetchall()]
+        for row in rows:
+            row["recipe"] = json.loads(row["recipe"])
+        return rows
 
     def forget_design(self, design_id: str) -> dict[str, int]:
         """Remove every record this computer keeps of *design_id*.
@@ -2013,7 +2021,13 @@ class HistoryVault:
                     if mesh is not None:
                         self._read_library_notes(mesh, recorded.get("mesh_sha256"))
                     continue
-                vid = vid or uuid.uuid4().hex
+                if vid is None:
+                    # The id the version store already gave it, when it has one:
+                    # one version is never known by two ids.
+                    from kiln.held_versions import id_on_record
+
+                    vid = id_on_record(design_id, recipe)
+                    vid = vid if vid and self.version(vid) is None else uuid.uuid4().hex
                 recipe = dict(recipe)
                 recipe["version_id"] = vid
                 mesh = _library_mesh(folder, recipe.get("stl_path"))

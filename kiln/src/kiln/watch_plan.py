@@ -240,10 +240,16 @@ def call_of(tool: str, printer: str | None, **more: Any) -> str:
     return f"{tool}({', '.join(f'{k}={json.dumps(v)}' for k, v in args.items())})"
 
 
-def after_a_report(wait_call: str, monitor_call: str, *, panel_open: bool | None) -> str:
+def after_a_report(wait_call: str, monitor_call: str, *, panel_open: bool | None, picture: bool = True) -> str:
     """What the agent does with a report the wait just handed over.
     *panel_open* is whether the live panel is up in this app: ``False`` when
-    this app draws it and it is not, ``None`` when this app draws none."""
+    this app draws it and it is not, ``None`` when this app draws none.
+    *picture* is whether a still came with the report."""
+    if not picture:
+        return (
+            "Show the person the whole `report` now, as written. Pictures are set to key moments, so add no camera "
+            f"line for this one. Then call {wait_call} again."
+        )
     show = (
         f"Call {monitor_call} now: it opens the live monitor again with this same report, so show the person the "
         "whole report from that answer"

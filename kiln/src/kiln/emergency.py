@@ -201,11 +201,15 @@ class EmergencyLatch:
     cleared_at: float | None = None
     cleared_by: str | None = None
     ack_note: str | None = None
+    #: ``False`` when Kiln could not confirm the last stop reached the
+    #: printer.  The latch holds all the same; a repeated stop is sent again.
+    confirmed: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "printer_id": self.printer_id,
             "latched": self.latched,
+            "confirmed": self.confirmed,
             "reason": self.reason,
             "source": self.source,
             "triggered_at": self.triggered_at,
@@ -378,6 +382,7 @@ class EmergencyCoordinator:
                     cleared_at=_as_float(item.get("cleared_at")),
                     cleared_by=str(item.get("cleared_by")) if item.get("cleared_by") is not None else None,
                     ack_note=str(item.get("ack_note")) if item.get("ack_note") is not None else None,
+                    confirmed=item.get("confirmed") is not False,
                 )
         stopped = payload.get("stopped_printers", [])
         if isinstance(stopped, list):
@@ -505,10 +510,11 @@ class EmergencyCoordinator:
         with self._lock:
             existing = self._latches.get(printer_id)
             already_latched = printer_id in self._stopped_printers
-            last_trigger = existing.triggered_at if existing is not None else None
+            last_trigger = existing.triggered_at if existing is not None and existing.confirmed else None
 
         if already_latched and last_trigger is not None and (now - last_trigger) <= self._debounce_seconds:
             # Debounce repeated stop requests from digital buttons or retries.
+            # A stop that failed is not one of them: it is tried again.
             record = EmergencyRecord(
                 printer_id=printer_id,
                 success=True,
@@ -622,6 +628,7 @@ class EmergencyCoordinator:
             latch.reason = reason.value
             latch.source = source
             latch.triggered_at = now
+            latch.confirmed = record.success
             latch.cleared_at = None
             latch.cleared_by = None
             if note:

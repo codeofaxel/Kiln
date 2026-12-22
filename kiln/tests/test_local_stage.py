@@ -1378,6 +1378,10 @@ class TestNoDeadHandles:
         sc = result.structuredContent
         assert sc["shown"]["door"] == "none"
         assert "no mesh" in sc["shown"]["reason"]
+        # The panel reads this block: one line and a request to close, never
+        # an empty stage behind an Open button that draws nothing.
+        assert sc["stage"]["panel"] == "compact", sc.get("stage")
+        assert sc["stage"]["line"]
 
     def test_a_stage_named_file_the_stage_cannot_draw_stages_nothing_else(self, tmp_path):
         """A STEP slice: the slicer was handed a .step and the wrap is a real

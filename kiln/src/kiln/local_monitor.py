@@ -206,6 +206,12 @@ AGENT_STILL_LINE = (
     "(a file on this computer for you, not a link to give the person)."
 )
 
+#: What ``live_monitor.pictures_note`` says in the still's place when the person set pictures to key moments.
+NO_STILL_LINE = (
+    "Pictures are set to key moments, so this report has no still for you to open. Add no camera line. The person "
+    "can ask for a look at any time."
+)
+
 #: The report's ``Camera:`` line when it names the file it saved — one
 #: token, a path, ending in the JPEG the tool writes.  "No camera
 #: available" and "Snapshot capture failed" have spaces and are left alone.
@@ -1105,27 +1111,32 @@ def _live_monitor_block(grade: str) -> dict[str, Any]:
     }
 
 
-def _graded_report(text: str, grade: str, block: dict[str, Any]) -> tuple[str, str]:
+def _graded_report(text: str, grade: str, block: dict[str, Any], *, picture: bool = True) -> tuple[str, str]:
     """The text report with its camera and live-monitor lines said for *grade*,
     and the agent's own line about its still (``""`` without one), which also
-    goes into *block*."""
+    goes into *block*.  Without *picture* the text is the same and *block* says
+    no still comes with it."""
     still = ""
     m = _CAMERA_PATH_LINE.search(text)
     if m:
-        block["snapshot_file"] = m.group("path")
-        still = block["snapshot_note"] = AGENT_STILL_LINE.format(path=m.group("path"))
+        if picture:
+            block["snapshot_file"] = m.group("path")
+            still = block["snapshot_note"] = AGENT_STILL_LINE.format(path=m.group("path"))
+        else:
+            block["pictures_note"] = NO_STILL_LINE
         text = text[: m.start()] + CAMERA_LINES[grade] + text[m.end():]
     return f"{text.rstrip()}\n{LIVE_MONITOR_LINES[grade]}", still
 
 
-def carried_report(text: str, printer_name: str | None) -> tuple[str, dict[str, Any]]:
+def carried_report(text: str, printer_name: str | None, *, picture: bool = True) -> tuple[str, dict[str, Any]]:
     """``monitor_print``'s report as another tool hands it over: the text for
     the person, and the ``live_monitor`` block.  The panel is said to be open
     only while it is polling; ``panel`` is ``"closed"`` in an app that has
-    drawn it and has none up now, ``"none"`` in one that never has."""
+    drawn it and has none up now, ``"none"`` in one that never has.  *picture*
+    is whether the agent is given the report's still."""
     grade = "repeat" if _panel_is_live(printer_name) else "closed" if _host_proven_to_render() else "none"
     block = _live_monitor_block(grade)
-    said, _ = _graded_report(text, grade, block)
+    said, _ = _graded_report(text, grade, block, picture=picture)
     return said, block
 
 

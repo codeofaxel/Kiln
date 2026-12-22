@@ -543,6 +543,8 @@ class PrintConsent:
     #: no more.  ``""`` for a yes that covers more than one (a window, a run).
     approval_id: str = ""
     tool_slot_approval: dict[str, Any] | None = None
+    #: The spool the question named (:func:`kiln.spool_pick.picked`), or ``None``.
+    spool: dict[str, Any] | None = None
 
     def scope_covers(self, printer_name: str | None) -> bool:
         if self.scope is None:
@@ -1128,12 +1130,11 @@ def _saved_version_name(file_name: str, file_sha256: str = "") -> str:
     names the design and its number; several versions of one design name
     the design alone (:func:`_words_on_record`).  Never raises."""
     try:
-        from kiln.history_vault import _kiln_home
         from kiln.runtime_env import is_hosted_multitenant
 
-        if is_hosted_multitenant() or not (_kiln_home() / "history_vault.db").is_file():
+        if is_hosted_multitenant():
             return ""
-        from kiln.auto_record_hook import _identity_of_mesh_shas
+        from kiln import held_versions
         from kiln.monitor_twin import finished_from
         from kiln.print_lineage import models_of_sliced_file
 
@@ -1151,7 +1152,8 @@ def _saved_version_name(file_name: str, file_sha256: str = "") -> str:
         shas = [h for h in (own, part, *finished_from(own)) if h]
         for sha in list(shas):
             shas.extend(models_of_sliced_file(sha))
-        found = _identity_of_mesh_shas(shas)
+        # A copy that changed the saved part is not called by its name.
+        found = held_versions.traced(shas, changed=False)
         return _words_on_record(found) if found.get("design_id") else ""
     except Exception:  # noqa: BLE001 -- records that cannot be read name nothing
         logger.debug("saved version not read for %s", file_name, exc_info=True)
@@ -1162,20 +1164,16 @@ def _words_on_record(found: dict[str, Any]) -> str:
     """What Kiln's design history calls the version or design *found* names
     (``{"design_id", "version_id"?}``), with the version's number when
     *found* names one.  A design is called by the name its newest version
-    holds (:meth:`kiln.history_vault.HistoryVault.current_recipe`), else the
+    holds (:func:`kiln.held_versions.newest_recipe`), else the
     version's own, else its id; a piece of a split of it, by the piece's
     own name first."""
+    from kiln import held_versions
     from kiln.design_recipe import is_a_piece
-    from kiln.history_vault import HistoryVault
 
-    vault = HistoryVault()
-    try:
-        design_id = str(found["design_id"])
-        own = (vault.version(found["version_id"]) or {}).get("recipe") if found.get("version_id") else None
-        own = own if isinstance(own, dict) else {}
-        current = vault.current_recipe(design_id) or {}
-    finally:
-        vault.close()
+    design_id = str(found["design_id"])
+    held = held_versions.version(found["version_id"]) if found.get("version_id") else None
+    own = held.recipe if held is not None else {}
+    current = held_versions.newest_recipe(design_id) or {}
     number = own.get("version") if found.get("version_id") else None
     names = (own.get("name"), current.get("name")) if is_a_piece(own) else (current.get("name"), own.get("name"))
     for name in (*names, design_id):
@@ -1372,6 +1370,9 @@ class SliceFacts:
     one the file was sliced with), ``missing`` for each filament the print
     needs that no loaded slot holds (``"white PLA"``), and ``swaps`` for the
     times a one-spool printer stops for the person to change the filament.
+    ``spool`` is the slot a print in one filament is sent from, as its yes
+    carries it (:func:`kiln.spool_pick.picked`), and ``color_note`` one
+    sentence when that spool is not the color the file names.
     A fact that is not known is left empty, never guessed."""
 
     seconds: int | None = None
@@ -1380,6 +1381,8 @@ class SliceFacts:
     missing: tuple[str, ...] = ()
     swaps: int | None = None
     tool_slot_approval: dict[str, Any] | None = None
+    spool: dict[str, Any] | None = None
+    color_note: str = ""
 
 
 #: The longest filament type a print's facts show as it is written.
@@ -1389,8 +1392,8 @@ _MATERIAL_CHARS = 12
 _MATERIAL_TOKEN = re.compile(r"[A-Z][A-Z0-9]*(?:[+-][A-Z0-9]+)*")
 #: The characters a material may hold before it is looked up at all.
 _MATERIAL_CHARACTERS = re.compile(r"[A-Za-z0-9+-]+")
-#: A slot as Kiln names one (``slot A1``, ``slot 3``).
-_SLOT_WORDS = re.compile(r"slot [A-Z0-9]{1,4}")
+#: A slot as Kiln names one (``slot A1``, ``slot 3``, ``slot HT-A``).
+_SLOT_WORDS = re.compile(r"slot (?:HT-)?[A-Z0-9]{1,4}")
 
 
 def facts_material(raw: Any) -> str:
@@ -1573,6 +1576,8 @@ def slice_facts_words(facts: SliceFacts | None, *, slots: bool = True) -> str:
     else:
         said = head
     sentences = [said[:1].upper() + said[1:] + "."] if said else []
+    if facts.color_note:
+        sentences.append(facts.color_note)
     if facts.swaps:
         sentences.append(f"It stops {facts.swaps} time{'s' if facts.swaps != 1 else ''} for you to change the filament.")
     return " ".join(sentences)

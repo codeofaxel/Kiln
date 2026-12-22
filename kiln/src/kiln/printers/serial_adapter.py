@@ -797,16 +797,25 @@ class SerialPrinterAdapter(PrinterAdapter):
     def name_on_printer(self, file_name: str) -> str:
         """The card name a file this session uploaded is kept under, for the
         local file's name or path; any other name as given (a card name is
-        its own name on the card)."""
+        its own name on the card).  A path answers for that file alone; a
+        bare name that several uploaded files share is refused, naming them
+        (``CARD_NAME_SHARED``)."""
         given = str(file_name or "")
         card_names = getattr(self, "_card_names", {})
         if given.upper() in {name.upper() for name in card_names}:
             return given
-        wanted = os.path.basename(given)
-        for card_name, local in card_names.items():
-            if given == local or (wanted and wanted == os.path.basename(local)):
-                return card_name
-        return given
+        if os.path.basename(given) != given:
+            path = os.path.realpath(os.path.expanduser(given))
+            return next((card for card, local in card_names.items() if os.path.realpath(local) == path), given)
+        shared = {card: local for card, local in card_names.items() if given and os.path.basename(local) == given}
+        if len(shared) > 1:
+            kept = " and ".join(f"{fence(local)} (on the card as {fence(card)})" for card, local in shared.items())
+            raise PrinterError(
+                f"More than one file named {fence(given)} was sent to this printer: {kept}. Kiln did not pick one, "
+                "so nothing was started. Give the full path of the one to print, or its name on the card.",
+                code="CARD_NAME_SHARED",
+            )
+        return next(iter(shared), given)
 
     def _card_name_for(self, abs_path: str) -> str:
         """The card name for *abs_path*: :func:`card_file_name`, made distinct
@@ -1091,9 +1100,14 @@ class SerialPrinterAdapter(PrinterAdapter):
     def _start_print_impl(self, file_name: str, **_kwargs: Any) -> PrintResult:
         """Begin printing a file from the card, a local file by its card name
         (:meth:`name_on_printer`).  ``M24`` is sent only after ``M23`` says the
-        file opened with a size above zero; a file that did not open, or an
-        empty one, is refused and nothing starts."""
-        file_name = self.name_on_printer(file_name)
+        file opened with a size above zero; a file that did not open, an
+        empty one, or a name several files share is refused and nothing starts."""
+        try:
+            file_name = self.name_on_printer(file_name)
+        except PrinterError as exc:
+            return CodedPrintResult(
+                success=False, message=_plain_words.sentence(exc), start_withheld=True, code="CARD_NAME_SHARED",
+            )
         reply = self._send_command(_card_command("M23", file_name))
         opened = _FILE_OPENED_RE.search(reply)
         if opened is None or "open failed" in reply.lower():

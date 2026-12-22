@@ -53,6 +53,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from kiln.drawable_mesh import DRAWABLE_MESH_SUFFIXES
+
 logger = logging.getLogger(__name__)
 
 DOOR_STAGE = "stage"
@@ -128,7 +130,7 @@ def _counts_here(facts: dict[str, Any] | None, where: str) -> dict[str, Any] | N
         return None
     return facts
 
-_MESH_SUFFIXES = frozenset({".stl", ".3mf", ".obj"})
+_MESH_SUFFIXES = DRAWABLE_MESH_SUFFIXES
 
 #: Print files that carry no model at all, only toolpaths.
 _GCODE_SUFFIXES = frozenset({".gcode", ".gco", ".bgcode"})
@@ -525,7 +527,7 @@ def _resolve_stage_file(
             "compile_scad opens the stage on the result"
         ), False
     else:
-        return None, f"the stage draws STL, OBJ and 3MF files, and print files Kiln sliced, not {name}", False
+        return None, f"the stage draws STL, OBJ, 3MF, glTF and PLY files, and print files Kiln sliced, not {name}", False
     mesh, source = design_entry_for(path)
     if mesh and Path(mesh).suffix.lower() in _MESH_SUFFIXES:
         drawn = (

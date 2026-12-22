@@ -335,6 +335,7 @@ def _kept_here(rows: list[dict[str, Any]]) -> set[int]:
     """
     import sqlite3
 
+    from kiln import held_versions
     from kiln.history_vault import HistoryVault, _kiln_home
 
     if not (_kiln_home() / "history_vault.db").is_file():
@@ -349,7 +350,13 @@ def _kept_here(rows: list[dict[str, Any]]) -> set[int]:
         for row in rows:
             designs = {row.get("design_id")}
             if row.get("version_id"):
-                designs.add(vault.design_of_version(row["version_id"]))
+                # The history first: unread, it raises and holds the row back.
+                # A version it never took in is looked for everywhere else a
+                # design is kept.
+                designs.add(
+                    vault.design_of_version(row["version_id"])
+                    or held_versions.design_of(row["version_id"])
+                )
             if row.get("branch_id"):
                 designs.add(vault.design_of_branch(row["branch_id"]))
             if any(d and vault.is_locked(d) for d in designs):

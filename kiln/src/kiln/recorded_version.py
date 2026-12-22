@@ -80,38 +80,25 @@ class Settled:
 
 def recipe_for_version(version_id: str) -> dict[str, Any] | None:
     """The recipe this computer keeps for *version_id*, or ``None``."""
-    from kiln.history_vault import HistoryVault
+    from kiln import held_versions
 
-    vault = HistoryVault()
-    try:
-        row = vault.version(version_id)
-    finally:
-        vault.close()
-    recipe = row.get("recipe") if isinstance(row, dict) else None
-    return recipe if isinstance(recipe, dict) else None
+    held = held_versions.version(version_id)
+    return held.recipe or None if held is not None else None
 
 
 def head_recipe_for_design(design_id: str) -> dict[str, Any] | None:
     """The recipe of the newest version this computer keeps for *design_id*."""
-    from kiln.history_vault import HistoryVault
+    from kiln import held_versions
 
-    vault = HistoryVault()
-    try:
-        return vault.current_recipe(design_id)
-    finally:
-        vault.close()
+    return held_versions.newest_recipe(design_id)
 
 
 def newest_recipe_for_goal(goal_id: str) -> dict[str, Any] | None:
     """The recipe of the newest version this computer keeps for saved goal
     *goal_id*."""
-    from kiln.history_vault import HistoryVault
+    from kiln import held_versions
 
-    vault = HistoryVault()
-    try:
-        return vault.newest_recipe_for_goal(goal_id)
-    finally:
-        vault.close()
+    return held_versions.newest_recipe_for_goal(goal_id)
 
 
 def _text(value: Any) -> str:

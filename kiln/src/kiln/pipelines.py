@@ -44,6 +44,7 @@ from kiln.print_start_verdict import resolve_print_start
 from kiln.printers.base import PrinterEngagementError
 from kiln.quoted_text import fence
 from kiln.several_filaments import APPROVAL_CODE
+from kiln.spool_pick import CHANGED_CODE
 
 if TYPE_CHECKING:
     from kiln.plugins.validation_pipeline_tools import PrintGate
@@ -145,7 +146,7 @@ class PipelineResult:
 
 
 #: Start refusals whose own sentence is the whole answer: it says what was made, where it is, and how to start it.
-_SAID_WHOLE_CODES = frozenset({APPROVAL_CODE})
+_SAID_WHOLE_CODES = frozenset({APPROVAL_CODE, CHANGED_CODE})
 
 
 def _start_print_step_message(verdict: Any, remote_name: str) -> str:
@@ -1103,7 +1104,7 @@ def quick_print(
             # import cycle (R1).  Non-Bambu adapters return use_ams=False
             # and we leave the kwarg ABSENT so the Bambu adapter's own
             # single-filament auto-route safety net still governs (R3).
-            from kiln.server import _resolve_use_ams
+            from kiln.server import _from_the_approved_spool, _resolve_use_ams
 
             start_kwargs: dict[str, Any] = {}
             if ctx.get("local_3mf_path"):
@@ -1117,6 +1118,10 @@ def quick_print(
                 # each extruder is routed to the tray of that color.
                 file_path=ctx.get("gcode_path"),
             )
+            if ams_mapping is None:
+                ams_decision = _from_the_approved_spool(
+                    ams_decision, adapter, ctx.get("gcode_path"), None, ctx.get("signoff"),
+                )
             ams_warnings = list(ams_decision.get("warnings") or [])
             if ams_decision.get("blocked"):
                 return _spool_step(
@@ -1638,11 +1643,14 @@ def reslice_and_print(
                 # the colors the file wants and matches them to the trays.
                 # When it cannot read them, the deferral stands.  Lazy import
                 # avoids the server<->pipelines cycle (R1).
-                from kiln.server import _resolve_use_ams
+                from kiln.server import _from_the_approved_spool, _resolve_use_ams
 
-                ams_decision = _resolve_use_ams(
-                    "auto", None, adapter, material=material,
-                    file_path=local_3mf or ctx.get("gcode_path"),
+                ams_decision = _from_the_approved_spool(
+                    _resolve_use_ams(
+                        "auto", None, adapter, material=material,
+                        file_path=local_3mf or ctx.get("gcode_path"),
+                    ),
+                    adapter, local_3mf or ctx.get("gcode_path"), None, ctx.get("signoff"),
                 )
                 ams_warnings = list(ams_decision.get("warnings") or [])
                 if ams_decision.get("blocked"):

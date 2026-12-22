@@ -99,11 +99,25 @@ class TestPaused:
         result = _judge(["G91", line, "G90"], PrinterStatus.PAUSED)
         assert not result.valid and result.blocked_commands == [line]
 
-    def test_an_arc_centre_mode_word_does_not_count_as_g91(self):
+    @pytest.mark.parametrize(
+        "line", ["G1 Z\uff15", "G1 Z1\uff15", "G1 Z\u0665", "G1 X\u0665 Z5", "G1 Z5 F6\uff10\uff10"],
+        ids=["full-width", "full-width-second", "arabic-indic", "arabic-indic-x", "full-width-speed"],
+    )
+    @pytest.mark.parametrize("state", [PrinterStatus.PAUSED, PrinterStatus.UNKNOWN])
+    def test_a_move_with_a_digit_that_is_not_0_to_9_is_refused(self, line, state):
+        result = _judge(["G91", line, "G90"], state)
+        assert not result.valid and result.code == CODE and result.blocked_commands == [line]
+
+    @pytest.mark.parametrize("word", ["G\uff191", "G9\uff11", "G\u06691"])
+    def test_a_g91_with_a_digit_that_is_not_0_to_9_does_not_count_as_g91(self, word):
+        result = _judge([word, "G1 Z5", "G90"], PrinterStatus.PAUSED)
+        assert not result.valid and result.blocked_commands == [word, "G1 Z5"]
+
+    def test_an_arc_center_mode_word_does_not_count_as_g91(self):
         result = _judge(["G91.1", "G1 Z5", "G90"], PrinterStatus.PAUSED)
         assert "G1 Z5" in result.blocked_commands
 
-    def test_an_arc_centre_mode_word_does_not_count_as_g90(self):
+    def test_an_arc_center_mode_word_does_not_count_as_g90(self):
         result = _judge(["G91", "G90.1", "G1 Z5", "G90"], PrinterStatus.PAUSED)
         assert result.blocked_commands == ["G90.1"]
 

@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from kiln.api_device import client_headers
+from kiln.drawable_mesh import DRAWABLE_MESH_SUFFIXES
 from kiln.served_makes import MAX_MODEL_BYTES
 
 logger = logging.getLogger(__name__)
@@ -66,9 +67,10 @@ _SLOW_MEMORY_S = 90.0
 #: (reason ``busy``).
 _MAX_IN_FLIGHT = 3
 
-#: Extensions the stage can open.  Checked before reading the file so an
-#: unrelated artifact never gets uploaded looking for a link.
-_MESH_SUFFIXES = frozenset({".stl", ".3mf", ".obj"})
+#: Extensions the stage can open (:mod:`kiln.drawable_mesh`).  Checked before
+#: reading the file so an unrelated artifact never gets uploaded looking for
+#: a link.
+_MESH_SUFFIXES = DRAWABLE_MESH_SUFFIXES
 #: Sliced print files the stage draws from their own printed lines.
 _SLICED_SUFFIXES = frozenset({".gcode", ".gco", ".bgcode"})
 
@@ -98,7 +100,20 @@ def _bytes_to_send(path: Path) -> Iterator[tuple[Path, str] | None]:
     itself, or, for a print archive drawn from its lines, the G-code of its
     one plate under a G-code name, so the page opens on the printed lines
     and never on the archive's placeholder model.  ``None`` when that
-    G-code cannot be read in full."""
+    G-code cannot be read in full.  A glTF or PLY, which the hosted viewer
+    does not open, goes as an STL copy of itself under an STL name
+    (:func:`kiln.drawable_mesh.stl_copy`); ``None`` when it cannot be read."""
+    from kiln.drawable_mesh import needs_copy, stl_copy
+
+    if needs_copy(path):
+        with contextlib.ExitStack() as held:
+            try:
+                copy = held.enter_context(stl_copy(path))
+            except (ValueError, OSError, ImportError) as exc:
+                logger.debug("stage link: %s not read: %s", path.name, exc)
+                copy = None
+            yield (Path(copy), f"{path.stem}.stl") if copy else None
+        return
     if path.suffix.lower() != ".3mf" or not drawn_from_lines(path):
         yield path, path.name
         return
@@ -345,6 +360,10 @@ def _sha256_of(path: Path) -> str | None:
         with path.open("rb") as fh:
             for chunk in iter(lambda: fh.read(1024 * 1024), b""):
                 h.update(chunk)
+        if path.suffix.lower() == ".gltf":
+            from kiln.untrusted_gltf import add_companions
+
+            add_companions(h, path)
         return h.hexdigest()
     except OSError:
         return None

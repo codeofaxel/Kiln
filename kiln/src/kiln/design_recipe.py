@@ -269,7 +269,7 @@ def save_recipe(recipe: DesignRecipe, directory: str) -> str:
     # The layer height the mesh was designed in rides on the version, so a
     # copy of the version anywhere slices in it (kiln.slicer_layer).
     recipe.provenance = keep_on_record(recipe.provenance, recipe.stl_path)
-    from kiln.version_numbers import library_design_id, number_to_write, numbers_in_store, numbers_lock
+    from kiln.version_numbers import library_design_id, number_to_write, numbers_lock, numbers_on_record
 
     path = os.path.join(directory, _RECIPE_FILENAME)
     # Checked and written under the design's numbers lock: a kept file that
@@ -283,7 +283,7 @@ def save_recipe(recipe: DesignRecipe, directory: str) -> str:
         kept_before = _kept_before(directory, recipe)
 
         def recorded() -> set[int]:
-            return numbers_in_store(recipe.design_id or library_design_id(directory))
+            return numbers_on_record(recipe.design_id or library_design_id(directory))
 
         recipe.version, version_id = number_to_write(directory, recipe.version, recipe.created, recorded)
         versioned = os.path.join(directory, f".kiln_recipe.v{recipe.version}.json")
@@ -435,7 +435,7 @@ def create_new_version(
         library_design_id,
         next_version_number,
         numbers_from_library,
-        numbers_in_store,
+        numbers_on_record,
         reserve_version_number,
     )
 
@@ -452,7 +452,7 @@ def create_new_version(
     taken = [parent.version] if is_version else []
 
     def recorded() -> set[int]:
-        return numbers_in_store(design_id)
+        return numbers_on_record(design_id)
 
     if library_id is not None:
         # Taken for good, with the history record read under the same lock.

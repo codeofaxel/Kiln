@@ -1055,6 +1055,47 @@ def set_printer_camera(
     return path
 
 
+#: How often a print report gives the agent a camera picture; the first is what holds until the person chooses.
+REPORT_PICTURES = ("every_report", "key_moments")
+
+
+def report_pictures(*, config_path: Path | None = None) -> str:
+    """The person's choice in :data:`REPORT_PICTURES`; the first when none is saved or readable."""
+    from kiln.runtime_env import is_hosted_multitenant
+
+    if is_hosted_multitenant():
+        return REPORT_PICTURES[0]
+    try:
+        settings = _read_config_file(config_path or get_config_path()).get("settings")
+    except Exception:  # noqa: BLE001 -- a setting that cannot be read never costs a report its picture
+        logger.debug("report pictures setting not read", exc_info=True)
+        return REPORT_PICTURES[0]
+    choice = settings.get("report_pictures") if isinstance(settings, dict) else None
+    return choice if choice in REPORT_PICTURES else REPORT_PICTURES[0]
+
+
+def set_report_pictures(choice: str, *, config_path: Path | None = None) -> bool:
+    """Save *choice* and change nothing else.  ``False``, with nothing written, for an unknown choice, on
+    Kiln's hosted server (one file for every account), and when the file cannot be read or written."""
+    from kiln.runtime_env import is_hosted_multitenant
+
+    if choice not in REPORT_PICTURES or is_hosted_multitenant():
+        return False
+    path = config_path or get_config_path()
+    try:
+        raw = _read_config_file(path)
+        if not raw and path.exists() and path.read_text(encoding="utf-8").strip() not in ("", "{}"):
+            # The file holds something Kiln could not read: writing now would lose the saved printers.
+            return False
+        settings = raw.get("settings")
+        raw["settings"] = {**(settings if isinstance(settings, dict) else {}), "report_pictures": choice}
+        _write_config_file(path, raw)
+    except (OSError, UnicodeDecodeError):
+        logger.warning("Could not save the report pictures setting", exc_info=True)
+        return False
+    return True
+
+
 def set_printer_model(
     name: str,
     printer_model: str,

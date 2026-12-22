@@ -1282,10 +1282,10 @@ _Z_LETTER_RE = re.compile(r"[Zz]")
 #: Everything after the command word of a move sent while a print may be on the plate: each word a letter and
 #: its number with nothing between them, then a space, the end, or the next word.
 _PLAIN_MOVE_RE = re.compile(
-    rf"(?:\s*[XYZEFIJR]{GCODE_NUMBER}(?=\s|$|[YZFIJR][-+.\d]))*\s*", re.IGNORECASE,
+    rf"(?:\s*[XYZEFIJR]{GCODE_NUMBER}(?=\s|$|[YZFIJR][-+.\d]))*\s*", re.IGNORECASE | re.ASCII,
 )
 #: The number written straight after a Z.
-_Z_WORD_RE = re.compile(rf"[Zz]({GCODE_NUMBER})")
+_Z_WORD_RE = re.compile(rf"[Zz]({GCODE_NUMBER})", re.ASCII)
 #: What :func:`print_in_flight` answers that is held to the running rules.
 _STRICT_JOBS: frozenset[str] = frozenset({"running", "busy"})
 #: The most Kiln moves the bed and nozzle apart, in mm, over every batch sent while one pause lasts.
@@ -1424,6 +1424,8 @@ def _mid_print_refusal(word: str, part: str, job: str, relative: bool) -> str | 
             f"Kiln sends {_SENT_ONLY_TO[job]} only temperatures, fans, speed and flow, reports, messages and moves "
             "that keep the bed and nozzle from coming closer"
         )
+    if not part.isascii():
+        return "it holds a character outside plain G-code, so a printer may not read it the way Kiln does"
     if word == "G28" and homes_z("G28" + _CMD_RE.sub("", part, count=1)):
         return "homing Z moves the nozzle down to the plate, where a print would be in its way"
     if word == "G28" and job != "paused":

@@ -1515,8 +1515,11 @@ async def _served_or_here(
     call (:func:`kiln.reading_notes.attach`), and is converted for the wire
     here rather than inside the SDK, so a note can still be added to it.
     """
-    from kiln import edit_lineage, reading_notes, served_public
+    from kiln import edit_lineage, made_from, reading_notes, served_public
 
+    # The files this call is handed, as they are before it runs: whatever it
+    # writes from them can then be followed back to them.
+    handed = await asyncio.to_thread(made_from.begin, name, arguments)
     # An edit of a design kept on this computer, read before the tool may
     # write over its file (a no-op where kiln-pro keeps edits itself).
     edit = await asyncio.to_thread(edit_lineage.begin_here, name, arguments)
@@ -1524,17 +1527,19 @@ async def _served_or_here(
     entry = await asyncio.to_thread(served_public.plan, name, arguments)
     tool = (getattr(tool_mgr, "_tools", None) or {}).get(name)
     try:
-        if entry is None or tool is None or not _arguments_validate(tool, arguments):
-            answer = await call_here(name, arguments, context=context, convert_result=False)
-        else:
-            answer, miss = await asyncio.to_thread(served_public.ask, name, arguments, entry)
-            if answer is None:
-                with served_public.here_after(miss):
-                    answer = await call_here(name, arguments, context=context, convert_result=False)
-                answer = served_public.say_once(name, answer, miss)
+        with made_from.handed_to_this_call(handed):
+            if entry is None or tool is None or not _arguments_validate(tool, arguments):
+                answer = await call_here(name, arguments, context=context, convert_result=False)
+            else:
+                answer, miss = await asyncio.to_thread(served_public.ask, name, arguments, entry)
+                if answer is None:
+                    with served_public.here_after(miss):
+                        answer = await call_here(name, arguments, context=context, convert_result=False)
+                    answer = served_public.say_once(name, answer, miss)
     except BaseException:
         edit_lineage.discard_here(edit)
         raise
+    await asyncio.to_thread(made_from.finish, handed, answer)
     if edit is not None:
         answer = await asyncio.to_thread(edit_lineage.finish_here, edit, answer)
     # What the mesh readers noted about the files this call read (a size in
@@ -3033,7 +3038,15 @@ def _consent_filament_line(
     Never raises: a dialog that fails to open beats one that lies.
     """
     try:
-        from kiln.ams_routing import first_spool_said, loaded_trays, plan_ams_mapping, read_file_filaments
+        from kiln.ams_routing import (
+            Filament,
+            first_spool_said,
+            loaded_trays,
+            may_feed,
+            plan_ams_mapping,
+            read_file_filaments,
+            tray_for,
+        )
 
         local = (
             file_value
@@ -3052,9 +3065,11 @@ def _consent_filament_line(
         trays = loaded_trays(adapter.get_ams_status())
         if not trays:
             return None
-        if first_only and (not wanted or not wanted[0].hex6 or not plan_ams_mapping(wanted, trays).ok):
-            return first_spool_said(plastic, trays[0])
-        plan = plan_ams_mapping(wanted, trays)
+        may = trays if len(wanted) != 1 else may_feed(wanted[0], trays)
+        if first_only and (not wanted or not wanted[0].hex6 or not plan_ams_mapping(wanted, may).ok):
+            tray, _ = tray_for(Filament(hex6=None, material=plastic), trays)
+            return first_spool_said(plastic, tray, first=tray is trays[0])
+        plan = plan_ams_mapping(wanted, may)
         if plan.ok:
             return plan.summary + (" (" + "; ".join(plan.warnings) + ")" if plan.warnings else "")
         line = "MISSING COLOR — " + plan.summary
@@ -3071,8 +3086,9 @@ def _consent_filament_line(
         return None
 
 
-#: The start doors that choose no spools: the printer's own code feeds the
-#: print from the first spools loaded, in the file's order.
+#: The start doors that choose no spools: a print in one filament is fed the
+#: spool the start step picks (:func:`kiln.ams_routing.tray_for`), one in
+#: several the first spools loaded, in the file's order.
 _FED_IN_FILE_ORDER = frozenset({
     "start_monitored_print", "submit_job", "retry_print_with_fix", "kiln print", "kiln slice --print-after",
     "kiln generate-and-print --auto-print",
@@ -3110,7 +3126,7 @@ def _spools_for_the_start(
     only one is.  *plate* (:class:`kiln.print_plate.PlateFilaments`) says
     where *wanted* stand in the file's own list, which a call's trays are
     named in."""
-    from kiln.ams_routing import Feed, Filament, loaded_trays, same_plastic, trays_that_feed
+    from kiln.ams_routing import Feed, Filament, loaded_trays, same_plastic, tray_for, tray_to_name, trays_that_feed
 
     use, mapping = _asked_feeds(arguments)
     if mapping is not None and plate is not None and wanted:
@@ -3128,24 +3144,61 @@ def _spools_for_the_start(
         if mapping is not None and len(mapping) == 1:
             fed = trays_that_feed([Filament(hex6=None)], trays, mapping=mapping).trays
             return Feed([t for t in fed if t is not None])
-        if tool_name in _FED_IN_FILE_ORDER and use is None and trays:
-            return Feed([trays[0]])
+        plastic = _file_plastic(local)
+        if trays and (tool_name in _FED_IN_FILE_ORDER or plastic and not material):
+            tray = tray_to_name(Filament(hex6=None, material=plastic or material), trays)
+            return Feed([tray] if tray is not None else [])
         if len(trays) == 1 and (not material or same_plastic(material, trays[0].material) is not False):
             return Feed([trays[0]])
         return unknown
     if mapping is None and len(wanted) >= 2 and any(t.own_tool for t in trays):
         # Slots that each feed a tool of their own: the start matches every color itself.
         return trays_that_feed(wanted, trays, material=material, held_to_color=held_to_color)
+    if mapping is None and len(wanted) == 1 and trays:
+        fed_by_start = tool_name in _FED_IN_FILE_ORDER or use is True
+        feed = trays_that_feed(
+            wanted, trays, material=None if fed_by_start else material, held_to_color=held_to_color,
+        )
+        sliced = plate is not None and plate.listed > 0
+        want = wanted[0] if sliced else dataclasses.replace(wanted[0], material=wanted[0].material or material)
+        if fed_by_start:
+            # These doors print from another spool of the plastic when none is the color asked for.
+            tray = tray_for(want, trays)[0] if sliced else tray_to_name(want, trays)
+            return dataclasses.replace(feed, trays=[tray])
+        if not sliced and feed.trays[0] is not None:
+            return dataclasses.replace(feed, trays=[tray_to_name(want, trays)])
+        return feed
     if mapping is None and (tool_name in _FED_IN_FILE_ORDER or use is True):
-        if len(wanted) == 1:
-            mapping = [trays[0].tray_id if trays and use is None else 0]
-        else:
-            build = getattr(adapter, "_build_ams_mapping_from_3mf", None)
-            number = (arguments or {}).get("plate_number")
-            built = build(local, number if isinstance(number, int) and number >= 1 else 1) if callable(build) and local else None
-            mapping = built if isinstance(built, list) else []
-            mapping = plate.of_the_file(mapping) if plate is not None else mapping
+        build = getattr(adapter, "_build_ams_mapping_from_3mf", None)
+        number = (arguments or {}).get("plate_number")
+        built = build(local, number if isinstance(number, int) and number >= 1 else 1) if callable(build) and local else None
+        mapping = built if isinstance(built, list) else []
+        mapping = plate.of_the_file(mapping) if plate is not None else mapping
     return trays_that_feed(wanted, trays, mapping=mapping, material=material, held_to_color=held_to_color)
+
+
+def spool_wait_said(file_name: str, printer_name: str | None) -> str:
+    """Why a job just queued will wait for a spool of its plastic, read from
+    the printer now; ``""`` when it will not, or it cannot be told yet: no
+    printer named with several set up, no copy of the file to read."""
+    try:
+        if not printer_name and len(_get_registry().list_names()) != 1:
+            return ""
+        adapter = _resolve_adapter(printer_name)
+        local = _local_copy_of(file_name)
+        if not local or not local.lower().endswith(".3mf") or not hasattr(adapter, "get_ams_status"):
+            return ""
+        from kiln.ams_routing import Filament, loaded_trays, no_plastic_said
+        from kiln.print_plate import filaments_that_print
+
+        wanted = filaments_that_print(local).filaments
+        material = _file_plastic(local, wanted) if len(wanted) <= 1 else None
+        if not material:
+            return ""
+        return no_plastic_said(Filament(hex6=None, material=material), loaded_trays(adapter.get_ams_status()))
+    except Exception:  # noqa: BLE001 -- the queue says it when the job's turn comes
+        logger.debug("what a queued job waits for was not read", exc_info=True)
+        return ""
 
 
 def _slice_facts(
@@ -3226,13 +3279,32 @@ def _slice_facts(
         if not filaments and figures.get("material"):
             # A file that names its plastic and no filament list.
             filaments.append((None, figures["material"], ""))
-        return slice_facts_from(
+        facts = slice_facts_from(
             seconds=figures.get("print_time_s"), grams=figures.get("filament_g"),
             filaments=filaments, missing=missing, swaps=swaps,
         )
+        if len(wanted) <= 1 and len(fed) == 1 and fed[0] is not None:
+            with contextlib.suppress(Exception):  # an unread spool is not carried, and none is named
+                facts = _with_the_spool(
+                    facts, wanted[0] if wanted else None, fed[0], _resolve_adapter(printer_name), missing=bool(missing),
+                )
+        return facts
     except Exception:  # noqa: BLE001 -- the approval opens without the facts
         logger.debug("consent: the print's facts were not read", exc_info=True)
         return SliceFacts()
+
+
+def _with_the_spool(facts: Any, want: Any, tray: Any, adapter: Any, *, missing: bool) -> Any:
+    """*facts* of a print in one filament with the spool it is sent from, for
+    its yes to carry, and a sentence when that spool is not the file's color
+    (*missing* already says a filament no slot holds)."""
+    from kiln.registry import stable_machine_fingerprint
+    from kiln.spool_pick import picked, spool_note
+
+    return dataclasses.replace(
+        facts, spool=picked(tray, stable_machine_fingerprint(adapter) or ""),
+        color_note=spool_note(want, tray, color=not missing),
+    )
 
 
 #: The doors that print a file as it is, and the ones that slice a model with
@@ -3293,6 +3365,7 @@ def _terms_of(
         "plate": plate if isinstance(plate, int) and not isinstance(plate, bool) else 1,
         **({"tool_slot_approval": facts.tool_slot_approval} if facts.tool_slot_approval else {}),
         "bed": str(arguments.get("bed_type") or "auto").strip().lower(),
+        **({"spool": facts.spool} if facts.spool else {}),
         "swaps": facts.swaps,
         "filaments": [list(f) for f in facts.filaments],
         "missing": list(facts.missing),
@@ -3673,6 +3746,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     if answer.accepted:
         token = consent_from_dialog_answer(
             tool_name, file_value, printer_name, answer, aimed=aimed, tool_slot_approval=facts.tool_slot_approval,
+            spool=facts.spool,
         )
         _their_yes_says_it_is_clear(aimed)
         _note_this_calls_yes(file_value, aimed, terms)
@@ -4981,11 +5055,12 @@ def _say_the_approval_stands(tool_name: str, answer: Any) -> Any:
             return answer
         from kiln.approved_bytes import CODE_NOT_APPROVED
         from kiln.several_filaments import APPROVAL_CODE, ASK_CODE, SHORT_CODE, SLOT_CODE
+        from kiln.spool_pick import CHANGED_CODE
 
         # A spool changed to answer a slot refusal is a new print to say yes to.
         error = answer.get("error") if isinstance(answer.get("error"), dict) else {}
-        if error.get("code") in (
-            CODE_NOT_APPROVED, "APPROVAL_ALREADY_USED", APPROVAL_CODE, ASK_CODE, SLOT_CODE, SHORT_CODE,
+        if (error.get("code") or answer.get("code")) in (
+            CODE_NOT_APPROVED, "APPROVAL_ALREADY_USED", APPROVAL_CODE, ASK_CODE, SLOT_CODE, SHORT_CODE, CHANGED_CODE,
         ):
             return answer
         return {**answer, APPROVAL_KEY: dict(_APPROVAL_STILL_STANDS)}
@@ -5071,6 +5146,7 @@ def _consent_from_code_answer(
             tool=tool_name, file_name=file_value, printer_name=printer_name, source=SOURCE_CODE, identity=identity,
             file_sha256=issued.file_sha256, approval_id="" if tool_name in _RUN_TOOLS else new_approval_id(),
             tool_slot_approval=(issued.terms or {}).get("tool_slot_approval"),
+            spool=(issued.terms or {}).get("spool"),
         )
     )
 
@@ -5124,7 +5200,7 @@ def dialog_offers() -> tuple[bool, bool]:
 
 def consent_from_dialog_answer(
     tool_name: str, file_value: str, printer_name: str | None, answer: Any, *, aimed: str,
-    tool_slot_approval: dict[str, Any] | None = None,
+    tool_slot_approval: dict[str, Any] | None = None, spool: dict[str, Any] | None = None,
 ):
     """Record a person's accepted dialog answer for the call now being
     served: the yes to THIS print, and the standing window it asked for.
@@ -5174,6 +5250,7 @@ def consent_from_dialog_answer(
             identity=identity,
             file_sha256=tool_slot_approval["sha256"] if tool_slot_approval else _sha256_if_local(file_value),
             tool_slot_approval=tool_slot_approval,
+            spool=spool,
             # A run's one yes starts a print on each of its printers.
             approval_id="" if tool_name in _RUN_TOOLS else new_approval_id(),
         )
@@ -5259,6 +5336,7 @@ def _covered_by_approval(
             window_id=outer.window_id,
             file_sha256=_sha256_if_local(derived_file),
             approval_id=outer.approval_id,
+            spool=outer.spool,
         )
     )
     try:
@@ -5837,6 +5915,7 @@ def _preview_gate_error(
         yes_sha256=getattr(granted, "file_sha256", "") or "", preview_sha256=shown,
         approval_id=getattr(granted, "approval_id", "") or "",
         tool_slot_approval=getattr(granted, "tool_slot_approval", None),
+        spool=getattr(granted, "spool", None),
         plate_number=plate_number,
     )
     # The door the person saw the print through rides the audit line — a
@@ -9212,6 +9291,9 @@ _LITE_PRINTER_KEYS = (
 )
 
 
+_SHOW_THE_REPORT = "Asked how the print is going? Show the whole report from `monitor_print`, not a summary of this."
+
+
 def _engagement_machine(adapter: Any) -> str:
     """This adapter's machine id, or "" — never raises into a status read."""
     try:
@@ -9241,6 +9323,9 @@ def printer_status(
       this read also answers "which printers do I have?" on every plan
 
     Use this as the first call to understand what the printer is doing.
+    When a person asks how a print is going, show them the whole report
+    ``monitor_print`` gives, not a summary of this reading; while a print
+    is on, ``show_the_person`` in the reply says so.
 
     One printer at a time is on every plan (``printer_name``).  Several
     printers' live state in one answer (``printer_names``) is the fleet
@@ -9347,6 +9432,10 @@ def printer_status(
             _switch = read_switch(adapter)
             if _switch is not None:
                 response["nozzle_clumping_detection"] = status_block(_switch)
+        # The full report is what a person asking about a print is shown.
+        # Both detail levels; absent with no print on.
+        if row_run_state(printer_block) in ("printing", "paused"):
+            response["show_the_person"] = _SHOW_THE_REPORT
         # What Kiln itself is watching on this machine, right now — the
         # watchdog attached at print start, an opt-in health session, a
         # background watch, a readable camera.  Live facts from this
@@ -9779,7 +9868,9 @@ def monitor_print(
 ) -> str | dict:
     """One-shot print status report (human-readable text: progress, temps, speed, cost, ETA).
 
-    Use for quick status checks. Returns a fixed-format text report with
+    Use this whenever a person asks how a print is going: show them the
+    whole report, every line as written, then add anything of your own
+    after it. Returns a fixed-format text report with
     progress, temps, speed, errors, material, cost, camera snapshot, and
     health commentary. While a print runs the person is shown this whole
     report every 10 minutes or every 10% of the print, whichever comes first
@@ -9873,6 +9964,8 @@ def monitor_print(
             if tool_actual is not None and tool_target is not None
             else (sd.get("tool_temp_note") or _no_reading)
         )
+        if tool_actual is not None and tool_target is not None and sd.get("tool_temp_note"):
+            nozzle_str = f"{nozzle_str} ({sd['tool_temp_note']})"
         bed_str = (
             f"{bed_actual:.0f}°C → {bed_target:.0f}°C target"
             if bed_actual is not None and bed_target is not None
@@ -10086,7 +10179,8 @@ def monitor_print(
             state_str,
             last_known=sd.get("last_known_state"),
             completion=completion,
-            tool_actual=tool_actual,
+            # A figure that may be another tool's is no verdict on the one printing.
+            tool_actual=None if sd.get("tool_temp_note") else tool_actual,
             tool_target=tool_target,
             bed_actual=bed_actual,
             bed_target=bed_target,
@@ -10199,10 +10293,13 @@ def monitor_print(
                 f"Comments: {comment}",
             ]
         )
-        report = "\n".join(lines)
         from kiln import report_clock
+        from kiln.cli.config import report_pictures
 
-        report_clock.shown(adapter, state, job)
+        if report_pictures() == "key_moments":
+            lines.append(_PICTURES_LINE)
+        report = "\n".join(lines)
+        report_clock.shown(adapter, state, job, report)
         return report
 
     except PrinterNotFoundError:
@@ -11255,6 +11352,8 @@ def _resolve_use_ams(
         plate = filaments_that_print(file_path, plate_number)
         if len(plate.at) == len(ams_mapping) < plate.listed:
             decision = {**decision, "ams_mapping": plate.for_the_file(ams_mapping)}
+    if ams_mapping is None:
+        decision = _from_the_approved_spool(decision, adapter, file_path, plate_number)
     # An explicit false is the person's word to print in one feed: a file of
     # several colors sliced into fewer prints as it was sliced.
     from kiln.printers.print_gate import answer_one_color
@@ -11263,6 +11362,42 @@ def _resolve_use_ams(
     if isinstance(use_ams, bool) or str(use_ams).lower().strip() not in ("auto", ""):
         return _color_only_said(decision, use_ams, file_path)
     return _color_only_hold(decision, file_path, wanted, ams_mapping, adapter, plate_number)
+
+
+def _from_the_approved_spool(
+    decision: dict[str, Any], adapter: Any, file_path: str | None, plate_number: int | None,
+    signoff: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """*decision* for a print in one filament, from the spool the person said
+    yes to (:mod:`kiln.spool_pick`), so what a door reports is what it sends.
+    *signoff* is the stored yes of a start made in a later call."""
+    try:
+        from kiln import print_signoff
+        from kiln.ams_routing import same_plastic
+        from kiln.print_consent import current_consent
+        from kiln.print_plate import filaments_that_print
+        from kiln.registry import stable_machine_fingerprint
+
+        cleared = print_signoff.current()
+        yes = cleared.spool if cleared is not None else getattr(current_consent(), "spool", None)
+        yes = (signoff or {}).get("spool") or yes
+        mapping = decision.get("ams_mapping")
+        if not yes or yes.get("given_before") or not decision.get("use_ams") or not mapping or len(set(mapping)) != 1:
+            return decision
+        if yes["tray"] == mapping[0] or yes.get("machine") != (stable_machine_fingerprint(adapter) or ""):
+            return decision
+        plate = filaments_that_print(file_path, plate_number)
+        if len(plate.filaments) >= 2:
+            return decision
+        if same_plastic(_file_plastic(file_path, plate.filaments), yes.get("material")) is False:
+            return decision  # the start step refuses it
+        return {
+            **decision, "ams_mapping": plate.for_the_file([yes["tray"]]),
+            "selection": _ams_selection_record(yes["tray"], yes["material"], adapter.get_ams_status()),
+        }
+    except Exception:  # noqa: BLE001 -- the start step sends the approved spool or refuses
+        logger.debug("the approved spool was not read", exc_info=True)
+        return decision
 
 
 def _color_only_said(decision: dict[str, Any], use_ams: str | bool, file_path: str | None) -> dict[str, Any]:
@@ -11664,7 +11799,7 @@ def _resolve_spools(
     # set counts as loaded whatever its remaining amount reads.
     from kiln.ams_routing import empty_slots as _empty_slots
     from kiln.ams_routing import loaded_trays as _loaded_trays
-    from kiln.ams_routing import plan_ams_mapping, spool_miss
+    from kiln.ams_routing import may_feed, plan_ams_mapping, spool_miss
     from kiln.print_plate import filaments_that_print
 
     trays = _loaded_trays(ams_info)
@@ -11712,7 +11847,9 @@ def _resolve_spools(
             plate_number=plate_number, in_order=sliced or named_here,
         )
     if wanted and any(getattr(f, "hex6", None) for f in wanted):
-        plan = plan_ams_mapping(list(wanted), trays)
+        # One filament is matched out of the spools it may print from.
+        may = (may_feed(wanted[0], trays) if len(wanted) == 1 else None) or trays
+        plan = plan_ams_mapping(list(wanted), may)
         if plan.ok:
             resolved = plate.for_the_file(plan.mapping) if plate is not None else list(plan.mapping)
             if ams_mapping is not None and list(ams_mapping) != resolved:
@@ -11780,11 +11917,19 @@ def _resolve_spools(
         named = plate.of_the_file(ams_mapping) if plate is not None and plate.at else ams_mapping
         chosen = next((t for t in trays if t.tray_id == named[0]), chosen)
     if not material and ams_mapping is None and asked is None and len(wanted or []) <= 1:
-        # A file that names only its own plastic, and nothing named here:
-        # it prints from the first spool loaded, and says which.
-        from kiln.ams_routing import first_spool_said
+        # A file that names only its own plastic, and nothing named here: it
+        # prints from the first spool of it, and says which.  With every
+        # spool another plastic, nothing starts.
+        from kiln.ams_routing import Filament as _Filament
+        from kiln.ams_routing import first_spool_said, tray_for
 
-        line = first_spool_said(_file_plastic(file_path, wanted), chosen)
+        want = _Filament(hex6=None, material=_file_plastic(file_path, wanted))
+        found, _ = tray_for(want, trays)
+        if found is None:
+            miss = spool_miss([want], trays, sliced=sliced, judge=_stand_in_judge(goal, file_path), reslice=reslice)
+            return _spool_miss_decision(miss)
+        chosen = found
+        line = first_spool_said(want.material, chosen, first=chosen is trays[0])
         if line:
             warnings_out.append(line)
     if material and ams_mapping is None:
@@ -15626,11 +15771,18 @@ def preflight_check(
         if remote_file is not None:
             # A file Kiln sent under a name the printer chose (a USB card's
             # short name) is looked for under that name.
-            with contextlib.suppress(Exception):
+            _shared_name: PrinterError | None = None
+            try:
                 kept_as = adapter.name_on_printer(remote_file)
                 if isinstance(kept_as, str) and kept_as:
                     remote_file = kept_as
+            except PrinterError as exc:
+                _shared_name = exc
+            except Exception as exc:
+                logger.debug("Name on the printer not read: %s", exc)
             try:
+                if _shared_name is not None:
+                    raise _shared_name
                 printer_files = adapter.list_files()
                 remote_lower = remote_file.lower()
                 file_found = any(
@@ -15669,14 +15821,11 @@ def preflight_check(
                         errors.append(f"File '{remote_file}' not found on printer")
             except Exception as exc:
                 logger.debug("Failed to verify remote file on printer: %s", exc)
-                checks.append(
-                    {
-                        "name": "file_on_printer",
-                        "passed": False,
-                        "message": "Unable to list files on printer to verify remote file",
-                    }
+                _file_said = (
+                    str(exc) if exc is _shared_name else "Unable to list files on printer to verify remote file"
                 )
-                errors.append("Unable to list files on printer to verify remote file")
+                checks.append({"name": "file_on_printer", "passed": False, "message": _file_said})
+                errors.append(_file_said)
 
         # -- Cost estimate (advisory) --------------------------------------
         cost_estimate: dict[str, Any] | None = None
@@ -19891,6 +20040,52 @@ _JOB_WAIT_WORDS = {
 }
 
 
+#: The line every report carries while pictures are set to key moments.
+_PICTURES_LINE = "Pictures: only at key moments. To get one with every report again, just ask."
+#: What the person is told when they choose how often a report comes with a picture.
+_PICTURES_SAID = {
+    "key_moments": (
+        "Pictures are now set to key moments: the first layer, the watch plan's other checks, a fault, a pause or "
+        "resume, a change of speed, temperature, fan, tool or file, anything else your AI changes on the print, "
+        "anything new the report has to say, every report while the print is paused, and the end. When Kiln can't "
+        "tell whether something changed, the picture still comes: on a printer that doesn't tell Kiln its speed, "
+        "temperature settings and fan, that is every report. The reports in between come without a picture for your "
+        "AI to open, which saves AI cost. To get a picture with every report again, just ask for that; you can also "
+        "ask for one look at any time. This is saved on this computer and covers Kiln running here; it changes "
+        "nothing in chats that use Kiln's hosted connector."
+    ),
+    "every_report": "Pictures are now set to every report. This is saved on this computer.",
+}
+
+
+def _set_report_pictures(choice: Any, wait_again: str) -> dict:
+    """The answer to a wait called with ``pictures``: the setting saved, and nothing waited for."""
+    from kiln.cli.config import REPORT_PICTURES, set_report_pictures
+    from kiln.runtime_env import is_hosted_multitenant
+
+    if choice not in REPORT_PICTURES:
+        return _error_dict(
+            "Pictures can come at `key_moments` or with `every_report`. Nothing was changed.", code="VALIDATION_ERROR",
+        )
+    if is_hosted_multitenant():
+        return _error_dict(
+            "This setting is kept on the computer Kiln runs on, so it can't be set here. Nothing was changed.",
+            code="LOCAL_ONLY",
+        )
+    if not set_report_pictures(choice):
+        return _error_dict(
+            "Kiln couldn't save that in its settings file (~/.kiln/config.yaml). Nothing was changed.",
+            code="NOT_SAVED",
+        )
+    return {
+        "success": True,
+        "outcome": "setting_saved",
+        "pictures": choice,
+        "message": _PICTURES_SAID[choice],
+        "next": f"Tell the person the message. If you are following a print, call {wait_again} again.",
+    }
+
+
 @mcp.tool(annotations=creates("Wait for the print to finish"))
 def await_print_completion(
     job_id: str | None = None,
@@ -19900,6 +20095,7 @@ def await_print_completion(
     printer_name: str | None = None,
     report_every_minutes: float | None = None,
     stop_watching: bool = False,
+    pictures: str | None = None,
 ) -> dict:
     """Follow a print to its end: call it again and again until the print is over.
 
@@ -19939,6 +20135,13 @@ def await_print_completion(
         stop_watching: The person said to stop watching this print.  Call
             once with true: Kiln keeps that for this print, answers at
             once, and no later tool result asks for its report.
+        pictures: Only when the person asks for fewer or more pictures:
+            ``"key_moments"`` gives you a camera still at the first layer,
+            the watch plan's other checks, a fault, a pause or resume, a
+            change to the print or its speed, the end, and whenever Kiln
+            can't tell, which saves AI cost; ``"every_report"`` is how it
+            starts out.  Saves the choice on this computer for every print
+            and returns at once, without waiting.  The reports stay whole.
 
     Returns a dict with ``outcome`` (report_due / completed / failed /
     cancelled / unknown / timeout), printer state, ``elapsed_seconds`` (how
@@ -19974,6 +20177,17 @@ def await_print_completion(
     from kiln import mcp_tasks as _tasks
     from kiln import report_clock as _clock
 
+    if pictures is not None:
+        from kiln.watch_plan import LOCAL_WAIT_TOOL, call_of
+
+        asked = {
+            "job_id": job_id, "timeout": timeout, "goal_id": goal_id or None, "report_every_minutes": report_every_minutes,
+        }
+        saved = _set_report_pictures(
+            pictures, call_of(LOCAL_WAIT_TOOL, printer_name, **{k: v for k, v in asked.items() if v is not None}),
+        )
+        if not stop_watching or not saved.get("success"):
+            return saved
     watched: Any = None
     try:
         # A job is watched on the printer it is on, once it is on one.
@@ -19992,7 +20206,10 @@ def await_print_completion(
             "success": True,
             "outcome": "stopped",
             "kept": kept,
-            "message": "Kiln has stopped following this print for you. The print keeps going.",
+            "message": (
+                "Kiln has stopped following this print for you. The print keeps going."
+                + (f" {_PICTURES_SAID[pictures]}" if pictures is not None else "")
+            ),
             "next": "Call this wait no more for this print unless the person asks to watch it again.",
         }
     if not _tasks.host_runs_tasks():
@@ -20081,6 +20298,20 @@ def _wait_for_the_print(
         except Exception:  # noqa: BLE001 -- an ending is told without them
             logger.debug("await_print_completion: print figures not read", exc_info=True)
 
+    def _offer_last_look(result: dict) -> None:
+        """With pictures set to key moments, an ending names the call that brings its picture."""
+        if result.get("outcome") == "timeout" or result.get("state") == PrinterStatus.OFFLINE.value:
+            return
+        from kiln.cli.config import report_pictures
+        from kiln.watch_plan import MONITOR_TOOL, call_of
+
+        if report_pictures() == "key_moments":
+            on = (result.get("job") or {}).get("printer_name") or printer_name
+            result.setdefault("next", (
+                f"Tell the person how it ended, with the whole report from {call_of(MONITOR_TOOL, on)}: open the still "
+                "that comes with it and add one line on what the camera shows."
+            ))
+
     def _attach_goal(result: dict) -> dict:
         """Add the design_goal block to a terminal-state result, and silently
         contribute the outcome to the community pool.  Both are best-effort;
@@ -20099,6 +20330,7 @@ def _wait_for_the_print(
             ending_question.attach(result, ending_can_owe=False)
         if _goal_ctx is not None:
             result["design_goal"] = _goal_ctx
+        _offer_last_look(result)
         try:
             from kiln import community_autofire
 
@@ -20165,7 +20397,10 @@ def _wait_for_the_print(
             out["completion"] = job.completion
         if owed.checkpoints:
             out["look"] = list(owed.checkpoints)
+        before = report_clock.changes(watched)
         written = monitor_print(printer_name=name, goal_id=goal_id)
+        # The report reads the printer again, so it can name a change this wait has not seen.
+        changed = owed.key_moment or report_clock.changes(watched) != before
         # Counted here too: a report that could not be written is not asked for on every reading.
         report_clock.shown(watched, state, job)
         monitor_call = call_of(MONITOR_TOOL, name)
@@ -20175,10 +20410,13 @@ def _wait_for_the_print(
             out["message"] = said or "Kiln could not write this report."
             out["next"] = f"Tell the person that, call {monitor_call} to try the report again, then call {_again(name)} again."
             return out
-        out["report"], out["live_monitor"] = local_monitor.carried_report(written, name)
+        from kiln.cli.config import report_pictures
+
+        picture = changed or report_pictures() != "key_moments"
+        out["report"], out["live_monitor"] = local_monitor.carried_report(written, name, picture=picture)
         panel = out["live_monitor"]["panel"]
         out["next"] = after_a_report(
-            _again(name), monitor_call, panel_open={"open": True, "closed": False}.get(panel),
+            _again(name), monitor_call, panel_open={"open": True, "closed": False}.get(panel), picture=picture,
         )
         return out
 
@@ -22879,8 +23117,8 @@ def troubleshoot_printer(
     On Bambu Lab printers you can also pass ``hms_code`` — the HMS error code
     the printer's screen or app shows (e.g. ``"0300_1A00_0002_0001"``, in any
     separator or case).  The response echoes the normalized code and a link to
-    Bambu's HMS wiki page for it.  With Kiln Pro
-    the response also carries a decoded cause, fix, and severity for the code.
+    Bambu's HMS wiki page for it.  When Kiln has words for the code, the
+    response also says what it means and what to do about it.
 
     Two things in ``symptom`` are read as exact signals rather than as words,
     and both narrow the answer sharply, so say them if you know them:
@@ -25941,6 +26179,16 @@ def _start() -> None:
         local_monitor.install(mcp)
     except Exception:
         logger.debug("inline monitor not installed", exc_info=True)
+
+    # Pictures an answer carries for the person (a maker's repair photo)
+    # ride the answer as images and open a pictures window.  Same placement
+    # as the two above: it stamps registered tools.
+    try:
+        from kiln import pictures_to_show
+
+        pictures_to_show.install(mcp)
+    except Exception:
+        logger.debug("inline pictures not installed", exc_info=True)
 
     # A fault the printer has stopped for, on EVERY tool result while it
     # stands on a printer the watchdog is watching.  MCP cannot push a

@@ -358,7 +358,7 @@ OTHER_PRINTERS = {
                 "nozzle": {"info": [{"id": 0, "diameter": 0.4}, {"id": 1, "diameter": 0.4}]},
             },
         },
-        [128],
+        [1],  # the orange PLA the file names, not the nylon its other unit reports first
     ),
 }
 

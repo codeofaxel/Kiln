@@ -241,3 +241,72 @@ def test_the_start_check_finds_a_local_file_under_its_card_name(usb, gcode, monk
 
     check = next(c for c in found["checks"] if c["name"] == "file_on_printer")
     assert check["passed"] is True, check
+
+
+@pytest.fixture
+def two_alike(usb, tmp_path):
+    """Two different files of one name, both sent to one printer."""
+    printer = MarlinStandIn()
+    adapter = usb(printer)
+    adapter._printer_model = "ender3"  # the start step checks the file against this bed
+    paths = []
+    for folder in ("monday", "tuesday"):
+        path = tmp_path / folder / "bracket.gcode"
+        path.parent.mkdir()
+        path.write_text(_FILE + f"; {folder}\n")
+        paths.append(str(path))
+    cards = [adapter.upload_file(path).file_name for path in paths]
+    assert len(set(cards)) == 2
+    printer.received.clear()
+    return printer, adapter, paths, cards
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_a_full_path_starts_that_file_and_not_another_of_its_name(two_alike, which):
+    printer, adapter, paths, cards = two_alike
+
+    started = adapter.start_print(paths[which])
+
+    assert started.success, started.message
+    assert [line for line in printer.received if line.startswith("M23")] == [f"M23 {cards[which]}"]
+
+
+def test_a_path_never_sent_does_not_start_a_file_of_the_same_name(two_alike, tmp_path):
+    printer, adapter, _paths, _cards = two_alike
+    adapter._card_names.popitem()  # one file of this name was sent
+
+    started = adapter.start_print(str(tmp_path / "wednesday" / "bracket.gcode"))
+
+    assert not started.success
+    assert "M24" not in printer.received
+
+
+def test_a_bare_name_two_files_share_is_refused_naming_both(two_alike):
+    printer, adapter, paths, cards = two_alike
+
+    started = adapter.start_print("bracket.gcode")
+
+    assert not started.success and started.code == "CARD_NAME_SHARED" and started.start_withheld
+    assert all(word in started.message for word in (*paths, *cards)), started.message
+    assert not [line for line in printer.received if line.startswith(("M23", "M24"))]
+    for card in cards:
+        assert adapter.name_on_printer(card) == card
+
+
+def test_the_start_check_refuses_a_name_two_files_share(two_alike, monkeypatch):
+    import kiln.server as server
+    from kiln.registry import PrinterRegistry
+
+    _printer, adapter, paths, _cards = two_alike
+    registry = PrinterRegistry()
+    registry.register("airwolf", adapter)
+    monkeypatch.setattr(server, "_registry", registry)
+
+    found = server.preflight_check(remote_file="bracket.gcode", printer_name="airwolf")
+
+    check = next(c for c in found["checks"] if c["name"] == "file_on_printer")
+    assert found["ready"] is False and check["passed"] is False
+    assert all(path in check["message"] for path in paths), check
+
+    exact = server.preflight_check(remote_file=paths[1], printer_name="airwolf")
+    assert next(c for c in exact["checks"] if c["name"] == "file_on_printer")["passed"] is True

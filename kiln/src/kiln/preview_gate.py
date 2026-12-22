@@ -350,8 +350,11 @@ def reason_in_words(reason: str | None) -> str:
 
 
 def hash_file(path: str) -> str:
-    """SHA-256 hash of a file's contents (first 16 hex chars — short but
-    collision-resistant enough for this use case)."""
+    """SHA-256 hash of a file's contents (first 32 hex chars — short but
+    collision-resistant enough for this use case).
+
+    A ``.gltf`` keeps its shape in files beside it: those are hashed with it,
+    so a changed one is a changed model."""
     p = Path(path)
     if not p.is_file():
         return f"NO_FILE:{path}"
@@ -359,6 +362,10 @@ def hash_file(path: str) -> str:
     with open(p, "rb") as fh:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
+    if p.suffix.lower() == ".gltf":
+        from kiln.untrusted_gltf import add_companions
+
+        add_companions(h, p)
     return h.hexdigest()[:32]
 
 

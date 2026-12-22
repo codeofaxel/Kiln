@@ -2,7 +2,7 @@
 
 The one place public Kiln asks kiln-pro for a maker's repair guide.  Every
 door that walks a person through a repair -- the ``repair_guide`` tool,
-``kiln repair``, the ``kiln doctor`` coverage line, the one sentence
+``kiln machine repair-guide``, the ``kiln doctor`` coverage line, the one sentence
 ``troubleshoot_printer`` adds when a fault code maps to a guide -- reaches
 the table through here, so a guide is read in exactly one place and every
 door says the same thing.
@@ -28,9 +28,10 @@ bridge's served reading.  A call that gets no answer is kept as the reason
 pages -- never "your maker publishes no guide", which would be a claim
 about the maker made without asking.
 
-Pictures are never fetched here or anywhere in public Kiln: a guide carries
-the maker's URL and alt text, and the maker's server serves the picture at
-answer time.  kiln-pro applies any tier rule on ITS side
+No picture is fetched here: a guide carries the maker's URL and alt text.
+:mod:`kiln.pictures_to_show` fetches a step's pictures from the maker's own
+site, on the person's own computer, as the answer leaves; they are shown with
+the maker's credit and never kept.  kiln-pro applies any tier rule on ITS side
 (``guide_for_caller``); nothing in this file decides a tier, and today
 nothing is paywalled.
 """
@@ -125,7 +126,11 @@ def find_guide(
                 for slug, g in found
             ]}
         slug, _guide, start = found
-        served = reader.guide_for_caller(slug)
+        try:
+            served = reader.guide_for_caller(slug, printer_id=printer_id)
+        except TypeError:
+            # A kiln-pro that predates the model argument answers without it.
+            served = reader.guide_for_caller(slug)
     except Exception as exc:  # noqa: BLE001 -- a guide is never worth a crash
         logger.debug("kiln-pro guide lookup failed for %s/%s/%s: %s", printer_id, topic, code, exc)
         return None
@@ -152,7 +157,10 @@ def guide_for_code(code: str, *, kind: str | None = None) -> tuple[str, int] | N
 
 def coverage(printer_id: str) -> dict[str, Any] | None:
     """``{"maker", "count", "topics", ...}`` for one model, or ``None`` when
-    there is no answer (:func:`guide_unavailable` says why)."""
+    there is no answer (:func:`guide_unavailable` says why).
+
+    A door whose ask for a guide just missed does not call this: its answer
+    would be about the model, not about the guide that was asked for."""
     reader = _reader()
     if not printer_id:
         return None
@@ -212,11 +220,10 @@ def _served_find(
     answer = _ask(printer_id, topic=topic, code=code, guide=guide, step=step, plan_only=plan_only)
     if answer is None:
         return None
-    choices = answer.get("choices")
-    if isinstance(choices, list) and choices:
-        return {"choices": [dict(c) for c in choices if isinstance(c, dict)]}
-    found = answer.get("found")
-    if not isinstance(found, dict) or not isinstance(found.get("guide"), dict) or not found.get("slug"):
+    if answer.get("choices"):
+        return {"choices": [dict(c) for c in answer["choices"]]}
+    found = answer["found"]
+    if found is None:
         return None
     try:
         start = int(found.get("start_at_step") or 1)
@@ -226,6 +233,23 @@ def _served_find(
     # own record spells it as the table does.
     guide = {_RECORD_NAMES.get(key, key): value for key, value in found["guide"].items()}
     return {"slug": str(found["slug"]), "guide": guide, "start_at_step": max(1, start)}
+
+
+def _readable(answer: Any) -> bool:
+    """Whether *answer* can be read as one: a guide, a list to choose from, or
+    a plain "none".  Anything else says nothing about the maker."""
+    if not isinstance(answer, dict) or answer.get("success") is not True or "found" not in answer:
+        return False
+    choices = answer.get("choices")
+    if choices:
+        return isinstance(choices, list) and all(isinstance(c, dict) for c in choices)
+    found = answer["found"]
+    if found is None:
+        return True
+    if not isinstance(found, dict) or not found.get("slug") or not isinstance(found.get("guide"), dict):
+        return False
+    steps = found["guide"].get("steps")
+    return isinstance(steps, list) and any(isinstance(step, dict) for step in steps)
 
 
 def _ask(printer_id: str, **question: Any) -> dict[str, Any] | None:
@@ -243,11 +267,16 @@ def _ask(printer_id: str, **question: Any) -> dict[str, Any] | None:
 
         _last_miss[printer_id] = classify_transport_error(exc, host=getattr(_srv, "_HOSTED_KILN_API_URL", None))
         return None
-    if isinstance(answer, dict) and answer.get("success") is True and "found" in answer:
+    if _readable(answer):
         _last_miss.pop(printer_id, None)
         cover = answer.get("coverage")
         if isinstance(cover, dict):
-            _coverage[printer_id] = dict(cover)
+            from kiln.pictures_to_show import public_link
+
+            held = dict(cover)
+            if "maker_index_url" in held:
+                held["maker_index_url"] = public_link(held["maker_index_url"])
+            _coverage[printer_id] = held
         return answer
     _last_miss[printer_id] = classify_answer(answer) or Miss("unanswered", detail="no guide in the answer")
     return None

@@ -3955,6 +3955,37 @@ class KilnDB:
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
 
+    def prints_without_a_design(self, *, limit: int = 300) -> list[dict[str, Any]]:
+        """The newest settled prints whose row names neither a version nor a
+        design (:mod:`kiln.print_links`).  Read under the lock a close takes:
+        this is asked from a thread of its own, and a connection closed under
+        a read in flight ends the whole program."""
+        with self._write_lock:
+            rows = self._conn.execute(
+                "SELECT * FROM print_outcomes WHERE outcome <> 'pending' "
+                "AND COALESCE(version_id, '') = '' AND COALESCE(design_id, '') = '' "
+                "ORDER BY created_at DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [self._outcome_row_to_dict(r) for r in rows]
+
+    def name_the_design_printed(
+        self, row_id: int, *, design_id: str, version_id: str | None = None, lineage_id: str | None = None,
+    ) -> bool:
+        """Write which design, and which version when it is known, a print
+        without either was of; returns whether the row took it.  A row that
+        names one keeps it.  The account is owed the row again: what it holds
+        of this print names nothing."""
+        with self._write_lock:
+            cur = self._conn.execute(
+                "UPDATE print_outcomes SET design_id = ?, version_id = ?, "
+                "lineage_id = COALESCE(lineage_id, ?), account_pushed_state = NULL "
+                "WHERE id = ? AND COALESCE(version_id, '') = '' AND COALESCE(design_id, '') = ''",
+                (design_id, version_id or None, lineage_id, row_id),
+            )
+            self._conn.commit()
+            return bool(getattr(cur, "rowcount", 0))
+
     def _set_print_time(self, column: str, job_id: str, seconds: float) -> bool:
         if column not in self.PRINT_TIME_COLUMNS or not job_id:
             return False
@@ -5910,8 +5941,10 @@ class KilnDB:
     # ------------------------------------------------------------------
 
     def close(self) -> None:
-        """Close the database connection."""
-        self._conn.close()
+        """Close the database connection, once no write or locked read is in
+        flight on another thread."""
+        with self._write_lock:
+            self._conn.close()
 
     @property
     def path(self) -> str:

@@ -175,6 +175,9 @@ _UNANSWERED_EXCEPTIONS = (
 )
 _TIMEOUTS = (TimeoutError, socket.timeout)
 _DETAIL_LIMIT = 400
+#: A used-up allowance is a finished sentence of Kiln's own, and it can end in
+#: the safety warning for the job asked about: it is said whole.
+_ALLOWANCE_DETAIL_LIMIT = 2000
 _PROBE_TIMEOUT_S = 2.0
 
 
@@ -499,14 +502,15 @@ def classify_answer(answer: Any) -> Miss | None:
     if not is_error:
         return None
     why = answer.get("why")
+    limit = _ALLOWANCE_DETAIL_LIMIT if code == "ALLOWANCE_USED_UP" else _DETAIL_LIMIT
     if why in CAUSES and "why_detail" in answer:
         # An envelope that already decided why carries the server's own words
         # in ``why_detail``; its ``error`` is that envelope's whole sentence,
         # which would read as a second sentence inside the door's own.
         raw = answer.get("why_detail")
-        text = _in_words(str(raw).strip()[:_DETAIL_LIMIT] if isinstance(raw, str) else "", answer)
+        text = _in_words(str(raw).strip()[:limit] if isinstance(raw, str) else "", answer)
     else:
-        text = read_refusal(answer).said[:_DETAIL_LIMIT]
+        text = read_refusal(answer).said[:limit]
     held = _plan_held_here(answer, code)
     if held:
         # A wall for a plan this computer counts the caller as holding, in

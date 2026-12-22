@@ -826,8 +826,11 @@ def run_fetch(*, printer_name: str | None, purpose: str, files: Any, printer_nam
         if batch and batch > 1 and _holds_for_every_printer(reply):
             # Offline, signed out, unanswered, or a plan that does not cover
             # several printers at once: said once, and no other printer is asked.
+            # Each printer already asked keeps its own answer.
             said = {key: value for key, value in reply.items() if key != "printer"}
-            return {**said, "printers_not_asked": [n for n in names or [] if n != name]}
+            if len(runs) > 1:
+                said["printers"] = [asked for asked, _days, _folder in runs]
+            return {**said, "printers_not_asked": (names or [])[len(runs):]}
     keep = [days for _reply, days, _folder in runs if days is not None]
     made = {folder for _reply, _days, folder in runs if folder is not None}
     if names is None:

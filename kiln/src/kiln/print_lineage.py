@@ -90,7 +90,43 @@ PART_UNKNOWN = "unknown"
 #: signed off before data flows.  The local record is unaffected.
 SHARE_SLICE_SIGNATURES = False
 
-_lock = threading.Lock()
+#: How one file was made from others kept, newest last (:mod:`kiln.made_from`).
+MAX_MADE = 4000
+
+
+class _RecordLock:
+    """Held from reading the record until it is written back, across this
+    process's threads and every other Kiln process on the computer: two
+    writers that each read the same record would drop one another's lines."""
+
+    def __init__(self) -> None:
+        self._within = threading.Lock()
+        self._across: Any = None
+
+    def __enter__(self) -> None:
+        self._within.acquire()
+        try:
+            folder = store_path().parent
+            if folder.is_dir():
+                from kiln.file_lock import exclusive_file_lock
+
+                stack = contextlib.ExitStack()
+                stack.enter_context(exclusive_file_lock(stack.enter_context(
+                    open(folder / f"{store_path().name}.lock", "a+b"))))
+                self._across = stack
+        except Exception:  # noqa: BLE001 -- the record is still kept, by this process alone
+            logger.debug("slice record lock not taken", exc_info=True)
+
+    def __exit__(self, *_exc: Any) -> None:
+        across, self._across = self._across, None
+        try:
+            if across is not None:
+                across.close()
+        finally:
+            self._within.release()
+
+
+_lock = _RecordLock()
 _workers: list[threading.Thread] = []
 
 
@@ -117,16 +153,22 @@ def _load() -> dict[str, Any]:
         data = {}
     records = data.get("records")
     starts = data.get("starts")
+    made = data.get("made")
     return {
         "records": [r for r in records if isinstance(r, dict)] if isinstance(records, list) else [],
         "starts": [s for s in starts if isinstance(s, dict)] if isinstance(starts, list) else [],
+        "made": [m for m in made if isinstance(m, dict)] if isinstance(made, list) else [],
     }
 
 
 def _save(data: dict[str, Any]) -> None:
     path = store_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    data = {"records": data["records"][-MAX_RECORDS:], "starts": data["starts"][-MAX_STARTS:]}
+    data = {
+        "records": data["records"][-MAX_RECORDS:],
+        "starts": data["starts"][-MAX_STARTS:],
+        "made": data["made"][-MAX_MADE:],
+    }
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -323,7 +365,7 @@ def forget_files(file_names: set[str] | list[str]) -> int:
             gone = len(data["records"]) - len(kept)
             starts = [s for s in data["starts"] if s.get("name") not in names]
             if gone or len(starts) != len(data["starts"]):
-                _save({"records": kept, "starts": starts})
+                _save({**data, "records": kept, "starts": starts})
         return gone
     except Exception:  # noqa: BLE001
         logger.debug("slice records not forgotten", exc_info=True)
@@ -357,6 +399,12 @@ def record_slice(
         part = _part_copied(sliced_from)
         if part:
             model["part_sha256"] = part
+        else:
+            # A plate or a merged model a tool built on its way to this
+            # slice: made from the models that call was handed.
+            from kiln.made_from import note_built_here
+
+            note_built_here(sliced_from, model["sha256"])
         record: dict[str, Any] = {
             "id": lineage_id,
             "at": time.time(),
@@ -651,6 +699,7 @@ def _answer(record: dict[str, Any], matched_by: str) -> dict[str, Any]:
         "lineage_id": record.get("id"),
         "matched_by": matched_by,
         "model_sha256": model.get("sha256") or None,
+        "part_sha256": model.get("part_sha256") or None,
         "signature": model.get("signature") or "",
         "signature_v2": model.get("signature_v2") or "",
         "profile": record.get("profile"),
@@ -672,6 +721,7 @@ def _answer(record: dict[str, Any], matched_by: str) -> dict[str, Any]:
 
 _NOTHING: dict[str, Any] = {
     "part": PART_UNKNOWN, "lineage_id": None, "matched_by": None, "model_sha256": None,
+    "part_sha256": None,
     "signature": "", "signature_v2": "", "profile": None, "stated": {}, "soft_nozzle": None,
 }
 

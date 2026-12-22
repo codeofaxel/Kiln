@@ -65,6 +65,7 @@ from kiln.print_consent import (
     SOURCE_TERMINAL,
     SOURCE_WINDOW,
 )
+from kiln.spool_pick import GIVEN_BEFORE
 
 logger = logging.getLogger(__name__)
 
@@ -293,6 +294,9 @@ class Clearance:
     #: for a yes that may start more than one print (a window, a run).
     approval_id: str = ""
     tool_slot_approval: dict[str, Any] | None = None
+    #: The spool the person was told a print in one filament is sent from
+    #: (:func:`kiln.spool_pick.picked`), or ``None`` when they were told none.
+    spool: dict[str, Any] | None = None
     #: The plate the start was cleared for, when its door named one; a start
     #: of the same file for another plate is not covered.
     plate_number: int | None = None
@@ -317,12 +321,28 @@ def _scope_covers(scope: Any, aimed: str | None, printer_name: str | None) -> bo
     """The one rule for "does this clearance reach that printer": the
     fleet reaches every printer, a list reaches the ones it names, and no
     scope reaches the printer the clearance was aimed at (or any, when it
-    was aimed at none)."""
+    was aimed at none).  A printer registered under two names is one
+    printer: a yes for either name reaches it."""
     if scope == SCOPE_FLEET:
         return True
     if isinstance(scope, (tuple, list)) and scope:
-        return _norm(printer_name) in {_norm(s) for s in scope}
-    return not (aimed and printer_name and _norm(printer_name) != _norm(aimed))
+        return any(_same_printer(printer_name, s) for s in scope)
+    return not (aimed and printer_name and not _same_printer(printer_name, aimed))
+
+
+def _same_printer(one: str | None, other: str | None) -> bool:
+    """Whether two printer names are one name, or two registered names of
+    one machine.  A name that is not registered matches only itself."""
+    if _norm(one) == _norm(other):
+        return True
+    if not one or not other:
+        return False
+    try:
+        from kiln.registry import get_printer_registry
+
+        return other in get_printer_registry().aliases_of(one)
+    except Exception:  # noqa: BLE001 -- unproven: two names, two printers
+        return False
 
 
 def _scope_from_record(value: Any) -> tuple[str, ...] | str | None:
@@ -409,6 +429,10 @@ def note_copy(part_path: str, copy_path: str, *, how: str) -> None:
         entry = (copy, part, _file_hash(part), _file_hash(copy), how)
         kept = tuple(e for e in _copies.get() if e[0] != copy)
         _copies.set((*kept, entry)[-64:])
+        # Kept past this call too, so a copy sliced later is still traced.
+        from kiln import made_from
+
+        made_from.note(part, copy, how=how, same=how in _SAME_PART)
     except Exception:  # noqa: BLE001 -- bookkeeping never blocks a copy
         logger.debug("copy not recorded", exc_info=True)
 
@@ -489,6 +513,7 @@ def grant(
     from_record: bool = False,
     approval_id: str = "",
     tool_slot_approval: dict[str, Any] | None = None,
+    spool: dict[str, Any] | None = None,
     plate_number: int | None = None,
 ) -> Clearance:
     """Record that this call may start *file_name* on *printer_name*."""
@@ -497,6 +522,7 @@ def grant(
         scope=scope, window_id=window_id or "", identity=identity or "",
         yes_sha256=str(yes_sha256 or ""), preview_sha256=str(preview_sha256 or ""),
         from_record=bool(from_record), approval_id=str(approval_id or ""), tool_slot_approval=tool_slot_approval,
+        spool=spool if isinstance(spool, dict) and spool else None,
         plate_number=plate_number,
     )
     _current.set(clearance)
@@ -730,6 +756,7 @@ def record_for(clearance: Clearance | None) -> dict[str, Any] | None:
         "identity": clearance.identity,
         "yes_sha256": clearance.yes_sha256,
         "preview_sha256": clearance.preview_sha256,
+        "spool": clearance.spool,
         **({"tool_slot_approval": clearance.tool_slot_approval} if clearance.tool_slot_approval else {}),
         **({"approval_id": clearance.approval_id} if clearance.approval_id else {}),
         **({"plate_number": clearance.plate_number} if clearance.plate_number else {}),
@@ -900,6 +927,7 @@ def grant_from_record(
         _not_regranted.set((_norm(file_name), refusal))
         return None
     _not_regranted.set(None)
+    spool = record.get("spool", GIVEN_BEFORE)
     return grant(
         tool, file_name, printer_name,
         source=str(record.get("source") or SOURCE_QUEUED),
@@ -912,6 +940,8 @@ def grant_from_record(
         from_record=not record.get("given_in") or record.get("given_in") != _this_call(),
         approval_id=str(record.get("approval_id") or ""),
         tool_slot_approval=record.get("tool_slot_approval"),
+        # A spool the record no longer holds readably is still one they were told of.
+        spool=spool if spool is None or isinstance(spool, dict) else {"unread": True},
         plate_number=record.get("plate_number") if isinstance(record.get("plate_number"), int) else None,
     )
 
@@ -1187,6 +1217,12 @@ def starting_tool_slot_approval() -> dict[str, Any] | None:
     """The plate and spools from the approval taken by this adapter start."""
     clearance = _starting.get()
     return clearance.tool_slot_approval if clearance is not None else None
+
+
+def starting_spool() -> dict[str, Any] | None:
+    """The spool the approval taken by this adapter start names, or ``None``."""
+    clearance = _starting.get()
+    return clearance.spool if clearance is not None else None
 
 
 def adapter_verdict(

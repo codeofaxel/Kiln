@@ -161,6 +161,8 @@ def designs_for_call(vault: Any, arguments: dict[str, Any]) -> tuple[list[str], 
     ``artifact_id`` of a design), and anything ending in ``branch_id`` /
     ``version_id`` / ``release_id``, looked up in this computer's records.
     """
+    from kiln.held_versions import design_of
+
     designs: list[str] = []
     versions: set[str] = set()
     if not _about_designs(arguments):
@@ -182,7 +184,9 @@ def designs_for_call(vault: Any, arguments: dict[str, Any]) -> tuple[list[str], 
         elif singular.endswith("version_id"):
             for version_id in _ids(value):
                 versions.add(version_id)
-                add(vault.design_of_version(version_id))
+                # A version of a design these records have not taken in yet:
+                # naming its design is what brings it in.
+                add(vault.design_of_version(version_id) or design_of(version_id))
         elif singular == "release_id":
             for release_id in _ids(value):
                 add(vault.design_of_release(release_id))

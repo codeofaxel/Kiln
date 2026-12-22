@@ -93,7 +93,9 @@ def _arrive(response: dict, entries: list[dict], *, mkt: Any = None, model_id: A
         entry["pose"] = {k: v for k, v in pose.items() if k not in ("schema", "judged_at")}
     paths = [entry["local_path"] for entry in entries]
 
-    staged = next((s for s in (stage_file_for(p)[0] for p in paths) if s), None)
+    # A file Kiln could not read is never the one the stage opens on.
+    readable = [entry["local_path"] for entry in entries if "conversion_failed" not in entry]
+    staged = next((s for s in (stage_file_for(p)[0] for p in readable) if s), None)
     if staged is None:
         return announce(response, paths[0]) if paths else response
     response["stage_mesh_path"] = staged

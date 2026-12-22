@@ -254,6 +254,13 @@ def _part_rgba(part: Any, sidecar_rgb: tuple[int, int, int] | None) -> tuple[Any
     import numpy as np
 
     n = len(part.vertices)
+    # A glTF part's colors as shown, which its reader worked out from the
+    # file's linear-light ones (kiln.mesh_frame).
+    from kiln.mesh_frame import DISPLAY_COLORS
+
+    shown = part.vertex_attributes.get(DISPLAY_COLORS)
+    if shown is not None and np.shape(shown) == (n, 4):
+        return np.asarray(shown, dtype=np.uint8), True
     kind = getattr(part.visual, "kind", None)
     if kind in ("vertex", "face"):
         rgba = np.asarray(part.visual.vertex_colors, dtype=np.uint8)
@@ -322,10 +329,12 @@ def _scene_to_single_mesh(scene: Any, path: Path) -> Any:
         geom = scene.geometry.get(geom_name)
         if not isinstance(geom, trimesh.Trimesh) or len(geom.faces) == 0:
             continue
-        part = geom.copy()
+        rgba, explicit = _part_rgba(geom, sidecar.get(geom_name))
+        # The shape alone: a copy of the whole part would unpack its picture,
+        # once for every place the scene puts it.
+        part = trimesh.Trimesh(vertices=geom.vertices.copy(), faces=geom.faces.copy(), process=False)
         if transform is not None:
             part.apply_transform(transform)
-        rgba, explicit = _part_rgba(part, sidecar.get(geom_name))
         parts.append(part)
         part_rgba.append(rgba)
         any_explicit = any_explicit or explicit

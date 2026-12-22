@@ -458,6 +458,6 @@ def test_an_obj_counts_its_vertices_and_faces(tmp_path):
 def test_a_format_with_no_cheap_census_is_not_guessed(tmp_path):
     """``None`` means "not counted", never "zero": a format the census
     cannot read cheaply is read as before rather than refused."""
-    path = tmp_path / "part.glb"
-    path.write_bytes(b"glTF\x02\x00\x00\x00")
+    path = tmp_path / "part.off"
+    path.write_text("OFF\n3 1 0\n")
     assert mesh_frame.declared_mesh_entries(str(path)) is None

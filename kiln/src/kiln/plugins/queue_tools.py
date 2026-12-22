@@ -175,6 +175,7 @@ def submit_job(
     Use ``job_status`` to check progress and ``queue_summary`` for an overview.
     """
     import kiln.server as _srv
+    from kiln.ams_routing import MATERIAL_NOT_LOADED_CODE
     from kiln.queue import IdempotencyConflict
 
     if err := _srv._check_auth("queue"):
@@ -275,11 +276,14 @@ def submit_job(
                 source="mcp",
             )
         )
+        # A yes already given to one loaded spool starts on that spool.
+        waits = "" if (signoff or {}).get("spool") else _srv.spool_wait_said(file_name, printer_name)
         return {
             "success": True,
             "job_id": job.id,
             "submission": "queued",
-            "message": f"Job {job.id} submitted to queue.",
+            "message": f"Job {job.id} submitted to queue." + (f" It waits for now. {waits}" if waits else ""),
+            **({"waiting": {"kind": "start_rule", "code": MATERIAL_NOT_LOADED_CODE, "sentence": waits}} if waits else {}),
         }
     except IdempotencyConflict as exc:
         return _srv._error_dict(
@@ -362,11 +366,12 @@ def next_up_after_clear(printer_name: str | None) -> dict | None:
         from kiln.plate_state import START_NOT_YET_CODE
         from kiln.scheduler import _job_label, _verb
 
-        for job in _srv._get_queue().queued_for(printer_name):
+        names = {printer_name, *_srv._get_registry().aliases_of(printer_name)}
+        for job in _srv._get_queue().queued_for(printer_name, aliases=names):
             wait = (job.metadata or {}).get("waiting")
             if (
                 isinstance(wait, dict) and wait.get("kind") == "plate"
-                and wait.get("code") == START_NOT_YET_CODE and printer_name in (wait.get("printers") or [])
+                and wait.get("code") == START_NOT_YET_CODE and names & set(wait.get("printers") or [])
             ):
                 name = _job_label(job)
                 return {

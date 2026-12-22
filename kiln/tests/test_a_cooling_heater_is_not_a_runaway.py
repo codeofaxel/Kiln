@@ -60,3 +60,10 @@ def test_a_bed_reading_with_no_hotend_reading_is_still_judged():
         telemetry_history=[{"bed_temp": 94.0}, {"bed_temp": 95.0}],
     )
     assert report is not None and report.failure_type == FailureType.THERMAL_RUNAWAY
+
+
+def test_a_heater_that_rose_before_it_fell_is_still_a_runaway():
+    """Cooler than it was, but not falling the whole way: out of control."""
+    for heater, target, now, earlier in (("hotend", 200.0, 225.0, [230.0, 240.0]), ("bed", 60.0, 85.0, [90.0, 95.0])):
+        report = _detect(now, earlier, target=target, heater=heater)
+        assert report is not None and report.failure_type == FailureType.THERMAL_RUNAWAY, heater

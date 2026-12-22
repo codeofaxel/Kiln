@@ -110,6 +110,13 @@ def pro_tier_line() -> str:
     return " ".join(said)
 
 
+#: What an agent does when a person asks how a print is going, said the same on every surface that says it.
+PRINT_UPDATE_LINE = (
+    "When a person asks how a print is going, call `monitor_print` and show its report whole, "
+    "every line as written, then add anything of your own after it."
+)
+
+
 @dataclass
 class SkillManifest:
     """Machine-readable skill manifest for agent integration."""
@@ -191,6 +198,7 @@ class SkillManifest:
             "ALWAYS use MCP tools instead of CLI commands (e.g. monitor_print() not 'kiln status').",
             "When monitor_print() returns a snapshot path, READ the image file and show it inline to the user.",
             "ALWAYS display the full monitoring report — never summarize or omit fields like cost estimate.",
+            PRINT_UPDATE_LINE,
             "After generating a model, ALWAYS call preview_generated_model() to render multi-angle previews BEFORE printing.",
             "Check the bottom view in previews for bed adhesion issues (elephant's foot, insufficient contact).",
             "Use design_session(verb=\"start\", idea=\"...\") as the FIRST step for any new design — captures the user's saved goal at the duty / environment / materials / safety layer and drives generation, the audit, and the post-print review.",
@@ -204,7 +212,7 @@ class SkillManifest:
             "Use ams_status() to check loaded AMS filaments before multi-color prints.",
             "During a print, await_print_completion follows it and hands you each report the user is owed (when the user asks between them, printer_status(detail=\"lite\") is a quick read and monitor_print the full report); ams_status carries no fault line. A fault the printer stops for rides EVERY tool result as `printer_fault` while Kiln's watchdog sees it standing — the moment you see one, stop and tell the user; polling will not clear it.",
             "After Kiln's code, plugins, or config change, call restart_server() to apply it — never tell the user to quit and reopen their client app.",
-            "After a print starts, WATCH IT TO THE END by default: the start result carries a `watch` plan. Say its say_once sentence once, open the live monitor (monitor_print), then keep calling its wait tool (await_print_completion) the way the plan's `how` says. The wait comes back with Kiln's whole report every 10 minutes or every 10% of the print, whichever comes first, and at once on a pause or a fault: show the user that whole report as written each time, with a line on what the camera shows, then wait again. \"stop watching\" ends it (call the wait once with stop_watching=true); a pace the user gives (\"only tell me when it's done\") goes in report_every_minutes and replaces the rule.",
+            "After a print starts, WATCH IT TO THE END by default: the start result carries a `watch` plan. Say its say_once sentence once, open the live monitor (monitor_print), then keep calling its wait tool (await_print_completion) the way the plan's `how` says. The wait comes back with Kiln's whole report every 10 minutes or every 10% of the print, whichever comes first, and at once on a pause or a fault: show the user that whole report as written each time, with a line on what the camera shows, then wait again. \"stop watching\" ends it (call the wait once with stop_watching=true); a pace the user gives (\"only tell me when it's done\") goes in report_every_minutes and replaces the rule. If the user asks for fewer pictures to save AI cost, call await_print_completion(pictures=\"key_moments\") once: it is saved for every print (\"every_report\" turns them back on).",
         ]
     )
 

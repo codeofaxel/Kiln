@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-19T22:42:04.464046+00:00",
+  "generated": "2026-12-22T01:38:15.557762+00:00",
   "tool_count": 422,
   "categories": {
     "product_generators": {
@@ -1567,6 +1567,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "outputs": {
           "output_dir": "folder"
@@ -2550,6 +2560,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "mesh": "model_path",
         "outputs": {
@@ -2640,6 +2660,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "files": {
           "obj_path": "one",
@@ -2704,6 +2734,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "mesh": "model_path",
@@ -2784,6 +2824,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "image": "content",
@@ -3047,6 +3097,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "mesh": "input_path"
       }
@@ -3183,6 +3243,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "mesh": "input_path"
@@ -3356,7 +3426,7 @@
               "type": "object"
             },
             "type": "array",
-            "description": "A non-empty list of entries, one per number to check, each ``{label, measurement, value}`` with optional ``tolerance``, ``origin``, ``why``, ``module`` and (for ``hole_positions``) ``positions``; ``measurement`` is ``bbox_x`` / ``bbox_y`` / ``bbox_z`` / ``volume_mm3`` / ``hole_count`` / ``min_hole_diameter`` / ``min_wall_thickness_mm`` / ``watertight`` / ``single_body`` / ``max_weight_g`` / ``min_weight_g`` / ``min_part_gap_mm`` / ``max_material_cost_usd`` / ``hole_positions``.  An empty list, or an entry that cannot be read, is refused."
+            "description": "A non-empty list of entries, one per number to check, each ``{label, measurement, value}`` with optional ``tolerance``, ``origin``, ``why``, ``module`` and (for ``hole_positions``) ``positions``; ``measurement`` is ``bbox_x`` / ``bbox_y`` / ``bbox_z`` / ``volume_mm3`` / ``hole_count`` / ``min_hole_diameter`` / ``min_wall_thickness_mm`` / ``watertight`` / ``single_body`` / ``max_weight_g`` / ``min_weight_g`` / ``min_part_gap_mm`` / ``max_material_cost_usd`` / ``max_support_g`` / ``hole_positions``.  An empty list, or an entry that cannot be read, is refused."
           },
           "material": {
             "anyOf": [
@@ -3368,7 +3438,7 @@
               }
             ],
             "default": null,
-            "description": "The plastic the part prints in, for a weight or cost check."
+            "description": "The plastic the part prints in, for a weight, cost or supports check."
           },
           "infill_percent": {
             "anyOf": [
@@ -3422,6 +3492,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "verdict"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "mesh": "mesh_path",
@@ -3502,6 +3582,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "image": "reference_images",
         "outputs": {
@@ -3534,7 +3624,7 @@
           "idea": {
             "default": "",
             "type": "string",
-            "description": "What the person wants to make, in their words.  Required for ``start``; ignored by the other verbs."
+            "description": "What the person wants to make, in their words.  Required for ``start``.  On ``update``, a change to what is being made, in words, kept with the goal's words; the other verbs keep only words that name a use the goal does not hold yet."
           },
           "goal_id": {
             "default": "",
@@ -3566,7 +3656,7 @@
               }
             ],
             "default": null,
-            "description": "For ``generate`` without ``scad_code`` only: words to hand back in place of the request Kiln builds from the goal.  Ignored when ``scad_code`` is given, which is every OpenSCAD make."
+            "description": "For ``generate`` (or an ``update`` that makes it again) without ``scad_code`` only: words to hand back in place of the request Kiln builds from the goal.  Ignored when ``scad_code`` is given, which is every OpenSCAD make."
           },
           "target_size_mm": {
             "anyOf": [
@@ -3574,21 +3664,24 @@
                 "type": "number"
               },
               {
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
             "default": null,
-            "description": "For ``start``: a size hint in millimeters, kept with the goal; it does not answer the sizing question on its own."
+            "description": "For ``start``: a size hint in millimeters (a number, or written out: \"15 cm\"); it does not answer the sizing question on its own.  On ``update``, a new size, kept with the goal's words."
           },
           "material": {
             "default": "",
             "type": "string",
-            "description": "For ``start``: the material the person has in mind, such as ``PLA``.  Empty means none was named."
+            "description": "For ``start``: the material the person has in mind, such as ``PLA``.  Empty means none was named.  On ``update``, the filament the part is made in now, kept the way ``material_change`` keeps it."
           },
           "scad_code": {
             "default": "",
             "type": "string",
-            "description": "For ``generate``: the OpenSCAD source to compile and check.  Empty asks a configured cloud backend, or hands back the design details for you to write it."
+            "description": "For ``generate``, or an ``update`` that changes the shape: the OpenSCAD source to compile and check.  Empty asks a configured cloud backend, or hands back the design details for you to write it."
           },
           "artifact_type": {
             "default": "design",
@@ -3614,7 +3707,7 @@
               }
             ],
             "default": null,
-            "description": "Dimensions settled in conversation, one entry each, with ``label``, ``measurement`` (``bbox_x`` / ``bbox_y`` / ``bbox_z`` / ``volume_mm3`` / ``hole_count`` / ``min_hole_diameter`` / ``max_weight_g`` / ``min_weight_g`` / ``min_part_gap_mm`` / ``max_material_cost_usd``, or a name Kiln will learn to measure), ``value``, ``origin`` (``\"user_stated\"`` or ``\"kiln_derived\"``) and ``why`` (one plain sentence); ``tolerance`` and ``stated_text`` optional.  Works with every verb; a later entry with the same label replaces the earlier one."
+            "description": "Dimensions settled in conversation, one entry each, with ``label``, ``measurement`` (``bbox_x`` / ``bbox_y`` / ``bbox_z`` / ``volume_mm3`` / ``hole_count`` / ``min_hole_diameter`` / ``max_weight_g`` / ``min_weight_g`` / ``min_part_gap_mm`` / ``max_material_cost_usd`` / ``max_support_g``, or a name Kiln will learn to measure), ``value``, ``origin`` (``\"user_stated\"`` or ``\"kiln_derived\"``) and ``why`` (one plain sentence); ``tolerance`` and ``stated_text`` optional.  Works with every verb; a later entry with the same label replaces the earlier one."
           },
           "reference_images": {
             "anyOf": [
@@ -3666,7 +3759,7 @@
           "mesh_path": {
             "default": "",
             "type": "string",
-            "description": "For ``join``: the model file made somewhere else to add to the goal as its next version."
+            "description": "For ``join`` (or ``update``): the model file made somewhere else to add to the goal as its next version."
           },
           "made_with": {
             "anyOf": [
@@ -3762,6 +3855,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "mesh": "mesh_path",
         "image": "reference_images"
@@ -3806,6 +3909,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "read"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       }
     },
     {
@@ -4156,6 +4269,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "mesh": "host_mesh_path"
       }
@@ -4364,6 +4487,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "history": {
         "schema_version": 1,
@@ -4869,6 +5002,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "history": {
         "schema_version": 1,
         "mode": "served",
@@ -4931,6 +5074,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "history": {
         "schema_version": 1,
@@ -5001,6 +5154,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "history": {
         "schema_version": 1,
@@ -5408,6 +5571,16 @@
         "schema_version": 1,
         "kind": "record"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "history": {
         "schema_version": 1,
         "mode": "served",
@@ -5504,6 +5677,16 @@
         "schema_version": 1,
         "kind": "record"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "history": {
         "schema_version": 1,
         "mode": "served"
@@ -5589,6 +5772,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "record"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "history": {
         "schema_version": 1,
@@ -6829,6 +7022,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "history": {
         "schema_version": 1,
         "mode": "served"
@@ -6884,6 +7087,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "mesh": "model_path",
@@ -7828,6 +8041,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "history": {
         "schema_version": 1,
         "mode": "served",
@@ -7954,6 +8177,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "history": {
         "schema_version": 1,
         "mode": "served"
@@ -8035,6 +8268,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "history": {
         "schema_version": 1,
@@ -8120,6 +8363,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       }
     },
     {
@@ -8493,6 +8746,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "history": {
         "schema_version": 1,
         "mode": "served"
@@ -8542,6 +8805,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "history": {
         "schema_version": 1,
@@ -8595,6 +8868,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "history": {
         "schema_version": 1,
@@ -8699,6 +8982,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "record"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       }
     },
     {
@@ -9639,6 +9932,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "history": {
         "schema_version": 1,
         "mode": "served",
@@ -9766,6 +10069,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "record"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "history": {
         "schema_version": 1,
@@ -10211,6 +10524,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "record"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "history": {
         "schema_version": 1,
@@ -11272,6 +11595,16 @@
         "schema_version": 1,
         "kind": "record"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "files": {
           "file_path": "one"
@@ -11989,7 +12322,7 @@
               }
             ],
             "default": null,
-            "description": "Printer identifier (e.g. \"bambu_a1\") to look up calibration for.  When supplied, the verdict's confidence_band is modulated by the calibration tier (HIGH narrows, LOW/UNKNOWN widen)."
+            "description": "The printer that will print the part, by its name or model (e.g. \"bambu_a1\").  Across the layers the answer is worked out for it.  Leave it out and the answer is for the printer the part's goal says it prints on, the person's only printer, or every one of their printers (for an enclosed one only when every one is); ``printer`` in the reply says which: relay its ``sentence``.  Also used to look up calibration: the verdict's confidence_band is modulated by the calibration tier (HIGH narrows, LOW/UNKNOWN widen)."
           },
           "brief": {
             "anyOf": [
@@ -12079,6 +12412,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "verdict"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       }
     },
     {
@@ -12395,6 +12738,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "record"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       }
     },
     {
@@ -13574,6 +13927,9 @@
           }
         ],
         "acts": false
+      },
+      "inputs": {
+        "printer": "printer_name"
       }
     },
     {
@@ -15107,6 +15463,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "verdict"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       }
     },
     {
@@ -15364,6 +15730,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "verdict"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       }
     },
     {
@@ -18247,6 +18623,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "image": "image_path"
       }
@@ -18266,12 +18652,12 @@
           "layer": {
             "default": 0,
             "type": "integer",
-            "description": "The layer to resume FROM. Default 0 \u2192 auto-resolve from ``printer_status.job.current_layer``. Pass explicitly if the printer was power-cycled and current_layer is stale."
+            "description": "The layer to resume FROM. Default 0: the layer the printer itself reports it is on, while it holds the print PAUSED.  A layer given must be within one layer of that report, and the resume file starts at the printer's layer, never below it (said in ``layer_note``; ``resumed_from_layer`` is the layer the file starts at); anything else is refused before the printer is touched (``RESUME_STOP_DISAGREES``).  A printer still printing is refused (``PRINTER_BUSY``: pause it first, then ask again).  A printer that reports no layer is refused (``RESUME_STOP_NOT_KNOWN``), and so is one that no longer holds the print, since a power cut or a restart loses its height (``RESUME_HEIGHT_NOT_KNOWN``).  ``stopped_at`` says where Kiln read it."
           },
           "printer_name": {
             "default": "",
             "type": "string",
-            "description": "Which printer. Default empty \u2192 active printer."
+            "description": "Which printer.  May be left out only when one printer is set up; with several, a resume that names none is refused with their names (``PRINTER_NOT_NAMED``)."
           },
           "prime_extrusion_mm": {
             "default": 5.0,
@@ -18281,7 +18667,7 @@
           "material_type": {
             "default": "",
             "type": "string",
-            "description": "The plastic the print is made of; it sets the overlap layers in the resume file Kiln builds and, on Bambu, the plastic the resume file declares.  Leave it out and Kiln reads it from the print's own file, else the printer's loaded spool, else its own record of the print; when none of them says, the resume is refused before the printer is touched, asking for it. ``print_material`` says which was used."
+            "description": "The plastic the print is made of; on Bambu, the plastic the resume file declares.  Leave it out and Kiln reads it from the print's own file, else the printer's loaded spool, else its own record of the print; when none of them says, the resume is refused before the printer is touched, asking for it. ``print_material`` says which was used."
           },
           "use_ams": {
             "default": "auto",
@@ -18914,6 +19300,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "files": {
           "part_a_path": "one",
@@ -19003,6 +19399,16 @@
         "schema_version": 1,
         "kind": "verdict"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "files": {
           "part_paths": "many"
@@ -19091,6 +19497,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "verdict"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       }
     },
     {
@@ -19613,6 +20029,21 @@
             "default": "",
             "type": "string",
             "description": "Optional model lookup key for the factory-default fallback when the printer has no recorded state."
+          },
+          "filament_map": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only for a printer with more than one nozzle: the nozzle (1 for the first) each filament prints from, one number per filament in filament order, as the slice was told.  Given, only those nozzles are judged; omitted, every fitted nozzle is.  A number past what the printer takes is refused with ``VALIDATION_ERROR``."
           }
         },
         "required": [
@@ -20241,7 +20672,7 @@
               }
             ],
             "default": null,
-            "description": "Override the material-default overlap (layers re-printed below the failed layer for bonding). Unset uses Kiln's per-material lookup; the result says which value was used."
+            "description": "Leave it out.  The file starts at the failed layer; a call that asks for one starting lower is refused, because the part already stands that high and the nozzle would come down into it."
           },
           "output_dir": {
             "default": "",
@@ -20810,7 +21241,7 @@
               }
             ],
             "default": null,
-            "description": "The nozzle the slice is for.  Left out, it is the one a slice for this printer would use: the nozzle on record for it, else its stock size, else 0.4, and the reply says it was a default."
+            "description": "The nozzle the slice is for.  Left out, it is the nozzle on the person's own printer of this model: the one on record for it, else its own setting, else its stock size, else 0.4, and the reply says it was a default."
           }
         },
         "required": [
@@ -20828,6 +21259,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "read"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       }
     },
     {
@@ -21087,6 +21528,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "mesh": "model_path"
       }
@@ -21128,9 +21579,16 @@
             "description": "Optional pre-computed wear fraction. When omitted, falls back to ``assess_wear`` on the resolved nozzle state."
           },
           "recent_filament_class": {
-            "default": "standard",
-            "type": "string",
-            "description": "``\"abrasive\"`` or ``\"standard\"`` \u2014 abrasive filaments raise the prior on wear-attributability."
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "``\"abrasive\"`` or ``\"standard\"`` \u2014 abrasive filaments raise the prior on wear-attributability.  Left out, the nozzle's life is judged against the abrasive row (the cautious one) and the prior is the standard one."
           },
           "drift_kind": {
             "default": "unknown",
@@ -21468,6 +21926,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "action"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "files": {
@@ -21808,6 +22276,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "read"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "mesh": "input_path"
@@ -22610,12 +23088,12 @@
           "failed_layer": {
             "default": 0,
             "type": "integer",
-            "description": "The layer the print had reached when power was lost.  Used with ``gcode_path``."
+            "description": "The layer the print had reached when power was lost.  Used with ``gcode_path``.  The resume starts at this layer and Kiln cannot check it with a printer that lost its power: a print that got any further stands higher, and the nozzle would come down into it. ``layer_note`` says so; tell the person."
           },
           "material_type": {
             "default": "",
             "type": "string",
-            "description": "The plastic the print is made of, for the overlap the resume rewinds by.  Leave it out and Kiln reads it from the print's own file, else the printer's loaded spool, else its own record of the print; when none says, the resume is refused before the printer is reached, asking for it.  ``print_material`` says which was used."
+            "description": "The plastic the print is made of.  Leave it out and Kiln reads it from the print's own file, else the printer's loaded spool, else its own record of the print; when none says, the resume is refused before the printer is reached, asking for it.  ``print_material`` says which was used."
           }
         },
         "type": "object"
@@ -22694,6 +23172,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "files": {
@@ -22820,6 +23308,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "files": {
@@ -23266,6 +23764,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "mesh": "model_path",
         "outputs": {
@@ -23566,6 +24074,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "files": {
           "top": "inline",
@@ -23659,6 +24177,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "files": {
           "decoration": "inline"
@@ -23740,6 +24268,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "files": {
@@ -23849,6 +24387,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "files": {
           "front": "inline",
@@ -23923,6 +24471,11 @@
             "default": "",
             "type": "string",
             "description": "Font for the words: ``\"sans\"`` (default), ``\"mono\"``, ``\"fredoka\"``, ``\"zilla-slab\"``, ``\"oswald\"`` or ``\"saira-stencil\"``. An unknown font is refused naming the list."
+          },
+          "printer_id": {
+            "default": "",
+            "type": "string",
+            "description": "The printer that will print the frisbee.  Its recorded nozzle is read: brass carries a warning to swap it for this mouthed part, and a worn brass tip refuses it. Omitted, the printer Kiln picks when none is named (the only one it knows of, else the one it is working with or the default; several with none chosen, it asks which), named in the reply.  A nozzle Kiln has no record of is said as unknown, to check."
           }
         },
         "type": "object"
@@ -23936,6 +24489,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "files": {
@@ -24054,6 +24617,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "files": {
           "decoration": "inline",
@@ -24156,6 +24729,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "files": {
@@ -24284,6 +24867,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       }
     },
     {
@@ -24376,6 +24969,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       }
     },
     {
@@ -24468,6 +25071,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "files": {
@@ -24582,6 +25195,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "files": {
           "exterior": "inline",
@@ -24675,6 +25298,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "files": {
@@ -24789,6 +25422,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "files": {
           "back": "inline"
@@ -24901,6 +25544,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "files": {
           "top": "inline",
@@ -25004,6 +25657,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "files": {
           "decoration": "inline"
@@ -25102,6 +25765,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "image": "photo"
@@ -25330,6 +26003,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "verdict"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       }
     },
     {
@@ -25385,7 +26068,7 @@
               }
             ],
             "default": null,
-            "description": "The printer you'll print on; its model and nozzle are read from what Kiln holds for it.  Omit for the one printer Kiln knows of."
+            "description": "The printer you'll print on, by its name or model; its model and nozzle are read from what Kiln holds for it.  Omit it when the person has one printer.  With several and none named, the answer is ranked without a printer and its ``ask`` names them: put that question to the person."
           },
           "material": {
             "anyOf": [
@@ -25439,6 +26122,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "read"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "history": {
         "schema_version": 1,
@@ -25559,7 +26252,7 @@
               }
             ],
             "default": null,
-            "description": "The printer it printed on; its model and nozzle are read from what Kiln holds for it.  Omit for the one printer Kiln knows of."
+            "description": "The printer it printed on, by its name or model; its nozzle is read from what Kiln holds for it.  Omit it and the recipe is filed under the printer the version's own print ran on, else the person's only printer.  With neither, nothing is recorded: the reply's ``ask`` is the question for the person, and their answer goes here (\"unknown\" when nobody knows, which keeps it without one)."
           },
           "material": {
             "anyOf": [
@@ -25614,6 +26307,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "record"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "history": {
         "schema_version": 1,
@@ -27780,6 +28483,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "mesh": "source_path"
       }
@@ -28120,6 +28833,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "mesh": "input_path",
         "image": "mark_image_path"
@@ -28317,6 +29040,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "mesh": "input_path",
@@ -28567,6 +29300,16 @@
         "schema_version": 1,
         "kind": "made"
       },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
+      },
       "inputs": {
         "mesh": "input_path",
         "image": "image_path",
@@ -28662,6 +29405,16 @@
       "offline": {
         "schema_version": 1,
         "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       },
       "inputs": {
         "mesh": "model_path",
@@ -28997,7 +29750,13 @@
         "stays_here_when_source_reads": {
           "scad_code": "openscad",
           "scad_path": "openscad_file"
-        }
+        },
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ]
       },
       "decorate_surface": {
         "inputs": {
@@ -29009,7 +29768,8 @@
           {
             "kind": "printer_facts",
             "want": [
-              "every_loaded_spools"
+              "every_loaded_spools",
+              "nozzle"
             ],
             "colors_from": [
               "mark_color",
@@ -29044,7 +29804,13 @@
           "outputs": {
             "output_dir": "folder"
           }
-        }
+        },
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ]
       },
       "match_design_requirements": {},
       "recommend_design_material": {},
@@ -29072,7 +29838,13 @@
           "outputs": {
             "output_path": "file"
           }
-        }
+        },
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ]
       },
       "tax_estimate": {},
       "tax_jurisdiction_lookup": {},

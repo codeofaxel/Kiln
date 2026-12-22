@@ -5248,6 +5248,9 @@ class BambuAdapter(PrinterAdapter):
                 ams_mapping is None
                 and "use_ams" not in kwargs
             ):
+                # Left to here by _spool_for_the_start: a resume, an approved
+                # tool-slot start, a yes stored before spools were kept, a
+                # file Kiln has no copy of.
                 loaded_trays = self._peek_loaded_ams_trays()
                 if loaded_trays and all(tray["tray_id"] is None for tray in loaded_trays):
                     return PrintResult(
@@ -5692,15 +5695,22 @@ class BambuAdapter(PrinterAdapter):
             return (
                 self._gcode_state_time,
                 self._last_status.get("gcode_state"),
-                (
-                    self._field_seen_at.get("nozzle_target_temper", 0.0),
-                    self._last_status.get("nozzle_target_temper"),
-                ),
+                self._nozzle_setting_locked(),
                 (
                     self._field_seen_at.get("bed_target_temper", 0.0),
                     self._last_status.get("bed_target_temper"),
                 ),
             )
+
+    def _nozzle_setting_locked(self) -> tuple[float, Any]:
+        """``(when last carried, nozzle setting)``: with a tool rack the highest setting of any tool, else the report's own."""
+        top = self._last_status.get("nozzle_target_temper")
+        rack = _tool_on_the_head(self._last_status, running=False)
+        if rack is None:
+            return self._field_seen_at.get("nozzle_target_temper", 0.0), top
+        if rack.hottest is None:
+            return 0.0, None
+        return self._field_seen_at.get("rack_tools", 0.0), max(rack.hottest[1], _int_or_none(top) or 0)
 
     @staticmethod
     def _heater_cut_word(reading: tuple[float, Any], sent: float) -> str:
@@ -6085,6 +6095,28 @@ class BambuAdapter(PrinterAdapter):
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
+
+    def _spool_for_the_start(self, file_name: str, kwargs: dict[str, Any]) -> Any:
+        """The slot a start in one filament is sent from: the one the person
+        said yes to, else the one picked for the file."""
+        from kiln.print_signoff import starting_spool, starting_tool_slot_approval
+        from kiln.registry import stable_machine_fingerprint
+        from kiln.spool_pick import for_the_start
+
+        if (
+            not file_name.lower().endswith(".3mf") or starting_tool_slot_approval() is not None
+            or kwargs.get("resume_from_paused") or is_resume_mode_3mf(file_name)
+        ):
+            return None
+        try:
+            status = self._get_cached_status()
+        except Exception:  # noqa: BLE001 -- a printer that does not say what is loaded
+            logger.debug("loaded spools not read before the start", exc_info=True)
+            status = {}
+        reading = self._read_ams_status(status) if status.get("ams") else None
+        return for_the_start(
+            file_name, kwargs, reading, approved=starting_spool(), machine=stable_machine_fingerprint(self) or "",
+        )
 
     def _peek_loaded_ams_trays(self) -> list[dict[str, Any]] | None:
         """Return loaded AMS trays from cached MQTT status."""

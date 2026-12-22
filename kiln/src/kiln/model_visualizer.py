@@ -934,7 +934,7 @@ def _visualize_model(
     Render a 3D model from multiple camera angles.
 
     Args:
-        file_path: Path to an STL, 3MF, OBJ, or SCAD file.
+        file_path: Path to an STL, 3MF, OBJ, glTF (.glb / .gltf), PLY or SCAD file.
         output_dir: Directory for output PNGs. Defaults to a temp dir.
         width: Image width in pixels.
         height: Image height in pixels.
@@ -984,7 +984,9 @@ def _visualize_model(
         }
 
     ext = Path(file_path).suffix.lower()
-    supported = {".stl", ".obj", ".scad", ".3mf", *_PRINT_FILE_SUFFIXES}
+    from kiln.drawable_mesh import DRAWABLE_MESH_SUFFIXES, needs_copy
+
+    supported = DRAWABLE_MESH_SUFFIXES | {".scad", *_PRINT_FILE_SUFFIXES}
     if ext not in supported:
         return {
             "success": False,
@@ -1011,6 +1013,12 @@ def _visualize_model(
     # ------------------------------------------------------------------
     colored_mesh = None
     mark_highlighted = False
+    if needs_copy(file_path):
+        # A glTF or PLY: the stage reads it as it is; the colored renderer
+        # draws its stated colors, and OpenSCAD an STL copy of it.
+        from kiln.drawable_mesh import colored_mesh as _read_colors
+
+        colored_mesh = _read_colors(file_path)
     if ext in (".stl", ".obj"):
         # A part with a mark in its own color: the mark's faces are drawn in a darker
         # tone so its words can be read.
@@ -1097,6 +1105,7 @@ def _visualize_model(
     # We use it both to center the model in the wrapper and to set camera distance.
     render_color = color if color else "#AAAAAA"
 
+    copies = contextlib.ExitStack()
     if colored_mesh is not None:
         # The parsed triangles already say where the part is; no OpenSCAD
         # export is needed for a bbox, and no SCAD wrapper — the stage and
@@ -1105,15 +1114,28 @@ def _visualize_model(
         scad_path = file_path
         is_wrapper = False
     else:
+        # OpenSCAD imports STL, OBJ and 3MF only: a glTF or PLY goes in as
+        # an STL copy, held until the last view is drawn.
+        from kiln.drawable_mesh import stl_copy
+
+        try:
+            scad_source = copies.enter_context(stl_copy(file_path))
+        except Exception as exc:  # noqa: BLE001 -- an unreadable file is said, not raised
+            copies.close()
+            return {
+                "success": False,
+                "error": f"Kiln could not read {Path(file_path).name}: {_plain_words.sentence(exc)}",
+                "code": "UNREADABLE_MESH",
+            }
         # Pre-compute bbox from raw file for centering.
-        _raw_scad = _make_scad_wrapper(file_path, color=render_color)
+        _raw_scad = _make_scad_wrapper(scad_source, color=render_color)
         bbox = _get_bounding_box(_raw_scad)
-        if _raw_scad != file_path:
+        if _raw_scad != scad_source:
             with contextlib.suppress(OSError):
                 os.unlink(_raw_scad)
 
         # Create the centered wrapper using the bbox.
-        scad_path = _make_scad_wrapper(file_path, color=render_color, bbox=bbox)
+        scad_path = _make_scad_wrapper(scad_source, color=render_color, bbox=bbox)
         is_wrapper = scad_path != file_path
 
     # Aspect-ratio-adaptive angle selection: flat models tilt side views
@@ -1431,6 +1453,7 @@ def _visualize_model(
         if is_wrapper:
             with contextlib.suppress(OSError):
                 os.unlink(scad_path)
+        copies.close()
 
 
 def _shown_by_the_still_door(result: dict, file_path: str) -> dict[str, str]:

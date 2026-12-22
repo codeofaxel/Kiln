@@ -126,6 +126,105 @@ def test_a_real_heater_fault_on_the_tool_in_use_still_stops_the_print():
     assert flag is not None and flag.rule == "tool_drop"
 
 
+def _printing_beside_a_cooling_tool() -> dict[str, Any]:
+    """The tool on the head at its own 220 while the top-level figure is a parked tool's, 44 over its setting of 80."""
+    report = copy.deepcopy(PRINTING[-1][1])
+    report.update(stg_cur=0, layer_num=84, mc_percent=92, nozzle_temper=124.0, nozzle_target_temper=80.0)
+    report["device"]["extruder"]["state"] = 1
+    nozzle = report["device"]["nozzle"]
+    nozzle["src_id"] = nozzle["tar_id"] = 17
+    for tool in nozzle["info"]:
+        tool["id"] = 0 if tool["addr_id"] == 1 else tool["addr_id"] + 16
+        tool["temp"] = _packed(220, 220) if tool["id"] == 0 else _packed(124, 80)
+    return report
+
+
+def test_a_parked_tool_cooling_after_a_change_raises_no_warning_anywhere(monkeypatch):
+    from kiln import server
+    from kiln.print_health_monitor import HealthSeverity, PrintHealthMonitor
+
+    adapter = _adapter()
+    adapter.get_snapshot = lambda: None  # type: ignore[method-assign]
+    adapter._gcode_state_age_locked = lambda: 1.0  # type: ignore[method-assign]
+    adapter._get_cached_status = _printing_beside_a_cooling_tool  # type: ignore[method-assign]
+    monkeypatch.setattr(server, "_get_adapter", lambda *a, **k: adapter)
+
+    for detail in ("lite", "full"):
+        shown = server.printer_status(detail=detail)["printer"]
+        assert (shown["tool_temp_actual"], shown["tool_temp_target"], shown["active_tool"] if detail == "full" else 1) == (220, 220, 1)
+    said = str(server.monitor_print(include_snapshot=False))
+    assert "Nozzle: 220°C → 220°C target\n" in said
+    assert "deviation" not in said and "heating up" not in said and "124" not in said
+    judged = PrintHealthMonitor().judge_heaters("p3c", adapter.get_state())
+    assert judged and all(metric.severity is HealthSeverity.OK for metric in judged)
+
+
+def _stopped(report: dict[str, Any]) -> str:
+    """What an emergency stop says when *report* is the printer's next word after it."""
+    adapter = _adapter()
+    adapter._ensure_mqtt = lambda *a, **k: None  # type: ignore[method-assign]
+    adapter._confirm_window_s = 0.0
+
+    def answer(*_a: Any, **_k: Any) -> None:
+        said = {**copy.deepcopy(report), "command": "push_status", "gcode_state": "FAILED"}
+        adapter._on_message(None, None, SimpleNamespace(payload=json.dumps({"print": said})))  # type: ignore[arg-type]
+
+    adapter._publish_command = answer  # type: ignore[method-assign]
+    return adapter.emergency_stop().message
+
+
+class TestAnEmergencyStopReadsEveryTool:
+    def test_a_tool_still_heated_is_never_called_off(self):
+        report = copy.deepcopy(DATA["idle"]["loading"])
+        assert report["nozzle_target_temper"] == 0, "the top-level setting reads off"
+        assert "hotend 0 (not yet confirmed)" in _stopped(report)
+
+    def test_with_every_tool_off_it_is_confirmed(self):
+        report = copy.deepcopy(DATA["idle"]["loading"])
+        for tool in report["device"]["nozzle"]["info"]:
+            tool["temp"] = _packed(60, 0)
+        assert "hotend 0 (confirmed)" in _stopped(report)
+
+    def test_with_no_tool_reading_it_is_not_confirmed(self):
+        report = copy.deepcopy(DATA["idle"]["loading"])
+        for tool in report["device"]["nozzle"]["info"]:
+            tool.pop("temp")
+        assert "hotend 0 (not yet confirmed)" in _stopped(report)
+
+
+def _reports_of(state: PrinterState, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The monitor report and its command-line twin for *state*."""
+    from click.testing import CliRunner
+
+    from kiln import server
+    from kiln.cli import main as cli
+
+    adapter = _adapter()
+    adapter.get_state = lambda: state  # type: ignore[method-assign]
+    adapter.get_snapshot = lambda: None  # type: ignore[method-assign]
+    adapter._get_cached_status = lambda: {}  # type: ignore[method-assign]
+    monkeypatch.setattr(server, "_get_adapter", lambda *a, **k: adapter)
+    monkeypatch.setattr(cli, "_get_adapter_from_ctx", lambda *a, **k: adapter)
+    return [str(server.monitor_print(include_snapshot=False)), CliRunner().invoke(cli.cli, ["report", "--no-snapshot"]).output]
+
+
+def test_a_figure_that_may_not_be_the_tool_in_use_says_so_and_is_no_verdict(monkeypatch):
+    note = "The printer's report does not say which nozzle is in use, so this is its overall nozzle figure."
+    state = PrinterState(
+        connected=True, state=PrinterStatus.PRINTING, tool_temp_actual=124, tool_temp_target=80, tool_temp_note=note,
+    )
+    for said in _reports_of(state, monkeypatch):
+        assert f"Nozzle: 124°C → 80°C target ({note})" in said, said
+        assert "deviation" not in said, said
+
+
+def test_a_printer_with_one_nozzle_is_reported_as_before(monkeypatch):
+    state = PrinterState(connected=True, state=PrinterStatus.PRINTING, tool_temp_actual=264, tool_temp_target=220)
+    for said in _reports_of(state, monkeypatch):
+        assert "Nozzle: 264°C → 220°C target\n" in said, said
+        assert "Nozzle temperature deviation detected." in said, said
+
+
 class TestWithNothingPrinting:
     def test_the_tool_being_loaded_is_the_one_shown(self):
         """A tool on the head at 250 while the top-level figure reads 34 and off."""

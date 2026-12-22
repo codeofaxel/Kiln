@@ -214,3 +214,34 @@ def test_the_fleet_route_is_for_the_filament_named_and_says_what_the_version_was
     assert sent[-1]["material"] == "PLA" and recorded.REPLY_KEY not in same
     plain = route(file_path=job, material="PETG")
     assert sent[-1]["material"] == "PETG" and recorded.REPLY_KEY not in plain
+
+
+def test_a_pipeline_hands_the_slicer_the_kept_versions_filament(tmp_path, monkeypatch):
+    """The step every print pipeline slices through, up to the slicer's door."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("KILN_HOME", str(tmp_path / "kiln-home"))
+    from kiln import pipelines
+
+    _keep("v1", "petg")
+    handed: list[Any] = []
+
+    def slicer_door(_path: str, **kwargs: Any) -> Any:
+        handed.append(kwargs.get("material"))
+        return SimpleNamespace(message="sliced", output_path="part.gcode", slicer="stand-in"), None, {"placement": None}
+
+    monkeypatch.setattr("kiln.plugins.slicer_tools._placed_slice", slicer_door)
+    stl = _cube(tmp_path / "part.stl", off=(100.0, 100.0, 0.0))
+
+    def slice_step(**kwargs: Any) -> Any:
+        step, _gcode = pipelines._slice_step(
+            model_path=stl, step_start=0.0, effective_pid="ender3", printer_name=None, placement=None, profile=None,
+            adapter=None, **kwargs)
+        assert step.success is True, step.message
+        return step
+
+    kept = slice_step(identity={"version_id": "v1"}, material=None)
+    assert handed == ["petg"]
+    assert kept.data[recorded.REPLY_KEY]["source"] == "version_record"
+    slice_step(identity={"version_id": "v1"}, material="ABS")
+    slice_step(identity=None, material=None)
+    assert handed == ["petg", "ABS", None]

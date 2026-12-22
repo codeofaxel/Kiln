@@ -118,11 +118,11 @@ class TestSaveDesignVersion:
         monkeypatch.setattr("kiln.plugins.version_tools._DESIGNS_ROOT", str(tmp_path))
         mcp = _make_mcp_with_tools()
         mcp["save_design_version"](
-            design_id="test-coaster",
+            design_id="twice-saved-coaster",
             scad_source="cube([80, 80, 3]);",
         )
         result = mcp["save_design_version"](
-            design_id="test-coaster",
+            design_id="twice-saved-coaster",
             scad_source="cube([90, 90, 3]);",
             notes="bigger coaster",
         )

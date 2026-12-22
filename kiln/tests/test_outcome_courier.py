@@ -254,6 +254,20 @@ def test_a_row_naming_only_its_version_is_judged_by_its_design(db, vault):
     assert outcome_courier._kept_here(rows) == set()
 
 
+def test_a_version_only_the_library_has_is_judged_by_its_design(db, vault, monkeypatch):
+    """The history never took this version in; the library names its design,
+    and the design is locked."""
+    from kiln import held_versions
+
+    monkeypatch.setattr(held_versions, "design_of", {"v-library": "secret-design"}.get)
+    vault.locked = {"secret-design"}
+    db.open_pending_outcome(job_id="j", printer_name="Shop A1", identity={"version_id": "v-library"})
+    db.save_print_outcome({"job_id": "j", "printer_name": "Shop A1", "outcome": "success",
+                           "determined_by": "observed"})
+    rows = db.outcomes_owed_to_account()
+    assert outcome_courier._kept_here(rows) == {rows[0]["id"]}
+
+
 def test_records_that_cannot_be_read_hold_everything_back(db, vault):
     vault.broken = True
     _print(db)

@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln.drawable_mesh import DRAWABLE_MESH_SUFFIXES
 from kiln.mcp_compat import (
     capture_request_context,
     client_capabilities,
@@ -247,7 +248,7 @@ _tokens: dict[str, str] = {}
 _TOKENS_MAX = 512
 _lock = threading.Lock()
 
-_MESH_SUFFIXES = frozenset({".stl", ".3mf", ".obj"})
+_MESH_SUFFIXES = DRAWABLE_MESH_SUFFIXES
 
 #: The encoder's budget for a payload that rides a conversation.  A mesh
 #: past this gets the "too big" card plus the still image instead.
@@ -1623,6 +1624,14 @@ def _stills_in_place_of_a_door(sc: dict, mesh: str, signed_out: str | None) -> N
         logger.debug("still pictures in place of a door not made", exc_info=True)
 
 
+#: What the panel shows for a result that names no mesh it can draw: one
+#: line, never a stage (the ``stage`` block the panel reads).
+NOTHING_TO_DRAW_STAGE: dict[str, str] = {
+    "panel": "compact",
+    "line": "Nothing to turn over here: this step made no file the 3D view can draw",
+}
+
+
 #: The in-chat sign-in, for an agent reading a ``shown`` block whose door is
 #: ``none`` for want of a sign-in: ``kiln_signin`` returns the link, and
 #: ``kiln_signin_poll`` finishes it.  Named here so the agent can offer a
@@ -1775,9 +1784,14 @@ def _install_result_hook(mcp: Any) -> bool:
                             "this result names no mesh the stage can show (a "
                             "file the stage cannot draw, such as an archive or a "
                             "STEP the slicer took as-is, or a file that is gone), "
-                            "so the panel the host opens has nothing to draw"
+                            "so the panel asks the host to close it"
                         ),
                     }
+                    # The panel's own word for a result with nothing to
+                    # draw: it asks the host to close it, and a host that
+                    # keeps it shows this one line rather than an empty
+                    # stage behind an Open button.
+                    sc.setdefault("stage", dict(NOTHING_TO_DRAW_STAGE))
                     set_result_structured_content(inner, sc)
                     _mirror_into_text(inner, sc)
                 return

@@ -11,6 +11,7 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln import print_signoff
+from kiln.ams_routing import MATERIAL_NOT_LOADED_CODE
 from kiln.bed_leveling import LEVELING_DUE_CODE
 from kiln.cli_command import kiln_command
 from kiln.emergency_start import LATCHED_CODE
@@ -32,6 +33,7 @@ from kiln.queue import JobStatus, PrintQueue
 from kiln.quoted_text import fence
 from kiln.registry import PrinterNotFoundError, PrinterRegistry
 from kiln.several_filaments import APPROVAL_CODE, ASK_CODE, ATTENDED_CODE, PRINTER_HOLD_CODE, SHORT_CODE, SLOT_CODE
+from kiln.spool_pick import CHANGED_CODE
 
 logger = logging.getLogger(__name__)
 
@@ -129,11 +131,13 @@ _START_RULE_CODES = frozenset({
     # A print in several colors: nobody there for the first one, or a slot
     # that is not ready, not told apart, or too low for its color.
     ATTENDED_CODE, ASK_CODE, SLOT_CODE, SHORT_CODE, PRINTER_HOLD_CODE,
+    # Every loaded spool is another plastic than the file's.
+    MATERIAL_NOT_LOADED_CODE,
 })
 #: Refusals from the start step that only a person's yes at the moment of the
 #: start can answer: a job held for one ends, once, with the start step's
 #: sentence, and the printer goes on to the next job.
-PERSON_NOW_CODES = frozenset({APPROVAL_CODE})
+PERSON_NOW_CODES = frozenset({APPROVAL_CODE, CHANGED_CODE})
 #: Every refusal from the start step after which a print nobody is watching
 #: waits for its printer instead of failing: the queue's, and the folder
 #: watcher's.
@@ -348,11 +352,18 @@ def _miss_words(answer: Any) -> str:
     return str(text or answer.get("message") or "Kiln's servers gave no answer about where these copies should go.").strip()
 
 
+def _held_printer(job: Any, printers: list[str]) -> str | None:
+    """The printer a job aimed at one is held off, by the name in *printers*
+    (the name its owner chose); ``None`` for a job any printer may take."""
+    aimed = getattr(job, "printer_name", None)
+    return (printers[0] if printers else aimed) if aimed else None
+
+
 def repair_wait_sentence(job: Any, printers: list[str]) -> str:
     """What a job held off printers marked needs repair says: which ones, and
     what lets it go."""
     name = _job_label(job)
-    pinned = getattr(job, "printer_name", None)
+    pinned = _held_printer(job, printers)
     if pinned:
         return (
             f"{_cap(name)} {_verb(name, 'is', 'are')} for {pinned}, which is marked needs repair, so "
@@ -373,7 +384,7 @@ def plastic_wait_sentence(job: Any, printers: list[str], wanted: str | None, loa
     name = _job_label(job)
     was = _verb(name, "it was", "they were")
     sliced = f"sliced for {wanted}" if wanted else "sliced for another plastic"
-    pinned = getattr(job, "printer_name", None)
+    pinned = _held_printer(job, printers)
     if pinned:
         has = loaded_words(loaded.get(pinned) or [])
         on = f"{pinned}, which has {has} loaded, as Kiln last heard" if has else pinned
@@ -440,8 +451,13 @@ class QueueOn:
 def describe_wait(
     job: Any, queue: Any, *, running: dict[str, str] | None = None, idle: frozenset[str] | None = None,
     retry_at: float | None = None, registered: frozenset[str] | None = None,
+    aimed_at: str | None = None, aliases: frozenset[str] = frozenset(),
 ) -> dict[str, Any] | None:
-    """Why a QUEUED job has not started yet."""
+    """Why a QUEUED job has not started yet.
+
+    *aimed_at* is the name the job's printer goes by in *running*, *idle* and
+    *registered*, and *aliases* every name of that machine, when the job may
+    name it another way."""
     from kiln.queue import JobStatus
 
     written = (job.metadata or {}).get("waiting")
@@ -451,7 +467,7 @@ def describe_wait(
             return {**written, "ahead": 0}
         return None
     try:
-        line = [j.id for j in queue.queued_for(job.printer_name)]
+        line = [j.id for j in queue.queued_for(job.printer_name, aliases=aliases)]
         ahead = line.index(job.id) if job.id in line else 0
     except Exception:  # noqa: BLE001
         ahead = 0
@@ -464,7 +480,7 @@ def describe_wait(
         return {"kind": "retry", "ahead": ahead,
                 "sentence": f"{_cap(name)} did not start on the last try; Kiln tries {_verb(name, 'it', 'them')} "
                             f"again at {when}."}
-    target = job.printer_name
+    target = aimed_at or job.printer_name
     if target and registered is not None and target not in registered:
         return {"kind": "no_printer", "ahead": ahead, "printers": [target],
                 "sentence": f"{_cap(name)} {_verb(name, 'is', 'are')} for {target}, which is not set up in Kiln. "
@@ -538,6 +554,8 @@ class JobScheduler:
         self._job_plastics: dict[str, str | None] = {}
         self._job_nozzles: dict[str, float | None] = {}
         self._rule_held: dict[tuple[str, str], tuple[float, str, str]] = {}
+        #: Jobs said to be waiting for a spool of their plastic, per printer.
+        self._no_plastic_announced: set[tuple[str, str]] = set()
         #: A job the printer itself turned away for its plastic, with the
         #: plastic on record then: held off that printer until the record moves.
         self._plastic_held: dict[tuple[str, str], tuple[str, ...]] = {}
@@ -1041,6 +1059,16 @@ class JobScheduler:
                 return
         except Exception:  # noqa: BLE001
             pass
+        if code == CHANGED_CODE:
+            # The slot the person said yes to holds something else: the run ends here, saying so.
+            part = fence(job.file_name)
+            self._fail_permanently(job.id, (
+                f"The copies of {part} did not start on {printer_name}: the spool approved for them is no "
+                "longer in its slot, or is not the plastic the plate is sliced for. Nothing was sent to the printer. "
+                "To print them, ask Kiln to print the copies "
+                f"of {part} on {printer_name} again: it names the spool loaded now, and asks."
+            ), [])
+            return
         if code in PERSON_NOW_CODES:
             # Waiting never starts it: the run ends here, said about the person's part.
             part = fence(job.file_name)
@@ -1179,7 +1207,8 @@ class JobScheduler:
                 "decision": decision, "to": target if decision == "move" else None,
                 "why": str(verdict.get("summary") or ""), "reasons": [str(w) for w in (verdict.get("why") or [])],
             }})
-            if decision == "move" and isinstance(target, str) and target and target != job.printer_name:
+            elsewhere = isinstance(target, str) and target and self._machine_name(target) != self._machine_name(job.printer_name)
+            if decision == "move" and elsewhere:
                 refusal = self._move_refusal(job, target)
                 if refusal:
                     self._retry_here(job, copies, tries, because=f"Kiln would have moved these copies to {target}, but {refusal}")
@@ -1282,7 +1311,9 @@ class JobScheduler:
     def _settle_one(self, job: Any, failed: list[dict[str, str]]) -> None:
         name = _file_label(job.file_name)
         was = getattr(job.status, "value", "")
-        printer_name = job.printer_name or (job.metadata or {}).get("dispatched_to") or self._where_it_ran(job)
+        printer_name = self._machine_name(
+            job.printer_name or (job.metadata or {}).get("dispatched_to") or self._where_it_ran(job)
+        )
         if not printer_name:
             if was == "starting":
                 # No printer named, none recorded, no part anywhere: nothing took it
@@ -1437,11 +1468,30 @@ class JobScheduler:
     # Waiting: the plate, and the turn (see the module comment above)
     # ------------------------------------------------------------------
 
+    def _machine_name(self, name: str | None) -> str | None:
+        """The one name *name*'s machine is offered under
+        (:meth:`~kiln.registry.PrinterRegistry.machine_name`).  A job, a
+        running print or a wait may hold another name of the same machine;
+        names are compared through this."""
+        if not name:
+            return name
+        try:
+            return self._registry.machine_name(name)
+        except Exception:  # noqa: BLE001 -- the name as given
+            return name
+
+    def _aliases(self, name: str | None) -> frozenset[str]:
+        """Every registered name of *name*'s machine."""
+        try:
+            return frozenset(self._registry.aliases_of(name)) if name else frozenset()
+        except Exception:  # noqa: BLE001 -- the name as given
+            return frozenset()
+
     def _startable_job(
         self, printer_name: str, waits: dict[str, dict[str, Any]], plate_blocks: dict[str, dict[str, Any]],
     ) -> Any | None:
         """The first queued job *printer_name* may start as its plate stands, or ``None``."""
-        candidates = self._queue.queued_for(printer_name)
+        candidates = self._queue.queued_for(printer_name, aliases=self._aliases(printer_name))
         if not candidates:
             return None
         if self._marked_needs_repair(printer_name):
@@ -1656,11 +1706,11 @@ class JobScheduler:
         self._queue.requeue(job.id)
         idle = set(idle_printers)
         try:
-            registered = list(self._registry.list_names())
+            registered = list(self._registry.list_machines())
         except Exception:  # noqa: BLE001
             registered = []
         with self._lock:
-            running = set(self._active_jobs.values())
+            running = {self._machine_name(name) for name in self._active_jobs.values()}
         busy = frozenset(n for n in registered if n not in idle and n != printer_name) | (running - {printer_name})
         sentence = turn_wait_sentence(job.file_name, printer_name, sorted(busy), label=_job_label(job))
         plan = turn_plan_line()
@@ -1682,12 +1732,26 @@ class JobScheduler:
             )
         logger.info("Job %s waits its turn for %s (%s)", job.id, ", ".join(sorted(busy)) or "another printer", code)
 
+    def _announce_no_plastic(self, job: Any, printer_name: str, code: str, sentence: str) -> None:
+        """Say once that *job* waits for a spool of its plastic on *printer_name*."""
+        if code != MATERIAL_NOT_LOADED_CODE or (job.id, printer_name) in self._no_plastic_announced:
+            return
+        self._no_plastic_announced.add((job.id, printer_name))
+        self._event_bus.publish(
+            EventType.JOB_WAITING,
+            {
+                "job_id": job.id, "file_name": job.file_name, "printer_name": printer_name,
+                "kind": WAIT_START_RULE, "message": f"{sentence} The job waits, and starts by itself once it can.",
+            },
+            source="scheduler",
+        )
+
     def _turn_over(self, idle_printers: list[str]) -> bool:
         """Whether the turn wait has ended."""
         wait = self._turn_wait
         if wait is None:
             return True
-        over = any(name in idle_printers for name in wait.busy)
+        over = any(self._machine_name(name) in idle_printers for name in wait.busy)
         if not over and wait.busy:
             try:
                 over = not (wait.busy & set(self._registry.list_names()))
@@ -1726,27 +1790,29 @@ class JobScheduler:
                 source="scheduler",
             )
         turn = self._turn_wait
+        turn_busy = {self._machine_name(name) for name in turn.busy} if turn is not None else set()
         switching: list[Any] = []
         plan = ""  # asked once, and only when a job waits for another printer
         for job in queued:
+            aimed = self._machine_name(job.printer_name)
             wait = waits.get(job.id)
             if wait is None and queue_on is not None and job.printer_name and job.printer_name not in queue_on.names:
                 plan = plan or turn_plan_line()
                 wait = {
-                    "kind": WAIT_SWITCH, "code": QUEUE_ON_ONE_PRINTER_CODE, "printers": [job.printer_name],
+                    "kind": WAIT_SWITCH, "code": QUEUE_ON_ONE_PRINTER_CODE, "printers": [aimed],
                     "on": queue_on.label, "upgrade": plan,
                     "sentence": switch_wait_sentence(
-                        job.file_name, job.printer_name, queue_on.label, label=_job_label(job),
+                        job.file_name, aimed, queue_on.label, label=_job_label(job),
                     ),
                 }
                 switching.append(job)
             elif turn is not None and (job.id in turn_ready or (
-                wait is None and (job.printer_name is None or job.printer_name not in turn.busy)
+                wait is None and (aimed is None or aimed not in turn_busy)
             )):
                 wait = {
                     **turn.note,
                     "sentence": turn_wait_sentence(
-                        job.file_name, job.printer_name, sorted(turn.busy), label=_job_label(job),
+                        job.file_name, aimed, sorted(turn.busy), label=_job_label(job),
                     ),
                 }
             self._queue.note_waiting(job.id, self._written_wait(job, wait, plate_blocks))
@@ -1754,16 +1820,18 @@ class JobScheduler:
             del self._plate_answers[key]
         for key in [k for k in self._plastic_held if k[0] not in queued_ids]:
             del self._plastic_held[key]
+        self._no_plastic_announced = {k for k in self._no_plastic_announced if k[0] in queued_ids}
         for job_id in [k for k in self._job_plastics if k not in queued_ids]:
             del self._job_plastics[job_id]
         fresh = [job for job in switching if job.id not in self._switch_announced]
         if fresh and queue_on is not None:
             first = fresh[0]
-            sentence = switch_wait_sentence(first.file_name, first.printer_name, queue_on.label, label=_job_label(first))
+            aimed = self._machine_name(first.printer_name)
+            sentence = switch_wait_sentence(first.file_name, aimed, queue_on.label, label=_job_label(first))
             self._event_bus.publish(
                 EventType.JOB_WAITING,
                 {
-                    "job_id": first.id, "file_name": first.file_name, "printer_name": first.printer_name,
+                    "job_id": first.id, "file_name": first.file_name, "printer_name": aimed,
                     "kind": WAIT_SWITCH, "waiting_jobs": [job.id for job in fresh],
                     "message": f"{sentence} {plan or turn_plan_line()}",
                 },
@@ -1805,7 +1873,7 @@ class JobScheduler:
         except Exception:  # noqa: BLE001
             return None
         with self._lock:
-            running = {printer: jid for jid, printer in self._active_jobs.items()}
+            running = {self._machine_name(printer): jid for jid, printer in self._active_jobs.items()}
         try:
             registered: frozenset[str] | None = frozenset(self._registry.list_names())
         except Exception:  # noqa: BLE001
@@ -1813,6 +1881,7 @@ class JobScheduler:
         return describe_wait(
             job, self._queue, running=running, idle=self._last_idle,
             retry_at=self._retry_not_before.get(job_id), registered=registered,
+            aimed_at=self._machine_name(job.printer_name), aliases=self._aliases(job.printer_name),
         )
 
     def tick(self) -> dict[str, Any]:
@@ -1988,7 +2057,7 @@ class JobScheduler:
 
         # Filter out printers that already have active jobs
         with self._lock:
-            busy_printers = set(self._active_jobs.values())
+            busy_printers = {self._machine_name(name) for name in self._active_jobs.values()}
         available = [p for p in idle_printers if p not in busy_printers]
         if has_pending:
             self._last_idle = frozenset(idle_printers)
@@ -2118,6 +2187,7 @@ class JobScheduler:
                         time.monotonic(), str(result.code), str(result.message or ""),
                     )
                     self._hold_by_rule(next_job, printer_name, str(result.code), str(result.message or ""), waits)
+                    self._announce_no_plastic(next_job, printer_name, str(result.code), str(result.message or ""))
                     continue
                 if getattr(result, "code", "") in _TURN_CODES:
                     # Another printer's turn
@@ -2135,6 +2205,8 @@ class JobScheduler:
                     with self._lock:
                         self._active_jobs[next_job.id] = printer_name
                     self._watch[next_job.id] = JobWatch(printer_name, last_contact=self._clock())
+                    if verdict.spool:
+                        self._queue.update_metadata(next_job.id, {"spool": verdict.spool})
                     self._event_bus.publish(
                         EventType.JOB_STARTED,
                         {

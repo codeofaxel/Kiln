@@ -530,6 +530,8 @@ _SCOPED_STORE_MODULES = {
     "kiln.model_cache",
     "kiln.design_cache",
     "kiln.design_recipe",
+    # Every place a saved design is kept, read together.
+    "kiln.held_versions",
 }
 
 

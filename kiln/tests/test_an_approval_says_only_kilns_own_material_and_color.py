@@ -244,3 +244,16 @@ def test_the_words_for_a_printer_model(raw, shown):
     from kiln.print_consent import facts_printer_model
 
     assert facts_printer_model(raw) == shown
+
+
+@pytest.mark.parametrize("case", sorted(HOSTILE))
+def test_a_queued_job_waiting_for_a_spool_never_repeats_the_printers_words(case):
+    from kiln.ams_routing import Filament, loaded_trays, no_plastic_said
+
+    value, marks = HOSTILE[case]
+    status = _Changer(ORANGE).get_ams_status()
+    status["units"][0]["trays"][0]["tray_type"] = value
+    said = no_plastic_said(Filament(hex6=None, material="PLA"), loaded_trays(status))
+    assert not _leaks(said, marks), said
+    # That one is read as plain PLA, so there is nothing to wait for.
+    assert ("This print needs PLA" in said) is (case != "right_to_left"), said

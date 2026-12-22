@@ -1877,6 +1877,15 @@ class _DidYouMeanGroup(click.Group):
         _ensure_utf8_streams()
         return super().main(*args, **kwargs)
 
+    def invoke(self, ctx: click.Context) -> Any:
+        """Run a command, keeping which file each model it wrote was made from
+        (:mod:`kiln.made_from`): every terminal command passes here."""
+        from kiln import made_from
+
+        typed = [*getattr(ctx, "_protected_args", ()), *ctx.args]
+        with made_from.command(typed[0] if typed else "", [part for word in typed for part in (word, word.partition("=")[2])]):
+            return super().invoke(ctx)
+
     def format_help_text(
         self, ctx: click.Context, formatter: click.HelpFormatter
     ) -> None:
@@ -3311,7 +3320,8 @@ def report(
             comment = _generate_print_comment_cli(
                 state_str,
                 completion=completion,
-                tool_actual=tool_actual,
+                # A figure that may be another tool's is no verdict on the one printing.
+                tool_actual=None if sd.get("tool_temp_note") else tool_actual,
                 tool_target=tool_target,
                 bed_actual=bed_actual,
                 bed_target=bed_target,
@@ -3360,6 +3370,8 @@ def report(
                     if tool_actual is not None and tool_target is not None
                     else (sd.get("tool_temp_note") or "N/A")
                 )
+                if tool_actual is not None and tool_target is not None and sd.get("tool_temp_note"):
+                    nozzle_str = f"{nozzle_str} ({sd['tool_temp_note']})"
                 bed_str = (
                     f"{bed_actual:.0f}\u00b0C \u2192 {bed_target:.0f}\u00b0C target"
                     if bed_actual is not None and bed_target is not None
@@ -4145,6 +4157,8 @@ def print_cmd(
             started = _with_window(result.to_dict(), window)
             monitor = _unwatched_start(ctx, result)
             click.echo(format_action("start", {**started, "monitor": monitor} if monitor else started, json_mode=json_mode))
+            if not json_mode and (spool := getattr(result, "spool_said", None)):
+                click.echo(spool)
             if monitor and not json_mode:
                 click.echo(monitor["note"])
             if getattr(result, "success", False):
@@ -6129,6 +6143,8 @@ def slice(
             )
         else:
             click.echo(format_action("start", print_result.to_dict(), json_mode=False))
+            if spool := getattr(print_result, "spool_said", None):
+                click.echo(spool)
             if monitor:
                 click.echo(monitor["note"])
         if getattr(print_result, "success", False):
@@ -8392,10 +8408,13 @@ def ingest_watch_cmd(
                         "printer": printer_name,
                         "file": str(local_path),
                         "remote_file": remote_name,
+                        **({"spool": start_verdict.spool} if start_verdict.spool else {}),
                     }
                 )
                 if not json_mode:
                     click.echo(f"Dispatched: {local_path.name} -> {printer_name}")
+                    if start_verdict.spool:
+                        click.echo(start_verdict.spool)
             except Exception as exc:
                 queue_items.popleft()
                 held_by_rule.pop(printer_name, None)
@@ -12007,7 +12026,7 @@ def generate_and_print_cmd(
         # --- Step 5: Optionally start print ---
         window = monitor = None
         if auto_print:
-            remote = upload_result.remote_name or os.path.basename(slice_result.output_path)
+            remote = upload_result.file_name or os.path.basename(slice_result.output_path)
             # The object did not exist when the command was typed, so the
             # flag could not have been consent to it.  The generated model
             # is on disk now: the person is shown it and asked, like any
@@ -12037,7 +12056,7 @@ def generate_and_print_cmd(
             grant(
                 "kiln generate-and-print", remote, ctx.obj.get("printer"),
                 source=cleared.source, door=cleared.door, scope=cleared.scope,
-                window_id=cleared.window_id, identity=cleared.identity,
+                window_id=cleared.window_id, identity=cleared.identity, spool=cleared.spool,
             )
             _local = slice_result.output_path
             from kiln.printer_added import terminal_asks
@@ -12047,15 +12066,22 @@ def generate_and_print_cmd(
                     remote,
                     **({"local_file_path": os.path.abspath(_local)} if str(_local).lower().endswith(".3mf") and os.path.isfile(_local) else {}),
                 )
+            if not started.success:
+                click.echo(format_error(
+                    str(started.message or ""), code=str(getattr(started, "code", "") or "PRINT_NOT_STARTED"),
+                    json_mode=json_mode,
+                ))
+                sys.exit(1)
             monitor = _unwatched_start(ctx, started)
             if not json_mode:
                 click.echo(f"Printing started: {remote}")
+                if spool := getattr(started, "spool_said", None):
+                    click.echo(spool)
                 if monitor:
                     click.echo(monitor["note"])
-            if getattr(started, "success", False):
-                from kiln.cli.printer_added_terminal import say_before_print
+            from kiln.cli.printer_added_terminal import say_before_print
 
-                say_before_print(adapter, ask=not json_mode)
+            say_before_print(adapter, ask=not json_mode)
 
         if json_mode:
             import json as _json
@@ -12078,6 +12104,7 @@ def generate_and_print_cmd(
                             "upload": upload_result.to_dict(),
                             "printing": auto_print,
                             **({"standing_window": window} if auto_print and window else {}),
+                            **({"spool": started.spool_said} if auto_print and started.spool_said else {}),
                             **({"monitor": monitor} if monitor else {}),
                         },
                     },
@@ -12086,7 +12113,7 @@ def generate_and_print_cmd(
             )
         elif not auto_print:
             click.echo(
-                f"Ready to print. Start with: kiln print {upload_result.remote_name or os.path.basename(slice_result.output_path)}"
+                f"Ready to print. Start with: kiln print {upload_result.file_name or os.path.basename(slice_result.output_path)}"
             )
 
     except GenerationAuthError as exc:
@@ -14667,27 +14694,42 @@ def versions_save(design_id: str, file_path: str, notes: str, design_prompt: str
 def versions_list(design_id: str, limit: int, json_mode: bool) -> None:
     """List all versions of a design."""
     try:
-        from kiln.design_versions import DesignVersionStore
+        from kiln.held_versions import versions_of
 
-        store = DesignVersionStore()
-        try:
-            versions = store.list_versions(design_id, limit=limit)
-            if json_mode:
-                click.echo(format_response("success", data=[v.to_dict() for v in versions], json_mode=True))
-            else:
-                if not versions:
-                    click.echo(f"No versions found for '{design_id}'.")
-                    return
-                click.echo(f"Versions of '{design_id}' ({len(versions)} total):")
-                for v in versions:
-                    ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(v.created_at))
-                    notes = f" — {v.notes}" if v.notes else ""
-                    click.echo(f"  v{v.version_number}  {v.version_id[:8]}  {ts}{notes}")
-        finally:
-            store.close()
+        versions = versions_of(design_id)[: max(limit, 1)]
+        if json_mode:
+            click.echo(format_response("success", data=[_version_row(v) for v in versions], json_mode=True))
+            return
+        if not versions:
+            click.echo(f"No versions found for '{design_id}'.")
+            return
+        click.echo(f"Versions of '{design_id}' ({len(versions)} total):")
+        for v in versions:
+            ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(v.created_at))
+            notes = f" — {v.recipe['notes']}" if v.recipe.get("notes") else ""
+            click.echo(f"  v{v.number}  {v.version_id[:8]:8}  {ts}{notes}")
     except Exception as exc:
         click.echo(format_error(str(exc), json_mode=json_mode))
         sys.exit(1)
+
+
+def _version_row(held: Any) -> dict[str, Any]:
+    """One version as ``versions list --json`` prints it."""
+    recipe = held.recipe
+    return {
+        "version_id": held.version_id, "design_id": held.design_id, "version_number": held.number,
+        "scad_source": held.source, "prompt": recipe.get("prompt") or "", "notes": recipe.get("notes") or "",
+        "parameters": recipe.get("parameters") or {}, "created_at": held.created_at,
+    }
+
+
+def _held_or_refuse(ref: str) -> Any:
+    from kiln.held_versions import by_ref
+
+    held = by_ref(ref)
+    if held is None:
+        raise ValueError(f"No version '{ref}' on this computer. `kiln versions list DESIGN` shows a design's versions.")
+    return held
 
 
 @versions_group.command("diff")
@@ -14695,22 +14737,19 @@ def versions_list(design_id: str, limit: int, json_mode: bool) -> None:
 @click.argument("version_b")
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def versions_diff(version_a: str, version_b: str, json_mode: bool) -> None:
-    """Show diff between two design versions."""
+    """Show diff between two design versions, each by its id or as DESIGN:NUMBER."""
     try:
-        from kiln.design_versions import DesignVersionStore
+        import difflib
 
-        store = DesignVersionStore()
-        try:
-            diff = store.diff_versions(version_a, version_b)
-            if json_mode:
-                click.echo(format_response("success", data={"diff": diff}, json_mode=True))
-            else:
-                if diff:
-                    click.echo(diff)
-                else:
-                    click.echo("No differences between versions.")
-        finally:
-            store.close()
+        a, b = _held_or_refuse(version_a), _held_or_refuse(version_b)
+        diff = "".join(difflib.unified_diff(
+            (a.source or "").splitlines(keepends=True), (b.source or "").splitlines(keepends=True),
+            fromfile=f"{a.design_id} v{a.number}", tofile=f"{b.design_id} v{b.number}",
+        ))
+        if json_mode:
+            click.echo(format_response("success", data={"diff": diff}, json_mode=True))
+        else:
+            click.echo(diff or "No differences between versions.")
     except Exception as exc:
         click.echo(format_error(str(exc), json_mode=json_mode))
         sys.exit(1)
@@ -14725,9 +14764,19 @@ def versions_rollback(design_id: str, version_id: str, json_mode: bool) -> None:
     try:
         from kiln.design_versions import DesignVersionStore
 
+        held = _held_or_refuse(version_id)
+        if held.design_id != design_id:
+            raise ValueError(f"Version '{version_id}' is one of '{held.design_id}', not '{design_id}'.")
         store = DesignVersionStore()
         try:
-            new_version = store.rollback(design_id, version_id)
+            new_version = (
+                store.rollback(design_id, held.version_id)
+                if held.version_id and store.get_version(held.version_id) is not None
+                # Kept in the design library alone: its source becomes the new version.
+                else store.save_without_recipe(
+                    design_id, held.source, notes=f"Rollback to version {held.number}", prompt=held.recipe.get("prompt") or "",
+                )
+            )
             if json_mode:
                 click.echo(format_response("success", data=new_version.to_dict(), json_mode=True))
             else:
@@ -15114,7 +15163,7 @@ def health(ctx: click.Context, json_mode: bool) -> None:
 @click.option("--open/--no-open", default=True, help="Open preview image after rendering.")
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def preview(file_path: str, open: bool, json_mode: bool) -> None:
-    """Render a visual preview of a 3D model (STL/3MF)."""
+    """Render a visual preview of a 3D model (STL, 3MF, OBJ, glTF or PLY)."""
     try:
         from kiln.model_visualizer import visualize_model as _visualize
 
