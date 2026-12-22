@@ -2,7 +2,7 @@
 
 Pinned here:
 
-* a file shown again long after the panel above is drawn again, not answered
+* a part named again long after the panel above is drawn again, not answered
   with a one-line "already above" card;
 * a repeat never tells an agent the print gate needs no second look, and
   says what to do when the person cannot see the panel above;
@@ -18,6 +18,7 @@ from tests.test_an_existing_file_on_the_stage import (  # noqa: F401 -- _isolate
     _UI,
     _door,
     _isolated,
+    _named_again,
     _panel_fetches,
     _served,
     _show,
@@ -38,35 +39,35 @@ def _show_with_link(file_path: str) -> dict:
 
 
 class TestAboveMeansOnScreen:
-    def test_a_show_long_after_the_panel_above_is_drawn_again(self, tmp_path, monkeypatch):
+    def test_a_result_long_after_the_panel_above_is_drawn_again(self, tmp_path, monkeypatch):
         archive = _sliced_archive(tmp_path)
         _panel_fetches(_show(archive))
         clock = [local_stage._now()]
         monkeypatch.setattr(local_stage, "_now", lambda: clock[0])
         clock[0] += 21 * 60.0
-        later = _show(archive)
+        later = _named_again(archive)
         assert "repeat" not in later["shown"], (
             "a drawing twenty minutes up the conversation is not on the person's screen"
         )
 
-    def test_a_show_right_after_is_still_a_repeat(self, tmp_path):
+    def test_a_result_right_after_is_still_a_repeat(self, tmp_path):
         archive = _sliced_archive(tmp_path)
         _panel_fetches(_show(archive))
-        assert _show(archive)["shown"]["repeat"] == "same_file"
+        assert _named_again(archive)["shown"]["repeat"] == "same_file"
 
 
 class TestARepeatIsNoReasonToSkipALook:
     def test_the_note_says_nothing_about_the_print_gate(self, tmp_path):
         archive = _sliced_archive(tmp_path)
         _panel_fetches(_show(archive))
-        shown = _show(archive)["shown"]
+        shown = _named_again(archive)["shown"]
         assert "needs no second showing" not in shown["repeat_note"]
         assert "issue_preview_token" not in shown["repeat_note"]
 
     def test_the_result_says_what_to_do_when_the_person_cannot_see_it(self, tmp_path):
         archive = _sliced_archive(tmp_path)
         _panel_fetches(_show(archive))
-        shown = _show(archive)["shown"]
+        shown = _named_again(archive)["shown"]
         assert "browser_link=True" in shown["not_seen"]
         assert "has not seen" in shown["not_seen"]
 

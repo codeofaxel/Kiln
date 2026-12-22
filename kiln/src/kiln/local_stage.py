@@ -291,6 +291,10 @@ BROWSER_LINK_ASKED = "browser_link_asked"
 #: carries still pictures made on this computer.
 STILLS_WHEN_NO_DOOR = "stills_when_no_door"
 
+#: The key ``show_on_stage`` sets because it was called to show a file: its
+#: panel draws the part, whatever the panel above it holds.
+SHOW_ASKED = "show_asked"
+
 #: The angles of the still pictures that stand in for a missing door.
 _STAND_IN_ANGLES = ("isometric", "front", "top")
 
@@ -1865,8 +1869,9 @@ def _install_result_hook(mcp: Any) -> bool:
     presents to fetch the mesh.  While the panel's fetches are not arriving
     it is left off, the panel shows one line (``PANEL_RESTING_STAGE``), and
     the result shows the part by the browser link or by still pictures; the
-    panel is tried again every ``_PANEL_RETRY_S``, and a fetch that arrives
-    ends this.  The geometry rides only when an operator
+    panel is tried again every ``_PANEL_RETRY_S`` and whenever the person
+    asks to be shown a file, and a fetch that arrives ends this.  The
+    geometry rides only when an operator
     has opted in with ``KILN_STAGE_INLINE_GEOMETRY=1`` AND both stage gates
     pass: the host renders MCP Apps (else nobody draws it), and the tool is
     stamped to open the stage (else the host draws nothing for this result
@@ -1957,11 +1962,14 @@ def _install_result_hook(mcp: Any) -> bool:
             # panel has proven.
             asked = bool(sc.pop(BROWSER_LINK_ASKED, False))
             stills_wanted = bool(sc.pop(STILLS_WHEN_NO_DOOR, False))
-            if asked:
+            # Called to show this file: never a repeat.  Only a result that
+            # names the same part while doing other work is one.
+            show_asked = bool(sc.pop(SHOW_ASKED, False))
+            if asked or show_asked:
                 same = None
             # The panel is known not to be loading here: this result shows
             # the part another way, and leaves the panel closed unless it is
-            # time to try it again.
+            # time to try it again, or the person asked to be shown the file.
             stand_in = opens and stalled and not asked and bool(mesh)
             rested = False
             # Opt-in FIRST: with inline geometry off — the default — there is
@@ -1992,7 +2000,7 @@ def _install_result_hook(mcp: Any) -> bool:
 
                         attach_cad_facts(payload, facts)
                     sc[VIEWER_STRUCTURED_CONTENT_KEY] = payload
-            elif stand_in and _panel_rests():
+            elif stand_in and not show_asked and _panel_rests():
                 rested = True
             elif opens and mesh:
                 # Lean: the panel must come back for this mesh.  Noted, so

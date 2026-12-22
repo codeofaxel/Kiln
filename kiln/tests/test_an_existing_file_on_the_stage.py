@@ -195,6 +195,13 @@ def _show(file_path: str, host: _Host | None = None) -> dict:
     return _through_the_hook(mcp, host or _Host(_Caps(extensions={_UI: {}})), body)
 
 
+def _named_again(file_path: str) -> dict:
+    """What the host receives when a tool doing other work returns a result
+    that names *file_path*, as an import or a check does."""
+    body = {"success": True, "stage_mesh_path": os.path.abspath(file_path)}
+    return _through_the_hook(_served(), _Host(_Caps(extensions={_UI: {}})), body, name="import_external_mesh")
+
+
 def _panel_fetches(sc: dict) -> dict:
     """What the rendered panel does next: present its token to the fetch verb."""
     from kiln.mcp_compat import FastMCP
@@ -236,7 +243,7 @@ class TestALookThePanelNeverShowedIsNoLook:
         assert self._gate(block) is None
         assert _panel_says(first, drawn=False) == {"success": True}
         assert self._gate(block) is not None, "nobody saw it"
-        assert "repeat" not in _show(block)["shown"], "the next result must not say the panel above has it"
+        assert "repeat" not in _named_again(block)["shown"], "the next result must not say the panel above has it"
 
     def test_a_late_part_that_is_drawn_after_all_counts_again(self, tmp_path):
         block = _block(tmp_path / "block.stl")
@@ -246,7 +253,7 @@ class TestALookThePanelNeverShowedIsNoLook:
         assert self._gate(block) is not None, "handed over late is not shown yet"
         assert _panel_says(first, drawn=True) == {"success": True}
         assert self._gate(block) is None
-        assert _show(block)["shown"]["repeat"] == "same_file"
+        assert _named_again(block)["shown"]["repeat"] == "same_file"
 
     def test_a_panel_cannot_vouch_for_a_part_it_was_never_handed(self, tmp_path):
         block = _block(tmp_path / "block.stl")
@@ -609,19 +616,21 @@ def _served_with_the_slice_door() -> object:
 
 
 class TestTheStageAboveAlreadyShowsIt:
-    """The host opens a panel for every call to a stamped door, so a second
-    call that draws what the panel above already drew opens a second,
+    """The host opens a panel for every call to a stamped door, so a tool
+    whose result names what the panel above already drew opens a second,
     identical panel the server cannot prevent.  A drawing the panel above
-    already fetched is reported as such; nothing is suppressed."""
+    already fetched is reported as such; nothing is suppressed.  A call to
+    show a file is not one of these: it draws
+    (``test_asked_to_see_a_part``)."""
 
-    def test_a_slice_result_draws_the_print_file_and_a_show_of_it_is_the_same_file(self, tmp_path):
+    def test_a_slice_result_draws_the_print_file_and_the_next_result_for_it_is_the_same_file(self, tmp_path):
         design, gcode, archive = _sliced_design_and_print(tmp_path)
         first = _slice_result(design, gcode, archive)
         assert local_stage.resolve(first["artifact"]["artifact_token"]) == archive, (
             "the slice panel draws the file the printer gets"
         )
         _panel_fetches(first)
-        second = _show(archive)
+        second = _named_again(archive)
         assert second["shown"]["repeat"] == "same_file"
         assert "already drew jar.gcode.3mf" in second["shown"]["repeat_note"]
         assert "print gate" not in second["shown"]["repeat_note"], "a repeat is no reason to skip a look"
@@ -629,13 +638,13 @@ class TestTheStageAboveAlreadyShowsIt:
         assert refusal is None, "the note's gate clause must be what the gate says"
 
     def test_a_result_that_still_names_the_design_is_the_same_slice(self, tmp_path):
-        """A door that wraps nothing names the mesh it was handed; a show of
-        the print file it maps to is the same slice, said as such."""
+        """A door that wraps nothing names the mesh it was handed; a result
+        for the print file it maps to is the same slice, said as such."""
         design, gcode, archive = _sliced_design_and_print(tmp_path)
         first = _slice_result(design, gcode, archive, named=False)
         assert local_stage.resolve(first["artifact"]["artifact_token"]) == design
         _panel_fetches(first)
-        second = _show(archive)
+        second = _named_again(archive)
         assert second["shown"]["repeat"] == "same_slice"
         note = second["shown"]["repeat_note"]
         assert "jar.3mf, the mesh jar.gcode.3mf was sliced from" in note
@@ -645,7 +654,7 @@ class TestTheStageAboveAlreadyShowsIt:
     def test_a_repeat_expects_no_fetch_so_its_card_is_never_read_as_a_stalled_panel(self, tmp_path, monkeypatch):
         archive = _sliced_archive(tmp_path)
         _panel_fetches(_show(archive))
-        second = _show(archive)
+        second = _named_again(archive)
         assert second["shown"]["repeat"] == "same_file"
         clock = [local_stage._now()]
         monkeypatch.setattr(local_stage, "_now", lambda: clock[0])
@@ -653,7 +662,7 @@ class TestTheStageAboveAlreadyShowsIt:
         assert local_stage.panel_fetches_stalled() is False, (
             "the repeat's panel shows a card and fetches nothing; that is not a stall"
         )
-        third = _show(archive)
+        third = _named_again(archive)
         assert "repeat" not in third["shown"], "the panel above is a repeat's card: it drew nothing, so this one draws"
         assert third["shown"]["door"] == "panel", third["shown"]
 
@@ -673,20 +682,20 @@ class TestTheStageAboveAlreadyShowsIt:
     def test_nothing_is_claimed_when_the_panel_above_never_fetched(self, tmp_path):
         design, gcode, archive = _sliced_design_and_print(tmp_path)
         _slice_result(design, gcode, archive)
-        second = _show(archive)
+        second = _named_again(archive)
         assert "repeat" not in second["shown"], "a panel that never loaded showed nobody anything"
 
     def test_the_same_file_twice_is_a_repeat(self, tmp_path):
         archive = _sliced_archive(tmp_path)
         _panel_fetches(_show(archive))
-        second = _show(archive)
+        second = _named_again(archive)
         assert second["shown"]["repeat"] == "same_file"
         assert "already drew ball.gcode.3mf" in second["shown"]["repeat_note"]
 
     def test_a_repeat_is_said_never_suppressed(self, tmp_path):
         archive = _sliced_archive(tmp_path)
         _panel_fetches(_show(archive))
-        second = _show(archive)
+        second = _named_again(archive)
         assert second["success"] is True
         assert local_stage.resolve(second["artifact"]["artifact_token"]) == archive, (
             "the token must still ride: the host's panel opens either way"
@@ -697,7 +706,7 @@ class TestTheStageAboveAlreadyShowsIt:
         ball = _ball(tmp_path / "ball.3mf")
         _panel_fetches(_show(block))
         _panel_fetches(_show(ball))
-        back = _show(block)
+        back = _named_again(block)
         assert "repeat" not in back["shown"], "only the stage result just before counts"
 
     def test_changed_bytes_under_the_same_name_are_not_a_repeat(self, tmp_path):
@@ -707,7 +716,7 @@ class TestTheStageAboveAlreadyShowsIt:
         data = bytearray(path.read_bytes())
         data[-1] ^= 0xFF  # one byte of the last triangle
         path.write_bytes(bytes(data))
-        assert "repeat" not in _show(str(path))["shown"]
+        assert "repeat" not in _named_again(str(path))["shown"]
 
     def test_a_slice_arriving_since_is_not_a_repeat(self, tmp_path):
         mesh = _block(tmp_path / "block.stl")
@@ -717,7 +726,7 @@ class TestTheStageAboveAlreadyShowsIt:
         gcode = tmp_path / "block.gcode"
         gcode.write_text("; HEADER_BLOCK_START\n; HEADER_BLOCK_END\n" + _LAYERS)
         monitor_twin.note_sliced(mesh, str(gcode))
-        assert "repeat" not in _show(mesh)["shown"]
+        assert "repeat" not in _named_again(mesh)["shown"]
 
     def test_a_print_file_from_a_newer_slice_is_not_the_same_slice(self, tmp_path):
         design, gcode, archive = _sliced_design_and_print(tmp_path)
@@ -727,4 +736,4 @@ class TestTheStageAboveAlreadyShowsIt:
         newer = tmp_path / "jar_v2.gcode"
         newer.write_text("; HEADER_BLOCK_START\n; HEADER_BLOCK_END\n" + _LAYERS + "G1 X30\n")
         monitor_twin.note_sliced(design, str(newer))
-        assert "repeat" not in _show(archive)["shown"]
+        assert "repeat" not in _named_again(archive)["shown"]

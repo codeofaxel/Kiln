@@ -1951,8 +1951,8 @@ class _MeshToolsPlugin:
             from the mesh the slicer was handed, and the print gate counts
             that panel's fetch for the print file the slice wrote.  Called on
             that print file right after, this draws the same slice again,
-            from the model the file carries.  ``shown.repeat`` says when the
-            panel just above already shows what this one draws.
+            from the model the file carries.  Each call draws the part, even
+            when the panel just above already shows it.
 
             When the person says they cannot see the panel (it is blank,
             closed, or shows a card), call this again with
@@ -2049,6 +2049,8 @@ class _MeshToolsPlugin:
                 # With no panel and no browser link, the answer carries still
                 # pictures made on this computer.
                 result[local_stage.STILLS_WHEN_NO_DOOR] = True
+                # This door is called to show a file, so its panel draws it.
+                result[local_stage.SHOW_ASKED] = True
             if browser_link and not is_hosted_multitenant():
                 from kiln.preview_evidence import record_not_seen
 
