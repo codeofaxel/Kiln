@@ -584,6 +584,8 @@ def test_what_the_printer_cannot_do_is_said_before_the_question(tmp_path, make, 
     held = server._tool_slots_first(rack.adapter, str(make(tmp_path)))
     assert held and held["code"] == HOTEND_CODE and words in held["reason"]
     assert held["warnings"] == [held["reason"]] and not rack.started
+    assert "slice the model again through Kiln" in held["reason"] and held["options"] == [{"action": "slice_again"}]
+    assert "Bambu Studio" not in held["reason"]
     assert rack.adapter.tool_slot_approval(str(tmp_path / NAME), 1, None) is None
 
 
@@ -591,6 +593,7 @@ def test_a_start_told_not_to_use_the_ams_is_held_before_the_question(tmp_path):
     rack = Rack([17])
     held = server._tool_slots_first(rack.adapter, str(_right(tmp_path)), use_ams=False)
     assert held and "told not to use the printer's AMS" in held["reason"] and not rack.asked
+    assert held["reason"].endswith("Start it again without that.")
 
 
 def test_a_plate_read_two_ways_is_not_started(tmp_path, monkeypatch):

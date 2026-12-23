@@ -5019,7 +5019,7 @@ class BambuAdapter(PrinterAdapter):
         return held(name, (
             "this start was told not to use the printer's AMS, and Kiln starts a print from this printer's right side "
             "only from the AMS for now"
-        ), "Start it again without that, or start this file from Bambu Studio.")
+        ), "Start it again without that.")
 
     def _prints_from_the_rack(self, file_name: str, plate: int, kwargs: dict[str, Any]) -> bool | None:
         """Whether this start uses a hotend from this printer's rack; ``None`` when Kiln has no copy of the file

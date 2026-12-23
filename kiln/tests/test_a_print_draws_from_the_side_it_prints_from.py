@@ -82,7 +82,8 @@ def test_a_print_with_no_spool_on_its_side_is_not_started(shop, door):
     said = f"{doors._message(answer)} {json.dumps(answer, ensure_ascii=False)}"
     said = " ".join(said.replace("│", " ").split())
     assert "comes out of the left nozzle, and no AMS on this printer feeds the left nozzle." in said, said
-    assert "Connect one to it and I'll start this print, or slice the model for the right nozzle in Bambu Studio" in said
+    assert "Connect one to it and I'll start this print, or give me a file sliced for the right nozzle" in said
+    assert "Bambu Studio" not in said
 
 
 @pytest.mark.parametrize("door", ["start_print", "slice_and_print", "run_quick_print", "run_reslice_and_print"])
@@ -292,8 +293,8 @@ def test_another_plastic_on_its_side_names_the_spool_on_the_other(tmp_path):
 
 _EMPTY = {**ON_THE_LEFT, "tray": []}
 _NO_LEFT = (
-    "no AMS on this printer feeds the left nozzle. Connect one to it and I'll start this print, or slice the model for "
-    "the right nozzle in Bambu Studio and I'll start that file."
+    "no AMS on this printer feeds the left nozzle. Connect one to it and I'll start this print, or give me a file "
+    "sliced for the right nozzle and I'll start that one."
 )
 
 

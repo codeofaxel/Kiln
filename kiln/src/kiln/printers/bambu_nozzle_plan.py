@@ -320,7 +320,9 @@ class RackStart:
 
 #: ``nozzle_offset_cali`` for a check the printer makes when it finds one due, and for none.
 _CHECK_WHEN_DUE, _NO_CHECK = 2, 0
-_AGAIN = "then start it again, or start this file from Bambu Studio."
+#: What a person can do with a file no start is made from.
+_SLICE_AGAIN = "slice the model again through Kiln, which prints one color from the left nozzle."
+_AGAIN = f"then start it again, or {_SLICE_AGAIN}"
 
 
 def settled_start(
@@ -549,14 +551,7 @@ def nozzles_answered(
     return (named[:_MOST_FILAMENTS], "") if len(set(groups.values())) == len(groups) else ([], wrong)
 
 
-#: What a person can do with a file no start is made from.
-_ELSEWHERE = (
-    "Slice the model again through Kiln, which prints one color from the left nozzle, or start this file from "
-    "Bambu Studio."
-)
-
-
-def held(file_name: str, why: str, then: str = _ELSEWHERE) -> dict[str, str]:
+def held(file_name: str, why: str, then: str = f"You can {_SLICE_AGAIN}") -> dict[str, str]:
     """The refusal of a start that has to say which nozzle on the rack to use and can't."""
     return {"code": HOTEND_CODE, "reason": (
         f"Kiln did not start {os.path.basename(str(file_name))}: {why}. No start was sent to the printer. {then}"
@@ -575,8 +570,12 @@ def start_hold(file_name: str, path: Any, plate: int, *, resume: bool = False) -
         return None
     has_to = "A start of a print from this printer's right side has to say which nozzle on the rack to use"
     if copy is None:
-        why = f"Kiln has no copy of it on this computer, so it can't tell which nozzle it prints from. {has_to}"
-    elif RIGHT not in sides:
+        return held(
+            file_name,
+            f"Kiln has no copy of it on this computer, so it can't tell which nozzle it prints from. {has_to}",
+            f"Send the file again through Kiln and start it, or {_SLICE_AGAIN}",
+        )
+    if RIGHT not in sides:
         why = f"the file doesn't say which nozzle it prints from. {has_to}"
     elif resume:
         why = (

@@ -56,8 +56,9 @@ def _held(adapter: Any, result: Any, *words: str) -> None:
     assert (result.success, result.refused_before_send) == (False, True), result.message
     assert result.code == HOTEND_CODE, result.message
     assert adapter._mqtt_client.publish.call_count == 0
-    for said in ("No start was sent to the printer.", "Slice the model again through Kiln", "from Bambu Studio", *words):
+    for said in ("No start was sent to the printer.", "slice the model again through Kiln", *words):
         assert said in result.message
+    assert "Bambu Studio" not in result.message
 
 
 # ---------------------------------------------------------------------------
@@ -117,7 +118,10 @@ def test_a_file_that_does_not_say_which_side_is_not_started(tmp_path, colors):
 @pytest.mark.parametrize("feed", [{}, {"use_ams": False}, {"use_ams": True, "ams_mapping": [0]}], ids=str)
 def test_a_file_kiln_has_no_copy_of_is_not_started(feed):
     adapter = _h2c()
-    _held(adapter, _start(adapter, None, **feed), "Kiln has no copy of it on this computer")
+    _held(
+        adapter, _start(adapter, None, **feed), "Kiln has no copy of it on this computer",
+        "Send the file again through Kiln and start it, or slice the model again through Kiln",
+    )
 
 
 @pytest.mark.parametrize("side, sent", [(LEFT, ["gcode_file"]), (RIGHT, [])], ids=["left", "right"])
@@ -194,7 +198,8 @@ def test_nobody_is_asked_about_a_print_that_will_not_start(tmp_path, monkeypatch
         return
     assert asked == [] and starts(adapter) == []
     assert result["error"]["code"] == HOTEND_CODE, result
-    assert "start this file from Bambu Studio." in json.dumps(result)
+    said = json.dumps(result)
+    assert "slice the model again through Kiln" in said and "Bambu Studio" not in said
 
 
 # ---------------------------------------------------------------------------

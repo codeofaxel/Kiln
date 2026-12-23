@@ -11895,7 +11895,7 @@ def _tool_slots_first(
 
 
 def _held_for_its_nozzle(held: dict[str, Any]) -> dict[str, Any]:
-    return {**held, "warnings": [held["reason"]], "options": [{"action": "slice_again"}, {"action": "start_from_bambu_studio"}]}
+    return {**held, "warnings": [held["reason"]], "options": [{"action": "slice_again"}]}
 
 
 def _spools_first(

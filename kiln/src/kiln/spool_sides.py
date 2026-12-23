@@ -139,7 +139,7 @@ def _slot_for(side: str, units: dict[str, list[str]]) -> str:
 def _no_unit(side: str) -> str:
     """What is said, and what a person can do, when no unit feeds the *side* nozzle."""
     other = (
-        "slice the model for the right nozzle in Bambu Studio and I'll start that file" if side == "left" else
+        "give me a file sliced for the right nozzle and I'll start that one" if side == "left" else
         "slice the model again through Kiln, which prints from the left nozzle"
     )
     return f"no AMS on this printer feeds the {side} nozzle. Connect one to it and I'll start this print, or {other}."
