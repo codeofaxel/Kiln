@@ -2430,8 +2430,16 @@ _JPEG_SOI = b"\xff\xd8\xff"
 _JPEG_EOI = b"\xff\xd9"
 
 
+#: A value in an address's query that its own name says is a password, a key
+#: or a token.
+_SECRET_IN_QUERY_RE = re.compile(
+    r"((?:^|[&;])[^=&;]*(?:pass|pwd|secret|token|key|auth|credential)[^=&;]*=)[^&;]+", re.IGNORECASE
+)
+
+
 def redact_url_credentials(url: str | None) -> str | None:
-    """``rtsp://user:secret@host/x`` -> ``rtsp://user:****@host/x``."""
+    """``rtsp://user:secret@host/x`` -> ``rtsp://user:****@host/x``, and the
+    same for a password, a key or a token after the ``?``."""
     if not url:
         return url
     from urllib.parse import urlsplit, urlunsplit
@@ -2440,13 +2448,15 @@ def redact_url_credentials(url: str | None) -> str | None:
         parts = urlsplit(url)
     except ValueError:
         return url
-    if parts.password is None:
+    netloc, query = parts.netloc, _SECRET_IN_QUERY_RE.sub(r"\1****", parts.query)
+    if parts.password is not None:
+        host = parts.hostname or ""
+        if parts.port is not None:
+            host = f"{host}:{parts.port}"
+        netloc = f"{parts.username or ''}:****@{host}"
+    if (netloc, query) == (parts.netloc, parts.query):
         return url
-    host = parts.hostname or ""
-    if parts.port is not None:
-        host = f"{host}:{parts.port}"
-    netloc = f"{parts.username or ''}:****@{host}"
-    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
 
 
 def validate_external_camera_url(url: str, *, what: str) -> str:

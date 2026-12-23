@@ -121,6 +121,8 @@ def still_server():
         (SECRET_STREAM, "rtsp://viewer:****@cam.local:554/live"),
         ("http://cam.local/snap.jpg", "http://cam.local/snap.jpg"),
         ("https://u:p@cam.local/?action=snapshot", "https://u:****@cam.local/?action=snapshot"),
+        ("http://cam.local/snap?user=me&pwd=hunter2&res=hd", "http://cam.local/snap?user=me&pwd=****&res=hd"),
+        ("https://cam.local/snap.jpg?access_token=hunter2#t", "https://cam.local/snap.jpg?access_token=****#t"),
         (None, None),
         ("", ""),
     ],
