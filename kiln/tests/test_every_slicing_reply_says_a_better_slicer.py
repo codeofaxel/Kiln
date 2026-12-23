@@ -37,7 +37,7 @@ from tests.test_plate_placement_doors import _cube
 from tests.test_the_persons_slicer import computer, person  # noqa: F401 -- fixtures
 
 #: About this one job: said each time.
-THIS_JOB = "PrusaSlicer, also on this computer, would suit this job better: say to slice it with PrusaSlicer."
+RAFT = "PrusaSlicer, also on this computer, would suit this job better: say to slice it with PrusaSlicer."
 #: About every print on this printer: said once.
 FOR_GOOD = "Say to make Bambu Studio your default slicer for this printer."
 
@@ -78,24 +78,24 @@ def _where(part: Any, sentence: str, place: str = "") -> list[str]:
 
 @pytest.mark.parametrize("door", CALLS)
 def test_every_tool_that_slices_ends_its_reply_with_it_once(at, approved, door):  # noqa: F811
-    at.suggest = _suggests("prusaslicer", THIS_JOB)
+    at.suggest = _suggests("prusaslicer", RAFT)
     out = at.call(door, slicer="Orca")
-    assert out["slicer_advice"] == {"slicer": "prusaslicer", "name": "PrusaSlicer", "says": THIS_JOB, "about": "job"}, out
+    assert out["slicer_advice"] == {"slicer": "prusaslicer", "name": "PrusaSlicer", "says": RAFT, "about": "job"}, out
     assert out["slicer_choice"]["name"] == "OrcaSlicer", "the slicer they named made it"
     if door in NO_MESSAGE:
         assert "message" not in out, "it has a message now: take it off NO_MESSAGE"
-        assert _where(out, THIS_JOB) == ["slicer_advice.says"]
+        assert _where(out, RAFT) == ["slicer_advice.says"]
     else:
-        assert out["message"].endswith(THIS_JOB) and out["message"].count(THIS_JOB) == 1, out["message"]
-        assert sorted(_where(out, THIS_JOB)) == ["message", "slicer_advice.says"]
+        assert out["message"].endswith(RAFT) and out["message"].count(RAFT) == 1, out["message"]
+        assert sorted(_where(out, RAFT)) == ["message", "slicer_advice.says"]
 
 
 @pytest.mark.parametrize("door", CALLS)
 def test_nothing_is_said_for_a_slicer_nobody_chose(at, approved, door):  # noqa: F811
-    at.suggest = _suggests("orcaslicer", THIS_JOB)
+    at.suggest = _suggests("orcaslicer", RAFT)
     out = at.call(door)
     assert out["slicer_choice"]["why"] == "picked" and at.compared == []
-    assert "slicer_advice" not in json.dumps(out, default=str) and not _where(out, THIS_JOB), out
+    assert "slicer_advice" not in json.dumps(out, default=str) and not _where(out, RAFT), out
 
 
 @pytest.mark.parametrize("door", CALLS)
@@ -132,10 +132,10 @@ def test_a_plate_that_waits_for_their_yes_carries_it_beside_those_words(at, appr
     """A plate in several colors is sliced, then starts on a yes of its own."""
     waits = print_signoff.kept_for_later_refusal("bracket.gcode")
     at.shop.printer.on_start = lambda name: CodedPrintResult(success=False, code=waits["code"], message=waits["reason"])
-    at.suggest = _suggests("prusaslicer", THIS_JOB)
+    at.suggest = _suggests("prusaslicer", RAFT)
     out = at.call(door, slicer="Orca")
     assert out["success"] is False and waits["reason"] in out["message"], out
-    assert _where(out, THIS_JOB) == ["slicer_advice.says"], out
+    assert _where(out, RAFT) == ["slicer_advice.says"], out
 
 
 def _with_a_loose_piece(at) -> str:  # noqa: F811
@@ -163,14 +163,14 @@ def _with_its_own_source(at) -> dict[str, Any]:  # noqa: F811
 def test_a_part_refused_after_its_slice_says_only_why(at, approved, door, asked):  # noqa: F811
     """These two look for a piece in the air once the file is made."""
     at.part = _with_a_loose_piece(at)
-    at.suggest = _suggests("prusaslicer", THIS_JOB)
+    at.suggest = _suggests("prusaslicer", RAFT)
     out = at.shop.call(door, **asked(at), slicer="Orca")
     assert out["code"] == "FLOATING_PIECES" and at.compared, out
-    assert "slicer_advice" not in out and not _where(out, THIS_JOB), out
+    assert "slicer_advice" not in out and not _where(out, RAFT), out
 
 
 def test_a_design_with_a_part_that_did_not_slice_says_only_that(at, approved, monkeypatch, tmp_path):  # noqa: F811
-    at.suggest = _suggests("prusaslicer", THIS_JOB)
+    at.suggest = _suggests("prusaslicer", RAFT)
 
     def _one_part_only(input_path: str, **asked: Any) -> SliceResult:
         if at.made:
@@ -180,17 +180,17 @@ def test_a_design_with_a_part_that_did_not_slice_says_only_that(at, approved, mo
     monkeypatch.setattr("kiln.slicer._slice_file", _one_part_only)
     out = at.shop.call("rebuild_design", recipe_path=_clock(tmp_path), slicer="Orca")
     assert "couldn't slice this part" in out["error"] and len(at.compared) == 1, out
-    assert "slicer_advice" not in out and not _where(out, THIS_JOB), out
+    assert "slicer_advice" not in out and not _where(out, RAFT), out
 
 
 def test_the_question_about_a_file_never_holds_it(at):  # noqa: F811
-    at.suggest = _suggests("prusaslicer", THIS_JOB)
+    at.suggest = _suggests("prusaslicer", RAFT)
     made = at.call("slice_model", slicer="Orca")
-    assert made["message"].endswith(THIS_JOB)
+    assert made["message"].endswith(RAFT)
     at.shop.upload(made["output_path"])
     asked = at.shop.call("start_print", file_name="bracket.gcode", printer_name="workshop")
     assert at.shop.banners and "PrusaSlicer" not in " ".join(at.shop.banners), at.shop.banners
-    assert THIS_JOB not in json.dumps(asked)
+    assert RAFT not in json.dumps(asked)
 
 
 # ---------------------------------------------------------------------------
@@ -232,17 +232,17 @@ def test_copies_in_colors_at_a_terminal_say_it_of_the_file_handed_over(at, monke
 
 
 def test_a_message_that_says_it_already_is_left_as_it_is():
-    advice = {"slicer": "prusaslicer", "name": "PrusaSlicer", "says": THIS_JOB, "about": "job"}
+    advice = {"slicer": "prusaslicer", "name": "PrusaSlicer", "says": RAFT, "about": "job"}
     made = SliceResult(success=True, message="", slicer_advice=advice)
-    for message in (f"Sliced it. {THIS_JOB}", f"Sliced it. {THIS_JOB} The print stops once, before layer 5."):
+    for message in (f"Sliced it. {RAFT}", f"Sliced it. {RAFT} The print stops once, before layer 5."):
         assert slicer_choice.on_reply({"success": True, "message": message}, made, made)["message"] == message
 
 
 def test_a_sentence_is_said_before_a_note_that_nothing_was_read():
     unread = {"slicer_advice": {"not_read": "Kiln didn't check whether another slicer here suits this job better."}}
-    found = {"slicer_advice": {"slicer": "prusaslicer", "name": "PrusaSlicer", "says": THIS_JOB, "about": "job"}}
+    found = {"slicer_advice": {"slicer": "prusaslicer", "name": "PrusaSlicer", "says": RAFT, "about": "job"}}
     out = slicer_choice.on_reply({"success": True, "message": "Done."}, unread, found)
-    assert out["slicer_advice"] == found["slicer_advice"] and out["message"] == f"Done. {THIS_JOB}"
+    assert out["slicer_advice"] == found["slicer_advice"] and out["message"] == f"Done. {RAFT}"
 
 
 # ---------------------------------------------------------------------------
@@ -285,10 +285,10 @@ def test_a_runs_status_says_it_beside_each_printers_plates(at, approved, monkeyp
     planned = at.call("plan_multi_copy_split", slicer="Orca")
     at.plan_id = planned["plan_id"]
     assert at.call("plan_multi_copy_split").get("queued")
-    at.suggest = _suggests("prusaslicer", THIS_JOB)
+    at.suggest = _suggests("prusaslicer", RAFT)
     turn()
     row, = at.shop.call("split_plan_status", plan_id=planned["plan_id"])["progress"]["printers"]
-    assert row["slicer_advice"]["says"] == THIS_JOB and row["slicer_choice"]["name"] == "OrcaSlicer", row
+    assert row["slicer_advice"]["says"] == RAFT and row["slicer_choice"]["name"] == "OrcaSlicer", row
 
 
 def test_what_an_earlier_try_said_is_not_kept_with_the_next(at, approved, monkeypatch):  # noqa: F811
@@ -300,7 +300,7 @@ def test_what_an_earlier_try_said_is_not_kept_with_the_next(at, approved, monkey
     job_id = queue.submit(file_name="box.stl", printer_name="workshop", submitted_by="test", metadata={
         "fill": {"model_path": at.part, "copies": 1},
         "slicer_choice": {"slicer": "orcaslicer", "name": "OrcaSlicer", "why": "default"},
-        "slicer_advice": {"slicer": "prusaslicer", "name": "PrusaSlicer", "says": THIS_JOB, "about": "job"},
+        "slicer_advice": {"slicer": "prusaslicer", "name": "PrusaSlicer", "says": RAFT, "about": "job"},
     })
     queue.mark_starting(job_id)
     now = {"slicer": "prusaslicer", "name": "PrusaSlicer", "why": "default"}

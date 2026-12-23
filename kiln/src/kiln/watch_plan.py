@@ -69,7 +69,7 @@ STOP_PHRASE = "stop watching"
 REPORT_EVERY_S = 600
 REPORT_EVERY_PERCENT = 10
 
-#: The early looks Kiln takes at a print, as the basic watch plan names them.
+#: The early looks Kiln takes at a print, as the served watch plan names them.
 FIRST_LAYER_AT_S = 60
 EARLY_LAYERS_AT_S = 600
 _FIRST_LOOKS: tuple[dict[str, Any], ...] = (
