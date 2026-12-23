@@ -61,6 +61,7 @@ class _Shop(doors._Bench):
 
         self.monkeypatch.setattr("kiln.slicer.slice_file", _slice)
         self.monkeypatch.setattr("kiln.slicer_profiles.resolve_slicer_profile", lambda *a, **k: str(profile))
+        self.monkeypatch.setattr(server, "resolve_slicer_profile", lambda *a, **k: str(profile))
         for where in (server, cli_main):
             self.monkeypatch.setattr(where, "_map_printer_hint_to_profile_id", lambda *a, **k: MODEL)
         return model
@@ -286,6 +287,8 @@ def test_a_missing_slicer_stops_no_print_the_left_nozzle_can_make(shop, monkeypa
 
 
 def test_another_slicer_the_person_named_is_not_swapped_in_silence(shop, monkeypatch):
+    if slicer._find_prusaslicer() is None:
+        pytest.skip("PrusaSlicer is named here, and it is not installed")
     here = shop(ON_THE_RIGHT)
     prusa = SimpleNamespace(path="/fake/PrusaSlicer", name="prusa-slicer", version="2.9.4")
     monkeypatch.setattr(slicer, "find_slicer", lambda *a, **k: prusa)
