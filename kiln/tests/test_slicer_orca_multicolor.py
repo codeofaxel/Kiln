@@ -1090,7 +1090,7 @@ class TestTowerClearOfSupports:
         for at in ((100.0, 100.0), (200.0, 110.0), (20.0, 110.0), (110.0, 200.0)):
             threemf = _painted_3mf(tmp_path, at=at)
             x, y = _wipe_tower_position(trees, threemf, 30.0)
-            assert 0 <= x and x + 30 <= 256 and 0 <= y and y + 30 <= 256, (at, x, y)
+            assert x >= 0 and x + 30 <= 256 and y >= 0 and y + 30 <= 256, (at, x, y)
 
 
 class TestTowerCollisionIsRetried:
@@ -1120,8 +1120,8 @@ class TestTowerCollisionIsRetried:
 
         real = slicer_module._wipe_tower_placement
 
-        def watched(settings, input_abs, slots, extra_mm=0.0, room=None):
-            placed = real(settings, input_abs, slots, extra_mm, room)
+        def watched(settings, input_abs, slots, extra_mm=0.0, room=None, **how):
+            placed = real(settings, input_abs, slots, extra_mm, room, **how)
             towers.append((extra_mm, placed))
             return placed
 
@@ -1195,6 +1195,86 @@ class TestTowerCollisionIsRetried:
         tower = SlicerRefusal("x", kind="paths_collide", code="OBJECTS_COLLIDE", slicer="s", objects=("WipeTower", "box"))
         assert not _tower_collided(parts)
         assert _tower_collided(tower)
+
+
+class TestATowerIsPlacedForTheSizeItPrints:
+    """Bambu Studio builds a square tower whatever width it is told, larger
+    with each filament and with a thinner layer.  A printer whose own change
+    of filament purges away from the plate has no purge in its tower."""
+
+    #: How wide its tower prints at 0.2 mm layers, without the brim, by filaments.
+    _PRINTS = {2: 24.1, 3: 33.0, 4: 38.5, 5: 43.6, 6: 49.5, 8: 57.0}
+    #: Parts with 46 mm of clear bed at their right and 126 mm behind them.
+    _PARTS = {"x_min": 20.0, "x_max": 200.0, "y_min": 20.0, "y_max": 120.0, "z_min": 0.0, "z_max": 20.0}
+
+    def _placed(self, tmp_path, monkeypatch, slots, *, settings=None, volumes=None, room=None, **how):
+        import kiln.printers.bed_fit as bed_fit
+
+        monkeypatch.setattr(bed_fit, "compute_3mf_geometry_bbox", lambda _path: dict(self._PARTS))
+        threemf = _painted_3mf(tmp_path)
+        if volumes is not None:
+            _with_purge(threemf, volumes)
+        return _wipe_tower_placement({**_SETTINGS, **(settings or {})}, threemf, slots, room=room, **how)
+
+    def _stands_clear(self, placed, prints: float) -> None:
+        x, y, wide = placed
+        assert wide == PRIME_TOWER_WIDTH_MM
+        assert min(x, y) >= 5.0 and max(x, y) + prints <= 251.0, "the tower runs off the bed"
+        assert x >= 205.0 or y >= 125.0, "the tower stands on the parts"
+
+    @pytest.mark.parametrize("filaments", sorted(_PRINTS))
+    def test_a_square_tower_stands_on_the_bed_and_clear_of_the_parts(self, tmp_path, monkeypatch, filaments):
+        placed = self._placed(tmp_path, monkeypatch, filaments, square=True)
+        self._stands_clear(placed, self._PRINTS[filaments])
+
+    def test_a_thinner_layer_makes_a_square_tower_larger(self, tmp_path, monkeypatch):
+        thin = {"layer_height": "0.12"}
+        self._stands_clear(self._placed(tmp_path, monkeypatch, 4, settings=thin, square=True), 48.1)
+
+    def test_the_room_a_square_tower_needs_is_told(self, tmp_path, monkeypatch):
+        room: dict = {}
+        self._placed(tmp_path, monkeypatch, 8, room=room, square=True)
+        assert room["need_mm"][0] == room["need_mm"][1] >= self._PRINTS[8]
+
+    def test_a_purge_that_leaves_the_plate_takes_no_room_on_it(self, tmp_path, monkeypatch):
+        volumes = ["0" if i == j else "280" for i in range(4) for j in range(4)]
+        on_the_tower = self._placed(tmp_path, monkeypatch, 4, volumes=volumes)
+        elsewhere = self._placed(tmp_path, monkeypatch, 4, volumes=volumes, purged_elsewhere=True)
+        assert on_the_tower != elsewhere, "a tower that takes the purge is placed for its size"
+        assert elsewhere == self._placed(tmp_path, monkeypatch, 4)
+
+    @pytest.mark.parametrize(("program", "purge", "square", "elsewhere"), [
+        ("OrcaSlicer", None, False, False), ("OrcaSlicer", "1", False, False), ("OrcaSlicer", "0", False, True),
+        ("BambuStudio", None, True, False),
+    ])
+    def test_the_slicer_and_the_printers_settings_say_which(self, tmp_path, monkeypatch, program, purge, square, elsewhere):
+        import kiln.slicer as slicer_module
+
+        monkeypatch.setattr(
+            slicer_module, "_whole_file_machine_facts",
+            lambda *_a, **_k: {} if purge is None else {"purge_in_prime_tower": purge},
+        )
+        asked: dict = {}
+
+        def placement(*_args, **how):
+            asked.update(how)
+            return 100.0, 100.0, PRIME_TOWER_WIDTH_MM
+
+        def fake_run(cmd, **_kwargs):
+            Path(cmd[cmd.index("--outputdir") + 1], "plate_1.gcode").write_text("T0\nT1\nT2\n; filament used [mm] = 1.0\n")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        source = _painted_3mf(tmp_path)
+        with (
+            patch("kiln.slicer._wipe_tower_placement", placement),
+            patch("kiln.slicer._run_slicer_with_startup_retry", fake_run),
+        ):
+            slicer_module._slice_with_orca(
+                SlicerInfo(path=f"/fake/{program}", name=program.lower()), source, str(tmp_path / "out.gcode"),
+                profile=_profile_ini(tmp_path), extra_args=None, timeout=60,
+                multicolor=detect_3mf_multicolor(source), whole_file=True,
+            )
+        assert asked == {"square": square, "purged_elsewhere": elsewhere}
 
 
 class TestAShapedTowerKeepsClearOfSupportsToo:

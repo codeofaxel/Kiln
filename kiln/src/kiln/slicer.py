@@ -32,6 +32,7 @@ import glob
 import itertools
 import json
 import logging
+import math
 import os
 import plistlib
 import re
@@ -2221,6 +2222,8 @@ _TOWER_ALLOWANCE = 1.25
 #: Room kept at the bed's edge, past the tower's margin, for the skirt the
 #: slicer draws around the tower.
 _TOWER_SKIRT_MM = 3.0
+#: What one change of filament takes of Bambu Studio's prime tower, mm^3.
+_SQUARE_TOWER_MM3 = 90.0
 
 
 def _layer_mm(settings: dict[str, str]) -> float | None:
@@ -2241,6 +2244,9 @@ def _wipe_tower_placement(
     slots: int,
     extra_mm: float = 0.0,
     room: dict[str, Any] | None = None,
+    *,
+    square: bool = False,
+    purged_elsewhere: bool = False,
 ) -> tuple[float, float, float] | None:
     """Where the prime tower goes and how wide it is: ``(x, y, width)``.
 
@@ -2262,11 +2268,25 @@ def _wipe_tower_placement(
     states none, or whose tower fits the square, is placed as it always was
     (:func:`_wipe_tower_position`).  ``None`` when no side has room: the
     slice goes without a tower rather than with one off the plate.
+
+    *purged_elsewhere* says the printer's own change of filament purges away
+    from the plate: the tower holds what steadies the flow and no purge.
+    *square* says the same of a tower Bambu Studio builds, which is square
+    whatever width it is told, and grows with the filaments and with a
+    thinner layer (:data:`_SQUARE_TOWER_MM3`): it is placed for that size.
     """
     from kiln.project_plates import saved_purge_mm3
 
     width = PRIME_TOWER_WIDTH_MM
-    purge, layer = saved_purge_mm3(input_abs), _layer_mm(settings)
+    layer = _layer_mm(settings)
+    if square:
+        needs = _TOWER_ALLOWANCE * max(1, slots - 1) * _SQUARE_TOWER_MM3 / (layer or 0.2)
+        side = max(width, math.sqrt(needs))
+        if room is not None:
+            room["need_mm"] = [side, side]
+        xy = _wipe_tower_position(settings, input_abs, side, extra_mm)
+        return None if xy is None else (xy[0], xy[1], width)
+    purge = 0.0 if purged_elsewhere else saved_purge_mm3(input_abs)
     area = (
         None if purge is None or layer is None
         else _TOWER_ALLOWANCE * max(1, slots - 1) * (purge + PRIME_VOLUME_MM3) / layer
@@ -2666,6 +2686,12 @@ def _slice_with_orca(
         # slice proceeds single-filament, exactly as before.
         filament_colors: list[str] | None = None if one_color is None else [one_color or UNSTATED_COLOR]
         sources: list[dict[str, Any]] | None = None
+        from kiln.maker_slicer import is_slicer
+
+        machine_facts = (
+            _whole_file_machine_facts(slicer, profile, filaments=max(slots, 1)) if whole_file
+            else _layer_routine_machine_facts(slicer, profile) if routines and not nozzles else None
+        )
         wipe_xy: tuple[float, float] | None = None
         tower: tuple[float, float, float] | None = None
         if slots >= 2:
@@ -2683,7 +2709,11 @@ def _slice_with_orca(
             shared = shared_reach(nozzles) if nozzles else None
             tower_settings = settings if shared is None else {**settings, "bed_shape": rect_polygon(shared)}
             room: dict[str, Any] = {}
-            tower = _wipe_tower_placement(tower_settings, input_abs, slots, tower_extra_mm, room)
+            tower = _wipe_tower_placement(
+                tower_settings, input_abs, slots, tower_extra_mm, room,
+                square=is_slicer("bambu_studio", slicer),
+                purged_elsewhere=str((machine_facts or {}).get("purge_in_prime_tower", "")).strip() == "0",
+            )
             # A slice that collided with its tower is never made again with
             # no tower, or with the tower back where it was.
             if towers_tried is not None and (tower is None or tower in towers_tried):
@@ -2691,7 +2721,7 @@ def _slice_with_orca(
             # A printer whose maker's print settings turn on the wipe on the
             # tower's side at a change of tool is not sliced without one.
             if tower is None and whole_file and _wipes_on_tower(_whole_file_process_facts(slicer, profile, filaments=slots)):
-                room["why"] = _no_tower_why(tower_settings, input_abs)
+                room["why"] = _no_tower_why(tower_settings, input_abs, room.get("need_mm", [PRIME_TOWER_WIDTH_MM])[0])
                 raise _no_room_for_tower(slicer.name, room)
             wipe_xy = None if tower is None else tower[:2]
             logger.info(
@@ -2699,7 +2729,6 @@ def _slice_with_orca(
                 "(prime tower at %s)", slots, tower,
             )
 
-        from kiln.maker_slicer import is_slicer
         from kiln.slicer_profiles import profile_origin
 
         presets = write_orca_presets(
@@ -2716,10 +2745,7 @@ def _slice_with_orca(
             # unless the bed's is one the caller chose.
             maker_plate_values=whole_file,
             stated=profile_origin(profile).stated,
-            machine_facts=(
-                _whole_file_machine_facts(slicer, profile, filaments=max(slots, 1)) if whole_file
-                else _layer_routine_machine_facts(slicer, profile) if routines and not nozzles else None
-            ),
+            machine_facts=machine_facts,
             process_facts=_whole_file_process_facts(slicer, profile, filaments=slots) if whole_file else None,
             bed_type_name=(
                 plate.setting_name("bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer")

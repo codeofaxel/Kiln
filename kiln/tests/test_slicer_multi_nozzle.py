@@ -2205,12 +2205,9 @@ class TestNoPlaceForThePrimeTowerIsSaid:
     made without one, and says so, in both slicer dialects."""
 
     def test_the_bambu_dialect_says_so(self, tmp_path, monkeypatch):
-        import kiln.printers.bed_fit as bed_fit
-        import kiln.project_plates as project_plates
+        import kiln.slicer as slicer_module
 
-        bbox = {"x_min": 10.0, "x_max": 180.0, "y_min": 10.0, "y_max": 190.0, "z_min": 0.0, "z_max": 10.0}
-        monkeypatch.setattr(bed_fit, "compute_3mf_geometry_bbox", lambda _path: dict(bbox))
-        monkeypatch.setattr(project_plates, "saved_purge_mm3", lambda _path: 641.0)
+        monkeypatch.setattr(slicer_module, "_wipe_tower_position", lambda *_args: None)
         seen: dict = {}
         result = TestTheSlice()._slice(tmp_path, _slicer_that_writes("; filament_map = 1,2\n", seen))
         assert result.success and "enable_prime_tower" not in seen["process"]
