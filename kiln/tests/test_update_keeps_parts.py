@@ -266,6 +266,19 @@ def test_a_copy_a_failed_update_took_away_is_put_back(copy):
     assert "--force" in installer.ran[-1] and _along(installer.ran[-1]) == ["kiln3d[step]"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="starts a POSIX program")
+def test_kiln_is_put_back_when_its_own_python_went_with_it(monkeypatch, tmp_path):
+    """uv takes Kiln's whole environment away, the Python running this in it."""
+    from kiln import run_program
+
+    monkeypatch.setattr(run_program, "_avoids_fork", lambda: True)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "gone" / "bin" / "python"))
+
+    ran = self_update.start(run_program.run, ["pwd"], capture_output=True, text=True)
+
+    assert os.path.samefile(ran.stdout.strip(), Path.home() / ".kiln")
+
+
 @pytest.mark.parametrize("marker", ["pipx_metadata.json", ""])
 def test_a_failed_pip_or_pipx_update_is_not_run_again_with_force(copy, monkeypatch, marker):
     copy(marker=marker)
