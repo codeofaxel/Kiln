@@ -901,6 +901,52 @@ def fingerprint(state: PlateState) -> str:
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
+def question_ref(state: PlateState) -> str:
+    """Which record a question about the bed was asked about, as one short
+    code: the parts on it and the moment it was written.  An answer given
+    about one record never stands for another: a print started since, or a
+    look that saw a part there, writes a new record with its own code."""
+    import hashlib
+
+    return hashlib.sha256(f"{fingerprint(state)}|{state.status}|{state.since or ''}".encode()).hexdigest()[:16]
+
+
+def question_for_away(adapter: Any) -> dict[str, Any] | None:
+    """What a person away from this computer is asked about the bed before a
+    print starts on it; ``None`` when no part is on record there.
+
+    ``ref`` names the record their answer is about (:func:`question_ref`) and
+    ``age_s`` how long ago it was written, left out when that cannot be read.
+    Names no file and no machine.  Reads the record only; never raises."""
+    try:
+        state = read(adapter)
+        if not state.occupied:
+            return None
+        asked: dict[str, Any] = {"ref": question_ref(state)}
+        age = _seconds_since(state.since) if state.since else None
+        if age is not None and age >= 0:
+            asked["age_s"] = int(age)
+        return asked
+    except Exception:  # noqa: BLE001 -- an unreadable record asks nothing; the start gate still holds
+        logger.debug("no bed question for a person away", exc_info=True)
+        return None
+
+
+def take_answer_from_away(adapter: Any, ref: str, *, note: str = "") -> bool:
+    """Record a person's own answer that the bed is empty, given away from
+    this computer to the question *ref* names (:func:`question_for_away`).
+
+    Taken only while the record is still the one they were asked about, and
+    then as said directly: it also takes back their own "not clear".  ``False``,
+    with nothing written, for a record written since, a plate with no part on
+    record, or no *ref*."""
+    state = read(adapter)
+    if not ref or not state.occupied or question_ref(state) != ref:
+        return False
+    mark_clear(adapter, SAID_DIRECTLY, note=note, confirmed=True)
+    return read(adapter).clear
+
+
 def _machine_contract_id(adapter: Any) -> str:
     """The identity a quiet-start file is bound to -- the same one the
     same-bed retry binds to, so one gate reads both."""
