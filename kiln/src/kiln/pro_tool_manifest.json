@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-23T03:50:55.595212+00:00",
+  "generated": "2026-12-23T04:19:59.544660+00:00",
   "tool_count": 422,
   "categories": {
     "product_generators": {
@@ -2917,14 +2917,14 @@
             "description": "What that filament costs per kg (default 20)."
           },
           "electricity_cost_per_kwh": {
-            "default": 0.12,
+            "default": 0.18,
             "type": "number",
-            "description": "Your electricity price per kWh (default 0.12)."
+            "description": "Your electricity price per kWh (default: the US average)."
           },
           "printer_power_watts": {
-            "default": 150.0,
+            "default": 120.0,
             "type": "number",
-            "description": "The printer's average draw in watts (default 150)."
+            "description": "The printer's average draw in watts (default 120)."
           },
           "labor_minutes": {
             "default": 0.0,
@@ -18783,14 +18783,14 @@
             "description": "The default filament price in US dollars per kilogram for every item that does not name its own. Omitted, Kiln's built-in price for the material is used; must not be negative."
           },
           "electricity_rate": {
-            "default": 0.12,
+            "default": 0.18,
             "type": "number",
-            "description": "The default electricity price in US dollars per kWh for every item, 0.12 unless set; must not be negative."
+            "description": "The default electricity price in US dollars per kWh for every item, the US average unless set; must not be negative."
           },
           "printer_wattage": {
-            "default": 200.0,
+            "default": 120.0,
             "type": "number",
-            "description": "The default average power draw in watts for every item, 200 unless set; must not be negative."
+            "description": "The default average power draw in watts for every item, 120 unless set; must not be negative."
           }
         },
         "required": [
@@ -18859,14 +18859,14 @@
             "description": "Filament price in US dollars per kilogram. Omitted, Kiln's built-in price for the material is used; must not be negative."
           },
           "electricity_rate": {
-            "default": 0.12,
+            "default": 0.18,
             "type": "number",
-            "description": "Electricity price in US dollars per kWh, defaults to 0.12; must not be negative."
+            "description": "Electricity price in US dollars per kWh, the US average unless set; must not be negative."
           },
           "printer_wattage": {
-            "default": 200.0,
+            "default": 120.0,
             "type": "number",
-            "description": "The printer's average power draw in watts, defaults to 200; must not be negative."
+            "description": "The printer's average power draw in watts, defaults to 120; must not be negative."
           }
         },
         "required": [
