@@ -12,6 +12,7 @@ from typing import Any
 from kiln import plain_words as _plain_words
 from kiln.nozzle_size_check import MISMATCH_CODE as NOZZLE_SIZE_MISMATCH
 from kiln.printer_model_check import MISMATCH_CODE as PRINTER_MODEL_MISMATCH
+from kiln.printers.bambu_nozzle_plan import HOTEND_CODE
 from kiln.tiers_and_terms import plan_offer, upgrade_nudge_block
 from kiln.untrusted_zip import UntrustedZipFile
 
@@ -2023,6 +2024,17 @@ def _no_changer_verdict(
         return None
 
 
+def _rack_side_verdict(
+    adapter: Any, job_path: str | None, file_name: str, plate_number: int,
+) -> dict[str, Any] | None:
+    """Hold a file, with or without a copy here, that a printer with a rack
+    of hotends can only be started on by saying which hotend to use
+    (:func:`kiln.printers.bambu_nozzle_plan.start_hold`); else ``None``."""
+    judge = getattr(adapter, "rack_side_hold", None)
+    held = judge(file_name, job_path, plate_number) if callable(judge) else None
+    return {"ok": False, "blocked": True, **held} if isinstance(held, dict) else None
+
+
 def _swaps_offered(job_path: str, plate_number: int | None) -> bool:
     """Whether the slice record of *job_path* says a plan of spool swaps
     that can print it was offered with the slice.  Never raises."""
@@ -2206,6 +2218,8 @@ def run_adapter_gate(
             )
         if inspected and verdict.get("blocked") and verdict.get("code") == "NO_HOMING_SEQUENCE":
             verdict = _same_bed_or_original(adapter, inspected, verdict, printer_id, material_id, plate_number)
+        if not verdict.get("blocked") and (held := _rack_side_verdict(adapter, inspected, file_name, plate_number)):
+            verdict = held
         if inspected and not verdict.get("blocked"):
             scanned = _plate_scan_verdict(adapter, inspected, file_name, printer_id, _plate_number(kwargs))
             if scanned is not None:
@@ -2289,7 +2303,7 @@ def run_adapter_gate(
         verdict["inspected"] = "sent_copy"
     elif fetched:
         verdict["inspected"] = "printer_copy"
-        if verdict.get("blocked") and verdict.get("code") not in (*_PAIRING_CODES, FILAMENT_CHANGER_CODE):
+        if verdict.get("blocked") and verdict.get("code") not in (*_PAIRING_CODES, FILAMENT_CHANGER_CODE, HOTEND_CODE):
             verdict["reason"] = (
                 f"{verdict.get('reason', '')} This is the printer's own copy of "
                 f"{os.path.basename(str(file_name))}, read back from its storage: the file "

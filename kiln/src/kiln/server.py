@@ -11693,10 +11693,14 @@ def _tool_slots_first(
 ) -> dict[str, Any] | None:
     """The spool decision for the sliced file at *file_path* (or, with
     *sliced* false, the model it will be sliced from), asked before the file is sent, on a printer whose slots each feed a tool of their own;
-    ``None`` on any other printer, or when nothing holds the print."""
+    ``None`` on any other printer, or when nothing holds the print.  A file
+    whose start has to say which nozzle to use is held here too."""
     try:
+        from kiln.printers.print_gate import _rack_side_verdict
         from kiln.several_filaments import has_tool_slots
 
+        if sliced and file_path and (held := _rack_side_verdict(adapter, file_path, file_path, plate_number or 1)):
+            return {**held, "warnings": [held["reason"]], "options": [{"action": "slice_again"}, {"action": "start_from_bambu_studio"}]}
         if not hasattr(adapter, "get_ams_status") or not has_tool_slots(adapter.get_ams_status()):
             return None
         wanted_auto = use_ams is None or use_ams is True or str(use_ams).lower().strip() in ("auto", "", "true", "1", "yes")

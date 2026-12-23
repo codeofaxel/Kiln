@@ -181,7 +181,8 @@ class TestTheStart:
     @pytest.mark.parametrize("model, serial", [("bambu_h2c", "31B00A000000001"), (None, "31B00A000000001")])
     def test_another_model_is_held_as_before(self, port, tmp_path, model, serial) -> None:
         adapter = _adapter(report(), model=model, serial=serial)
-        result = _start(plate(tmp_path / "other.gcode.3mf", [WHITE, BLACK]), adapter, ams_mapping=[133, 134])
+        left_only = plate(tmp_path / "other.gcode.3mf", [WHITE, BLACK], sides=[1, 1])
+        result = _start(left_only, adapter, ams_mapping=[133, 134])
         assert not result.get("success") and not starts(adapter)
         assert "one filament only for now" in _message(result)
 

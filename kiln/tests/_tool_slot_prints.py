@@ -78,9 +78,34 @@ def gcode(
     return "\n".join([*lines, "M104 S0", "M140 S0", ""])
 
 
-def plate(path: Path, colors: list[str], *, tools: list[str] | None = None, **shape: Any) -> Path:
+def _slice_record(colors: list[str], used: list[int], tools: list[str] | None, sides: list[int] | None) -> str:
+    """The plate's own record.  With *sides* it also says what a file for a
+    printer with a nozzle on each side does: every filament's side, the group
+    each filament used prints with, and one nozzle for each group."""
+    groups = {side: n for n, side in enumerate(sorted({sides[i] for i in used}))} if sides else {}
+    rows = "".join(
+        f'<filament id="{i + 1}" type="PLA" color="#{colors[i]}" used_g="2.00"'
+        + (f' group_id="{groups[sides[i]]}" nozzle_diameter="0.40"' if sides else "")
+        + f' volume_type="{tools[i] if tools else "Standard"}"/>'
+        for i in used
+    )
+    nozzles = "".join(
+        f'<nozzle id="{n}" extruder_id="{side}" nozzle_diameter="0.4" volume_type="Standard"/>'
+        for side, n in groups.items()
+    )
+    maps = f'<metadata key="filament_maps" value="{" ".join(map(str, sides))}"/>' if sides else ""
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?><config><plate><metadata key="index" value="1"/>'
+        f'<metadata key="weight" value="{2.0 * len(used):.2f}"/>{maps}{rows}{nozzles}</plate></config>'
+    )
+
+
+def plate(
+    path: Path, colors: list[str], *, tools: list[str] | None = None, sides: list[int] | None = None, **shape: Any,
+) -> Path:
     """A sliced plate archive the upload door accepts; *tools* is the kind of
-    tool its record names for each filament, none unless given."""
+    tool its record names for each filament and *sides* the side of the
+    printer each one prints from (1 left, 2 right), none unless given."""
     from PIL import Image
 
     def png(w: int, h: int) -> bytes:
@@ -98,15 +123,8 @@ def plate(path: Path, colors: list[str], *, tools: list[str] | None = None, **sh
         for slot, (w, h) in bambu_3mf._BAMBU_THUMBNAIL_SPECS.items():
             zf.writestr(slot, png(w, h))
         zf.writestr("Metadata/plate_no_light_1.png", png(512, 512))
-        if tools:
-            rows = "".join(
-                f'<filament id="{i + 1}" type="PLA" color="#{color}" used_g="2.00" volume_type="{tool}"/>'
-                for i, (color, tool) in enumerate(zip(colors, tools, strict=True))
-            )
-            zf.writestr("Metadata/slice_info.config", (
-                f'<?xml version="1.0" encoding="UTF-8"?><config><plate><metadata key="index" value="1"/>'
-                f'<metadata key="weight" value="{2.0 * len(colors):.2f}"/>{rows}</plate></config>'
-            ))
+        if tools or sides:
+            zf.writestr("Metadata/slice_info.config", _slice_record(colors, used, tools, sides))
     assert bambu_3mf.bambu_archive_problems(path) == []
     return path
 

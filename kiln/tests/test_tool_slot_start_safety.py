@@ -31,7 +31,7 @@ def _push(adapter, status):
 )
 def test_separate_tool_slots_never_guess(tmp_path, monkeypatch, case, model, words):
     monkeypatch.setenv("KILN_HOME", str(tmp_path / "kiln-home"))
-    path = plate(tmp_path / "red-black.gcode.3mf", [RED, BLACK])
+    path = plate(tmp_path / "red-black.gcode.3mf", [RED, BLACK], sides=[1, 1] if model == "bambu_h2c" else None)
     serial = "31B00A000000001" if model == "bambu_h2c" else "33100A000000001"
     adapter = _adapter({}, model=model, serial=serial)
     status = report(s3=EMPTY_SLOT) if case == "empty" else report(s3={"tray_type": "PETG"}) if case == "wrong" else report()
@@ -364,12 +364,13 @@ _ORDINARY_AMS = {
     ("bambu_p3c", "33100A000000001", False),
 ])
 def test_a_two_color_start_from_an_ordinary_ams_is_judged_by_model(tmp_path, monkeypatch, model, serial, starts_it, resume):
-    """An H2C with an ordinary AMS starts and resumes a two-color print with the
-    trays it was given, as other models do; a P3C still needs its own checks."""
+    """An H2C with an ordinary AMS starts and resumes a two-color print from its
+    left nozzle with the trays it was given, as other models do; a P3C still
+    needs its own checks."""
     from tests.test_bambu_one_color_start_by_slot import _adapter as _plain
 
     monkeypatch.setenv("KILN_HOME", str(tmp_path / "kiln-home"))
-    path = plate(tmp_path / "two.gcode.3mf", [RED, BLACK])
+    path = plate(tmp_path / "two.gcode.3mf", [RED, BLACK], sides=[1, 1] if model == "bambu_h2c" else None)
     adapter = _plain(copy.deepcopy(_ORDINARY_AMS), model=model, serial=serial)
     extra = {"resume_from_paused": True} if resume else {}
     result = adapter._start_print_impl(
@@ -384,11 +385,11 @@ def test_a_two_color_start_from_an_ordinary_ams_is_judged_by_model(tmp_path, mon
 
 
 def test_an_h2c_that_reports_no_filament_unit_starts_as_it_did_before():
-    """An H2C whose report names no filament unit starts a two-color file:
-    the start succeeds and one start is sent."""
+    """An H2C whose report names no filament unit starts a two-color file for
+    its left nozzle: the start succeeds and one start is sent."""
     import tempfile
 
-    path = plate(Path(tempfile.mkdtemp()) / "red-black.gcode.3mf", [RED, BLACK])
+    path = plate(Path(tempfile.mkdtemp()) / "red-black.gcode.3mf", [RED, BLACK], sides=[1, 1])
     adapter = _adapter({}, model="bambu_h2c", serial="31B00A000000001")
     status = report()
     status.pop("ams")

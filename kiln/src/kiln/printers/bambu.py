@@ -4966,6 +4966,13 @@ class BambuAdapter(PrinterAdapter):
             return f"ftp://{_BAMBU_FTP_URL_DIR}/{basename}"
         return f"file:///sdcard/model/{basename}"
 
+    def rack_side_hold(self, file_name: str, path: Any, plate: int) -> dict[str, str] | None:
+        """The refusal for a start that has to say which hotend on this printer's rack to use; ``None`` for any other."""
+        from kiln.printers.bambu_nozzle_plan import MODELS, start_hold
+
+        model = model_of_serial(self._serial) or self._printer_model
+        return start_hold(file_name, path, plate) if model in MODELS else None
+
     def _own_tool_box(self) -> _ToolBox | None:
         """The unit whose slots each feed a tool of their own, on a printer Kiln starts prints in several
         filaments on; ``None`` on any other."""
@@ -5337,6 +5344,14 @@ class BambuAdapter(PrinterAdapter):
         """Begin printing a file on the Bambu printer."""
         basename = os.path.basename(file_name)
 
+        from kiln.printers.print_gate import printed_plate_number
+
+        held = self.rack_side_hold(basename, kwargs.get("local_file_path"), printed_plate_number(kwargs))
+        if held is not None:
+            return CodedPrintResult(
+                success=False, message=held["reason"], refused_before_send=True, code=held["code"],
+            )
+
         command_sent_at = time.monotonic()
 
         with self._state_lock:
@@ -5347,8 +5362,6 @@ class BambuAdapter(PrinterAdapter):
         several_said = ""
 
         if basename.lower().endswith(".3mf"):
-            from kiln.printers.print_gate import printed_plate_number
-
             # The same resolution the start gate checked: the plate asked
             # for is the plate whose file was read.
             plate_num = printed_plate_number(kwargs)
