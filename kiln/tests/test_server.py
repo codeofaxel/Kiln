@@ -4040,7 +4040,8 @@ class TestGeneratePrintComment:
             bed_target=60.0,
             print_error=0,
         )
-        assert result == "Print progressing normally."
+        # Not "going normally": the comment claims what was read, and no picture was judged.
+        assert result == "The printer reports no fault and its heaters are on target. Kiln has not judged the picture."
 
     def test_error_detected(self):
         result = _generate_print_comment(
@@ -4148,7 +4149,7 @@ class TestGeneratePrintComment:
             bed_target=None,
             print_error=0,
         )
-        assert result == "Print progressing normally."
+        assert result == "The printer reports no fault. Kiln has not judged the picture."
 
 
 class TestMonitorPrint:

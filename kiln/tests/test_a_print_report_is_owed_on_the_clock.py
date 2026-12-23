@@ -13,6 +13,8 @@ from kiln import report_clock, watch_plan
 from kiln.printers.base import JobProgress, PrinterCapabilities, PrinterState, PrinterStatus
 
 REPORT = "Print Status — 12% complete\n- Layer: 5 / 40\nCamera: /tmp/kiln_monitor_abc123def456.jpg\nComments: none."
+#: Past the first plastic by enough for the basic look at the first layer, and past the start by enough for any look.
+AFTER_THE_START_S = 120
 
 
 class _Clock:
@@ -55,7 +57,8 @@ def _owed(printer: Any, percent: float | None, run: PrinterStatus = PrinterStatu
 
 
 def _show(printer: Any, percent: float | None, run: PrinterStatus = PrinterStatus.PRINTING) -> None:
-    report_clock.shown(printer, _state(run), _job(percent))
+    """The wait hands the agent the report for this reading."""
+    report_clock.handed(printer, _state(run), _job(percent), REPORT)
 
 
 class TestTheRule:
@@ -89,7 +92,7 @@ class TestTheRule:
         clock.now += 1
         assert "10 minutes" in _owed(p, 3).because
 
-    def test_a_report_shown_starts_both_counts_again(self, clock: _Clock) -> None:
+    def test_a_report_handed_over_starts_both_counts_again(self, clock: _Clock) -> None:
         p = _Printer()
         _started(p)
         clock.now += 60
@@ -114,7 +117,7 @@ class TestTheRule:
         report_clock.look(p, _state(), _job(2))
         faulted = _state(faults=[{"code": "0310-801E"}])
         assert "something new" in report_clock.look(p, faulted, _job(2)).because
-        report_clock.shown(p, faulted, _job(2))
+        report_clock.handed(p, faulted, _job(2), REPORT)
         assert not report_clock.look(p, faulted, _job(2)).because
 
     def test_a_fault_already_there_when_the_print_was_found_is_not_news(self, clock: _Clock) -> None:
@@ -123,9 +126,12 @@ class TestTheRule:
         assert not report_clock.look(p, standing, _job(30)).because
 
     def test_a_checkpoint_of_the_plan_owes_one_and_is_named(self, clock: _Clock) -> None:
+        """The basic look counts from the first plastic, not from the start."""
         p = _Printer()
         report_clock.begin(p, watch_plan.build_watch_plan())
-        clock.now += watch_plan.FIRST_LAYER_AT_S
+        clock.now += AFTER_THE_START_S
+        assert not _owed(p, 1).because
+        clock.now += AFTER_THE_START_S
         look = _owed(p, 1)
         assert look.because and [c["look"] for c in look.checkpoints] == ["first layer"]
         _show(p, 1)
@@ -240,7 +246,7 @@ class TestALateReportIsNamed:
     def test_a_look_at_the_printers_status_enrolls_nobody(self, clock: _Clock) -> None:
         """Only a print started here or waited on is named late."""
         p = _Printer()
-        _show(p, 20)
+        report_clock.fetched(p, _state(), _job(20), REPORT)
         clock.now += 5000
         assert report_clock.overdue() == []
 
@@ -341,7 +347,9 @@ class TestTheWaitComesBackWithTheReport:
         assert "whole `report`" in out["next"] and "await_print_completion(timeout=" in out["next"]
         monitor.assert_called_once()
 
-    def test_the_report_it_handed_over_counts_as_shown(self, clock: _Clock) -> None:
+    def test_the_report_it_handed_over_starts_the_next_interval_and_is_not_called_shown(self, clock: _Clock) -> None:
+        """Not "a report handed over counts as shown": nothing tells Kiln what the agent did with it, so it is
+        not asked for again and is kept as not known to have been on a screen."""
         a = _adapter((_state(), _job(14)))
         report_clock.begin(a, watch_plan.build_watch_plan())
         first, _ = _wait(a)
@@ -349,6 +357,7 @@ class TestTheWaitComesBackWithTheReport:
         assert first["outcome"] == "report_due" and again["outcome"] == "timeout"
         monitor.assert_not_called()
         assert "Say nothing" in again["next"] and "await_print_completion(timeout=" in again["next"]
+        assert [(r["text"], r["on_screen"]) for r in report_clock.reports_for_screen(a)] == [(REPORT, False)]
 
     def test_a_wait_with_no_print_on_says_nothing_about_calling_again(self, clock: _Clock) -> None:
         out, _ = _wait(_adapter((_state(PrinterStatus.BUSY), _job(None))))
@@ -554,7 +563,8 @@ class TestTheWaitComesBackWithTheReport:
     def test_a_checkpoint_comes_back_as_a_look(self, clock: _Clock) -> None:
         a = _adapter((_state(), _job(1)))
         report_clock.begin(a, watch_plan.build_watch_plan())
-        clock.now += watch_plan.FIRST_LAYER_AT_S
+        _owed(a, 1)
+        clock.now += AFTER_THE_START_S
         out, _ = _wait(a)
         assert out["outcome"] == "report_due" and [c["look"] for c in out["look"]] == ["first layer"]
 
@@ -595,18 +605,21 @@ class TestTheWaitComesBackWithTheReport:
         assert _wait(a, written=refused)[0]["outcome"] == "timeout"
 
 
-class TestWhatCountsAsShownAndWhatStartsTheClock:
-    def test_a_report_the_agent_fetched_itself_counts(self, clock: _Clock) -> None:
-        """The real ``monitor_print``: its report is one the person was shown."""
+class TestWhatAFetchedReportIsWorthAndWhatStartsTheClock:
+    def test_a_report_the_agent_fetched_itself_only_puts_the_owed_one_off(self, clock: _Clock) -> None:
+        """The real ``monitor_print``.  Not "a report the agent fetched itself counts": counted, any caller's
+        read would use up the report the person following the print is owed."""
         from kiln import server
 
         a = _adapter((_state(), _job(14)))
-        report_clock.begin(a, watch_plan.build_watch_plan())
+        _started(a)
         assert _owed(a, 14).because
         with mock.patch("kiln.server._get_adapter", return_value=a):
             written = server.monitor_print(include_snapshot=False)
         assert isinstance(written, str) and written.startswith("Print Status")
         assert not _owed(a, 14).because
+        clock.now += report_clock._RIDES_S
+        assert "14% of the print is done" in _owed(a, 14).because
 
     def test_a_start_begins_the_clock_with_its_plans_checkpoints(self, clock: _Clock) -> None:
         import time
@@ -616,7 +629,8 @@ class TestWhatCountsAsShownAndWhatStartsTheClock:
 
         a = _adapter((_state(), _job(0)))
         resolve_print_start(a, PrintResult(success=True, message="started"), sent_at=time.monotonic(), file_name="p.3mf")
-        clock.now += watch_plan.FIRST_LAYER_AT_S
+        _owed(a, 1)
+        clock.now += AFTER_THE_START_S
         assert [c["look"] for c in _owed(a, 1).checkpoints] == ["first layer"]
 
 
