@@ -1020,10 +1020,8 @@ def _joined(pieces: list[tuple[Any, Any]]) -> tuple[Any, Any]:
 
 
 def _faces_of_one_surface(surfaces: list[tuple[Any, Any]]) -> bool:
-    """Whether materials meet along an edge that neither closes on its own:
-    they are then faces of one surface, not a body each.  Two closed bodies
-    that touch, and a body with a hole in it that no other material fills,
-    are not."""
+    """Whether the file's materials are faces of one surface, to be painted on
+    one object, rather than a body each."""
     import numpy as np
     from trimesh.grouping import unique_rows
 

@@ -28283,8 +28283,7 @@ def multi_material_print(
 
     **Only a printer whose filament changes Kiln can count on makes this
     print** — today a Bambu with an AMS, or a Creality K2 whose filament box
-    Kiln reads, which takes the first filament from its first slot, the
-    second from its second.  At any other printer (a Klipper MMU Kiln can read but not
+    Kiln reads.  At any other printer (a Klipper MMU Kiln can read but not
     route, or a single-feed machine) a multi-filament plate is REFUSED
     before slicing with code ``MULTI_MATERIAL_NOT_DRIVEN``: the objects
     would all come out in one filament.  The refusal carries what Kiln saw

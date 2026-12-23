@@ -19,7 +19,6 @@ from kiln.ams_routing import (
     Tray,
     _cap,
     _color_name,
-    _is_spool_type,
     _listed,
     _option,
     _spool,
@@ -197,13 +196,15 @@ def _nozzles(path: Any, plate_number: Any) -> dict[int, str]:
 
 
 def _material_of(path: Any, plate_number: Any, number: int) -> str | None:
-    """The material the file names for its filament *number*, from 0;
-    ``None`` for words that are no filament type."""
+    """The filament type the file names for its filament *number*, from 0,
+    in Kiln's spelling; ``None`` for any other words."""
+    from kiln.catalog_keys import same_material_spelling
     from kiln.print_plate import filaments_that_print
+    from kiln.printers.bambu_3mf import BAMBU_FILAMENT_TYPES
 
     plate = filaments_that_print(path, plate_number)
     named = next((f.material for at, f in zip(plate.at, plate.filaments, strict=True) if at == number), None)
-    return named if named and _is_spool_type(named) else None
+    return next((kind for kind in sorted(BAMBU_FILAMENT_TYPES) if same_material_spelling(named or "", kind)), None)
 
 
 def mapping_refusal(
