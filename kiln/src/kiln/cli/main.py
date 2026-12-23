@@ -3242,58 +3242,6 @@ def _job_with_learned_time(job: Any, adapter: Any, state: Any) -> dict[str, Any]
     return jd
 
 
-def _generate_print_comment_cli(
-    state_str: str,
-    *,
-    completion: float | None,
-    tool_actual: float | None,
-    tool_target: float | None,
-    bed_actual: float | None,
-    bed_target: float | None,
-    print_error: int | None,
-    pause: str | None = None,
-    changing_tool: bool = False,
-    starting_up: bool = False,
-) -> str:
-    """Generate a health observation comment about the print; *pause* is the
-    sentence for a pause or an ask the printer's own code names,
-    *changing_tool* whether the printer is changing tools, and *starting_up*
-    whether it states a step of its own start-up."""
-    if pause:
-        return pause
-    if print_error and print_error > 0:
-        return f"Error detected (code {print_error}). Check printer."
-    if state_str == "paused":
-        return "Print is paused."
-    if state_str not in ("printing", "preparing"):
-        return f"Printer state: {state_str}."
-
-    comments: list[str] = []
-    if changing_tool:
-        comments.append("Changing tools.")
-    elif (
-        tool_actual is not None and tool_target is not None and tool_target > 0 and abs(tool_actual - tool_target) > 10
-    ):
-        if tool_actual < tool_target:
-            comments.append("Nozzle still heating up.")
-        elif not starting_up:
-            comments.append("Nozzle temperature deviation detected.")
-    if bed_actual is not None and bed_target is not None and bed_target > 0 and abs(bed_actual - bed_target) > 10:
-        if bed_actual < bed_target:
-            comments.append("Bed still heating up.")
-        elif not starting_up:
-            comments.append("Bed temperature deviation detected.")
-
-    if completion is not None and completion >= 90:
-        comments.append("Almost done!")
-    elif completion is not None and completion < 5 and state_str == "printing":
-        comments.append("Print just started.")
-
-    if not comments:
-        comments.append("Print progressing normally.")
-    return " ".join(comments)
-
-
 @cli.command()
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 @click.option("--no-snapshot", is_flag=True, help="Skip camera snapshot.")
@@ -3323,7 +3271,8 @@ def report(
 
     while True:
         try:
-            from kiln.print_figures import REPLY_KEY, current_reading, headline, report_of, unread_words
+            from kiln.print_figures import REPLY_KEY, current_reading, faults_named, headline, report_of, unread_words
+            from kiln.print_figures import comment as report_comment
             from kiln.printers.base import read_status
 
             state, job = read_status(adapter)
@@ -3352,13 +3301,9 @@ def report(
             speed_profile = sd.get("speed_profile")
             speed_magnitude = sd.get("speed_magnitude")
             print_error = sd.get("print_error", 0)
-            from kiln.printers.bambu_tool_slots import load_ask_said
             from kiln.printers.progress_motion import in_own_start_up
 
-            pause_said = (
-                " ".join(t for t in (sd.get("fault_note"), sd.get("fault_remedy")) if t)
-                if sd.get("pause_kind") else load_ask_said(print_error)
-            )
+            faults = faults_named(sd)
 
             # Snapshot
             snapshot_line = "Skipped"
@@ -3388,8 +3333,12 @@ def report(
                     else:
                         snapshot_line = f"Snapshot capture failed: {_plain_words.said(snap_exc)}"
 
-            comment = _generate_print_comment_cli(
+            from kiln.safety_profiles import hotter_than_made_for
+
+            too_hot = hotter_than_made_for(sd, adapter)
+            comment = report_comment(
                 state_str,
+                last_known=sd.get("last_known_state"),
                 completion=completion,
                 # A nozzle reading that carries a note is left out of the comment.
                 tool_actual=None if sd.get("tool_temp_note") else tool_actual,
@@ -3397,14 +3346,16 @@ def report(
                 bed_actual=bed_actual,
                 bed_target=bed_target,
                 print_error=print_error,
-                pause=pause_said or (sd.get("cancel_note") if state_str == "idle" else None),
+                pause=faults.pause or (sd.get("cancel_note") if state_str == "idle" else None),
                 changing_tool=bool(sd.get("changing_tool")),
                 starting_up=in_own_start_up(sd, jd),
+                current_layer=current_layer,
+                total_layers=total_layers,
+                faults=faults.beside_the_pause,
+                too_hot=bool(too_hot),
             )
-            from kiln.safety_profiles import hotter_than_made_for
-
-            if too_hot := hotter_than_made_for(sd, adapter):
-                comment = f"{too_hot} {comment}".removesuffix(" Print progressing normally.")
+            if too_hot:
+                comment = f"{too_hot} {comment}".strip()
             if unread is not None:
                 comment = unread if comment.startswith("Printer state:") else f"{unread} {comment}"
 
@@ -3457,8 +3408,6 @@ def report(
                     if speed_profile is not None and speed_magnitude is not None
                     else "N/A"
                 )
-                error_str = f"Code {print_error}" if print_error and print_error > 0 and not pause_said else "None"
-
                 lines = [
                     f"Print Status \u2014 {headline(state, jd, figures)}",
                     f"- File: {file_name}",
@@ -3472,7 +3421,7 @@ def report(
                     lines.append(f"- Chamber: {chamber_actual:.0f}\u00b0C")
                 lines.extend([
                     f"- Speed: {speed_str}",
-                    f"- Errors: {error_str}",
+                    f"- Errors: {faults.line}",
                 ])
                 from kiln.notices_said import still_to_say
                 from kiln.printers.base import describe_notices

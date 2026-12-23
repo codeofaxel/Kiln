@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiln import plain_words as _plain_words
 from kiln.events import EventType
+from kiln.print_figures import duration
 from kiln.printers.base import PrinterError, PrinterStatus
 
 if TYPE_CHECKING:
@@ -453,9 +454,9 @@ class FirstLayerMonitor:
             snapshots=telemetry_snapshots,
             duration_seconds=elapsed,
             message=(
-                f"Telemetry monitoring complete: {len(telemetry_snapshots)} state check(s) "
-                f"over {elapsed}s. Print is progressing normally. "
-                "No camera available — visual inspection was not performed."
+                f"Kiln read the printer {'once' if len(telemetry_snapshots) == 1 else f'{len(telemetry_snapshots)} times'} "
+                f"over {duration(elapsed)}, and the print had not ended (last reading: {prev_state or 'none'}). "
+                "This printer has no camera Kiln can use, so Kiln has not seen the print."
             ),
         )
 

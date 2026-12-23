@@ -397,6 +397,7 @@ class _MaterialToolsPlugin:
             checks: dict[str, dict[str, str]] = {}
             anomalies: list[str] = []
             heater_notes: list[str] = []
+            heaters: dict[str, Any] = {}
 
             # ------------------------------------------------------------------
             # 1. Resolve adapter
@@ -521,6 +522,7 @@ class _MaterialToolsPlugin:
             # 3. Job progress
             # ------------------------------------------------------------------
             job_dict: dict[str, Any] | None = None
+            how_far = ""
             try:
                 job = adapter.get_job()
                 job_dict = job.to_dict()
@@ -533,7 +535,8 @@ class _MaterialToolsPlugin:
                 if job.completion is not None:
                     from kiln.print_figures import headline
 
-                    progress_parts.append(headline(state, job_dict))
+                    how_far = headline(state, job_dict)
+                    progress_parts.append(how_far)
                 if job.current_layer is not None and job.total_layers is not None:
                     progress_parts.append(f"layer {job.current_layer}/{job.total_layers}")
                 if job.print_time_left_seconds is not None and current:
@@ -619,15 +622,13 @@ class _MaterialToolsPlugin:
 
             # Build summary message.
             if health == "healthy":
-                job_progress = job_dict.get("completion") if job_dict else None
-                if heater_notes:
-                    # A heater not at its setting is said as it is, never as nominal.
-                    done = f" {job_progress:.1f}% complete." if job_progress is not None else ""
-                    message = f"No warnings.{done} {' '.join(heater_notes)}"
-                elif job_progress is not None:
-                    message = f"Print is healthy: {job_progress:.1f}% complete, temperatures nominal."
-                else:
-                    message = "Print is healthy: all checks passed."
+                from kiln.print_figures import PICTURE_NOT_JUDGED
+
+                # What the checks read, and never that the print looks right.
+                heaters_said = " ".join(heater_notes) or ("Its heaters are on target." if heaters else "")
+                message = " ".join(t for t in (
+                    f"No warnings: {how_far}." if how_far else "No warnings.", heaters_said, PICTURE_NOT_JUDGED,
+                ) if t)
             elif health == "warning":
                 message = f"Print has warnings: {'; '.join(anomalies)}"
             else:

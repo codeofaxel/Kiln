@@ -9798,100 +9798,8 @@ def _format_duration(seconds: int | float | None) -> str:
     return _print_figures.duration(seconds)
 
 
-def _generate_print_comment(
-    state_str: str,
-    *,
-    last_known: str | None = None,
-    completion: float | None,
-    tool_actual: float | None,
-    tool_target: float | None,
-    bed_actual: float | None,
-    bed_target: float | None,
-    print_error: int | None,
-    pause: str | None = None,
-    changing_tool: bool = False,
-    starting_up: bool = False,
-    current_layer: int | None = None,
-    total_layers: int | None = None,
-    faults: Any = None,
-    too_hot: bool = False,
-) -> str:
-    """Generate an auto-observation comment about print health.
-
-    *pause* is the sentence for a pause or an ask the printer's own code
-    names, which is said in place of an error.  *changing_tool* is whether
-    the printer is changing tools.  *starting_up* is whether the printer
-    states it is on a step of its own start-up.  *faults* is what else the
-    printer names as wrong, and *too_hot* whether the caller says a heater is
-    past its limit.  With nothing of its own to say, the comment claims only
-    what this reading shows, and ``""`` beside a heater past its limit.
-    """
-    if pause:
-        return pause
-    if print_error and print_error > 0:
-        # The form the printer's own screen and Bambu's HMS pages use, so
-        # the number in the report is one a user can actually look up; the
-        # raw decimal stays beside it.
-        from kiln.printers.base import format_error_code
-
-        pretty = format_error_code(print_error)
-        shown = f"{pretty}, raw {print_error}" if pretty else str(print_error)
-        return f"Error detected (code {shown}). Check printer."
-    if state_str == "paused":
-        return "Print is paused."
-    if state_str not in ("printing", "preparing"):
-        # "Printer state: stale." on its own answers nothing.  The staleness
-        # sentence is prepended by the caller; this adds what the printer was
-        # last seen doing, which is the part that decides what to do next.
-        if state_str == "stale" and last_known:
-            return f"Printer state: stale — last seen {last_known}."
-        return f"Printer state: {state_str}."
-
-    comments: list[str] = []
-
-    # Temperature deviations
-    if changing_tool:
-        comments.append("Changing tools.")
-    elif tool_actual is not None and tool_target is not None and tool_target > 0:
-        diff = abs(tool_actual - tool_target)
-        if diff > 10:
-            if tool_actual < tool_target:
-                comments.append("Nozzle still heating up.")
-            elif not starting_up:
-                comments.append("Nozzle temperature deviation detected.")
-    if bed_actual is not None and bed_target is not None and bed_target > 0:
-        diff = abs(bed_actual - bed_target)
-        if diff > 10:
-            if bed_actual < bed_target:
-                comments.append("Bed still heating up.")
-            elif not starting_up:
-                comments.append("Bed temperature deviation detected.")
-
-    if total_layers and current_layer == 0:
-        comments.append("Print just started.")
-    elif completion is not None and completion >= 90:
-        comments.append("Almost done!")
-    elif completion is not None and completion < 5 and state_str == "printing":
-        comments.append("Print just started.")
-
-    if not comments and not too_hot:
-        on_target = bool(tool_target) and all(
-            actual is not None and target is not None and (target <= 0 or abs(actual - target) <= 10)
-            for actual, target in ((tool_actual, tool_target), (bed_actual, bed_target))
-        )
-        comments.append(_nothing_wrong_read(bool(faults), on_target))
-
-    return " ".join(comments)
-
-
-def _nothing_wrong_read(faults: bool, on_target: bool) -> str:
-    """What a report says of a running print it has nothing else to say of: only what this reading showed, and
-    that no picture was judged."""
-    if faults:
-        return "The printer reports a fault: see Errors. Kiln has not judged the picture."
-    if on_target:
-        return _print_figures.NO_FAULT_READ
-    return "The printer reports no fault. Kiln has not judged the picture."
+#: The comment a report closes with, one function for every door that writes one.
+_generate_print_comment = _print_figures.comment
 
 
 def _resolve_brief_context(brief_id: str) -> dict | None:
@@ -10107,44 +10015,8 @@ def monitor_print(
             speed_str = f"{speed_profile} ({speed_magnitude}%)"
         else:
             speed_str = "N/A"
-        from kiln.printers.base import format_error_code as _fmt_err
-
-        # A pause the printer's own code names is said on its own line; the
-        # error line then carries only what else the printer reports.
-        _pause_said = ""
-        _faults_said = sd.get("faults")
-        from kiln.printers.bambu_pauses import pause_kind_of, pause_named_by
-        from kiln.printers.bambu_tool_slots import load_ask_of, load_ask_said
-
-        if pause_kind_of(sd):
-            _pause_said = " ".join(t for t in (sd.get("fault_note"), sd.get("fault_remedy")) if t)
-            _faults_said = [f for f in _faults_said or [] if pause_named_by(f.get("code")) is None]
-        elif load_ask_said(print_error):
-            # The printer asking for a hand during a hand load: said as the ask.
-            _pause_said = load_ask_said(print_error) or ""
-            _faults_said = [f for f in _faults_said or [] if load_ask_of(f.get("code")) is None]
-        _shown_error = 0 if _pause_said else print_error
-        _pretty_err = _fmt_err(_shown_error)
-        error_str = (
-            f"Code {_pretty_err} (raw {_shown_error})"
-            if _pretty_err
-            else ("None" if not _shown_error else f"Code {_shown_error}")
-        )
-        # A code on its own is a number to go and search for.  The adapter
-        # has already looked it up; carrying its reading here is what makes
-        # the line answerable without leaving the report.
-        _fault_note = sd.get("fault_note")
-        if _fault_note and not _pause_said:
-            error_str = f"{error_str} — {_fault_note}"
-        # What the printer's own screen is showing for it, in the vendor's
-        # words where the vendor has any, and every further code the report
-        # carries.  The person reading this report is often standing at
-        # that screen; the line should match what they see.
-        from kiln.printers.base import describe_screen_faults as _screen_faults
-
-        _screen_lines = _screen_faults(_faults_said)
-        if _screen_lines:
-            error_str = f"{error_str} — Screen: " + "; ".join(_screen_lines)
+        _faults = _print_figures.faults_named(sd)
+        _pause_said, error_str = _faults.pause, _faults.line
 
         # --- Snapshot ---
         snapshot_line = "No camera available"
@@ -10323,7 +10195,7 @@ def monitor_print(
             starting_up=in_own_start_up(state, job),
             current_layer=current_layer,
             total_layers=total_layers,
-            faults=_faults_said or _fault_note,
+            faults=_faults.beside_the_pause,
             too_hot=bool(_too_hot),
         )
         # Whatever else is said of the print, a heater past its limit is said first.
