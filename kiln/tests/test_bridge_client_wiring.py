@@ -266,9 +266,9 @@ def test_a_relayed_call_is_answered_with_the_printers_saved_by_then(
     asyncio.run(scenario())
 
     assert client._printers() == ("workshop",)
-    assert sent[0] == {"announce": {"printers": []}}
+    assert sent[0] == {"announce": {"printers": [], "asks_with_plate": True}}
     assert sent[1]["request_id"] == "r1"
-    assert sent[2] == {"announce": {"printers": ["workshop"]}}
+    assert sent[2] == {"announce": {"printers": ["workshop"], "asks_with_plate": True}}
     # The call that names no printer reaches it too.
     from kiln import server as ksrv
 

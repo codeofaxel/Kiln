@@ -5157,6 +5157,44 @@ class BambuAdapter(PrinterAdapter):
             return None
         return {"sha256": digest, "plate": plate, "slots": slots}
 
+    def _starts_with_nobody_asked(self) -> bool:
+        """Whether a permission with an end can start prints in several filaments here, by the serial number's model."""
+        from kiln.several_filaments import FINISHED_ON
+
+        return model_of_serial(self._serial) in FINISHED_ON and not self.keeps_a_hotend_rack()
+
+    def _slots_with_nobody_asked(self, path: str, plate: int, mapping: Any = None) -> tuple[dict[str, Any] | None, str]:
+        """``(binding, why)``: the plate and spools a start in several filaments may go ahead on under a
+        permission with an end, on the pick Kiln's servers make for the slots as they are now; or ``None`` and
+        the reason the person is asked (``""`` on a model whose prints are asked about each time).  The model
+        is the one the serial number names.  A *mapping* handed in only counts when it is that same pick."""
+        from kiln import _pro_spool_pick_bridge
+        from kiln.resume_provenance import file_sha256
+        from kiln.several_filaments import approval_slots, color_sources, job_of_file, pick_refusal
+
+        if not self._starts_with_nobody_asked():
+            return None, ""
+        digest, job = file_sha256(path), job_of_file(path, plate)
+        if not digest or job is None:
+            return None, "Kiln could not read which colors it prints in"
+        with self._state_lock:
+            reading, why = self._fresh_tool_slots_locked()
+        if why:
+            return None, why
+        picked, why = _pro_spool_pick_bridge.pick(
+            job, color_sources(path, plate), model_of_serial(self._serial) or "", reading,
+        )
+        if picked is None:
+            return None, why
+        if why := pick_refusal(job, picked, reading):
+            return None, why
+        if mapping and list(mapping) != picked:
+            return None, "this start names other slots than the ones picked for it"
+        slots = approval_slots(picked, reading)
+        if len(slots) < 2 or file_sha256(path) != digest:
+            return None, "Kiln could not match its colors to the loaded spools"
+        return {"sha256": digest, "plate": plate, "slots": slots, "nobody_asked": True}, ""
+
     def _rack_approval(self, path: str, plate: int, mapping: list[int] | None) -> dict[str, Any] | None:
         """The same for a print from the rack, with the hotend the printer gives each filament."""
         from kiln.printers.bambu_nozzle_plan import settled_start
@@ -5222,9 +5260,10 @@ class BambuAdapter(PrinterAdapter):
     @classmethod
     def _approval_refusal(cls, name: str, why: str) -> CodedPrintResult:
         from kiln.cli_command import kiln_command
+        from kiln.print_signoff import ASKED_ON_THE_PHONE, relayed_start
         from kiln.several_filaments import APPROVAL_CODE
 
-        return cls._tool_slots_report_refusal(name, why, code=APPROVAL_CODE, remedy=(
+        return cls._tool_slots_report_refusal(name, why, code=APPROVAL_CODE, remedy=ASKED_ON_THE_PHONE if relayed_start() else (
             f"Ask Kiln to start this file, or run `{kiln_command('print', name)}` in a terminal: Kiln shows the "
             "sliced plate and the spools it prints from and asks again."
         ))
@@ -5348,7 +5387,7 @@ class BambuAdapter(PrinterAdapter):
         from kiln.print_signoff import starting_tool_slot_approval
         from kiln.printers.bambu_nozzle_plan import fitted_hotends, settled_start, slot_pairs
         from kiln.resume_provenance import sent_sha256
-        from kiln.several_filaments import approval_slots, decide, job_of_file, spools_named
+        from kiln.several_filaments import approval_slots, decide, job_of_file, pick_refusal, spools_named
 
         approval = starting_tool_slot_approval()
         if not approval:
@@ -5429,6 +5468,8 @@ class BambuAdapter(PrinterAdapter):
                     return CodedPrintResult(
                         success=False, message=decision.message, refused_before_send=True, code=decision.code,
                     ), 0
+                if approval.get("nobody_asked") is True and pick_refusal(job, mapping, reading):
+                    return self._approval_refusal(name, "the loaded filament slots changed as it was starting"), 0
                 names, pairs = decision.names, _mapping_pairs(mapping, reading)
             else:
                 names, pairs = spools_named(mapping, reading), slot_pairs(mapping, reading)

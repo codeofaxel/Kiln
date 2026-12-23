@@ -2934,6 +2934,10 @@ def _filament_evidence(input_path: str, *, one_filament: bool = False) -> dict[s
         if by_geometry:
             evidence["slot_colors_by_part"] = {str(k): v for k, v in sorted(by_geometry.items())}
         stated = stated_slot_colors(input_path)
+        if not any(stated) and not by_geometry and not palette:
+            from kiln.declared_color import read_several
+
+            stated = list(read_several(input_path))
         if any(stated):
             evidence["slot_colors"] = stated
         slots = max(

@@ -288,6 +288,11 @@ def record(file_path: str, color: ShownColor) -> str | None:
     """Write the note for *file_path*.  Returns its path, or ``None`` when
     it could not be written.  Never raises: a make is never lost for the
     sake of its color."""
+    return _write_note(file_path, {"colour": color.to_dict()})  # spelling-ok: wire key
+
+
+def _write_note(file_path: str, said: dict[str, Any]) -> str | None:
+    """Write the note for *file_path* holding *said*; its path, or ``None``."""
     try:
         identity = _identity(file_path)
         if identity is None:
@@ -298,7 +303,7 @@ def record(file_path: str, color: ShownColor) -> str | None:
         # then os.replace.
         if os.path.islink(note):
             return None
-        body = {"schema": SCHEMA_VERSION, "file": identity, "colour": color.to_dict()}  # spelling-ok: wire key
+        body = {"schema": SCHEMA_VERSION, "file": identity, **said}
         tmp = f"{note}.{os.getpid()}.tmp"
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(tmp, flags, 0o644)
@@ -355,6 +360,9 @@ def carry(from_path: str | None, to_path: str | None) -> None:
     color = read(from_path)
     if color is not None:
         record(to_path, color)
+    stated = read_several(from_path)
+    if stated:
+        record_several(to_path, stated)
 
 
 def forget(file_path: str | None) -> None:
@@ -403,6 +411,101 @@ def attach_declared_color(
         return shown
     except Exception:  # noqa: BLE001 -- a display hint never costs a make
         return None
+
+
+# ---------------------------------------------------------------------------
+# A color for each filament
+# ---------------------------------------------------------------------------
+
+#: The most filaments one list may state colors for.
+MAX_STATED = 16
+_NUMBERED_RE = re.compile(r"^(\d{1,2})\s+(\S.*)$")
+
+
+def several(said: str | None) -> list[str] | None:
+    """The colors a comma list states, ``#rrggbb`` each, in filament order:
+    ``"orange, white"`` or ``"1 orange, 2 white"``.  ``None`` for text with
+    no comma.  An empty list when a piece is not a color, or the pieces are
+    numbered in any way but 1, 2, 3 ... each once."""
+    text = str(said or "").strip()
+    if "," not in text:
+        return None
+    pieces = [piece.strip() for piece in text.split(",")]
+    if not 2 <= len(pieces) <= MAX_STATED:
+        return []
+    numbers: list[int] = []
+    colors: list[str] = []
+    for piece in pieces:
+        numbered = None if hex_for(piece) else _NUMBERED_RE.match(piece)
+        if numbered:
+            numbers.append(int(numbered.group(1)))
+            piece = numbered.group(2).strip()
+        hex6 = hex_for(piece)
+        if hex6 is None:
+            return []
+        colors.append(hex6)
+    if not numbers:
+        return colors
+    if sorted(numbers) != list(range(1, len(pieces) + 1)):
+        return []
+    return [color for _, color in sorted(zip(numbers, colors, strict=True))]
+
+
+def record_several(file_path: str, colors: list[str]) -> str | None:
+    """Write the note for *file_path* stating a color for each filament, in
+    filament order.  Returns its path, or ``None``.  Never raises."""
+    stated = [hex_for(color) for color in colors]
+    if len(stated) < 2 or not all(stated):
+        return None
+    return _write_note(file_path, {"filaments": stated})
+
+
+def read_several(file_path: str | None) -> list[str]:
+    """The color the note beside *file_path* states for each filament, in
+    filament order; empty when there is none, it is unreadable, or it
+    describes different bytes than the file now holds."""
+    if not file_path:
+        return []
+    try:
+        with open(note_path_for(file_path), encoding="utf-8") as fh:
+            body = json.load(fh)
+        if not isinstance(body, dict) or body.get("schema") != SCHEMA_VERSION:
+            return []
+        stated = body.get("filaments")
+        if not isinstance(stated, list) or not 2 <= len(stated) <= MAX_STATED:
+            return []
+        if body.get("file") != _identity(file_path):
+            return []
+        colors = [hex_for(color) if isinstance(color, str) else None for color in stated]
+        return [color for color in colors if color] if all(colors) else []
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def state_filaments(file_path: str, said: str | None) -> bool | None:
+    """Keep the colors *said* lists as the colors of *file_path*'s filaments.
+
+    ``None`` when *said* is not a list.  ``True`` when the file's filaments
+    now have those colors, or the file states its own, which stand.
+    ``False`` when the list cannot be read, or does not state exactly one
+    color for each filament of a file that states none; nothing is kept."""
+    colors = several(said)
+    if colors is None:
+        return None
+    forget(file_path)
+    if not colors:
+        return False
+    from kiln.multicolor_3mf import detect_3mf_multicolor, multicolor_filament_colors
+
+    evidence = detect_3mf_multicolor(file_path)
+    if not evidence:
+        return False
+    slots = int(evidence.get("filament_slots_needed") or 0)
+    if any(multicolor_filament_colors(evidence, slots)):
+        return True
+    if len(colors) != slots:
+        return False
+    return record_several(file_path, colors) is not None
 
 
 # Old names, still importable.  spelling-ok: old names

@@ -25,7 +25,7 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln import plate_state as _plate_state
-from kiln import print_keeping, slicer_choice
+from kiln import plate_yes, print_keeping, slicer_choice
 from kiln.plate_state import pretty_job_name as _pretty_job_name
 from kiln.preview_evidence import name_stage_file
 from kiln.print_start_verdict import resolve_print_start
@@ -982,6 +982,9 @@ def _apply_plate_placement(
     state = plate_state.read(adapter)
     if not state.occupied:
         return input_path, None, {"plate": state.status}
+    if kind == "auto" and plate_yes.asks_about_the_bed(printer_name):
+        # Nothing is started by this call, and the person is asked about the bed.
+        return input_path, None, {"plate": "unknown", "gate": "person_asked"}
 
     from kiln.printers.bed_fit import printer_bed_volume
 
@@ -4352,6 +4355,16 @@ class _SlicerToolsPlugin:
                     start_gcode_override_from_printer,
                 )
 
+                # The person's yes is to a plate sliced and kept already: that
+                # file is started, and nothing below slices another.
+                if (kept := plate_yes.plate_to_start()) is not None:
+                    ids = {"version_id": version_id, "design_id": design_id, "branch_id": branch_id,
+                           "account_sync_id": account_sync_id}
+                    call: dict[str, Any] = {k: v.strip() for k, v in ids.items() if isinstance(v, str) and v.strip()}
+                    if isinstance(keep_record, bool):
+                        call["keep_record"] = keep_record
+                    return plate_yes.start(kept, printer_name=printer_name, call=call)
+
                 effective_printer_id, effective_profile = _srv._resolve_slice_profile_context(
                     profile=profile,
                     printer_id=printer_id,
@@ -4371,10 +4384,13 @@ class _SlicerToolsPlugin:
                     from kiln import declared_color as _declared
 
                     _said = str(color or "").strip()
+                    _each = None if _said.lower() == "any" else _declared.state_filaments(input_path, _said)
                     if _said.lower() == "any":
                         _declared.forget(input_path)
+                    elif _each:
+                        pass
                     elif _said:
-                        _hex = _declared.hex_for(_said)
+                        _hex = None if _each is False else _declared.hex_for(_said)
                         if _hex is None:
                             return _srv._error_dict(
                                 f"I don't know the color {_said!r}. Say a color "
@@ -4630,7 +4646,10 @@ class _SlicerToolsPlugin:
                 # A placed slice with a plan is not refused here: the file it
                 # becomes carries the plan, and the start gate judges it
                 # against the printer at the moment of the start.
-                if quiet_plan is None and (block := _plate_state.start_refusal(adapter)):
+                if (
+                    quiet_plan is None and not plate_yes.asks_about_the_bed(printer_name)
+                    and (block := _plate_state.start_refusal(adapter))
+                ):
                     block["slice"] = result.to_dict()
                     _attach_placement(block, place_info)
                     return block
@@ -4717,10 +4736,14 @@ class _SlicerToolsPlugin:
                 # Nobody said go: refuse before the file is sent to the printer,
                 # so a refused print leaves nothing on it.  The full gate still
                 # judges the print right before the start.  Asked about the
-                # model the person was shown, as the gate is.
-                if block := _srv._no_yes_before_sending(
+                # model the person was shown, as the gate is.  A call that
+                # only puts the question of this plate ends here too.
+                asking = plate_yes.needed_here(adapter, upload_path, material=material)
+                if isinstance(asking, dict):
+                    return asking
+                if asking is None and (block := _srv._no_yes_before_sending(
                     "slice_and_print", input_path, preview_token, printer_name=printer_name,
-                ):
+                )):
                     return block
                 # A print its loaded slots cannot feed is not sent either.
                 if (held := _srv._tool_slots_first(adapter, upload_path, material=material)) is not None:
@@ -4732,6 +4755,13 @@ class _SlicerToolsPlugin:
                             **slicer_choice.named_again(slicer),
                         }} if o.get("mapping") else None,
                     ), made_of)
+                if asking is not None:
+                    routed = _srv._resolve_use_ams("auto", None, adapter, material=material, file_path=upload_path)
+                    return plate_yes.put(
+                        asking, adapter, upload_path, mapping=routed.get("ams_mapping"),
+                        reply={"slice": result.to_dict(), "printer_id": effective_printer_id,
+                               **({"hardware": hardware_block} if hardware_block else {})},
+                    )
                 upload = adapter.upload_file(upload_path)
                 file_name = upload.file_name or os.path.basename(upload_path)
 

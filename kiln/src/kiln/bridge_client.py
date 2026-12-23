@@ -46,6 +46,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from kiln import plate_yes
 from kiln.api_device import CLIENT_VERSION_HEADER, client_headers
 from kiln.cli_command import kiln_command
 from kiln.outbound_guard import scrub_relayed
@@ -105,6 +106,8 @@ ArtifactFetcher = Callable[[str], str]           # cloud token -> local file pat
 #: bridge's own (:func:`show_code`), so nothing but a relayed call reaches
 #: it.  Listed in :data:`BRIDGE_OWN_ARGUMENTS`.
 SHOW_CODE = "show_print_code"
+#: The call that slices a print and asks the person about its plate.
+SLICE_AND_ASK = "slice_and_ask"
 
 BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
@@ -165,10 +168,16 @@ BRIDGE_TOOLS: frozenset[str] = frozenset(BRIDGE_ARGUMENTS)
 #: waiting on the person's account, is display only: this computer does not
 #: check it, no reply carries it, and it starts nothing.  No argument is put
 #: on the banner as words: the part's size arrives as three numbers
-#: (``size_mm``), which this computer words.
+#: (``size_mm``), which this computer words.  The question about a sliced
+#: plate (:mod:`kiln.plate_yes`) slices and asks the person, and starts nothing.
 BRIDGE_OWN_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         "show_print_code": frozenset({"ask", "code", "printer_name", "size_mm"}),
+        "slice_and_ask": frozenset({
+            "cloud_artifact_token", "pick", "printer_name", "material", "hardware", "color", "soft_nozzle_confirmed",
+            "mixed_nozzle_experiment", "filament_map", "asked_by", "name", "version_id", "design_id",
+            "branch_id",
+        }),
     }
 )
 
@@ -249,6 +258,10 @@ def handle_relay_request(
     It may carry their answer that the bed is empty too, recorded here
     before the tool runs (:func:`take_bed_answer`).
 
+    A print that needs a yes to its sliced plate goes through
+    :mod:`kiln.plate_yes`, when the servers know such a yes; from any other
+    server it runs, and is refused, as every other print is.
+
     The list: a tool outside :data:`BRIDGE_ARGUMENTS`, or an argument its
     entry does not name, is refused here before anything else runs (no fetch,
     no consent, no tool), with :data:`BRIDGE_REFUSED_CODE` so the server knows
@@ -274,6 +287,11 @@ def handle_relay_request(
                 "This print request named no saved make, so there was nothing to print. "
                 "Choose the make again and press Print. Nothing was sent to the printer.",
             )}
+        if tool == SLICE_AND_ASK:
+            ran = True
+            return {"request_id": request_id, "ok": True, "result": scrub_relayed(
+                _slice_and_ask(token, args, call_tool=call_tool, fetch_artifact=fetch_artifact),
+            )}
         if tool == "slice_and_print":
             try:
                 args["input_path"] = fetch_artifact(str(token))
@@ -290,10 +308,23 @@ def handle_relay_request(
                 reset = set_consent(consent)
             if tool == "slice_and_print":
                 args.update(owner_words(authority))
+                if consent is not None and plate_yes.understood(authority):
+                    ran = True
+                    answer = plate_yes.relayed_print(
+                        authority, consent, args, run=lambda again: call_tool(tool, again),
+                    )
+                    if answer is not None:
+                        return {"request_id": request_id, "ok": True, "result": scrub_relayed(answer)}
                 if consent is not None:
                     take_bed_answer(consent, authority, args.get("printer_name"))
         ran = True
-        result = show_code(args) if tool == SHOW_CODE else call_tool(tool, args)
+        if tool == SHOW_CODE:
+            result = show_code(args)
+        elif tool == "slice_and_print" and reset is not None:
+            with plate_yes.stopping_colors(authority, args):
+                result = call_tool(tool, args)
+        else:
+            result = call_tool(tool, args)
         # The answer leaves this computer here, whichever tool gave it.
         return {"request_id": request_id, "ok": True, "result": scrub_relayed(result)}
     except Exception as exc:  # deliberately broad — one call must not kill the ws
@@ -304,6 +335,43 @@ def handle_relay_request(
             from kiln.print_consent import reset_consent
 
             reset_consent(reset)
+
+
+def _slice_and_ask(
+    token: Any, args: dict[str, Any], *, call_tool: ToolCaller, fetch_artifact: ArtifactFetcher,
+) -> dict[str, Any]:
+    """Slice one model, a saved make or a file the person picked here, and ask
+    them about its plate (:func:`kiln.plate_yes.slice_and_ask`)."""
+    from kiln import found_models
+    from kiln.print_consent import display_name
+
+    pick, asked_by = args.pop("pick", None), str(args.pop("asked_by", None) or "")
+    # A download has a name of Kiln's own, so the servers say what it is called.
+    name = plate_yes.title_of(args.pop("name", None))
+    if bool(pick) == bool(token):
+        return _print_refusal(
+            NO_MAKE_TO_PRINT_CODE,
+            "This print request named no saved make, so there was nothing to print. "
+            "Choose the make again and press Print. Nothing was sent to the printer.",
+        )
+    if not plate_yes.may_ask_on(args.get("printer_name")):
+        return {"success": True, "plate_ask": "not_needed"}
+    if pick:
+        found = found_models._held(str(pick))
+        if found is None:
+            return _print_refusal(found_models.PICK_NOT_FOUND_CODE, found_models.PICK_NOT_FOUND)
+        args["input_path"], name = found.path, display_name(found.name)
+    else:
+        try:
+            args["input_path"] = fetch_artifact(str(token))
+        except MakeNotHandedOver as refused:
+            return refused.result()
+    said = {key: value for key, value in args.items() if value is not None}
+    answer = plate_yes.slice_and_ask(said, name=name, asked_by=asked_by, run=lambda again: call_tool("slice_and_print", again))
+    ends = (answer.get("pending") or {}).get("expires_at")
+    if pick and isinstance(ends, (int, float)):
+        found_models.keep_open(str(pick), ends + ASK_LIFETIME_S)
+    return answer
 
 
 #: The shape of a waiting ask's id.
@@ -722,6 +790,10 @@ def _consent_from_authority(block: Any, *, file_name: str, printer_name: Any):
         source=source,
         scope=scope,
         expires_at=float(until) if isinstance(until, (int, float)) else None,
+        # Which kind of standing permission it is; a block that does not say is none in particular.
+        permission=str(block.get("permission") or "") if kind == "delegation" else "",
+        relayed=True,
+        plate_asks=plate_yes.understood(block),
         identity=identity,
         door=str(block.get("door") or ""),
         # Printing without the bed-size check is the person's own choice on
@@ -1414,11 +1486,12 @@ class BridgeClient:
 
     async def _announce(self, ws, printers: tuple[str, ...]) -> None:
         """Tell the relay which printers are here, and that this computer
-        has a screen a print's code can be shown on, when it has one.
+        has a screen a print's code can be shown on, when it has one, and
+        that it can ask about a sliced plate (:mod:`kiln.plate_yes`).
         Best-effort: a frame that cannot be sent leaves the relay routing
         this computer as it was."""
         with contextlib.suppress(Exception):
-            said: dict[str, Any] = {"printers": list(printers)}
+            said: dict[str, Any] = {"printers": list(printers), "asks_with_plate": True}
             if _shows_codes():
                 said["shows_codes"] = True
             await ws.send(json.dumps({"announce": said}))
@@ -1892,6 +1965,11 @@ class AccountAsk:
     #: ask, when it said: ``0`` is nobody has alerts on, ``None`` is a
     #: server that did not say — unknown, never worded as "none".
     alert_devices: int | None = None
+    #: For an ask about one sliced plate, the id the server holds it by;
+    #: ``""`` for any other ask, and when the server did not take it as one.
+    plate_id: str = ""
+    #: The sha256 of the picture bytes the post carried.
+    shown_pixels_sha: str = ""
 
 
 #: The bounds of the card's fields, the route's own.
@@ -2128,6 +2206,9 @@ class AccountAnswer:
     #: on this printer, when the server has one.
     pending_id: str = ""
     pending_state: str = ""
+    #: ``authority.printers`` — the printers a standing permission names, or
+    #: ``"fleet"``; ``None`` when the server does not say.
+    printers: tuple[str, ...] | str | None = None
 
 
 _ask_lock = threading.Lock()
@@ -2319,6 +2400,7 @@ def _observe_in_background(api: str, bearer: str, nonce: str) -> None:
 def ask_the_account(
     *, file_sha256: str, file_name: str, printer_name: str, picture_path: str | None, shown_door: str,
     card: AskCard | None = None, local_path: str = "", copies: tuple[int, int] = (1, 1),
+    sliced_plate: Mapping[str, Any] | None = None, named: str = "",
 ) -> AccountAsk | None:
     """``POST /api/print-authority/pending``: ask the signed-in account
     about this print, once while an ask is live.
@@ -2333,9 +2415,15 @@ def ask_the_account(
     with *copies* of it said first, :data:`kiln.print_consent.Copies`),
     ``asked_from`` (:func:`asked_from`) and whichever of *card*'s fields
     hold a value (:meth:`AskCard.fields`) — a field with nothing honest to
-    say is left out.  Reads ``pending.id``, ``pending.expires_at`` and
+    say is left out.  *named* is what the print is called when the caller
+    knows it; it is only ever shown.  Reads ``pending.id``, ``pending.expires_at`` and
     ``pending.repeat``.  After a held ask the machine is shown to the relay
     with the nonce (:func:`observe_addresses`).
+
+    With *sliced_plate* the ask is for that one sliced plate and its spools:
+    it is sent with the id that names it (:func:`kiln.waiting_plate.plate_id`),
+    and never without a picture.  The answer's ``plate_id`` is empty when the
+    server did not take it as such an ask.
 
     ``None`` when there is nobody to ask for or the server did not answer;
     an :class:`AccountAsk` with ``refused`` set when it answered with a
@@ -2368,6 +2456,8 @@ def ask_the_account(
     from kiln.print_consent import ONE_COPY, display_name, several_of
 
     picture = picture_for_ask(picture_path)
+    if sliced_plate is not None and picture is None:
+        return None
     nonce = secrets.token_urlsafe(18)
     body = {
         "file_sha256": str(file_sha256).lower(),
@@ -2381,7 +2471,7 @@ def ask_the_account(
     }
     extra: dict[str, Any] = {}
     # An ask for several copies goes by a name of its own, not the file's hash.
-    named = display_name(str(local_path or file_name or ""), file_sha256=str(file_sha256) if copies == ONE_COPY else "")
+    named = named or display_name(str(local_path or file_name or ""), file_sha256=str(file_sha256) if copies == ONE_COPY else "")
     shown = _fits(_card_text(several_of(named, copies)), _CARD_TEXT_MAX)
     if shown:
         extra["display_name"] = shown
@@ -2390,6 +2480,15 @@ def ask_the_account(
         extra["asked_from"] = where
     with contextlib.suppress(Exception):  # a card that cannot be read is a plainer card
         extra.update((card or AskCard()).fields())
+    asked_as = ""
+    if sliced_plate is not None:
+        from kiln.waiting_plate import plate_id
+
+        asked_as = plate_id(
+            file_sha256=body["file_sha256"], picture_sha256=body["shown_pixels_sha"], printer_name=printer_name,
+            sliced_plate=sliced_plate,
+        )
+        extra["sliced_plate"] = {**sliced_plate, "id": asked_as}
     body.update(extra)
     answered = _account_call("POST", "/pending", bearer, json=body)
     if answered is None:
@@ -2408,6 +2507,8 @@ def ask_the_account(
         picture_sent=picture is not None,
         card_sent=tuple(sorted(extra)),
         alert_devices=_device_count(held.get("alert_devices")),
+        plate_id=asked_as if asked_as and held.get("plate_id") == asked_as else "",
+        shown_pixels_sha=body["shown_pixels_sha"],
     )
     with _ask_lock:
         _asks[_ask_key(file_sha256, printer_name)] = ask
@@ -2483,7 +2584,17 @@ def read_the_account(*, file_sha256: str, printer_name: str) -> AccountAnswer | 
         issued_at=float(issued) if isinstance((issued := authority.get("issued_at_epoch")), (int, float)) else None,
         pending_id=str(pending.get("id") or ""),
         pending_state=str(pending.get("state") or ""),
+        printers=_printers_named(authority.get("printers")),
     )
+
+
+def _printers_named(said: Any) -> tuple[str, ...] | str | None:
+    from kiln.print_consent import SCOPE_FLEET
+
+    if said == SCOPE_FLEET:
+        return SCOPE_FLEET
+    names = tuple(str(p) for p in said if str(p).strip()) if isinstance(said, (list, tuple)) else ()
+    return names or None
 
 
 #: ``authority.kind`` for always allow turned on from the account page: a

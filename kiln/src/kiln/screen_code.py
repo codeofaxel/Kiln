@@ -295,7 +295,7 @@ def banner_text(issued: Issued) -> tuple[str, str, str]:
         f"{_sentence_start(issued.named or display_name(issued.file_name))} on {printer}",
         "".join(f"{said} " for said in (issued.missing, about, issued.facts, bed) if said)
         + "Type the code in your chat to print it."
-        # A print approved for its plate and spools is asked about every time.
+        # A code for one plate and its spools approves exactly those and opens nothing else.
         + ("" if issued.this_print_only or (issued.terms or {}).get("tool_slot_approval") else " Add 2h or today to keep printing without asking."),
     )
 

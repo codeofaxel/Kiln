@@ -3789,7 +3789,10 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     # answers with what is missing, or with the question only the person can answer.
     if tool_name in _PRINTS_A_FILE or tool_name in _SLICES_A_MODEL:
         held = await asyncio.to_thread(_slots_that_hold, tool_name, file_value, arguments)
-        if held is not None:
+        if held is not None and not (
+            tool_name in _SLICES_A_MODEL
+            and await asyncio.to_thread(_goes_on_to_the_slice, file_value, arguments, aimed, standing)
+        ):
             _held_slots.set(held)
             return None
     await _offer_to_finish_the_file(tool_name, file_value, arguments)
@@ -3830,9 +3833,21 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     # asks from here, and with the rest of what the person is told, what a
     # yes given earlier has to have been about.
     facts = await asyncio.to_thread(_slice_facts, tool_name, file_value, printer_name, arguments)
-    # A print from several tool slots starts only on a yes to this sliced
-    # plate and its spools, which no standing permission gives.
-    this_plate = standing is not None and bool(facts.tool_slot_approval)
+    # A print from several tool slots needs a yes to this sliced plate and its
+    # spools, unless a permission with an end was given for this printer and
+    # nothing about the plate is left to ask (:func:`_why_the_plate_is_asked`).
+    plate_yes = bool(facts.tool_slot_approval)
+    judged: list[str] = []
+
+    async def plate_why() -> str:
+        """Judged once for the call, and only under a permission that could cover the plate."""
+        if not judged:
+            judged.append(await asyncio.to_thread(_why_the_plate_is_asked, file_value, printer_name, arguments, facts))
+        return judged[0]
+
+    this_plate = standing is not None and plate_yes and (
+        not print_signoff.lasts_for(standing, aimed) or bool(await plate_why())
+    )
     if standing is not None and not on_plate and not own_yes and not this_plate:
         # A person already said yes for this — inside a window they
         # opened, on purpose.  Asking again would be the dialog the
@@ -3874,9 +3889,8 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
         await _withdraw_the_ask(tool_name, file_value, aimed, answered_by="screen_code")
         return token
     # A yes the signed-in account already holds for this print.
-    plate_yes = bool(facts.tool_slot_approval)
     from_account = await _consent_from_account(
-        tool_name, file_value, printer_name, aimed, own_yes=own_yes, plate_yes=plate_yes,
+        tool_name, file_value, printer_name, aimed, own_yes=own_yes, plate_yes=plate_yes, plate_why=plate_why,
     )
     if from_account is not None:
         _note_this_calls_yes(file_value, aimed, terms)
@@ -3906,8 +3920,11 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
             can_ask = False
     always_row, window_row = _always_allow_dialog_row(aimed), _standing_window_dialog_row(aimed)
     if this_plate and not (always_row or window_row):
-        always_row, window_row = _plate_yes_dialog_rows(aimed, _asks_for_this_plate(facts))
+        always_row, window_row = _plate_yes_dialog_rows(aimed, _asks_for_this_plate(facts, "".join(judged), window=standing.source == SOURCE_WINDOW))
     bed = _bed_row(aimed, why_said=bool(always_row or window_row)) if recovery is None else None
+    account_why = _asks_for_this_plate(
+        facts, "".join(judged), window=_account_passed_over.get() == "machine_window",
+    )
     if not can_ask:
         return await _offer_screen_code(
             tool_name, file_value, aimed, ctx, hook_path=hook_path, fallback=NOT_ASKED_HOST_CANNOT, states=states,
@@ -3945,9 +3962,9 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
             "always allow": always_row,
             "standing window": window_row,
             "plate": str(facts.tool_slot_approval["plate"]) if facts.tool_slot_approval else None,
-            # A yes the account holds does not start a print from several tool slots.
+            # What the account holds, when it does not answer for this plate.
             "kiln account": (
-                f"{_ACCOUNT_HELD[_account_passed_over.get()][0]}, but {_asks_for_this_plate(facts)}, so Kiln is asking you"
+                f"{_ACCOUNT_HELD[_account_passed_over.get()][0]}, but {account_why}, so Kiln is asking you"
                 if _account_passed_over.get() in _ACCOUNT_HELD else None
             ),
             # What is left for them to check, when no picture settled it.
@@ -4564,14 +4581,18 @@ def _what_was_shown(file_value: str, plate_number: Any = None) -> tuple[str | No
 _ASK_STILL_WAIT_S = 8.0
 
 
-def _paint_still_for_ask(file_value: str, output_dir: str, plate_number: Any = None) -> tuple[str | None, str]:
+def _paint_still_for_ask(
+    file_value: str, output_dir: str, plate_number: Any = None, *, recolor: dict[str, str] | None = None,
+) -> tuple[str | None, str]:
     """``(png, case)``: one stage-look still of the file, painted now for
     an ask when none is on record — the stage painter only, whose look
     (``stage_paint``) is one ``issue_preview_token(door="png")`` accepts,
     never the gray inspection render.  Records no preview evidence: nobody
     has looked at it on this machine.  *case* says what happened —
     ``rendered``, ``no_local_copy``, ``no_mesh``, ``renderer_unavailable``
-    or ``render_failed``."""
+    or ``render_failed``.  With *recolor* (each color the file was sliced in,
+    to the color loaded for it) the picture is in the loaded colors, or there
+    is none."""
     try:
         from kiln import stage_paint
         from kiln.model_visualizer import _ANGLE_ROTATIONS, _CAMERA_ANGLES
@@ -4588,16 +4609,16 @@ def _paint_still_for_ask(file_value: str, output_dir: str, plate_number: Any = N
         return None, "renderer_unavailable"
     # A part that carries its own colors is painted in them or not at
     # all: the part in one color is the wrong picture to approve.
-    require_colors = False
+    require_colors = recolor is not None
     if staged.lower().endswith(".3mf"):
         with contextlib.suppress(Exception):
             from kiln.threemf_parser import parse_colored_3mf
 
-            require_colors = bool(parse_colored_3mf(staged).colors_found)
+            require_colors = require_colors or bool(parse_colored_3mf(staged).colors_found)
     iso = next(a for a in _CAMERA_ANGLES if a[0] == "isometric")
     views = stage_paint.try_paint_stage_views(
         staged, [iso], {"isometric": _ANGLE_ROTATIONS["isometric"]},
-        output_dir=output_dir, width=800, height=600, require_colors=require_colors,
+        output_dir=output_dir, width=800, height=600, require_colors=require_colors, recolor=recolor,
     )
     path = next((str(v["path"]) for v in views or [] if v.get("path")), None)
     return (path, "rendered") if path else (None, "render_failed")
@@ -4995,9 +5016,19 @@ def _read_the_account(file_value: str, aimed: str):
     return None if answer is None else (file_sha256, answer)
 
 
+def _window_for_this_printer(answer: Any, aimed: str) -> bool:
+    """Whether the account's *answer* is a window with an end that names *aimed*."""
+    from kiln.print_signoff import lasts_for
+
+    return lasts_for(PrintConsent(
+        tool="", file_name="", printer_name=aimed, source=_ACCOUNT_SOURCES.get(answer.kind, ""),
+        permission=answer.kind, scope=answer.printers, expires_at=answer.expires_at,
+    ), aimed)
+
+
 async def _consent_from_account(
     tool_name: str, file_value: str, printer_name: str | None, aimed: str, *, own_yes: bool = False,
-    plate_yes: bool = False,
+    plate_yes: bool = False, plate_why: Callable[[], Any] | None = None,
 ):
     """A yes the signed-in account already holds for these bytes on this
     printer — a person's approval of this print, or a window they opened
@@ -5006,9 +5037,10 @@ async def _consent_from_account(
     *own_yes* is a print that starts only on a yes to that print itself
     (:func:`kiln.experimental_print.asks_every_time`): only the person's
     approval of it answers, never a window or always allow.  *plate_yes* is
-    a print from several tool slots, which starts only on a yes to its
-    sliced plate and spools: nothing the account holds answers for it, and
-    what it held is noted (:data:`_account_passed_over`).
+    a print from several tool slots: only a window the account says is for
+    this printer, with an end, answers for it, and only when nothing about
+    the plate is left to ask (*plate_why*, awaited for such a window, says ``""``); anything else the account
+    held is noted (:data:`_account_passed_over`).
 
     The start is reported to the account first, and only a report the
     server accepted records a yes: an approval is one print, and one it
@@ -5047,7 +5079,9 @@ async def _consent_from_account(
                 f"{tool_name} was not started: the print was declined in Kiln (kiln3d.com/monitor). "
                 "Nothing was sent to the printer."
             )
-    if plate_yes:
+    if plate_yes and (
+        plate_why is None or not (answer.allowed and _window_for_this_printer(answer, aimed)) or await plate_why()
+    ):
         _account_passed_over.set(str(answer.kind or "") if answer.allowed else "")
         return None
     if own_yes and answer.kind != "approval":
@@ -5091,6 +5125,9 @@ async def _consent_from_account(
         PrintConsent(
             tool=tool_name, file_name=file_value, printer_name=printer_name, source=source,
             identity=identity, window_id=answer.id if window else "",
+            permission=answer.kind if window else "",
+            # A window given for this printer says so, for a plate sliced under it.
+            scope=(aimed,) if window and _window_for_this_printer(answer, aimed) else None,
             expires_at=answer.expires_at if window else None, file_sha256=_sha256_if_local(file_value),
             start_event_id=started if isinstance(started, str) else "",
             approval_id="" if window else new_approval_id(), copies=_this_calls_copies.get(),
@@ -5677,12 +5714,12 @@ def _no_yes_at_home(tool_name: str, name: str, aimed: str, file_name: str = "") 
             f" The {name} on {aimed} is not the file that was previewed: what they are asked to approve "
             "is the file on the printer, which is what would print."
         )
-    # A print from several tool slots: no standing permission answers for it.
+    # A print from several tool slots that the permission in place does not answer for.
     plate = _plate_yes_for(file_name or name)
     if plate is not None and plate[1]:
         ready += (
-            f" {plate[1][:1].upper()}{plate[1][1:]} does not cover a print in several colors on this printer: "
-            "it starts only on the person's own yes to this sliced plate and its spools."
+            f" {plate[1][:1].upper()}{plate[1][1:]} does not cover a print in several colors on this printer "
+            "like this one: it needs the person's own yes to this sliced plate and its spools."
         )
     monitor = ""
     if pending:
@@ -6057,8 +6094,8 @@ def _preview_gate_error(
     if granted is not None and granted.source not in _GIVEN_AHEAD and granted.copies != copies:
         granted = None
 
-    # A print from several tool slots starts only on a yes to its sliced
-    # plate and spools: a yes that names none is no yes for it.
+    # A print from several tool slots the person is being asked about needs
+    # a yes to its sliced plate and spools: one that names none is no yes.
     if granted is None or (
         not getattr(granted, "tool_slot_approval", None) and _plate_yes_for(file_name) is not None
     ):
@@ -6122,7 +6159,8 @@ def _preview_gate_error(
             preview_token,
             printer_name=printer_name,
             printer_id=_token_printer_id(printer_name),
-            strict=bool(getattr(granted, "tool_slot_approval", None)),
+            strict=bool(getattr(granted, "tool_slot_approval", None))
+            or _prints_from_tool_slots(file_name, printer_name, plate_number),
             plate_number=plate_number,
         )
         if not verdict.ok:
@@ -6139,6 +6177,7 @@ def _preview_gate_error(
         # ``described`` when nothing could be drawn and said so; a derived
         # plate rides its input's door).  That is the saw half, on record.
         saw = granted.door
+        shown = granted.preview_sha256
 
     if not saw:
         print_signoff.clear()
@@ -6161,6 +6200,7 @@ def _preview_gate_error(
         tool_name, file_name, printer_name,
         source=granted.source, door=saw,
         scope=granted.scope, window_id=granted.window_id, identity=granted.identity,
+        expires_at=granted.expires_at, permission=granted.permission, relayed=granted.relayed,
         yes_sha256=getattr(granted, "file_sha256", "") or "", preview_sha256=shown,
         approval_id=getattr(granted, "approval_id", "") or "",
         tool_slot_approval=getattr(granted, "tool_slot_approval", None),
@@ -6192,6 +6232,19 @@ def _preview_gate_error(
         }
     _audit(tool_name, "preview_gate_satisfied", details=details)
     return None
+
+
+def _prints_from_tool_slots(file_name: str, printer_name: str | None, plate_number: int | None) -> bool:
+    """Whether this file is known to print from several tool slots, or a nozzle rack, of the printer: its
+    preview has to name the bytes it showed, whoever's yes starts it.  ``False`` where that can't be told
+    here; the start step judges it again."""
+    with contextlib.suppress(Exception):
+        adapter, here = _resolve_adapter(printer_name), {"local_file_path": _local_copy_of(file_name)}
+        return any(
+            callable(ask := getattr(adapter, name, None)) and ask(file_name, plate_number or 1, here) is True
+            for name in ("_prints_several_filaments", "_prints_from_the_rack")
+        )
+    return False
 
 
 def _look_first_error(tool_name: str, aimed: str, look: Any, *, window: bool = False, asked: bool = False) -> dict:
@@ -6293,11 +6346,44 @@ def _always_allow_dialog_row(aimed: str) -> str | None:
 _ASKS_FOR_THIS_PLATE = "a print in several colors on this printer needs a yes to this plate and its spools"
 
 
-def _asks_for_this_plate(facts: Any) -> str:
-    """The same for the print *facts* are of: one bound to its nozzles is asked about for those too."""
+def _asks_for_this_plate(facts: Any, plate_why: str = "", *, window: bool = False) -> str:
+    """The same for the print *facts* are of: one bound to its nozzles is asked about for those too, and
+    under a permission with an end (*window*) it is what kept that from covering the print (*plate_why*)."""
     if (facts.tool_slot_approval or {}).get("hotends"):
         return "a print from the right nozzle on this printer needs a yes to this plate, its spools and its nozzles"
-    return _ASKS_FOR_THIS_PLATE
+    if not window:
+        return _ASKS_FOR_THIS_PLATE
+    return plate_why or (
+        "a print in several colors needs a permission given for this printer, or a yes to this plate and its spools"
+    )
+
+
+def _why_the_plate_is_asked(
+    file_value: str, printer_name: str | None, arguments: dict[str, Any], facts: Any,
+) -> str:
+    """Why the person is asked about this plate of several colors even under
+    a permission with an end for this printer; ``""`` when such a permission
+    answers for it.  The start step judges the same again.  Never raises."""
+    asks = _asks_for_this_plate(facts)
+    try:
+        from kiln.printers.print_gate import printed_plate_number
+        from kiln.several_filaments import finished_one
+
+        adapter = _resolve_adapter(printer_name)
+        judge, local = getattr(adapter, "_slots_with_nobody_asked", None), _local_copy_of(file_value)
+        if not callable(judge) or not local or (facts.tool_slot_approval or {}).get("hotends"):
+            return asks
+        if not adapter._starts_with_nobody_asked():
+            return asks
+        if _asked_feeds(arguments)[1] is not None:
+            return "this start names the slots to print from"
+        if not finished_one(adapter):
+            return "this printer hasn't finished a print in several colors through Kiln yet"
+        binding, why = judge(local, printed_plate_number(arguments or {}))
+        return "" if binding else why or asks
+    except Exception:  # noqa: BLE001 -- what cannot be judged is asked about
+        logger.debug("the plate was not judged for a standing permission", exc_info=True)
+        return asks
 
 
 def _plate_yes_dialog_rows(aimed: str, why: str = _ASKS_FOR_THIS_PLATE) -> tuple[str | None, str | None]:
@@ -11868,13 +11954,12 @@ def _tool_slots_decision(
 #: before anyone was asked about it.
 _held_slots: ContextVar[dict[str, Any] | None] = ContextVar("kiln_held_slots", default=None)
 
-#: For this call's print from several tool slots: ``(file, standing)``, the file it starts and what
-#: would have answered for it without asking (``""`` for nothing).  Such a print starts only on a
-#: yes to its sliced plate and spools.  ``None`` for any other print.
+#: For this call's print from several tool slots that the person is asked about: ``(file, standing)``, the
+#: file it starts and what is in place and does not answer for it (``""`` for nothing).  ``None`` for any other print.
 _plate_yes: ContextVar[tuple[str, str] | None] = ContextVar("kiln_plate_yes", default=None)
 
-#: What the signed-in account held for this call's print and did not answer with, because the
-#: print needs a yes to its sliced plate and spools; ``""`` for nothing.
+#: What the signed-in account held for this call's print and did not answer with, because it
+#: does not cover that print; ``""`` for nothing.
 _account_passed_over: ContextVar[str] = ContextVar("kiln_account_passed_over", default="")
 
 #: How the person is told what the account held (:data:`_account_passed_over`), by its kind.
@@ -11914,6 +11999,31 @@ def _slots_that_hold(tool_name: str, file_value: str, arguments: dict[str, Any])
     except Exception:  # noqa: BLE001 -- the start itself judges the print again
         logger.debug("filament slots not judged before asking", exc_info=True)
         return None
+
+
+def _goes_on_to_the_slice(file_value: str, arguments: dict[str, Any], aimed: str, standing: Any) -> bool:
+    """Whether a model that gives no color for some of its filaments is sliced
+    before anyone is asked about its slots: a permission with an end was given
+    for this printer, here or on the account.  What it prints from is judged
+    on the sliced file.  Never raises."""
+    try:
+        from kiln.print_signoff import lasts_for
+        from kiln.several_filaments import finished_one, job_of_model
+
+        adapter = _resolve_adapter(aimed)
+        starts = getattr(adapter, "_starts_with_nobody_asked", None)
+        if _asked_feeds(arguments)[1] is not None or not callable(starts) or not starts() or not finished_one(adapter):
+            return False
+        job = job_of_model(_local_copy_of(file_value))
+        if job is None or all(job.filaments[i].hex6 for i in job.used):
+            return False
+        if lasts_for(standing, aimed):
+            return True
+        read = None if _hosted_now() else _read_the_account(file_value, aimed)
+        return read is not None and read[1].allowed and _window_for_this_printer(read[1], aimed)
+    except Exception:  # noqa: BLE001 -- the question about the slots stands
+        logger.debug("unstated colors not judged before slicing", exc_info=True)
+        return False
 
 
 def _tool_slots_refusal(decision: dict[str, Any], file_name: str, printer_name: str | None) -> dict[str, Any]:

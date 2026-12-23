@@ -43,17 +43,19 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import threading
 import time
 import uuid
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from kiln.cli_command import kiln_command
 from kiln.print_consent import (
     ONE_COPY,
+    PERMISSION_WINDOW,
     SCOPE_FLEET,
     SOURCE_ALWAYS,
     SOURCE_CI_BYPASS,
@@ -61,6 +63,7 @@ from kiln.print_consent import (
     SOURCE_DERIVED,
     SOURCE_ELICITED,
     SOURCE_HOSTED_APPROVAL,
+    SOURCE_HOSTED_DELEGATION,
     SOURCE_PREVIEW_TOKEN,
     SOURCE_STANDING_OPT_IN,
     SOURCE_TERMINAL,
@@ -282,6 +285,12 @@ class Clearance:
     scope: tuple[str, ...] | str | None = None
     #: The standing window the yes rests on, if any — audited by id.
     window_id: str = ""
+    #: When the yes ends, and the kind of standing permission the account says
+    #: it is (:attr:`kiln.print_consent.PrintConsent.permission`).
+    expires_at: float | None = None
+    permission: str = ""
+    #: The yes came with a start relayed by Kiln's servers.
+    relayed: bool = False
     #: Who said yes, as the consent recorded it (``os_user:…``, an account, or "").
     identity: str = ""
     #: The bytes the yes was given about, and the bytes the preview showed
@@ -538,6 +547,9 @@ def grant(
     door: str = "",
     scope: tuple[str, ...] | str | None = None,
     window_id: str = "",
+    expires_at: float | None = None,
+    permission: str = "",
+    relayed: bool = False,
     identity: str = "",
     yes_sha256: str = "",
     preview_sha256: str = "",
@@ -552,7 +564,9 @@ def grant(
     *copies* of it, when the yes was for more than one."""
     clearance = Clearance(
         tool=tool, file_name=str(file_name or ""), printer_name=printer_name, source=source, door=door,
-        scope=scope, window_id=window_id or "", identity=identity or "",
+        scope=scope, window_id=window_id or "", expires_at=expires_at, permission=permission or "",
+        relayed=bool(relayed),
+        identity=identity or "",
         yes_sha256=str(yes_sha256 or ""), preview_sha256=str(preview_sha256 or ""),
         from_record=bool(from_record), approval_id=str(approval_id or ""), tool_slot_approval=tool_slot_approval,
         spool=spool if isinstance(spool, dict) and spool else None,
@@ -790,6 +804,8 @@ def record_for(clearance: Clearance | None) -> dict[str, Any] | None:
         "yes_sha256": clearance.yes_sha256,
         "preview_sha256": clearance.preview_sha256,
         "spool": clearance.spool,
+        **({"expires_at": clearance.expires_at} if clearance.expires_at is not None else {}),
+        **({"permission": clearance.permission} if clearance.permission else {}),
         **({"tool_slot_approval": clearance.tool_slot_approval} if clearance.tool_slot_approval else {}),
         **({"approval_id": clearance.approval_id} if clearance.approval_id else {}),
         **({"plate_number": clearance.plate_number} if clearance.plate_number else {}),
@@ -987,6 +1003,8 @@ def grant_from_record(
         door=str(record.get("door") or ""),
         scope=_scope_from_record(record.get("scope")),
         window_id=str(record.get("window_id") or ""),
+        expires_at=record.get("expires_at"),
+        permission=str(record.get("permission") or ""),
         identity=str(record.get("identity") or ""),
         yes_sha256=str(record.get("yes_sha256") or ""),
         preview_sha256=str(record.get("preview_sha256") or ""),
@@ -1200,13 +1218,125 @@ def prints_that_need_it(adapter: Any) -> str:
     return how if isinstance(how, str) else "in several colors"
 
 
+def lasts_for(yes: Any, printer_name: str | None) -> bool:
+    """Whether *yes* (a consent or a clearance) is a permission with an end
+    still ahead, given for *printer_name* by name: a standing window here, or
+    one the account says is a window.  Always allow, a delegation, one for
+    every printer, one that does not say its kind, its end or its printers,
+    and a yes stored for a later call are none of these."""
+    if yes is None or not printer_name or getattr(yes, "from_record", False):
+        return False
+    if yes.source != SOURCE_WINDOW and not (
+        yes.source == SOURCE_HOSTED_DELEGATION and yes.permission == PERMISSION_WINDOW
+    ):
+        return False
+    until = yes.expires_at
+    if isinstance(until, bool) or not isinstance(until, (int, float)) or not math.isfinite(until) or until <= time.time():
+        return False
+    return isinstance(yes.scope, tuple) and any(_same_printer(printer_name, name) for name in yes.scope)
+
+
+#: Why :func:`covered_by_a_permission` does not cover a print, beside
+#: :data:`kiln.several_filaments.ATTENDED_CODE`: the yes is no such
+#: permission for this printer; the model's prints are asked about each time;
+#: no spool was picked for each color, or the pick does not fit what is loaded.
+NO_SUCH_PERMISSION = "NO_SUCH_PERMISSION"
+ASKED_EACH_TIME = "ASKED_EACH_TIME"
+SPOOLS_NOT_PLAIN = "SPOOLS_NOT_PLAIN"
+
+
+def covered_by_a_permission(
+    adapter: Any, sliced_path: str | None, yes: Any, *, plate_number: int = 1, mapping: Any = None,
+) -> tuple[dict[str, Any] | None, str, str]:
+    """``(binding, code, why)``: whether *yes* (a consent or a clearance)
+    lets the sliced file at *sliced_path* start from several tool slots of
+    *adapter*'s printer with nobody asked.
+
+    Covered: the plate and spools to print from, read from the printer now,
+    and two empty strings.  Not covered: ``None``, one of the codes above, and
+    why, as a clause for the person that starts in lower case and has no full
+    stop.  The pick is Kiln's servers' (:mod:`kiln._pro_spool_pick_bridge`)
+    and no answer covers nothing.  Nothing goes to the printer and nothing is recorded; the start step judges it
+    all again.  It does not say the print was shown.  Never raises."""
+    each = "a print in several colors on this printer needs a yes to its plate and spools"
+    try:
+        judge = getattr(adapter, "_slots_with_nobody_asked", None)
+        if not callable(judge):
+            return None, ASKED_EACH_TIME, each
+        name = getattr(adapter, "_kiln_registered_name", None) or None
+        if not signoff_required(adapter) or not lasts_for(yes, name):
+            return None, NO_SUCH_PERMISSION, "no permission with an end was given for this printer by name"
+        if not sliced_path:
+            return None, SPOOLS_NOT_PLAIN, "Kiln has no copy of the file on this computer"
+        from kiln.several_filaments import ATTENDED_CODE, finished_one
+
+        if not adapter._starts_with_nobody_asked():
+            return None, ASKED_EACH_TIME, each
+        if not finished_one(adapter):
+            return None, ATTENDED_CODE, "this printer hasn't finished a print in several colors through Kiln yet"
+        binding, why = judge(sliced_path, plate_number, mapping)
+        if not binding:
+            return None, SPOOLS_NOT_PLAIN if why else ASKED_EACH_TIME, why or each
+        return binding, "", ""
+    except Exception:  # noqa: BLE001 -- what cannot be judged is asked about
+        logger.debug("a permission was not judged for this plate", exc_info=True)
+        return None, SPOOLS_NOT_PLAIN, "Kiln could not check its colors against the loaded spools"
+
+
+def _under_a_permission(
+    adapter: Any, file_name: str, kwargs: dict[str, Any] | None, cleared: Clearance | None, printed: str | None,
+) -> tuple[Clearance | None, str, str]:
+    """``(clearance, code, why)`` for a start from several tool slots under a
+    permission: the clearance bound to the plate and spools
+    :func:`covered_by_a_permission` read, or ``None`` and what it said.  A
+    start made on this computer also needs a preview that names the bytes it
+    showed.  A relayed one has none and claims none: its yes is the server's
+    word for the permission."""
+    from kiln.approved_bytes import _named
+    from kiln.printers.print_gate import _resolve_local_job, printed_plate_number
+
+    asked = kwargs or {}
+    binding, code, why = covered_by_a_permission(
+        adapter, _resolve_local_job(file_name, asked) or printed, cleared,
+        plate_number=printed_plate_number(asked), mapping=asked.get("ams_mapping"),
+    )
+    if not binding:
+        return None, code, why if code not in (NO_SUCH_PERMISSION, ASKED_EACH_TIME) else ""
+    relayed = cleared.relayed and cleared.source == SOURCE_HOSTED_DELEGATION
+    if not relayed and (not _named(cleared.preview_sha256) or not cleared.door or cleared.door == "described"):
+        return None, SPOOLS_NOT_PLAIN, "Kiln has no record on this computer that the print was shown first"
+    bound = replace(cleared, tool_slot_approval=binding)
+    _starting.set(bound)
+    return bound, "", ""
+
+
+#: What a person far from the printer's computer does about a plate that needs their yes.
+ASKED_ON_THE_PHONE = (
+    "Ask to start it again: the question, with the plate and its spools, comes up on your phone and in the Kiln Monitor."
+)
+
+
+def relayed_start(cleared: Clearance | None = None) -> bool:
+    """Whether the start being judged was relayed from a chat or the web, by
+    its clearance or, with none, by the yes recorded for the call, and by
+    servers that put the question about a sliced plate on the person's phone.
+    Under any other server that question never comes up there."""
+    from kiln.print_consent import current_consent
+
+    if cleared is None:
+        cleared = _starting.get()
+    yes = current_consent()
+    return bool(getattr(cleared if cleared is not None else yes, "relayed", False) and getattr(yes, "plate_asks", False))
+
+
 def tool_slot_refusal(
     file_name: str, cleared: Clearance | None = None, *, judged: bool = False, local_path: str | None = None,
-    prints: str = "in several colors",
+    prints: str = "in several colors", unmet: str = "",
 ) -> dict[str, str]:
     """Why a print from several tool slots was not started on the approval Kiln holds (*cleared*).
     *judged* is ``False`` when the check itself could not finish; *local_path* is this computer's
-    copy of the file being started, when the start names one; *prints* is :func:`prints_that_need_it`'s."""
+    copy of the file being started, when the start names one; *prints* is :func:`prints_that_need_it`'s;
+    *unmet* is why a permission that covers such prints here does not cover this one."""
     from kiln.several_filaments import APPROVAL_CODE
 
     name = os.path.basename(str(file_name or "")) or "this file"
@@ -1229,8 +1359,12 @@ def tool_slot_refusal(
             SOURCE_QUEUED: f"a print {prints} cannot be started from the queue",
             SOURCE_DERIVED: "the yes was given before the file was sliced, not to this sliced plate",
         }.get(cleared.source, "the yes Kiln holds was not given to this sliced plate and the spools it prints from")
+        if cleared.source == SOURCE_WINDOW and cleared.scope == SCOPE_FLEET:
+            why = f"a standing permission for every printer does not cover a print {prints}"
+        if unmet:
+            why = f"the standing permission for this printer does not cover this print: {unmet}"
         why += "; it needs a yes to this sliced plate and the spools it prints from"
-        if cleared.source in (SOURCE_WINDOW, SOURCE_ALWAYS):
+        if unmet or cleared.source in (SOURCE_WINDOW, SOURCE_ALWAYS):
             ask = (
                 "Ask Kiln to start this file: Kiln shows the sliced plate and the spools it prints from and asks, "
                 "with the permission still on."
@@ -1246,6 +1380,13 @@ def tool_slot_refusal(
         ask = "Ask Kiln to start this file in an app that can show the sliced plate, and say yes there."
     if judged and cleared is not None:
         code = APPROVAL_CODE
+    if relayed_start(cleared):
+        # Read far from the computer: no command to type there, and no place on its disk.
+        # A print that names its nozzles is approved at that computer only.
+        then = ASKED_ON_THE_PHONE if prints == "in several colors" else (
+            "Ask to start it in an app on the computer the printer is set up on: Kiln shows the plate there and asks."
+        )
+        return {"code": code, "reason": f"Kiln did not start {name}: {why}. Nothing was started on the printer. {then}"}
     before_slicing = (
         judged and cleared is not None and not cleared.tool_slot_approval
         and (cleared.source == SOURCE_DERIVED or cleared.source in PERSON_NOW_SOURCES)
@@ -1315,18 +1456,25 @@ def adapter_verdict(
             return None
         printer_name = getattr(adapter, "_kiln_registered_name", None) or None
         cleared = take(file_name, printer_name)
+        bound, unmet_code, unmet = (
+            _under_a_permission(adapter, file_name, kwargs, cleared, printed) if strict else (None, "", "")
+        )
+        cleared = bound or cleared
     except Exception:  # noqa: BLE001
         logger.debug("sign-off backstop could not decide", exc_info=True)
         return tool_slot_refusal(file_name) if strict else None
-    if strict and (
+    if strict and bound is None and (
         cleared is None or not cleared.tool_slot_approval or not cleared.yes_sha256 or not cleared.approval_id
         or not cleared.preview_sha256 or not cleared.door or cleared.door == "described"
         or cleared.yes_sha256 != cleared.tool_slot_approval.get("sha256")
     ):
-        return tool_slot_refusal(
+        refused = tool_slot_refusal(
             file_name, cleared, judged=True, local_path=(kwargs or {}).get("local_file_path"),
-            prints=prints_that_need_it(adapter),
+            prints=prints_that_need_it(adapter), unmet=unmet,
         )
+        from kiln.several_filaments import ATTENDED_CODE
+
+        return {**refused, "code": ATTENDED_CODE} if unmet_code == ATTENDED_CODE else refused
     # A clearance that says "resume" is only ever as good as the check
     # above, which has just said no: it clears nothing here.
     if cleared is not None and cleared.source != SOURCE_RESUME:

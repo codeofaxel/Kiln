@@ -639,9 +639,9 @@ class TestThePersonIsAsked:
     def test_a_standing_window_asks_about_a_plate_of_several_colors_only(
         self, shop, tmp_path, monkeypatch, colors,
     ) -> None:
-        """A standing window answers for a print in one color as before.  A
-        print from several tool slots is asked about once, with the window
-        named, and starts on that one yes: never a refusal that sends the
+        """A standing window answers for a print in one color.  On a printer
+        that has not finished one yet, a print from several tool slots is
+        asked about once, with the window named, and starts on that one yes: never a refusal that sends the
         person back to the call that was just refused."""
         from kiln import consent_windows
         from kiln.print_consent import CHOICE_THIS_PRINT, DialogAnswer
@@ -668,7 +668,7 @@ class TestThePersonIsAsked:
             assert asked == []
             return
         [question] = asked
-        assert "a print in several colors on this printer needs a yes to this plate and its spools" in question
+        assert "this printer hasn't finished a print in several colors through Kiln yet" in question
         assert "white PLA from slot 2" in question and "black PLA from slot 3" in question
 
     @staticmethod
@@ -744,7 +744,8 @@ class TestThePersonIsAsked:
             assert asked == [] and len(starts(self.adapter)) == 1
             return
         [question] = asked
-        assert "Kiln account:" in question and _ASKS_FOR_THIS_PLATE in question, question
+        why = "needs a permission given for this printer" if kind == "machine_window" else _ASKS_FOR_THIS_PLATE
+        assert "Kiln account:" in question and why in question, question
         assert "white PLA from slot 2" in question and "black PLA from slot 3" in question
         assert [s["ams_mapping"] for s in starts(self.adapter)] == [[133, 134]]
 

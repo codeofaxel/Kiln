@@ -154,7 +154,7 @@ def test_it_is_not_a_tool_and_not_on_the_list_the_web_or_an_app_may_name() -> No
 
     assert SHOW_CODE not in server.mcp._tool_manager._tools
     assert SHOW_CODE not in BRIDGE_TOOLS and SHOW_CODE not in BRIDGE_ARGUMENTS
-    assert dict(BRIDGE_OWN_ARGUMENTS) == {SHOW_CODE: frozenset({"ask", "code", "printer_name", "size_mm"})}
+    assert BRIDGE_OWN_ARGUMENTS[SHOW_CODE] == frozenset({"ask", "code", "printer_name", "size_mm"})
     with pytest.raises(TypeError):
         BRIDGE_OWN_ARGUMENTS["send_gcode"] = frozenset({"commands"})  # type: ignore[index]
 

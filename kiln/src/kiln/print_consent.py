@@ -124,6 +124,8 @@ SOURCE_HOSTED_APPROVAL = "hosted_account_approval"
 SOURCE_HOSTED_DELEGATION = "hosted_delegation"
 #: What the hook may answer with.  Anything else it returns is not a yes.
 HOSTED_SOURCES = (SOURCE_HOSTED_APPROVAL, SOURCE_HOSTED_DELEGATION)
+#: The account's word for prints a person allowed on this computer until a set time.
+PERMISSION_WINDOW = "machine_window"
 
 GRADE_A = "A"
 GRADE_B = "B"
@@ -528,6 +530,15 @@ class PrintConsent:
     door: str = ""
     #: The standing window this yes rests on, for the audit line.
     window_id: str = ""
+    #: The kind of standing permission the account says this yes is
+    #: (:data:`PERMISSION_WINDOW` for one with an end), or ``""`` when it says none.
+    permission: str = ""
+    #: Read from the record Kiln's servers sent with a relayed start
+    #: (:mod:`kiln.bridge_client`, the one place that sets it).
+    relayed: bool = False
+    #: The servers it came through put a question about a sliced plate on the
+    #: person's phone (:mod:`kiln.plate_yes`).
+    plate_asks: bool = False
     #: The person, approving this one print, also chose to print it without
     #: the bed-size check, because Kiln knows no bed for the printer.  Only a
     #: person's own approval of one print can carry it (the web's print page,
@@ -539,6 +550,10 @@ class PrintConsent:
     #: ``""`` when the yes named no bytes (a window).  The start is checked
     #: against it (:mod:`kiln.approved_bytes`).
     file_sha256: str = ""
+    #: The sha256 of the print file whose picture the door that took this yes
+    #: showed, when Kiln itself made that picture and knows it is the one
+    #: shown; ``""`` otherwise, and a preview token then has to prove it.
+    preview_sha256: str = ""
     #: The id of the record Kiln's servers made for the start this yes
     #: covers (:func:`as_start_event_id`), or ``""`` when they made none.
     #: The print's own row takes it at the start, so its ending can name

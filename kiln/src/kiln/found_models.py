@@ -354,6 +354,9 @@ def _pictures(found: list[_Found]) -> list[bytes | None]:
     return list(out)
 
 
+PICK_NOT_FOUND = "That choice is no longer open on this computer. Ask Kiln to look for the file again, then pick one."
+
+
 def _refusal(code: str, message: str) -> dict[str, Any]:
     return {"success": False, "code": code, "message": message}
 
@@ -449,24 +452,36 @@ def _ask_for_approval(f: _Found, sha: str, printer: str) -> Any:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def _held(pick: str) -> _Found | None:
+    """The file *pick* names, while the choice is open and the file is as it
+    was when it was shown; else ``None``."""
+    with _lock:
+        held = _handles.get(str(pick or ""))
+    if held is None or held[1] < time.time():
+        return None
+    try:
+        stat = os.stat(held[0].path)
+    except OSError:
+        return None
+    same = stat.st_size == held[0].size and stat.st_mtime == held[0].changed
+    return held[0] if same and _allowed_now(held[0].path) else None
+
+
+def keep_open(pick: str, until: float) -> None:
+    """Keep the choice *pick* open until *until*, while the person is asked."""
+    with _lock:
+        held = _handles.get(str(pick or ""))
+        if held is not None:
+            _handles[str(pick)] = (held[0], max(held[1], until))
+
+
 def hand_over(pick: str, printer_name: str = "") -> dict[str, Any]:
     """Send the one file *pick* names to the person's own Kiln account, once
     they have approved printing it on *printer_name*.  Until then nothing is
     sent: they are asked on their account, and the answer says so."""
-    with _lock:
-        held = _handles.get(str(pick or ""))
-    gone = _refusal(
-        PICK_NOT_FOUND_CODE,
-        "That choice is no longer open on this computer. Ask Kiln to look for the file again, then pick one.",
-    )
-    if held is None or held[1] < time.time():
-        return gone
-    f = held[0]
-    try:
-        stat = os.stat(f.path)
-    except OSError:
-        return gone
-    if stat.st_size != f.size or stat.st_mtime != f.changed or not _allowed_now(f.path):
+    gone = _refusal(PICK_NOT_FOUND_CODE, PICK_NOT_FOUND)
+    f = _held(pick)
+    if f is None:
         return gone
     from kiln import bridge_client, served_makes
 
@@ -498,10 +513,7 @@ def hand_over(pick: str, printer_name: str = "") -> dict[str, Any]:
                 "so the file has not left this computer. Try again in a moment.",
             )
         # The pick lasts as long as the ask does.
-        with _lock:
-            if str(pick) in _handles:
-                until = max(held[1], (ask.expires_at or time.time() + bridge_client.ASK_LIFETIME_S) + _ASK_MARGIN_S)
-                _handles[str(pick)] = (f, until)
+        keep_open(pick, (ask.expires_at or time.time() + bridge_client.ASK_LIFETIME_S) + _ASK_MARGIN_S)
         answer = _refusal(
             APPROVAL_NEEDED_CODE,
             f"You have been asked to approve printing {f.name} on {printer}, on your phone or in the Kiln "

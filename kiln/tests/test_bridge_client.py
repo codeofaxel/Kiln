@@ -815,12 +815,12 @@ def test_the_announce_frame_carries_exactly_the_registry_names(monkeypatch):
     ws = _WS()
     client._ws = ws
     asyncio.run(client._announce_when_ready(ws))
-    assert sent == [{"announce": {"printers": ["a1", "mk4"]}}]
+    assert sent == [{"announce": {"printers": ["a1", "mk4"], "asks_with_plate": True}}]
     assert client._announced == ("a1", "mk4")
 
     monkeypatch.setattr(registry_mod, "get_printer_registry", lambda: _Registry([]))
     asyncio.run(client._announce_if_changed(ws))
-    assert sent[-1] == {"announce": {"printers": []}}
+    assert sent[-1] == {"announce": {"printers": [], "asks_with_plate": True}}
     # Unchanged: nothing more goes down the socket.
     asyncio.run(client._announce_if_changed(ws))
     assert len(sent) == 2

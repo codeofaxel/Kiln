@@ -1434,6 +1434,7 @@ def try_paint_stage_views(
     deadline: float | None = None,
     require_colors: bool = False,
     face_colors: Any = None,
+    recolor: dict[str, str] | None = None,
 ) -> list[dict] | None:
     """Paint every requested view in the stage look, or ``None``.
 
@@ -1454,6 +1455,9 @@ def try_paint_stage_views(
     not (a mark drawn in a darker tone).  They are painted as the part's
     own colors are; a list that does not match the part's triangles is not
     used.
+
+    ``recolor`` paints each of the part's own colors it names (six hex
+    digits) in the color it gives for it.
 
     ``plate=False`` omits the print bed (grid, ember cross, stamp, and the
     contact shadow baked into its texture) so the part floats on the bare
@@ -1510,6 +1514,11 @@ def try_paint_stage_views(
         if colors is None and given is None and require_colors:
             logger.debug("stage paint: %s carries no colors to paint — declining", file_path)
             return None
+
+        if colors is not None and recolor:
+            own, colors = colors, colors.copy()
+            for was, now in recolor.items():
+                colors[(own[:, :3] == _hex_bytes(was)).all(axis=1), :3] = _hex_bytes(now)
 
         # Shading normals before centering: the stage welds corners on the
         # payload's positions as sent, and a shifted mesh bins differently.

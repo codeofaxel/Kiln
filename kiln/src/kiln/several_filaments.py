@@ -11,7 +11,10 @@ What starts: one plastic, each color in a loaded slot of its own, from the
 slots Kiln prints from in that printer's unit (:class:`kiln.bambu_trays.ToolBox`),
 on tools with one nozzle size and one plastic (:data:`PLASTIC`,
 :data:`NOZZLE_MM`).  Anything Kiln cannot read is a refusal.  Such a print
-starts only on a yes to its sliced plate and the spools it prints from.
+starts on a yes to its sliced plate and the spools it prints from.  On a
+model in :data:`FINISHED_ON` a permission with an end, given for that printer
+by name, starts it too, on a pick Kiln's servers make
+(:mod:`kiln._pro_spool_pick_bridge`) that :func:`pick_refusal` accepts.
 """
 
 from __future__ import annotations
@@ -77,6 +80,7 @@ __all__ = [
     "job_of_file",
     "job_of_model",
     "job_of_wanted",
+    "pick_refusal",
     "start_up_words",
     "unattended_refusal",
 ]
@@ -351,6 +355,34 @@ def approval_slots(mapping: list[int], reading: Any) -> list[list[Any]]:
             return []
         slots.append([tray_id, None if tray.unlabeled else tray.hex6, tray.material, tray.where])
     return slots
+
+
+def color_sources(path: str, plate: int) -> list[str]:
+    """Where the sliced file at *path* says each filament's color came from
+    (:func:`kiln.slicer.slot_color_sources`); empty when it says nothing."""
+    from kiln.file_metadata import printed_gcode_lines
+    from kiln.slicer import slot_color_sources, top_lines
+
+    return slot_color_sources(top_lines(printed_gcode_lines(path, plate) or [])) or []
+
+
+def pick_refusal(job: Job, mapping: Sequence[int], reading: Any) -> str:
+    """Why a pick made with nobody asked does not start *job*, or ``""``:
+    each filament used has one slot and no slot has two; the slot is one Kiln
+    prints from, is loaded, holds the print's plastic and has a color set on
+    the printer; and none is known to hold less than its color needs."""
+    decision = decide(job, reading, mapping=list(mapping))
+    if decision.refused or not decision.mapping:
+        return "the loaded spools do not fit it"
+    slots = {found.tray_id: found for found in reading_slots(reading) if found.tray_id is not None}
+    by_id = {t.tray_id: t for t in loaded_trays(reading)}
+    for i in sorted(job.used):
+        tray = by_id[decision.mapping[i]]
+        if tray.unlabeled or not tray.hex6:
+            return f"nobody has picked a color for {tray.where} on the printer"
+    if _runs_short(job, decision.mapping, slots, by_id, "it", named=False) is not None:
+        return "a loaded spool holds less than its color needs"
+    return ""
 
 
 def _refuse(code: str, message: str, **more: Any) -> Decision:
