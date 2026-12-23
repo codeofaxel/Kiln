@@ -44,7 +44,7 @@ class TestFindSlicer:
 
     def test_explicit_path_not_found(self):
         """When an explicit path is given that doesn't exist, raise."""
-        with pytest.raises(SlicerNotFoundError, match="not found or not executable"):
+        with pytest.raises(SlicerNotFoundError, match="There is no slicer Kiln can start at"):
             find_slicer("/nonexistent/prusa-slicer")
 
     def test_auto_detect_on_path(self):

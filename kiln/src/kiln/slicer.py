@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from kiln import plain_words as _plain_words
-from kiln import run_program
+from kiln import run_program, slicer_choice
 from kiln.gcode import FIRST_PSEUDO_TOOL, LAYER_CHANGE_LINE, LAYER_Z_LINE, state_first_filament
 from kiln.multicolor_3mf import plate_parts_readable
 from kiln.openscad_runner import present_signals
@@ -436,6 +436,9 @@ class SliceResult:
     success: bool
     output_path: str | None = None
     slicer: str | None = None
+    #: Which slicer made the slice and why: the one named, the person's
+    #: default, or Kiln's pick (:meth:`kiln.slicer_choice.Choice.to_dict`).
+    slicer_choice: dict[str, Any] | None = None
     message: str = ""
     stdout: str = ""
     stderr: str = ""
@@ -564,6 +567,8 @@ class SliceResult:
             "slicer": self.slicer,
             "message": self.message,
         }
+        if self.slicer_choice is not None:
+            d["slicer_choice"] = self.slicer_choice
         if self.stage_mesh_path:
             d["stage_mesh_path"] = self.stage_mesh_path
         if self.filament is not None:
@@ -708,15 +713,14 @@ def _windows_slicers() -> list[str]:
 
 def installed_slicer_paths() -> list[str]:
     """Every slicer Kiln can run on this computer, in the order Kiln picks
-    one: on the ``PATH``, the Mac apps, the one ``KILN_SLICER_PATH`` names,
+    one: the one ``KILN_SLICER_PATH`` names, on the ``PATH``, the Mac apps,
     then where each maker's installer puts it on Windows and Linux (Program
     Files, Flathub, an AppImage).  Every door that looks for a slicer reads
     this list."""
-    paths = [found for name in _SLICER_NAMES if (found := shutil.which(name))]
-    paths += [path for path in _MACOS_PATHS if _runs(path)]
     named = os.environ.get("KILN_SLICER_PATH")
-    if named and _runs(named):
-        paths.append(named)
+    paths = [named] if named and _runs(named) else []
+    paths += [found for name in _SLICER_NAMES if (found := shutil.which(name))]
+    paths += [path for path in _MACOS_PATHS if _runs(path)]
     paths += _windows_slicers() + _flatpak_slicers() + _appimage_slicers()[0]
     return list(dict.fromkeys(paths))
 
@@ -747,26 +751,20 @@ def _no_slicer_sentence() -> str:
 
 
 def find_slicer(slicer_path: str | None = None) -> SlicerInfo:
-    """Locate a slicer binary on the system.
+    """The slicer that makes a slice (:func:`kiln.slicer_choice.choose`).
 
     Args:
-        slicer_path: Explicit path to a slicer binary.  If provided,
-            this is used directly (validated for existence).  If ``None``,
-            the first of :func:`installed_slicer_paths` is used.
-
-    Returns:
-        A :class:`SlicerInfo` with the resolved path and name.
+        slicer_path: The slicer the person named, by its plain name
+            (``"Bambu Studio"``) or the path of its program.  With none,
+            their default, else the first of :func:`installed_slicer_paths`.
 
     Raises:
-        SlicerNotFoundError: If no slicer binary can be found.
+        SlicerNotFoundError: The slicer named, or the person's default, is
+            not on this computer, or no slicer is.
     """
-    if slicer_path:
-        if _runs(slicer_path):
-            return SlicerInfo(path=slicer_path, name=slicer_name(slicer_path), version=_get_version(slicer_path))
-        raise SlicerNotFoundError(f"Slicer binary not found or not executable: {slicer_path}")
-    for path in installed_slicer_paths():
-        return SlicerInfo(path=path, name=slicer_name(path), version=_get_version(path))
-    raise SlicerNotFoundError(_no_slicer_sentence())
+    from kiln.slicer_choice import choose
+
+    return choose(slicer_path).info
 
 
 def slicer_cli_family(info: SlicerInfo) -> str:
@@ -1783,9 +1781,9 @@ def multicolor_flatten_note(
     whenever that is fewer.  The advice names a slicer only where another
     one would keep the colors: *one_spool* (the printer holds one spool) and
     *made_with* (the dialect the slice was made in, :func:`slicer_cli_family`)
-    say when it would not, and *chosen* (the person named the slicer) makes
-    it slicing without naming one.  Never raises: the slice already
-    succeeded.
+    say when it would not, and *chosen* (the person named the slicer, or it
+    is their default) names the one on this computer that would.  Never
+    raises: the slice already succeeded.
     """
     try:
         if not str(input_path).lower().endswith(".3mf"):
@@ -1850,9 +1848,12 @@ def multicolor_flatten_note(
                 "each color there, save it as a project and slice that project."
             )
         elif chosen:
+            other = _find_bambu_dialect_slicer()
+            keeps = slicer_choice.said_name(other) if other is not None else ""
             fix = (
-                "Slice again without naming a slicer and Kiln uses OrcaSlicer or Bambu Studio when one "
-                "is installed, which keep every color."
+                f"{keeps} is on this computer too and keeps every color: ask for this slice again with {keeps}."
+                if keeps else
+                "OrcaSlicer and Bambu Studio keep every color: install one and ask for this slice again with it."
             )
         else:
             fix = (
@@ -1878,6 +1879,22 @@ def _counted_tools(gcode_path: str | None) -> tuple[int, int] | None:
             return tool_changes(fh)
     except OSError:
         return None
+
+
+def _say_slicer(result: SliceResult, choice: slicer_choice.Choice) -> None:
+    """*result* saying which slicer made it and why, in ``slicer_choice`` and
+    in the sentence of its message that names the file it made."""
+    if not result.success or not result.output_path:
+        return
+    result.slicer_choice = choice.to_dict()
+    made = f"-> {Path(result.output_path).name}"
+    before, found, rest = result.message.partition(made)
+    if not found:
+        result.message = f"{result.message.rstrip('.')}. {choice.said}".lstrip(". ")
+        return
+    ends = "" if not rest or rest.startswith((".", " (")) else "."
+    note = f" {choice.note}" if choice.note else ""
+    result.message = f"{before}{made} with {choice.clause}{'.' + note if note else ends}{rest}"
 
 
 def _say_colors_flattened(
@@ -3792,7 +3809,9 @@ def _slice_file(
         output_name: Override the output file name.  Defaults to the
             input file's stem with ``.gcode`` extension.
         profile: Path to a slicer profile/config file (.ini or .json).
-        slicer_path: Explicit slicer binary path.  Auto-detected if omitted.
+        slicer_path: The slicer the person named for this slice, by its
+            plain name or its program's path.  Left out, their default makes
+            it, else the one Kiln picks (:mod:`kiln.slicer_choice`).
         extra_args: Additional CLI arguments to pass to the slicer.
         timeout: Maximum slicing time in seconds (default 300).
         material: The filament material the caller declared for this slice
@@ -3873,8 +3892,9 @@ def _slice_file(
     if ext == ".3mf" and nozzle_bed(nozzles_of(profile)) is None:
         _check_3mf_on_bed(input_abs, profile)
 
-    # Find slicer
+    # The slicer they named, their default, or Kiln's pick, and which it is.
     slicer = find_slicer(slicer_path)
+    choice = slicer_choice.why(slicer_path, slicer)
 
     # Copies the slicer is asked to lay out itself are laid out FIRST, as a
     # plate Kiln can judge, and that plate is what is sliced: the duplicate
@@ -3914,9 +3934,9 @@ def _slice_file(
     # A multicolor 3MF through the Slic3r dialect flattens to one filament:
     # Kiln's profiles are single-slot, and the PrusaSlicer command line has
     # no per-slot preset expansion the way the Orca dialect now does.  When
-    # the slicer was AUTO-detected, prefer an installed Orca/BambuStudio for
-    # this input — the user asked for their colors, not for a binary.  An
-    # explicit slicer_path is an explicit choice and is honored as given.
+    # Kiln picked the slicer, prefer an installed Orca/BambuStudio for
+    # this input — the user asked for their colors, not for a binary.  A
+    # slicer the person named, or their default, is theirs and is kept.
     # A slice for more than one nozzle: a printer whose record is sliced
     # that way, and a plate of two or more filaments or a map the caller
     # gave.  It is made by the slicer the record names.  With that slicer
@@ -3938,7 +3958,9 @@ def _slice_file(
         from kiln.maker_slicer import slicer_for_several_nozzles
 
         try:
-            several = slicer_for_several_nozzles(nozzles, slicer, chosen=slicer_path is not None, profile=profile)
+            several = slicer_for_several_nozzles(
+                nozzles, slicer, chosen=choice.why == slicer_choice.NAMED, profile=profile,
+            )
         except OneNozzleInstead as miss:
             if asked_map:
                 raise NozzleMapError(
@@ -3995,7 +4017,7 @@ def _slice_file(
         from kiln.maker_slicer import slicer_for_several_filaments
 
         whole_several = slicer_for_several_filaments(
-            nozzle_record_of(profile), slicer, chosen=slicer_path is not None, profile=profile,
+            nozzle_record_of(profile), slicer, chosen=choice.why == slicer_choice.NAMED, profile=profile,
             filaments=slots_needed, printer=_printer_id_of(profile),
             colors=int((multicolor or {}).get("filaments_used") or slots_needed),
         )
@@ -4004,7 +4026,7 @@ def _slice_file(
             # Its record says it feeds a tool per filament.
             feeds_one = False
     if (
-        slicer_path is None
+        not choice.theirs
         and slots_needed >= 2
         and feeds_one is not True
         and slicer_cli_family(slicer) == _CLI_PRUSA
@@ -4022,7 +4044,7 @@ def _slice_file(
 
     # A printer whose start Kiln does not hold starts on its maker's own,
     # which its maker's slicer alone writes: an unnamed slicer gives way.
-    if several is None and instead is None and slicer_path is None and slots_needed < 2:
+    if several is None and instead is None and choice.why != slicer_choice.NAMED and slots_needed < 2:
         from kiln.maker_slicer import maker_slicer_for_own_start
 
         own_start = maker_slicer_for_own_start(nozzle_record_of(profile), slicer, printer=_printer_id_of(profile))
@@ -4423,13 +4445,14 @@ def _slice_file(
             # A slice made for one nozzle of several says its own colors
             # (maker_slicer_notes.after_slice); every other slice says here.
             _say_colors_flattened(
-                result, input_abs, multicolor, slicer_profile, chosen=slicer_path is not None,
+                result, input_abs, multicolor, slicer_profile, chosen=choice.theirs,
                 one_spool=feeds_one is True, made_with=slicer_cli_family(slicer),
             )
         result = maker_slicer_notes.after_slice(
             result, printer=printer, miss=instead.miss if instead else None, nozzles=would_use,
             colors=slots_needed, profile=profile,
         )
+        _say_slicer(result, slicer_choice.made_with(choice, slicer))
         # What the slice did about supports that changes what prints opens
         # the message, once.
         result.message = opening_with(result.message, result.supports)
