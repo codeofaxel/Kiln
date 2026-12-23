@@ -294,6 +294,33 @@ class TestBambuStudioSaysWhyItRefused:
         assert _gcode_files(tmp_path / "out") == []
 
 
+#: What Bambu Studio says, with status 192, of a part in the corner of a P1S its cutter uses.
+_IN_THE_CUTTER_CORNER = (
+    "Object conflicts were detected. Please verify the slicing of all plates in Bambu Studio before uploading.\n"
+    "[error] got error when validate: cube1 is too close to exclusion area, there may be collisions when printing.\n"
+    "run found error, exit\n"
+    "cube1 is too close to exclusion area, there may be collisions when printing."
+)
+
+
+class TestAPartWhereThePrinterMovesItsOwnParts:
+    def test_it_is_refused_by_name_with_what_to_do(self):
+        from kiln.slicer import REFUSED_KEPT_CLEAR, _orca_refusal
+
+        refused = _orca_refusal("BambuStudio", 192, _IN_THE_CUTTER_CORNER)
+        assert (refused.kind, refused.code) == (REFUSED_KEPT_CLEAR, "PART_IN_KEPT_CLEAR_AREA")
+        assert refused.objects == ("cube1",)
+        said = str(refused)
+        assert '"cube1" is too close to an area of the bed this printer keeps clear' in said
+        assert "Move it toward the middle of the bed and slice again." in said
+
+    def test_two_parts_that_touch_are_not_called_that(self):
+        from kiln.slicer import REFUSED_KEPT_CLEAR, _orca_refusal
+
+        refused = _orca_refusal("BambuStudio", 192, _IN_THE_CUTTER_CORNER.splitlines()[0])
+        assert refused is None or refused.kind != REFUSED_KEPT_CLEAR
+
+
 class TestOnlyACrashIsSalvaged:
     @pytest.mark.parametrize("status", [154, 155, 3])
     def test_a_status_the_slicer_chose_never_keeps_its_gcode(self, tmp_path, status):

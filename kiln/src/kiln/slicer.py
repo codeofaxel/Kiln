@@ -306,6 +306,8 @@ class ProjectPlateError(SlicerError):
 REFUSED_OFF_THE_BED = "off_the_bed"
 #: The print paths of two objects on the plate collide.
 REFUSED_PATHS_COLLIDE = "paths_collide"
+#: A part stands where the printer moves its own parts.
+REFUSED_KEPT_CLEAR = "kept_clear"
 #: A filament was put on a nozzle that cannot reach a part it prints.
 REFUSED_NOZZLE_REACH = "nozzle_cannot_reach"
 #: The layer asked for is as tall as the line the nozzle lays, or taller.
@@ -1008,6 +1010,7 @@ _ORCA_SIGSEGV_RETURNCODES = frozenset({-11, 139})
 _ORCA_REFUSAL_WORDS = (
     (REFUSED_OFF_THE_BED, re.compile(r"found gcode (?:in )?unprintable|g-code outside of the printable area", re.IGNORECASE)),
     (REFUSED_PATHS_COLLIDE, re.compile(r"path conflicts? found", re.IGNORECASE)),
+    (REFUSED_KEPT_CLEAR, re.compile(r"too close to exclusion area", re.IGNORECASE)),
     (REFUSED_NOZZLE_REACH, re.compile(r"cannot be mapped to correct extruders", re.IGNORECASE)),
     (REFUSED_LAYER_TOO_TALL, re.compile(
         r"layer height (?:cannot exceed|can't be greater than) nozzle diameter|too small line width", re.IGNORECASE,
@@ -1022,6 +1025,8 @@ _ORCA_REFUSAL_STATUSES = {
 }
 #: The two objects the slicer names in a path conflict.
 _PATH_CONFLICT_OBJECTS = re.compile(r"path conflicts? found between (.+?) and (.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+#: The object the slicer names as standing where the printer moves its own parts.
+_KEPT_CLEAR_OBJECT = re.compile(r"(?:^|validate: )([^:\n]+?) is too close to exclusion area", re.IGNORECASE | re.MULTILINE)
 
 
 def _orca_said(result: subprocess.CompletedProcess, work_dir: str) -> str:
@@ -1064,6 +1069,16 @@ def _orca_refusal(slicer_name: str, returncode: int, said: str) -> SlicerRefusal
             f"plate{which} would collide. Move them apart, or join them into one object, and "
             f"slice again.",
             kind=kind, code="OBJECTS_COLLIDE", slicer=slicer_name, objects=objects,
+        )
+    if kind == REFUSED_KEPT_CLEAR:
+        named = _KEPT_CLEAR_OBJECT.search(said)
+        objects = (named.group(1).strip(),) if named else ()
+        which = f'"{objects[0]}"' if objects else "a part"
+        return SlicerRefusal(
+            f"{slicer_name} refused to slice: as placed, {which} is too close to an area of the bed this "
+            f"printer keeps clear for its own moves, and the two could hit. Move it toward the middle of the "
+            f"bed and slice again.",
+            kind=kind, code="PART_IN_KEPT_CLEAR_AREA", slicer=slicer_name, objects=objects,
         )
     if kind == REFUSED_NOZZLE_REACH:
         return SlicerRefusal(
