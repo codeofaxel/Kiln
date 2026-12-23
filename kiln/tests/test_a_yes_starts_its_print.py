@@ -101,6 +101,8 @@ def at(request, monkeypatch, tmp_path, computer) -> Bench:  # noqa: F811
     from kiln.scheduler import JobScheduler
 
     slicer_here = getattr(request, "param", "OrcaSlicer")
+    # A plain install: where copies go is asked of the bench's service only.
+    monkeypatch.setattr("kiln._pro_placement_bridge._local_pro", lambda: None)
     put(computer(slicer_here)[slicer_here], gcode())
     made = open_doors(
         monkeypatch, tmp_path, computer, slices_stood_in=False, bench=Bench,
