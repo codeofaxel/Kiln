@@ -753,6 +753,7 @@ def format_quote(
     total = quote.get("total_price", 0)
     currency = quote.get("currency", "USD")
     lead = quote.get("lead_time_days")
+    ships_to = quote.get("shipping_country", "")
     delivered = _delivered_total(quote)
 
     if RICH_AVAILABLE:
@@ -763,6 +764,8 @@ def format_quote(
         table.add_row("Provider", provider)
         table.add_row("Material", material)
         table.add_row("Quantity", str(qty))
+        if ships_to:
+            table.add_row("Ships to", ships_to)
         table.add_row("Subtotal", f"{currency} {total:.2f}")
 
         fee_info = quote.get("kiln_fee")
@@ -794,6 +797,7 @@ def format_quote(
         f"Provider: {provider}",
         f"Material: {material}",
         f"Quantity: {qty}",
+        *([f"Ships to: {ships_to}"] if ships_to else []),
         f"Subtotal: {currency} {total:.2f}",
     ]
     fee_info = quote.get("kiln_fee")

@@ -42,12 +42,15 @@ from kiln.fulfillment_profiles import (
     validate_shipping_confirmation_token as _validate_shipping_confirmation_token,
 )
 from kiln.fulfillment_service import (
+    COUNTRY_NEEDED,
+    COUNTRY_NEEDED_CODE,
     NOT_INCLUDED,
     NOT_INCLUDED_CODE,
     WORDED_CANCEL_REFUSALS,
     PricedFile,
     file_to_price,
     order_service,
+    ship_to,
 )
 from kiln.preview_gate import get_preview_gate
 from kiln.preview_gate import reason_in_words as _preview_reason_in_words
@@ -72,7 +75,8 @@ def _served_miss(door: str, answer: _served.Answer) -> dict[str, Any]:
     causes, worded for this door, with why beside it and the servers' own
     refusal details (a card to set up, an approval link) when they sent any.
     A cancel refusal the servers already worded for the person rides as it
-    is, with its code, as the local door passes it."""
+    is, with its code, as the local door passes it, and so does a quote's
+    question about where the print ships."""
     import kiln.server as _srv
 
     miss = answer.miss or _served.Miss("unanswered", "KILN_API_HTTP_ERROR", "not an answer")
@@ -80,6 +84,8 @@ def _served_miss(door: str, answer: _served.Answer) -> dict[str, Any]:
         return _not_included()
     if door == "cancel" and miss.code in WORDED_CANCEL_REFUSALS and miss.detail:
         return _srv._error_dict(miss.detail, code=miss.code, extra=_served.refusal_fields(answer, door))
+    if door == "quote" and answer.next_step:
+        return _srv._error_dict(answer.said, code=miss.code)
     return _srv._error_dict(
         _served.words(miss, door), code=miss.code or "KILN_API_HTTP_ERROR",
         extra=_served.refusal_fields(answer, door),
@@ -638,12 +644,17 @@ class _FulfillmentToolsPlugin:
             file_path: str,
             material_id: str,
             quantity: int = 1,
-            shipping_country: str = "US",
+            shipping_country: str = "",
             jurisdiction: str = "",
             business_tax_id: str = "",
             keep_as_sent: bool = False,
         ) -> dict:
             """Get a manufacturing quote for a 3D model from Craftcloud.
+
+            The price is for the country the print ships to, so ask the
+            person which one before calling.  Kiln never assumes a country:
+            with none given the reply is that question (``COUNTRY_NEEDED``),
+            and the model is not read or sent.
 
             Args:
                 file_path: Absolute path to the model file (STL, 3MF, OBJ),
@@ -654,7 +665,8 @@ class _FulfillmentToolsPlugin:
                     the person and to name in ``fulfillment_order``.
                 material_id: Material ID from ``fulfillment_materials``.
                 quantity: Number of copies to print (default 1).
-                shipping_country: ISO country code for shipping (default "US").
+                shipping_country: The country it ships to, as the person
+                    said it, in its two-letter ISO code (``"DE"``, ``"GB"``).
                 jurisdiction: Buyer's tax region (e.g. ``"US-CA"``, ``"DE"``),
                     for a total with tax.  On an install that orders through
                     Kiln's servers it is pinned to the quote here, so the
@@ -704,6 +716,9 @@ class _FulfillmentToolsPlugin:
             """
             import kiln.server as _srv
 
+            shipping_country = ship_to(shipping_country)
+            if not shipping_country:
+                return _srv._error_dict(COUNTRY_NEEDED, code=COUNTRY_NEEDED_CODE)
             if token := _model_on_kiln_servers(file_path):
                 if order_service() is not None:
                     return _srv._error_dict(

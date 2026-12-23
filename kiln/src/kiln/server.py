@@ -75,6 +75,7 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from kiln import callers_printers
+from kiln import no_printer as _no_printer
 from kiln import plain_words as _plain_words
 from kiln import print_figures as _print_figures
 from kiln import recovery_floor as _recovery_floor
@@ -241,7 +242,9 @@ from kiln import printer_reach as _printer_reach
 from kiln.front_door import BROUGHT_IN_LINE as _BROUGHT_IN_LINE
 from kiln.front_door import FRONT_DOOR_LINE as _FRONT_DOOR_LINE
 from kiln.hotend_safety import MOLTEN_FILAMENT_WARNING, needs_burn_warning
+from kiln.no_printer import NO_PRINTER_MESSAGE
 from kiln.persistence import get_db
+from kiln.pipelines import PipelineResult
 from kiln.pipelines import (
     PipelineState as _PipelineState,  # noqa: F401 — used by plugins/pipeline_tools.py via _srv
 )
@@ -1848,11 +1851,7 @@ _adapter: PrinterAdapter | None = None
 #: prints it as it is, so it names the terminal's way to add one.  A tool
 #: reply never shows it: :func:`_error_dict` rebuilds any refusal carrying
 #: it into :func:`_no_printer_refusal`.
-NO_PRINTER_CONFIGURED = f"No printer is set up in Kiln yet. Run `{kiln_command('setup')}` to add one."
-
-#: The one sentence a person reads when a printer tool finds none set up.
-#: No tool names: what to do next is the agent's to offer.
-NO_PRINTER_MESSAGE = "No printer is set up in Kiln yet."
+NO_PRINTER_CONFIGURED = f"{NO_PRINTER_MESSAGE} Run `{kiln_command('setup')}` to add one."
 
 #: What the agent is asked to do about it, on a computer that can reach one.
 _NO_PRINTER_AGENT_HINT = (
@@ -8678,18 +8677,40 @@ def _check_disk_space(path: str, required_mb: int = 100) -> dict[str, Any] | Non
 def _no_printer_refusal() -> dict[str, Any]:
     """A printer door's answer when no printer is set up: one sentence for
     the person, the setup conversation for the agent, and the code the
-    print monitor panels read to show setup rather than "printer offline"."""
+    print monitor panels read to show setup rather than "printer offline".
+    A tool the person asked to print with (:func:`kiln.no_printer.asked_to_print`)
+    also says a print service can make the part and mail it."""
     hint = _NO_PRINTER_AGENT_HINT
     with contextlib.suppress(Exception):
         from kiln.runtime_env import is_hosted_multitenant
 
         if is_hosted_multitenant():
             hint = _NO_PRINTER_HOSTED_HINT
+    message = NO_PRINTER_MESSAGE
+    if _no_printer.asked_to_print(_tool_context.current_tool_name()):
+        message = _no_printer.ASKED_TO_PRINT
+        hint = f"{_no_printer.MAIL_IT_HINT}\n{hint}"
     return {
         "success": False,
-        "error": {"code": "NO_PRINTER_CONFIGURED", "message": NO_PRINTER_MESSAGE, "retryable": False},
+        "error": {"code": _no_printer.NO_PRINTER_CODE, "message": message, "retryable": False},
         "agent_hint": hint,
     }
+
+
+def _found_no_printer(said: object) -> bool:
+    """Whether a reply or a pipeline's message says no printer is set up."""
+    if isinstance(said, dict):
+        error = said.get("error")
+        return isinstance(error, dict) and error.get("code") == _no_printer.NO_PRINTER_CODE
+    return isinstance(said, str) and NO_PRINTER_CONFIGURED in said
+
+
+def _print_pipeline_reply(result: PipelineResult) -> dict[str, Any]:
+    """A print pipeline's result as a tool's reply.  One that found no printer
+    set up is every printer door's answer to that (:func:`_no_printer_refusal`)."""
+    if not result.success and _found_no_printer(result.message):
+        return _no_printer_refusal()
+    return {"success": result.success, **result.to_dict()}
 
 
 def _error_dict(
@@ -8736,7 +8757,7 @@ def _error_dict(
     :func:`_printer_failure` is where its words are said.  Any other failure
     keeps the door's message exactly.
     """
-    if isinstance(message, str) and NO_PRINTER_CONFIGURED in message:
+    if _found_no_printer(message):
         return _no_printer_refusal()
     in_flight_miss = sys.exc_info()[1]
     if isinstance(in_flight_miss, PrinterNotFoundError) and in_flight_miss.candidates:
@@ -20849,7 +20870,7 @@ def compare_print_options(
     quantity: int = 1,
     electricity_rate: float = USD_PER_KWH,
     printer_wattage: float = PRINTER_WATTS,
-    shipping_country: str = "US",
+    shipping_country: str = "",
     printer_id: str = "",
 ) -> dict:
     """Compare local printing cost vs. outsourced manufacturing.
@@ -20880,7 +20901,12 @@ def compare_print_options(
         quantity: Number of copies for fulfillment (default 1).
         electricity_rate: Cost per kWh in USD (default: the US average).
         printer_wattage: Printer power consumption in watts (default 120).
-        shipping_country: ISO country code for fulfillment shipping.
+        shipping_country: The country the mailed print ships to, as the
+            person said it, in its two-letter ISO code (``"DE"``, ``"GB"``).
+            Kiln never assumes one: when ``fulfillment_material_id`` is given
+            and this is not, the local cost is still answered and
+            ``fulfillment`` carries the question to ask the person
+            (``code`` ``COUNTRY_NEEDED``).
         printer_id: Optional registered printer the local print is for;
             passed on with the file when kiln-pro is asked.
     """
@@ -20919,15 +20945,21 @@ def compare_print_options(
     fulfillment_quote_data = None
     fulfillment_error = None
     from kiln.arrival import size_not_chosen
-    from kiln.fulfillment_service import file_to_price, order_service
+    from kiln.fulfillment_service import COUNTRY_NEEDED, COUNTRY_NEEDED_CODE, file_to_price, order_service, ship_to
 
+    # The mailed half was asked for, and nobody said where it ships.
+    shipping_country = ship_to(shipping_country)
+    no_country = bool(fulfillment_material_id) and not shipping_country
+    mailed = bool(fulfillment_material_id) and not no_country
     # A model whose size nobody chose is never sent to be priced.
-    size_refusal = size_not_chosen(file_path) if fulfillment_material_id else None
+    size_refusal = size_not_chosen(file_path) if mailed else None
     # A model that arrived lying down is priced standing up, from a turned
     # copy; the file named is never rewritten.
-    priced = file_to_price(file_path) if fulfillment_material_id and size_refusal is None else None
+    priced = file_to_price(file_path) if mailed and size_refusal is None else None
     service = order_service() if priced is not None else None
-    if size_refusal is not None:
+    if no_country:
+        fulfillment_error = COUNTRY_NEEDED
+    elif size_refusal is not None:
         fulfillment_error = size_refusal["message"]
     elif priced is not None and service is None:
         # No order service on this install: the quote comes through Kiln's
@@ -20977,7 +21009,9 @@ def compare_print_options(
         "quote": fulfillment_quote_data,
         "error": fulfillment_error,
     }
-    if size_refusal is not None:
+    if no_country:
+        result["fulfillment"]["code"] = COUNTRY_NEEDED_CODE
+    elif size_refusal is not None:
         result["fulfillment"].update(
             {k: size_refusal[k] for k in ("code", "extents", "next_call") if k in size_refusal}
         )
@@ -22255,6 +22289,8 @@ def print_plate_object(
     # Step 2: Upload
     try:
         upload_result = upload_file(upload_path, printer_name=printer_name)
+        if _found_no_printer(upload_result):
+            return upload_result
         if not upload_result.get("success", False):
             return {
                 "success": False,
@@ -23773,7 +23809,7 @@ def run_quick_print(
             placement=placement,
             **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, swap_spools=swap_spools),
         )
-        resp = {"success": result.success, **result.to_dict()}
+        resp = _print_pipeline_reply(result)
         # Hoist the AMS selection from the start_print step to the top
         # level so callers can say "AMS slot 1 — black PLA".  Never silent.
         # What the printer is about to do rides up the same way: a reader
@@ -23969,7 +24005,7 @@ def run_reslice_and_print(
             in_place_of=in_place_of if isinstance(in_place_of, str) and in_place_of.strip() else None,
             **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, swap_spools=swap_spools),
         )
-        resp = {"success": result.success, **result.to_dict()}
+        resp = _print_pipeline_reply(result)
         # Surface the AMS tray selection and the start narrative (parity
         # with run_quick_print).
         for _step in result.steps:
@@ -24205,7 +24241,7 @@ def multi_copy_print(
                     block = (getattr(step, "data", None) or {}).get("copies")
                     placed = block.get("placed") if isinstance(block, dict) else None
                     limited_by = block.get("limited_by") if isinstance(block, dict) else None
-            summary = {"success": result.success, **result.to_dict()}
+            summary = _print_pipeline_reply(result)
             summary["copies"] = copies
             summary["copies_requested"] = copies
             summary["copies_placed"] = placed
@@ -24302,7 +24338,7 @@ def multi_copy_print(
                 **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
             )
 
-        summary = {"success": result.success, **result.to_dict()}
+        summary = _print_pipeline_reply(result)
         summary["copies"] = copies
         summary["strategy"] = "prusaslicer_duplicate" if use_duplicate_flag else "stl_mesh_duplication"
         return summary
@@ -28648,6 +28684,8 @@ def multi_color_copies(
             # Auto-detect mode: query AMS for loaded trays
             try:
                 ams_result = ams_status()
+                if _found_no_printer(ams_result):
+                    return ams_result
                 if not ams_result.get("success"):
                     return _error_dict(
                         "Kiln couldn't read the AMS. Give the slots yourself in `ams_slots`.",

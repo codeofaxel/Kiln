@@ -10,12 +10,8 @@ Coverage areas:
 - estimate_timeline: FDM/SLA baselines, custom shipping_days,
   quantity 2-5 / >5 scaling, unknown technology fallback,
   shipping by country, confidence tiers, ISO delivery date
-- PriceEstimate: dataclass, to_dict
-- estimate_price: volume_cm3, dimensions_mm conversion, neither raises,
-  unknown technology raises, quantity multiplied, confidence tiers,
-  zero/negative dimensions, base fee per technology
 - OnboardingStep / ConsumerOnboarding: dataclass, to_dict
-- get_onboarding: 7 steps, summary non-empty
+- get_onboarding: 6 steps, summary non-empty
 """
 
 from __future__ import annotations
@@ -30,10 +26,8 @@ from kiln.consumer import (
     MaterialRecommendation,
     OnboardingStep,
     OrderTimeline,
-    PriceEstimate,
     TimelineStage,
     UseCase,
-    estimate_price,
     estimate_timeline,
     get_onboarding,
     recommend_material,
@@ -402,132 +396,6 @@ class TestEstimateTimeline:
 
 
 # ---------------------------------------------------------------------------
-# PriceEstimate dataclass
-# ---------------------------------------------------------------------------
-
-
-class TestPriceEstimateDataclass:
-    """to_dict serialization for PriceEstimate."""
-
-    def test_to_dict(self):
-        pe = PriceEstimate(
-            estimated_price_low=10.0,
-            estimated_price_high=20.0,
-            currency="USD",
-            technology="FDM",
-            material="PLA",
-            volume_cm3=50.0,
-            confidence="high",
-            note="Test note",
-        )
-        d = pe.to_dict()
-        assert d["estimated_price_low"] == 10.0
-        assert d["estimated_price_high"] == 20.0
-        assert d["currency"] == "USD"
-        assert d["technology"] == "FDM"
-        assert d["volume_cm3"] == 50.0
-        assert d["confidence"] == "high"
-        assert d["note"] == "Test note"
-
-
-# ---------------------------------------------------------------------------
-# estimate_price
-# ---------------------------------------------------------------------------
-
-
-class TestEstimatePrice:
-    """Volume, dimensions, technology validation, quantity, confidence."""
-
-    def test_volume_cm3_provided_directly(self):
-        pe = estimate_price("FDM", volume_cm3=100.0)
-        assert pe.volume_cm3 == 100.0
-        assert pe.estimated_price_low > 0
-        assert pe.estimated_price_high > pe.estimated_price_low
-
-    def test_dimensions_mm_converted(self):
-        # 100 * 50 * 20 = 100_000 mm3 -> 100 cm3 * 0.4 = 40.0 cm3
-        pe = estimate_price("FDM", dimensions_mm={"x": 100, "y": 50, "z": 20})
-        assert pe.volume_cm3 == 40.0
-
-    def test_neither_provided_raises(self):
-        with pytest.raises(ValueError, match="Provide either volume_cm3 or dimensions_mm"):
-            estimate_price("FDM")
-
-    def test_unknown_technology_raises(self):
-        with pytest.raises(ValueError, match="Unknown technology"):
-            estimate_price("QUANTUM", volume_cm3=10.0)
-
-    def test_quantity_multiplied_correctly(self):
-        pe_1 = estimate_price("FDM", volume_cm3=100.0, quantity=1)
-        pe_3 = estimate_price("FDM", volume_cm3=100.0, quantity=3)
-        assert pe_3.estimated_price_low == pytest.approx(
-            pe_1.estimated_price_low * 3, rel=1e-6,
-        )
-        assert pe_3.estimated_price_high == pytest.approx(
-            pe_1.estimated_price_high * 3, rel=1e-6,
-        )
-
-    def test_confidence_low_large_volume(self):
-        pe = estimate_price("FDM", volume_cm3=600.0)
-        assert pe.confidence == "low"
-
-    def test_confidence_high_small_volume(self):
-        pe = estimate_price("FDM", volume_cm3=30.0)
-        assert pe.confidence == "high"
-
-    def test_confidence_medium_mid_volume(self):
-        pe = estimate_price("FDM", volume_cm3=200.0)
-        assert pe.confidence == "medium"
-
-    def test_zero_dimension_raises(self):
-        with pytest.raises(ValueError, match="positive"):
-            estimate_price("FDM", dimensions_mm={"x": 0, "y": 50, "z": 20})
-
-    def test_negative_dimension_raises(self):
-        with pytest.raises(ValueError, match="positive"):
-            estimate_price("FDM", dimensions_mm={"x": -1, "y": 50, "z": 20})
-
-    def test_base_fee_included_fdm(self):
-        # FDM base fee is $5. Tiny volume so base fee dominates.
-        pe = estimate_price("FDM", volume_cm3=0.01)
-        # low = 0.01 * 0.10 + 5.0 = ~5.0
-        assert pe.estimated_price_low >= 5.0
-
-    def test_base_fee_included_sla(self):
-        # SLA base fee is $10.
-        pe = estimate_price("SLA", volume_cm3=0.01)
-        assert pe.estimated_price_low >= 10.0
-
-    def test_base_fee_included_dmls(self):
-        # DMLS base fee is $50.
-        pe = estimate_price("DMLS", volume_cm3=0.01)
-        assert pe.estimated_price_low >= 50.0
-
-    def test_technology_case_insensitive(self):
-        pe = estimate_price("fdm", volume_cm3=100.0)
-        assert pe.technology == "FDM"
-
-    def test_sla_higher_than_fdm(self):
-        fdm = estimate_price("FDM", volume_cm3=50.0)
-        sla = estimate_price("SLA", volume_cm3=50.0)
-        assert sla.estimated_price_low > fdm.estimated_price_low
-
-    def test_to_dict(self):
-        pe = estimate_price("FDM", volume_cm3=10.0)
-        d = pe.to_dict()
-        assert "estimated_price_low" in d
-        assert "estimated_price_high" in d
-        assert "currency" in d
-        assert "technology" in d
-        assert "confidence" in d
-        assert "note" in d
-
-    def test_note_mentions_technology(self):
-        pe = estimate_price("SLS", volume_cm3=50.0)
-        assert "SLS" in pe.note
-
-
-# ---------------------------------------------------------------------------
 # OnboardingStep / ConsumerOnboarding dataclasses
 # ---------------------------------------------------------------------------
 
@@ -566,11 +434,11 @@ class TestOnboardingDataclasses:
 
 
 class TestGetOnboarding:
-    """Returns the guided onboarding workflow with 7 steps."""
+    """Returns the guided onboarding workflow with 6 steps."""
 
-    def test_returns_7_steps(self):
+    def test_returns_6_steps(self):
         ob = get_onboarding()
-        assert len(ob.steps) == 7
+        assert len(ob.steps) == 6
 
     def test_steps_numbered_sequentially(self):
         ob = get_onboarding()
@@ -592,6 +460,6 @@ class TestGetOnboarding:
     def test_to_dict(self):
         ob = get_onboarding()
         d = ob.to_dict()
-        assert len(d["steps"]) == 7
+        assert len(d["steps"]) == 6
         assert isinstance(d["steps"][0], dict)
         assert "tool" in d["steps"][0]

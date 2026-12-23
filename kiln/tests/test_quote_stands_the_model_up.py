@@ -301,7 +301,7 @@ class TestEveryPricingDoor:
         monkeypatch.setattr(bridge, "quote", asked)
         src = _lying(tmp_path)
 
-        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=src, material_id="pla")
+        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=src, material_id="pla", shipping_country="US")
 
         assert reply["success"] is True, reply
         (args, kwargs), = asked.calls
@@ -319,7 +319,7 @@ class TestEveryPricingDoor:
         monkeypatch.setattr(bridge, "quote", asked)
         src = _lying(tmp_path)
 
-        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=src, material_id="pla", keep_as_sent=True)
+        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=src, material_id="pla", shipping_country="US", keep_as_sent=True)
 
         (args, kwargs), = asked.calls
         assert args[0] == src and kwargs["as_sent"] is True
@@ -337,7 +337,7 @@ class TestEveryPricingDoor:
         monkeypatch.setattr(server, "_provider_routing_metadata", lambda name, **_kw: {"provider": name})
         src = _lying(tmp_path)
 
-        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=src, material_id="pla")
+        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=src, material_id="pla", shipping_country="US")
 
         assert reply["success"] is True, reply
         assert provider.priced == [reply["pose"]["priced_file"]] and _stands(provider.priced[0])
@@ -354,7 +354,7 @@ class TestEveryPricingDoor:
         asked = _Asked()
         monkeypatch.setattr(bridge, "quote", asked)
 
-        served = server.compare_print_options(file_path=src, fulfillment_material_id="pla")
+        served = server.compare_print_options(file_path=src, fulfillment_material_id="pla", shipping_country="US")
 
         (args, kwargs), = asked.calls
         assert args[0] != src and _stands(args[0]) and kwargs["as_sent"] is True
@@ -365,7 +365,7 @@ class TestEveryPricingDoor:
         monkeypatch.setattr(server, "_get_fulfillment", lambda: provider)
         monkeypatch.setattr(server, "_get_billing", lambda: SimpleNamespace(calculate_fee=lambda *a, **k: SimpleNamespace(to_dict=dict, total_cost=10.0)))
 
-        local = server.compare_print_options(file_path=src, fulfillment_material_id="pla")
+        local = server.compare_print_options(file_path=src, fulfillment_material_id="pla", shipping_country="US")
 
         assert provider.priced == [args[0]]
         assert local["fulfillment"]["pose"]["priced_file"] == args[0]
@@ -380,13 +380,13 @@ class TestEveryPricingDoor:
         monkeypatch.setattr(cli_main, "format_quote", lambda data, json_mode=False: "QUOTE")
         src = _lying(tmp_path)
 
-        out = CliRunner().invoke(cli_main.cli, ["order", "quote", src, "-m", "pla"])
+        out = CliRunner().invoke(cli_main.cli, ["order", "quote", src, "-m", "pla", "--country", "US"])
 
         assert out.exit_code == 0, out.output
         assert out.output.splitlines()[0] == _LINE
         assert len(provider.priced) == 1 and provider.priced[0] != src and _stands(provider.priced[0])
 
-        as_sent = CliRunner().invoke(cli_main.cli, ["order", "quote", src, "-m", "pla", "--as-sent"])
+        as_sent = CliRunner().invoke(cli_main.cli, ["order", "quote", src, "-m", "pla", "--country", "US", "--as-sent"])
 
         assert as_sent.exit_code == 0, as_sent.output
         assert provider.priced[1] == src and _LINE not in as_sent.output
@@ -399,7 +399,7 @@ class TestEveryPricingDoor:
         monkeypatch.setattr(cli_main, "_order_service_or_served", lambda: service)
         src = _lying(tmp_path)
 
-        out = CliRunner().invoke(cli_main.cli, ["compare-cost", src, "--fulfillment-material", "pla-0000-uuid-like-id", "--json"])
+        out = CliRunner().invoke(cli_main.cli, ["compare-cost", src, "--fulfillment-material", "pla-0000-uuid-like-id", "--country", "US", "--json"])
 
         assert out.exit_code == 0, out.output
         fulfillment = json.loads(out.output)["data"]["fulfillment"]
@@ -425,8 +425,8 @@ class TestEveryPricingDoor:
         monkeypatch.setattr(bridge, "_ask", ask)
         model = _write(tmp_path / "knight.stl", _figure_standing())
 
-        bridge.quote(model, "pla", as_sent=True)
-        bridge.quote(model, "pla")
+        bridge.quote(model, "pla", 1, "US", as_sent=True)
+        bridge.quote(model, "pla", 1, "US")
 
         assert sent[0]["price_as_sent"] == "1" and "price_as_sent" not in sent[1]
 
