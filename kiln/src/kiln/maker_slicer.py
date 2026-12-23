@@ -386,9 +386,15 @@ def _one_nozzle_routines(
         if old is not None:
             return old
         try:
-            routines, bundle, bundle_version = _maker_routines(
-                current.path, asked, slicer_id, _nozzle_size(profile), which,
-            )
+            size = _nozzle_size(profile)
+            routines, bundle, bundle_version = _maker_routines(current.path, asked, slicer_id, size, which)
+            if which == "layer_keys" and asked.get(FILE_KEYS) is None:
+                # A routine that reads a setting the slicer does not state is not carried.
+                named = {key for key in asked.get(MACHINE_KEYS) or () if isinstance(key, str)}
+                if not named <= set(_machine_facts(current.path, asked, slicer_id, size)):
+                    raise _Unready(
+                        f"the {_KNOWN[slicer_id].said} installed does not state every setting this printer's routines read"
+                    )
         except _Unready as unready:
             return Miss(slicer=slicer_id, need=unready.need, why=unready.why)
         sliced_with = {
@@ -423,6 +429,26 @@ def slicer_for_layer_routines(
     return _one_nozzle_routines(nozzles, current, profile, "layer_keys")
 
 
+def layer_routine_machine_facts(nozzles: Any, slicer: Any, *, profile: str | None = None) -> dict[str, Any]:
+    """The settings of the printer that the maker's routines within the
+    print read (:func:`slicer_for_layer_routines`), such as the corner of
+    the bed one of them touches only while no part stands there: what the
+    record *nozzles* names for them (:data:`MACHINE_KEYS`), each as the
+    maker's slicer *slicer* states it.  Empty when another slicer makes the
+    slice, the record names none, or they cannot be read.  Never raises."""
+    try:
+        asked = _whole_file_asked(nozzles)
+        if asked is None or asked.get("layer_keys") is None:
+            return {}
+        slicer_id = nozzles["maker_slicer"].get("name")
+        if slicer_id not in _KNOWN or not is_slicer(slicer_id, slicer):
+            return {}
+        return _machine_facts(slicer.path, asked, slicer_id, _nozzle_size(profile))
+    except Exception:  # noqa: BLE001 -- facts that cannot be read are facts not handed over
+        logger.debug("maker's printer settings for its layer routines not read", exc_info=True)
+        return {}
+
+
 #: The record's list of the routines a print for one nozzle and one filament
 #: carries when its maker's slicer writes the whole file.
 FILE_KEYS = "file_keys"
@@ -438,7 +464,8 @@ OWN_FILE_KEYS = "own_file_keys"
 FILAMENT_KEYS = "filament_keys"
 
 #: The record's key for the settings of the printer itself that a file the
-#: maker's slicer writes whole is handed as the maker states them.
+#: maker's slicer writes whole, or one that carries the maker's routines
+#: within the print, is handed as the maker states them.
 MACHINE_KEYS = "machine_keys"
 
 #: The record's key for what a file the maker's slicer writes whole takes
@@ -536,19 +563,25 @@ def whole_file_machine_facts(
         if slicer_id is None or not maker_writes_whole_file(nozzles, slicer_id, filaments=filaments):
             return {}
         asked = _whole_file_asked(nozzles, filaments) or {}
-        keys = asked.get(MACHINE_KEYS)
-        if not isinstance(keys, (list, tuple)):
-            return {}
-        resolved, _vendor, _shown = _maker_printer_preset(slicer.path, asked, slicer_id, _nozzle_size(profile))
-        return {
-            key: resolved[key] for key in keys
-            if isinstance(key, str) and _SETTING_NAME.fullmatch(key) and not key.endswith("_gcode")
-            and (isinstance(resolved.get(key), str)
-                 or isinstance(resolved.get(key), list) and all(isinstance(v, str) for v in resolved[key]))
-        }
+        return _machine_facts(slicer.path, asked, slicer_id, _nozzle_size(profile))
     except Exception:  # noqa: BLE001 -- facts that cannot be read are facts not handed over
         logger.debug("maker's printer settings for the whole file not read", exc_info=True)
         return {}
+
+
+def _machine_facts(slicer_path: str, asked: Mapping[str, Any], slicer_id: str, nozzle_size: str) -> dict[str, Any]:
+    """The settings of the printer *asked* names (:data:`MACHINE_KEYS`) that
+    the maker's preset states, and what it states.  Raises :class:`_Unready`."""
+    keys = asked.get(MACHINE_KEYS)
+    if not isinstance(keys, (list, tuple)):
+        return {}
+    resolved, _vendor, _shown = _maker_printer_preset(slicer_path, asked, slicer_id, nozzle_size)
+    return {
+        key: resolved[key] for key in keys
+        if isinstance(key, str) and _SETTING_NAME.fullmatch(key) and not key.endswith("_gcode")
+        and (isinstance(resolved.get(key), str)
+             or isinstance(resolved.get(key), list) and all(isinstance(v, str) for v in resolved[key]))
+    }
 
 
 def whole_file_process_facts(nozzles: Any, slicer: Any, *, filaments: int = 1) -> dict[str, Any]:

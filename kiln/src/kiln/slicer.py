@@ -1566,6 +1566,15 @@ def _whole_file_machine_facts(slicer: SlicerInfo, profile: str | None, *, filame
     return whole_file_machine_facts(nozzle_record_of(profile), slicer, profile=profile, filaments=filaments)
 
 
+def _layer_routine_machine_facts(slicer: SlicerInfo, profile: str | None) -> dict[str, Any]:
+    """The maker's settings of the printer its routines within the print
+    read (:func:`kiln.maker_slicer.layer_routine_machine_facts`)."""
+    from kiln.maker_slicer import layer_routine_machine_facts
+    from kiln.slicer_profiles import nozzle_record_of
+
+    return layer_routine_machine_facts(nozzle_record_of(profile), slicer, profile=profile)
+
+
 def _whole_file_process_facts(slicer: SlicerInfo, profile: str | None, *, filaments: int) -> dict[str, Any]:
     """The maker's settings of the print for a file of *filaments* filaments
     its slicer writes whole (:func:`kiln.maker_slicer.whole_file_process_facts`)."""
@@ -2707,7 +2716,10 @@ def _slice_with_orca(
             # unless the bed's is one the caller chose.
             maker_plate_values=whole_file,
             stated=profile_origin(profile).stated,
-            machine_facts=_whole_file_machine_facts(slicer, profile, filaments=max(slots, 1)) if whole_file else None,
+            machine_facts=(
+                _whole_file_machine_facts(slicer, profile, filaments=max(slots, 1)) if whole_file
+                else _layer_routine_machine_facts(slicer, profile) if routines and not nozzles else None
+            ),
             process_facts=_whole_file_process_facts(slicer, profile, filaments=slots) if whole_file else None,
             bed_type_name=(
                 plate.setting_name("bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer")

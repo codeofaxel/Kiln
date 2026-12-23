@@ -844,6 +844,26 @@ class TestASliceForOneNozzleCarriesThePrintersOwnRoutines:
         installed = self._slice(tmp_path / "c", slicer=_prusa(), found=_studio())
         assert installed.time_lapse["maker_slicer"]["need"] == "use" and "Bambu Studio is installed" in installed.message
 
+    @pytest.mark.parametrize("stated", [True, False])
+    def test_they_come_with_the_setting_they_read_or_not_at_all(self, tmp_path, notes, stated):
+        """A routine that touches a corner of the bed only while no part stands there needs to be told the corner."""
+        zone = {"invented_zone": ["1x1", "2x1", "2x2"]} if stated else {}
+        whole = maker_slicer._maker_printer_preset
+
+        def preset(*args):
+            resolved, vendor, shown = whole(*args)
+            return {**resolved, **zone}, vendor, shown
+
+        routines = {**_ONE["maker_slicer"]["routines"], maker_slicer.MACHINE_KEYS: ["invented_zone"]}
+        record = {**_ONE, "maker_slicer": {**_ONE["maker_slicer"], "routines": routines}}
+        seen: dict = {}
+        with patch("kiln.maker_slicer._maker_printer_preset", preset):
+            result = self._slice(tmp_path, slicer=_studio(), record=record, seen=seen)
+        assert ("invented_frame_gcode" in seen["machine"]) is stated
+        assert seen["machine"].get("invented_zone") == zone.get("invented_zone")
+        if not stated:
+            assert "does not state every setting this printer's routines read" in result.message
+
     def test_settings_older_than_the_record_accepts_carry_none_and_say_to_update(self, tmp_path, notes):
         seen: dict = {}
         result = self._slice(
