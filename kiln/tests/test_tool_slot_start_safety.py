@@ -371,7 +371,10 @@ def test_a_two_color_start_from_an_ordinary_ams_is_judged_by_model(tmp_path, mon
 
     monkeypatch.setenv("KILN_HOME", str(tmp_path / "kiln-home"))
     path = plate(tmp_path / "two.gcode.3mf", [RED, BLACK], sides=[1, 1] if model == "bambu_h2c" else None)
-    adapter = _plain(copy.deepcopy(_ORDINARY_AMS), model=model, serial=serial)
+    status = copy.deepcopy(_ORDINARY_AMS)
+    if model == "bambu_h2c":
+        status["ams"]["ams"][0]["info"] = "1101"  # an AMS that feeds the left nozzle
+    adapter = _plain(status, model=model, serial=serial)
     extra = {"resume_from_paused": True} if resume else {}
     result = adapter._start_print_impl(
         path.name, local_file_path=str(path), ams_mapping=[0, 1], use_ams=True, **extra,
