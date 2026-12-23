@@ -385,9 +385,6 @@ READ_ONLY_TOOLS: set[str] = {
     "print_service_status",
     "revenue_dashboard",
 
-    # slicer_tools.py -- availability check (registered as find_slicer)
-    "find_slicer_tool",
-
     # step_tools.py -- queries (import_step_file writes converted
     # meshes and is gated)
     "check_step_support",

@@ -31,6 +31,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln import slicer_choice
 
 logger = logging.getLogger(__name__)
 
@@ -513,13 +514,15 @@ FILL_SPLIT_TYPE = "fill"
 
 def save_fill_plan(
     model_path: str, copies: int, material: str, fill: dict[str, Any], plates: dict[str, str] | None = None,
+    *, slicer: str | None = None,
 ) -> str:
     """Keep the plan the person was shown, and the part, under a new plan id.
 
     The part is copied into Kiln's own folder first, as a queued copies job
     keeps it (``kiln.server._queue_fill_rest``), so tidying the folder it
     came from loses nothing.  *plates* is each occupied plate's record
-    fingerprint as the plan saw it.  Returns the plan id.
+    fingerprint as the plan saw it.  *slicer* is the slicer the person named
+    for the run (:func:`plan_slicer`).  Returns the plan id.
     """
     import os
 
@@ -528,7 +531,10 @@ def save_fill_plan(
 
     kept = persist_asset(model_path, os.path.join(kiln_root(), "queued_parts"), prefix="part") or model_path
     plan_id = str(uuid.uuid4())
-    record = {"copies": int(copies), "material": material, "fill": fill, "plates": dict(plates or {}), "queued": []}
+    record = {
+        "copies": int(copies), "material": material, "fill": fill, "plates": dict(plates or {}), "queued": [],
+        **({"slicer": slicer} if slicer else {}),
+    }
     db = get_db()
     db._conn.execute(
         """INSERT INTO split_plans (id, original_file, split_type, parts, total_printers, created_at, status)
@@ -552,6 +558,15 @@ def _fill_record(plan_id: str) -> tuple[str, dict[str, Any], str] | None:
     except (TypeError, ValueError):
         return None
     return str(row.get("original_file") or ""), record if isinstance(record, dict) else {}, str(row.get("status") or "")
+
+
+def plan_slicer(plan_id: Any) -> str | None:
+    """The slicer the person named when the copies plan *plan_id* was made,
+    which its plates are sliced with unless they name another; ``None`` when
+    they named none, or there is no such plan."""
+    found = _fill_record(str(plan_id)) if plan_id else None
+    named = found[1].get("slicer") if found else None
+    return named if isinstance(named, str) and named.strip() else None
 
 
 def forget_run_files(copies: set[str], pictures: set[str]) -> None:
@@ -584,7 +599,7 @@ def forget_plan(plan_id: str) -> bool:
 
 def submit_fill_plan(
     plan_id: str, signoff: dict[str, Any] | None, *, asks: dict[str, Any] | None = None,
-    keep_record: bool | None = None,
+    keep_record: bool | None = None, slicer: str | None = None,
 ) -> dict[str, Any]:
     """Queue a kept fill plan: one copies job per printer, pinned to it.
 
@@ -593,7 +608,9 @@ def submit_fill_plan(
     take is queued again on the same printer (the queue's own copies path),
     so later plates follow as plates are cleared.  *signoff* is the person's
     yes, carried on every job, and so are *asks*, the owner's word to print
-    anyway and the filament-to-nozzle map (:func:`kiln.slicer.owner_asks`).  The caller takes the gate first.  Queues
+    anyway and the filament-to-nozzle map (:func:`kiln.slicer.owner_asks`),
+    and *slicer*, the slicer the person named: with none, the one named when
+    the plan was made.  The caller takes the gate first.  Queues
     nothing a second time: a plan already queued answers what it queued.
     """
     import kiln.server as _srv
@@ -614,7 +631,8 @@ def submit_fill_plan(
         beside = (record.get("plates") or {}).get(str(row["printer"])) if row.get("status") == "occupied" and row.get("now") else None
         out = _srv._queue_fill_rest(
             model_path, copies, printer_name=str(row["printer"]), printer_id=None, overrides=None,
-            slicer_path=None, spacing_mm=10.0, signoff=signoff, run={"split_plan_id": plan_id},
+            slicer_path=slicer or record.get("slicer"), spacing_mm=10.0, signoff=signoff,
+            run={"split_plan_id": plan_id},
             beside_plate=beside or None, asks=asks, keep_record=keep_record,
         )
         if out.get("job_id"):
@@ -688,7 +706,10 @@ def failed_plate_report(job: Any, *, registry: Any, queue: Any) -> dict[str, Any
     candidates = collect_routing_candidates(
         adapters=adapters, material=material, pending_counts=pending, version_id=version_of_print_file(file_path),
     )
-    times, _per_model, _model_of = _printer_times(file_path, [str(c["printer_id"]) for c in candidates], adapters, material)
+    times, _per_model, _model_of = _printer_times(
+        file_path, [str(c["printer_id"]) for c in candidates], adapters, material,
+        **slicer_choice.named_again(slicer_choice.asked_for(None, fill.get("slicer_path"))),
+    )
     # The failed printer's own reading, as it stands now: its state word,
     # its fault codes and the lines its screen shows.  Raw; the server reads it.
     fault: dict[str, Any] = {"state": "unknown", "codes": [], "lines": []}
@@ -761,8 +782,8 @@ def _cameras_of(adapters: dict[str, Any], names: list[str]) -> dict[str, bool]:
 
 def fill_progress(plan_id: str) -> dict[str, Any] | None:
     """Where a queued fill plan stands, per printer: plates printed, printing
-    and waiting, failed, and moved to another printer, and the copies still
-    to come.  ``None`` for no such plan."""
+    and waiting, failed, and moved to another printer, which slicer made its
+    plates, and the copies still to come.  ``None`` for no such plan."""
     from kiln.queue import JobStatus
 
     found = _fill_record(plan_id)
@@ -770,10 +791,13 @@ def fill_progress(plan_id: str) -> dict[str, Any] | None:
         return None
     _model, record, status = found
     per: dict[str, dict[str, int]] = {}
+    made_with: dict[str, dict[str, Any]] = {}
     for job in _jobs_of(plan_id):
         row = per.setdefault(str(job.printer_name or ""), {
             "done": 0, "printing": 0, "waiting": 0, "failed": 0, "moved": 0, "copies_done": 0, "copies_to_come": 0,
         })
+        if said := slicer_choice.said_of(job.metadata):
+            made_with[str(job.printer_name or "")] = said
         ended = (job.metadata or {}).get("ended")
         if ((job.metadata or {}).get("failed_plate") or {}).get("decision") == "move":
             row["moved"] += 1
@@ -796,7 +820,7 @@ def fill_progress(plan_id: str) -> dict[str, Any] | None:
         "plan_id": plan_id,
         "status": status,
         "wanted": int(record.get("copies") or 0),
-        "printers": [{"printer": name, "plates": counts} for name, counts in per.items()],
+        "printers": [{"printer": name, "plates": counts, **made_with.get(name, {})} for name, counts in per.items()],
         "copies_done": sum(r["copies_done"] for r in per.values()),
         "copies_to_come": sum(r["copies_to_come"] for r in per.values()),
     }

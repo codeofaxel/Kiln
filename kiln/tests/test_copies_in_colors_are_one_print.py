@@ -58,6 +58,8 @@ def test_two_copies_in_two_colors_are_one_print(tmp_path, _cube, slicer):
         slicer_path=_INSTALLED[slicer], output_dir=str(tmp_path / "out"),
     )
     assert result.success, result.message
+    assert (result.slicer_choice["name"], result.slicer_choice["why"]) == (slicer, "named")
+    assert f"with {slicer}, as asked" in result.message
     text = Path(result.output_path).read_text(encoding="utf-8", errors="replace")
     assert _count(text, r"^M84\b") <= 1, "the motors are released more than once"
     assert _count(text, r"^M104 S0\b") <= 1, "the heater is switched off more than once"
@@ -78,5 +80,6 @@ def test_a_slicer_that_prints_the_plate_in_one_filament_is_refused(tmp_path, _cu
         )
     said = str(refused.value)
     assert "prints every copy in one filament, so it is not handed over" in said
-    assert "slice with one of them (`--slicer`)" in said
+    assert "OrcaSlicer and Bambu Studio give each copy its own filament" in said
+    assert "ask for this slice again with" in said and "with PrusaSlicer," in said
     assert not list((tmp_path / "out").glob("*.gcode")), "a file was left behind"

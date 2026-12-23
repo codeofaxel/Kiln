@@ -544,9 +544,9 @@ class TestPrusaAutoSwitch:
             seen["multicolor"] = multicolor
             from kiln.slicer import SliceResult
 
-            Path(out_file).write_text("T0\n; filament used\n")
+            Path(out_file).write_text("".join(f"T{n}\nG1 X{n + 1} E1\n" for n in range(3)) + "; filament used\n")
             return SliceResult(success=True, output_path=out_file,
-                               slicer=slicer.name, message="Sliced")
+                               slicer=slicer.name, message=f"Sliced -> {Path(out_file).name}")
 
         with (
             patch("kiln.slicer.find_slicer", return_value=_prusa_info()),
@@ -561,7 +561,8 @@ class TestPrusaAutoSwitch:
             )
         assert seen["slicer"].name == "orcaslicer"
         assert result.success
-        assert "auto-selected" in result.message
+        assert f"-> {Path(result.output_path).name} with OrcaSlicer, which Kiln picked to keep the colors." in result.message
+        assert result.message.count("OrcaSlicer") == 1
         # The evidence is gathered once and handed on, so the backend
         # never re-scans the archive to learn what slice_file already knew.
         assert seen["multicolor"]["filament_slots_needed"] == 3
@@ -581,7 +582,10 @@ class TestPrusaAutoSwitch:
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         with (
-            patch("kiln.slicer._find_bambu_dialect_slicer") as probe,
+            patch(
+                "kiln.slicer._find_bambu_dialect_slicer",
+                return_value=SlicerInfo(path="/Applications/OrcaSlicer", name="orcaslicer"),
+            ),
             patch("kiln.slicer._run_slicer_with_startup_retry", fake_run),
         ):
             result = slice_file(
@@ -590,8 +594,8 @@ class TestPrusaAutoSwitch:
                 profile=_profile_ini(tmp_path),
                 slicer_path=str(fake_prusa),
             )
-        probe.assert_not_called()
         assert result.success
+        assert result.slicer_choice["name"] == "PrusaSlicer" and result.slicer_choice["why"] == "named"
 
     def test_multi_slot_profile_keeps_prusa(self, tmp_path):
         """A profile that already expresses the colors (MMU) is not
@@ -643,7 +647,7 @@ class TestPrusaAutoSwitch:
                 profile=_profile_ini(tmp_path),
             )
         assert result.success
-        assert "auto-selected" not in result.message
+        assert "to keep the colors" not in result.message
 
 
 class TestProfileSlotCount:
@@ -1263,7 +1267,7 @@ class TestNoPlaceForATowerIsSaid:
         block = result.to_dict()["prime_tower"]
         assert {k: block[k] for k in ("placed", "why")} == {"placed": False, "why": "no_clear_place"}
         said = block["said"]
-        assert result.message.endswith(said)
+        assert said in result.message
         assert said.startswith("This print was sliced with no prime tower: the bed has no clear place for one")
         assert "change of filament or tool" in said and "put fewer parts on the plate" in said
 

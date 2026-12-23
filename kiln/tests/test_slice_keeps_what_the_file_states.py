@@ -141,18 +141,9 @@ def _made(out: Path) -> tuple[str, list[Path]]:
     return gcode[0].read_text(encoding="utf-8", errors="replace"), sorted(out.rglob("*.gcode.3mf"))
 
 
-#: A slicer that cannot open a file at all, recorded so it is said on every
-#: run and fails the day it opens (a strict expected failure).
-CANNOT_OPEN = {
-    ("bambu_studio_project", "orcaslicer"): "OrcaSlicer's command line refuses a project a newer Bambu Studio saved",
-}
-
-
 @pytest.mark.parametrize("slicer", sorted(KEEPING))
 @pytest.mark.parametrize("made", sorted(FILES))
-def test_each_filament_keeps_what_the_file_states(tmp_path: Path, slicer: str, made: str, request) -> None:
-    if (made, slicer) in CANNOT_OPEN:
-        request.applymarker(pytest.mark.xfail(strict=True, reason=CANNOT_OPEN[(made, slicer)]))
+def test_each_filament_keeps_what_the_file_states(tmp_path: Path, slicer: str, made: str) -> None:
     source = FILES[made](tmp_path)
     out = tmp_path / "out"
     out.mkdir()

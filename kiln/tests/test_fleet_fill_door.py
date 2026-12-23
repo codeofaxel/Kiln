@@ -547,7 +547,7 @@ class TestHowLongTheRunTakes:
             pair = "_multi" in os.path.basename(file_path)
             sliced.append((model, "pair" if pair else "one"))
             seconds = times.get((model, pair))
-            return None if seconds is None else (seconds, (grams or {}).get((model, pair)))
+            return None if seconds is None else (seconds, (grams or {}).get((model, pair)), None)
 
         monkeypatch.setattr(recovery_tools, "_sliced_reading", fake, raising=False)
         monkeypatch.setattr(

@@ -141,7 +141,7 @@ with contextlib.suppress(ImportError):
     import kiln_pro  # noqa: F401 — triggers compat shim installation
 
 
-from kiln import kept_yes, parse_float_env, parse_int_env, screen_code, startup_failure
+from kiln import kept_yes, parse_float_env, parse_int_env, screen_code, slicer_choice, startup_failure
 from kiln.auth import AuthManager
 from kiln.bed_leveling import BedLevelManager, LevelingPolicy
 
@@ -919,8 +919,14 @@ def _build_instructions() -> str:
 
         slicer_info = find_slicer()
         parts.append(f"SLICER: {slicer_info.name} found. Use `slice_model` to convert STL/3MF to G-code.")
-    except Exception:
-        pass  # No slicer — omit rather than add noise
+    except Exception:  # noqa: BLE001 -- no slicer is no line; a default that is gone stops every slice, so it is said
+        with contextlib.suppress(Exception):
+            gone = slicer_choice.default_gone()
+            if gone:
+                parts.append(
+                    f"SLICER: {gone} is the person's default slicer, and it isn't on this computer any more. "
+                    "Nothing slices until they name another or set a new default."
+                )
 
     # --- Fulfillment ---
     # An install with its own print-service key orders directly; every other
@@ -3354,7 +3360,7 @@ _SLICES_A_MODEL = frozenset({"slice_and_print", "run_quick_print", "run_reslice_
 _NOT_THE_PRINT = frozenset({
     "preview_token", "printer_name", "printer_id", "material", "use_ams", "ams_mapping", "plate_number", "bed_type",
     "keep_record", "version_id", "design_id", "branch_id", "account_sync_id", "in_place_of", "goal_id", "chosen_by",
-    "metadata", "idempotency_key", "priority", "finish_file", "slicer_path", "timelapse", "bed_leveling",
+    "metadata", "idempotency_key", "priority", "finish_file", "slicer", "slicer_path", "timelapse", "bed_leveling",
     "flow_cali", "vibration_cali", "layer_inspect", "nozzle_clog_detect", "restore_nozzle_detection",
     "resume_from_paused", "skip_preheat_reassert", "first_layer_delay", "first_layer_checks",
     "first_layer_interval", "auto_pause", *_CONSENT_FILE_ARG.values(),
@@ -3487,6 +3493,23 @@ def _approval_judged_for(arguments: dict[str, Any], printer_name: str | None) ->
     return {"printer_id": printer_id, "material": material if isinstance(material, str) else ""}
 
 
+def _slicer_not_here(tool_name: str, arguments: dict[str, Any] | None) -> bool:
+    """Whether *tool_name* is about to refuse this call because the slicer for
+    it isn't on this computer (:func:`_resolve_slicer`), so nobody is asked to
+    approve a print that cannot be made.  Never raises."""
+    given = arguments or {}
+    with contextlib.suppress(Exception):
+        if "slicer" not in (mcp._tool_manager._tools[tool_name].parameters.get("properties") or {}):
+            return False
+        named = given.get("slicer")
+        if tool_name in _RUN_TOOLS and not named:
+            from kiln.job_splitter import plan_slicer
+
+            named = plan_slicer(given.get("plan_id"))
+        return _resolve_slicer(named, given.get("slicer_path"))[1] is not None
+    return False
+
+
 async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: Any):
     """Ask the person before this print starts.  Returns a reset token or None.
 
@@ -3538,6 +3561,9 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     _this_calls_plate.set((arguments or {}).get("plate_number"))
     if file_value is None or ctx is None:
         return None
+    if await asyncio.to_thread(_slicer_not_here, tool_name, arguments):
+        _held_slots.set(None)
+        return None  # the tool says so, and nothing starts
     if tool_name in _RUN_TOOLS:
         return await _ask_for_a_run(tool_name, arguments, ctx)
     if os.environ.get("KILN_SKIP_PREVIEW_GATE", "").strip() in ("1", "true", "yes"):
@@ -11619,7 +11645,9 @@ def _slots_that_hold(tool_name: str, file_value: str, arguments: dict[str, Any])
             use_ams=use, ams_mapping=mapping, plate_number=plate if isinstance(plate, int) else None,
         )
         if held is not None and model:
-            held["call"] = {"tool": "run_reslice_and_print", "arguments": {"model_path": file_value, **named}}
+            asked = slicer_choice.asked_for(arguments.get("slicer"), arguments.get("slicer_path"))
+            held["call"] = {"tool": "run_reslice_and_print", "arguments": {
+                "model_path": file_value, **named, **_slicer_again("run_reslice_and_print", asked)}}
         return held
     except Exception:  # noqa: BLE001 -- the start itself judges the print again
         logger.debug("filament slots not judged before asking", exc_info=True)
@@ -12126,6 +12154,42 @@ def _resolve_bed_type(bed_type: str) -> tuple[str, dict | None]:
         + ", ".join(f'"{name}"' for name in accepted) + ".",
         code="UNKNOWN_BED_TYPE",
     )
+
+
+def _resolve_slicer(slicer: Any, slicer_path: Any = None) -> tuple[str | None, dict | None]:
+    """The slicer a door that slices passes on, or the refusal when a slice
+    can't be made with it.
+
+    *slicer* is the one the person named, by name; *slicer_path* the argument
+    some of these tools took before it, a program's path.  Both ``None`` when
+    they named none.  What may be named is
+    :func:`kiln.slicer_choice.asked_for`'s to say, and only its answer is
+    passed on.  Every such door asks this before it does anything else, so a
+    slicer that isn't here, the one named or the person's default, is said
+    before anything is made, sent or asked about
+    (:func:`kiln.slicer_choice.missing`)."""
+    from kiln.slicer import SlicerNotFoundError
+
+    asked = None
+    try:
+        asked = slicer_choice.asked_for(slicer, slicer_path)
+        refused = slicer_choice.missing(asked)
+    except SlicerNotFoundError as exc:
+        refused = _plain_words.sentence(exc)
+    if refused:
+        hint = {"agent_hint": slicer_choice.kept_elsewhere()}
+        return None, _error_dict(refused, code=slicer_choice.NOT_HERE, extra=hint)
+    return asked, None
+
+
+def _slicer_again(tool: str, asked: str | None) -> dict[str, str]:
+    """The slicer this print was asked for with, as an argument of *tool* in
+    a call Kiln offers next: a program's path where *tool* takes one, a name
+    otherwise, and nothing when none was named."""
+    takes = mcp._tool_manager._tools[tool].parameters.get("properties") or {}
+    if asked and "slicer_path" in takes and slicer_choice.read(asked) is None:
+        return {"slicer_path": asked}
+    return slicer_choice.named_again(asked)
 
 
 @mcp.tool(annotations=destructive("Start a print"))
@@ -22597,6 +22661,7 @@ def design_to_gcode_pipeline(
     mixed_nozzle_experiment: bool = False,
     filament_map: list[int] | None = None,
     speed_by_height: list[dict[str, Any]] | str | None = None,
+    slicer: str | None = None,
 ) -> dict:
     """End-to-end pipeline: description → template → STL → analysis → GCode.
 
@@ -22633,6 +22698,8 @@ def design_to_gcode_pipeline(
         rate and cooling -- and weighed as.
     :param printer_model: Printer model for slicer profile lookup.
     :param infill_percent: Infill percentage for weight estimation.
+    :param slicer: The slicer the person named for this one, by name
+        (``"Bambu Studio"``).  Left out, their default.
     :returns: Dict with paths to SCAD, STL, G-code files, weight, risks.
     :param placement: Where the part goes when the plate still holds the last
         print: ``[x, y]`` in mm, a named region (``"front-left"``,
@@ -22640,6 +22707,9 @@ def design_to_gcode_pipeline(
         the slice step and lists the spots that would work.
     """
     _check_auth("design:generate")
+    slicer, err = _resolve_slicer(slicer)
+    if err:
+        return err
     # Which filament: the one named, else what the goal's part was last
     # saved as, else PLA.
     from kiln import recorded_version as _recorded
@@ -22659,6 +22729,7 @@ def design_to_gcode_pipeline(
             # ([x, y] in mm, a named region, or "keep"); omitted, an occupied
             # plate refuses the slice step.  Same gate as slice_model.
             placement=placement if placement is not None else "auto",
+            slicer_path=slicer,
             slice_asks=_owner_asks(
                 soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
             ),
@@ -22673,7 +22744,8 @@ def design_to_gcode_pipeline(
             from kiln.front_door import join_goal
 
             join_goal(goal_id, result_dict, result.stl_file)
-        return _recorded.say(result_dict, made_of)
+        # Last: the check above can refuse what was sliced.
+        return slicer_choice.on_reply(_recorded.say(result_dict, made_of), result)
     except Exception as exc:
         return _error_dict(f"Kiln couldn't take the design through to G-code: {_plain_words.said(exc)}.")
 
@@ -23646,6 +23718,7 @@ def run_quick_print(
     filament_map: list[int] | None = None,
     keep_record: bool | None = None,
     swap_spools: bool = False,
+    slicer: str | None = None,
 ) -> dict:
     """Full print pipeline: validate + slice + safety-check + upload + print (recommended one-shot tool).
 
@@ -23692,6 +23765,8 @@ def run_quick_print(
         printer_id: Printer model ID for auto-profile selection
             (e.g. ``"ender3"``, ``"bambu_x1c"``, ``"klipper_generic"``).
         profile_path: Explicit slicer profile. Overrides printer_id auto-selection.
+        slicer: The slicer the person named for this one, by name
+            (``"Bambu Studio"``).  Left out, their default.
         material: Filament material (e.g. ``"PLA"``).  It sets the slice's
             temperatures, melt rate and cooling, its density weighs the
             print (omitted: the spool the printer reports loaded, then PLA —
@@ -23718,6 +23793,9 @@ def run_quick_print(
     never silent.
     """
     if err := _check_auth("print"):
+        return err
+    slicer, err = _resolve_slicer(slicer)
+    if err:
         return err
     try:
         parsed_ams_mapping, _arg_err = parse_json_array(ams_mapping, "ams_mapping")
@@ -23757,6 +23835,7 @@ def run_quick_print(
             printer_name=printer_name,
             printer_id=printer_id,
             profile_path=profile_path,
+            **({"slicer_path": slicer} if slicer else {}),
             material=material,
             use_ams=resolved_use_ams,
             ams_mapping=parsed_ams_mapping,
@@ -23815,6 +23894,7 @@ def run_reslice_and_print(
     branch_id: str | None = None,
     in_place_of: str | None = None,
     swap_spools: bool = False,
+    slicer: str | None = None,
 ) -> dict:
     """Reslice with custom slicer overrides + print (use for retries with adjusted settings).
 
@@ -23863,7 +23943,9 @@ def run_reslice_and_print(
             (e.g. ``"ender3"``, ``"bambu_x1c"``, ``"klipper_generic"``).
         overrides: JSON string of PrusaSlicer INI key-value pairs to override.
         profile_path: Explicit slicer profile. Overrides printer_id auto-selection.
-        slicer_path: Explicit path to the slicer binary.
+        slicer: The slicer the person named for this one, by name
+            (``"Bambu Studio"``).  Left out, their default.
+        slicer_path: The older form of ``slicer``; it also takes the path to a copy of one.
         material: Filament material (e.g. ``"PLA"``).  It sets the slice's
             temperatures, melt rate and cooling -- a setting you also pass in
             ``overrides`` stays yours -- and its density weighs the print
@@ -23896,6 +23978,9 @@ def run_reslice_and_print(
             ``material`` on the print's own record.
     """
     if err := _check_auth("print"):
+        return err
+    slicer_path, err = _resolve_slicer(slicer, slicer_path)
+    if err:
         return err
     try:
         from kiln.plugins.slicer_tools import several_plates_refusal
@@ -24083,6 +24168,7 @@ def multi_copy_print(
     mixed_nozzle_experiment: bool = False,
     filament_map: list[int] | None = None,
     keep_record: bool | None = None,
+    slicer: str | None = None,
 ) -> dict:
     """Print multiple copies of a model arranged on one build plate.
 
@@ -24119,7 +24205,10 @@ def multi_copy_print(
         printer_id: Printer model ID for auto-profile selection.
         spacing_mm: Gap between copies in mm (default 10).
         overrides: JSON string of slicer parameter overrides.
-        slicer_path: Explicit path to the slicer binary.
+        slicer: The slicer the person named for this one, by name
+            (``"Bambu Studio"``).  Left out, their default.  With ``fill``,
+            the copies queued for the next plates are sliced with it too.
+        slicer_path: The older form of ``slicer``; it also takes the path to a copy of one.
         fill: Place as many copies as fit on the plate as it stands.
         preview_token: Token from ``issue_preview_token`` proving this model
             was shown to the person before printing.  Required beside their
@@ -24140,6 +24229,9 @@ def multi_copy_print(
             ``slice_model`` refuses it.
     """
     if err := _check_auth("print"):
+        return err
+    slicer_path, err = _resolve_slicer(slicer, slicer_path)
+    if err:
         return err
     if block := _preview_gate_error("multi_copy_print", model_path, preview_token, printer_name=printer_name):
         return block
@@ -24360,6 +24452,7 @@ def run_benchmark(
     soft_nozzle_confirmed: bool = False,
     mixed_nozzle_experiment: bool = False,
     filament_map: list[int] | None = None,
+    slicer: str | None = None,
 ) -> dict:
     """Prepare a benchmark print: validate → slice → upload → report stats.
 
@@ -24372,6 +24465,8 @@ def run_benchmark(
         printer_name: Registered printer name.
         printer_id: Printer model ID for profile selection.
         profile_path: Explicit slicer profile path.
+        slicer: The slicer the person named for this one, by name
+            (``"Bambu Studio"``).  Left out, their default.
         skip_validation: Bypass the pre-print mesh validation step.
             Defaults to False — user-supplied benchmark meshes are
             pre-tested for printability.  Set to True for known-good
@@ -24390,12 +24485,16 @@ def run_benchmark(
     """
     if err := _check_auth("print"):
         return err
+    slicer, err = _resolve_slicer(slicer)
+    if err:
+        return err
     try:
         result = _pipeline_benchmark(
             model_path=model_path,
             printer_name=printer_name,
             printer_id=printer_id,
             profile_path=profile_path,
+            **({"slicer_path": slicer} if slicer else {}),
             skip_validation=skip_validation,
             **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
         )
@@ -25603,6 +25702,9 @@ def _register_pro_tool_stubs(mcp_instance) -> None:
                     not_recorded = served_steps.resume_notes()
                     if not_recorded and isinstance(answer, dict):
                         answer["resume_not_recorded"] = not_recorded
+                    sliced_with = {"slicer_choice": served_steps.step_slicer()}
+                    if isinstance(answer, dict):
+                        slicer_choice.on_reply(answer, sliced_with)
                     if served_steps.wanted(answer):
                         return served_steps._refusal(
                             _name, "LOCAL_STEP_REFUSED",
@@ -27364,6 +27466,7 @@ def reprint_with_material(
     design_id: str | None = None,
     branch_id: str | None = None,
     in_place_of: str = "",
+    slicer: str | None = None,
 ) -> dict:
     """Reprint a model with a different material — the slice is set for it.
 
@@ -27414,6 +27517,8 @@ def reprint_with_material(
         extra_overrides: Optional JSON string of additional slicer
             overrides to merge on top of the material defaults
             (e.g. ``'{"fill_density": "30%"}'``).
+        slicer: The slicer the person named for this one, by name
+            (``"Bambu Studio"``).  Left out, their default.
         use_ams: Enable AMS filament feeding (Bambu printers).
         ams_mapping: JSON string of AMS slot indices (e.g. ``"[1]"``).
             Maps each extruder/filament to an AMS tray position.
@@ -27437,6 +27542,9 @@ def reprint_with_material(
             print's own record.
     """
     if err := _check_auth("print"):
+        return err
+    slicer, err = _resolve_slicer(slicer)
+    if err:
         return err
     try:
         import json as _json
@@ -27475,6 +27583,7 @@ def reprint_with_material(
                 printer_name=printer_name,
                 printer_id=printer_id,
                 overrides=_json.dumps(extra) if extra else None,
+                slicer=slicer,
                 material=material_id,
                 use_ams=use_ams,
                 ams_mapping=ams_mapping,
@@ -27528,6 +27637,7 @@ def smart_reprint(
     soft_nozzle_confirmed: bool = False,
     mixed_nozzle_experiment: bool = False,
     filament_map: list[int] | None = None,
+    slicer: str | None = None,
 ) -> dict:
     """Smart one-shot material-switch reprint — finds the model, detects the
     right AMS slot, adjusts slicer settings, and prints.
@@ -27579,6 +27689,8 @@ def smart_reprint(
             for the model file (e.g. ``'["/home/user/models"]'``).
         extra_overrides: Optional JSON string of additional slicer
             overrides (e.g. ``'{"fill_density": "30%"}'``).
+        slicer: The slicer the person named for this one, by name
+            (``"Bambu Studio"``).  Left out, their default.
         auto_ams: If ``True`` (default), check before slicing that a spool
             of the target material is loaded, and refuse
             (``AMS_MATERIAL_NOT_LOADED``) when none is. ``False`` leaves the
@@ -27628,6 +27740,9 @@ def smart_reprint(
                 "Nothing was looked for and nothing was printed.",
                 code="NOT_FOUND",
             )
+        slicer, err = _resolve_slicer(slicer)
+        if err:
+            return err
         typed = file_name
         if file_name.startswith("~"):
             file_name = _os.path.expanduser(file_name)
@@ -27729,7 +27844,7 @@ def smart_reprint(
         gate_mapping: str | None = None
 
         if auto_ams:
-            _here = {"printer_name": printer_name} if printer_name else {}
+            _here = {**({"printer_name": printer_name} if printer_name else {}), **slicer_choice.named_again(slicer)}
             spools, refusal = _door_spools(
                 printer_name, material=material_id, file_path=found_path,
                 goal={"goal_id": goal_id} if goal_id else None, printer_id=printer_id,
@@ -27791,6 +27906,7 @@ def smart_reprint(
             printer_name=printer_name,
             printer_id=printer_id,
             extra_overrides=extra_overrides,
+            slicer=slicer,
             use_ams=True if gate_mapping else None,
             ams_mapping=gate_mapping,
             goal_id=resolved_brief_id or "",
@@ -27852,6 +27968,7 @@ def multi_material_print(
     filament_map: list[int] | None = None,
     soft_nozzle_confirmed: bool = False,
     mixed_nozzle_experiment: bool = False,
+    slicer: str | None = None,
 ) -> dict:
     """Print multiple objects in different materials/colors on one build plate.
 
@@ -27924,7 +28041,9 @@ def multi_material_print(
         extra_overrides: Optional JSON object of slicer overrides merged on
             top of the material settings (e.g.
             ``'{"fill_density": "30%"}'``).
-        slicer_path: Explicit path to slicer binary.
+        slicer: The slicer the person named for this one, by name
+            (``"Bambu Studio"``).  Left out, their default.
+        slicer_path: The older form of ``slicer``; it also takes the path to a copy of one.
         preview_token: Token from ``issue_preview_token`` on the plate a
             call without one built (``plate_path``), proving it was shown to
             the person before printing.  The call carrying it prints that
@@ -27947,6 +28066,9 @@ def multi_material_print(
             their word, never on your own judgement.
     """
     if err := _check_auth("print"):
+        return err
+    slicer_path, err = _resolve_slicer(slicer, slicer_path)
+    if err:
         return err
     try:
         import json as _json
@@ -28312,7 +28434,10 @@ def multi_material_print(
             keys = [key for key, _idx in sorted_filaments]
             # A color the person gave is held to; one Kiln picked for the preview is not.
             given = {(obj["material_id"].lower(), obj.get("color")) for obj in objects if obj.get("color")}
-            _here = {"printer_name": printer_name} if printer_name else {}
+            _here = {
+                **({"printer_name": printer_name} if printer_name else {}),
+                **_slicer_again("multi_material_print", slicer_path),
+            }
 
             def _recoloured(option: dict[str, Any]) -> dict[str, Any] | None:
                 if option.get("part") is None:
@@ -28361,7 +28486,9 @@ def multi_material_print(
                     plate_verdict.message
                     + f" The plate is built at {output_3mf}: show it to the user (stage, link, "
                     "or renders), call `issue_preview_token` on that path, and call "
-                    "`multi_material_print` again with the same objects and `preview_token`.",
+                    "`multi_material_print` again with the same objects"
+                    + "".join(f", `{k}` {v!r}" for k, v in _slicer_again("multi_material_print", slicer_path).items())
+                    + " and `preview_token`.",
                     code="PREVIEW_NOT_CONFIRMED",
                     extra={"plate_path": output_3mf, "printed": False, **_composer_safety(compose_result)},
                 )
@@ -28521,6 +28648,7 @@ def multi_color_copies(
     soft_nozzle_confirmed: bool = False,
     mixed_nozzle_experiment: bool = False,
     filament_map: list[int] | None = None,
+    slicer: str | None = None,
 ) -> dict:
     """Print multiple copies of the same model, each in a different AMS color.
 
@@ -28568,7 +28696,9 @@ def multi_color_copies(
         Copies are arranged side by side, centered on the plate.
     :param printer_id: Printer model ID for slicer profile selection and
         plate-size lookup when arranging the copies.
-    :param slicer_path: Explicit path to slicer binary.
+    :param slicer: The slicer the person named for this one, by name
+        (``"Bambu Studio"``).  Left out, their default.
+    :param slicer_path: The older form of ``slicer``; it also takes the path to a copy of one.
     :returns: Dict with print result, object details, and AMS mapping.
     :param preview_token: Token from ``issue_preview_token`` proving this
         model was shown to the person before printing.  Required beside their
@@ -28587,6 +28717,9 @@ def multi_color_copies(
         refuses it.
     """
     if err := _check_auth("print"):
+        return err
+    slicer_path, err = _resolve_slicer(slicer, slicer_path)
+    if err:
         return err
     if block := _preview_gate_error("multi_color_copies", model_path, preview_token):
         return block
@@ -28743,7 +28876,8 @@ def multi_color_copies(
 
             _copies = {"model_path": model_path, "copies": n_copies,
                        **({"material": material} if named(named_material) else {}),
-                       **({"printer_id": printer_id} if printer_id else {})}
+                       **({"printer_id": printer_id} if printer_id else {}),
+                       **_slicer_again("multi_color_copies", slicer_path)}
             spools, refusal = _door_spools(
                 None,
                 wanted=[

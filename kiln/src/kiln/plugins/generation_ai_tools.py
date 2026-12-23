@@ -16,7 +16,7 @@ import time
 from typing import Any
 
 from kiln import plain_words as _plain_words
-from kiln import print_keeping
+from kiln import print_keeping, slicer_choice
 from kiln.front_door import provider_or_handoff
 from kiln.plain_words import listed as _listed
 from kiln.print_start_verdict import resolve_print_start
@@ -767,6 +767,7 @@ class _GenerationAIToolsPlugin:
             mixed_nozzle_experiment: bool = False,
             filament_map: list[int] | None = None,
             keep_record: bool | None = None,
+            slicer: str | None = None,
         ) -> dict:
             """Full pipeline: generate a model, validate, slice, and upload (preview).
 
@@ -810,6 +811,8 @@ class _GenerationAIToolsPlugin:
                 style: Optional style hint for cloud providers.
                 printer_name: Target printer.  Omit for the default printer.
                 profile: Slicer profile path.
+                slicer: The slicer the person named for this one, by name
+                    (``"Bambu Studio"``).  Left out, their default.
                 printer_id: Optional printer model ID for bundled profile
                     auto-selection (e.g. ``"prusa_mini"``).
                 timeout: Max seconds to wait for generation (default 600).
@@ -837,6 +840,9 @@ class _GenerationAIToolsPlugin:
             from kiln.registry import PrinterNotFoundError
 
             if err := _srv._check_auth("print"):
+                return err
+            slicer, err = _srv._resolve_slicer(slicer)
+            if err:
                 return err
             # Which filament: the one named, else the spool the printer
             # reports loaded, else what the goal's part was last saved as
@@ -1023,7 +1029,7 @@ class _GenerationAIToolsPlugin:
                 slice_result, slice_err, sinfo = _placed_slice(
                     result.local_path, effective_printer_id=effective_printer_id,
                     printer_name=printer_name, placement=placement,
-                    profile_path=effective_profile,
+                    profile_path=effective_profile, slicer_path=slicer,
                     material_id=made_of.material, material=made_of.for_the_slice,
                     loaded_material=loaded_material,
                     **owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
@@ -1224,6 +1230,7 @@ class _GenerationAIToolsPlugin:
                         f"to begin printing after review."
                     )
 
+                slicer_choice.on_reply(resp, slice_result)
                 from kiln.front_door import join_goal
                 from kiln.fusion_check import attach_fusion_report
 
@@ -1283,9 +1290,11 @@ class _GenerationAIToolsPlugin:
             :param printer_id: The printer the part is for.
             :param goal_id: The saved goal's id from ``design_session``.
             """
+            from kiln.server import generate_from_template
+
             if err := _srv._check_auth("generate"):
                 return err
-            return _srv.generate_from_template(
+            return generate_from_template(
                 template_id, parameters, goal_id=goal_id, printer_id=printer_id or "", material=material,
                 check_strength=True, auto_reinforce=auto_reinforce,
             )

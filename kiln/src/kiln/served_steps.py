@@ -173,9 +173,25 @@ def _checked_slicer_args(args: Any) -> list[str] | None:
     return out
 
 
+#: Which slicer made this call's slice step and why, for the tool's answer
+#: (:func:`step_slicer`).
+_sliced_with: ContextVar[dict[str, Any] | None] = ContextVar("kiln_served_step_slicer", default=None)
+
+
+def step_slicer() -> dict[str, Any] | None:
+    """The ``slicer_choice`` of this call's slice step for its answer, taken
+    (a second read returns none); ``None`` when no step sliced."""
+    choice = _sliced_with.get()
+    _sliced_with.set(None)
+    return choice
+
+
 def _slice(tool: str, step: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
-    """Slice the model a step names; ``(G-code path, None)`` or a refusal."""
-    from kiln import served_makes
+    """Slice the model a step names; ``(G-code path, None)`` or a refusal.
+
+    PrusaSlicer makes this step: a default that is another slicer gives way
+    to it when both are on this computer, and :func:`step_slicer` says so."""
+    from kiln import served_makes, slicer_choice
     from kiln.slicer import _CLI_BAMBU, SlicerNotFoundError, find_slicer, slicer_cli_family
 
     args = _checked_slicer_args(step.get("slicer_args"))
@@ -198,13 +214,20 @@ def _slice(tool: str, step: dict[str, Any]) -> tuple[str | None, dict[str, Any] 
             f"{tool} asked for a slice of a model it did not hand over. "
             "Nothing was run.",
         )
+    _sliced_with.set(None)
+    choice = None
     try:
         slicer = find_slicer()
-    except SlicerNotFoundError:
+        choice = slicer_choice.why(None, slicer)
+    except SlicerNotFoundError as gone:
+        if slicer_choice.default() is not None:
+            return None, _refusal(tool, slicer_choice.NOT_HERE, str(gone))
         slicer = None
     except Exception:  # noqa: BLE001
         slicer = None
-    if slicer is None or slicer_cli_family(slicer) == _CLI_BAMBU:
+    if slicer is not None and slicer_cli_family(slicer) == _CLI_BAMBU:
+        slicer = next((here for here in slicer_choice.installed() if slicer_choice.which(here) == "prusaslicer"), None)
+    if slicer is None:
         return None, _refusal(
             tool, "SLICER_NEEDED",
             f"{tool} needs the added part sliced on this computer, with "
@@ -229,6 +252,8 @@ def _slice(tool: str, step: dict[str, Any]) -> tuple[str | None, dict[str, Any] 
             "This computer's slicer could not slice the added part"
             + (f": {said}" if said else "."),
         )
+    if choice is not None:
+        _sliced_with.set(slicer_choice.made_with(choice, slicer).to_dict())
     return str(out), None
 
 

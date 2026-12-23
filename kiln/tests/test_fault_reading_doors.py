@@ -433,3 +433,15 @@ def _fresh_bridge() -> Any:
     fresh = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fresh)
     return fresh
+
+
+@pytest.mark.parametrize("code", ["12008001", "12008007", "12008010", "03004000"])
+@pytest.mark.parametrize(("session", "offered"), [("signed_out", True), ("stored", False), ("needs_signin", False)])
+def test_only_someone_with_no_sign_in_is_told_a_reading_is_free_with_one(monkeypatch, code, session, offered):
+    """These codes' own line says only what kind of fault it is."""
+    from kiln.printers.bambu import describe_bambu_filament_fault_public
+
+    monkeypatch.setattr("kiln.auth_session.stored_session_state", lambda: session)
+    said, _ = describe_bambu_filament_fault_public(code, kind="print_error")
+    assert "Check the printer's own screen for its message" in said and said.endswith(".")
+    assert ("free with a Kiln sign-in" in said) is offered

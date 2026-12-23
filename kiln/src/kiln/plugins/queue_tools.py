@@ -14,6 +14,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from kiln import plain_words as _plain_words
+from kiln import slicer_choice
 from kiln.events import Event, EventType
 from kiln.quoted_text import fence
 from kiln.tool_annotations import destructive, read_only
@@ -414,6 +415,8 @@ def job_status(job_id: str) -> dict:
             "success": True,
             "job": job.to_dict(),
         }
+        # What its plate's slice says of its slicer, for a job Kiln sliced at its turn.
+        slicer_choice.on_reply(response, job.metadata)
         waiting = _waiting(job)
         if waiting is not None:
             # Why a queued job has not started: the last print still on the

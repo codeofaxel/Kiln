@@ -138,6 +138,7 @@ def part_stl_path(part: Any, design_dir: str) -> str:
 
 def slice_stl(
     stl_path: str, profile: str | None, *, placement: Any = "auto", asks: dict[str, Any] | None = None,
+    told: list[Any] | None = None,
 ) -> str:
     """Slice one STL through the real slicing engine; return the gcode path.
 
@@ -148,7 +149,9 @@ def slice_stl(
     not move that layout without being told where.
 
     *asks* is the owner's word to print anyway and the filament-to-nozzle
-    map (:func:`kiln.slicer.owner_asks`), handed to the slice as given.
+    map (:func:`kiln.slicer.owner_asks`), and the slicer the person named
+    (``slicer_path``), handed to the slice as given.  *told*, when given, is
+    given the slice, for what the reply says of its slicer.
 
     :raises RuntimeError: When the plate gate refuses (its sentence is the
         message), or the slicer fails or emits nothing — callers convert
@@ -166,7 +169,22 @@ def slice_stl(
         raise RuntimeError(
             getattr(result, "message", "") or "slicer produced no output"
         )
+    if told is not None:
+        told.append(result)
     return result.output_path
+
+
+def _not_sliced(lead: str, exc: BaseException) -> dict[str, Any]:
+    """The reply for a model that was not sliced: *lead* and why, with the
+    failure's own code when it names one."""
+    from kiln.failure_kind import named_code
+
+    return {
+        "status": "error",
+        "error": _plain_words.one_full_stop(f"{lead}: {_plain_words.said(exc)}."),
+        "code": named_code(exc) or "SLICE_ERROR",
+        **_plain_words.detail_field(exc),
+    }
 
 
 def merge_part_gcodes(recipe: Any, design_dir: str) -> str:
@@ -342,7 +360,9 @@ def _apply_parameters_to_scad(
     return scad_code, applied, not_in_source, skipped
 
 
-def _rebuild_parametric(recipe: Any, design_dir: str, asks: dict[str, Any] | None = None) -> dict[str, Any]:
+def _rebuild_parametric(
+    recipe: Any, design_dir: str, asks: dict[str, Any] | None = None, told: list[Any] | None = None,
+) -> dict[str, Any]:
     """Re-derive geometry from the recipe's OpenSCAD source, then rebuild.
 
     Apply the recipe's numeric parameters to the source, recompile, keep
@@ -373,14 +393,9 @@ def _rebuild_parametric(recipe: Any, design_dir: str, asks: dict[str, Any] | Non
         }
 
     try:
-        gcode_path = slice_stl(compiled_stl, None, asks=asks)
+        gcode_path = slice_stl(compiled_stl, None, asks=asks, told=told)
     except Exception as exc:
-        return {
-            "status": "error",
-            "error": f"Kiln couldn't slice the rebuilt model: {_plain_words.said(exc)}.",
-            "code": "SLICE_ERROR",
-            **_plain_words.detail_field(exc),
-        }
+        return _not_sliced("Kiln couldn't slice the rebuilt model", exc)
 
     artifact = wrap_or_gcode(gcode_path, recipe, stl_path=compiled_stl)
 
@@ -419,6 +434,7 @@ def _rebuild_parametric(recipe: Any, design_dir: str, asks: dict[str, Any] | Non
 
 def _rebuild_mesh(
     recipe: Any, design_dir: str, asks: dict[str, Any] | None = None, *, recipe_file: str = "",
+    told: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Re-slice the recipe's recorded meshes exactly as they are.
 
@@ -441,14 +457,9 @@ def _rebuild_mesh(
                     "code": "FILE_NOT_FOUND",
                 }
             try:
-                part.gcode_path = slice_stl(stl_path, part.slicer_profile, asks=asks)
+                part.gcode_path = slice_stl(stl_path, part.slicer_profile, asks=asks, told=told)
             except Exception as exc:
-                return {
-                    "status": "error",
-                    "error": f"Kiln couldn't slice {fence(part.name)}: {_plain_words.said(exc)}.",
-                    "code": "SLICE_ERROR",
-                    **_plain_words.detail_field(exc),
-                }
+                return _not_sliced(f"Kiln couldn't slice {fence(part.name)}", exc)
             part_results.append({
                 "part": part.name,
                 "color": part.color,
@@ -488,14 +499,9 @@ def _rebuild_mesh(
                 "code": "REBUILD_EMPTY",
             }
         try:
-            merged_gcode = slice_stl(stl_path, None, asks=asks)
+            merged_gcode = slice_stl(stl_path, None, asks=asks, told=told)
         except Exception as exc:
-            return {
-                "status": "error",
-                "error": f"Kiln couldn't slice the model: {_plain_words.said(exc)}.",
-                "code": "SLICE_ERROR",
-                **_plain_words.detail_field(exc),
-            }
+            return _not_sliced("Kiln couldn't slice the model", exc)
 
     # A single mesh (a lone part, or the primary STL) can also become the
     # printer-screen thumbnail; a multi-part merge has no one mesh to show.
@@ -577,7 +583,9 @@ def apply_brief_to_recipe(recipe_path: str, brief_id: str) -> None:
         )
 
 
-def rebuild_design_from_recipe(recipe_path: str, *, asks: dict[str, Any] | None = None) -> dict[str, Any]:
+def rebuild_design_from_recipe(
+    recipe_path: str, *, asks: dict[str, Any] | None = None, told: list[Any] | None = None,
+) -> dict[str, Any]:
     """Re-execute the full build pipeline from a saved recipe.
 
     Parametric recipes (those carrying OpenSCAD source and no split parts)
@@ -585,8 +593,11 @@ def rebuild_design_from_recipe(recipe_path: str, *, asks: dict[str, Any] | None 
     re-slices its recorded meshes.  The result names which mode ran.
 
     :param recipe_path: The design directory, or the recipe file itself.
-    :param asks: The owner's word to print anyway and the filament-to-nozzle
-        map, handed to every slice (:func:`slice_stl`).
+    :param asks: The owner's word to print anyway, the filament-to-nozzle
+        map and the slicer they named, handed to every slice
+        (:func:`slice_stl`).
+    :param told: Given every slice made, for what the reply says of their
+        slicer (:func:`kiln.slicer_choice.on_reply`).
     :returns: Dict with the print artifact, the mode used, and per-part or
         per-parameter detail.
     """
@@ -596,6 +607,6 @@ def rebuild_design_from_recipe(recipe_path: str, *, asks: dict[str, Any] | None 
     recipe, design_dir = loaded
 
     if recipe.source_scad and not recipe.parts:
-        return _rebuild_parametric(recipe, design_dir, asks)
+        return _rebuild_parametric(recipe, design_dir, asks, told)
     resolved = resolve_recipe(recipe_path)
-    return _rebuild_mesh(recipe, design_dir, asks, recipe_file=resolved[0] if resolved else "")
+    return _rebuild_mesh(recipe, design_dir, asks, recipe_file=resolved[0] if resolved else "", told=told)

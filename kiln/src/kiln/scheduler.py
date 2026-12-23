@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from kiln import plain_words as _plain_words
-from kiln import print_signoff
+from kiln import print_signoff, slicer_choice
 from kiln.ams_routing import MATERIAL_NOT_LOADED_CODE
 from kiln.bed_leveling import LEVELING_DUE_CODE
 from kiln.cli_command import kiln_command
@@ -956,7 +956,7 @@ class JobScheduler:
                 printer_name=printer_name,
                 printer_id=fill.get("printer_id"),
                 overrides=fill.get("overrides"),
-                slicer_path=fill.get("slicer_path"),
+                slicer_path=slicer_choice.asked_for(None, fill.get("slicer_path")),
                 copies=int(fill.get("copies") or 1),
                 spacing_mm=float(fill.get("spacing_mm") or 10.0),
                 signoff=(job.metadata or {}).get("preview_signoff"),
@@ -1016,6 +1016,10 @@ class JobScheduler:
         if isinstance(speeds, dict):
             # What this printer's slice made of the run's speeds, per range.
             self._queue.update_metadata(job.id, {"speed_by_height": speeds})
+        made_with = slicer_choice.said_of(getattr(sliced, "data", None))
+        if made_with:
+            # What this plate's slice says of its slicer, in place of what an earlier try's said.
+            self._queue.update_metadata(job.id, {**dict.fromkeys(slicer_choice.said_of(job.metadata)), **made_with})
         if result is not None and getattr(result, "success", False):
             started_file = start_data.get("file_name")
             if started_file:

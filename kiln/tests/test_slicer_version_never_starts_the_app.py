@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from kiln import slicer
+from kiln import slicer, slicer_choice
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="stand-in slicers are shell scripts")
 
@@ -79,7 +79,8 @@ def test_a_link_to_an_app_bundle_is_read_from_the_bundle(tmp_path):
 def test_a_bundle_whose_plist_names_no_version_is_asked_the_old_way(tmp_path):
     mark = tmp_path / "started"
     binary = _app(tmp_path, "Odd", "OddSlicer", {"CFBundleName": "Odd"}, mark)
-    assert slicer.find_slicer(binary).version == "OddSlicer-9.9.9"
+    # A program of no slicer's name is one a person sets themselves.
+    assert slicer.find_slicer(slicer_choice.typed(binary)).version == "OddSlicer-9.9.9"
     assert mark.exists()
 
 

@@ -1411,9 +1411,9 @@ class TestACrossingIsJudgedAtItsHeight:
 _FLAVORS_NOT_WRITTEN = {"Bambu Studio": frozenset({"reprapfirmware"})}
 
 
-#: (slicer, printer) -> (why, the printer's profile) for each pair the lift
-#: judgment left out, as the slices were made.
-_LEFT_OUT: dict[tuple[str, str], tuple[str, str]] = {}
+#: (slicer, printer) -> (why, the printer's profile, words of the refusal) for
+#: each pair the lift judgment left out, as the slices were made.
+_LEFT_OUT: dict[tuple[str, str], tuple[str, str, str]] = {}
 
 
 @pytest.fixture(scope="module")
@@ -1421,7 +1421,9 @@ def lift_slices(tmp_path_factory: pytest.TempPathFactory) -> dict[tuple[str, str
     """(slicer, printer) -> the effective settings and the moves of the file
     :func:`kiln.slicer.slice_file` hands back, for every profile in hand and
     every slicer installed."""
-    from kiln.slicer import slice_file
+    from kiln.maker_slicer import maker_slicer_for_own_start
+    from kiln.slicer import find_slicer, slice_file
+    from kiln.slicer_profiles import nozzle_record_of
 
     work = tmp_path_factory.mktemp("lift")
     model = _write_tag_and_block(work / "tag.stl")
@@ -1433,7 +1435,9 @@ def lift_slices(tmp_path_factory: pytest.TempPathFactory) -> dict[tuple[str, str
         for pid in inis if path else ():
             flavor = _ini(inis[pid]).get("gcode_flavor", "")
             if flavor in _FLAVORS_NOT_WRITTEN.get(name, ()):
-                _LEFT_OUT[(name, pid)] = (f"{name} writes no {flavor} G-code", inis[pid])
+                _LEFT_OUT[(name, pid)] = (f"{name} writes no {flavor} G-code", inis[pid], "gcode_flavor")
+            elif maker_slicer_for_own_start(nozzle_record_of(inis[pid]), find_slicer(path), printer=pid) is not None:
+                _LEFT_OUT[(name, pid)] = ("it only starts a file its maker's slicer made", inis[pid], "only starts a file")
     jobs = [(name, path, pid) for name, path in _SLICERS.items() if path for pid in inis if (name, pid) not in _LEFT_OUT]
 
     def run(job: tuple[str, str, str]):
@@ -1480,17 +1484,17 @@ class TestEverySlicerLiftsOverWhatItFinished:
         assert not dragged, dragged
 
     def test_a_pair_left_out_is_one_the_slicer_refuses(self, slicer: str, lift_slices, tmp_path: Path) -> None:
-        """A profile left out for its G-code flavor is refused by that slicer,
-        so leaving it out hides nothing."""
+        """A profile left out is refused with that slicer, for the reason it
+        was left out, so leaving it out hides nothing."""
         from kiln.slicer import SlicerError, slice_file
 
         pairs = {pid: made for (name, pid), made in _LEFT_OUT.items() if name == slicer}
         if not pairs:
             pytest.skip(f"every profile in hand is judged with {slicer}")
         model = _write_tag_and_block(tmp_path / "tag.stl")
-        for pid, (why, profile) in pairs.items():
+        for pid, (why, profile, words) in pairs.items():
             print(f"not judged: {slicer} x {pid}: {why}")
-            with pytest.raises(SlicerError, match="(?i)gcode_flavor"):
+            with pytest.raises(SlicerError, match=f"(?i){words}"):
                 slice_file(model, output_dir=str(tmp_path), profile=profile, slicer_path=_SLICERS[slicer], timeout=600)
 
     def test_a_flat_top_is_laid_one_way(self, slicer: str, lift_slices) -> None:

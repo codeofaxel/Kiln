@@ -557,6 +557,16 @@ def stored_session_state() -> str:
     return "stored"
 
 
+def holds_a_sign_in() -> bool:
+    """Whether this install holds a Kiln sign-in, one that has run out
+    included.  Read from the sign-in file alone, never the network; unsure
+    reads as held, so nobody signed in is pointed at a sign-in."""
+    try:
+        return stored_session_state() != "signed_out"
+    except Exception:  # noqa: BLE001 -- a file that cannot be read says nothing of who is signed in
+        return True
+
+
 def resolve_session_bearer(
     refresh_margin_s: float = DEFAULT_REFRESH_MARGIN_S,
     *,
