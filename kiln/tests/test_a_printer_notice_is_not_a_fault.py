@@ -75,7 +75,9 @@ def test_it_keeps_the_code_and_what_kiln_reads_in_it(printer, monkeypatch):
     monkeypatch.setattr(bambu, "_attach_reading", read)
     monkeypatch.setattr(bambu, "lookup_screen_text", lambda *_a, **_k: ("No external storage detected.", "maker"))
     reading = _reads(printer)
-    as_a_fault = "; ".join(describe_screen_faults(bambu.compose_bambu_faults(dict(printer._last_status))))
+    as_a_fault = " ".join(
+        line.strip() for line in describe_screen_faults(bambu.compose_bambu_faults(dict(printer._last_status)))
+    )
     assert describe_notices(reading.notices) == as_a_fault
     for told in ("0500-0100-0003-0007: No external storage detected.", "The slot for the stick", "Push a stick in"):
         assert told in as_a_fault and told in _report().split("- Printer notices: ")[1].split("\n")[0]

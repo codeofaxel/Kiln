@@ -726,15 +726,18 @@ requires_printer_compatibility_overlay = pytest.mark.skipif(
 
 @pytest.fixture(autouse=True)
 def _no_print_report_is_owed_from_another_test():
-    """The record of what a person was shown of a print is per process
-    (``kiln.report_clock``); a test starts and ends with none."""
-    clock = sys.modules.get("kiln.report_clock")
-    if clock is not None:
-        clock._reset_for_tests()
+    """The record of what a person was shown of a print, and which notices
+    its reports have said, are per process (``kiln.report_clock``,
+    ``kiln.notices_said``); a test starts and ends with none."""
+
+    def forget():
+        for name in ("kiln.report_clock", "kiln.notices_said"):
+            if name in sys.modules:
+                sys.modules[name]._reset_for_tests()
+
+    forget()
     yield
-    clock = sys.modules.get("kiln.report_clock")
-    if clock is not None:
-        clock._reset_for_tests()
+    forget()
 
 
 @pytest.fixture(autouse=True)
