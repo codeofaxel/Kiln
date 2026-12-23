@@ -69,6 +69,7 @@ from kiln.printers.bambu_pauses import (
     stopped_by_a_fault,
 )
 from kiln.printers.bambu_tool_slots import (
+    NOZZLE_LEFT,
     SLOTS_DIFFER_CODE,
     SLOTS_LEFT,
     SlotsAsked,
@@ -2845,7 +2846,7 @@ class BambuAdapter(PrinterAdapter):
         new_tray_now: str | None = None
         push_gap_seconds: float | None = None
         full_status_answered = False
-        slots_differ = ""
+        slots_differ: tuple[str, str] | None = None
         if isinstance(print_data, dict):
             cmd = str(print_data.get("command", "")).lower()
             if cmd == "push_status":
@@ -2919,7 +2920,7 @@ class BambuAdapter(PrinterAdapter):
                     )
             # _state_lock has been released here (outside the `with`)
             if slots_differ:
-                self._notice_slots(slots_differ)
+                self._notice_slots(*slots_differ)
             if full_status_answered:
                 with contextlib.suppress(Exception):
                     self._hand_status_to_daily_report()
@@ -3058,27 +3059,33 @@ class BambuAdapter(PrinterAdapter):
             for key in ("subtask_name", "gcode_file")
         )
 
-    def _read_slots_taken_locked(self, report: dict[str, Any], state: str) -> str:
-        """Hold the slots the printer says it took against the ones the running print's start named;
-        the sentence for other slots, the first time the printer names them."""
+    def _read_slots_taken_locked(self, report: dict[str, Any], state: str) -> tuple[str, str] | None:
+        """Hold the slots the printer says it took, and from the first layer the nozzle it prints with, against
+        the ones the running print's start named; what differs, and what is left to do, the first time it does."""
+        from kiln.printers.bambu_nozzle_plan import other_nozzle
+
         asked = self._slots_asked
         if asked is None:
-            return ""
+            return None
         its_own = self._reports_job_locked(asked.file_name, asked.sent_at)
         if not its_own or state not in _PRINT_ACTIVE_STATES:
             # The job and state before a start can stand a moment after it; once this one ran, another ends it.
             if asked.ran and (not its_own or state != "pause"):
                 self._slots_asked = None
-            return ""
+            return None
         asked.ran = True
-        if state == "running" and (_int_or_none(self._last_status.get("layer_num")) or 0) >= 1:
+        layer = asked.layer(_int_or_none(self._last_status.get("layer_num")) or 0)
+        if state == "running" and layer >= 1:
             asked.past_start = True
-        if "mapping" not in report or not asked.read(report["mapping"], _unit_kinds(self._last_status)):
-            return ""
-        return asked.said
+        if "mapping" in report and asked.read(report["mapping"], _unit_kinds(self._last_status)):
+            return asked.said, SLOTS_LEFT
+        if not asked.nozzles or not asked.past_start or asked.nozzle_said:
+            return None
+        asked.nozzle_said = other_nozzle(self._last_status, asked.nozzles)
+        return (asked.nozzle_said, NOZZLE_LEFT) if asked.nozzle_said else None
 
-    def _notice_slots(self, said: str) -> None:
-        """Announce, once, that the printer took other slots than its start named."""
+    def _notice_slots(self, said: str, left: str) -> None:
+        """Announce, once, that the printer took other slots than its start named, or another nozzle."""
         logger.warning("Printer %s: %s", outcome_printer_name(self), said)
 
         def _publish() -> None:
@@ -3089,7 +3096,7 @@ class BambuAdapter(PrinterAdapter):
                 where = outcome_printer_name(self)
                 _srv._get_event_bus().publish(Event(
                     type=EventType.MATERIAL_MISMATCH, source=f"printer:{where}",
-                    data={"printer_name": where, "reading": said, "remedy": SLOTS_LEFT, "noticed_by": "connection"},
+                    data={"printer_name": where, "reading": said, "remedy": left, "noticed_by": "connection"},
                 ))
             except Exception:  # noqa: BLE001 -- never break the push path
                 logger.debug("slot notice not published", exc_info=True)
@@ -3774,6 +3781,8 @@ class BambuAdapter(PrinterAdapter):
         asked = self._slots_asked
         if asked is not None and asked.said:
             notices = [*(notices or ()), {"kind": SLOTS_NOTICE, "text": f"{asked.said} {SLOTS_LEFT}"}]
+        if asked is not None and asked.nozzle_said:
+            notices = [*(notices or ()), {"kind": SLOTS_NOTICE, "text": f"{asked.nozzle_said} {NOZZLE_LEFT}"}]
         cancel_code: int | None = None
         unread = names_a_cancel(print_error_int) and health_unread(status.get("hms"))
         # A list Kiln cannot read holds a start, and never stops a print that is running.
@@ -5344,10 +5353,15 @@ class BambuAdapter(PrinterAdapter):
             return self._approval_refusal(name, "the approved file could not be read on this computer"), 0
         if job is None or sha.hexdigest() != approval.get("sha256") or sent_sha256(self, name) != sha.hexdigest():
             return self._approval_refusal(name, "the file is not the one that was approved and sent to the printer"), 0
-        if stopped := _stopped(self):
-            return CodedPrintResult(
-                success=False, message=stopped["reason"], code=stopped["code"], refused_before_send=True,
-            ), 0
+
+        def stop_pressed() -> CodedPrintResult | None:
+            said = _stopped(self)
+            return said and CodedPrintResult(
+                success=False, message=said["reason"], code=said["code"], refused_before_send=True,
+            )
+
+        if held := stop_pressed():
+            return held, 0
         start = None
         if rack:
             start = settled_start(
@@ -5365,6 +5379,9 @@ class BambuAdapter(PrinterAdapter):
             )
 
         client = self._ensure_mqtt()
+        # The printer can take seconds to answer or to connect, and a stop pressed meanwhile holds this start too.
+        if held := stop_pressed():
+            return held, 0
         with self._state_lock:
             if start is None:
                 reading, why = self._fresh_tool_slots_locked()
@@ -5408,6 +5425,9 @@ class BambuAdapter(PrinterAdapter):
             previous = self._tool_slot_start_sent_at, self._slots_asked
             self._tool_slot_start_sent_at = sent_at
             self._slots_asked = SlotsAsked(name, sent_at, command["ams_mapping2"], names)
+            if start is not None:
+                self._slots_asked.nozzles = start.right_places
+                self._slots_asked.layer_before = _int_or_none(status.get("layer_num")) or 0
             try:
                 self._publish_command({"print": command}, client=client)
             except Exception as exc:  # the publish may have written to the socket

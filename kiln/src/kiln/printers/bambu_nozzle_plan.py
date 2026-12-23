@@ -12,17 +12,19 @@ import logging
 import os
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
+
+from kiln.plain_words import listed
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "HOTEND_CODE", "LEFT", "MODELS", "RIGHT", "SIDE_NAMES", "Hotend", "PrintedFilament", "RackStart",
-    "filaments_of_file", "fitted_hotends", "held", "missing_nozzle", "nozzles_answered", "nozzles_said", "question",
-    "settled_start",
-    "side_fed", "sides_by_filament", "sides_of_file", "sizes_of_file", "slot_pairs", "start_hold",
+    "filaments_of_file", "fitted_hotends", "held", "missing_nozzle", "nozzles_answered", "nozzles_said",
+    "other_nozzle", "question", "settled_start", "side_fed", "sides_by_filament", "sides_of_file", "sizes_of_file",
+    "slot_pairs", "start_hold",
 ]
 
 #: The models that keep a rack of hotends for their right side.
@@ -309,6 +311,12 @@ class RackStart:
     #: ``nozzle_offset_cali``: whether the printer checks how its two nozzles line up before it prints.
     offset_check: int = 0
 
+    @property
+    def right_places(self) -> frozenset[int]:
+        """The places of the rack it prints from when it uses the right side alone; none when it uses both."""
+        places = frozenset(place for _number, place in self.hotends)
+        return frozenset() if LEFT in places else places
+
 
 #: ``nozzle_offset_cali`` for a check the printer makes when it finds one due, and for none.
 _CHECK_WHEN_DUE, _NO_CHECK = 2, 0
@@ -420,19 +428,42 @@ def slot_pairs(mapping: Sequence[int], reading: Any) -> list[dict[str, int]] | N
     return [pair for pair in pairs if pair is not None] if None not in pairs else None
 
 
+def _and(places: Sequence[str]) -> str:
+    return listed(places, last="and", quoted=False)
+
+
 def nozzles_said(hotends: Sequence[Sequence[int]]) -> str:
     """The nozzles a print is started with (:attr:`RackStart.hotends`), for the person asked to say yes to it."""
     used = {place for _number, place in hotends}
     rack = [str(place - _PLACES[0] + 1) for place in sorted(used) if place in _PLACES]
     if not rack:
         return ""
-    where = f"hotend from place {rack[0]}" if len(rack) == 1 else (
-        f"hotends from places {', '.join(rack[:-1])} and {rack[-1]}"
-    )
+    where = f"hotend{'s' if len(rack) > 1 else ''} from place{'s' if len(rack) > 1 else ''} {_and(rack)}"
     side = "the left nozzle and the right one" if LEFT in used else "the right nozzle"
     return (
         f"It prints from {side}, with the {where} of the rack on the right. "
         "Kiln has not tried this on a real H2C, so stay with it for the first layer."
+    )
+
+
+def other_nozzle(status: dict[str, Any], places: Collection[int]) -> str:
+    """What the printer's *status* says of a print started on the right side alone with the hotends of *places*:
+    the sentence when it prints with another nozzle, ``""`` when it prints with one of them or doesn't say."""
+    device = status.get("device")
+    extruder = device.get("extruder") if isinstance(device, dict) else None
+    state = extruder.get("state") if isinstance(extruder, dict) else None
+    # Two nozzles, and the one in use is the one it is going to: no change between them is under way.
+    if type(state) is not int or state & 0xF != 2 or state >> 4 & 0xF != state >> 8 & 0xF:
+        return ""
+    if state >> 4 & 0xF == _FIXED:
+        return "The printer is printing from its left nozzle, and Kiln asked for the right one."
+    mounted = next((h.place for h in fitted_hotends(status) if str(h.record.get("id")) == str(_MOUNTED)), None)
+    if mounted is None or mounted in places:
+        return ""
+    asked = [str(place - _PLACES[0] + 1) for place in sorted(places)]
+    return (
+        f"The printer is printing with the hotend from place {mounted - _PLACES[0] + 1} of its rack, and Kiln asked "
+        f"for the one{'s' if len(asked) > 1 else ''} from place{'s' if len(asked) > 1 else ''} {_and(asked)}."
     )
 
 

@@ -144,6 +144,28 @@ def test_a_filament_past_the_end_of_a_starts_list_is_not_started(tmp_path):
         assert bool(filaments_of_file(str(path), 1)) is (count == LONG)
 
 
+def test_a_record_and_a_list_that_agree_on_another_filament_than_the_print_uses_say_nothing(tmp_path, monkeypatch):
+    path = plate(tmp_path / NAME, [RED, BLACK], sides=[RIGHT, RIGHT], groups=[1, 1], used=[0])
+    assert set(filaments_of_file(str(path), 1)) == {0}
+    monkeypatch.setattr(print_gate, "_filaments_printed_with", lambda *_: {1})
+    assert filaments_of_file(str(path), 1) == {}
+
+
+@pytest.mark.parametrize("kind", ["", ' volume_type=" "'], ids=["left out", "empty"])
+def test_a_filament_with_no_kind_of_nozzle_says_nothing_where_no_nozzles_are_listed(tmp_path, kind):
+    path = _right(tmp_path)
+    with zipfile.ZipFile(path) as zf:
+        record = zf.read(SLICE_INFO).decode()
+    path = _rewritten(path, SLICE_INFO, record[record.index("<nozzle"):record.index("</plate>")], " ")
+    assert filaments_of_file(str(path), 1)
+    assert filaments_of_file(str(_rewritten(path, SLICE_INFO, ' volume_type="Standard"', kind or " ")), 1) == {}
+
+
+def test_no_yes_is_bound_to_a_file_that_says_too_little(tmp_path):
+    path, rack = _rewritten(_right(tmp_path), ORDER, '"sequence"', '"another"'), Rack([17])
+    assert rack.adapter.tool_slot_approval(str(path), 1, [0]) is None and not rack.asked
+
+
 def test_a_record_that_names_another_filament_than_the_print_uses_says_nothing(tmp_path):
     """The record lists the first filament, and the plate prints with the second."""
     path = plate(tmp_path / NAME, [BLACK, RED], sides=[RIGHT, RIGHT], groups=[1, 1], used=[1])
@@ -465,6 +487,35 @@ def test_an_answer_that_comes_too_late_is_not_used(tmp_path):
     rack.adapter._next_seq = lambda: rack.asked[0]["sequence_id"]
     rack.places = None
     assert "didn't say in time" in rack.adapter.rack_start_refusal(NAME, str(path), 1)["reason"]
+
+
+def test_lists_that_grew_old_while_the_printer_was_asked_stop_the_start(tmp_path, monkeypatch):
+    path, rack = _right(tmp_path), Rack([17])
+    _yes(rack, path, monkeypatch)
+    rack.before_answer = lambda: rack.adapter._field_seen_at.update(rack_tools=0.0)
+    _nothing_started(rack, _start(rack, path), "the nozzles on the printer changed while Kiln was starting it")
+
+
+@pytest.mark.parametrize("pressed", ["before", "while it is asked"])
+def test_an_emergency_stop_holds_the_start_whenever_it_is_pressed(tmp_path, monkeypatch, pressed):
+    """The printer can take seconds to say which nozzle it will use, and the stop is read again after that."""
+    from kiln import emergency_start
+
+    path, rack = _right(tmp_path), Rack([17])
+    _yes(rack, path, monkeypatch)
+    before, stopped = len(rack.asked), []
+    monkeypatch.setattr(
+        emergency_start, "start_refusal",
+        lambda _adapter: {"reason": "stopped with the emergency stop", "code": "E_STOP_LATCHED"} if stopped else None,
+    )
+    if pressed == "before":
+        stopped.append(True)
+    else:
+        rack.before_answer = lambda: stopped.append(True)
+    result = _start(rack, path)
+    _nothing_started(rack, result, "stopped with the emergency stop")
+    assert result.code == "E_STOP_LATCHED"
+    assert len(rack.asked) == before + (pressed != "before")
 
 
 def _swap(rack: Rack) -> None:

@@ -15,7 +15,7 @@ from kiln.bambu_trays import NO_TRAY, read_extruder_slot, slot_name
 from kiln.plain_words import listed
 
 __all__ = [
-    "SLOTS_DIFFER_CODE", "SLOTS_LEFT", "SlotsAsked", "load_ask_of", "load_ask_said", "runout_of", "tool_fault",
+    "NOZZLE_LEFT", "SLOTS_DIFFER_CODE", "SLOTS_LEFT", "SlotsAsked", "load_ask_of", "load_ask_said", "runout_of", "tool_fault",
     "tool_fault_reading",
 ]
 
@@ -24,6 +24,12 @@ SLOTS_DIFFER_CODE = "COLOR_SLOTS_DIFFER"
 #: What Kiln did about that, and what the person can.
 SLOTS_LEFT = (
     "Kiln left the print running. Tell Kiln to cancel it, or let it go on if those spools are right for it."
+)
+
+
+#: What Kiln did about a print made with another nozzle than its start named, and what the person can.
+NOZZLE_LEFT = (
+    "Kiln left the print running. Look at it now: tell Kiln to cancel it, or let it go on if it is printing well."
 )
 
 
@@ -52,6 +58,20 @@ class SlotsAsked:
     ran: bool = False
     #: The print has laid its first layer.
     past_start: bool = False
+    #: On a printer with a rack of hotends, the places a print from its right side alone was started with, and
+    #: none for one that uses both sides; ``None`` on any other printer.
+    nozzles: frozenset[int] | None = None
+    #: The layer such a printer reported before the start, which it can repeat a moment into this job.
+    layer_before: int = 0
+    #: The printer counts this job's own layers.
+    own_layers: bool = False
+    #: The sentence for a print made with another nozzle.
+    nozzle_said: str = ""
+
+    def layer(self, reported: int) -> int:
+        """The layer this job is at, 0 while the printer still repeats the one from before it."""
+        self.own_layers = self.own_layers or self.nozzles is None or reported != self.layer_before
+        return reported if self.own_layers else 0
 
     def read(self, mapping: Any, kinds: dict[int, str]) -> bool:
         """Hold *mapping*, the printer's list, against the start; ``True`` when it names another slot and nobody
