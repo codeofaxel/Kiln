@@ -198,7 +198,7 @@ class TestAQuoteWaitsForASize:
         monkeypatch.setattr(bridge, "quote", _must_not_reach)
         path = _unsized(tmp_path)
 
-        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=path, material_id="pla")
+        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=path, material_id="pla", shipping_country="US")
 
         assert reply["success"] is False
         assert reply["error"]["code"] == "SIZE_NOT_CHOSEN"
@@ -219,7 +219,7 @@ class TestAQuoteWaitsForASize:
         monkeypatch.setattr(server, "_get_fulfillment", _must_not_reach)
         path = _unsized(tmp_path)
 
-        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=path, material_id="pla")
+        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=path, material_id="pla", shipping_country="US")
 
         assert reply["error"]["code"] == "SIZE_NOT_CHOSEN"
 
@@ -230,7 +230,7 @@ class TestAQuoteWaitsForASize:
         path = _unsized(tmp_path)
         _tools("kiln.plugins.mesh_tools")["rescale_model"](file_path=path, longest_side_mm=120.0)
 
-        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=path, material_id="pla")
+        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=path, material_id="pla", shipping_country="US")
 
         assert reply["success"] is True, reply
         assert len(asked) == 1
@@ -266,7 +266,7 @@ class TestAQuoteWaitsForASize:
         path = _unsized(tmp_path)
         _tools("kiln.plugins.mesh_tools")["rescale_model"](file_path=path, longest_side_mm=60.0)
 
-        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=path, material_id="pla")
+        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=path, material_id="pla", shipping_country="US")
 
         assert reply["success"] is True, reply
         assert reply["priced_size_mm"]["summary"] == "60.0 x 40.0 x 20.0 mm"
@@ -277,7 +277,7 @@ class TestAQuoteWaitsForASize:
         monkeypatch.setattr(bridge, "quote", lambda *a, **k: _served_quote_answer())
         path = _box(tmp_path / "bracket.stl", (40.0, 20.0, 10.0))
 
-        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=path, material_id="pla")
+        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=path, material_id="pla", shipping_country="US")
 
         assert reply["success"] is True and reply["priced_size_mm"]["summary"] == "40.0 x 20.0 x 10.0 mm"
 
@@ -287,7 +287,7 @@ class TestAQuoteWaitsForASize:
         path = tmp_path / "empty.stl"
         path.write_bytes(b"solid empty\nendsolid empty\n")
 
-        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=str(path), material_id="pla")
+        reply = _tools("kiln.plugins.fulfillment_tools")["fulfillment_quote"](file_path=str(path), material_id="pla", shipping_country="US")
 
         assert reply["success"] is True and "priced_size_mm" not in reply
         assert reply["tell_the_person"] == [
@@ -305,7 +305,7 @@ class TestTheOtherPricingDoors:
         monkeypatch.setattr(server, "_get_fulfillment", _must_not_reach)
         path = _unsized(tmp_path)
 
-        result = server.compare_print_options(file_path=path, fulfillment_material_id="pla")
+        result = server.compare_print_options(file_path=path, fulfillment_material_id="pla", shipping_country="US")
 
         assert result["fulfillment"]["available"] is False
         assert result["fulfillment"]["code"] == "SIZE_NOT_CHOSEN"
@@ -319,7 +319,7 @@ class TestTheOtherPricingDoors:
         monkeypatch.setattr(bridge, "quote", lambda *a, **k: _served_quote_answer())
         path = _box(tmp_path / "bracket.stl", (40.0, 20.0, 10.0))
 
-        result = server.compare_print_options(file_path=path, fulfillment_material_id="pla")
+        result = server.compare_print_options(file_path=path, fulfillment_material_id="pla", shipping_country="US")
 
         assert result["fulfillment"]["available"] is True
         assert result["fulfillment"]["priced_size_mm"]["summary"] == "40.0 x 20.0 x 10.0 mm"
@@ -330,7 +330,7 @@ class TestTheOtherPricingDoors:
         monkeypatch.setattr(cli_main, "_order_service_or_served", _must_not_reach)
         path = _unsized(tmp_path)
 
-        out = CliRunner().invoke(cli_main.cli, ["order", "quote", path, "-m", "pla", "--json"])
+        out = CliRunner().invoke(cli_main.cli, ["order", "quote", path, "-m", "pla", "--country", "US", "--json"])
 
         assert out.exit_code == 1, out.output
         assert "SIZE_NOT_CHOSEN" in out.output and "rescale_model(file_path, longest_side_mm=" in out.output
@@ -343,7 +343,7 @@ class TestTheOtherPricingDoors:
         monkeypatch.setattr(cli_main, "_order_service_or_served", _must_not_reach)
         path = _unsized(tmp_path)
 
-        out = CliRunner().invoke(cli_main.cli, ["compare-cost", path, "--fulfillment-material", "pla", "--json"])
+        out = CliRunner().invoke(cli_main.cli, ["compare-cost", path, "--fulfillment-material", "pla", "--country", "US", "--json"])
 
         assert out.exit_code == 0, out.output
         fulfillment = json.loads(out.output)["data"]["fulfillment"]

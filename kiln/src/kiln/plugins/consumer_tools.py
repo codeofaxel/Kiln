@@ -437,7 +437,7 @@ class _ConsumerToolsPlugin:
             technology: str,
             shipping_days: int | None = None,
             quantity: int = 1,
-            country: str = "US",
+            country: str = "",
         ) -> dict:
             """Estimate order-to-delivery timeline with per-stage breakdown.
 
@@ -445,12 +445,17 @@ class _ConsumerToolsPlugin:
                 technology: Manufacturing technology (FDM, SLA, SLS, MJF, DMLS).
                 shipping_days: Known shipping days from a quote (optional).
                 quantity: Number of copies (larger quantities add production time).
-                country: Destination country code for shipping estimate fallback.
+                country: The country it ships to, as the person said it, in its
+                    two-letter ISO code (``"DE"``, ``"GB"``), when no quote gave
+                    the shipping days.  Kiln never assumes one: with neither
+                    given the reply is the question to ask the person
+                    (``COUNTRY_NEEDED``).
 
             Returns a stage-by-stage timeline (order confirmation, production,
             quality check, packaging, shipping) with estimated days per stage
             and a total delivery date.
             """
+            from kiln.fulfillment_service import CountryNeeded
             from kiln.server import _error_dict
 
             try:
@@ -466,6 +471,8 @@ class _ConsumerToolsPlugin:
                     "success": True,
                     "timeline": timeline.to_dict(),
                 }
+            except CountryNeeded as exc:
+                return _error_dict(str(exc), code=exc.code)
             except Exception as exc:
                 _logger.exception("Unexpected error in estimate_timeline")
                 return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")

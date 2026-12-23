@@ -199,7 +199,7 @@ class TestTheToolsOrderThroughTheServers:
         assert bridge.quote_token_for("cc-quote-1") == "tok-0123456789abcdef"
 
     def test_a_quote_for_a_file_that_is_not_there_is_the_doors_own_error(self, plain_install, servers, tools, tmp_path):
-        reply = tools["fulfillment_quote"](file_path=str(tmp_path / "gone.stl"), material_id="pla-grey")
+        reply = tools["fulfillment_quote"](file_path=str(tmp_path / "gone.stl"), material_id="pla-grey", shipping_country="US")
 
         assert reply["success"] is False and reply["error"]["code"] == "FILE_NOT_FOUND"
         assert servers.calls == []
@@ -210,7 +210,7 @@ class TestTheToolsOrderThroughTheServers:
 
         model = _model(tmp_path)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey")
+        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey", shipping_country="US")
         preview_token = get_preview_gate().issue(str(model)).token
         shipping_token = issue_shipping_confirmation_token(
             quote_id="cc-quote-1", shipping_option_id="ship-1",
@@ -259,7 +259,7 @@ class TestTheToolsOrderThroughTheServers:
 
         model = _model(tmp_path)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey")
+        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey", shipping_country="US")
         preview_token = get_preview_gate().issue(str(model)).token
         shipping_token = issue_shipping_confirmation_token(
             quote_id="cc-quote-1", shipping_option_id="ship-1", shipping_address=normalize_shipping_address(ADDRESS),
@@ -313,7 +313,7 @@ class TestTheToolsOrderThroughTheServers:
 
         model = _model(tmp_path)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey")
+        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey", shipping_country="US")
         preview_token = get_preview_gate().issue(str(model)).token
         shipping_token = issue_shipping_confirmation_token(
             quote_id="cc-quote-1", shipping_option_id="ship-1", shipping_address=normalize_shipping_address(ADDRESS),
@@ -342,7 +342,7 @@ class TestTheToolsOrderThroughTheServers:
 
         model = _model(tmp_path)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey")
+        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey", shipping_country="US")
         preview_token = get_preview_gate().issue(str(model)).token
         shipping_token = issue_shipping_confirmation_token(
             quote_id="cc-quote-1", shipping_option_id="ship-1", shipping_address=normalize_shipping_address(ADDRESS),
@@ -364,7 +364,7 @@ class TestTheToolsOrderThroughTheServers:
 
         quoted = _model(tmp_path)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        tools["fulfillment_quote"](file_path=str(quoted), material_id="pla-grey")
+        tools["fulfillment_quote"](file_path=str(quoted), material_id="pla-grey", shipping_country="US")
         other = tmp_path / "other.stl"
         other.write_bytes(b"solid other\nendsolid other\n")
         preview_token = get_preview_gate().issue(str(other)).token
@@ -388,7 +388,7 @@ class TestTheToolsOrderThroughTheServers:
         link.symlink_to(secret)
 
         for path in (secret, link):
-            reply = tools["fulfillment_quote"](file_path=str(path), material_id="pla-grey")
+            reply = tools["fulfillment_quote"](file_path=str(path), material_id="pla-grey", shipping_country="US")
             assert reply["success"] is False and reply["error"]["code"] == "UNSUPPORTED_FILE_TYPE", reply
             assert "nothing was sent" in reply["error"]["message"]
         assert servers.calls == []
@@ -402,7 +402,7 @@ class TestTheToolsOrderThroughTheServers:
 
         model = _model(tmp_path)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey")
+        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey", shipping_country="US")
         preview_token = get_preview_gate().issue(str(model)).token
         stale_shipping = issue_shipping_confirmation_token(
             quote_id="stale-quote", shipping_option_id="ship-1", shipping_address=normalize_shipping_address(ADDRESS),
@@ -431,7 +431,7 @@ class TestTheToolsOrderThroughTheServers:
     def test_a_quote_pins_the_tax_region_and_business_id_on_the_servers(self, plain_install, servers, tools, tmp_path):
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
         reply = tools["fulfillment_quote"](
-            file_path=str(_model(tmp_path)), material_id="pla-grey", jurisdiction="DE", business_tax_id="DE123456789",
+            file_path=str(_model(tmp_path)), material_id="pla-grey", shipping_country="DE", jurisdiction="DE", business_tax_id="DE123456789",
         )
         assert reply["success"] is True
         assert servers.calls[0].data["jurisdiction"] == "DE" and servers.calls[0].data["business_tax_id"] == "DE123456789"
@@ -507,7 +507,7 @@ class TestEveryMissIsWorded:
     def test_offline_says_reconnect_and_that_nothing_was_sent(self, plain_install, servers, tools, tmp_path):
         servers.replies.append(_offline())
 
-        reply = tools["fulfillment_quote"](file_path=str(_model(tmp_path)), material_id="pla-grey")
+        reply = tools["fulfillment_quote"](file_path=str(_model(tmp_path)), material_id="pla-grey", shipping_country="US")
 
         assert reply["success"] is False
         assert reply["why"] == "offline" and reply["error"]["code"] == "SERVER_UNREACHABLE"
@@ -522,7 +522,7 @@ class TestEveryMissIsWorded:
         sign_out()
         monkeypatch.setattr(server, "_served_bearer", lambda: ("", None))
 
-        reply = tools["fulfillment_quote"](file_path=str(_model(tmp_path)), material_id="pla-grey")
+        reply = tools["fulfillment_quote"](file_path=str(_model(tmp_path)), material_id="pla-grey", shipping_country="US")
 
         assert reply["success"] is False and servers.calls == []
         assert reply["why"] == "signed_out" and reply["error"]["code"] == "KILN_ACCOUNT_NOT_PAIRED"
@@ -569,7 +569,7 @@ class TestEveryMissIsWorded:
 
         model = _model(tmp_path)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey")
+        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey", shipping_country="US")
         preview_token = get_preview_gate().issue(str(model)).token
         shipping_token = issue_shipping_confirmation_token(
             quote_id="cc-quote-1", shipping_option_id="ship-1", shipping_address=normalize_shipping_address(ADDRESS),
@@ -606,7 +606,7 @@ class TestEveryMissIsWorded:
             "details": {"setup_url": "https://pay.example/setup"},
         }))
 
-        reply = tools["fulfillment_quote"](file_path=str(_model(tmp_path)), material_id="pla-grey")
+        reply = tools["fulfillment_quote"](file_path=str(_model(tmp_path)), material_id="pla-grey", shipping_country="US")
 
         assert reply["why"] == "refused" and reply["error"]["code"] == "PAYMENT_METHOD_REQUIRED"
         said = reply["error"]["message"]
@@ -620,7 +620,7 @@ class TestEveryMissIsWorded:
 
         model = _model(tmp_path)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey")
+        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey", shipping_country="US")
         preview_token = get_preview_gate().issue(str(model)).token
         shipping_token = issue_shipping_confirmation_token(
             quote_id="cc-quote-1", shipping_option_id="ship-1", shipping_address=normalize_shipping_address(ADDRESS),
@@ -669,7 +669,7 @@ class TestTheOtherDoors:
         monkeypatch.setattr(server, "_get_cost_estimator", lambda: estimator)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
 
-        result = server.compare_print_options(file_path=str(_model(tmp_path)), fulfillment_material_id="pla-grey")
+        result = server.compare_print_options(file_path=str(_model(tmp_path)), fulfillment_material_id="pla-grey", shipping_country="US")
 
         assert result["fulfillment"]["available"] is True
         assert result["fulfillment"]["quote"]["quote_id"] == "cc-quote-1"
@@ -682,7 +682,7 @@ class TestTheOtherDoors:
         monkeypatch.setattr(server, "_get_cost_estimator", lambda: estimator)
         servers.replies.append(_offline())
 
-        result = server.compare_print_options(file_path=str(_model(tmp_path)), fulfillment_material_id="pla-grey")
+        result = server.compare_print_options(file_path=str(_model(tmp_path)), fulfillment_material_id="pla-grey", shipping_country="US")
 
         assert result["success"] is True and result["local"]["error"] == "no local"
         assert result["fulfillment"]["available"] is False
@@ -713,7 +713,7 @@ class TestTheOtherDoors:
         from kiln.cli.main import cli
 
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        out = CliRunner().invoke(cli, ["order", "quote", str(_model(tmp_path)), "--material", "pla-grey", "--json"])
+        out = CliRunner().invoke(cli, ["order", "quote", str(_model(tmp_path)), "--material", "pla-grey", "--country", "US", "--json"])
 
         assert out.exit_code == 0, out.output
         quoted = json.loads(out.output)["data"]["quote"]
@@ -750,7 +750,7 @@ class TestTheOtherDoors:
 
         model = _model(tmp_path)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        assert CliRunner().invoke(cli, ["order", "quote", str(model), "--material", "pla-grey", "--json"]).exit_code == 0
+        assert CliRunner().invoke(cli, ["order", "quote", str(model), "--material", "pla-grey", "--country", "US", "--json"]).exit_code == 0
         servers.replies.extend([
             _Resp(200, {"success": True, "preview_confirmation_token": "pc_1"}),
             _Resp(200, {"success": True, "shipping_confirmation_token": "sc_1"}),
@@ -780,7 +780,8 @@ class TestTheOtherDoors:
 
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
         out = CliRunner().invoke(cli, [
-            "compare-cost", str(_model(tmp_path)), "--fulfillment-material", "a0000000-0000-0000-0000-000000000001", "--json",
+            "compare-cost", str(_model(tmp_path)), "--fulfillment-material", "a0000000-0000-0000-0000-000000000001",
+            "--country", "US", "--json",
         ])
 
         assert out.exit_code == 0, out.output
@@ -861,7 +862,7 @@ def _quoted_with_approvals(servers, tools, tmp_path) -> dict[str, Any]:
 
     model = _model(tmp_path)
     servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-    assert tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey")["success"] is True
+    assert tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey", shipping_country="US")["success"] is True
     return {
         "quote_id": "cc-quote-1", "shipping_option_id": "ship-1", "shipping_address": ADDRESS,
         "preview_token": get_preview_gate().issue(str(model)).token, "preview_file_path": str(model),
@@ -989,7 +990,7 @@ class TestTheOrderWaitsForThePersonsYes:
 
         model = _model(tmp_path)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        assert CliRunner().invoke(cli, ["order", "quote", str(model), "--material", "pla-grey", "--json"]).exit_code == 0
+        assert CliRunner().invoke(cli, ["order", "quote", str(model), "--material", "pla-grey", "--country", "US", "--json"]).exit_code == 0
         place = [
             "order", "place", "cc-quote-1", "--shipping", "ship-1",
             "--first-name", "Ada", "--last-name", "Lovelace", "--email", "ada@example.com", "--phone", "555-0100",
@@ -1044,7 +1045,7 @@ class TestARepairOnKilnsServersIsQuotedByItsToken:
         missing file and nothing reaches the servers."""
         look = _repair_on_kiln_servers(monkeypatch, tmp_path)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        reply = tools["fulfillment_quote"](file_path=REPAIR_TOKEN, material_id="pla-grey")
+        reply = tools["fulfillment_quote"](file_path=REPAIR_TOKEN, material_id="pla-grey", shipping_country="US")
         assert reply["success"] is True, reply
         sent = servers.calls[-1]
         assert sent.url.endswith("/api/fulfillment/quote")
@@ -1059,7 +1060,7 @@ class TestARepairOnKilnsServersIsQuotedByItsToken:
 
         look = _repair_on_kiln_servers(monkeypatch, tmp_path)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        tools["fulfillment_quote"](file_path=REPAIR_TOKEN, material_id="pla-grey")
+        tools["fulfillment_quote"](file_path=REPAIR_TOKEN, material_id="pla-grey", shipping_country="US")
         token, refused = _served_order_checks(quote_id="cc-quote-1", quote_token="", preview_file_path=str(look))
         assert refused is None and token == QUOTE_REPLY["quote_token"]
         other = _model(tmp_path)
@@ -1067,7 +1068,7 @@ class TestARepairOnKilnsServersIsQuotedByItsToken:
         assert refused is not None and refused["error"]["code"] == "PREVIEW_NOT_CONFIRMED"
 
     def test_a_token_this_computer_never_saw_is_a_missing_file(self, plain_install, servers, tools):
-        reply = tools["fulfillment_quote"](file_path="neverseen0123456789abcd", material_id="pla-grey")
+        reply = tools["fulfillment_quote"](file_path="neverseen0123456789abcd", material_id="pla-grey", shipping_country="US")
         assert reply["success"] is False and reply["error"]["code"] == "FILE_NOT_FOUND"
         assert not servers.calls
 
@@ -1075,5 +1076,5 @@ class TestARepairOnKilnsServersIsQuotedByItsToken:
         _repair_on_kiln_servers(monkeypatch, tmp_path)
         model = _model(tmp_path)
         servers.replies.append(_Resp(200, json.loads(json.dumps(QUOTE_REPLY))))
-        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey")
+        tools["fulfillment_quote"](file_path=str(model), material_id="pla-grey", shipping_country="US")
         assert "source_artifact_token" not in servers.calls[-1].data

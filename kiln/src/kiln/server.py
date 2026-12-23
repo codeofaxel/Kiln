@@ -20847,7 +20847,7 @@ def compare_print_options(
     quantity: int = 1,
     electricity_rate: float = USD_PER_KWH,
     printer_wattage: float = PRINTER_WATTS,
-    shipping_country: str = "US",
+    shipping_country: str = "",
     printer_id: str = "",
 ) -> dict:
     """Compare local printing cost vs. outsourced manufacturing.
@@ -20878,7 +20878,12 @@ def compare_print_options(
         quantity: Number of copies for fulfillment (default 1).
         electricity_rate: Cost per kWh in USD (default: the US average).
         printer_wattage: Printer power consumption in watts (default 120).
-        shipping_country: ISO country code for fulfillment shipping.
+        shipping_country: The country the mailed print ships to, as the
+            person said it, in its two-letter ISO code (``"DE"``, ``"GB"``).
+            Kiln never assumes one: when ``fulfillment_material_id`` is given
+            and this is not, the local cost is still answered and
+            ``fulfillment`` carries the question to ask the person
+            (``code`` ``COUNTRY_NEEDED``).
         printer_id: Optional registered printer the local print is for;
             passed on with the file when kiln-pro is asked.
     """
@@ -20917,15 +20922,21 @@ def compare_print_options(
     fulfillment_quote_data = None
     fulfillment_error = None
     from kiln.arrival import size_not_chosen
-    from kiln.fulfillment_service import file_to_price, order_service
+    from kiln.fulfillment_service import COUNTRY_NEEDED, COUNTRY_NEEDED_CODE, file_to_price, order_service, ship_to
 
+    # The mailed half was asked for, and nobody said where it ships.
+    shipping_country = ship_to(shipping_country)
+    no_country = bool(fulfillment_material_id) and not shipping_country
+    mailed = bool(fulfillment_material_id) and not no_country
     # A model whose size nobody chose is never sent to be priced.
-    size_refusal = size_not_chosen(file_path) if fulfillment_material_id else None
+    size_refusal = size_not_chosen(file_path) if mailed else None
     # A model that arrived lying down is priced standing up, from a turned
     # copy; the file named is never rewritten.
-    priced = file_to_price(file_path) if fulfillment_material_id and size_refusal is None else None
+    priced = file_to_price(file_path) if mailed and size_refusal is None else None
     service = order_service() if priced is not None else None
-    if size_refusal is not None:
+    if no_country:
+        fulfillment_error = COUNTRY_NEEDED
+    elif size_refusal is not None:
         fulfillment_error = size_refusal["message"]
     elif priced is not None and service is None:
         # No order service on this install: the quote comes through Kiln's
@@ -20975,7 +20986,9 @@ def compare_print_options(
         "quote": fulfillment_quote_data,
         "error": fulfillment_error,
     }
-    if size_refusal is not None:
+    if no_country:
+        result["fulfillment"]["code"] = COUNTRY_NEEDED_CODE
+    elif size_refusal is not None:
         result["fulfillment"].update(
             {k: size_refusal[k] for k in ("code", "extents", "next_call") if k in size_refusal}
         )

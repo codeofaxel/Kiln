@@ -244,7 +244,7 @@ def test_fulfillment_quote_leads_with_the_order_services_message(registered_tool
     routing = {"provider_terms_url": "https://terms.example", "provider_order_terms": ["Customs are yours."]}
     monkeypatch.setattr(server, "_provider_routing_metadata", lambda provider, provider_order_id="", **_kw: dict(routing))
 
-    result = registered_tools["fulfillment_quote"](file_path=str(model), material_id="pla")
+    result = registered_tools["fulfillment_quote"](file_path=str(model), material_id="pla", shipping_country="US")
 
     assert list(result)[:2] == ["success", "tell_the_person"], "the message comes before the data"
     assert result["tell_the_person"] == [
@@ -569,7 +569,7 @@ def _must_not_reach(*_args, **_kwargs):
     "tool, kwargs, route",
     [
         ("fulfillment_materials", {}, "/api/fulfillment/materials"),
-        ("fulfillment_quote", {"file_path": "model.stl", "material_id": "pla-white"}, "/api/fulfillment/quote"),
+        ("fulfillment_quote", {"file_path": "model.stl", "material_id": "pla-white", "shipping_country": "US"}, "/api/fulfillment/quote"),
         ("fulfillment_order_status", {"order_id": "ord-1"}, "/api/fulfillment/order/ord-1/status"),
         ("fulfillment_cancel", {"order_id": "ord-1"}, "/api/fulfillment/order/ord-1/cancel"),
         ("fulfillment_alerts", {}, "/api/fulfillment/orders"),

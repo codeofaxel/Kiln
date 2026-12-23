@@ -7008,6 +7008,43 @@ def _require_order_service(json_mode: bool) -> Any:
     return _order_service_or_served()
 
 
+def _typed_country(typed: str) -> str:
+    """A two-letter country code from what a person typed."""
+    from kiln.fulfillment_service import ship_to
+
+    code = ship_to(typed)
+    if len(code) != 2 or not code.isalpha():
+        raise click.UsageError("Type the country's two-letter code, like US or DE.")
+    return code
+
+
+def _country_or_ask(country: str, *, json_mode: bool) -> str:
+    """The country a mailed print ships to: the one given, else what the
+    person at this terminal answers, else ``""`` when nobody is here to ask
+    (``--json``, a script)."""
+    from kiln.fulfillment_service import COUNTRY_NEEDED, ship_to
+
+    given = ship_to(country)
+    if given or json_mode or not _sharing_confirmable():
+        return given
+    click.echo(COUNTRY_NEEDED)
+    return click.prompt("Two-letter country code, like US or DE", value_proc=_typed_country)
+
+
+def _country_or_refuse(country: str, *, json_mode: bool) -> str:
+    """:func:`_country_or_ask`, for a command that has nothing to say without
+    a country: it stops with the question."""
+    from kiln.fulfillment_service import COUNTRY_NEEDED, COUNTRY_NEEDED_CODE
+
+    answered = _country_or_ask(country, json_mode=json_mode)
+    if not answered:
+        click.echo(format_error(COUNTRY_NEEDED, code=COUNTRY_NEEDED_CODE, json_mode=json_mode))
+        if not json_mode:
+            click.echo("Add it as `--country`, with its two-letter code: `--country DE`.")
+        sys.exit(1)
+    return answered
+
+
 def _get_fulfillment_provider(service: Any) -> Any:
     """Create a fulfillment provider from env config.
 
@@ -7119,7 +7156,7 @@ def order_materials(json_mode: bool) -> None:
 @click.argument("file_path", type=click.Path(exists=True))
 @click.option("--material", "-m", required=True, help="Material ID (from 'kiln order materials').")
 @click.option("--quantity", "-q", default=1, help="Number of copies (default 1).")
-@click.option("--country", default="US", help="Shipping country code (default US).")
+@click.option("--country", default="", help="Country it ships to, as its two-letter code (US, DE). The price depends on it.")
 @click.option("--as-sent", "as_sent", is_flag=True, help="Price the file exactly as it is, without standing it up.")
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def order_quote(file_path: str, material: str, quantity: int, country: str, as_sent: bool, json_mode: bool) -> None:
@@ -7127,6 +7164,8 @@ def order_quote(file_path: str, material: str, quantity: int, country: str, as_s
 
     Upload a model file (STL, 3MF, OBJ) and receive pricing, lead time,
     and shipping options from Craftcloud's network of 150+ print services.
+    The price is for one country: Kiln asks which one when ``--country`` is
+    left out, before the file is read, and never assumes it.
     A model that arrived with no real size is refused before it is uploaded;
     set its size with ``rescale_model(file_path, longest_side_mm=...)`` first.
     A model that arrived lying down is priced standing up, from a turned
@@ -7135,6 +7174,7 @@ def order_quote(file_path: str, material: str, quantity: int, country: str, as_s
     from kiln.arrival import priced_size, size_not_chosen
     from kiln.fulfillment_service import file_to_price
 
+    country = _country_or_refuse(country, json_mode=json_mode)
     if (refusal := size_not_chosen(file_path)) is not None:
         click.echo(format_error(refusal["message"], code=refusal["code"], json_mode=json_mode))
         sys.exit(1)
@@ -7157,6 +7197,8 @@ def order_quote(file_path: str, material: str, quantity: int, country: str, as_s
             )
         )
         quote_data = quote.to_dict()
+        # Every price says which country it is for.
+        quote_data["shipping_country"] = country
         kiln_fee = 0.0
         # Kiln's servers price their fee into the quote they return; only a
         # provider this machine settles with has the fee worked out here.
@@ -7831,7 +7873,7 @@ def order_estimate(
 @click.argument("technology")
 @click.option("--shipping-days", type=int, default=None, help="Known shipping days from quote.")
 @click.option("--quantity", "-q", default=1, help="Number of copies.")
-@click.option("--country", default="US", help="Destination country code.")
+@click.option("--country", default="", help="Country it ships to, as its two-letter code (US, DE).")
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def order_timeline(
     technology: str,
@@ -7843,9 +7885,14 @@ def order_timeline(
     """Estimate order-to-delivery timeline with stage breakdown.
 
     TECHNOLOGY: FDM, SLA, SLS, MJF, or DMLS.
+
+    Without --shipping-days from a quote, the time depends on the country it
+    ships to: Kiln asks which one when --country is left out.
     """
     from kiln.consumer import estimate_timeline
 
+    if shipping_days is None:
+        country = _country_or_refuse(country, json_mode=json_mode)
     try:
         timeline = estimate_timeline(
             technology,
@@ -7858,6 +7905,8 @@ def order_timeline(
             click.echo(json.dumps({"status": "success", "data": data}, indent=2))
         else:
             click.echo(f"\n  Order Timeline ({technology.upper()})")
+            if timeline.country:
+                click.echo(f"  Ships to: {timeline.country}")
             click.echo(f"  Total: {timeline.total_days} days")
             click.echo(f"  Estimated delivery: {timeline.estimated_delivery_date}")
             click.echo(f"  Confidence: {timeline.confidence}\n")
@@ -9394,7 +9443,7 @@ def estimate_before_design_cmd(
 @click.option("--quantity", "-q", default=1, type=int, help="Quantity for fulfillment.")
 @click.option("--electricity-rate", default=USD_PER_KWH, type=float, help="USD per kWh.")
 @click.option("--printer-wattage", default=PRINTER_WATTS, type=float, help="Printer watts.")
-@click.option("--country", default="US", help="Shipping country code.")
+@click.option("--country", default="", help="Country the mailed print ships to, as its two-letter code (US, DE).")
 @click.option(
     "--provider",
     default=None,
@@ -9413,11 +9462,19 @@ def compare_cost(
     provider: str | None,
     json_mode: bool,
 ) -> None:
-    """Compare local printing cost vs. outsourced manufacturing."""
+    """Compare local printing cost vs. outsourced manufacturing.
+
+    The mailed price depends on the country it ships to: with
+    --fulfillment-material and no --country, Kiln asks which one.
+    """
     import json as _json
 
     from kiln.cost_estimator import CostEstimator
+    from kiln.fulfillment_service import COUNTRY_NEEDED, COUNTRY_NEEDED_CODE
 
+    if fulfillment_material:
+        country = _country_or_ask(country, json_mode=json_mode)
+    mailed = bool(fulfillment_material) and bool(country)
     result: dict = {}
 
     # Local estimate
@@ -9445,9 +9502,11 @@ def compare_cost(
     # the one that quotes through Kiln's servers.
     from kiln.arrival import size_not_chosen
 
-    size_refusal = size_not_chosen(file_path) if fulfillment_material else None
-    service = _order_service_or_served() if fulfillment_material and size_refusal is None else None
-    if size_refusal is not None:
+    size_refusal = size_not_chosen(file_path) if mailed else None
+    service = _order_service_or_served() if mailed and size_refusal is None else None
+    if fulfillment_material and not mailed:
+        result["fulfillment"] = {"available": False, "error": COUNTRY_NEEDED, "code": COUNTRY_NEEDED_CODE}
+    elif size_refusal is not None:
         result["fulfillment"] = {
             "available": False,
             "error": size_refusal["message"],
@@ -9516,7 +9575,7 @@ def compare_cost(
                     raise
 
             quote = _get_quote_with_fallback()
-            result["fulfillment"] = {"available": True, "quote": quote.to_dict()}
+            result["fulfillment"] = {"available": True, "shipping_country": country, "quote": quote.to_dict()}
             if priced.pose:
                 result["fulfillment"]["pose"] = priced.block()
         except FulfillmentError as exc:
@@ -9549,6 +9608,7 @@ def compare_cost(
             if said := (result["fulfillment"].get("pose") or {}).get("said"):
                 click.echo(f"  {said}")
             click.echo(f"  Material:   {q['material']}")
+            click.echo(f"  Ships to:   {country}")
             click.echo(f"  Unit price: ${q['unit_price']:.2f}")
             click.echo(f"  Total:      ${q['total_price']:.2f}")
             if q.get("lead_time_days"):

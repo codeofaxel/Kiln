@@ -11,6 +11,7 @@ import enum
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from kiln.fulfillment_service import CountryNeeded, ship_to
 from kiln.tiers_and_terms import ORDERING_LINE
 
 # ---------------------------------------------------------------------------
@@ -489,6 +490,7 @@ class OrderTimeline:
     total_days: int
     estimated_delivery_date: str  # ISO date string
     confidence: str  # low, medium, high
+    country: str = ""  # Where it ships, "" when only the shipping days were given
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -519,19 +521,26 @@ def estimate_timeline(
     *,
     shipping_days: int | None = None,
     quantity: int = 1,
-    country: str = "US",
+    country: str = "",
 ) -> OrderTimeline:
     """Estimate the full order-to-delivery timeline.
 
     Args:
         technology: Manufacturing technology (FDM, SLA, SLS, MJF, DMLS).
-        shipping_days: Estimated shipping days (from quote, or default by region).
+        shipping_days: Shipping days from a quote, when there is one.
         quantity: Number of parts (larger quantities add production time).
-        country: Destination country for shipping estimate fallback.
+        country: Destination country, for the shipping days when no quote
+            gave them.
 
     Returns:
         OrderTimeline with per-stage breakdown and total days.
+
+    Raises:
+        CountryNeeded: If neither shipping_days nor a country is given.
     """
+    country = ship_to(country)
+    if shipping_days is None and not country:
+        raise CountryNeeded
     tech = technology.upper()
     baselines = _STAGE_BASELINES.get(tech, _STAGE_BASELINES["FDM"])
 
@@ -591,6 +600,7 @@ def estimate_timeline(
         total_days=total,
         estimated_delivery_date=delivery_date.isoformat(),
         confidence=confidence,
+        country=country,
     )
 
 
@@ -804,11 +814,12 @@ def get_onboarding() -> ConsumerOnboarding:
             step=5,
             title="Get a real manufacturing quote",
             description=(
-                "Upload your model file to get exact pricing, lead time, and "
-                "shipping options from professional manufacturers."
+                "Say which country it ships to and upload your model file to "
+                "get exact pricing, lead time, and shipping options from "
+                "professional manufacturers. The price depends on the country."
             ),
             tool="fulfillment_quote",
-            example='fulfillment_quote(file_path="/path/to/model.stl", material_id="pla-white")',
+            example='fulfillment_quote(file_path="/path/to/model.stl", material_id="pla-white", shipping_country="DE")',
         ),
         OnboardingStep(
             step=6,

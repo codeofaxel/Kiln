@@ -71,7 +71,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from kiln.fulfillment_service import NOT_INCLUDED, NOT_INCLUDED_CODE
+from kiln.fulfillment_service import (
+    COUNTRY_NEEDED,
+    COUNTRY_NEEDED_CODE,
+    NOT_INCLUDED,
+    NOT_INCLUDED_CODE,
+    ship_to,
+)
 from kiln.served_answer import (
     SESSION_EXPIRED_CODE,
     Miss,
@@ -98,10 +104,12 @@ QUOTE_TOKEN_UNKNOWN_CODE = "QUOTE_TOKEN_UNKNOWN"
 #: code from their authenticator app).  Not a miss: nothing went wrong, the
 #: person has a question to answer, and the same order is placed again after.
 APPROVAL_REQUIRED_CODE = "APPROVAL_REQUIRED"
-#: Refusals that say there is nothing for the person to say yes to yet, each
-#: worded by the servers with the step that comes first.  Passed on as the
-#: servers wrote them, with their code.
-NEXT_STEP_CODES = frozenset({"MODEL_NOT_RECORDED", "MODEL_NOT_SHOWN", "SHIPPING_NOT_CONFIRMED", "QUOTE_NOT_FOUND"})
+#: Refusals that name the step that comes first: a quote with no country to
+#: ship to, and an order with nothing for the person to say yes to yet.  Each
+#: is passed on in its own words, with its code.
+NEXT_STEP_CODES = frozenset({
+    COUNTRY_NEEDED_CODE, "MODEL_NOT_RECORDED", "MODEL_NOT_SHOWN", "SHIPPING_NOT_CONFIRMED", "QUOTE_NOT_FOUND",
+})
 #: The facts of the person's question that ride beside the sentence.
 _WAITING_KEYS = ("question", "approve_at", "challenge_id", "alerted_devices")
 #: Kiln's servers quote and order through this print service when a door
@@ -185,7 +193,7 @@ class Answer:
 
     @property
     def next_step(self) -> bool:
-        """Whether the servers named the step that comes before this order."""
+        """Whether the refusal names the step that comes first (:data:`NEXT_STEP_CODES`)."""
         return self.miss is not None and self.miss.code in NEXT_STEP_CODES and bool(self.said)
 
 
@@ -335,7 +343,7 @@ def quote(
     file_path: str,
     material_id: str,
     quantity: int = 1,
-    shipping_country: str = "US",
+    shipping_country: str = "",
     *,
     provider: str = DEFAULT_PROVIDER,
     jurisdiction: str = "",
@@ -345,6 +353,10 @@ def quote(
     source_artifact_token: str = "",
 ) -> Answer:
     """A quote for one part, priced by the print service through Kiln's servers.
+
+    The price is for *shipping_country*.  With none given, the answer is the
+    question (:data:`~kiln.fulfillment_service.COUNTRY_NEEDED`): nothing is
+    opened and nothing is sent.
 
     The model goes up as a file from this computer: that file is what the
     person previews and approves, so the order step can bind the two.
@@ -368,10 +380,13 @@ def quote(
     priced.  *sent_file* is the model the person named when *file_path* is
     Kiln's standing copy of it; the quote is found again by either.
     """
+    country = ship_to(shipping_country)
+    if not country:
+        return Answer(miss=Miss("refused", COUNTRY_NEEDED_CODE, COUNTRY_NEEDED), said=COUNTRY_NEEDED)
     form = {
         "material_id": str(material_id or ""),
         "quantity": str(int(quantity or 1)),
-        "shipping_country": str(shipping_country or "US"),
+        "shipping_country": country,
         "provider": str(provider or DEFAULT_PROVIDER),
         "jurisdiction": str(jurisdiction or ""),
         "business_tax_id": str(business_tax_id or ""),
@@ -385,7 +400,7 @@ def quote(
         answer = _ask("POST", "/api/fulfillment/quote", data=form, timeout=_QUOTE_TIMEOUT_S)
         if answer.ok:
             remember_quote(answer.body, file_path=str(file_path or ""), material_id=material_id,
-                           quantity=int(quantity or 1), shipping_country=shipping_country, provider=provider,
+                           quantity=int(quantity or 1), shipping_country=country, provider=provider,
                            source_artifact_token=token)
         return answer
     path = Path(str(file_path or "")).expanduser()
@@ -405,7 +420,7 @@ def quote(
         )
     if answer.ok:
         remember_quote(answer.body, file_path=str(real), material_id=material_id,
-                       quantity=int(quantity or 1), shipping_country=shipping_country, provider=provider,
+                       quantity=int(quantity or 1), shipping_country=country, provider=provider,
                        sent_file=sent_file)
     return answer
 
@@ -718,7 +733,7 @@ class ServedRefusal(Exception):
                 waiting_words(answer.waiting, again=f"run `{kiln_command('order place')}` again with the same options"),
                 APPROVAL_REQUIRED_CODE, miss=miss, details=answer.details, waiting=dict(answer.waiting),
             )
-        if door == "order" and answer.next_step:
+        if door in ("quote", "order") and answer.next_step:
             return cls(answer.said, miss.code, miss=miss, details=answer.details)
         return cls(words(miss, door), miss.code, miss=miss, details=answer.details)
 
@@ -819,7 +834,7 @@ class ServedProvider:
         so the servers are asked not to stand it up again."""
         answer = quote(
             str(request.file_path or ""), str(request.material_id or ""),
-            int(request.quantity or 1), str(request.shipping_country or "US"),
+            int(request.quantity or 1), str(request.shipping_country or ""),
             provider=self._provider, sent_file=str(getattr(request, "sent_file", "") or ""), as_sent=True,
         )
         if not answer.ok:

@@ -291,7 +291,7 @@ def test_fulfillment_quote_tool_records_the_absolute_path(monkeypatch, tmp_path)
          patch.object(server, "_get_billing", return_value=None), \
          patch.object(server, "_provider_routing_metadata", return_value={}), \
          patch("kiln.quote_cache.cache_quote", fake_cache_quote):
-        out = tool("part.stl", "pla")
+        out = tool("part.stl", "pla", shipping_country="US")
     assert out.get("success", True) is not False, out
     assert seen.get("file_path") == str(tmp_path / "part.stl"), seen
     assert os.path.isabs(seen["file_path"])

@@ -722,7 +722,7 @@ _CONNECTOR_DOCS = "https://kiln3d.com/docs/connector"
 #: the test writes.
 _ORDER_SERVICE_DOORS = [
     ["order", "materials"],
-    ["order", "quote", "{model}", "-m", "pla-white"],
+    ["order", "quote", "{model}", "-m", "pla-white", "--country", "US"],
     ["order", "place", "quote-1"],
     ["order", "status", "ord-1"],
     ["order", "cancel", "ord-1"],
@@ -901,7 +901,7 @@ class TestOrderingWithoutTheOrderService:
         with patch("kiln.cost_estimator.CostEstimator", return_value=estimator), \
              patch("kiln._pro_cost_bridge.attach_cost_intelligence"):
             result = runner.invoke(cli, [
-                "compare-cost", str(gcode), "--fulfillment-material", "pla-white", "--json",
+                "compare-cost", str(gcode), "--fulfillment-material", "pla-white", "--country", "US", "--json",
             ])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)["data"]
@@ -929,7 +929,7 @@ class TestOrderingWithoutTheOrderService:
     @pytest.mark.parametrize("args", [
         ["order", "recommend", "functional", "--json"],
         ["order", "estimate", "FDM", "--volume", "10", "--json"],
-        ["order", "timeline", "FDM", "--json"],
+        ["order", "timeline", "FDM", "--country", "DE", "--json"],
     ], ids=lambda args: args[1])
     def test_the_order_commands_that_need_no_order_service_still_answer(self, runner, args):
         result = runner.invoke(cli, args)
@@ -985,7 +985,7 @@ class TestOrder:
         monkeypatch.setitem(sys.modules, "kiln.billing", billing)
         with patch("kiln.cli.main._get_fulfillment_provider", return_value=provider):
             result = runner.invoke(cli, [
-                "order", "quote", str(gcode), "-m", "pla-white", "--json",
+                "order", "quote", str(gcode), "-m", "pla-white", "--country", "US", "--json",
             ])
         assert result.exit_code == 0
         assert provider.get_quote.call_args.args[0].file_name == "model.gcode"
@@ -1196,7 +1196,7 @@ class TestOrder:
         billing = types.ModuleType("kiln.billing")
         monkeypatch.setitem(sys.modules, "kiln.billing", billing)
         with patch("kiln.cli.main._get_fulfillment_provider", return_value=provider):
-            result = runner.invoke(cli, ["order", "quote", str(model), "-m", "pla-white"])
+            result = runner.invoke(cli, ["order", "quote", str(model), "-m", "pla-white", "--country", "US"])
         assert result.exit_code == 0, result.output
         assert "Sales tax, where it applies, is added at Craftcloud's checkout." in result.output
 
@@ -1359,7 +1359,7 @@ class TestOrder:
         billing.BillingLedger = MagicMock(return_value=MagicMock(calculate_fee=MagicMock(return_value=fee)))
         monkeypatch.setitem(sys.modules, "kiln.billing", billing)
         with patch("kiln.cli.main._get_fulfillment_provider", return_value=provider):
-            result = runner.invoke(cli, ["order", "quote", str(model), "-m", "pla"])
+            result = runner.invoke(cli, ["order", "quote", str(model), "-m", "pla", "--country", "US"])
         assert result.exit_code == 0, result.output
         # 20.68 printing + 4.75 cheapest shipping + 2.07 Kiln's fee.
         assert "Total, delivered USD 27.50" in _flat(result.output)
