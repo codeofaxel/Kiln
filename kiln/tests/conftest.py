@@ -830,7 +830,10 @@ _SERVER_SETTINGS: dict[str, object] = {}
 
 
 def pytest_runtest_setup(item):
-    """Note the server's settings once, before the first test can change them."""
+    """Note what was running, and once, before the first test can change
+    them, the server's settings."""
+    _running_before.clear()
+    _running_before.update(threading.enumerate())
     srv = sys.modules.get("kiln.server")
     if srv is None or _SERVER_SETTINGS:
         return
@@ -847,17 +850,24 @@ _SHORT_JOBS = (
 )
 
 
-def _finish_short_jobs(at_most: float = 2.0) -> None:
-    """Wait for the short jobs this test started, *at_most* seconds in all.
+#: The threads that were running when the test now running began.
+_running_before: set[threading.Thread] = set()
+
+
+def _finish_what_the_test_started(at_most: float = 2.0, others_at_most: float = 0.5) -> None:
+    """Wait for the threads this test started: the short jobs *at_most* seconds
+    in all, any other *others_at_most*, since some run until they are stopped.
 
     One still running when the next test starts does its work there: it makes
-    its folder in that test's home, or files what it read in that test's
-    records.
+    its folder in that test's home, files what it read in that test's
+    records, or puts back what that test's setup had cleared.
     """
-    until = _real_monotonic() + at_most
-    for thread in threading.enumerate():
-        if thread.name.startswith(_SHORT_JOBS):
-            thread.join(timeout=max(0.0, until - _real_monotonic()))
+    began = _real_monotonic()
+    started = [t for t in threading.enumerate() if t not in _running_before and t is not threading.current_thread()]
+    for thread in sorted(started, key=lambda t: not t.name.startswith(_SHORT_JOBS)):
+        limit = at_most if thread.name.startswith(_SHORT_JOBS) else others_at_most
+        with contextlib.suppress(Exception):  # a thread Python did not start cannot be joined
+            thread.join(timeout=max(0.0, began + limit - _real_monotonic()))
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -870,7 +880,7 @@ def pytest_runtest_teardown(item, nextitem):
     answered by it instead of by its own.  Put back after every fixture of the
     test is undone, so a patched setting is restored first.
     """
-    _finish_short_jobs()
+    _finish_what_the_test_started()
     yield
     srv = sys.modules.get("kiln.server")
     if srv is not None:
@@ -1614,7 +1624,7 @@ def _restore_kiln_pro_stubs():
     def _snapshot() -> dict:
         return {
             name: mod
-            for name, mod in sys.modules.items()
+            for name, mod in sys.modules.copy().items()  # a thread may be importing
             if name == "kiln_pro" or name.startswith("kiln_pro.")
         }
 

@@ -27,11 +27,26 @@ def test_with_its_tests_stub_undone_it_still_asks_nobody(monkeypatch):
     assert asked == []
 
 
-def test_a_short_job_is_finished_before_the_next_test_starts():
-    from .conftest import _finish_short_jobs
+@pytest.mark.parametrize("name", ["kiln-update-check", "anything-else"])
+def test_what_a_test_started_is_finished_before_the_next_one_starts(name):
+    from .conftest import _finish_what_the_test_started
 
     done: list[str] = []
-    job = threading.Thread(target=lambda: (time.sleep(0.2), done.append("done")), name="kiln-update-check", daemon=True)
+    job = threading.Thread(target=lambda: (time.sleep(0.2), done.append("done")), name=name, daemon=True)
     job.start()
-    _finish_short_jobs()
+    _finish_what_the_test_started()
     assert done == ["done"] and not job.is_alive()
+
+
+def test_one_that_runs_until_it_is_stopped_holds_nothing_up():
+    from .conftest import _finish_what_the_test_started
+
+    stop = threading.Event()
+    job = threading.Thread(target=stop.wait, name="runs-on", daemon=True)
+    job.start()
+    try:
+        began = time.monotonic()
+        _finish_what_the_test_started(others_at_most=0.1)
+        assert job.is_alive() and time.monotonic() - began < 1.5
+    finally:
+        stop.set()
