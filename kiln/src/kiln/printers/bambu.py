@@ -550,11 +550,12 @@ _BAMBU_HMS_FAMILIES: dict[str, str] = {
 
 # print_error readings
 
-# : Where the reading is, for a code whose public line is only its kind
-_PRIVATE_READING_POINTER = (
-    "Check the printer's own screen for its message; Kiln's reading of this "
-    "code -- what to check and what fixes it -- is free with a Kiln sign-in"
+#: What a code's line ends with for a person who holds no Kiln sign-in.
+_SIGN_IN_OFFER = (
+    "; Kiln's reading of this code -- what to check and what fixes it -- is free with a Kiln sign-in"
 )
+#: Where the reading is, for a code whose public line is only its kind.
+_PRIVATE_READING_POINTER = f"Check the printer's own screen for its message{_SIGN_IN_OFFER}"
 
 _BAMBU_PRINT_ERROR_FAULTS: dict[str, str] = {
     "12008001": (
@@ -735,6 +736,11 @@ def describe_bambu_filament_fault_public(
         prefix = hex_only[:8]
         reading = _BAMBU_PRINT_ERROR_FAULTS.get(prefix)
         if reading:
+            if reading.endswith(_SIGN_IN_OFFER):
+                from kiln.auth_session import holds_a_sign_in
+
+                if holds_a_sign_in():
+                    reading = reading.removesuffix(_SIGN_IN_OFFER)
             return f"{reading}.", None
         if about_a_tool := tool_fault_reading(prefix):
             return about_a_tool, None
