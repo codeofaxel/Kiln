@@ -211,20 +211,20 @@ class TestInChat:
             assert "fulfillment_quote" not in reply["agent_hint"], other
         assert _call("start_print", file_name="part.gcode")["error"]["message"] == IN_CHAT
 
-    def test_on_kilns_hosted_server_the_setup_step_is_an_install(self, monkeypatch):
+    @pytest.mark.parametrize("tool", ["start_print", "preflight_check", "printer_status"])
+    def test_on_kilns_own_servers_the_sentence_stays_short(self, monkeypatch, tool):
         import kiln.runtime_env
         from kiln import server, tool_context
 
         monkeypatch.setattr(kiln.runtime_env, "is_hosted_multitenant", lambda: True)
-        running = tool_context.enter_tool("start_print")
+        running = tool_context.enter_tool(tool)
         try:
             reply = server._no_printer_refusal()
         finally:
             tool_context.leave_tool(running)
-        assert reply["error"]["message"] == IN_CHAT
-        mail, setup = reply["agent_hint"].split("\n", 1)
-        assert mail == MAIL_STEP
-        assert "kiln3d.com/install" in setup
+        assert reply["error"]["message"] == SHORT
+        assert "kiln3d.com/install" in reply["agent_hint"]
+        assert "fulfillment_quote" not in reply["agent_hint"]
 
 
 class TestAtATerminal:

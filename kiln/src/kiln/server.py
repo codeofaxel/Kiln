@@ -8679,15 +8679,18 @@ def _no_printer_refusal() -> dict[str, Any]:
     the person, the setup conversation for the agent, and the code the
     print monitor panels read to show setup rather than "printer offline".
     A tool the person asked to print with (:func:`kiln.no_printer.asked_to_print`)
-    also says a print service can make the part and mail it."""
-    hint = _NO_PRINTER_AGENT_HINT
+    also says a print service can make the part and mail it.  On Kiln's own
+    servers the sentence stays short: no printer is set up there, and the
+    chat it answers has its own way to order."""
+    message, hint = NO_PRINTER_MESSAGE, _NO_PRINTER_AGENT_HINT
+    hosted = False
     with contextlib.suppress(Exception):
         from kiln.runtime_env import is_hosted_multitenant
 
-        if is_hosted_multitenant():
-            hint = _NO_PRINTER_HOSTED_HINT
-    message = NO_PRINTER_MESSAGE
-    if _no_printer.asked_to_print(_tool_context.current_tool_name()):
+        hosted = is_hosted_multitenant()
+    if hosted:
+        hint = _NO_PRINTER_HOSTED_HINT
+    elif _no_printer.asked_to_print(_tool_context.current_tool_name()):
         message = _no_printer.ASKED_TO_PRINT
         hint = f"{_no_printer.MAIL_IT_HINT}\n{hint}"
     return {
