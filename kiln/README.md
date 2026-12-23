@@ -2,12 +2,12 @@
 
 <!-- mcp-name: io.github.codeofaxel/kiln -->
 
-<!-- kiln-highlights: 1.6.2
-* smoother print approvals: your yes still counts if a start gets held up, and still pictures work when the 3D view won't load
-* repair guides open right in your chat, with the maker's pictures, the exact screw marked and a screw count so none are left over
-* your AI does a better job of following a print to the end, and reports as it goes
-* a colored model from any app prints in its colors, and a one-spool printer gets its color swaps planned for you
-* error codes from Prusa, Creality, Klipper and Marlin printers are explained in plain words
+<!-- kiln-highlights: 1.6.3
+* print again from claude.ai, ChatGPT or your phone: one yes approves the print and says the bed is empty
+* say which slicer to use, or set your favorite once, and Kiln uses it and tells you which one made the file
+* print in several colors on the Bambu H3C, eight more Bambus and the Creality K2 family
+* colored models and PrusaSlicer color projects print in their colors, and a part painted on only some faces keeps its paint
+* no printer yet? ask for a print and have it printed and mailed to you, priced for your country
 kiln-highlights:end -->
 <!-- Installed Kilns read the block above. Update it with each release. -->
 

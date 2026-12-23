@@ -5,6 +5,39 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-23
+
+### Added
+- **Print from claude.ai, ChatGPT or your phone again.** The approval now also asks if the bed is empty, so one yes answers both.
+- **Prints in several colors on the Bambu P3C and H3C can be approved from your phone, from a chat or the web.** One question shows the plate and the spools, and your yes starts that file. It switches on with a server update right after this release. Not tried on a real one yet.
+- **Pick your slicer, once or per print.** Kiln uses it, says which one made the file, and tells you if another one on your computer would do the job better.
+- **Several colors on many more printers:** the Bambu H3C (up to eight colors of PLA), A1 mini, A2L, P1P, P1S, P2S, X1C, X1E and H2S with Bambu Studio, and the Creality K2, K2 Plus, K2 Pro and Hi with OrcaSlicer. Kiln shows which spool each color comes from. Not tried on real units yet.
+- **On the two-nozzle Bambus (H2C, H2D, H2D Pro, X2D), Kiln slices for the nozzle your spool feeds, and says which one.** Not tried on a real one yet.
+- **No printer yet? Have the part printed and mailed to you,** priced by the print service for your country. Nothing is printed until you pay.
+
+### Changed
+- **One printer at a time, said plainly.** Kiln tells you which printer it's watching, and how to switch.
+- **Print reports wait for a real first layer, and never say a print is going well when nothing has looked.**
+- **When a print stops with an error code Kiln can read, Kiln notes the cause itself instead of asking you.**
+- **Kiln says so when it had to assume a plastic.**
+- **Three pairs of tools that did the same job are now one each.** Each old name leads to the new one. The old rough price estimate is gone; every price comes from the print service.
+
+### Fixed
+- **Printing several copies of a part works again: the question tells you how many, and one yes covers them all.**
+- **On the A1 and A1 mini, the nozzle no longer taps the corner of the plate when a part stands there.**
+- **On the H2C, a good file for the left nozzle is no longer refused because of the nozzle on the other side.**
+- **The purge tower gets the room it really takes, and after a failed print the nozzle no longer parks over it.**
+- **Colored models (GLB, glTF) print in their colors from every tool, and so does a color project saved in PrusaSlicer.**
+- **A part painted on only some of its faces keeps its paint.**
+- **Updating Kiln keeps its Elegoo, USB and CAD support, and Elegoo and USB printers work from the first install.**
+- **Print history lists every print Kiln saw end, not only the ones you queued, and a print you canceled no longer counts against the printer.**
+- **Someone already signed in is no longer told to sign in.**
+- **A printer's notice is said once, in whole sentences, and a camera that gives no picture says why.**
+- **Kiln checks again, before a print, that the part will stay put on the plate.**
+
+### Security
+- **A password, key or token in your camera's address is hidden wherever Kiln shows that address.**
+
 ## [1.6.2] - 2026-12-22
 
 ### Added
