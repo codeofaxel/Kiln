@@ -66,17 +66,16 @@ class ToolBox:
     kind: str
     #: The maker's name for it.
     label: str
-    #: Bits 0-3 of the unit's ``info`` word in the printer's report.
+    #: The kind code this unit reports itself by.
     info_type: int
     #: How many slots it has.
     slots: int
-    #: The id a start names its first slot by; the others follow in order.
+    #: The id a start uses for this unit's slots.
     first_tray: int
-    #: The bit of its first slot in the report's ``tray_exist_bits``.
+    #: Where this unit's slots are found in the printer's report.
     first_bit: int
     #: The slots, counted from 0, that Kiln starts a print from.
     prints_from: frozenset[int]
-    #: Whether a start may name a slot whose tool is empty.
     feeds_tools: bool = False
     #: Whether the kind of a slot's tool is checked before a start.
     checks_tool_kind: bool = False

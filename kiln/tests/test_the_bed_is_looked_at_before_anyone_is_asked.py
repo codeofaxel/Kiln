@@ -842,8 +842,8 @@ class TestWhatAnAgentReads:
     @pytest.mark.parametrize("update", [True, False], ids=["update_waiting", "up_to_date"])
     @pytest.mark.parametrize("signed_in", [True, False], ids=["signed_in", "signed_out"])
     def test_the_connect_instructions_say_look_first_above_the_cut(self, monkeypatch, printers, slicer, update, signed_in):
-        """An app that cuts at 5,000 characters still shows the rule, whatever
-        else this install is told on connecting."""
+        """The rule sits near the start of the instructions, whatever else this
+        install is told on connecting."""
         import types
 
         from kiln import slicer as engine

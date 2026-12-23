@@ -317,8 +317,7 @@ class TestTheHostedForm:
         request = {"schema": bridge.REQUEST_SCHEMA, "occupant_gcode": {"path": path}, "sliced_gcode": None,
                    "plate": {"status": "occupied", "jobs": [{"file": "jar.gcode", "gcode": {"path": path}}, {"file": "x", "gcode": None}]}}
         wire = bridge.hosted_form(request)
-        # Once: sent beside the plate's own copy too, an ordinary large plate
-        # was more than Kiln's servers take in one ask, and got no answer.
+        # The plate is sent once, without a second copy beside it.
         assert wire["occupant_gcode"] is None
         assert json.dumps(wire).count(wire["plate"]["jobs"][0]["gcode"]["gz_b64"]) == 1
         assert wire["plate"]["jobs"][0]["gcode"]["name"] == "jar.gcode" and "path" not in wire["plate"]["jobs"][0]["gcode"]

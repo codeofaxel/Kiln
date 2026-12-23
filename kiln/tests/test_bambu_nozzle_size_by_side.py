@@ -91,7 +91,7 @@ def test_a_print_the_left_nozzle_does_not_fit_is_not_started(tmp_path, kilns):
 
 def test_a_print_from_the_right_is_judged_against_what_the_right_side_has(tmp_path):
     path = _file(tmp_path, [RIGHT])
-    # The rack holds the size, whichever nozzle is mounted and whatever the left one is.
+    # The right side's size is the one the printer's record gives for that side.
     assert check_nozzle_size(h2c(left=0.6, mounted=0.6), str(path), 1).status == "match"
     check = check_nozzle_size(h2c(left=0.4, mounted=0.6, rack={16: 0.2}), str(path), 1)
     assert check.refuses and (check.side, check.fitted_mm) == ("right", (0.2, 0.6))

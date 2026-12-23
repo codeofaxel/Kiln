@@ -29,6 +29,7 @@ from kiln.ams_routing import (
     same_plastic,
 )
 from kiln.bambu_trays import reading_slots
+from kiln.quoted_text import fence
 
 __all__ = ["OTHER_NOZZLE_CODE", "SpoolSides", "feeds_one_nozzle", "mapping_refusal", "spools_for"]
 
@@ -194,12 +195,25 @@ def _nozzles(path: Any, plate_number: Any) -> dict[int, str]:
     return {number: SIDE_NAMES[side] for number, side in sides.items()}
 
 
+def _material_of(path: Any, plate_number: Any, number: int) -> str | None:
+    """The filament type the file names for its filament *number*, from 0,
+    in Kiln's spelling; ``None`` for any other words."""
+    from kiln.catalog_keys import same_material_spelling
+    from kiln.print_plate import filaments_that_print
+    from kiln.printers.bambu_3mf import BAMBU_FILAMENT_TYPES
+
+    plate = filaments_that_print(path, plate_number)
+    named = next((f.material for at, f in zip(plate.at, plate.filaments, strict=True) if at == number), None)
+    return next((kind for kind in sorted(BAMBU_FILAMENT_TYPES) if same_material_spelling(named or "", kind)), None)
+
+
 def mapping_refusal(
-    file_name: str, path: Any, plate_number: Any, mapping: Sequence[int], reading: Any,
+    file_name: str, path: Any, plate_number: Any, mapping: Sequence[int], reading: Any, *, material: str | None = None,
 ) -> SpoolMiss | None:
     """Why a start of *file_name* from the slots *mapping* names, one for each
     filament of the file, is refused: a slot feeds the nozzle its filament is
-    not printed from.  ``None`` for any other start."""
+    not printed from.  ``None`` for any other start.  *material* is what the
+    print is in where the file does not say."""
     if not feeds_one_nozzle(reading):
         return None
     slots = {found.tray_id: found for found in reading_slots(reading)}
@@ -215,9 +229,9 @@ def mapping_refusal(
             f"Put the spool in {_slot_for(side, units)}, then start it again."
         )
         return SpoolMiss(OTHER_NOZZLE_CODE, (
-            f"Kiln did not start {file_name}: it prints from the {side} nozzle, and slot {slot.name} feeds the {feeds} "
+            f"Kiln did not start {fence(file_name)}: it prints from the {side} nozzle, and slot {slot.name} feeds the {feeds} "
             f"one. Nothing was sent to the printer. {way}"
         ), [
             _option("print_from_slot", tray=t, material=t.material, color=_color_name(t.hex6), hex6=t.hex6) for t in near
-        ] or [_option("load_spool", feeds_nozzle=side)])
+        ] or [_option("load_spool", material=_material_of(path, plate_number, number) or material, feeds_nozzle=side)])
     return None

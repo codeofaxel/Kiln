@@ -1,15 +1,7 @@
-"""The basic watch plan's first two looks are each of a layer, not of a minute.
+"""The basic watch plan's first two looks wait for plastic on the plate.
 
-Pinned here:
-  - nothing asks for a look at the first layer while a printer that names its
-    layers is still at layer 0, whatever its percent reads;
-  - the first look comes in the first layer and the second at the third;
-  - on a printer that names no layer the first look waits for the print's
-    first percent, and comes before the second;
-  - the sentence the person hears gives no time for the first layer.
-
-A/B: the first three fail on looks timed from the start; the third also fails
-when the second look carries no time of its own.
+They come in order, and are promised to the person with no time attached.
+Each test below pins one of these.
 """
 
 from __future__ import annotations

@@ -92,7 +92,7 @@ class _Print:
     layer: float | None = None
     paused: bool | None = None
     resumed_at: float | None = None
-    #: When the first layer was seen; on a printer that counts none, the first percent with its heaters up.
+    #: When the first layer was seen, where the printer lets Kiln tell.
     laying_at: float | None = None
     codes: frozenset[str] | None = None
     #: What the printer last said of how it runs: its file, its settings, and its faults and notes.
@@ -288,7 +288,7 @@ def adopt(adapter: Any, plan: dict[str, Any] | None) -> bool:
             record = _prints.get(key)
             if record is None or not record.started_here or record.stopped or not isinstance(plan, dict):
                 return False
-            # Just after a start the printer may still name the last layer of the job before it.
+            # Only looks at layers this print has not yet passed are kept.
             layer = None if _now() - record.began_at < _NO_LAYER_YET_S else record.layer
             ahead = [p for p in _looks_of(plan) if layer is None or (_number(p.get("layer")) or layer) >= layer]
             if not ahead:

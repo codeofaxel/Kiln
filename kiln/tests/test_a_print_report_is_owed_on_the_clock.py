@@ -13,7 +13,7 @@ from kiln import report_clock, watch_plan
 from kiln.printers.base import JobProgress, PrinterCapabilities, PrinterState, PrinterStatus
 
 REPORT = "Print Status — 12% complete\n- Layer: 5 / 40\nCamera: /tmp/kiln_monitor_abc123def456.jpg\nComments: none."
-#: Past the first plastic by enough for the basic look at the first layer, and past the start by enough for any look.
+#: A time far enough into the print for the basic look at the first layer to be owed.
 AFTER_THE_START_S = 120
 
 
@@ -126,7 +126,7 @@ class TestTheRule:
         assert not report_clock.look(p, standing, _job(30)).because
 
     def test_a_checkpoint_of_the_plan_owes_one_and_is_named(self, clock: _Clock) -> None:
-        """The basic look counts from the first plastic, not from the start."""
+        """The basic look at the first layer is owed only once the print has reached it."""
         p = _Printer()
         report_clock.begin(p, watch_plan.build_watch_plan())
         clock.now += AFTER_THE_START_S
@@ -348,8 +348,7 @@ class TestTheWaitComesBackWithTheReport:
         monitor.assert_called_once()
 
     def test_the_report_it_handed_over_starts_the_next_interval_and_is_not_called_shown(self, clock: _Clock) -> None:
-        """Not "a report handed over counts as shown": nothing tells Kiln what the agent did with it, so it is
-        not asked for again and is kept as not known to have been on a screen."""
+        """A report handed to the agent is not asked for again, and is kept as not known to have been on a screen."""
         a = _adapter((_state(), _job(14)))
         report_clock.begin(a, watch_plan.build_watch_plan())
         first, _ = _wait(a)
@@ -607,8 +606,8 @@ class TestTheWaitComesBackWithTheReport:
 
 class TestWhatAFetchedReportIsWorthAndWhatStartsTheClock:
     def test_a_report_the_agent_fetched_itself_only_puts_the_owed_one_off(self, clock: _Clock) -> None:
-        """The real ``monitor_print``.  Not "a report the agent fetched itself counts": counted, any caller's
-        read would use up the report the person following the print is owed."""
+        """The real ``monitor_print``.  A report the agent fetched itself does not use up the one the person
+        following the print is owed."""
         from kiln import server
 
         a = _adapter((_state(), _job(14)))

@@ -1,10 +1,9 @@
 """The filament box of a Creality K2 is seen, and each color is held to the
 slot the printer takes it from.
 
-The printer's own firmware reports the box as a list per fact for each box,
-and keeps a table of which slot each filament of a file is drawn from.  Kiln
-reads both and sets neither: a file whose colors sit in other slots is held
-at the start, at every door, and the person is told which spool goes where.
+Kiln reads the box and the slot each filament of a file is drawn from, and
+sets neither: a file whose colors sit in other slots is held at the start, at
+every door, and the person is told which spool goes where.
 """
 
 from __future__ import annotations

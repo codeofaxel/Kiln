@@ -440,10 +440,9 @@ def update_argvs(
 
 def put_back_argvs(argvs: Sequence[list[str]], kind: str) -> list[list[str]]:
     """The commands that install Kiln again when a failed update of a uv copy
-    took it away, best first; empty when Kiln is still there.  uv takes it
-    away when another program called ``kiln`` stands where it puts Kiln's.
-    They are the update's own commands, so the last names Kiln alone: a part
-    that cannot be downloaded never keeps Kiln itself from coming back."""
+    left it missing, best first; empty when Kiln is still there.  They are
+    the update's own commands, so the last names Kiln alone: a part that
+    cannot be downloaded never keeps Kiln itself from coming back."""
     if kind != UV_TOOL or install_kind() == UV_TOOL:
         return []
     return [[*argv[:3], "--force", *argv[3:]] for argv in argvs]

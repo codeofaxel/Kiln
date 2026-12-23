@@ -204,9 +204,8 @@ def test_a_step_on_the_way_to_a_print_waits_briefly(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("brief", [True, False])
 def test_the_part_itself_reaches_the_servers_whoever_asked(tmp_path, monkeypatch, brief):
-    """Only the network is stood in for.  ``conftest`` stands in for the whole
-    ask in every other test, so all of them passed while the ask made on the
-    way to a print left without its part and was refused every time."""
+    """Only the network is stood in for, so the real ask, with its part
+    attached, is what this checks."""
     import json
     import urllib.request
 

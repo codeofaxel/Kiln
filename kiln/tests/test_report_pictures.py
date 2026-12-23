@@ -142,7 +142,7 @@ class TestUntilThePersonAsks:
         }
 
     def test_an_ending_names_the_call_that_brings_its_picture(self) -> None:
-        """Not "an ending needs no next step": with none, whether the last look happens is left to the agent."""
+        """An ending report names monitor_print() as the call that brings its final still."""
         out = _call(_adapter((_state(PrinterStatus.IDLE), 100)))
         assert out["outcome"] == "completed"
         assert "monitor_print()" in out["next"] and "still" in out["next"]

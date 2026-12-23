@@ -54,9 +54,9 @@ class _Known:
     or version banner carries, where it is downloaded, its Homebrew cask,
     when it has one, and how it keeps its makers' settings: the kind of file
     (``ini`` or ``json``) and the folder of the person's own settings it
-    keeps newer copies in (``(application, folder)``).  ``version`` is the
-    one to install when its newest keeps those settings where Kiln cannot
-    read them, and ``download`` is then that version's page."""
+    keeps newer copies in (``(application, folder)``).  ``version``, when
+    set, is the one Kiln asks the person to install, and ``download`` is
+    then that version's page."""
 
     said: str
     marks: tuple[str, ...]
@@ -487,10 +487,7 @@ def layer_routine_machine_facts(nozzles: Any, slicer: Any, *, profile: str | Non
 #: carries when its maker's slicer writes the whole file.
 FILE_KEYS = "file_keys"
 
-#: The same list, for a printer whose print files earlier versions of Kiln
-#: open and end with routines of their own: those versions do not read this
-#: name, and go on as they were.  Its maker's slicer makes such a print
-#: whenever it is installed and no other was named
+#: The same list under a second key of the record
 #: (:func:`maker_slicer_for_own_start`).
 OWN_FILE_KEYS = "own_file_keys"
 
@@ -521,12 +518,8 @@ _SETTING_NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 def _whole_file_asked(nozzles: Any, filaments: int = 1) -> Mapping[str, Any] | None:
     """What the record *nozzles* names for a slice that prints *filaments*
-    filaments: its ``routines``, and for more than one filament the same with
-    each list of :data:`SEVERAL_FILAMENTS` added to the list of its name.  A
-    record may name :data:`FILE_KEYS` there alone.
-    A list under :data:`OWN_FILE_KEYS` comes back under :data:`FILE_KEYS`.
-    ``None`` when the record names no routines, or none for that many
-    filaments."""
+    filaments; ``None`` when the record names no routines, or none for that
+    many filaments."""
     raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
     asked = raw.get("routines") if isinstance(raw, Mapping) else None
     if isinstance(asked, Mapping) and asked.get(FILE_KEYS) is None and asked.get(OWN_FILE_KEYS) is not None:
@@ -703,9 +696,7 @@ def keeping_stated(
 ) -> SeveralNozzleSlicer | None:
     """*named* without the routines the caller stated their own of in the
     settings file *profile*: a routine somebody chose is theirs.  ``None``
-    for a print of one filament with one of them stated, which carries none
-    of the maker's, as :func:`with_file_routines` has it.  A Bambu printer's
-    file is packaged with the printer's own routines and is left as named."""
+    when none of the maker's are carried."""
     from kiln.printers.bambu_3mf import holds_own_sequences
 
     if holds_own_sequences(printer) is not None or not (stated := routines_stated(profile)):
@@ -719,15 +710,10 @@ def maker_slicer_for_own_start(
     nozzles: Any, current: Any, *, printer: str | None, profile: str | None = None, theirs: bool = False,
 ) -> Any | None:
     """The installed maker's slicer a slice for *printer* is made with in
-    place of *current*, when Kiln holds no start of that printer's own and
-    its record names the routines its maker's slicer writes the file with:
-    a printer only that slicer writes a file for
-    (:func:`own_start_from_maker`), or one whose record names them under
-    :data:`OWN_FILE_KEYS`, when the slicer states them for *profile*, the
-    slice's settings file, the caller stated none of their own there, and
-    *current* is not the person's own default (*theirs*).
-    ``None`` when *current* already is that slicer, it is not installed, or
-    Kiln holds the printer's start.  Never raises."""
+    place of *current*, when the printer's record calls for it.  *profile* is
+    the slice's settings file, and *theirs* says *current* is the person's
+    own default.  ``None`` when *current* already is that slicer, it is not
+    installed, or none is called for.  Never raises."""
     try:
         raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
         name = raw.get("name") if isinstance(raw, Mapping) else None
@@ -754,13 +740,10 @@ def will_name_its_filament(
     printer: str | None, slicer_path: str | None = None, *, printer_name: str | None = None,
 ) -> bool | None:
     """Whether the file of a print in one filament for the model *printer*,
-    not sliced yet, will call for that filament by number: it opens with the
-    printer's own start, which its maker's slicer writes, and that start
-    does.  The slicer *slicer_path* names makes it, else the one a slice
-    naming none takes, for the printer Kiln calls *printer_name*.  ``None``
-    when it could not be told: *slicer_path* is none of the slicers on this
-    computer, by its place or its name, and is not started to find out.  Never
-    raises."""
+    not sliced yet, will call for that filament by number.  The slicer
+    *slicer_path* names makes it, else the one a slice naming none takes, for
+    the printer Kiln calls *printer_name*.  ``None`` when it could not be told
+    without starting an unknown slicer.  Never raises."""
     try:
         from kiln import slicer_choice
         from kiln.printer_profile_ids import map_printer_hint_to_profile_id

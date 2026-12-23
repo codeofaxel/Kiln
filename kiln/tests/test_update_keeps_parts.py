@@ -243,7 +243,7 @@ def test_the_line_said_with_the_restart_still_names_what_was_left_out(monkeypatc
 
 
 def test_the_kiln_that_works_is_replaced_only_once_everything_is_here(copy):
-    """uv empties Kiln's folder before it downloads when told to force."""
+    """A failed update never leaves the person without the Kiln they had."""
     copy(CAD)
     installer = _Installer(fails=lambda argv: True)
 
@@ -282,7 +282,7 @@ def test_kiln_comes_back_alone_when_a_part_cannot_be_downloaded(copy):
 
 @pytest.mark.skipif(os.name == "nt", reason="starts a POSIX program")
 def test_kiln_is_put_back_when_its_own_python_went_with_it(monkeypatch, tmp_path):
-    """uv takes Kiln's whole environment away, the Python running this in it."""
+    """Kiln can still start a program once the Python it ran on is gone."""
     from kiln import run_program
 
     monkeypatch.setattr(run_program, "_avoids_fork", lambda: True)
