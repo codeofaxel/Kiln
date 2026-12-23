@@ -24732,24 +24732,49 @@ def _served_wait_seconds(tool_name: str) -> float:
 _MACHINE_READ_ARGS = frozenset({"step_results", "printer_reading", "recent_faults", "unit_reading"})
 
 
-def _kilns_own_file_handles(handles: Any) -> dict[str, dict[str, str]]:
-    """The handles Kiln's servers gave this install for files it sent them,
-    as ``{argument: {"token": ..., "name": ...}}``: each token as the
-    servers minted it, each name through :func:`kiln.outbound_guard.scrub`.
-    An entry of any other shape is dropped."""
+def _kilns_own_file_handle(handle: Any) -> dict[str, Any] | None:
+    """One handle Kiln's servers gave this install, or ``None`` for anything
+    else: the token as they minted it, the file's name (when it has one)
+    through :func:`kiln.outbound_guard.scrub`, and the handles of the files
+    that travel ``with`` it the same way."""
     from kiln.outbound_guard import scrub
 
-    kept: dict[str, dict[str, str]] = {}
+    token = handle.get("token") if isinstance(handle, dict) else None
+    if not isinstance(token, str) or not token:
+        return None
+    kept: dict[str, Any] = {"token": token}
+    if isinstance(handle.get("name"), str):
+        cleaned = scrub({"name": handle["name"]}).get("name")
+        kept["name"] = cleaned if isinstance(cleaned, str) else ""
+    beside = handle.get("with")
+    if isinstance(beside, (list, tuple)):
+        with_it = [one for one in map(_kilns_own_file_handle, beside) if one is not None]
+        if with_it:
+            kept["with"] = with_it
+    return kept
+
+
+def _kilns_own_file_handles(handles: Any) -> dict[str, Any]:
+    """The handles Kiln's servers gave this install for files it sent them,
+    by argument: one handle, or a list for an argument that takes several,
+    in the shapes :func:`kiln.served_makes.send_inputs` makes.  An entry of
+    any other shape is dropped, and a list holding one is dropped whole: an
+    answer about some of the files would read as an answer about all of
+    them."""
+    kept: dict[str, Any] = {}
     if not isinstance(handles, dict):
         return kept
     for argument, handle in handles.items():
-        if not isinstance(argument, str) or not isinstance(handle, dict):
+        if not isinstance(argument, str):
             continue
-        token, name = handle.get("token"), handle.get("name")
-        if not isinstance(token, str) or not token or not isinstance(name, str):
+        if isinstance(handle, (list, tuple)):
+            several = [_kilns_own_file_handle(one) for one in handle]
+            if several and all(one is not None for one in several):
+                kept[argument] = several
             continue
-        cleaned = scrub({"name": name}).get("name")
-        kept[argument] = {"token": token, "name": cleaned if isinstance(cleaned, str) else ""}
+        one = _kilns_own_file_handle(handle)
+        if one is not None:
+            kept[argument] = one
     return kept
 
 

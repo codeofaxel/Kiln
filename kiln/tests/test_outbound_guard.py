@@ -186,6 +186,43 @@ class TestTheServedDoor:
         assert body["file_tokens"]["file_path"]["token"] == "ft-minted-by-kiln"
         assert "/Users/jane" not in json.dumps(body) and "tag.gcode" in json.dumps(body)
 
+    def test_every_handle_this_install_makes_reaches_the_servers_on_an_ask_nobody_made(self, wire, monkeypatch, tmp_path):
+        """The shapes are the sender's own (``served_makes.send_inputs``), so a
+        new one is judged the day it is made: a file, several for one argument,
+        a make still on the servers, and a model with the files beside it."""
+        from kiln import served_makes
+
+        server, sent = wire
+        minted = iter(f"file-token-{n:024d}" for n in range(99))
+        monkeypatch.setattr(served_makes, "_upload_file", lambda path, on_miss=None: (next(minted), ""))
+        for name in ("one.stl", "two.stl"):
+            (tmp_path / name).write_bytes(b"\0" * 84)
+        (tmp_path / "painted.mtl").write_text("newmtl red\nKd 1 0 0\n")
+        (tmp_path / "painted.obj").write_text("mtllib painted.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+        asked = {
+            "part": str(tmp_path / "one.stl"),
+            "parts": [str(tmp_path / "one.stl"), str(tmp_path / "two.stl")],
+            "made_there": "a" * 40,
+            "painted": str(tmp_path / "painted.obj"),
+        }
+        made, refusal = served_makes.send_inputs(
+            "check_assembly_stands", asked,
+            {"files": {"part": "one", "parts": "many", "made_there": "one", "painted": "one"}},
+        )
+        assert refusal is None
+        handles = made["file_tokens"]
+        assert isinstance(handles["parts"], list) and "name" not in handles["made_there"] and handles["painted"]["with"]
+        server._pro_api_call("check_assembly_stands", _asked_by_user=False, **made)
+        assert json.loads(sent[-1])["file_tokens"] == handles
+
+    def test_a_list_holding_anything_else_is_dropped_whole(self, wire):
+        server, sent = wire
+        server._pro_api_call(
+            "check_assembly_stands", _asked_by_user=False,
+            file_tokens={"part_paths": [{"token": "ft-ok", "name": "a.stl"}, {"host": "10.0.0.5"}]},
+        )
+        assert json.loads(sent[-1])["file_tokens"] == {}
+
     def test_nothing_else_keeps_a_token_on_an_ask_nobody_made(self, wire):
         from kiln._pro_watch_plan_bridge import WIRE_TOOL
 
