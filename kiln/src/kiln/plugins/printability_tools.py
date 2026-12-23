@@ -21,12 +21,39 @@ from kiln.tool_annotations import destructive, read_only
 _logger = logging.getLogger(__name__)
 
 
+def _as_turned(turned: Any, checked: dict[str, Any], material: str) -> dict[str, Any]:
+    """A part Kiln has just turned, the way up it now stands: its size and
+    overhangs, as *turned* measured the file, and how it prints, as *checked*,
+    ``analyze_printability``'s reply on it, says.  When that check did not
+    finish, the reply says so, and the turned file stands."""
+    measured = {
+        "dimensions_mm": turned.dimensions_mm,
+        "overhang_percentage": turned.overhang_percentage,
+        "max_overhang_angle": turned.max_overhang_angle_deg,
+    }
+    if not checked.get("success"):
+        why = str((checked.get("error") or {}).get("message") or "the check did not finish.")
+        return {
+            **measured,
+            "printability_verdict": "check", "printability_verdict_text": f"Turned, and not checked: {why}",
+        }
+    said = {key: checked[key] for key in ("bed_used", "no_plastic_named", "fastener_advice") if key in checked}
+    return {
+        **measured,
+        "printability_verdict": checked["verdict"],
+        "printability_verdict_text": checked["message"],
+        "printability_material": material,
+        **said,
+    }
+
+
 class _PrintabilityToolsPlugin:
     """Printability analysis and auto-orientation tools.
 
     Tools:
         - analyze_printability
         - auto_orient_model
+        - optimize_print_orientation (its old name)
         - estimate_supports
     """
 
@@ -258,32 +285,35 @@ class _PrintabilityToolsPlugin:
         def auto_orient_model(
             file_path: str,
             candidates: int = 24,
-            nozzle_diameter: float = 0.4,
+            nozzle_diameter: float | None = None,
             apply: bool = False,
             output_path: str | None = None,
+            material: str = "",
+            printer_id: str = "",
         ) -> dict:
-            """Find the optimal print orientation for a 3D model.
+            """Find the way up a 3D model prints best, and turn it that way.
 
-            Evaluates multiple rotations of the model, ranks them, and
-            reports each candidate's bed contact, support volume, print
-            height and overhang share.  Candidates come in the order Kiln
-            ranks them for this account; each candidate's ``score`` is its
-            bed-contact percentage, so a later candidate can score higher
-            than the best.  ``message`` says what the best turn changes
-            (support, overhangs, bed contact, height) or that the part
-            already sits best.  With ``apply``, writes the reoriented mesh
-            to ``output_path`` (a file already there is replaced).
+            Tries several ways up and reports each one's bed contact, support
+            volume, print height and overhang share, best first, as Kiln
+            ranks them for this account.  A ``score`` is a bed-contact
+            percentage, so a later one can score higher than the best.
+            ``message`` says what the best turn changes, or that the part
+            already sits best.  With ``apply``, writes the turned mesh flat on
+            the plate, with its size, its steepest overhang and how it prints
+            that way up (``printability_verdict``,
+            ``printability_verdict_text``: ``analyze_printability``'s own).
+            ``show_on_stage`` shows it.
 
             Args:
-                file_path: Path to an STL or OBJ mesh file.
-                candidates: Number of candidate orientations to evaluate
-                    (default 24).
-                nozzle_diameter: Printer nozzle diameter in mm (default 0.4).
-                apply: If True, apply the best orientation and write the
-                    reoriented STL to disk.
-                output_path: Output path for the reoriented STL.  Only used
-                    when ``apply`` is True.  Defaults to
-                    ``<input>_oriented.stl``.
+                file_path: An STL or OBJ mesh.
+                candidates: How many ways up to try.
+                nozzle_diameter: Nozzle size in mm for the verdict.  Left out,
+                    the printer's own.
+                apply: Write the turned mesh.
+                output_path: Where to write it; a file already there is
+                    replaced.  Defaults to ``<input>_oriented.stl``.
+                material: Plastic for the verdict.  Left out, none is assumed.
+                printer_id: Printer for the verdict.
             """
             import kiln.server as _srv
             if err := _srv._check_auth("generate"):
@@ -307,13 +337,10 @@ class _PrintabilityToolsPlugin:
                 ranking_fields,
                 worth_turning,
             )
+            from kiln.generation.validation import analyze_mesh
 
             try:
-                result = find_optimal_orientation(
-                    file_path,
-                    candidates=candidates,
-                    nozzle_diameter=nozzle_diameter,
-                )
+                result = find_optimal_orientation(file_path, candidates=candidates)
 
                 # What turning it changes, in its own units; the bed-contact
                 # scores stay in ``result`` for comparing versions.
@@ -341,7 +368,7 @@ class _PrintabilityToolsPlugin:
                         result.best.rotation_z,
                         output_path=output_path,
                     )
-                    resp["oriented_file"] = oriented_path
+                    resp["oriented_file"] = resp["output_path"] = oriented_path
                     resp.update(watched.follow(
                         oriented_path,
                         turn=_build_rotation_matrix(
@@ -349,6 +376,19 @@ class _PrintabilityToolsPlugin:
                         ),
                     ))
                     resp["message"] += f"  Reoriented file: {oriented_path}"
+                    resp.update(_as_turned(
+                        analyze_mesh(oriented_path),
+                        analyze_printability(
+                            oriented_path, nozzle_diameter, material=material, printer_id=printer_id,
+                        ),
+                        material,
+                    ))
+                    try:
+                        from kiln_pro.plugins.git_render_tools import attach_inspect_bundle
+
+                        return attach_inspect_bundle(resp, level="quick", source_path=oriented_path)
+                    except ImportError:
+                        return resp
 
                 return resp
             except ValueError as exc:
@@ -362,6 +402,42 @@ class _PrintabilityToolsPlugin:
                     f"Kiln couldn't find the best way to lay the model on the bed: {_plain_words.said(exc)}.",
                     code="INTERNAL_ERROR",
                 )
+
+        @mcp.tool(annotations=destructive("Optimize print orientation"))
+        def optimize_print_orientation(
+            file_path: str,
+            output_path: str = "",
+            material: str = "",
+            printer_id: str = "",
+        ) -> dict:
+            """Deprecated: call ``auto_orient_model(apply=True)``, which takes these values.
+
+            Args:
+                file_path: Path to the mesh file.
+                output_path: Output path.  Defaults to overwriting the input
+                    when it is an STL.
+                material: Plastic the verdict is judged for.
+                printer_id: Printer the verdict is judged for.
+            """
+            import kiln.server as _srv
+
+            if err := _srv._check_auth("generate"):
+                return err
+            from kiln.tool_results import unwrap_tool_result
+
+            in_place = file_path if file_path.lower().endswith(".stl") else None
+            answered = auto_orient_model(
+                file_path, apply=True, output_path=output_path or in_place, material=material, printer_id=printer_id,
+            )
+            reply = unwrap_tool_result(answered)
+            if reply.get("oriented_file"):
+                best = reply["result"]["best"]
+                reply.update(
+                    path=reply["oriented_file"],
+                    rotation_x_deg=round(best["rotation_x"], 1),
+                    rotation_y_deg=round(best["rotation_y"], 1),
+                )
+            return answered
 
         @mcp.tool(annotations=read_only("Estimate supports"))
         def estimate_supports(

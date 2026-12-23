@@ -948,8 +948,10 @@ RESTART_MARKER_ENV = "KILN_RESTARTED_AT"
 #: ``{"params": <initialize params, wire form>, "protocol_version": ...}``.
 RESTART_HANDSHAKE_ENV = "KILN_RESTART_HANDSHAKE"
 
-#: The SDK's own words for the refusal, on both majors.
-_SDK_UNINITIALIZED_TEXT = "Invalid request parameters"
+#: The SDK's own words for the refusal: up to 2.3, and from 2.4.
+_SDK_UNINITIALIZED_TEXTS = frozenset({
+    "Invalid request parameters", "Received request before initialization was complete",
+})
 
 _GUARDED = "_kiln_guards_uninitialized_requests"
 
@@ -1183,7 +1185,7 @@ def _guard_v2(mcp: Any) -> bool:
                 if (
                     error is None
                     or error.code != INVALID_PARAMS
-                    or error.message != _SDK_UNINITIALIZED_TEXT
+                    or error.message not in _SDK_UNINITIALIZED_TEXTS
                     or getattr(connection, "initialize_accepted", True)
                 ):
                     raise

@@ -442,14 +442,14 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
     from kiln.outbound_guard import VERSION_FIELDS, scrub
 
     payload: list[dict[str, Any]] = []
-    states: list[tuple[int, str]] = []
+    states: list[tuple[int, str, str]] = []
     for row in sendable:
         sync_id = db.claim_account_sync_id(row["id"])
         if not _SYNC_ID.match(sync_id):
             continue
         state = db.account_push_state(row)
         payload.append(note_change(account_row(row, sync_id), row.get("account_pushed_state"), state))
-        states.append((row["id"], state))
+        states.append((row["id"], state, row.get("failure_mode") or ""))
     from kiln import after_print_question
 
     # The body also says this computer can show the question a print that
@@ -461,8 +461,8 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
         return {"sent": 0, "why": "not_taken", "code": answer.get("code"), "owed": len(payload)}
     # Taken, held (a surer answer is already there) and refused (a row the
     # account cannot keep) all mean "the account has seen this state".
-    for row_id, state in states:
-        db.mark_pushed_to_account(row_id, state)
+    for row_id, state, failure_mode in states:
+        db.mark_pushed_to_account(row_id, state, failure_mode)
     after_print_question.keep(answer, db=db)
     return {
         "sent": len(payload),

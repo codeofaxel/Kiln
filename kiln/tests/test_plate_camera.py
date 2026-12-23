@@ -28,6 +28,7 @@ design is that the looking is done by eyes and the record says whose.
 from __future__ import annotations
 
 import base64
+import json
 import struct
 import zlib
 from types import SimpleNamespace
@@ -474,7 +475,7 @@ class TestThePictureReachesTheModel:
         assert len(images) == 1, "the model is handed the picture itself"
         assert images[0]["mimeType"] == "image/png"
         assert base64.b64decode(images[0]["data"]) == _png()
-        assert "snapshot_path" in text and '"success": true' in text
+        assert "snapshot_path" in text and json.loads(text)["success"] is True
         assert images[0]["data"] not in text and "image_b64" not in text
         assert len(text) < 5_000, "the record travels as text; the picture never does"
         assert structured is None, "no structured copy for a host to read back as text"
@@ -495,6 +496,6 @@ class TestThePictureReachesTheModel:
         mcp = server(machine)
         self._call(mcp)
         images, text, _ = self._call(mcp, seen="clear")
-        assert images == [] and '"status": "clear"' in text
+        assert images == [] and '"status":"clear"' in text.replace(" ", "")
         images, text, _ = self._call(server(_machine(name="dark", camera=None)))
         assert images == [] and "PLATE_LOOK_UNAVAILABLE" in text

@@ -334,10 +334,11 @@ def rename_printer(
         stopped_as = _stop_on_this_machine(registry, saved_adapter)
         if stopped_as:
             _let_go(saved_adapter, opened_here)
+            clear = kiln_command('emergency-clear --ack-note "what you checked" --printer', stopped_as)
             raise RenameRefused(
                 "EMERGENCY_STOPPED",
                 f"The printer you are renaming is under an emergency stop, filed as {stopped_as!r}. Clear that "
-                f"stop first ({kiln_command('emergency-clear --printer', stopped_as)}), then rename.",
+                f"stop first ({clear}), then rename.",
             )
         if _emergency_stopped(old):
             stop_left = (
@@ -350,9 +351,10 @@ def rename_printer(
         # name that changed under a running process would leave its latch
         # on the old name and the new name open.  Clearing first is the
         # person's act, and the one that keeps the stop a stop.
+        clear = kiln_command('emergency-clear --ack-note "what you checked" --printer', old)
         raise RenameRefused(
             "EMERGENCY_STOPPED",
-            f"{old!r} is under an emergency stop. Clear the stop first ({kiln_command('emergency-clear')}), then rename.",
+            f"{old!r} is under an emergency stop. Clear the stop first ({clear}), then rename.",
         )
 
     if shares_the_word:

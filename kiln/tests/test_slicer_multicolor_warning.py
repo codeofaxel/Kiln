@@ -191,17 +191,18 @@ class TestDetect3mfMulticolor:
 
     def test_sub_triangle_painting_counts_filaments_not_strings(self, tmp_path):
         """Distinct paint encodings are counted by the filaments their leaves
-        reference, not by string.  Here three distinct strings — state 1 painted
-        whole ("4"), and two split shapes whose leaves are states 1 and 0 ("041" /
-        "045") — reference two filaments: paint state 1 and the base filament.
+        reference, not by string.  Here three distinct strings — state 2 painted
+        whole ("8"), and two split shapes whose leaves are states 2 and 0 ("081" /
+        "085") — reference two filaments: paint state 2 and the base filament,
+        which is filament 1 when the file names none.
         """
         path = tmp_path / "split_paint.3mf"
         model = (
             '<?xml version="1.0"?><model><resources><object id="1">'
             '<mesh><triangles>'
-            '<triangle v1="0" v2="1" v3="2" paint_color="4"/>'
-            '<triangle v1="0" v2="2" v3="3" paint_color="041"/>'
-            '<triangle v1="1" v2="2" v3="3" paint_color="045"/>'
+            '<triangle v1="0" v2="1" v3="2" paint_color="8"/>'
+            '<triangle v1="0" v2="2" v3="3" paint_color="081"/>'
+            '<triangle v1="1" v2="2" v3="3" paint_color="085"/>'
             "</triangles></mesh></object></resources></model>"
         )
         with zipfile.ZipFile(path, "w") as zf:

@@ -108,7 +108,7 @@ class TestAddPart:
         assert len(asm.parts) == 1
         assert asm.parts[0].part_id == "p1"
         assert asm.parts[0].file_path == box_stl
-        assert asm.parts[0].material == "PLA"
+        assert asm.parts[0].material == "", "nobody named one"
         assert asm.parts[0].role == "structural"
 
     def test_add_duplicate_part_raises(self, box_stl):

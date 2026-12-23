@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -18,6 +19,9 @@ from kiln import outside_service_menu as menu
 from kiln.generation.registry import _ENV_PROVIDER_MAP
 
 _SERVICE_WORDS = re.compile(r"\bmeshy\b|\btripo3d\b|text-to-3d", re.IGNORECASE)
+
+#: The connected app a request comes from: the door reads which protocol it speaks.
+_AN_APP = SimpleNamespace(protocol_version="2025-06-18")
 
 
 @pytest.fixture
@@ -40,7 +44,7 @@ def _listed() -> dict[str, str]:
 
     async def ask():
         if MCP_SDK_MAJOR >= 2:
-            return await server.get_request_handler("tools/list").handler(None, None)
+            return await server.get_request_handler("tools/list").handler(_AN_APP, None)
         from mcp.types import ListToolsRequest
 
         answer = await server.request_handlers[ListToolsRequest](
@@ -91,9 +95,8 @@ def _fn(name: str):
 
 
 def test_a_call_by_name_still_answers_with_the_keyless_handoff(no_key):
-    from kiln.front_door import AGENT_AUTHORS_KEY
-
     import kiln.server as srv
+    from kiln.front_door import AGENT_AUTHORS_KEY
 
     srv._generation_providers.pop("meshy", None)
     with patch("kiln.server._MESHY_API_KEY", ""), patch(

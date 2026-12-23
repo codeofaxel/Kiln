@@ -1083,7 +1083,7 @@ class AdaptiveSlicer:
             variable_layer_height_data=vlh_data,
             notes=[
                 f"Adaptive plan with {plan.total_layers} layers",
-                f"Material: {plan.material}, Mode: {plan.mode.value}",
+                f"Material: {plan.material or 'not named'}, Mode: {plan.mode.value}",
                 "Import via PrusaSlicer variable layer height editor",
             ],
         )
@@ -1109,7 +1109,7 @@ class AdaptiveSlicer:
             variable_layer_height_data=vlh_data,
             notes=[
                 f"Adaptive plan with {plan.total_layers} layers",
-                f"Material: {plan.material}, Mode: {plan.mode.value}",
+                f"Material: {plan.material or 'not named'}, Mode: {plan.mode.value}",
                 "Apply via OrcaSlicer adaptive layer height settings",
             ],
         )
@@ -1144,7 +1144,7 @@ class AdaptiveSlicer:
             config_data=config,
             notes=[
                 f"Adaptive plan with {plan.total_layers} layers",
-                f"Material: {plan.material}, Mode: {plan.mode.value}",
+                f"Material: {plan.material or 'not named'}, Mode: {plan.mode.value}",
                 "Configure Cura adaptive layers plugin with these values",
             ],
         )
@@ -1170,7 +1170,7 @@ class AdaptiveSlicer:
             variable_layer_height_data=pairs,
             notes=[
                 f"Generic adaptive plan: {plan.total_layers} layers",
-                f"Material: {plan.material}, Mode: {plan.mode.value}",
+                f"Material: {plan.material or 'not named'}, Mode: {plan.mode.value}",
             ],
         )
 

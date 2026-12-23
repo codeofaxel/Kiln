@@ -31,6 +31,8 @@ SENDERS = {
 NOT_SENDERS = {
     "_pro_printer_checkin_bridge.ask_soon":
         "a question for one printer, asked again at its next ending; it carries no result",
+    "auto_record_hook._name_failure_soon":
+        "a read, with a thread of its own for each print that stopped, so none waits behind another",
     "print_keeping._refresh_soon": "a read, with a thread of its own each time",
     "print_links.link_soon": "a thread of its own each time, which waits for the one before it",
 }

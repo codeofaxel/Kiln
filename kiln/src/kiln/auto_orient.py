@@ -287,21 +287,17 @@ def _translate_to_bed(
 
 def _score_orientation(
     triangles: list[tuple[tuple[float, ...], ...]],
-    *,
-    nozzle_diameter: float = 0.4,
 ) -> tuple[float, float, float, float, float]:
     """Score a set of triangles in their current orientation (the floor).
 
     Returns ``(score, support_volume, bed_contact, print_height,
     overhang_pct)``; see :func:`_measure_orientation`.
     """
-    return _measure_orientation(triangles, nozzle_diameter=nozzle_diameter)[0]
+    return _measure_orientation(triangles)[0]
 
 
 def _measure_orientation(
     triangles: list[tuple[tuple[float, ...], ...]],
-    *,
-    nozzle_diameter: float = 0.4,
 ) -> tuple[tuple[float, float, float, float, float], dict[str, float]]:
     """Measure a set of triangles in their current orientation.
 
@@ -431,7 +427,6 @@ def find_optimal_orientation(
     file_path: str,
     *,
     candidates: int = 24,
-    nozzle_diameter: float = 0.4,
 ) -> OrientationResult:
     """Find the optimal print orientation for a mesh.
 
@@ -441,7 +436,6 @@ def find_optimal_orientation(
 
     :param file_path: Path to an STL or OBJ file.
     :param candidates: Number of candidate orientations to evaluate.
-    :param nozzle_diameter: Printer nozzle diameter in mm.
     :returns: An :class:`OrientationResult`.
     :raises ValueError: If the file cannot be parsed.
     """
@@ -465,13 +459,13 @@ def find_optimal_orientation(
 
     # Measure the original pose and every candidate; the ranking is asked for
     # once, for all of them, below.
-    orig, orig_facts = _measure_orientation(triangles, nozzle_diameter=nozzle_diameter)
+    orig, orig_facts = _measure_orientation(triangles)
     measured: list[tuple[tuple[float, float, float], tuple[float, float, float, float, float]]] = []
     facts = [orig_facts]
     for rx, ry, rz in candidate_rotations:
         matrix = _build_rotation_matrix(rx, ry, rz)
         rotated = _rotate_triangles(triangles, matrix)
-        pose, pose_facts = _measure_orientation(rotated, nozzle_diameter=nozzle_diameter)
+        pose, pose_facts = _measure_orientation(rotated)
         measured.append(((rx, ry, rz), pose))
         facts.append(pose_facts)
 

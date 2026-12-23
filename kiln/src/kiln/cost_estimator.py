@@ -124,6 +124,12 @@ BUILTIN_MATERIALS: dict[str, MaterialProfile] = {
 #: priced as.  Every estimate that falls back to it says so.
 DEFAULT_MATERIAL = "PLA"
 
+#: What a kilowatt hour costs a US home on average, and what a desktop printer
+#: draws while it prints, when nobody says otherwise.  Every cost Kiln works
+#: out reads these two, so two answers about one print agree.
+USD_PER_KWH = 0.18
+PRINTER_WATTS = 120.0
+
 
 def resolve_material(
     name: str | None,
@@ -201,8 +207,8 @@ class CostEstimate:
     filament_cost_usd: float
     estimated_time_seconds: int | None = None
     electricity_cost_usd: float = 0.0
-    electricity_rate_kwh: float = 0.12
-    printer_wattage: float = 200.0
+    electricity_rate_kwh: float = USD_PER_KWH
+    printer_wattage: float = PRINTER_WATTS
     total_cost_usd: float = 0.0
     warnings: list[str] = field(default_factory=list)
     support_weight_grams: float = 0.0
@@ -578,8 +584,8 @@ class CostEstimator:
         self,
         file_path: str,
         material: str | None = None,
-        electricity_rate: float = 0.12,
-        printer_wattage: float = 200.0,
+        electricity_rate: float = USD_PER_KWH,
+        printer_wattage: float = PRINTER_WATTS,
         *,
         plate_number: int | None = None,
     ) -> CostEstimate:
@@ -698,8 +704,8 @@ class CostEstimator:
         lines: list[str],
         file_name: str = "<unknown>",
         material: str | None = None,
-        electricity_rate: float = 0.12,
-        printer_wattage: float = 200.0,
+        electricity_rate: float = USD_PER_KWH,
+        printer_wattage: float = PRINTER_WATTS,
     ) -> CostEstimate:
         """Estimate cost from a list of G-code lines.
 
@@ -790,8 +796,8 @@ class CostEstimator:
         include_supports: bool = False,
         support_density: float = 15.0,
         adhesion_type: str = "none",
-        electricity_rate: float = 0.12,
-        printer_wattage: float = 200.0,
+        electricity_rate: float = USD_PER_KWH,
+        printer_wattage: float = PRINTER_WATTS,
         analysis: Any | None = None,
     ) -> CostEstimate:
         """Estimate print cost directly from a 3D mesh file (STL/OBJ/GLB).
@@ -979,8 +985,8 @@ class CostEstimator:
         self,
         file_path: str,
         material: str | None = None,
-        electricity_rate: float = 0.12,
-        printer_wattage: float = 200.0,
+        electricity_rate: float = USD_PER_KWH,
+        printer_wattage: float = PRINTER_WATTS,
         plate_number: int | None = None,
     ) -> CostEstimate | None:
         """Extract cost data from 3MF slicer metadata (slice_info.config),
@@ -1068,8 +1074,8 @@ class CostEstimator:
         material: str = DEFAULT_MATERIAL,
         *,
         estimated_time_seconds: int | None = None,
-        electricity_rate: float = 0.12,
-        printer_wattage: float = 200.0,
+        electricity_rate: float = USD_PER_KWH,
+        printer_wattage: float = PRINTER_WATTS,
         file_name: str = "<length>",
     ) -> CostEstimate:
         """Price a filament length the caller already knows -- one part's

@@ -34,6 +34,7 @@ from kiln import plain_words as _plain_words
 from kiln import run_program
 from kiln._pro_order_bridge import ServedRefusal as _ServedOrderRefusal
 from kiln.auto_record_hook import note_cancel_requested
+from kiln.cost_estimator import PRINTER_WATTS, USD_PER_KWH
 from kiln.print_start_verdict import resolve_print_start
 from kiln.printer_backends import (
     DEFAULT_SERIAL_BAUDRATE,
@@ -639,7 +640,10 @@ def _emergency_block_message(printer_name: str, status: dict[str, Any]) -> str:
     message = f"Emergency latch is active for printer '{printer_name}'."
     if blockers:
         message += " Critical interlocks pending: " + ", ".join(str(x) for x in blockers) + "."
-    message += " Resolve hazards, acknowledge, then clear with `kiln emergency-clear`."
+    from kiln.cli_command import kiln_command
+
+    clear = kiln_command('emergency-clear --ack-note "what you checked" --printer', printer_name)
+    message += f" Resolve hazards, then clear it with `{clear}`."
     return message
 
 
@@ -1491,7 +1495,7 @@ def _build_ingest_watch_command(config: dict[str, Any]) -> list[str]:
     printer = str(config.get("printer", "") or "").strip()
     if printer:
         cmd.extend(["--printer", printer])
-    material = str(config.get("material", "PLA") or "PLA").strip().upper()
+    material = str(config.get("material") or "").strip().upper()
     if material:
         cmd.extend(["--material", material])
     return cmd
@@ -3423,10 +3427,12 @@ def report(
                     f"- Speed: {speed_str}",
                     f"- Errors: {error_str}",
                 ])
+                from kiln.notices_said import still_to_say
                 from kiln.printers.base import describe_notices
 
                 still_shown = sd.get("cancel_note") if state_str != "idle" else None
-                if notices_said := " ".join(filter(None, [describe_notices(sd.get("notices")), still_shown])):
+                notices = describe_notices(still_to_say(adapter, jd, sd.get("notices")))
+                if notices_said := " ".join(filter(None, [notices, still_shown])):
                     lines.append(f"- Printer notices: {notices_said}")
 
                 lines.extend([
@@ -5790,10 +5796,14 @@ def slice(
     swap_spools: bool,
     json_mode: bool,
 ) -> None:
-    """Slice a 3D model (STL/3MF/STEP) to G-code.
+    """Slice a 3D model (STL/3MF/STEP/OBJ/GLB) to G-code.
 
     Uses PrusaSlicer or OrcaSlicer CLI.  The slicer binary is auto-detected
     on PATH or can be specified with --slicer.
+
+    \b
+    A GLB or glTF with several material colors prints in them, one filament
+    for each.
 
     \b
     With --copies N, arranges N copies on one build plate using
@@ -5824,16 +5834,17 @@ def slice(
         raise click.UsageError(
             "--plate does not combine with --print-after: slice the plate, then print the file that slice names"
         )
-    # A file that carries material colors is sliced as one shape: say so,
-    # beside the output rather than in it.
-    from kiln.colored_model import colors_sentence
+    # An OBJ that carries material colors is sliced as one shape: say so,
+    # beside the output rather than in it.  A glTF is sliced in its colors,
+    # and the slice's own message says so.
+    from kiln.colored_model import GLTF_TYPES, colors_sentence
 
-    if seen_colors := colors_sentence(input_file):
+    if os.path.splitext(input_file)[1].lower() not in GLTF_TYPES and (seen_colors := colors_sentence(input_file)):
         click.echo(seen_colors, err=True)
     # A project of several plates is sliced one plate at a time: the plate
     # named is taken out as a file of its own before anything reads the
     # model, so the plan, the checks and the slicer all meet that plate.
-    from kiln.slicer import ProjectPlateError, say_project_plate, take_project_plate
+    from kiln.slicer import ProjectPlateError, say_copies_are_one_mesh, say_project_plate, take_project_plate
 
     try:
         taken_plate = take_project_plate(input_file, plate_number, None)
@@ -5981,6 +5992,8 @@ def slice(
             )
 
         say_project_plate(result, taken_plate)
+        if copy_strategy == "stl_mesh_duplication":
+            say_copies_are_one_mesh(result, input_file)
 
         if not print_after:
             if json_mode:
@@ -8237,10 +8250,9 @@ def ingest() -> None:
 @click.option(
     "--material",
     "-m",
-    default="PLA",
-    show_default=True,
+    default=None,
     type=click.Choice(_MATERIAL_CHOICES, case_sensitive=False),
-    help="Target material used for auto-routing.",
+    help="The plastic to pick a printer for. Left out, Kiln assumes PLA and says so.",
 )
 @click.option(
     "--state-file",
@@ -8262,7 +8274,7 @@ def ingest_watch_cmd(
     once: bool,
     auto_queue: bool,
     printer: str | None,
-    material: str,
+    material: str | None,
     state_file: str | None,
     min_stable_seconds: float,
     json_mode: bool,
@@ -8289,7 +8301,11 @@ def ingest_watch_cmd(
         )
         sys.exit(1)
 
-    material_type = _normalize_material_type(material) or "PLA"
+    from kiln.named_plastic import KILN_ASSUMED, or_assumed, say_when_assumed
+
+    material_type = or_assumed(_normalize_material_type(material))
+    if auto_queue and not material and not json_mode:
+        click.echo(KILN_ASSUMED)
     state_path: Path | None = None
     if state_file:
         state_path = Path(state_file).expanduser().resolve()
@@ -8592,6 +8608,8 @@ def ingest_watch_cmd(
             "errors": errors,
             "pending": {name: [str(p) for p in items] for name, items in pending.items()},
         }
+        if auto_queue:
+            say_when_assumed(material, payload)
         click.echo(format_response("success", data=payload, json_mode=True))
 
 
@@ -8622,10 +8640,9 @@ def ingest_service_group() -> None:
 @click.option(
     "--material",
     "-m",
-    default="PLA",
-    show_default=True,
+    default=None,
     type=click.Choice(_MATERIAL_CHOICES, case_sensitive=False),
-    help="Target material used for auto-routing.",
+    help="The plastic to pick a printer for. Left out, Kiln assumes PLA and says so.",
 )
 @click.option(
     "--min-stable-seconds",
@@ -8653,7 +8670,7 @@ def ingest_service_install_cmd(
     interval: float,
     auto_queue: bool,
     printer: str | None,
-    material: str,
+    material: str | None,
     min_stable_seconds: float,
     state_file: str | None,
     config_path: str | None,
@@ -8712,7 +8729,7 @@ def ingest_service_install_cmd(
     state_path = Path(state_file).expanduser().resolve() if state_file else (cfg_dir / "watch_state.json").resolve()
     pid_path = (cfg_dir / "service.pid").resolve()
     log_path = (cfg_dir / "service.log").resolve()
-    material_type = _normalize_material_type(material) or "PLA"
+    material_type = _normalize_material_type(material) or ""
 
     payload: dict[str, Any] = {
         "watch_dir": str(watch_path),
@@ -8823,7 +8840,7 @@ def ingest_service_start_cmd(config_path: str | None, json_mode: bool) -> None:
 
     auto_queue = _coerce_bool(cfg.get("auto_queue", False))
     printer = str(cfg.get("printer", "")).strip()
-    material = _normalize_material_type(str(cfg.get("material", "PLA"))) or "PLA"
+    material = _normalize_material_type(str(cfg.get("material") or "")) or ""
     pid_path, log_path, state_path = _resolve_service_sidecar_paths(cfg_path, cfg)
 
     existing_pid = _read_pid_file(pid_path)
@@ -8912,11 +8929,17 @@ def ingest_service_start_cmd(config_path: str | None, json_mode: bool) -> None:
         "mode": "auto_queue" if auto_queue else "detect_only",
         "command": cmd,
     }
+    from kiln.named_plastic import KILN_ASSUMED, say_when_assumed
+
+    if auto_queue:
+        say_when_assumed(material, payload)
     if json_mode:
         click.echo(format_response("success", data=payload, json_mode=True))
         return
 
     click.echo(f"Ingest service started (pid={proc.pid}).")
+    if auto_queue and not material:
+        click.echo(f"  {KILN_ASSUMED}")
     click.echo(f"  Config: {cfg_path}")
     click.echo(f"  Logs:   {log_path}")
     click.echo(f"  State:  {state_path}")
@@ -9130,8 +9153,8 @@ def ingest_service_status_cmd(config_path: str | None, tail_lines: int, json_mod
     default=None,
     help="Filament material. Default: what the file was sliced for, else PLA.",
 )
-@click.option("--electricity-rate", default=0.12, type=float, help="USD per kWh.")
-@click.option("--printer-wattage", default=200.0, type=float, help="Printer watts.")
+@click.option("--electricity-rate", default=USD_PER_KWH, type=float, help="USD per kWh.")
+@click.option("--printer-wattage", default=PRINTER_WATTS, type=float, help="Printer watts.")
 @click.option(
     "--plate", "plate_number", default=None, type=click.IntRange(min=1),
     help="For a sliced 3MF of several plates, the plate to price. Default: every plate together.",
@@ -9220,8 +9243,8 @@ def cost(
 @click.option("--nozzle", type=float, default=0.4, help="Nozzle diameter in mm.")
 @click.option("--walls", type=int, default=3, help="Number of perimeter shells.")
 @click.option("--printer", "printer_id", default="", help='Printer model ID (e.g. "bambu_a1").')
-@click.option("--electricity-rate", type=float, default=0.12, help="USD per kWh.")
-@click.option("--printer-wattage", type=float, default=200.0, help="Printer power in watts.")
+@click.option("--electricity-rate", type=float, default=USD_PER_KWH, help="USD per kWh.")
+@click.option("--printer-wattage", type=float, default=PRINTER_WATTS, help="Printer power in watts.")
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 @click.pass_context
 def estimate_before_design_cmd(
@@ -9371,8 +9394,8 @@ def estimate_before_design_cmd(
 )
 @click.option("--fulfillment-material", default=None, help="Material ID for fulfillment quote.")
 @click.option("--quantity", "-q", default=1, type=int, help="Quantity for fulfillment.")
-@click.option("--electricity-rate", default=0.12, type=float, help="USD per kWh.")
-@click.option("--printer-wattage", default=200.0, type=float, help="Printer watts.")
+@click.option("--electricity-rate", default=USD_PER_KWH, type=float, help="USD per kWh.")
+@click.option("--printer-wattage", default=PRINTER_WATTS, type=float, help="Printer watts.")
 @click.option("--country", default="US", help="Shipping country code.")
 @click.option(
     "--provider",

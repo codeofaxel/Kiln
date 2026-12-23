@@ -74,7 +74,7 @@ NOT_HELD = "not known, because Kiln has no copy of this print's file and the pri
 
 
 #: What a cost line with electricity says about it.
-ELECTRICITY = " (electricity estimated for a 120 W printer at $0.12 per kWh)"
+ELECTRICITY = " (electricity at the US average, about $0.18 per kWh; yours may differ)"
 
 
 class _Clock:
@@ -223,7 +223,7 @@ class TestAPrintFromItsFirstLayerToAfterItsEnd:
         *running, ended = _run(printer, clock, FIVE_COLORS)
         whole = "~$0.62 material + ~$0.02 electricity = ~$0.64 for the whole print" + ELECTRICITY
         assert [r.get("Cost") for r in running] == [whole] * len(running)
-        assert ended["Cost"] == "~$0.62 material + ~$0.02 electricity = ~$0.64 total" + ELECTRICITY
+        assert ended["Cost"] == "~$0.62 material + ~$0.03 electricity = ~$0.65 total" + ELECTRICITY
 
     def test_the_time_goes_on_through_a_pause_and_the_end_says_how_long_it_took(self, printer, clock, tmp_path) -> None:
         _started(printer, tmp_path)
@@ -247,11 +247,11 @@ class TestAPrintFromItsFirstLayerToAfterItsEnd:
         *running, ended = _run(printer, clock, ONE_COLOR, layers=20, name="tag.gcode")
         assert {r.get("Material") for r in running} == {"3.4 g for the whole print (PLA, estimated)"}
         assert {r.get("Cost") for r in running} == {
-            "~$0.09 material + under $0.01 electricity = ~$0.09 for the whole print" + ELECTRICITY,
+            "~$0.09 material + ~$0.01 electricity = ~$0.10 for the whole print" + ELECTRICITY,
         }
         assert ended == {
             "Material used": "3.4 g (PLA, estimated)",
-            "Cost": "~$0.09 material + under $0.01 electricity = ~$0.09 total" + ELECTRICITY,
+            "Cost": "~$0.09 material + ~$0.01 electricity = ~$0.10 total" + ELECTRICITY,
             "Time elapsed": "it took ~13 min | Remaining: none",
         }
 
@@ -266,7 +266,7 @@ class TestAPrintFromItsFirstLayerToAfterItsEnd:
         assert _report() == {
             "Time elapsed": "~6 min | Remaining: ~8 min",
             "Material": "3.4 g for the whole print (PLA, estimated)",
-            "Cost": "~$0.09 material + under $0.01 electricity = ~$0.09 for the whole print" + ELECTRICITY,
+            "Cost": "~$0.09 material + ~$0.01 electricity = ~$0.10 for the whole print" + ELECTRICITY,
         }
 
     def test_another_printers_print_is_not_this_ones(self, printer, clock, tmp_path) -> None:
@@ -288,7 +288,7 @@ class TestAPrintFromItsFirstLayerToAfterItsEnd:
         assert _report() == {
             "Time elapsed": "it took ~1h 12min | Remaining: none",
             "Material used": f"24.8 g (PLA, estimated, purge included): {SIGN_GRAMS}",
-            "Cost": "~$0.62 material + ~$0.02 electricity = ~$0.64 total" + ELECTRICITY,
+            "Cost": "~$0.62 material + ~$0.03 electricity = ~$0.65 total" + ELECTRICITY,
         }
 
     def test_another_kiln_process_says_the_same(self, printer, clock, tmp_path) -> None:
@@ -352,7 +352,7 @@ class TestAPrintThatDidNotUseItsFilesGrams:
         printer.says("FAILED", 52, 23, 9)
         assert _report() == {
             "Material used": "about 8.8 g, an estimate: it stopped on layer 9 of 24 (the whole print takes 24.8 g)",
-            "Cost": "~$0.22 material + ~$0.01 electricity = ~$0.23 for what it printed, an estimate" + ELECTRICITY,
+            "Cost": "~$0.22 material + ~$0.02 electricity = ~$0.24 for what it printed, an estimate" + ELECTRICITY,
             "Time elapsed": "it stopped after ~45 min | Remaining: none",
         }
 
@@ -516,7 +516,7 @@ RUNNING_SIGN = [
 FINISHED_SIGN = [
     "Time elapsed: it took ~1h 12min | Remaining: none",
     f"Material used: 24.8 g (PLA, estimated, purge included): {SIGN_GRAMS}",
-    "Cost: ~$0.62 material + ~$0.02 electricity = ~$0.64 total" + ELECTRICITY,
+    "Cost: ~$0.62 material + ~$0.03 electricity = ~$0.65 total" + ELECTRICITY,
 ]
 
 

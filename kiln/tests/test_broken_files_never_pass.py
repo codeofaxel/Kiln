@@ -548,11 +548,13 @@ CALLERS = {
     "cli/main.py::generate_download": "reads: reports the downloaded mesh; prints nothing",
     "cli/main.py::generate_and_print_cmd": "reads: the triangle count it echoes; the verdict is _cli_print_gate's",
     "design_validator.py::validate_design": "reads: a design review report; prints nothing",
-    "generation/validation.py::optimize_orientation": "reads: scores candidate orientations; prints nothing",
     "mesh_edit_check.py::measure_mesh": "reads: walls and holes, to judge a mesh edit; prints nothing",
     "original_design.py::audit_original_design": "reads: an originality audit; prints nothing",
     "original_design.py::generate_original_design": "reads: checks a generated design; prints nothing",
     "plugins/design_tools.py::register.analyze_warping_risk": "reads: a warping report",
+    "plugins/printability_tools.py::register.auto_orient_model": (
+        "reads: analyze_printability's own reply, on the part it has just turned; prints nothing"
+    ),
     "plugins/printability_tools.py::register.recommend_adhesion_settings": "reads: an adhesion recommendation",
     "plugins/printability_tools.py::register.diagnose_print_failure_live": "reads: failure signals for a diagnosis",
     "plugins/material_tools.py::register.check_print_health": "reads: adhesion risk for a print already running",
@@ -562,7 +564,7 @@ CALLERS = {
         "download_model); prints nothing"
     ),
     "print_service.py::_printability_verdict": "reads: the quote's verdict, None when the file cannot be read",
-    "server.py::generate_from_template": "reads: reports the generated mesh; prints nothing",
+    "server.py::_say_file_check_and_size": "reads: reports a template part Kiln made; prints nothing",
 }
 
 

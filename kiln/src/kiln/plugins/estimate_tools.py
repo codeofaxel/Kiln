@@ -20,6 +20,8 @@ import os
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln.cost_estimator import PRINTER_WATTS, USD_PER_KWH
+from kiln.named_plastic import or_assumed, say_when_assumed
 from kiln.tool_annotations import read_only
 
 _logger = logging.getLogger(__name__)
@@ -159,7 +161,7 @@ class _EstimateToolsPlugin:
             input_path: str,
             printer_id: str | None = None,
             profile: str | None = None,
-            material: str = "PLA",
+            material: str | None = None,
             printer_name: str | None = None,
             placement: str | list[float] | None = None,
             plate_number: int | None = None,
@@ -208,7 +210,7 @@ class _EstimateToolsPlugin:
                     any other file.  A several-plate project with none named
                     is refused with ``code: "PLATE_NOT_CHOSEN"`` and a list of
                     its plates: ask the user which plate, then pass it.
-                input_path: Path to the input file (STL, OBJ, 3MF, STEP, AMF).
+                input_path: Path to the input file (STL, OBJ, 3MF, STEP, AMF, GLB, glTF).
                 printer_id: Optional printer model ID for bundled profile
                     auto-selection (e.g. ``"bambu_a1"``, ``"prusa_mini"``).
                 profile: Path to a slicer profile/config file (.ini or .json).
@@ -218,7 +220,7 @@ class _EstimateToolsPlugin:
                     melt rate and cooling -- so the time is the time THIS
                     material takes (a TPU part is far slower than the same
                     part in PLA), and its density gives the weight.
-                    Default is ``"PLA"``.
+                    Left out, Kiln assumes PLA and says so (``plastic``).
                 printer_name: Registered printer this estimate is FOR.  Omit
                     for the default printer.  An estimate is only as true as
                     the profile behind it, so naming a second machine costs
@@ -234,6 +236,7 @@ class _EstimateToolsPlugin:
                     part there, with the clearance verdict in ``placement``.
             """
             import kiln.server as _srv
+            named_material, material = material, or_assumed(material)
             if err := _srv._check_auth("slicer"):
                 return err
             if err := _srv._refuse_unknown_printer(printer_name, "estimate for"):
@@ -268,7 +271,7 @@ class _EstimateToolsPlugin:
                     input_path, effective_printer_id=effective_printer_id,
                     printer_name=printer_name, placement=placement,
                     profile_path=effective_profile, auto_center=True,
-                    material=material or None, plate_number=plate_number,
+                    material=material, plate_number=plate_number,
                     **owner_asks(
                         soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
                     ),
@@ -295,7 +298,7 @@ class _EstimateToolsPlugin:
                 resolved = getattr(result, "filament", None)
                 mat_upper = (
                     resolved.material if isinstance(resolved, SliceFilament)
-                    else (material.upper() if material else "PLA")
+                    else material.upper()
                 )
                 filament_mm = meta.filament_used_mm if meta else None
                 filament_g: float | None = None
@@ -453,7 +456,7 @@ class _EstimateToolsPlugin:
                     # someone will plan a plate around.
                     response["plate_note"] = sinfo["plate_note"]
                     response["message"] = f"{message} {sinfo['plate_note']}"
-                return response
+                return say_when_assumed(named_material, response)
 
             except ProjectPlateError as exc:
                 return plate_choice_refusal(exc)
@@ -507,8 +510,8 @@ class _EstimateToolsPlugin:
         def estimate_cost(
             file_path: str,
             material: str = "",
-            electricity_rate: float = 0.12,
-            printer_wattage: float = 200.0,
+            electricity_rate: float = USD_PER_KWH,
+            printer_wattage: float = PRINTER_WATTS,
             printer_id: str = "",
             plate_number: int | None = None,
         ) -> dict:
@@ -536,8 +539,8 @@ class _EstimateToolsPlugin:
                     PC, …).  Leave empty to use what the file was sliced
                     for, PLA when it names nothing; a named material prices
                     every filament.
-                electricity_rate: Cost per kWh in USD (default 0.12).
-                printer_wattage: Printer power consumption in watts (default 200).
+                electricity_rate: Cost per kWh in USD (default: the US average).
+                printer_wattage: Printer power consumption in watts (default 120).
                 printer_id: Optional registered printer the print is for;
                     passed on with the file when kiln-pro is asked.
                 plate_number: For a sliced 3MF of several plates, the plate to
@@ -861,8 +864,8 @@ class _EstimateToolsPlugin:
             wall_layers: int = 3,
             printer_id: str = "",
             tool_changer_addon: str = "",
-            electricity_rate: float = 0.12,
-            printer_wattage: float = 200.0,
+            electricity_rate: float = USD_PER_KWH,
+            printer_wattage: float = PRINTER_WATTS,
             filament_map: list[int] | None = None,
         ) -> dict:
             """Estimate print time, cost, and filament usage BEFORE generating a model.
@@ -919,8 +922,8 @@ class _EstimateToolsPlugin:
                 (Klipper printers), ``"chameleon_mk4"`` (universal),
                 ``"elegoo_canvas"`` (Centauri Carbon 2).
                 Use ``list_multi_material_addons`` to see all options.
-            :param electricity_rate: Cost per kWh in USD (default 0.12).
-            :param printer_wattage: Printer power in watts (default 200).
+            :param electricity_rate: Cost per kWh in USD (default: the US average).
+            :param printer_wattage: Printer power in watts (default 120).
             :param filament_map: Only for a printer with more than one nozzle:
                 the nozzle (1 for the first) each material prints from, in
                 material order.  The estimate then times moves between

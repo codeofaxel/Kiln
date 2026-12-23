@@ -80,6 +80,7 @@ from kiln import print_figures as _print_figures
 from kiln import recovery_floor as _recovery_floor
 from kiln import tool_context as _tool_context
 from kiln.cli_command import kiln_command
+from kiln.cost_estimator import PRINTER_WATTS, USD_PER_KWH
 from kiln.mcp_compat import (
     FastMCP,
     an_app_is_calling,
@@ -796,6 +797,29 @@ def _build_instructions() -> str:
     except Exception:  # noqa: BLE001 -- instructions must never fail to build
         parts.append(_FRONT_DOOR_LINE)
 
+    # --- Safety summary ---
+    safety_notes: list[str] = []
+    if _AUTO_PRINT_MARKETPLACE:
+        safety_notes.append("auto-print ON for marketplace downloads")
+    if _AUTO_PRINT_GENERATED:
+        safety_notes.append("auto-print ON for generated models")
+    if not safety_notes:
+        safety_notes.append("auto-print OFF (safe default)")
+    parts.append(
+        "SAFETY: Always run `preflight_check` before printing. "
+        + "; ".join(safety_notes)
+        + ". Use `safety_settings` to review."
+    )
+
+    # --- Consent: who says go ---
+    # Before every paragraph whose length depends on the install, so the rule
+    # stands above the cut some clients make whatever else is said.
+    parts.append(
+        "CONSENT: A print starts only when the person says go. Look at the bed yourself "
+        "first (`look_at_plate`); ask them if it is clear only when the picture cannot "
+        "tell you, and say what you could not see."
+    )
+
     # --- Update nudge (non-blocking; reads the cached PyPI check) ---
     # A new-version notice an agent reads on connect, so it can pass the
     # heads-up to the user.  Wrapped defensively: a nudge must never break
@@ -815,22 +839,6 @@ def _build_instructions() -> str:
     except Exception:  # noqa: BLE001 -- nudge is best-effort, never fatal
         pass
 
-    # --- Account nudge (only when signed out) ---
-    # Surfaced once at connect so the agent knows a free account exists and
-    # why it helps, and can offer it at the natural moment (a save / share)
-    # rather than nagging. Reads the same token file the CLI writes; a signed
-    # in user never sees this line. Best-effort — never break the build.
-    try:
-        from kiln.cli.auth_commands import _read_tokens
-
-        if not _read_tokens().get("access_token"):
-            parts.append(f"ACCOUNT: {AGENT_ACCOUNT_NUDGE}")
-            from kiln.daily_stats import record_account_nudge
-
-            record_account_nudge("offered_connect")
-    except Exception:  # noqa: BLE001 -- nudge is best-effort, never fatal
-        pass
-
     # --- Fresh install: first-time setup guidance ---
     if is_fresh:
         parts.append(
@@ -847,7 +855,7 @@ def _build_instructions() -> str:
             "Keep it casual and brief. Most users just need steps 1-4."
             # No printer at all is a real answer to step 1, so the fact is
             # said here, above the cut some clients make; the tools follow
-            # in ORDERING, after CONSENT, so this stays one short sentence.
+            # in ORDERING, further down, so this stays one short sentence.
             + ("" if _CRAFTCLOUD_API_KEY else f"\nNo printer? {ORDERING_LINE}")
         )
     else:
@@ -876,6 +884,22 @@ def _build_instructions() -> str:
                 "`download_and_upload` to send directly to printer."
             )
 
+    # --- Account nudge (only when signed out) ---
+    # Surfaced once at connect so the agent knows a free account exists and
+    # why it helps, and can offer it at the natural moment (a save / share)
+    # rather than nagging. Reads the same token file the CLI writes; a signed
+    # in user never sees this line. Best-effort — never break the build.
+    try:
+        from kiln.cli.auth_commands import _read_tokens
+
+        if not _read_tokens().get("access_token"):
+            parts.append(f"ACCOUNT: {AGENT_ACCOUNT_NUDGE}")
+            from kiln.daily_stats import record_account_nudge
+
+            record_account_nudge("offered_connect")
+    except Exception:  # noqa: BLE001 -- nudge is best-effort, never fatal
+        pass
+
     # --- 3D model generation ---
     gen_providers: list[str] = []
     if _MESHY_API_KEY:
@@ -901,27 +925,12 @@ def _build_instructions() -> str:
     if _CRAFTCLOUD_API_KEY:
         parts.append("FULFILLMENT: Craftcloud connected. Use `fulfillment_quote` to outsource prints.")
 
-    # --- Safety summary ---
-    safety_notes: list[str] = []
-    if _AUTO_PRINT_MARKETPLACE:
-        safety_notes.append("auto-print ON for marketplace downloads")
-    if _AUTO_PRINT_GENERATED:
-        safety_notes.append("auto-print ON for generated models")
-    if not safety_notes:
-        safety_notes.append("auto-print OFF (safe default)")
-    parts.append(
-        "SAFETY: Always run `preflight_check` before printing. "
-        + "; ".join(safety_notes)
-        + ". Use `safety_settings` to review."
-    )
-
-    # --- Consent: who says go, and for how long ---
+    # --- How a yes is given, and for how long ---
     # Said here, once, so an agent knows the shape before the first refusal
     # teaches it: the person answers, the agent relays and closes, never opens.
+    # The rule itself is CONSENT, near the top.
     parts.append(
-        "CONSENT: A print starts only when the person says go. Look at the bed yourself "
-        "first (`look_at_plate`); ask them if it is clear only when the picture cannot "
-        "tell you, and say what you could not see. This app draws an "
+        "HOW THE YES IS GIVEN: This app draws an "
         "approval dialog before every print (you never answer it), and the print "
         "must have been previewed first. In that dialog the person can also allow "
         "prints on a printer for a while (on the "
@@ -946,23 +955,22 @@ def _build_instructions() -> str:
     )
 
     # --- Ordering from a print service, with no key of its own ---
-    # After CONSENT on purpose: it must never push the consent paragraph past
-    # a client's cut.  A fresh install already said the fact in FIRST-TIME
-    # SETUP, so it reads only the tools here; get_started carries the whole
-    # line for clients that cut before this.
+    # A fresh install already said the fact in FIRST-TIME SETUP, so it reads
+    # only the tools here; get_started carries the whole line for clients that
+    # cut before this.
     if not _CRAFTCLOUD_API_KEY:
         parts.append("ORDERING: " + (ORDERING_STEPS if is_fresh else AGENT_ORDERING_LINE))
 
     # --- Getting to know a printer ---
-    # After CONSENT for the same reason; get_started carries it for clients
+    # Down here because it is not a rule; get_started carries it for clients
     # that cut before this.
     from kiln.bench import AGENT_LEARN_LINE
 
     parts.append("PRINTER KNOWLEDGE: " + AGENT_LEARN_LINE)
 
     # --- A part that already exists ---
-    # The make story's follow-on, after CONSENT for the same reason;
-    # get_started carries it for clients that cut before this.
+    # The make story's follow-on, down here for the same reason; get_started
+    # carries it for clients that cut before this.
     parts.append(_BROUGHT_IN_LINE)
 
     # --- Monitoring & reporting ---
@@ -10382,10 +10390,12 @@ def monitor_print(
                 f"- Errors: {error_str}",
             ]
         )
+        from kiln.notices_said import still_to_say
         from kiln.printers.base import describe_notices
 
         _still_shown = sd.get("cancel_note") if state_str != "idle" else None
-        if _notices_said := " ".join(filter(None, [describe_notices(sd.get("notices")), _still_shown])):
+        _notices = describe_notices(still_to_say(adapter, jd, sd.get("notices")))
+        if _notices_said := " ".join(filter(None, [_notices, _still_shown])):
             lines.append(f"- Printer notices: {_notices_said}")
 
         # --- Material and cost ---
@@ -20954,8 +20964,8 @@ def compare_print_options(
     material: str = "",
     fulfillment_material_id: str | None = None,
     quantity: int = 1,
-    electricity_rate: float = 0.12,
-    printer_wattage: float = 200.0,
+    electricity_rate: float = USD_PER_KWH,
+    printer_wattage: float = PRINTER_WATTS,
     shipping_country: str = "US",
     printer_id: str = "",
 ) -> dict:
@@ -20985,8 +20995,8 @@ def compare_print_options(
             (never the file itself); ``fulfillment.pose`` says so, and its
             ``said`` line is for the person.
         quantity: Number of copies for fulfillment (default 1).
-        electricity_rate: Cost per kWh in USD (default 0.12).
-        printer_wattage: Printer power consumption in watts (default 200).
+        electricity_rate: Cost per kWh in USD (default: the US average).
+        printer_wattage: Printer power consumption in watts (default 120).
         shipping_country: ISO country code for fulfillment shipping.
         printer_id: Optional registered printer the local print is for;
             passed on with the file when kiln-pro is asked.
@@ -21803,12 +21813,69 @@ def _fastener_advice_free(names: list[str]) -> dict[str, Any] | None:
     return advice_for_template_parameters(names)
 
 
+def _say_file_check_and_size(result: dict[str, Any]) -> None:
+    """Put the file check and the size of ``result["stl_path"]`` on *result*."""
+    val = validate_mesh(result["stl_path"])
+    result["validation"] = val.to_dict()
+    if val.bounding_box:
+        w, d, h = (val.bounding_box.get(f"{axis}_max", 0) - val.bounding_box.get(f"{axis}_min", 0) for axis in "xyz")
+        result["dimensions"] = {
+            "width_mm": round(w, 2),
+            "depth_mm": round(d, 2),
+            "height_mm": round(h, 2),
+            "summary": f"{w:.1f} x {d:.1f} x {h:.1f} mm",
+        }
+
+
+def _say_strength(result: dict[str, Any], *, material: str, goal_id: str, printer_id: str, reinforce: bool) -> None:
+    """Put what the strength check of ``result["stl_path"]`` found on *result*.
+
+    With *reinforce*, ``message`` says what was done to the part, or that it
+    is as it was, and a part that was changed is the one handed on:
+    ``stl_path``, the file check and the size are its own, and ``message``
+    names both sizes when they differ.  A check that did not finish is said,
+    and the part stands as it was made.
+    """
+    from kiln import recorded_version
+    from kiln.design_reasoning import strength_fields
+    from kiln.which_printer import which_printer
+
+    # The filament: the one named, else what the goal's part was last saved
+    # as, else PLA.  The printer: the one named, else the one Kiln works with.
+    made_of = recorded_version.settle_material(material, recorded_version.of_goal(goal_id), fallback="PLA")
+    recorded_version.say(result, made_of)
+    on = which_printer(printer_id)
+    if on.inferred:
+        result["printer_used"] = on.said
+    made, asked = result["stl_path"], result.get("dimensions")
+    try:
+        result.update(
+            strength_fields(made, material=made_of.material, printer_id=on.printer or "", reinforce=reinforce)
+        )
+    except Exception as exc:  # noqa: BLE001 -- the part is made whatever the check does
+        logger.exception("The strength check of a template part did not finish")
+        result["structural_analysis"] = {
+            "summary": f"Not checked for strength: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc),
+        }
+        return
+    if result["reinforcement"]:
+        result["message"] += f" {result['reinforcement']['summary']}"
+    if result["stl_path"] != made:
+        _say_file_check_and_size(result)
+        now = result.get("dimensions")
+        if asked and now and now != asked:
+            result["message"] += f" Reinforcing changed its size from {asked['summary']} to {now['summary']}."
+
+
 @mcp.tool(annotations=creates("Generate from template"))
 def generate_from_template(
     template_id: str,
     parameters: dict | None = None,
     goal_id: str = "",
     printer_id: str = "",
+    material: str = "",
+    check_strength: bool = False,
+    auto_reinforce: bool = False,
 ) -> dict:
     """Build a printable STL from a parametric part, to the user's dimensions.
 
@@ -21831,14 +21898,14 @@ def generate_from_template(
     living hinges, press fits) are guidance for OpenSCAD you write
     yourself — this tool rejects them.
 
-    For AI-assisted parameter inference plus structural analysis, use
-    ``smart_generate_from_template``.
+    For a part that has to hold something, pass ``check_strength=True``: the
+    reply adds ``structural_analysis`` (thin necks, cantilevers, sharp inside
+    corners; the shape only, no load is checked) and
+    ``recommended_print_settings`` for ``material``.  They go straight into
+    ``reslice_with_overrides`` or ``run_reslice_and_print``.
 
-    When the kiln-pro package is installed (Pro+ tier), the result MAY
-    carry an ``intent`` block describing the geometric assertions the
-    template parameters implied, and a sidecar ``<mesh>.intent.json``
-    is written next to the produced STL.  Free / public installs see
-    the result unchanged.
+    On Kiln Pro the reply can carry an ``intent`` block: what the numbers
+    asked for imply about the part, for checking it later.
 
     When you pass a parameter that sizes a hole for real hardware (a
     screw or bolt hole, a bore, a dowel or pin hole, a magnet pocket),
@@ -21858,8 +21925,17 @@ def generate_from_template(
             dimensions (e.g. ``{"arm_length": 200, "thickness": 8}``).
             Anything you leave out keeps the template's default.
         printer_id: The printer the part is for.  Its nozzle sets the
-            template's nozzle size when ``parameters`` leaves it out; leave
-            empty for the only printer Kiln knows of, else a stated default.
+            template's nozzle size when ``parameters`` leaves it out, and the
+            strength check is for it; leave empty for the only printer Kiln
+            knows of, else a stated default.
+        material: The filament the strength check, the print settings and
+            the reinforcing are for.  Left empty, the filament the goal's
+            part was last saved as, else PLA, said in ``material_used``.
+        check_strength: Also check the part's shape for weak spots and
+            suggest print settings.
+        auto_reinforce: Check it, and strengthen the weak spots Kiln can.
+            This can make the part larger than the sizes asked for: only
+            when the person wants that.
     """
     if err := _check_auth("generate"):
         return err
@@ -21961,20 +22037,9 @@ def generate_from_template(
                 pass  # telemetry never breaks a generation
 
             dl = gen.download_result(job.id)
-            val = validate_mesh(dl.local_path)
             result_dict["result"] = dl.to_dict()
-            result_dict["validation"] = val.to_dict()
-            if val.bounding_box:
-                bb = val.bounding_box
-                w = bb.get("x_max", 0) - bb.get("x_min", 0)
-                d = bb.get("y_max", 0) - bb.get("y_min", 0)
-                h = bb.get("z_max", 0) - bb.get("z_min", 0)
-                result_dict["dimensions"] = {
-                    "width_mm": round(w, 2),
-                    "depth_mm": round(d, 2),
-                    "height_mm": round(h, 2),
-                    "summary": f"{w:.1f} x {d:.1f} x {h:.1f} mm",
-                }
+            result_dict["stl_path"] = dl.local_path
+            _say_file_check_and_size(result_dict)
 
             # Optional kiln-pro emission: when the kiln-pro package is
             # installed, derive a DeclaredIntent from the template
@@ -22047,13 +22112,17 @@ def generate_from_template(
             from kiln.fusion_check import attach_fusion_report
 
             attach_fusion_report(result_dict, dl.local_path, refuse_floating=True)
+            if check_strength or auto_reinforce:
+                _say_strength(
+                    result_dict, material=material, goal_id=goal_id, printer_id=printer_id, reinforce=auto_reinforce,
+                )
             from kiln.front_door import join_goal
 
-            join_goal(goal_id, result_dict, dl.local_path)
+            join_goal(goal_id, result_dict, result_dict["stl_path"])
             try:
                 from kiln_pro.plugins.git_render_tools import attach_inspect_bundle
                 return attach_inspect_bundle(
-                    result_dict, source_path=dl.local_path, level="quick",
+                    result_dict, source_path=result_dict["stl_path"], level="quick",
                 )
             except ImportError:
                 return result_dict
@@ -22064,9 +22133,6 @@ def generate_from_template(
     except Exception as exc:
         logger.exception("Unexpected error in generate_from_template")
         return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
-
-
-# smart_generate_from_template — moved to plugins/generation_ai_tools.py
 
 
 @mcp.tool(annotations=read_only("List plate objects"))
@@ -22537,7 +22603,6 @@ def validate_openscad_code(scad_code: str = "", code: str = "") -> dict:
 # estimate_print_time — moved to plugins/estimate_tools.py
 
 # iterate_design — moved to plugins/design_reasoning_tools.py
-# optimize_print_orientation — moved to plugins/design_reasoning_tools.py
 # estimate_support_material — moved to plugins/design_reasoning_tools.py
 # generate_template_variations — moved to plugins/generation_ai_tools.py
 # design_advisor — moved to plugins/design_reasoning_tools.py
@@ -22821,7 +22886,8 @@ def compose_multicolor_3mf(
     MTL file beside it, as a modelling program saves a multi-color object.
     Each material in the file becomes a part in its own color, named as the
     file names it, at the size and standing the way it was modelled; one
-    filament per distinct color, in the file's order.  Nothing is exported
+    filament per distinct color, in the file's order.  Materials that are
+    faces of one surface are painted on one object.  Nothing is exported
     by hand.  The result's ``model_colors`` says which material prints from
     which filament; relay its ``say``.  A material colored by a picture
     wrapped on the surface, or colors stored on the points, are not printed
@@ -23019,15 +23085,16 @@ def _compose_color_parts(
         bed, plate_width, plate_depth, plate_printer = plate_for_door(
             None, plate_width, plate_depth, instead="",
         )
-    result = _compose(
-        color_parts,
-        output_path=output_path or None,
-        plate_width=plate_width,
-        plate_depth=plate_depth,
-        printer_id=plate_printer,
-        # Parts split from one file are named for that file, not for the pieces.
-        design_name=Path(split.source).stem if split is not None else "",
-    )
+    where: dict[str, Any] = {
+        "output_path": output_path or None, "plate_width": plate_width, "plate_depth": plate_depth,
+        "printer_id": plate_printer,
+    }
+    if split is not None:
+        # Parts split from one file are named for that file, not for the
+        # pieces, and painted on one object when they are faces of one surface.
+        result = split.compose(color_parts, **where)
+    else:
+        result = _compose(color_parts, **where)
     if isinstance(result, dict):
         result[REPLY_KEY] = bed.to_dict()
     if result.get("success"):
@@ -28552,7 +28619,7 @@ def multi_color_copies(
     copies: int | None = None,
     ams_slots: list[int] | None = None,
     colors: list[str] | None = None,
-    material: str = "PLA",
+    material: str | None = None,
     spacing_mm: float = 10.0,
     printer_id: str | None = None,
     slicer_path: str | None = None,
@@ -28600,8 +28667,9 @@ def multi_color_copies(
         Auto-read from AMS if omitted.  Given without *ams_slots*, each
         copy prints from the loaded spool of its color, and the print is
         refused when a color is not loaded.
-    :param material: The material the copies print in (default ``"PLA"``).
-        Auto-detect uses only loaded spools of that plastic.
+    :param material: The plastic the copies print in.  Left out, Kiln
+        assumes PLA and says so (``plastic``).  Auto-detect uses only loaded
+        spools of that plastic.
     :param spacing_mm: Gap between copies on the plate (default 10 mm).
         Copies are arranged side by side, centered on the plate.
     :param printer_id: Printer model ID for slicer profile selection and
@@ -28628,6 +28696,10 @@ def multi_color_copies(
         return err
     if block := _preview_gate_error("multi_color_copies", model_path, preview_token):
         return block
+    from kiln.named_plastic import KILN_ASSUMED, named, or_assumed, say_when_assumed
+
+    named_material, material = material, or_assumed(material)
+    assumed_note = "" if named(named_material) else f" {KILN_ASSUMED}"
     try:
         import json as _json
 
@@ -28733,10 +28805,10 @@ def multi_color_copies(
                 if miss is None:
                     return _error_dict(
                         f"No spool is loaded. Load {material} spools, or give the slots yourself "
-                        "in `ams_slots`.",
+                        f"in `ams_slots`.{assumed_note}",
                         code="NO_MATERIAL",
                     )
-                return _error_dict(miss.message, code="NO_MATERIAL", retryable=False, extra={
+                return _error_dict(f"{miss.message}{assumed_note}", code="NO_MATERIAL", retryable=False, extra={
                     "options": _spool_calls(miss.options),
                 })
 
@@ -28773,7 +28845,8 @@ def multi_color_copies(
             from kiln.ams_routing import Filament as _Filament
             from kiln.ams_routing import normalize_hex as _hex6
 
-            _copies = {"model_path": model_path, "copies": n_copies, "material": material,
+            _copies = {"model_path": model_path, "copies": n_copies,
+                       **({"material": material} if named(named_material) else {}),
                        **({"printer_id": printer_id} if printer_id else {})}
             spools, refusal = _door_spools(
                 None,
@@ -28897,7 +28970,7 @@ def multi_color_copies(
             if ams_warning:
                 result["ams_warning"] = ams_warning
 
-        return result
+        return say_when_assumed(named_material, result)
     except Exception as exc:
         logger.exception("Error in multi_color_copies")
         return _error_dict(
@@ -29915,7 +29988,7 @@ def decorate_surface(
     depth_mm: float = 0.0,
     mode: str = "auto",
     scale: float = 0.7,
-    material: str = "PLA",
+    material: str | None = None,
     content_type: str = "auto",
     offset_x_mm: float = 0.0,
     offset_y_mm: float = 0.0,
@@ -30019,7 +30092,9 @@ def decorate_surface(
         style when the person asked for one.  A raised mark on the bed
         face is offered the inlay first, then cut in, then the top face.
     :param scale: Fraction of the face to cover (0.1-1.0, default 0.7).
-    :param material: Material for depth auto-tuning (default ``"PLA"``).
+    :param material: The plastic the depth is tuned for.  Left out, the
+        part's own recorded plastic, else Kiln assumes PLA and says so
+        (``plastic``).
     :param content_type: Override auto-detection: ``"svg"``, ``"image"``,
         ``"text"``.  Default ``"auto"`` detects from *content*.
     :param offset_x_mm: Placement offset from the face center along the
@@ -30145,14 +30220,11 @@ def decorate_surface(
                 template_id = _recipe.design_id
                 logger.debug("Provenance: using design_id %r as template_id", template_id)
 
-            # Pre-populate material from recipe if caller left the default.
-            # Note: material=="PLA" is treated as "no explicit preference"
-            # since PLA is the function's default.  If the recipe specifies
-            # a different material, use it.
+            # The recipe's plastic, when the caller named none.
             recipe_material = _recipe.parameters.get("material") or (
                 _recipe.provenance and _recipe.provenance.get("material")
             )
-            if recipe_material and recipe_material != material and material == "PLA":
+            if recipe_material and not material:
                 material = recipe_material
                 _provenance_info["material_source"] = "recipe"
                 logger.debug("Provenance: material set to %r from recipe", material)
@@ -30210,6 +30282,9 @@ def decorate_surface(
     # What Kiln's servers add to this tool (kiln._pro_decorate_bridge), and
     # this call as it was made, for the times the servers run it whole.
     from kiln import _pro_decorate_bridge as _servers_add
+    from kiln.named_plastic import or_assumed, say_when_assumed
+
+    named_material, material = material, or_assumed(material)
 
     asked = {
         "model_path": model_path, "content": content, "face": face,
@@ -30236,7 +30311,7 @@ def decorate_surface(
             # so the font is lent to this carve where it is kept (Kiln's
             # servers), and anywhere else the servers carve the words.
             _refund_decoration_quota(quota_consumed)
-            return _carve_in_own_font(this_call, asked)
+            return say_when_assumed(named_material, _carve_in_own_font(this_call, asked))
         font = ""  # a font is ignored for a picture
 
     try:
@@ -30343,6 +30418,7 @@ def decorate_surface(
                 return qr_result
             if warnings:
                 qr_result["warnings"] = [*(qr_result.get("warnings") or []), *warnings]
+            say_when_assumed(named_material, qr_result)
             return _finish_decoration_result(qr_result, content=content, before=model_path)
         if is_inlay:
             if face.lower().strip() == "wall":
@@ -30682,6 +30758,7 @@ def decorate_surface(
                 result_dict["font"] = text_font.id
             if done:
                 result_dict["changed_for_you"] = done
+            say_when_assumed(named_material, result_dict)
             return _finish_decoration_result(result_dict, content=content, before=model_path)
 
         # --- Step 2: Find the target face (needed before SVG prep for sizing) ---
@@ -31116,6 +31193,7 @@ def decorate_surface(
                     result_dict["warnings"] = warnings
                 if done:
                     result_dict["changed_for_you"] = done
+                say_when_assumed(named_material, result_dict)
                 return _finish_decoration_result(result_dict, content=content, before=as_given)
             # Size the text to the face from its measured rendered width so
             # it never runs off the edges; on a round face the text block's
@@ -31818,6 +31896,7 @@ def decorate_surface(
             })
         if small_letters_lead:
             result_dict["message"] = f"{small_letters_lead} {result_dict['message']}"
+        say_when_assumed(named_material, result_dict)
         return _finish_decoration_result(result_dict, content=content, before=as_given)
 
     except FileNotFoundError as exc:

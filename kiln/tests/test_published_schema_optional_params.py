@@ -13,11 +13,15 @@ functions behind them.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
 from kiln import server
 from kiln.mcp_compat import MCP_SDK_MAJOR, lowlevel_server
+
+#: The connected app a request comes from: the door reads which protocol it speaks.
+_AN_APP = SimpleNamespace(protocol_version="2025-06-18")
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +41,7 @@ def _tools_on_the_wire() -> dict:
     srv = lowlevel_server(server.mcp)
     if MCP_SDK_MAJOR >= 2:
         handler = srv.get_request_handler("tools/list").handler
-        resp = asyncio.run(handler(None, None))
+        resp = asyncio.run(handler(_AN_APP, None))
         return {t.name: t for t in resp.tools}
     from mcp.types import ListToolsRequest
 
@@ -54,7 +58,7 @@ def _call_on_the_wire(name: str, arguments: dict):
     params = CallToolRequestParams(name=name, arguments=arguments)
     if MCP_SDK_MAJOR >= 2:
         handler = srv.get_request_handler("tools/call").handler
-        return asyncio.run(handler(None, params))
+        return asyncio.run(handler(_AN_APP, params))
     from mcp.types import CallToolRequest
 
     req = CallToolRequest(method="tools/call", params=params)

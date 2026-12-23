@@ -21,7 +21,7 @@ import pytest
 from kiln.printers import bed_fit
 from kiln.printers.base import _preflight_upload_or_raise, _UnsafeUpload
 from kiln.printers.print_gate import _SLICED_SUFFIXES, evaluate_pre_print_gate
-from kiln.slicer import _INPUT_EXTENSIONS
+from kiln.slicer import INPUT_EXTENSIONS, take_colored_model
 from tests._binary_gcode import write_binary_gcode
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "kiln"
@@ -84,7 +84,7 @@ def _printer_kinds() -> set[str]:
 
 
 def _slicer_kinds() -> set[str]:
-    return {s.lower() for s in _INPUT_EXTENSIONS}
+    return {s.lower() for s in INPUT_EXTENSIONS}
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +132,19 @@ def _step(path: Path, size: tuple[float, float, float]) -> str:
     return str(path)
 
 
+def _gltf(path: Path, size: tuple[float, float, float]) -> str:
+    """The box as a modelling program saves a glTF: in meters, +Y up."""
+    trimesh = pytest.importorskip("trimesh")
+    w, d, h = (v * 0.001 for v in size)
+    box = trimesh.creation.box(extents=(w, h, d))
+    if path.suffix == ".glb":
+        path.write_bytes(box.export(file_type="glb"))
+        return str(path)
+    for name, data in box.export(file_type="gltf").items():
+        (path if name.endswith(".gltf") else path.with_name(name)).write_bytes(data)
+    return str(path)
+
+
 def _gcode_file(path: Path, size: tuple[float, float, float]) -> str:
     path.write_text(_gcode_text(size), encoding="utf-8")
     return str(path)
@@ -159,6 +172,8 @@ SLICER_FIXTURES = {
     ".3mf": _mesh,
     ".step": _step,
     ".stp": _step,
+    ".glb": _gltf,
+    ".gltf": _gltf,
 }
 
 PRINTER_CASES = [
@@ -239,7 +254,9 @@ def test_the_upload_scan_refuses(tmp_path, kind, shape, case):
 @pytest.mark.parametrize(("kind", "case"), SLICER_CASES)
 def test_the_slice_door_refuses(tmp_path, kind, case):
     path = SLICER_FIXTURES[kind](tmp_path / f"part_{case}{kind}", SIZES[case])
-    fit = bed_fit.validate_mesh_for_printer(path, SMALL)
+    # The door judges the file the slicer is handed, which for a glTF is one Kiln makes of it.
+    made = take_colored_model(path, None, printer_id=SMALL)
+    fit = bed_fit.validate_mesh_for_printer(made.path if made else path, SMALL)
     assert fit["ok"] is False and fit["error_code"] == "EXCEEDS_BED", fit
 
 

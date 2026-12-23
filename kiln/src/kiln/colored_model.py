@@ -9,8 +9,13 @@ one reading of such a file's colors in Kiln:
 * :func:`file_colors` says which materials the file's surfaces use and the
   color of each, without loading its geometry;
 * :func:`split_by_material` writes one STL per material, in millimeters and
-  standing Z-up, and says which filament each prints from: the parts list
-  :func:`kiln.multicolor_3mf.compose_multicolor_3mf` already takes;
+  standing Z-up, and says which filament each prints from, and
+  :meth:`SplitModel.compose` makes the print file of them: a body per color,
+  or one object painted in its colors when the materials are faces of one
+  surface;
+* :func:`file_to_slice` is what every slicing door does with a glTF: the file
+  the slicer is handed for it, in the file's colors, or as one shape when it
+  has one color or colors no filament can be;
 * :func:`note_colors` is what a mesh reader calls so that a door handed such
   a file for anything else says the colors were seen and how to print them
   (:mod:`kiln.reading_notes`), and :func:`colors_sentence` is that sentence.
@@ -39,7 +44,9 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass, field
+import tempfile
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from itertools import product
 from pathlib import Path
 from typing import Any
@@ -60,11 +67,13 @@ _COMPOSE_TOOL = "compose_multicolor_3mf"
 #: The tool for a picture-mapped model; named when a file is one.
 _TEXTURE_TOOL = "auto_multicolor_from_texture"
 
-_GLTF_TYPES = frozenset({".glb", ".gltf"})
+#: The glTF file types: a slicer opens neither, so Kiln hands it the file
+#: :func:`file_to_slice` makes of one.
+GLTF_TYPES = frozenset({".glb", ".gltf"})
 _OBJ_TYPES = frozenset({".obj"})
 
 #: The file types whose materials this module reads.
-COLORED_TYPES = _GLTF_TYPES | _OBJ_TYPES
+COLORED_TYPES = GLTF_TYPES | _OBJ_TYPES
 
 #: How many colors a note names before it counts the rest.
 _NAMED_IN_NOTE = 8
@@ -84,6 +93,9 @@ _UNIT_WORDS = {
 #: The most different colors, and the most materials, one file is split into.
 MAX_COLORS = 64
 MAX_MATERIALS = 256
+
+#: Two points closer than this many decimals of a millimeter are one point.
+_SAME_POINT_DIGITS = 5
 
 #: Past this many filaments the reply says that most printers feed fewer.
 _MOST_PRINTERS_FEED = 4
@@ -204,6 +216,9 @@ class SplitModel:
     scale: float = 1.0
     #: Sentences about how the file was read (its unit, its up axis).
     read_notes: list[str] = field(default_factory=list)
+    #: True when the materials are faces of one surface: no color is a body
+    #: of its own, so the colors are painted on one object.
+    one_surface: bool = False
 
     @property
     def filaments(self) -> int:
@@ -220,6 +235,16 @@ class SplitModel:
                 entry["material"] = material
             out.append(entry)
         return out
+
+    def compose(self, parts: list[Any], **where: Any) -> dict[str, Any]:
+        """*parts* (this file's, as :class:`kiln.multicolor_3mf.ColorPart`) as
+        one print file: a body per color, or one object painted in its colors
+        when they are faces of one surface.  *where* is the composer's own
+        (:func:`kiln.multicolor_3mf.compose_multicolor_3mf`)."""
+        from kiln.multicolor_3mf import compose_multicolor_3mf, compose_one_surface_3mf
+
+        make = compose_one_surface_3mf if self.one_surface else compose_multicolor_3mf
+        return make(parts, design_name=Path(self.source).stem, **where)
 
     def say(self) -> str:
         """One sentence: which color prints from which filament."""
@@ -411,7 +436,7 @@ def _read_colors(source: Path) -> FileColors | None:
     """The materials the file's surfaces use; ``None`` for a type that
     carries none this module reads.  Raises what its reader raises."""
     suffix = source.suffix.lower()
-    if suffix in _GLTF_TYPES:
+    if suffix in GLTF_TYPES:
         return _gltf_colors(source)
     if suffix in _OBJ_TYPES:
         return _obj_colors(source)
@@ -449,11 +474,21 @@ def colors_sentence(path: Any) -> str:
     named = [m.label() for m in seen.materials if m.color][:_NAMED_IN_NOTE]
     more = len([m for m in seen.materials if m.color]) - len(named)
     listed = ", ".join(named) + (f" and {more} more" if more > 0 else "")
+    if Path(os.fspath(path)).suffix.lower() in GLTF_TYPES:
+        return (
+            f"{name} has {len(colors)} material colors ({listed}).  Slice the file as it is: it prints in "
+            "those colors, one filament for each, and the reply says so if it cannot."
+        )
     return (
         f"{name} has {len(colors)} material colors ({listed}).  A slice of the file itself prints "
         f"in one color; to print it in those colors, make its print file with "
         f"`{_COMPOSE_TOOL}(model_path=...)` and slice that."
     )
+
+
+def _said(seen: FileColors) -> tuple[Any, ...]:
+    """The mark in a call's memo that these materials have been spoken of."""
+    return (REPLY_KEY, "said", seen.materials)
 
 
 def note_colors(path: Any) -> None:
@@ -476,12 +511,11 @@ def note_colors(path: Any) -> None:
         # A door may read the person's file and then its own copy of it under
         # another name: the same materials are said once, for the first.
         seen = file_colors(path)
-        said = (REPLY_KEY, "said", seen.materials if seen is not None else None)
-        if seen is None or said in memo:
+        if seen is None or _said(seen) in memo:
             return
         sentence = colors_sentence(path)
         if sentence:
-            memo[said] = True
+            memo[_said(seen)] = True
             note_said(REPLY_KEY, sentence)
     except Exception:  # noqa: BLE001 -- a note is never why a read fails
         return
@@ -650,6 +684,31 @@ def _placed_geometry(loaded: Any) -> list[tuple[Any, Any, Any]]:
     return out
 
 
+def _colors_or_refuse(source: Path, name: str) -> FileColors | None:
+    """:func:`_read_colors`, with a file it cannot read refused in words."""
+    from kiln.mesh_frame import refuse_an_oversized_mesh
+
+    try:
+        refuse_an_oversized_mesh(source)
+        return _read_colors(source)
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+        raise _unreadable(name, exc) from exc
+
+
+def _geometry_or_refuse(source: Path, name: str) -> tuple[Any, list[tuple[Any, Any, Any]]]:
+    """The loaded file and every mesh it places (:func:`_placed_geometry`)."""
+    from kiln.mesh_frame import load_mesh
+
+    try:
+        loaded = load_mesh(str(source), process=False)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable file is said, never raised raw
+        raise _unreadable(name, exc) from exc
+    placed = _placed_geometry(loaded)
+    if not placed:
+        raise ColoredModelError(f"{name} holds no surfaces to print.")
+    return loaded, placed
+
+
 def _linear_bytes(material: Any) -> tuple[int, int, int] | None:
     """A loaded glTF material's base color as the reader holds it."""
     factor = getattr(material, "baseColorFactor", None)
@@ -809,7 +868,7 @@ def split_by_material(
     import numpy as np
     import trimesh
 
-    from kiln.mesh_frame import GLTF_SCALE_KEY, GLTF_TO_KILN, load_mesh, refuse_an_oversized_mesh
+    from kiln.mesh_frame import GLTF_SCALE_KEY, GLTF_TO_KILN
 
     source = Path(path)
     name = _quoted(source.name, unnamed="This file")
@@ -818,13 +877,8 @@ def split_by_material(
         raise ColoredModelError(_not_a_colored_type(str(source), name, suffix))
     if not source.is_file():
         raise ColoredModelError(f"No file at {_quoted(path)}.")
-    gltf = suffix in _GLTF_TYPES
-    try:
-        refuse_an_oversized_mesh(source)
-        read = _read_colors(source)
-    except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
-        raise _unreadable(name, exc) from exc
-    seen = _refuse_unprintable_colors(name, read, suffix)
+    gltf = suffix in GLTF_TYPES
+    seen = _refuse_unprintable_colors(name, _colors_or_refuse(source, name), suffix)
     if gltf and (units.strip() or up_axis.strip()):
         raise ColoredModelError(
             f"{name} is a glTF file, which states its own unit (meters) and up axis (+Y); "
@@ -832,14 +886,7 @@ def split_by_material(
         )
     filaments = _filaments(name, seen, max_filaments=max_filaments, material_filaments=material_filaments)
 
-    try:
-        loaded = load_mesh(str(source), process=False)
-    except Exception as exc:  # noqa: BLE001 -- an unreadable file is said, never raised raw
-        raise _unreadable(name, exc) from exc
-    placed = _placed_geometry(loaded)
-    if not placed:
-        raise ColoredModelError(f"{name} holds no surfaces to print.")
-
+    loaded, placed = _geometry_or_refuse(source, name)
     every = np.vstack([vertices for _m, vertices, _f in placed])
     largest = float((every.max(axis=0) - every.min(axis=0)).max())
     notes = [
@@ -875,21 +922,229 @@ def split_by_material(
 
     os.makedirs(out_dir, exist_ok=True)
     parts: list[MaterialPart] = []
+    surfaces: list[tuple[Any, Any]] = []
     for index, material in enumerate(seen.materials):
         pieces = bodies.get(index)
         if not pieces:
             continue
-        offset = 0
-        all_vertices, all_faces = [], []
-        for vertices, faces in pieces:
-            all_vertices.append(vertices)
-            all_faces.append(faces + offset)
-            offset += len(vertices)
-        body = trimesh.Trimesh(np.vstack(all_vertices), np.vstack(all_faces), process=False)
+        surfaces.append(_joined(pieces))
+        body = trimesh.Trimesh(*surfaces[-1], process=False)
         stl_path = os.path.join(out_dir, f"material_{index + 1}.stl")
         body.export(stl_path, file_type="stl")
         parts.append(MaterialPart(
             name=material.shown, color=str(material.color), filament=filaments[index],
             triangles=int(len(body.faces)), stl_path=stl_path,
         ))
-    return SplitModel(source=str(source), parts=parts, scale=scale, read_notes=notes)
+    return SplitModel(
+        source=str(source), parts=parts, scale=scale, read_notes=notes, one_surface=_faces_of_one_surface(surfaces),
+    )
+
+
+def _why_one_color(name: str, seen: FileColors) -> str:
+    """Why the colors *seen* in a file are not ones filaments print, or
+    ``""`` when they are, or when there is only one."""
+    if seen.textured:
+        some = "Some of " if len(seen.textured) < len(seen.materials) else ""
+        return (
+            f"{some}{name} is colored by a picture wrapped on its surface, and a filament prints one plain color.  "
+            f"`{_TEXTURE_TOOL}` turns a picture-mapped OBJ into print colors; or give each part a plain color in "
+            "the modelling program and save it again."
+        )
+    if seen.vertex_colored:
+        return (
+            f"{name} carries colors stored on its points, which Kiln does not print.  Give each colored part its "
+            "own material in the modelling program and save it again."
+        )
+    if len(seen.colors) < 2:
+        return ""
+    try:
+        _refuse_unprintable_colors(name, seen, ".glb")
+    except ColoredModelError as exc:
+        return str(exc)
+    return ""
+
+
+def _color_print_file(
+    split: SplitModel, folder: str, *, printer_id: str | None, bed: tuple[float, float] | None,
+) -> str:
+    """The color print file of *split* in *folder*, in the middle of the bed,
+    where a slicer puts a model that came with no plate of its own.
+
+    :raises ColoredModelError: its colors are not ones one print file holds.
+    """
+    from kiln.multicolor_3mf import ColorPart, placed_bbox, plate_bed
+
+    parts = [
+        ColorPart(stl_path=p.stl_path, extruder=p.filament, name=p.name, color=p.color, placed=False, name_from_file=True)
+        for p in split.parts
+    ]
+    width, depth, _height, _words = plate_bed(*(bed or (256.0, 256.0)), printer_id, several_filaments=True)
+    box = placed_bbox(parts)
+    if box is not None and not split.one_surface:
+        x, y = (width - box["x_min"] - box["x_max"]) / 2, (depth - box["y_min"] - box["y_max"]) / 2
+        parts = [replace(part, x=x, y=y, z=-box["z_min"], placed=True) for part in parts]
+    composed = split.compose(
+        parts, output_path=os.path.join(folder, "in_color.3mf"),
+        plate_width=width, plate_depth=depth, printer_id=printer_id,
+    )
+    if not composed.get("success"):
+        raise ColoredModelError(str(composed.get("error") or "Kiln couldn't write its color print file."))
+    return str(composed["output_path"])
+
+
+def _one_shape(source: str, name: str, folder: str) -> tuple[str, str]:
+    """The glTF at *source* as one STL in *folder*, and how its size was read."""
+    import trimesh
+
+    from kiln.mesh_frame import GLTF_SCALE_KEY
+
+    loaded, placed = _geometry_or_refuse(Path(source), name)
+    vertices, faces = _joined([(points, triangles) for _material, points, triangles in placed])
+    largest = float((vertices.max(axis=0) - vertices.min(axis=0)).max())
+    _refuse_a_speck(name, largest)
+    out = os.path.join(folder, "one_shape.stl")
+    trimesh.Trimesh(vertices, faces, process=False).export(out, file_type="stl")
+    return out, _gltf_size_note(largest, float(loaded.metadata.get(GLTF_SCALE_KEY, 1.0)))
+
+
+def _joined(pieces: list[tuple[Any, Any]]) -> tuple[Any, Any]:
+    """``(vertices, faces)`` of several meshes as one."""
+    import numpy as np
+
+    offset, vertices, faces = 0, [], []
+    for points, triangles in pieces:
+        vertices.append(points)
+        faces.append(np.asarray(triangles) + offset)
+        offset += len(points)
+    return np.vstack(vertices), np.vstack(faces)
+
+
+def _faces_of_one_surface(surfaces: list[tuple[Any, Any]]) -> bool:
+    """Whether materials meet along an edge that neither closes on its own:
+    they are then faces of one surface, not a body each.  Two closed bodies
+    that touch, and a body with a hole in it that no other material fills,
+    are not."""
+    import numpy as np
+    from trimesh.grouping import unique_rows
+
+    if len(surfaces) < 2:
+        return False
+    _first, place = unique_rows(np.vstack([vertices for vertices, _faces in surfaces]), digits=_SAME_POINT_DIGITS)
+    offset, open_edges = 0, []
+    for vertices, faces in surfaces:
+        corners = place[np.asarray(faces) + offset]
+        offset += len(vertices)
+        edges = np.sort(np.vstack([corners[:, [0, 1]], corners[:, [1, 2]], corners[:, [2, 0]]]), axis=1)
+        edges = edges[edges[:, 0] != edges[:, 1]].astype(np.int64)
+        found, times = np.unique(edges[:, 0] * (len(place) + 1) + edges[:, 1], return_counts=True)
+        open_edges.append(found[times % 2 == 1])
+    every = np.concatenate(open_edges)
+    return len(np.unique(every)) < len(every)
+
+
+# ---------------------------------------------------------------------------
+# What a slicing door hands the slicer for a glTF
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FileToSlice:
+    """The file a slicer is handed for a glTF (:func:`file_to_slice`)."""
+
+    source: str
+    #: A 3MF in the file's colors, or an STL of it as one shape.
+    path: str
+    #: The file split into its colors; ``None`` when it slices as one shape.
+    split: SplitModel | None = None
+    #: What a reply says about how the file was read: its size, and for a
+    #: file whose colors no filament can be, that it prints in one color and
+    #: why.
+    note: str = ""
+    #: How many plain colors the file has that this one shape does not carry.
+    colors_lost: int = 0
+    #: The bed it was laid out for, and the source's own size and time then.
+    laid_out_for: Any = None
+    source_was: tuple[int, int] = (0, 0)
+
+    def say(self, *, in_color: bool = True) -> str:
+        """The sentences a slice of it starts with; *in_color* false for a
+        slice that folded its colors into fewer filaments, which says so
+        itself."""
+        return f"{self.split.say()}  {self.note}".strip() if self.split is not None and in_color else self.note
+
+
+#: The glTF files the running call has made into files to slice, newest last.
+#: A ContextVar, so it lives as long as the call and no call sees another's.
+_made: ContextVar[tuple[FileToSlice, ...]] = ContextVar("kiln_files_to_slice", default=())
+
+
+def file_to_slice(path: str, *, printer_id: str | None = None, bed: tuple[float, float] | None = None) -> FileToSlice | None:
+    """What a slicing door does with the glTF at *path*: a file a slicer
+    opens, named as *path* is, in millimeters and standing up.
+
+    A file of two or more material colors becomes the color print file
+    :meth:`SplitModel.compose` makes, laid out for *printer_id*'s bed (else a
+    *bed* of that width and depth).  A file of one color, and one whose
+    colors no filament can be (a picture wrapped on it, colors stored on its
+    points, more colors than Kiln prints), becomes one shape, and ``note``
+    says why it prints in one color.  The copy is recorded as the same part,
+    so a yes for the file and its place in a design's history cover it.
+
+    ``None`` for any other file.  A file this call has already made, and a
+    copy of it only moved on the bed, is answered for by its own path, so a
+    door that hands one on still says what it was read from.
+
+    :raises ColoredModelError: the file cannot be read, holds nothing, or is
+        too small to print.
+    """
+    source = os.path.abspath(path)
+    gltf = Path(source).suffix.lower() in GLTF_TYPES and os.path.isfile(source)
+    now = (os.stat(source).st_size, os.stat(source).st_mtime_ns) if gltf else (0, 0)
+    laid_out_for = printer_id or bed
+    from kiln.print_signoff import COPY_CONVERTED, approved_part, note_copy
+
+    if not gltf:
+        part = approved_part(source) if _made.get() else ""
+        made = next((m for m in reversed(_made.get()) if part and os.path.realpath(m.source) == part), None)
+        return replace(made, path=source) if made is not None else None
+    for made in reversed(_made.get()):
+        if (made.source, made.source_was, made.laid_out_for) == (source, now, laid_out_for) and os.path.isfile(made.path):
+            return made
+    from kiln.output_paths import kiln_output_dir
+    from kiln.project_plates import _folder_of_its_own
+    from kiln.tool_context import call_memo
+
+    name = _quoted(os.path.basename(source), unnamed="This file")
+    seen = _colors_or_refuse(Path(source), name) or FileColors(())
+    memo = call_memo()
+    if memo is not None:
+        memo[_said(seen)] = True  # the slice's own message says how the file prints
+    folder = _folder_of_its_own(source, f"to slice for {laid_out_for or 'any bed'}", kiln_output_dir("kiln_to_slice"))
+    split, why = None, _why_one_color(name, seen)
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".making_") as scratch:
+        if not why and len(seen.colors) > 1:
+            try:
+                split = split_by_material(source, scratch)
+                written = _color_print_file(split, scratch, printer_id=printer_id, bed=bed)
+            except ColoredModelError as exc:
+                split, why = None, str(exc)
+        if split is not None:
+            note = " ".join(split.read_notes)
+        else:
+            written, note = _one_shape(source, name, scratch)
+            if why:
+                note = f"{_plain_words.one_full_stop(why)}  As it is, it prints in one color.  {note}"
+        path = os.path.join(folder, Path(source).stem + Path(written).suffix)
+        os.replace(written, path)
+    lost = len(seen.colors) if split is None and len(seen.colors) > 1 else 0
+    made = FileToSlice(source, path, split, note, lost, laid_out_for, now)
+    note_copy(source, made.path, how=COPY_CONVERTED)
+    try:
+        from kiln import arrival, declared_color
+
+        declared_color.carry(source, made.path)
+        arrival.carry(source, made.path)
+    except Exception:  # noqa: BLE001 -- the file is sliced without its notes
+        pass
+    _made.set((*_made.get(), made)[-16:])
+    return made

@@ -36,14 +36,14 @@ classifiers = [
     "Topic :: System :: Hardware",
 ]
 dependencies = [
-    # Deliberately NOT upper-bounded.  SDK 2.0 (2026-07-28) is the spec the
+    # Never bounded below 2.  SDK 2.0 (2026-07-28) is the spec the
     # hosted /mcp connector serves, and Dockerfile.api pins `mcp>=2.0` for
     # exactly that reason, so a `<2` here would declare kiln3d incompatible
     # with the SDK its own hosted deploy requires.  `kiln.mcp_compat` is how
     # both majors are supported instead.
-    # 2.4 changes how replies are written and how a call before the handshake
-    # is answered; held below it until Kiln is updated for it.
-    "mcp>=2.2.0,<2.4",
+    # Held below the first version Kiln's tests have not run with, so a fresh
+    # install gets what was tested.
+    "mcp>=2.2.0,<2.5",
     "requests>=2.25",
     "pyyaml>=5.4",
     "pydantic>=2.13.5",
@@ -62,8 +62,10 @@ dependencies = [
     # ``mesh-diagnostics`` extra so every install measures walls
     # correctly out of the box rather than falling back to the prior
     # tessellation-dependent edge-length proxy.  ~25 MB on disk;
-    # bounded cost for a correct verdict.
-    "numpy>=1.24",
+    # bounded cost for a correct verdict.  Held below the first version Kiln's
+    # tests have not run with, which also keeps a release candidate out of a
+    # fresh install.
+    "numpy>=1.24,<2.6",
     # trimesh reads the mesh behind Kiln's 3D stage
     # (``kiln.mesh_payload.mesh_to_viewer_payload``, via ``kiln.local_stage``)
     # — promoted from the ``mesh-diagnostics`` extra because the stage is part
@@ -80,9 +82,8 @@ dependencies = [
     # thicken_mesh_walls and apply_design_reinforcements).  It sat in the
     # developer extra until 2026-11-04, so every plain install refused to
     # thicken while every test, which skips without it, stayed green.
-    # 4.0 changes what Kiln reads back as a sliced file's solid; held below it
-    # until Kiln is updated for it.
-    "manifold3d>=3.5.3,<4",
+    # Held below the first version Kiln's tests have not run with.
+    "manifold3d>=3.5.3,<5",
     # Pillow paints the software stage (``kiln.stage_paint``), which is what
     # a machine with no usable browser gets — every install that is not this
     # laptop, in practice.  Promoted for the same reason as the two above and

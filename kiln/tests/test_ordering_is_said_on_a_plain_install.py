@@ -58,10 +58,11 @@ def test_the_line_names_every_tool_in_order_and_the_persons_confirmation():
 
 
 class TestConnectInstructions:
-    def test_a_fresh_install_is_told_before_consent_and_given_the_tools_after(self, plain_install):
+    def test_a_fresh_install_is_told_above_the_cut_and_given_the_tools_after(self, plain_install):
         text = plain_install._build_instructions()
-        setup = text[text.index("FIRST-TIME SETUP:"): text.index("SAFETY:")]
-        assert ORDERING_LINE in setup
+        setup = text[text.index("FIRST-TIME SETUP:"):]
+        assert ORDERING_LINE in setup[:setup.index("\n\n")]
+        assert text.index(ORDERING_LINE) + len(ORDERING_LINE) < 5000
         ordering = text.index("ORDERING: ")
         assert ordering > text.index("CONSENT:"), "the tools must never push consent down"
         assert ORDERING_STEPS in text[ordering:]

@@ -268,7 +268,7 @@ def export_adaptive_slicer_config(
         plan = AdaptiveLayerPlan(
             plan_id=plan_data.get("plan_id", "export"),
             model_name=plan_data.get("model_name", ""),
-            material=plan_data.get("material", "PLA"),
+            material=plan_data.get("material") or "",
             printer=plan_data.get("printer"),
             mode=AdaptiveMode(plan_data.get("mode", "balanced")),
             nozzle_diameter_mm=float(plan_data.get("nozzle_diameter_mm", 0.4)),
@@ -330,7 +330,7 @@ def estimate_adaptive_time_savings(
         plan = AdaptiveLayerPlan(
             plan_id=plan_data.get("plan_id", "estimate"),
             model_name=plan_data.get("model_name", ""),
-            material=plan_data.get("material", "PLA"),
+            material=plan_data.get("material") or "",
             mode=AdaptiveMode(plan_data.get("mode", "balanced")),
             nozzle_diameter_mm=float(plan_data.get("nozzle_diameter_mm", 0.4)),
             total_layers=int(plan_data.get("total_layers", 0)),

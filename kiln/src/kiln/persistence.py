@@ -3087,14 +3087,49 @@ class KilnDB:
             outcome = {**outcome, "kept": print_keeping.LOCAL}
         row_id = self._save_print_outcome(outcome)
         if outcome.get("outcome") != "pending":
-            try:
-                from kiln.outcome_courier import push_soon
-
-                push_soon()
-            except Exception:  # noqa: BLE001 -- the account copy never blocks a record
-                pass
-            self._printer_checkin_soon(outcome.get("printer_name"))
+            self._offer_settled(outcome.get("printer_name"))
         return row_id
+
+    def _offer_settled(self, printer_name: Any) -> None:
+        """Offer a row of *printer_name*'s that just settled to the person's
+        Kiln account, and the printer its check-in.  Never raises and never
+        waits on the network."""
+        try:
+            from kiln.outcome_courier import push_soon
+
+            push_soon()
+        except Exception:  # noqa: BLE001 -- the account copy never blocks a record
+            pass
+        self._printer_checkin_soon(printer_name)
+
+    def name_failure(self, row_id: int, failure_mode: str, *, print_error: Any) -> bool:
+        """Write the mode *print_error* names onto the failure Kiln recorded
+        under that code with no mode named.
+
+        Only while the row still says what Kiln recorded by itself: an
+        answer, a note or a correction that came first stands.  A row that
+        takes it is offered to the account again.  Returns whether it did.
+        """
+        from kiln.failure_vocabulary import UNNAMED_CAUSE, VALID_FAILURE_MODES
+
+        code = normalize_print_error(print_error)
+        if failure_mode not in VALID_FAILURE_MODES or code is None:
+            return False
+        with self._write_lock:
+            took = self._conn.execute(
+                "UPDATE print_outcomes SET failure_mode = ?, account_pushed_state = NULL "
+                "WHERE id = ? AND outcome = 'failed' AND failure_mode = ? AND print_error = ? "
+                "AND agent_id = 'auto' AND determined_by IN ('observed', 'inferred') AND note_by IS NULL",
+                (failure_mode, row_id, UNNAMED_CAUSE, code),
+            ).rowcount
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT printer_name FROM print_outcomes WHERE id = ?", (row_id,)
+            ).fetchone()
+        if not took:
+            return False
+        self._offer_settled(row[0] if row else None)
+        return True
 
     def _printer_checkin_soon(self, printer_name: Any) -> None:
         """Offer the printer *printer_name* its check-in
@@ -4340,12 +4375,17 @@ class KilnDB:
         ).fetchall()
         return [self._outcome_row_to_dict(r) for r in rows]
 
-    def mark_pushed_to_account(self, row_id: int, state: str) -> None:
-        """Record that the account took *row_id* as it stood in *state*."""
+    def mark_pushed_to_account(self, row_id: int, state: str, failure_mode: str | None = None) -> None:
+        """Record that the account took *row_id* as it stood in *state*.
+
+        *failure_mode* is the row's own as it was sent (``""`` for none): a
+        row whose failure was named while it was on its way stays owed.
+        """
         with self._write_lock:
             self._conn.execute(
-                "UPDATE print_outcomes SET account_pushed_state = ? WHERE id = ?",
-                (state, row_id),
+                "UPDATE print_outcomes SET account_pushed_state = ? "
+                "WHERE id = ? AND COALESCE(failure_mode, '') = COALESCE(?, failure_mode, '')",
+                (state, row_id, failure_mode),
             )
             self._conn.commit()
 

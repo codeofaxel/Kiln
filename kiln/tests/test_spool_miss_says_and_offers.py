@@ -379,7 +379,7 @@ class TestMultiColorCopies:
         )
         green = _by(out["options"], "print_from_slot")[0]
         assert green["call"] == {"tool": "multi_color_copies", "arguments": {
-            "model_path": model, "copies": 2, "material": "PLA", "ams_slots": [0, 1]}}
+            "model_path": model, "copies": 2, "ams_slots": [0, 1]}}, "no plastic was named, so none is handed on"
 
     def test_the_plastic_not_loaded_offers_no_re_slice(self, tmp_path):
         # Copies of a part in another plastic would not land on its history

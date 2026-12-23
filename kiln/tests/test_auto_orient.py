@@ -1131,6 +1131,10 @@ class TestTheFloorKeepsAPartSteady:
 
 
 def _auto_orient_tool():
+    return _printability_tools()["auto_orient_model"]
+
+
+def _printability_tools() -> dict:
     from kiln.plugins.printability_tools import plugin
 
     tools: dict = {}
@@ -1144,7 +1148,7 @@ def _auto_orient_tool():
             return keep
 
     plugin.register(_Mcp())
-    return tools["auto_orient_model"]
+    return tools
 
 
 def _stand_in_note(monkeypatch, note_fn) -> None:
@@ -1304,6 +1308,76 @@ class TestAKilnProPlanIsToldWhenItsOrderMisses:
         _hide_scorer(monkeypatch)
         out = _auto_orient_tool()(file_path=_make_flat_cube_stl(tmp_path, 20, 20, 5))
         assert "warnings" not in out and "why" not in out
+
+
+class TestTheTurnedCopyFollowsThePlan:
+    """``auto_orient_model(apply=True)`` turns the part by the order the
+    caller's plan gives them: Kiln Pro's when it is included, bed contact when
+    it is not, and bed contact with a word about why when Kiln Pro's order was
+    due and did not arrive.  Every plan gets the turned part and its verdict,
+    and the tool's old name gives each plan the same."""
+
+    #: A 10 x 10 x 80 mm pillar: bed contact lays it down; the stand-in order
+    #: for Kiln Pro prefers it tall, so the two are told apart by its height.
+    LYING, STANDING = 10.0, 80.0
+
+    @pytest.fixture(autouse=True)
+    def _fresh_session(self):
+        from kiln import served_public
+
+        served_public._reset_for_tests()
+        yield
+        served_public._reset_for_tests()
+
+    @pytest.fixture(params=["auto_orient_model", "optimize_print_orientation"])
+    def turn(self, request, tmp_path):
+        tool = _printability_tools()[request.param]
+        extra = {"apply": True} if request.param == "auto_orient_model" else {}
+        stl = _make_flat_cube_stl(tmp_path, 10, 10, 80)
+        return lambda: tool(file_path=stl, output_path=str(tmp_path / "turned.stl"), **extra)
+
+    @staticmethod
+    def _tallest_first(kwargs) -> dict:
+        heights = [pose["print_height_mm"] for pose in kwargs["candidates"]]
+        return {"success": True, "status": "ok", "known": True,
+                "order": sorted(range(len(heights)), key=lambda i: heights[i], reverse=True)}
+
+    def test_free_gets_the_floor_the_verdict_and_no_word_of_a_miss(self, turn, monkeypatch):
+        import kiln.server as srv
+        from kiln import _pro_orientation_bridge as bridge
+
+        asked: list[str] = []
+
+        def wire(tool_name, /, **_kwargs):
+            asked.append(tool_name)
+            raise ConnectionError("no route to host")
+
+        _hide_scorer(monkeypatch)
+        monkeypatch.setattr(srv, "_pro_api_call", wire)
+        reply = turn()
+        assert bridge.WIRE_TOOL not in asked, "Kiln Pro's order is not asked for on the Free plan"
+        assert reply["success"] is True and reply["dimensions_mm"]["height_mm"] == self.LYING
+        assert reply["printability_verdict"] == "ready"
+        assert not {"why", "warnings"} & set(reply)
+
+    def test_a_paid_plan_gets_kiln_pros_order_and_the_verdict(self, turn, monkeypatch):
+        sent = _served_ranking(monkeypatch, self._tallest_first)
+        reply = turn()
+        assert sent, "Kiln Pro's order was asked for"
+        assert reply["success"] is True and reply["dimensions_mm"]["height_mm"] == self.STANDING
+        assert reply["printability_verdict"] in {"ready", "check"}
+        assert not {"upgrade_hint", "why", "warnings"} & set(reply)
+
+    def test_a_paid_plan_is_told_when_its_order_did_not_arrive(self, turn, monkeypatch):
+        def offline(kwargs):
+            raise ConnectionError("no route to host")
+
+        _served_ranking(monkeypatch, offline)
+        reply = turn()
+        assert reply["success"] is True and reply["dimensions_mm"]["height_mm"] == self.LYING
+        assert reply["why"] in ("offline", "unanswered")
+        assert "ranked them by bed contact on this computer" in reply["warnings"][0]
+        assert reply["printability_verdict"] == "ready"
 
 
 # ---------------------------------------------------------------------------

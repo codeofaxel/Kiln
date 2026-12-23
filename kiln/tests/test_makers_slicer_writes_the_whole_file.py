@@ -192,7 +192,6 @@ class TestAPrinterWhoseOwnStartIsNamedApart:
         if "machine" in seen:
             assert "MY START" in seen["machine"]["machine_start_gcode"]
 
-
     @pytest.mark.parametrize(("start", "found_first", "installed", "named", "calls"), [
         ("G28\nTWO START\nT[initial_tool]", _prusa(), _studio(), None, True),
         ("G28\nTWO START\nT[initial_tool]", _studio(), _studio(), None, True),
@@ -222,6 +221,36 @@ class TestAPrinterWhoseOwnStartIsNamedApart:
         monkeypatch.setattr(maker_slicer, "_maker_printer_preset", preset)
         assert maker_slicer.will_name_its_filament("Creality K2 Plus", named) is calls
         assert asked == ["k2_plus"]
+
+    @pytest.mark.parametrize(("machine", "makes_it"), [
+        (_MACHINE, "/fake/PrusaSlicer"), (_PRINTER, "/fake/BambuStudio"),
+    ], ids=["a file can be written with it", "no other slicer writes its file"])
+    def test_a_default_slicer_gives_way_only_where_no_file_can_be_written_with_it(
+        self, tmp_path, monkeypatch, machine, makes_it,
+    ):
+        """And what a person is told before the slice goes by the slicer that will make it."""
+        from kiln import slicer_choice
+
+        monkeypatch.setattr(slicer_choice, "default", lambda: "prusaslicer")
+        if machine == _PRINTER:
+            named = _RECORD["maker_slicer"]["routines"]
+            routines = {FILE_KEYS if key == OWN_FILE_KEYS else key: value for key, value in named.items()}
+            whole = {**_RECORD, "maker_slicer": {**_RECORD["maker_slicer"], "routines": routines}}
+            monkeypatch.setitem(globals(), "_RECORD", whole)
+        seen: dict = {}
+        result = _slice(tmp_path, found_first=_prusa(), installed=_studio(), seen=seen, printer_id=machine)
+        assert seen["ran"] == makes_it and result.start_routine["in_file"] is (machine == _PRINTER)
+        assert result.slicer_choice["why"] == (slicer_choice.STOOD_IN if machine == _PRINTER else slicer_choice.DEFAULT)
+
+        asked: list = []
+        monkeypatch.setattr("kiln.slicer_profiles.resolve_slicer_profile", lambda *_a, **_k: _profile(tmp_path, printer_id=machine))
+        monkeypatch.setattr("kiln.slicer.find_slicer", lambda path=None: _prusa())
+        monkeypatch.setattr(maker_slicer, "_find", lambda name: _studio())
+        monkeypatch.setattr(
+            maker_slicer, "slicer_for_file_routines", lambda _record, current, **_k: asked.append(current.path),
+        )
+        maker_slicer.will_name_its_filament(machine)
+        assert asked[-1] == makes_it
 
     def test_a_print_nothing_is_known_of_is_not_foreseen(self, monkeypatch):
         def unknown(*_args, **_kwargs):

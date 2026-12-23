@@ -290,14 +290,14 @@ def _region(mf: Any, layer: _Layer, tool: int, closeness: float) -> Any:
         else:
             strips.append(_stroke(mf, run, width))
     width = sorted(widths)[len(widths) // 2] if widths else _LINE_MM
-    shape = mf.CrossSection(loops, mf.FillRule.EvenOdd) if loops else mf.CrossSection()
+    shape = _outline(mf, loops)
     for run, run_width in layer.unsure.get(tool, []):
         loop = _loop(run, run_width)
         if loop is None:
             continue
         # A loop that is overhang all the way round: an outline of its own,
         # unless it only follows one already drawn from the inside.
-        other = mf.CrossSection([loop], mf.FillRule.EvenOdd)
+        other = _outline(mf, [loop])
         beyond = (other - shape).area()
         if beyond < 0.2 * other.area():
             ring = shape - other
@@ -316,6 +316,15 @@ def _region(mf: Any, layer: _Layer, tool: int, closeness: float) -> Any:
     for strip in strips:
         shape = shape + strip
     return shape.simplify(closeness)
+
+
+def _outline(mf: Any, loops: list[Any]) -> Any:
+    """*loops* as one outline, a loop inside another being a hole in it, by
+    the name this version of the library gives that."""
+    if not loops:
+        return mf.CrossSection()
+    named = getattr(mf.CrossSection, "even_odd", None)
+    return named(loops) if named is not None else mf.CrossSection(loops, mf.FillRule.EvenOdd)
 
 
 def _same(a: Any, b: Any, closeness: float) -> bool:
@@ -338,7 +347,7 @@ def _open_to_view(mf: Any, shape: Any, other: Any) -> Any:
     if bare.is_empty() or other.is_empty():
         return bare
     kept = [piece for piece in bare.decompose() if not piece.offset(-_HAIR_MM / 2).is_empty()]
-    return mf.CrossSection.compose(kept) if kept else mf.CrossSection()
+    return mf.CrossSection.batch_boolean(kept, mf.OpType.Add) if kept else mf.CrossSection()
 
 
 def _flat(np: Any, mf: Any, shape: Any, z: float, up: bool) -> Any | None:

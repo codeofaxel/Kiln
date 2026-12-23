@@ -723,7 +723,7 @@ def keeping_stated(
 
 
 def maker_slicer_for_own_start(
-    nozzles: Any, current: Any, *, printer: str | None, profile: str | None = None,
+    nozzles: Any, current: Any, *, printer: str | None, profile: str | None = None, theirs: bool = False,
 ) -> Any | None:
     """The installed maker's slicer a slice for *printer* is made with in
     place of *current*, when Kiln holds no start of that printer's own and
@@ -731,7 +731,8 @@ def maker_slicer_for_own_start(
     a printer only that slicer writes a file for
     (:func:`own_start_from_maker`), or one whose record names them under
     :data:`OWN_FILE_KEYS`, when the slicer states them for *profile*, the
-    slice's settings file, and the caller stated none of their own there.
+    slice's settings file, the caller stated none of their own there, and
+    *current* is not the person's own default (*theirs*).
     ``None`` when *current* already is that slicer, it is not installed, or
     Kiln holds the printer's start.  Never raises."""
     try:
@@ -742,7 +743,7 @@ def maker_slicer_for_own_start(
         if own_start_from_maker(nozzles, printer):
             return _find(name)
         routines = raw.get("routines")
-        if not isinstance(routines, Mapping) or routines.get(OWN_FILE_KEYS) is None or routines_stated(profile):
+        if theirs or not isinstance(routines, Mapping) or routines.get(OWN_FILE_KEYS) is None or routines_stated(profile):
             return None
         found = _find(name)
         read = slicer_for_file_routines(nozzles, found, profile=profile) if found is not None else None
@@ -766,6 +767,7 @@ def will_name_its_filament(
     naming none takes, for the printer Kiln calls *printer_name*.  ``None``
     when it could not be told.  Never raises."""
     try:
+        from kiln import slicer_choice
         from kiln.printer_profile_ids import map_printer_hint_to_profile_id
         from kiln.slicer import find_slicer
         from kiln.slicer_profiles import nozzle_record_of, resolve_slicer_profile
@@ -773,8 +775,11 @@ def will_name_its_filament(
         printer = map_printer_hint_to_profile_id(printer) or printer
         profile = resolve_slicer_profile(printer, printer_name=printer_name)
         record, current = nozzle_record_of(profile), find_slicer(slicer_path)
-        if slicer_path is None:
-            current = maker_slicer_for_own_start(record, current, printer=printer, profile=profile) or current
+        choice = slicer_choice.why(slicer_path, current)
+        if choice.why != slicer_choice.NAMED:
+            current = maker_slicer_for_own_start(
+                record, current, printer=printer, profile=profile, theirs=choice.theirs,
+            ) or current
         read = slicer_for_file_routines(record, current, profile=profile)
         if read is None or isinstance(read, Miss):
             return False

@@ -1200,71 +1200,7 @@ class TestIterateDesign:
         assert result.get("error") or result.get("status") == "error"
 
 
-# ---- Phase 3: orientation, support, advanced repair, advisor ----
-
-
-class TestOrientationOptimizer:
-    """Tests for optimize_orientation() and _rotate_triangles()."""
-
-    def test_cube_returns_valid_result(self, tmp_path):
-        """Optimizing a cube produces a valid result with non-negative score."""
-        from kiln.generation.validation import optimize_orientation
-
-        stl = str(tmp_path / "cube.stl")
-        _write_cube_stl(stl, 20.0)
-        result = optimize_orientation(stl, output_path=str(tmp_path / "opt.stl"))
-
-        assert isinstance(result["rotation_x_deg"], (int, float))
-        assert isinstance(result["rotation_y_deg"], (int, float))
-        # The verdict rides; the rating stays in the process.
-        assert result["printability_verdict"] in {"ready", "prints_with_supports", "wont_print", "check"}
-        assert "printability_score" not in result
-        assert os.path.isfile(result["path"])
-        # Output file should have the same triangle count.
-        vr = validate_mesh(result["path"])
-        assert vr.triangle_count == 12
-
-    def test_orientation_places_on_build_plate(self, tmp_path):
-        """Output mesh should have z_min at 0 (on build plate)."""
-        from kiln.generation.validation import _parse_stl, optimize_orientation
-
-        stl = str(tmp_path / "cube.stl")
-        _write_cube_stl(stl, 10.0)
-        out = str(tmp_path / "opt.stl")
-        optimize_orientation(stl, output_path=out)
-
-        from pathlib import Path as _Path
-
-        tris, verts = _parse_stl(_Path(out), [])
-        z_vals = [v[2] for v in verts]
-        assert min(z_vals) >= -0.01  # should be at or above z=0
-
-    def test_rotate_triangles_identity(self):
-        """0-degree rotation should preserve geometry."""
-        from kiln.generation.validation import _rotate_triangles
-
-        tris = [((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))]
-        rotated = _rotate_triangles(tris, 0.0, 0.0)
-        for i in range(3):
-            for j in range(3):
-                assert abs(rotated[0][i][j] - tris[0][i][j]) < 1e-6
-
-    def test_rotate_triangles_90x(self):
-        """90-degree X rotation should swap Y and Z."""
-        from kiln.generation.validation import _rotate_triangles
-
-        tris = [((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))]
-        rotated = _rotate_triangles(tris, 90.0, 0.0)
-        # (0,1,0) rotated 90° around X → (0,0,1)
-        assert abs(rotated[0][1][1] - 0.0) < 1e-5
-        assert abs(rotated[0][1][2] - 1.0) < 1e-5
-
-    def test_nonexistent_file_raises(self):
-        """Missing file raises FileNotFoundError."""
-        from kiln.generation.validation import optimize_orientation
-
-        with pytest.raises(FileNotFoundError):
-            optimize_orientation("/nonexistent/file.stl")
+# ---- Phase 3: support, advanced repair, advisor ----
 
 
 class TestSupportVolumeEstimation:
@@ -4364,258 +4300,179 @@ class TestInferPrintSettings:
 
 
 # ---------------------------------------------------------------------------
-# Loop 9 — Smart template-to-print pipeline
+# Loop 9 — A part from a template, checked for strength
 # ---------------------------------------------------------------------------
 
 
-class TestSmartGenerateFromTemplate:
-    """smart_generate_from_template MCP tool test.
+class TestATemplatePartCheckedForStrength:
+    """``generate_from_template(check_strength=True)``: the part, what its
+    shape is weak at, and print settings for its filament.
+    ``smart_generate_from_template`` is the old name for it."""
 
-    Coverage:
-    - Valid template returns STL path + structural analysis + settings
-    - Invalid template returns error
-    - auto_reinforce flag works
-    - Material parameter propagates to settings
-    """
-
-    @patch("kiln.server._check_auth", return_value=None)
-    @patch("kiln.server._get_generation_provider")
-    def test_valid_template_returns_full_pipeline(self, mock_gen, mock_auth, tmp_path):
-        """A valid template should return STL + analysis + settings."""
-        smart_generate_from_template = _get_plugin_tool("generation_ai_tools", "smart_generate_from_template")
-
-        # Set up mock provider that returns a generated file
-        stl_path = str(tmp_path / "result.stl")
-        _write_cube_stl(stl_path, 20.0)
-
-        mock_job = MagicMock()
-        mock_job.status.value = "succeeded"
-        mock_job.error = None
-        mock_job.to_dict.return_value = {"id": "test", "status": "succeeded"}
-
-        mock_dl = MagicMock()
-        mock_dl.local_path = stl_path
-        mock_dl.to_dict.return_value = {"local_path": stl_path}
-
-        mock_provider = MagicMock()
-        mock_provider.generate.return_value = mock_job
-        mock_provider.download_result.return_value = mock_dl
-        mock_gen.return_value = mock_provider
-
-        # Mock validate_mesh to avoid import complexity
-        with patch("kiln.server.validate_mesh") as mock_val:
-            mock_val_result = MagicMock()
-            mock_val_result.to_dict.return_value = {"manifold": True}
-            mock_val_result.bounding_box = {
-                "x_min": 0, "x_max": 20,
-                "y_min": 0, "y_max": 20,
-                "z_min": 0, "z_max": 20,
-            }
-            mock_val.return_value = mock_val_result
-
-            result = smart_generate_from_template(
-                "phone_stand", material="PETG"
-            )
-
-        if result.get("status") == "success":
-            assert "stl_path" in result
-            assert "structural_analysis" in result
-            assert "recommended_print_settings" in result
-            assert "next_steps" in result
-            assert result["structural_analysis"]["grade"] in ("A", "B", "C", "D", "F")
-            settings = result["recommended_print_settings"]
-            assert "perimeters" in settings
-            assert "infill_percent" in settings
-
-    @patch("kiln.server._check_auth", return_value=None)
-    def test_the_fastener_advisory_survives_this_second_door(
-        self, mock_auth, tmp_path,
-    ):
-        """This tool builds its OWN envelope instead of returning
-        generate_from_template's, so anything that tool attaches is dropped
-        here unless it is carried across by hand.  Fixing the door the user
-        knocks on deliberately is half the job; this is the other door."""
-        smart_generate_from_template = _get_plugin_tool(
-            "generation_ai_tools", "smart_generate_from_template",
-        )
+    @pytest.fixture(autouse=True)
+    def made(self, tmp_path, monkeypatch):
+        """OpenSCAD stood in: every template comes out a 20 mm cube.  Returns
+        the cube's path."""
         stl_path = str(tmp_path / "part.stl")
         _write_cube_stl(stl_path, 20.0)
+        job = MagicMock(error=None, notes=None, id="job-1")
+        job.status.value = "succeeded"
+        job.to_dict.return_value = {"id": "job-1", "status": "succeeded"}
+        download = MagicMock(local_path=stl_path)
+        download.to_dict.return_value = {"local_path": stl_path}
+        provider = MagicMock()
+        provider.generate.return_value = job
+        provider.download_result.return_value = download
+        monkeypatch.setattr("kiln.server._get_generation_provider", lambda *_a: provider)
+        monkeypatch.setattr("kiln.server._check_auth", lambda *_a, **_k: None)
+        monkeypatch.setitem(__import__("sys").modules, "kiln_pro.plugins.git_render_tools", None)
+        return stl_path
 
-        advice = {"parameters": ["hole_dia"], "pro_depth_applied": False,
-                  "note": "n", "agent_instruction": "g"}
-        with patch(
-            "kiln.server.generate_from_template",
-            return_value={
-                "success": True,
-                "parameters_used": {"hole_dia": 5},
-                "result": {"local_path": stl_path},
-                "dimensions": None,
-                "fastener_advice": advice,
-            },
-        ):
-            result = smart_generate_from_template("shelf_bracket", {"hole_dia": 5})
+    @pytest.fixture(params=["generate_from_template", "smart_generate_from_template"])
+    def build(self, request):
+        """The tool with the check on, by its name and by the old one."""
+        if request.param == "smart_generate_from_template":
+            return _get_plugin_tool("generation_ai_tools", "smart_generate_from_template")
+        from kiln.server import generate_from_template
 
-        assert result.get("fastener_advice") == advice
+        return lambda template_id, parameters=None, **kw: generate_from_template(
+            template_id, parameters, check_strength=True, **kw)
 
-    @patch("kiln.server._check_auth", return_value=None)
-    def test_a_build_with_no_fastener_parameter_adds_no_empty_key(
-        self, mock_auth, tmp_path,
-    ):
-        smart_generate_from_template = _get_plugin_tool(
-            "generation_ai_tools", "smart_generate_from_template",
+    def test_the_reply_carries_the_part_the_check_and_the_settings(self, build, made):
+        reply = build("phone_stand", material="PETG")
+        assert reply["success"] is True and reply["stl_path"] == made, reply
+        assert reply["structural_analysis"]["grade"] in ("A", "B", "C", "D", "F")
+        assert reply["recommended_print_settings"]["perimeters"] >= 1
+        assert reply["reinforcement"] is None
+        assert made in reply["next_steps"] and "no load was checked" in reply["next_steps"]
+        assert reply["dimensions"]["summary"] == "20.0 x 20.0 x 20.0 mm"
+        assert "material_used" not in reply, "a filament that was named is not remarked on"
+
+    def test_a_part_nobody_asked_to_check_is_not_checked(self, made):
+        from kiln.server import generate_from_template
+
+        reply = generate_from_template("phone_stand", material="PETG")
+        assert reply["success"] is True and reply["stl_path"] == made
+        assert not {"structural_analysis", "recommended_print_settings", "reinforcement", "next_steps"} & set(reply)
+
+    def test_the_settings_are_for_the_filament_named(self, build):
+        nylon = build("phone_stand", material="NYLON")["recommended_print_settings"]
+        pla = build("phone_stand", material="PLA")["recommended_print_settings"]
+        assert nylon["perimeters"] >= 4 and nylon != pla
+
+    def test_a_filament_nobody_named_is_said(self, build):
+        said = build("phone_stand")["material_used"]
+        assert said["material"] == "PLA" and "assumed PLA" in said["sentence"]
+
+    def test_one_printer_is_the_whole_calls_printer(self, build, monkeypatch):
+        """Nobody named a printer and Kiln works with one: the strength check
+        is for it, as the template's nozzle is, and the reply says so."""
+        import kiln.design_reasoning as dr
+
+        checked_for: list[str] = []
+        plan = dr.generate_improvement_plan
+        monkeypatch.setattr("kiln.which_printer.known_machines", lambda: ["garage_mk4"])
+        monkeypatch.setattr(
+            dr, "generate_improvement_plan",
+            lambda path, **kw: checked_for.append(kw["printer"]) or plan(path, **kw),
         )
-        stl_path = str(tmp_path / "part.stl")
-        _write_cube_stl(stl_path, 20.0)
+        reply = build("phone_stand", material="PETG")
+        assert set(checked_for) == {"garage_mk4"}
+        assert reply["printer_used"].startswith("garage_mk4, ")
+        checked_for.clear()
+        assert "printer_used" not in build("phone_stand", material="PETG", printer_id="bambu_p1s")
+        assert set(checked_for) == {"bambu_p1s"}
 
-        with patch(
-            "kiln.server.generate_from_template",
-            return_value={
-                "success": True,
-                "parameters_used": {"arm_length": 200},
-                "result": {"local_path": stl_path},
-                "dimensions": None,
-            },
-        ):
-            result = smart_generate_from_template("shelf_bracket", {"arm_length": 200})
+    def test_the_stage_finds_the_part(self, build, made):
+        from kiln.stage_link import find_mesh_path
 
-        assert "fastener_advice" not in result
+        assert find_mesh_path(build("phone_stand")) == made
 
-    @patch("kiln.server._check_auth", return_value=None)
-    @patch("kiln.server._get_generation_provider")
-    def test_a_build_whose_preview_rendered_still_comes_back(
-        self, mock_gen, mock_auth, tmp_path, monkeypatch,
-    ):
-        """With kiln-pro installed, generate_from_template attaches its
-        preview and answers [Image, payload].  This tool calls it in-process,
-        so it has to read the payload out of that pair; reading ``.get`` off
-        the pair fails every successful build on the hosted connector
-        ("'list' object has no attribute 'get'")."""
+    def test_the_fastener_advice_rides_this_reply_too(self, build, monkeypatch):
+        advice = {"parameters": ["hole_dia"], "pro_depth_applied": False, "note": "n", "agent_instruction": "g"}
+        monkeypatch.setattr("kiln.server._fastener_advice_free", lambda _names: advice)
+        monkeypatch.setitem(__import__("sys").modules, "kiln_pro.bridge", None)
+        assert build("shelf_bracket", {"hole_dia": 5})["fastener_advice"] == advice
+        assert "fastener_advice" not in build("shelf_bracket", {"arm_length": 200})
+
+    def test_a_reply_with_its_preview_comes_back_whole(self, build, monkeypatch, made):
+        """Where a preview is attached the tool answers ``[image, payload]``."""
         import sys
         import types
 
         from kiln.tool_results import unwrap_tool_result
 
-        class _Image:
-            """Stands in for the inline preview image a client draws."""
+        shown: list[str] = []
 
-        def _attach_inspect_bundle(result, **_kwargs):
-            return [_Image(), result]
+        def attach_inspect_bundle(result, *, source_path, **_kwargs):
+            shown.append(source_path)
+            return [object(), result]
 
-        preview_module = types.ModuleType("kiln_pro.plugins.git_render_tools")
-        preview_module.attach_inspect_bundle = _attach_inspect_bundle
-        monkeypatch.setitem(sys.modules, "kiln_pro.plugins.git_render_tools", preview_module)
+        preview = types.ModuleType("kiln_pro.plugins.git_render_tools")
+        preview.attach_inspect_bundle = attach_inspect_bundle
+        monkeypatch.setitem(sys.modules, "kiln_pro.plugins.git_render_tools", preview)
+        answered = build("phone_stand", material="PETG")
+        assert isinstance(answered, list) and shown == [made]
+        assert unwrap_tool_result(answered)["structural_analysis"]["grade"]
 
-        stl_path = str(tmp_path / "result.stl")
-        _write_cube_stl(stl_path, 20.0)
-        job = MagicMock()
-        job.status.value = "succeeded"
-        job.error = None
-        job.to_dict.return_value = {"id": "job-1", "status": "succeeded"}
-        download = MagicMock()
-        download.local_path = stl_path
-        download.to_dict.return_value = {"local_path": stl_path}
-        provider = MagicMock()
-        provider.generate.return_value = job
-        provider.download_result.return_value = download
-        mock_gen.return_value = provider
+    @staticmethod
+    def _reinforced(monkeypatch, tmp_path, *, applied):
+        """The reinforcing step stood in: it writes a 24 mm cube and says it
+        applied *applied*.  Returns what it was called with."""
+        import kiln.design_reasoning as dr
 
-        smart_generate_from_template = _get_plugin_tool(
-            "generation_ai_tools", "smart_generate_from_template",
-        )
-        answered = smart_generate_from_template("phone_stand", material="PETG")
+        out = str(tmp_path / "part_reinforced.stl")
+        _write_cube_stl(out, 24.0)
+        asked: list[dict] = []
 
-        result = unwrap_tool_result(answered)
-        assert result.get("success") is True, result
-        assert result["stl_path"] == stl_path
-        assert result["structural_analysis"]["grade"] in ("A", "B", "C", "D", "F")
-        assert result["recommended_print_settings"]["perimeters"] >= 1
-
-    @patch("kiln.server._check_auth", return_value=None)
-    def test_the_reinforcements_are_made_for_the_printer_and_material_named(
-        self, mock_auth, tmp_path,
-    ):
-        """The reinforcement step is sized for a printer and a material; this
-        door hands it the ones the caller named instead of leaving it to guess."""
-        smart_generate_from_template = _get_plugin_tool(
-            "generation_ai_tools", "smart_generate_from_template",
-        )
-        stl_path = str(tmp_path / "part.stl")
-        _write_cube_stl(stl_path, 20.0)
-        reinforced = MagicMock()
-        reinforced.output_path = stl_path
-        reinforced.to_dict.return_value = {"applied": []}
-
-        with patch(
-            "kiln.server.generate_from_template",
-            return_value={
-                "success": True,
-                "parameters_used": {},
-                "result": {"local_path": stl_path},
-                "dimensions": None,
-            },
-        ), patch(
-            "kiln.design_reasoning.generate_improvement_plan",
-            return_value=MagicMock(reinforcements=[object()], to_dict=MagicMock(return_value={})),
-        ), patch(
-            "kiln.design_reasoning.apply_reinforcements", return_value=reinforced,
-        ) as apply:
-            smart_generate_from_template(
-                "shelf_bracket", material="PETG", auto_reinforce=True, printer_id="bambu_a1",
+        def apply_reinforcements(path, **kwargs):
+            asked.append({"path": path, **kwargs})
+            return dr.ReinforcementResult(
+                output_path=out, original_path=path, applied=[{"type": kind} for kind in applied],
+                summary="Applied 1 reinforcement(s): thicken_wall." if applied else "The part is as it was.",
             )
 
-        apply.assert_called_once()
-        assert apply.call_args.kwargs["material"] == "PETG"
-        assert apply.call_args.kwargs["printer_id"] == "bambu_a1"
+        plan = dr.DesignImprovementPlan(file_path="", reinforcements=[MagicMock()], structural_grade="B")
+        monkeypatch.setattr(dr, "generate_improvement_plan", lambda *_a, **_k: plan)
+        monkeypatch.setattr(dr, "apply_reinforcements", apply_reinforcements)
+        monkeypatch.setattr(dr, "infer_print_settings", lambda *_a, **_k: dr.PrintSettingsRecommendation(
+            perimeters=3, infill_percent=20, infill_pattern="grid", layer_height_mm=0.2, support_enabled=False,
+            support_reason="", brim_enabled=False, brim_reason="", print_orientation="", orientation_reason="",
+        ))
+        return out, asked
 
-    @patch("kiln.server._check_auth", return_value=None)
-    def test_invalid_template_returns_error(self, mock_auth):
-        smart_generate_from_template = _get_plugin_tool("generation_ai_tools", "smart_generate_from_template")
+    def test_a_reinforced_part_says_its_new_size(self, build, monkeypatch, tmp_path, made):
+        joined: list[str] = []
+        monkeypatch.setattr("kiln.front_door.join_goal", lambda _goal, _reply, path: joined.append(path))
+        out, asked = self._reinforced(monkeypatch, tmp_path, applied=["thicken_wall"])
+        reply = build("shelf_bracket", material="PETG", auto_reinforce=True, printer_id="bambu_a1")
+        assert asked == [{"path": made, "printer_id": "bambu_a1", "material": "PETG"}]
+        assert reply["stl_path"] == out and joined == [out], "the part handed on is the reinforced one"
+        assert reply["dimensions"]["summary"] == "24.0 x 24.0 x 24.0 mm"
+        assert reply["message"].endswith(
+            "Applied 1 reinforcement(s): thicken_wall. "
+            "Reinforcing changed its size from 20.0 x 20.0 x 20.0 mm to 24.0 x 24.0 x 24.0 mm."
+        )
 
-        result = smart_generate_from_template("nonexistent_template_xyz")
-        # Should propagate the error from generate_from_template
-        assert "error" in str(result).lower() or result.get("status") == "error"
+    def test_a_part_nothing_was_done_to_is_handed_on_as_it_was(self, build, monkeypatch, tmp_path, made):
+        self._reinforced(monkeypatch, tmp_path, applied=[])
+        reply = build("shelf_bracket", material="PETG", auto_reinforce=True)
+        assert reply["stl_path"] == made and reply["dimensions"]["summary"] == "20.0 x 20.0 x 20.0 mm"
+        assert reply["message"].endswith("The part is as it was.")
 
-    @patch("kiln.server._check_auth", return_value=None)
-    @patch("kiln.server._get_generation_provider")
-    def test_material_propagates(self, mock_gen, mock_auth, tmp_path):
-        """Material parameter should affect recommended settings."""
-        smart_generate_from_template = _get_plugin_tool("generation_ai_tools", "smart_generate_from_template")
+    def test_a_check_that_did_not_finish_is_said_and_the_part_stands(self, build, monkeypatch, made):
+        def broken(*_a, **_k):
+            raise RuntimeError("no reading")
 
-        stl_path = str(tmp_path / "result.stl")
-        _write_cube_stl(stl_path, 20.0)
+        monkeypatch.setattr("kiln.design_reasoning.generate_improvement_plan", broken)
+        reply = build("phone_stand", material="PETG")
+        assert reply["success"] is True and reply["stl_path"] == made
+        assert reply["structural_analysis"]["summary"].startswith("Not checked for strength: ")
+        assert "recommended_print_settings" not in reply
 
-        mock_job = MagicMock()
-        mock_job.status.value = "succeeded"
-        mock_job.error = None
-        mock_job.to_dict.return_value = {"id": "test", "status": "succeeded"}
-
-        mock_dl = MagicMock()
-        mock_dl.local_path = stl_path
-        mock_dl.to_dict.return_value = {"local_path": stl_path}
-
-        mock_provider = MagicMock()
-        mock_provider.generate.return_value = mock_job
-        mock_provider.download_result.return_value = mock_dl
-        mock_gen.return_value = mock_provider
-
-        with patch("kiln.server.validate_mesh") as mock_val:
-            mock_val_result = MagicMock()
-            mock_val_result.to_dict.return_value = {"manifold": True}
-            mock_val_result.bounding_box = {
-                "x_min": 0, "x_max": 20,
-                "y_min": 0, "y_max": 20,
-                "z_min": 0, "z_max": 20,
-            }
-            mock_val.return_value = mock_val_result
-
-            result = smart_generate_from_template(
-                "phone_stand", material="NYLON"
-            )
-
-        if result.get("status") == "success":
-            settings = result["recommended_print_settings"]
-            # Nylon defaults have higher perimeters
-            assert settings["perimeters"] >= 4
+    def test_a_template_kiln_does_not_have_is_an_error(self, build):
+        reply = build("nonexistent_template_xyz")
+        assert reply["success"] is False and reply["error"]["code"] == "NOT_FOUND"
 
 
 # ---------------------------------------------------------------------------

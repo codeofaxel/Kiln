@@ -148,7 +148,9 @@ class AssemblyPart:
     file_path: str
     position_mm: tuple[float, float, float] = (0.0, 0.0, 0.0)
     rotation_deg: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    material: str = "PLA"
+    #: The plastic as it was named; empty when nobody named one, and the
+    #: checks then read the plastic Kiln assumes (:func:`_plastic_of`).
+    material: str = ""
     role: str = "structural"  # "structural", "cosmetic", "fastener", "support"
     #: The color the part is shown in on the stage, ``#rrggbb``; ``None``
     #: leaves the choice to the stage.  The caller's own statement.
@@ -164,6 +166,7 @@ class AssemblyPart:
     name: str | None = None
 
     def __post_init__(self) -> None:
+        self.material = self.material or ""
         self.color = _part_color(self.color, self.part_id)
         self.name = " ".join(str(self.name).split()) or None if self.name is not None else None
         self.install_after = _part_id_list(self.install_after, "install_after")
@@ -183,6 +186,13 @@ class AssemblyPart:
         if self.name is None:
             del data["name"]
         return data
+
+
+def _plastic_of(part: AssemblyPart | None) -> str:
+    """The plastic a check reads for *part*, in upper case."""
+    from kiln.named_plastic import or_assumed
+
+    return or_assumed(getattr(part, "material", None)).upper()
 
 
 def _part_color(value: Any, part_id: str) -> str | None:
@@ -845,7 +855,7 @@ class Assembly:
                     file_path=p["file_path"],
                     position_mm=tuple(p["position_mm"]),
                     rotation_deg=tuple(p["rotation_deg"]),
-                    material=p.get("material", "PLA"),
+                    material=p.get("material") or "",
                     role=p.get("role", "structural"),
                     color=p.get("color"),
                     install_after=p.get("install_after") or [],
@@ -1218,8 +1228,8 @@ def _validate_joint(
         parts_by_id = parts
     else:
         parts_by_id = {p.part_id: p for p in parts}
-    mat_a = parts_by_id[interface.part_a_id].material.upper() if interface.part_a_id in parts_by_id else "PLA"
-    mat_b = parts_by_id[interface.part_b_id].material.upper() if interface.part_b_id in parts_by_id else "PLA"
+    mat_a = _plastic_of(parts_by_id.get(interface.part_a_id))
+    mat_b = _plastic_of(parts_by_id.get(interface.part_b_id))
 
     # Load design template data (if available for this joint type)
     templates = _load_design_templates()

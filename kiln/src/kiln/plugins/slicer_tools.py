@@ -2000,6 +2000,10 @@ def _placed_slice(
     with none named raises :class:`kiln.slicer.ProjectPlateError`, which a
     door words like any other slicing failure, with its own code.
 
+    A glTF is turned into the file the slicer is handed for it before
+    anything else here reads it (:func:`kiln.slicer.take_colored_model`), so
+    a colored one is placed, checked and sliced in its colors.
+
     *plate_gate* ``False`` skips the plate gate and its second verdict, and
     is for a door whose output is never printed -- an estimate.  The plate
     gate exists because a file sliced onto an occupied plate would be
@@ -2038,8 +2042,11 @@ def _placed_slice(
     the file itself for landing off its bed gets the same answer, bed known
     or not (:func:`_answer_a_refusal_at_the_edge`).
     """
-    from kiln.slicer import say_project_plate, take_project_plate
+    from kiln.slicer import say_colored_model, say_project_plate, take_colored_model, take_project_plate
 
+    colored = take_colored_model(input_path, profile_path, printer_id=effective_printer_id)
+    if colored is not None:
+        input_path = colored.path
     if slice_kwargs.get("speed_by_height") is not None:
         from kiln._pro_speed_plan_bridge import with_context
 
@@ -2129,6 +2136,7 @@ def _placed_slice(
     if edge_err is not None:
         return None, edge_err, info
     say_project_plate(result, taken)
+    say_colored_model(result, colored)
     bed_fit = info.get("bed_fit")
     if isinstance(bed_fit, dict) and bed_fit.get("error_code") == "VOLUME_UNKNOWN" and bed_fit.get("error_message"):
         # On the slice's own message, which every door shows (the CLI and
@@ -3168,7 +3176,13 @@ class _SlicerToolsPlugin:
             speed_by_height: list[dict[str, Any]] | str | None = None,
             swap_spools: bool = False,
         ) -> dict:
-            """Slice a 3D model (STL/3MF/STEP) to G-code using PrusaSlicer or OrcaSlicer.
+            """Slice a 3D model (STL/3MF/STEP/GLB) to G-code using PrusaSlicer or OrcaSlicer.
+
+            A ``.glb`` or ``.gltf`` with several material colors is sliced in
+            those colors, one filament for each: hand it over as it is, and
+            relay the message, which says which material prints from which
+            filament (``model_colors``), or that it prints in one color and
+            why.
 
             Args:
                 speed_by_height: The person's own speeds for height ranges of the
@@ -3273,7 +3287,7 @@ class _SlicerToolsPlugin:
                     any other file.  A several-plate project with none named
                     is refused with ``code: "PLATE_NOT_CHOSEN"`` and a list of
                     its plates: ask the user which plate, then pass it.
-                input_path: Path to the input file (STL, 3MF, STEP, OBJ, AMF).
+                input_path: Path to the input file (STL, 3MF, STEP, OBJ, AMF, GLB, glTF).
                 output_dir: Directory for the output G-code.  Defaults to
                     the system temp directory.
                 profile: Path to a slicer profile/config file (.ini or .json).
@@ -3523,8 +3537,6 @@ class _SlicerToolsPlugin:
         # reslice_with_overrides
         # ------------------------------------------------------------------
 
-        _SLICER_INPUT_EXTENSIONS = {".stl", ".3mf", ".step", ".stp", ".obj", ".amf"}
-
         @mcp.tool(annotations=creates("Reslice with overrides"))
         def reslice_with_overrides(
             input_path: str,
@@ -3594,7 +3606,7 @@ class _SlicerToolsPlugin:
                     any other file.  A several-plate project with none named
                     is refused with ``code: "PLATE_NOT_CHOSEN"`` and a list of
                     its plates: ask the user which plate, then pass it.
-                input_path: Path to the input file (STL, 3MF, STEP, OBJ, AMF).
+                input_path: Path to the input file (STL, 3MF, STEP, OBJ, AMF, GLB, glTF).
                 printer_id: Printer model ID for bundled profile selection
                     (e.g. ``"prusa_mini"``, ``"bambu_a1"``).
                 overrides: Slicer keys to override, as a JSON object or its
@@ -3650,12 +3662,10 @@ class _SlicerToolsPlugin:
                     code="FILE_NOT_FOUND",
                 )
 
-            ext = Path(input_abs).suffix.lower()
-            if ext not in _SLICER_INPUT_EXTENSIONS:
-                return _srv._error_dict(
-                    f"Unsupported input format '{ext}'. Supported: {', '.join(sorted(_SLICER_INPUT_EXTENSIONS))}",
-                    code="UNSUPPORTED_FORMAT",
-                )
+            from kiln.slicer import unsupported_input
+
+            if refused := unsupported_input(input_abs):
+                return _srv._error_dict(refused, code="UNSUPPORTED_FORMAT")
 
             # -- Parse overrides: a JSON object, its string form, or nothing --
             _parsed, _arg_err = parse_json_object(overrides, "overrides")
@@ -3964,7 +3974,7 @@ class _SlicerToolsPlugin:
             speed_by_height: list[dict[str, Any]] | str | None = None,
             swap_spools: bool = False,
         ) -> dict:
-            """Slice a 3D model (STL/3MF) + upload + print in one step (basic pipeline).
+            """Slice a 3D model (STL/3MF/GLB) + upload + print in one step (basic pipeline).
 
             A slicer project that holds several plates is refused
             (``code: "PLATE_NOT_CHOSEN"``, with its plates listed): slice the

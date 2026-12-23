@@ -17,6 +17,15 @@ def _reset_hook_state():
     yield
 
 
+#: A fault code, and Kiln's reading of it naming the kind of failure it is.
+CODE = 0x0F00_0001
+
+
+@pytest.fixture
+def ran_out(monkeypatch):
+    monkeypatch.setattr("kiln._pro_fault_bridge.failure_mode_of", lambda *a, **k: "filament_runout")
+
+
 @pytest.fixture
 def mock_record():
     """Intercept record_print_outcome so tests can inspect the call
@@ -50,12 +59,11 @@ def test_fires_success_on_printing_to_finish(mock_record):
     assert kwargs["printer_name"] == "bambu-a1"
 
 
-def test_fires_failed_with_hms_inferred_mode(mock_record):
-    # 0700-8011: the AMS filament ran out.
+def test_fires_failed_with_the_mode_the_reading_names(mock_record, ran_out):
     result = hook.fire_terminal_state_hook(
         prev_state="running",
         new_state="failed",
-        print_error_code=0x0700_8011,
+        print_error_code=CODE,
         printer_name="bambu-a1",
         job_id="job-456",
     )
@@ -144,11 +152,11 @@ def test_idle_with_the_job_at_all_of_it_is_a_reasoned_success(mock_record):
     assert (kwargs["outcome"], kwargs["determined_by"]) == ("success", "inferred")
 
 
-def test_idle_with_a_fault_showing_is_a_failure(mock_record):
+def test_idle_with_a_fault_showing_is_a_failure(mock_record, ran_out):
     hook.fire_terminal_state_hook(
         prev_state="running",
         new_state="idle",
-        print_error_code=0x07008011,
+        print_error_code=CODE,
         printer_name="bambu-a1",
         job_id="job-fault-at-idle",
     )
@@ -236,28 +244,13 @@ def test_observe_state_tracks_previous():
     assert hook.observe_state("bambu-x1c", "running") is None
 
 
-@pytest.mark.parametrize("code", [0x0300_8004, 0x0300_8015, 0x0700_8011, 0x07FF_801A, 0x07FF_C030, 0x1200_8011])
-def test_a_code_that_says_the_filament_ran_out_is_a_runout(code):
-    assert hook._failure_mode_from_code(code) == "filament_runout"
-
-
-@pytest.mark.parametrize(
-    "code",
-    [
-        0x0700_8003,  # the filament would not come back out of the extruder
-        0x0700_8030,  # a hotend check failed
-        0x0500_4001,  # no connection to the maker's cloud
-        0x0C00_8017,  # something left on the plate
-        0x0C00_4026,  # the camera gave no picture
-    ],
-)
-def test_sharing_first_digits_with_a_cause_is_not_a_cause(mock_record, code):
+def test_a_code_whose_reading_names_no_kind_is_other_and_kept(mock_record):
     hook.fire_terminal_state_hook(
-        prev_state="running", new_state="failed", print_error_code=code,
-        printer_name="bambu-a1", job_id=f"job-{code:08x}",
+        prev_state="running", new_state="failed", print_error_code=CODE,
+        printer_name="bambu-a1", job_id="job-unnamed",
     )
     kwargs = mock_record.call_args.kwargs
-    assert (kwargs["failure_mode"], kwargs["print_error"]) == ("other", code)
+    assert (kwargs["failure_mode"], kwargs["print_error"]) == ("other", CODE)
 
 
 def test_expired_cancel_intent_does_not_leak_past_ttl():

@@ -117,12 +117,14 @@ def test_each_kind_of_computer_gets_its_own_advice(platform, words):
     assert "\n" not in advice and "flatpak" not in advice
 
 
-def test_the_command_path_and_the_named_slicer_come_before_what_kiln_finds(linux, monkeypatch):
+def test_the_named_slicer_comes_first_then_the_command_path(linux, monkeypatch):
     _program(linux / "flatpak" / "com.prusa3d.PrusaSlicer")
     named = _program(linux / "mine" / "my-slicer")
     monkeypatch.setenv("KILN_SLICER_PATH", str(named))
     assert find_slicer().path == str(named)
     monkeypatch.setattr(sl.shutil, "which", lambda name, **_kw: "/usr/bin/prusa-slicer" if name == "prusa-slicer" else None)
+    assert find_slicer().path == str(named)
+    monkeypatch.delenv("KILN_SLICER_PATH")
     assert find_slicer().path == "/usr/bin/prusa-slicer"
 
 
