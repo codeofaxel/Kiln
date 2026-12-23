@@ -622,114 +622,6 @@ def _estimate_shipping_days(country: str) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Instant price estimation (before full API quote)
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class PriceEstimate:
-    """Quick price estimate before requesting a full API quote."""
-
-    estimated_price_low: float
-    estimated_price_high: float
-    currency: str
-    technology: str
-    material: str
-    volume_cm3: float | None
-    confidence: str  # low, medium, high
-    note: str
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-# Rough pricing per cm3 by technology (USD).
-_PRICE_PER_CM3: dict[str, dict[str, float]] = {
-    "FDM": {"low": 0.10, "high": 0.30},
-    "SLA": {"low": 0.30, "high": 0.80},
-    "SLS": {"low": 0.50, "high": 1.20},
-    "MJF": {"low": 0.60, "high": 1.50},
-    "DMLS": {"low": 3.00, "high": 8.00},
-}
-
-# Base fee added to every order (setup/handling).
-_BASE_FEE: dict[str, float] = {
-    "FDM": 5.0,
-    "SLA": 10.0,
-    "SLS": 15.0,
-    "MJF": 20.0,
-    "DMLS": 50.0,
-}
-
-
-def estimate_price(
-    technology: str,
-    *,
-    volume_cm3: float | None = None,
-    dimensions_mm: dict[str, float] | None = None,
-    quantity: int = 1,
-) -> PriceEstimate:
-    """Quick price estimate without calling the fulfillment API.
-
-    Either volume_cm3 or dimensions_mm (with keys x, y, z) must be provided.
-    If dimensions_mm is given, volume is estimated from bounding box with a
-    40% fill factor (typical for 3D printed parts).
-
-    Args:
-        technology: Manufacturing technology (FDM, SLA, SLS, etc.).
-        volume_cm3: Estimated part volume in cubic centimeters.
-        dimensions_mm: Bounding box with keys x, y, z in millimeters.
-        quantity: Number of copies.
-
-    Returns:
-        PriceEstimate with low/high range.
-
-    Raises:
-        ValueError: If neither volume_cm3 nor dimensions_mm is provided.
-    """
-    tech = technology.upper()
-    pricing = _PRICE_PER_CM3.get(tech)
-    if pricing is None:
-        valid = ", ".join(sorted(_PRICE_PER_CM3))
-        raise ValueError(f"Unknown technology '{technology}'. Valid: {valid}")
-
-    if volume_cm3 is None and dimensions_mm is not None:
-        x = dimensions_mm.get("x", 0)
-        y = dimensions_mm.get("y", 0)
-        z = dimensions_mm.get("z", 0)
-        if x <= 0 or y <= 0 or z <= 0:
-            raise ValueError("All dimensions (x, y, z) must be positive.")
-        # Bounding box volume with 40% fill factor
-        bbox_cm3 = (x * y * z) / 1000.0  # mm3 -> cm3
-        volume_cm3 = bbox_cm3 * 0.4
-    elif volume_cm3 is None:
-        raise ValueError("Provide either volume_cm3 or dimensions_mm (with keys x, y, z).")
-
-    base = _BASE_FEE.get(tech, 10.0)
-    low = (volume_cm3 * pricing["low"] + base) * quantity
-    high = (volume_cm3 * pricing["high"] + base) * quantity
-
-    confidence = "medium"
-    if volume_cm3 > 500:
-        confidence = "low"  # Large parts have more variable pricing
-    elif volume_cm3 < 50:
-        confidence = "high"  # Small parts are more predictable
-
-    return PriceEstimate(
-        estimated_price_low=round(low, 2),
-        estimated_price_high=round(high, 2),
-        currency="USD",
-        technology=tech,
-        material=f"Typical {tech} material",
-        volume_cm3=round(volume_cm3, 2) if volume_cm3 else None,
-        confidence=confidence,
-        note=(
-            f"Rough estimate for {tech}. Request a full quote with `fulfillment_quote` for exact pricing with shipping."
-        ),
-    )
-
-
-# ---------------------------------------------------------------------------
 # Consumer onboarding
 # ---------------------------------------------------------------------------
 
@@ -765,8 +657,8 @@ def get_onboarding() -> ConsumerOnboarding:
     """Return the guided onboarding workflow for no-printer users.
 
     Returns a step-by-step guide covering: find/generate a model,
-    get material recommendations, estimate price, sign in, get a real quote,
-    validate the address, place the order, and track delivery.
+    get material recommendations, sign in, get a real quote, validate the
+    address, place the order, and track delivery.
     """
     steps = [
         OnboardingStep(
@@ -791,16 +683,6 @@ def get_onboarding() -> ConsumerOnboarding:
         ),
         OnboardingStep(
             step=3,
-            title="Get a quick price estimate",
-            description=(
-                "Before committing, see an instant price range for your part "
-                "based on size and technology — no API call needed."
-            ),
-            tool="estimate_price",
-            example='estimate_price(technology="FDM", dimensions_mm={"x": 80, "y": 60, "z": 40})',
-        ),
-        OnboardingStep(
-            step=4,
             title="Sign in to Kiln",
             description=(
                 "Getting a real quote and placing an order go through Kiln's "
@@ -811,7 +693,7 @@ def get_onboarding() -> ConsumerOnboarding:
             example="kiln_signin()",
         ),
         OnboardingStep(
-            step=5,
+            step=4,
             title="Get a real manufacturing quote",
             description=(
                 "Say which country it ships to and upload your model file to "
@@ -822,7 +704,7 @@ def get_onboarding() -> ConsumerOnboarding:
             example='fulfillment_quote(file_path="/path/to/model.stl", material_id="pla-white", shipping_country="DE")',
         ),
         OnboardingStep(
-            step=6,
+            step=5,
             title="Place your order",
             description=(
                 "Confirm the quote and your delivery address, select shipping "
@@ -834,7 +716,7 @@ def get_onboarding() -> ConsumerOnboarding:
             example='fulfillment_order(quote_id="q-123", shipping_option_id="standard")',
         ),
         OnboardingStep(
-            step=7,
+            step=6,
             title="Track your delivery",
             description=(
                 "Monitor your order through production, quality check, and shipping — from factory to your door."

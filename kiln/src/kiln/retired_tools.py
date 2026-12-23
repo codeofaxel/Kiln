@@ -61,6 +61,7 @@ RETIRED: dict[str, str] = {
     "push_palettes_to_cloud": "save_custom_palette",
     "setup_team": "create_org",
     "assign_artifact_to_org": "backfill_artifact_into_org",
+    "estimate_price": "fulfillment_quote",
 }
 
 _SSO_NOTE = (
@@ -106,6 +107,10 @@ RETIRED_NOTES: dict[str, str] = {
         "into the team with backfill_artifact_into_org."
     ),
     "assign_artifact_to_org": "To take a design back out of the team, use unassign_artifact.",
+    "estimate_price": (
+        "A price comes from the print service, for the person's own file and "
+        "the country it ships to."
+    ),
 }
 
 #: Old name still registered -> (the call that replaces it, the release that

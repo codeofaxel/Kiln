@@ -6,7 +6,8 @@ quote``, ``kiln order timeline`` and ``kiln compare-cost``) answers a call
 that names no country with the question, code ``COUNTRY_NEEDED``, before the
 model is read, turned or sent.  Checked on a plain install signed out, signed
 in and offline, and where the order service is installed.  A price or a
-timeline the terminal prints says which country it is for.
+timeline the terminal prints says which country it is for.  A price comes
+only from the print service's own quote: no tool and no command estimates one.
 """
 
 from __future__ import annotations
@@ -273,6 +274,32 @@ class TestTheTerminal:
         monkeypatch.setattr(output, "RICH_AVAILABLE", rich and output.RICH_AVAILABLE)
         said = output.format_quote({**_QUOTE, "shipping_country": "DE"})
         assert "DE" in said.split("Ships to", 1)[1].splitlines()[0]
+
+
+class TestNoPriceIsGuessed:
+    def test_the_old_estimating_tool_points_at_the_print_services_quote(self):
+        from kiln import server
+
+        with pytest.raises(RuntimeError) as told:
+            asyncio.run(server.mcp._tool_manager.call_tool("estimate_price", {"technology": "FDM", "volume_cm3": 10}))
+        assert str(told.value) == (
+            "The estimate_price tool was removed from Kiln. Call fulfillment_quote instead. A price comes from "
+            "the print service, for the person's own file and the country it ships to."
+        )
+
+    def test_the_terminal_has_no_command_that_estimates_a_price(self):
+        from kiln.cli.main import order
+
+        assert "estimate" not in order.commands
+        out = _terminal("order", "estimate", "FDM", "--volume", "10")
+        assert out.exit_code == 2 and "$" not in out.output
+
+    def test_the_first_steps_name_a_price_only_at_the_quote(self):
+        from kiln.consumer import get_onboarding
+
+        steps = get_onboarding().to_dict()["steps"]
+        assert [s["tool"] for s in steps if "pric" in f"{s['title']} {s['description']}".lower()] == ["fulfillment_quote"]
+        assert [s["step"] for s in steps] == list(range(1, len(steps) + 1))
 
 
 def test_the_first_steps_kiln_teaches_name_the_country():

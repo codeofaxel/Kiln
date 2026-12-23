@@ -7817,58 +7817,6 @@ def order_recommend(
         sys.exit(1)
 
 
-@order.command("estimate")
-@click.argument("technology")
-@click.option("--volume", type=float, default=None, help="Part volume in cm³.")
-@click.option("--x", "dim_x", type=float, default=None, help="Bounding box X dimension (mm).")
-@click.option("--y", "dim_y", type=float, default=None, help="Bounding box Y dimension (mm).")
-@click.option("--z", "dim_z", type=float, default=None, help="Bounding box Z dimension (mm).")
-@click.option("--quantity", "-q", default=1, help="Number of copies.")
-@click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
-def order_estimate(
-    technology: str,
-    volume: float | None,
-    dim_x: float | None,
-    dim_y: float | None,
-    dim_z: float | None,
-    quantity: int,
-    json_mode: bool,
-) -> None:
-    """Get an instant price estimate before requesting a full quote.
-
-    TECHNOLOGY: FDM, SLA, SLS, MJF, or DMLS.
-
-    Provide either --volume or --x --y --z dimensions.
-    """
-    from kiln.consumer import estimate_price
-
-    try:
-        dims = None
-        if dim_x and dim_y and dim_z:
-            dims = {"x": dim_x, "y": dim_y, "z": dim_z}
-        result = estimate_price(
-            technology,
-            volume_cm3=volume,
-            dimensions_mm=dims,
-            quantity=quantity,
-        )
-        data = result.to_dict()
-        if json_mode:
-            click.echo(json.dumps({"status": "success", "data": data}, indent=2))
-        else:
-            click.echo(f"\n  Price Estimate ({result.technology})")
-            click.echo(
-                f"  Range: ${result.estimated_price_low:.2f} — ${result.estimated_price_high:.2f} {result.currency}"
-            )
-            if result.volume_cm3:
-                click.echo(f"  Volume: {result.volume_cm3} cm³")
-            click.echo(f"  Confidence: {result.confidence}")
-            click.echo(f"  {result.note}\n")
-    except ValueError as exc:
-        click.echo(format_error(str(exc), json_mode=json_mode))
-        sys.exit(1)
-
-
 @order.command("timeline")
 @click.argument("technology")
 @click.option("--shipping-days", type=int, default=None, help="Known shipping days from quote.")

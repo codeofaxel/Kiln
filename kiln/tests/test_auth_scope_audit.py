@@ -208,7 +208,6 @@ READ_ONLY_TOOLS: set[str] = {
     # consumer_tools.py -- estimates, tax lookups, onboarding guides
     "consumer_onboarding",
     "donate_info",
-    "estimate_price",
     "estimate_timeline",
     "suggest_material_for_order",
     "tax_estimate",

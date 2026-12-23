@@ -928,7 +928,6 @@ class TestOrderingWithoutTheOrderService:
 
     @pytest.mark.parametrize("args", [
         ["order", "recommend", "functional", "--json"],
-        ["order", "estimate", "FDM", "--volume", "10", "--json"],
         ["order", "timeline", "FDM", "--country", "DE", "--json"],
     ], ids=lambda args: args[1])
     def test_the_order_commands_that_need_no_order_service_still_answer(self, runner, args):
