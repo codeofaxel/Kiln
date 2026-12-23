@@ -454,7 +454,9 @@ _SETTING_NAME = re.compile(r"[a-z][a-z0-9_]*")
 def _whole_file_asked(nozzles: Any, filaments: int = 1) -> Mapping[str, Any] | None:
     """What the record *nozzles* names for a slice that prints *filaments*
     filaments: its ``routines``, and for more than one filament the same with
-    each list of :data:`SEVERAL_FILAMENTS` added to the list of its name.
+    each list of :data:`SEVERAL_FILAMENTS` added to the list of its name.  A
+    record may name :data:`FILE_KEYS` there alone: that printer's maker's
+    slicer writes the whole file only for a print of several filaments.
     ``None`` when the record names no routines, or none for that many
     filaments."""
     raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
@@ -462,7 +464,7 @@ def _whole_file_asked(nozzles: Any, filaments: int = 1) -> Mapping[str, Any] | N
     if not isinstance(asked, Mapping) or filaments < 2:
         return asked if isinstance(asked, Mapping) else None
     more = asked.get(SEVERAL_FILAMENTS)
-    if not isinstance(more, Mapping) or asked.get(FILE_KEYS) is None:
+    if not isinstance(more, Mapping) or asked.get(FILE_KEYS) is None and more.get(FILE_KEYS) is None:
         return None
     merged = dict(asked)
     for name in (FILE_KEYS, FILAMENT_KEYS, MACHINE_KEYS):

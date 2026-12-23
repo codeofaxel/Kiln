@@ -119,6 +119,25 @@ class TestTheRecord:
         assert slicer_for_file_routines(record, _prusa(), profile=_profile(tmp_path)) is None
         assert slicer_for_file_routines(None, _prusa()) is None
 
+    def test_a_record_naming_them_only_for_several_filaments_is_no_answer_for_one(self, tmp_path):
+        only_several = {
+            **_ONE,
+            "maker_slicer": {
+                **_ONE["maker_slicer"],
+                "routines": {
+                    **{key: named for key, named in _ONE["maker_slicer"]["routines"].items() if key != FILE_KEYS},
+                    maker_slicer.SEVERAL_FILAMENTS: {FILE_KEYS: ["start_gcode"]},
+                },
+            },
+        }
+        profile = _profile(tmp_path, only_several)
+        with patch("kiln.maker_slicer._vendor_files", return_value=[_bundle(tmp_path / "app")]):
+            assert slicer_for_file_routines(only_several, _prusa(), profile=profile) is None
+            read = slicer_for_file_routines(only_several, _prusa(), profile=profile, filaments=2)
+        assert read.routines == {"start_gcode": _MAKERS_START}
+        with patch("kiln.maker_slicer._find", return_value=None):
+            assert slicer_for_file_routines(only_several, _orca(), profile=profile) is None
+
 
 class TestTheSettingsFile:
     def test_kilns_start_gives_way_to_the_printers_own(self, tmp_path):
