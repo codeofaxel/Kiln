@@ -66,6 +66,15 @@ def slicers(monkeypatch, tmp_path) -> dict[str, str]:
     return here
 
 
+@pytest.fixture(autouse=True)
+def _files_are_their_makers_alone():
+    """What a test makes is this person's alone to change, whatever mode the
+    machine it runs on gives a new file."""
+    before = os.umask(0o022)
+    yield
+    os.umask(before)
+
+
 @pytest.fixture
 def theirs(tmp_path) -> Program:
     """A program Kiln does not find: what someone else's words might name."""

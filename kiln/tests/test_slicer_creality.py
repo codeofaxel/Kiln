@@ -276,7 +276,10 @@ class TestProjectFiles:
         result = sl.slice_file(project, output_dir=str(tmp_path / "out"), profile=resolve_slicer_profile("k1"),
                                material="PLA")
         assert handed == [orca]
-        assert "a project file: sliced with OrcaSlicer" in result.message
+        assert result.message == (
+            "Sliced proj.3mf. Sliced with OrcaSlicer, which Kiln picked, because Creality Print slices a project file "
+            "only with the settings saved in it."
+        )
 
 
 # ---------------------------------------------------------------------------

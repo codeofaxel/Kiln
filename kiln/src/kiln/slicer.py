@@ -4439,9 +4439,8 @@ def _slice_file(
         return _slice_decided(
             slicer, input_abs, sliced_input, out_path, ext=ext, input_path=input_path,
             profile=profile, slicer_profile=with_profile, extra_args=extra_args, timeout=timeout,
-            multicolor=multicolor, multicolor_switched=multicolor_switched, drawn=drawn,
+            multicolor=multicolor, drawn=drawn,
             changer_needed=slots_needed if slots_needed >= 2 and feeds_one is not False else 0,
-            project_switched=project_switched,
             filament=filament, nozzle=nozzle, supports=supports, layer=layer,
             nozzles=nozzles, filament_map=asked_map, several=several, maker=maker, prepare=prepare,
             whole_file=file_routines if slicer_cli_family(slicer) == _CLI_BAMBU else None,
@@ -4599,7 +4598,13 @@ def _slice_file(
             result, printer=printer, miss=instead.miss if instead else None, nozzles=would_use,
             colors=slots_needed, profile=profile,
         )
-        _say_slicer(result, slicer_choice.made_with(choice, slicer, gave_way))
+        # What Kiln picked the slicer for, when the print decided it.
+        picked_for = ""
+        if project_switched:
+            picked_for = f", because {gave_way}"
+        elif multicolor_switched and instead is None and result.multicolor_flattened is None:
+            picked_for = " to keep the colors"
+        _say_slicer(result, slicer_choice.made_with(choice, slicer, gave_way, picked_for))
         # What the slice did about supports that changes what prints opens
         # the message, once.
         result.message = opening_with(result.message, result.supports)
@@ -4974,7 +4979,6 @@ def _slice_decided(
     extra_args: list[str] | None,
     timeout: int,
     multicolor: dict[str, Any] | None,
-    multicolor_switched: bool,
     changer_needed: int = 0,
     drawn: str | None,
     filament: Any,
@@ -4987,7 +4991,6 @@ def _slice_decided(
     maker: Any = None,
     prepare: Any = None,
     plate: Any = None,
-    project_switched: bool = False,
     whole_file: Any = None,
 ) -> SliceResult:
     """Run the slicer on *sliced_input* with everything :func:`_slice_file`
@@ -5063,15 +5066,9 @@ def _slice_decided(
         result.supports = witnessed(supports, result.output_path)
         result.layer = layer_witnessed(layer, result.output_path)
         result.stage_mesh_path = drawn
-        # A sliced file that prints in one filament kept no colors and needs no changer.
-        counted = _counted_tools(result.output_path) if multicolor_switched or changer_needed else None
-        in_one = counted is not None and counted[1] == 1
-        if multicolor_switched:
-            result.message += (
-                f" (multicolor 3MF: auto-selected "
-                f"{os.path.basename(slicer.path)}{'' if in_one else ' to keep the colors'})"
-            )
-        if changer_needed and not in_one:
+        # A sliced file that prints in one filament needs no changer.
+        counted = _counted_tools(result.output_path) if changer_needed else None
+        if changer_needed and not (counted is not None and counted[1] == 1):
             result.message += (
                 f" This file prints in {changer_needed} filaments: it needs a printer that changes filament "
                 "itself. A printer that holds one spool cannot print it as sliced."
@@ -5080,11 +5077,6 @@ def _slice_decided(
         plate_said = _plate_swap_said(slicer_profile, plate, slicer)
         if plate_said:
             result.message += f" {plate_said}"
-        if project_switched:
-            result.message += (
-                f" (a project file: sliced with {os.path.basename(slicer.path)}, because "
-                f"Creality Print slices a project only with the settings saved in it)"
-            )
         return _say_sliced_with(_say_material(result, filament), chosen)
 
     # PrusaSlicer reads each component of a joined object as an object of

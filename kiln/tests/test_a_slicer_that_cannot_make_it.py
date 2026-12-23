@@ -204,7 +204,7 @@ def test_a_default_that_cannot_make_it_gives_way_and_the_reply_says_what_it_cann
         f"with {SAID[case['can']]}, because Kiln can't make this print with {SAID[case['cannot']]}, your default: "
         f"{case['because']}"
     ) in result.message
-    assert "auto-selected" not in result.message, "their default gave way: Kiln did not pick among them"
+    assert "Kiln picked" not in result.message, "their default gave way: Kiln did not pick among them"
     assert slicer_choice.said_default() == SAID[case["cannot"]], "for this print alone"
 
 

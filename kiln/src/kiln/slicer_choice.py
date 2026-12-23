@@ -113,7 +113,8 @@ class Choice:
     :data:`STOOD_IN`.  *default* is the default a stand-in gave way for, as
     people call it, and *because* what in the print it cannot do; *by_env*
     says ``KILN_SLICER_PATH`` names the default; *note* is a sentence the
-    person is owed beside it."""
+    person is owed beside it.  *picked_for* is what Kiln picked it for, to
+    follow "which Kiln picked", when the print itself decided it."""
 
     info: Any
     why: str
@@ -121,6 +122,7 @@ class Choice:
     by_env: bool = False
     note: str = ""
     because: str = ""
+    picked_for: str = ""
 
     @property
     def theirs(self) -> bool:
@@ -140,7 +142,7 @@ class Choice:
         if self.why == STOOD_IN:
             what = f": {self.because}" if self.because else ""
             return f"because Kiln can't make this print with {self.default}, {self._whose}{what}"
-        return "which Kiln picked"
+        return f"which Kiln picked{self.picked_for}"
 
     @property
     def clause(self) -> str:
@@ -690,16 +692,16 @@ def ask_again_with(info: Any) -> str:
     return f"{name} is on this computer: ask for this slice again with {name}"
 
 
-def made_with(choice: Choice, info: Any, because: str = "") -> Choice:
+def made_with(choice: Choice, info: Any, because: str = "", picked_for: str = "") -> Choice:
     """*choice* once the slice is made with *info*: the same choice when it is
     the slicer chosen, a stand-in when the person's default gave way to it
     (*because* is what in the print the default cannot do), and Kiln's own
-    pick otherwise."""
+    pick otherwise (*picked_for* is what it was picked for)."""
     if getattr(info, "path", None) == getattr(choice.info, "path", None):
         return choice
     if choice.why == DEFAULT:
         return Choice(info, STOOD_IN, default=said_name(choice.info), by_env=choice.by_env, because=because)
-    return replace(choice, info=info)
+    return replace(choice, info=info, picked_for=picked_for)
 
 
 def set_default(asked: Any) -> dict[str, Any]:

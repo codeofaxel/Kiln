@@ -395,7 +395,7 @@ def test_two_copies_of_one_object_on_two_plates_are_told_apart(tmp_path: Path) -
 # ---------------------------------------------------------------------------
 
 
-def _picks_prusaslicer(*_a: Any, **_k: Any) -> Any:
+def _picks_prusaslicer(*_a, **_k):
     """The one slicer on a computer that has only PrusaSlicer."""
     from kiln import slicer, slicer_choice
 
