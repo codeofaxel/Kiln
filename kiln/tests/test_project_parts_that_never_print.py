@@ -195,15 +195,17 @@ def test_an_object_that_is_nothing_but_such_a_volume_is_left_as_written(tmp_path
 
 def _sliced_by(tmp_path: Path, monkeypatch, slicer_name: str, kind: str):
     import kiln.slicer as slicer
+    from kiln import slicer_choice
 
     handed: dict[str, str] = {}
+    picked = slicer_choice.Choice(slicer.SlicerInfo(path="/bin/true", name=slicer_name), slicer_choice.PICKED)
 
     def fake(_slicer, input_abs, sliced_input, out_file, **_kwargs):
         handed.update(input=input_abs, sliced=sliced_input)
         return slicer.SliceResult(success=True, output_path=out_file, slicer="fake", message="Sliced it")
 
     monkeypatch.setenv("KILN_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(slicer, "find_slicer", lambda *a, **k: slicer.SlicerInfo(path="/bin/true", name=slicer_name))
+    monkeypatch.setattr(slicer_choice, "choose", lambda *a, **k: picked)
     monkeypatch.setattr(slicer, "_slice_decided", fake)
     project = _project(tmp_path / "project.3mf", kind, as_saved=True)
     return project, handed, lambda: slicer.slice_file(project, output_dir=str(tmp_path / "out"))
@@ -217,7 +219,8 @@ def test_prusaslicer_is_handed_the_printed_parts_and_the_reply_says_what_was_lef
     assert handed["input"] != project and Path(handed["input"]).name == "project.3mf"
     assert 'objectid="2"' not in zipfile.ZipFile(handed["sliced"]).read("3D/3dmodel.model").decode()
     assert result.message == (
-        "Sliced it. Left out, because PrusaSlicer reads only the parts of a project that print: 1 support enforcer."
+        "Sliced it. Left out, because PrusaSlicer reads only the parts of a project that print: 1 support enforcer. "
+        "Sliced with PrusaSlicer, which Kiln picked."
     )
 
 

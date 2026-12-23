@@ -395,10 +395,17 @@ def test_two_copies_of_one_object_on_two_plates_are_told_apart(tmp_path: Path) -
 # ---------------------------------------------------------------------------
 
 
+def _picks_prusaslicer(*_a: Any, **_k: Any) -> Any:
+    """The one slicer on a computer that has only PrusaSlicer."""
+    from kiln import slicer, slicer_choice
+
+    return slicer_choice.Choice(slicer.SlicerInfo(path="/bin/true", name="PrusaSlicer"), slicer_choice.PICKED)
+
+
 def test_the_slicing_step_refuses_before_it_looks_for_a_slicer(tmp_path: Path, monkeypatch) -> None:
     import kiln.slicer as slicer
 
-    monkeypatch.setattr(slicer, "find_slicer", lambda *a, **k: pytest.fail("looked for a slicer"))
+    monkeypatch.setattr("kiln.slicer_choice.choose", lambda *a, **k: pytest.fail("looked for a slicer"))
     project = _two_plates(tmp_path / "project.3mf")
 
     with pytest.raises(slicer.ProjectPlateError) as refused:
@@ -419,7 +426,7 @@ def test_the_plate_is_what_the_slicer_is_handed_and_the_result_says_which(tmp_pa
         handed["input"] = input_abs
         return slicer.SliceResult(success=True, output_path=out_file, slicer="fake", message="Sliced it")
 
-    monkeypatch.setattr(slicer, "find_slicer", lambda *a, **k: slicer.SlicerInfo(path="/bin/true", name="PrusaSlicer"))
+    monkeypatch.setattr("kiln.slicer_choice.choose", _picks_prusaslicer)
     monkeypatch.setattr(slicer, "_slice_decided", fake)
     monkeypatch.setattr(slicer, "detect_3mf_multicolor", lambda *_a, **_k: None, raising=False)
 
@@ -428,7 +435,10 @@ def test_the_plate_is_what_the_slicer_is_handed_and_the_result_says_which(tmp_pa
     assert os.path.basename(handed["input"]) == "project_plate2.3mf"
     assert result.project_plate["plate_number"] == 2 and result.project_plate["of"] == 2
     assert result.project_plate["file"] == handed["input"]
-    assert result.message == "Sliced it. Plate 2 of 2 (1 object), placed as the project arranged it."
+    assert result.message == (
+        "Sliced it. Plate 2 of 2 (1 object), placed as the project arranged it. "
+        "Sliced with PrusaSlicer, which Kiln picked."
+    )
     assert result.to_dict()["project_plate"]["as_arranged"] is True
 
 
@@ -725,7 +735,7 @@ def test_every_door_that_slices_the_plate_meets_the_projects_supports(tmp_path: 
         handed.update(profile=slicer_profile, supports=supports)
         return slicer.SliceResult(success=True, output_path=out_file, slicer="fake", message="Sliced it")
 
-    monkeypatch.setattr(slicer, "find_slicer", lambda *a, **k: slicer.SlicerInfo(path="/bin/true", name="PrusaSlicer"))
+    monkeypatch.setattr("kiln.slicer_choice.choose", _picks_prusaslicer)
     monkeypatch.setattr(slicer, "_slice_decided", fake)
 
     slicer.slice_file(_plate_two(tmp_path, _SAVED), output_dir=str(tmp_path / "out"))

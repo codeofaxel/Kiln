@@ -229,10 +229,11 @@ def test_a_step_is_sliced_by_a_slicer_that_cannot_open_one(tmp_path: Path, monke
 
 def test_a_step_no_mesh_can_be_made_of_is_refused_in_plain_words(tmp_path: Path) -> None:
     from kiln import slicer as slicer_module
+    from kiln import slicer_choice
 
     orca = slicer_module.SlicerInfo(path="/opt/orca/orca-slicer", name="orcaslicer", version="2.3.2")
     step = _step(tmp_path / "plate.step")
-    with patch.object(slicer_module, "find_slicer", return_value=orca), \
+    with patch.object(slicer_choice, "choose", return_value=slicer_choice.Choice(orca, slicer_choice.PICKED)), \
          patch.object(slicer_module, "_drawn_mesh_for", side_effect=lambda path: path), \
          pytest.raises(slicer_module.SlicerError) as refused:
         slicer_module.slice_file(step, output_dir=str(tmp_path / "out"))

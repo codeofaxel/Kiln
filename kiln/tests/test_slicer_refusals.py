@@ -318,8 +318,18 @@ class TestOnlyACrashIsSalvaged:
 
 
 class TestTheSkirtRuleAnswersTheRefusal:
-    def test_refused_again_without_the_skirt_is_said_in_the_persons_terms(self, tmp_path):
+    @staticmethod
+    def _an_orca_that_refuses(tmp_path) -> _StandInOrca:
+        """One in a folder of the person's own, named by its path."""
+        program = tmp_path / "OrcaSlicer"
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
         orca = _StandInOrca(refuses="always")
+        orca.path = os.path.realpath(program)
+        return orca
+
+    def test_refused_again_without_the_skirt_is_said_in_the_persons_terms(self, tmp_path):
+        orca = self._an_orca_that_refuses(tmp_path)
         finder, runner = _with_stand_in(orca)
         with finder, runner:
             result = _slice_model(_cube_in_the_corner(tmp_path), tmp_path / "out", slicer_path=orca.path)
@@ -333,7 +343,7 @@ class TestTheSkirtRuleAnswersTheRefusal:
         assert _gcode_files(tmp_path / "out") == []
 
     def test_with_no_skirt_to_drop_it_is_refused_without_another_slice(self, tmp_path):
-        orca = _StandInOrca(refuses="always")
+        orca = self._an_orca_that_refuses(tmp_path)
         finder, runner = _with_stand_in(orca)
         no_skirt = profile_with_overrides(resolve_slicer_profile("bambu_a1"), {"skirts": "0"})
         with finder, runner:
