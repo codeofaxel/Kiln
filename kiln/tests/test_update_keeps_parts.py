@@ -266,6 +266,16 @@ def test_a_copy_a_failed_update_took_away_is_put_back(copy):
     assert "--force" in installer.ran[-1] and _along(installer.ran[-1]) == ["kiln3d[step]"]
 
 
+@pytest.mark.parametrize("marker", ["pipx_metadata.json", ""])
+def test_a_failed_pip_or_pipx_update_is_not_run_again_with_force(copy, monkeypatch, marker):
+    copy(marker=marker)
+    monkeypatch.setattr("shutil.which", lambda name, **_: f"/usr/bin/{name}")
+    installer = _Installer(fails=lambda argv: True)
+
+    assert self_update.perform_upgrade(runner=installer)["status"] == "failed"
+    assert installer.ran and "--force" not in installer.words
+
+
 # ---------------------------------------------------------------------------
 # The same update, typed at a terminal
 # ---------------------------------------------------------------------------
