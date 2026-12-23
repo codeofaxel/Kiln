@@ -3041,8 +3041,6 @@ def _copies_asked(tool_name: str, arguments: dict[str, Any] | None) -> Copies:
 
             found = _fill_record(str(given.get("plan_id") or "")) if given.get("submit") else None
             wanted, fits = int(((found[1].get("fill") or {}) if found else {}).get("wanted") or 1), True
-        elif tool_name == "multi_color_copies" and not given.get("copies"):
-            wanted, fits = _one_from_each_spool(given), False
         else:
             wanted = int(given.get("copies") or 1) if _asks_for_consent(tool_name) else 1
             fits = str(given.get("fill")).strip().lower() in ("true", "1", "yes", "on")
@@ -3051,17 +3049,30 @@ def _copies_asked(tool_name: str, arguments: dict[str, Any] | None) -> Copies:
     return ((1 if fits else wanted), wanted) if wanted > 1 else ONE_COPY
 
 
-def _one_from_each_spool(given: dict[str, Any]) -> int:
-    """How many copies ``multi_color_copies`` prints when its call names no
-    number: one from each spool it names, else from each one loaded in its
-    plastic."""
-    spools = given.get("ams_slots")
-    if spools:
-        return len(json.loads(spools) if isinstance(spools, str) else spools)
+def _color_copies_asked(arguments: dict[str, Any] | None) -> Copies:
+    """How many copies in a color each a call to ``multi_color_copies`` asks
+    for: the number it names, else one from each spool it names, else one from
+    each spool loaded in its plastic."""
     from kiln.named_plastic import or_assumed
 
-    loaded = ams_status()
-    return len(_loaded_spools_of(or_assumed(given.get("material")), loaded)) if loaded.get("success") else 1
+    given = arguments or {}
+    try:
+        spools = given.get("ams_slots")
+        if given.get("copies"):
+            wanted = int(given["copies"])
+        elif spools:
+            wanted = len(json.loads(spools) if isinstance(spools, str) else spools)
+        else:
+            loaded = ams_status()
+            wanted = len(_loaded_spools_of(or_assumed(given.get("material")), loaded)) if loaded.get("success") else 1
+    except Exception:  # noqa: BLE001 -- a number that cannot be read is refused by the tool itself
+        return ONE_COPY
+    return (wanted, wanted) if wanted > 1 else ONE_COPY
+
+
+def _copies_of_the_call(tool_name: str, arguments: dict[str, Any] | None) -> Copies:
+    """How many copies the question about this call says."""
+    return _color_copies_asked(arguments) if tool_name == "multi_color_copies" else _copies_asked(tool_name, arguments)
 
 
 def _print_id_for_the_account(file_value: str) -> str:
@@ -3610,7 +3621,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     _account_passed_over.set("")
     file_value = _consent_subject(tool_name, arguments)
     _this_calls_plate.set((arguments or {}).get("plate_number"))
-    copies = await asyncio.to_thread(_copies_asked, tool_name, arguments)
+    copies = await asyncio.to_thread(_copies_of_the_call, tool_name, arguments)
     _this_calls_copies.set(copies)
     if file_value is None or ctx is None:
         return None
@@ -28819,7 +28830,7 @@ def multi_color_copies(
     slicer_path, err = _resolve_slicer(slicer, slicer_path)
     if err:
         return err
-    asked_for = _copies_asked("multi_color_copies", {"copies": copies, "ams_slots": ams_slots, "material": material})
+    asked_for = _color_copies_asked({"copies": copies, "ams_slots": ams_slots, "material": material})
     if block := _preview_gate_error("multi_color_copies", model_path, preview_token, copies=asked_for):
         return block
     from kiln.named_plastic import KILN_ASSUMED, named, or_assumed, say_when_assumed
