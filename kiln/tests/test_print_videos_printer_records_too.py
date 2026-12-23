@@ -236,3 +236,71 @@ def test_the_start_tool_passes_only_what_was_said():
     from kiln import server
 
     assert inspect.signature(server.start_print).parameters["timelapse"].default is None
+
+
+class TestThePersonIsToldThePrinterRecordsToo:
+    """However the yes was given, a start says once that it covers the
+    printer's own recording; a yes to the question that said so is enough."""
+
+    @pytest.fixture
+    def start(self, home, served, started_here, monkeypatch):  # noqa: F811
+        """Start a print with the reply given, and return the words it left
+        for the person's next reply."""
+        monkeypatch.setattr(pv, "_film", lambda *a, **k: {"done": "filming"})
+        said: list[dict] = []
+        monkeypatch.setattr(pv, "keep_for_next_reply", lambda unit, kind, block: said.append(block))
+        able = FakePrinter()
+        able.can_record_its_own_video = True
+
+        def go(**reply):
+            said.clear()
+            offline = reply.pop("offline", False)
+            served.replies["ask"] = OSError("offline") if offline else _ask_reply(**reply)
+            bridge._reset_for_tests()
+            pv._begin(able, "part.3mf")
+            return " ".join(block.get("say", "") for block in said)
+
+        go.printer = able
+        go.unit = bench.unit_of(able)
+        return go
+
+    YES = {"ask": False, "record": True, "answer": "yes", "own_recording": True, "drop": ("question",)}
+    ASKED = {"record": False, "answer": "", "own_recording": True}
+
+    def test_a_yes_given_on_the_web(self, start):
+        assert start(**self.YES).count(pv.RECORDS_TOO) == 1
+        assert pv.RECORDS_TOO not in start(**self.YES), "said again at the next print"
+
+    def test_a_yes_for_every_printer(self, start):
+        start(**self.ASKED)
+        pv.after_answer({"success": True, "said": "Kept."}, {"printer_unit": "all", "answer": "yes"})
+        assert pv.RECORDS_TOO in start(**self.YES)
+
+    def test_a_printer_a_yes_covers_only_later(self, start):
+        start(**{**self.ASKED, "own_recording": False})
+        pv.after_answer({"success": True, "said": "Kept."}, {"printer_unit": start.unit, "answer": "yes"})
+        assert pv.RECORDS_TOO not in start(**{**self.YES, "own_recording": False})
+        assert pv.RECORDS_TOO in start(**self.YES)
+
+    def test_the_question_said_so_already(self, start):
+        start(**self.ASKED)
+        pv.after_answer({"success": True, "said": "Kept."}, {"printer_unit": start.unit, "answer": "yes"})
+        assert pv.RECORDS_TOO not in start(**self.YES)
+
+    def test_beside_a_served_line_both_are_said(self, start):
+        assert start(**self.YES, say="Add the helper.") == f"Add the helper. {pv.RECORDS_TOO}"
+
+    def test_a_start_that_gets_no_answer_still_says_it(self, start):
+        start(**self.ASKED, if_missed={"record": True, "at_start": "Kept for later.", "at_end": None})
+        pv.after_answer({"success": True, "said": "Kept."}, {"printer_unit": "all", "answer": "yes"})
+        assert start(offline=True) == f"Kept for later. {pv.RECORDS_TOO}"
+
+    @pytest.mark.parametrize("reply", [
+        {**YES, "own_recording": False}, {**YES, "answer": "never", "record": False}, ASKED,
+    ], ids=["not-cleared", "a-no", "only-asked"])
+    def test_never_said_when_it_is_not_so(self, start, reply):
+        assert pv.RECORDS_TOO not in start(**reply)
+
+    def test_never_said_of_a_printer_that_cannot(self, start):
+        start.printer.can_record_its_own_video = False
+        assert start(**self.YES) == ""

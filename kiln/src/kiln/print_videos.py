@@ -4,9 +4,10 @@ As a print Kiln started begins, this module asks Kiln's servers once
 (:mod:`kiln._pro_print_video_bridge`) whether to show the person a question and
 whether to take pictures of the print; takes them on the schedule the reply
 gives; and when the print ends starts the video maker
-(:mod:`kiln.print_video_maker`) in a program of its own.  Every decision and every sentence comes from Kiln's servers: this
-module sends readings, keeps what a reply says to keep and carries out what it
-says to do.
+(:mod:`kiln.print_video_maker`) in a program of its own.  Every decision, and
+every sentence but :data:`RECORDS_TOO`, comes from Kiln's servers: this module
+sends readings, keeps what a reply says to keep and carries out what it says to
+do.
 
 Contract
 --------
@@ -83,6 +84,17 @@ PART_VIEW = "part_view"
 _KILNS_COPY = re.compile(r"_(?:bedcentered|oriented|repaired)$")
 #: How a print's ending is sent, from the printer's own word for it.
 _ENDINGS = {"completed": "finished", "success": "finished", "failed": "failed", "cancelled": "canceled"}  # spelling-ok: the printer's and the record's own words
+#: Said once per printer when a yes also has the printer record its own video
+#: and no question this person answered here said so.
+RECORDS_TOO = (
+    "Your yes to print videos also has this printer record its own video of a print, when it has room. "
+    "That one stays on the printer, where its maker's app can show it. "
+    "To stop both, tell your AI you don't want print videos on this printer."
+)
+#: The word kept with a printer's said lines once that has been said.
+_RECORDS_TOO_SAID = "own_recording"
+#: Why a capture stopped, when that says its print is over.
+_PRINT_OVER = ("ended", "too_long", "another_print")
 #: What a reply carries to the next reply, by key; one of each kind is kept per printer.
 NEXT_REPLY = ("start", "capture", "end")
 
@@ -492,14 +504,13 @@ def _begin(adapter: Any, file_name: str) -> dict[str, Any]:
         missed = bridge.kept_if_missed(kept.get("if_missed")) or {}
         capture = bridge.kept_capture(kept.get("capture"))
         if missed.get("record") is True and capture is not None and camera in bridge.FILMING:
-            if missed.get("at_start"):
-                keep_for_next_reply(unit, "start", {"print_video": "said", "printer_name": name,
-                                                    "say": missed["at_start"]})
+            _say(unit, name, missed.get("at_start"), adapter)
             return _film(adapter, name, file_name, unit, camera, model, capture, names)
         return {"done": "no_answer"}
     _keep_for_printer(
         unit, answer=reply.get("answer"), if_missed=reply.get("if_missed"), capture=reply.get("capture"),
         own_recording=reply.get("own_recording"), said=[reply["keep"]] if reply.get("keep") else [],
+        question_named_recording=bool(reply.get("question")) and reply.get("own_recording") is True,
     )
     _set_waiting(unit, None if reply["record"]
                  else {"printer_name": name, "file_name": file_name, "row_id": names["row_id"]})
@@ -507,13 +518,23 @@ def _begin(adapter: Any, file_name: str) -> dict[str, Any]:
         question = dict(reply["question"])
         question["where"] = question["where"].replace("{folder}", str(videos_root()))
         keep_for_next_reply(unit, "start", {"print_video": "question", "printer_name": name, **question})
-    elif reply.get("say"):
-        block = {"print_video": "said", "printer_name": name, "say": reply["say"]}
-        block.update({k: reply[k] for k in ("say_rule", "then") if reply.get(k)})
-        keep_for_next_reply(unit, "start", block)
+    else:
+        _say(unit, name, reply.get("say"), adapter, **{k: reply[k] for k in ("say_rule", "then") if reply.get(k)})
     if reply["record"]:
         return _film(adapter, name, file_name, unit, camera, model, reply["capture"], names)
     return {"done": "asked" if reply.get("question") else "not_filmed"}
+
+
+def _say(unit: str, name: str, served: Any, adapter: Any, **beside: Any) -> None:
+    """Put a start's words on the person's next reply: the *served* line when
+    there is one, then :data:`RECORDS_TOO` when it is owed."""
+    owed = printer_records_too(adapter) and _RECORDS_TOO_SAID not in (printer_kept(unit).get("said") or [])
+    lines = [line for line in (served, RECORDS_TOO if owed else None) if line]
+    if not lines:
+        return
+    keep_for_next_reply(unit, "start", {"print_video": "said", "printer_name": name, "say": " ".join(lines), **beside})
+    if owed:
+        _keep_for_printer(unit, said=[_RECORDS_TOO_SAID])
 
 
 def _film(
@@ -650,12 +671,15 @@ def printer_records_too(adapter: Any) -> bool:
 
 def _keep_yes(unit: str) -> None:
     """Remember a yes just given here, for the next start on that printer
-    (``all``: every printer this computer has asked about)."""
+    (``all``: every printer this computer has asked about).  A yes for one
+    printer, whose question said the printer records too, needs no telling."""
     try:
         with _store() as data:
             for code, kept in (data.get("printers") or {}).items():
                 if isinstance(kept, dict) and unit in ("all", code):
                     kept["answer"] = "yes"
+                    if unit == code and kept.get("question_named_recording") is True:
+                        kept["said"] = sorted({*(kept.get("said") or []), _RECORDS_TOO_SAID})
     except HostedUnavailableError:
         raise
     except Exception:  # noqa: BLE001 -- the next ask that reaches Kiln corrects it
@@ -847,6 +871,9 @@ class Capture:
         self._looks = 0
         self._pictures_off = bool(record.get("disk_low"))
         self.stopped_by = ""
+        #: Set on a capture carried on by another program: its first named
+        #: job must be the file this folder is of.
+        self.check_the_file = False
         pictures = record.get("pictures") or []
         if pictures:
             last = pictures[-1]
@@ -866,7 +893,7 @@ class Capture:
 
     def ending(self) -> bool:
         """Whether this capture's print has ended and the capture is closing."""
-        return self._done.is_set() or self.stopped_by in ("ended", "too_long")
+        return self._done.is_set() or self.stopped_by in _PRINT_OVER
 
     def finish(self) -> None:
         """The print ended: take the closing picture and hand the folder on."""
@@ -918,6 +945,9 @@ class Capture:
                 logger.debug("print videos: job unread", exc_info=True)
                 job = None
             if job is not None:
+                if self._another_file(job):
+                    self.stopped_by = "another_print"
+                    return
                 self._note(job)
                 if self._seen_active and not job.is_active:
                     self.stopped_by = "ended"
@@ -938,6 +968,16 @@ class Capture:
                             self._last_layer = None
             self._sleep(poll)
         self.stopped_by = self.stopped_by or "ended"
+
+    def _another_file(self, job: Any) -> bool:
+        """Whether the printer names a different file than this folder's;
+        settled by the first job that names one."""
+        if not (self.check_the_file and job.file_name):
+            return False
+        from kiln.persistence import _file_stem_token
+
+        self.check_the_file = False
+        return _file_stem_token(str(job.file_name)) != _file_stem_token(self.record.get("file_name"))
 
     def _note(self, job: Any) -> None:
         for key, value in (("total_layers", job.total_layers), ("print_seconds", job.print_time_seconds)):
@@ -1059,8 +1099,8 @@ class Capture:
             with contextlib.suppress(Exception):
                 _delete_pictures(self.folder, self.record)
             return
-        ended = self.stopped_by in ("ended", "too_long")
-        if ended and self._seen_active and _kiln_is_working_with(self.adapter):
+        ended = self.stopped_by in _PRINT_OVER
+        if ended and self.stopped_by != "another_print" and self._seen_active and _kiln_is_working_with(self.adapter):
             try:
                 job = self.adapter.get_job()
                 self._note(job)
@@ -1105,29 +1145,54 @@ def _taker_gone(record: dict[str, Any]) -> bool:
     return not pid_alive(record.get("taker_pid"), unknown=False)
 
 
+def _still_wanted(adapter: Any, folder: Path, record: dict[str, Any]) -> bool:
+    """Whether the person's newest answer still films the print in *folder*:
+    Kiln's servers are asked again, and only when they give no reply does the
+    answer this computer last heard stand.  A no deletes the pictures."""
+    from kiln import _pro_print_video_bridge as bridge
+
+    unit = record["unit"]
+    kept = printer_kept(unit)
+    reply, _miss = bridge.ask(
+        printer_unit=unit, camera=str(record.get("camera") or ""), printer_model=str(record.get("printer_model") or ""),
+        helper=helper_word(), camera_needs_helper=_camera_needs_helper(adapter), said=list(kept.get("said") or []),
+        cached_answer=kept.get("answer") if kept.get("answer") in bridge.ANSWERS else "",
+        own_recording=_can_record_too(adapter),
+    )
+    if reply is None:
+        missed = bridge.kept_if_missed(kept.get("if_missed")) or {}
+        wanted, answer = kept.get("answer") == "yes" and missed.get("record") is True, kept.get("answer")
+    else:
+        _keep_for_printer(
+            unit, answer=reply.get("answer"), if_missed=reply.get("if_missed"), capture=reply.get("capture"),
+            own_recording=reply.get("own_recording"),
+        )
+        wanted, answer = reply["record"], reply.get("answer")
+    if wanted:
+        return True
+    if answer in ("not_now", "never"):
+        _delete_pictures(folder, record)
+    else:
+        record["state"], record["stopped_by"] = "stopped", "not_wanted"
+        write_record(folder, record)
+    return False
+
+
 def take_over(printer_name: str, adapter: Any) -> str:
     """For a print on *printer_name* whose starting program is gone, in this
     program: carry on its capture when one was open (``"carried_on"``), or,
     when no program asked about this print (one started where these hooks do
     not run), ask about it now as :func:`print_started` would
-    (``"asked"``).  ``""`` when neither.  Raises nothing but the shared
-    server's refusal."""
+    (``"asked"``).  ``""`` when neither.
+
+    A capture is carried on only for the print it was opened for, on the same
+    printer, and only while the person's newest answer is still a yes
+    (:func:`_still_wanted`).  Pictures of an earlier print are left for its
+    own video.  Raises nothing but the shared server's refusal."""
     try:
         if not _enabled() or not printer_name:
             return ""
         root = work_root()
-        for folder in sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []:
-            record = read_record(folder)
-            if record.get("state") != "capturing" or record.get("printer_name") != printer_name:
-                continue
-            if not _taker_gone(record):
-                return ""
-            record["taker_pid"] = os.getpid()
-            write_record(folder, record)
-            carried = Capture(adapter, folder, record)
-            carried._seen_active = bool(record.get("pictures"))
-            _run(carried)
-            return "carried_on"
         from kiln import bench
         from kiln.persistence import get_db
 
@@ -1135,6 +1200,28 @@ def take_over(printer_name: str, adapter: Any) -> str:
         unit = bench.unit_of(adapter)
         if not isinstance(row, dict) or row.get("outcome") != "pending" or not unit:
             return ""
+        this_print: tuple[Path, dict[str, Any]] | None = None
+        for folder in sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []:
+            record = read_record(folder)
+            if record.get("state") != "capturing" or record.get("printer_name") != printer_name:
+                continue
+            if not _taker_gone(record):
+                return ""
+            if (folder / DISCARD_NAME).exists():
+                _delete_pictures(folder, record)
+            elif row.get("id") is not None and record.get("row_id") == row["id"] and record.get("unit") == unit:
+                this_print = (folder, record)
+        if this_print is not None:
+            folder, record = this_print
+            record["taker_pid"] = os.getpid()
+            write_record(folder, record)
+            if not _still_wanted(adapter, folder, record):
+                return ""
+            carried = Capture(adapter, folder, record)
+            carried._seen_active = bool(record.get("pictures"))
+            carried.check_the_file = True
+            _run(carried)
+            return "carried_on"
         if printer_kept(unit).get("asked_row") == row.get("id"):
             return ""
         _begin(adapter, str(row.get("file_name") or ""))

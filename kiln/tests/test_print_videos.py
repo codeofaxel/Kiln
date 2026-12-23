@@ -979,27 +979,102 @@ def _dead_pid() -> int:
 
 
 class TestCarryingOn:
-    def test_a_capture_whose_taker_is_gone_is_carried_on_here(self, home, started_here):
+    @pytest.fixture
+    def left(self, home, served, started_here, monkeypatch):
+        """A picture folder a program that is gone left open for print 7, on a
+        printer whose newest print is 7 unless a test says otherwise."""
+        from kiln import bench, persistence
+
+        row = {"id": 7, "outcome": "pending", "file_name": "part.3mf"}
+        monkeypatch.setattr(persistence, "get_db", lambda: SimpleNamespace(
+            latest_outcome_row=lambda name: row, print_outcome_row=lambda row_id: None))
         printer = FakePrinter(_layers(4))
         started_here.engage(printer)
+        unit = bench.unit_of(printer)
         folder = pv.work_root() / "i"
         folder.mkdir(parents=True)
         (folder / "00001.jpg").write_bytes(_jpeg())
-        pv.write_record(folder, _record(capture=_capture(poll_seconds=0.5), taker_pid=_dead_pid(), next_index=2,
-                                        started_at=time.time(),
-                                        pictures=[{"index": 1, "layer": 3, "seconds": 0.0, "file": "00001.jpg"}]))
-        assert pv.take_over("desk-a1", printer) == "carried_on"
-        pv._captures["desk-a1"].join(10)
-        record = pv.read_record(folder)
-        assert [p["index"] for p in record["pictures"]] == [1, 2, 3] and record["state"] == "ended"
-        assert started_here.spawned == [folder]
+        pv.write_record(folder, _record(
+            capture=_capture(poll_seconds=0.5), taker_pid=_dead_pid(), next_index=2, started_at=time.time(),
+            unit=unit, row_id=7, file_name="part.3mf", camera="built_in",
+            pictures=[{"index": 1, "layer": 3, "seconds": 0.0, "file": "00001.jpg"}]))
+        yes = {"record": True, "at_start": None, "at_end": None}
+        pv._keep_for_printer(unit, answer="yes", if_missed=yes, capture=_capture(), asked_row=7)
+        served.replies["ask"] = _ask_reply(ask=False, record=True, answer="yes", drop=("question",))
+        return SimpleNamespace(folder=folder, printer=printer, unit=unit, row=row)
 
-    def test_a_capture_whose_taker_lives_is_left_to_it(self, home, started_here):
-        folder = pv.work_root() / "j"
-        folder.mkdir(parents=True)
-        pv.write_record(folder, _record(taker_pid=os.getpid()))
-        assert pv.take_over("desk-a1", FakePrinter()) == ""
-        assert pv._captures == {}
+    def _pictures(self, left):
+        return [p["index"] for p in pv.read_record(left.folder)["pictures"]]
+
+    def test_a_capture_whose_taker_is_gone_is_carried_on_here(self, left, served, started_here):
+        assert pv.take_over("desk-a1", left.printer) == "carried_on"
+        pv._captures["desk-a1"].join(10)
+        assert self._pictures(left) == [1, 2, 3] and pv.read_record(left.folder)["state"] == "ended"
+        assert started_here.spawned == [left.folder]
+        assert [c["cached_answer"] for c in served.calls] == ["yes"]
+
+    @pytest.mark.parametrize("changed", ["another print", "no print id", "another printer", "print over"])
+    def test_only_the_print_the_pictures_are_of_is_carried_on(self, left, changed):
+        """An earlier print's folder takes no picture of the print running now."""
+        record = pv.read_record(left.folder)
+        if changed == "another print":
+            left.row["id"] = 8
+            pv._keep_for_printer(left.unit, asked_row=8)
+        elif changed == "no print id":
+            record["row_id"] = None
+        elif changed == "another printer":
+            record["unit"] = "f" * 32
+        else:
+            left.row["outcome"] = "success"
+        pv.write_record(left.folder, record)
+        assert pv.take_over("desk-a1", left.printer) == ""
+        assert pv._captures == {} and "get_snapshot" not in left.printer.reads
+        assert self._pictures(left) == [1] and (left.folder / "00001.jpg").exists()
+
+    def test_a_printer_that_names_another_file_is_not_filmed(self, left, started_here):
+        """The record still says the print is open, but the printer has moved on."""
+        for job in left.printer.jobs:
+            job.file_name = "someone-elses.3mf"
+        assert pv.take_over("desk-a1", left.printer) == "carried_on"
+        capture = pv._captures.get("desk-a1")
+        if capture is not None:
+            capture.join(10)
+        assert "get_snapshot" not in left.printer.reads and self._pictures(left) == [1]
+        assert pv.read_record(left.folder)["stopped_by"] == "another_print"
+        assert started_here.spawned == [left.folder]
+
+    @pytest.mark.parametrize("no", ["never", "not_now"])
+    def test_a_no_given_anywhere_since_stops_it_and_deletes_the_pictures(self, left, served, no):
+        served.replies["ask"] = _ask_reply(ask=False, record=False, answer=no, drop=("question",))
+        assert pv.take_over("desk-a1", left.printer) == ""
+        assert pv._captures == {} and "get_snapshot" not in left.printer.reads
+        assert not left.folder.exists() and pv.printer_kept(left.unit)["answer"] == no
+
+    def test_a_no_heard_here_holds_while_kiln_cannot_be_reached(self, left, served):
+        served.replies["ask"] = OSError("offline")
+        pv._forget_yes(left.unit, "never")
+        assert pv.take_over("desk-a1", left.printer) == ""
+        assert pv._captures == {} and "get_snapshot" not in left.printer.reads
+        assert not left.folder.exists()
+
+    def test_a_yes_heard_here_carries_on_while_kiln_cannot_be_reached(self, left, served):
+        served.replies["ask"] = OSError("offline")
+        assert pv.take_over("desk-a1", left.printer) == "carried_on"
+        pv._captures["desk-a1"].join(10)
+        assert self._pictures(left) == [1, 2, 3]
+
+    def test_videos_switched_off_stop_it_and_leave_the_pictures(self, left, served):
+        served.replies["ask"] = _ask_reply(ask=False, record=False, answer="", drop=("question", "capture"))
+        assert pv.take_over("desk-a1", left.printer) == ""
+        assert pv._captures == {} and "get_snapshot" not in left.printer.reads
+        assert pv.read_record(left.folder)["state"] == "stopped" and self._pictures(left) == [1]
+
+    def test_a_capture_whose_taker_lives_is_left_to_it(self, left, served):
+        record = pv.read_record(left.folder)
+        record["taker_pid"] = os.getpid()
+        pv.write_record(left.folder, record)
+        assert pv.take_over("desk-a1", left.printer) == ""
+        assert pv._captures == {} and served.calls == []
 
     def test_a_print_no_program_asked_about_is_asked_about_once(self, home, served, started_here, monkeypatch):
         from kiln import bench, persistence
