@@ -8,9 +8,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from kiln.gcode import GCODE_NUMBER, axis_value
+from kiln.gcode import GCODE_NUMBER, axis_value, feature_label
 from kiln.gcode_objects import is_object_end as _is_object_end
 from kiln.gcode_objects import match_object_start as _match_object_start
+from kiln.slicer_geometry import CLASS_LABELS, classify_feature
 from kiln.untrusted_zip import UntrustedZipFile
 
 logger = logging.getLogger(__name__)
@@ -23,6 +24,9 @@ DEFAULT_EDGE_INSET_MM = 5.0
 
 # Line cap for occupancy scans
 _OCCUPANCY_MAX_LINES = 5_000_000
+# What a slicer builds beside the parts is in the way once it stands higher
+# than an ordinary skirt: a prime tower, a draft shield.
+_LOW_BESIDE_PARTS_MM = 2.0
 
 _LIFT_FEEDRATE = 600  # mm/min — deliberate, not a travel move
 _TRAVEL_FEEDRATE = 6000
@@ -146,7 +150,8 @@ def occupied_regions_for_job(
     stop_after_line: int | None = None,
     plate_number: int | None = None,
 ) -> list[OccupiedRegion] | None:
-    """Per-object occupied regions, with per-object heights where the gcode reveals them.
+    """Per-object occupied regions, with per-object heights where the gcode reveals them,
+    and one for each thing the slicer built beside the objects, such as a prime tower.
 
     A sliced 3MF is read as plate *plate_number*; with none named, a 3MF of
     several plates is every plate's regions together (which one is on the
@@ -172,10 +177,12 @@ def occupied_regions_for_job(
     lines = _job_gcode_lines(job_path, plate_number)
     define_boxes: dict[str, tuple[float, float, float, float]] = {}
     observed: dict[str, dict[str, float]] = {}
+    beside: dict[str, dict[str, float]] = {}
     truncated = False
     if lines is not None:
         try:
             current: str | None = None
+            feature = "model"
             relative = False
             last_z: float | None = None
             anon = 0
@@ -196,6 +203,10 @@ def occupied_regions_for_job(
                         continue
                     if _is_object_end(stripped):
                         current = None
+                    label = feature_label(stripped)
+                    if label is not None:
+                        feature = classify_feature(label)
+                        continue
                     m = _EXCLUDE_OBJECT_RE.match(stripped)
                     if m:
                         params = m.group("params")
@@ -231,7 +242,7 @@ def occupied_regions_for_job(
                 zm = _MOVE_Z_RE.search(code)
                 if zm and not relative:
                     last_z = float(zm.group(1))
-                if current is None:
+                if current is None and feature not in CLASS_LABELS:
                     continue
                 if _MOVE_E_RE.search(code) is None:
                     continue
@@ -239,8 +250,8 @@ def occupied_regions_for_job(
                 ym = _MOVE_Y_RE.search(code)
                 if xm is None and ym is None:
                     continue
-                box = observed.setdefault(
-                    current,
+                box = (beside if current is None else observed).setdefault(
+                    feature if current is None else current,
                     {
                         "x_min": float("inf"), "x_max": float("-inf"),
                         "y_min": float("inf"), "y_max": float("-inf"),
@@ -300,7 +311,15 @@ def occupied_regions_for_job(
             )
         )
     if regions:
-        return regions
+        return regions + [
+            OccupiedRegion(
+                x_min=box["x_min"], x_max=box["x_max"], y_min=box["y_min"], y_max=box["y_max"],
+                margin_mm=margin_mm, z_top_mm=box["z_max"], source="slicer_feature",
+                name=CLASS_LABELS[what].lower(),
+            )
+            for what, box in sorted(beside.items())
+            if box["z_max"] > _LOW_BESIDE_PARTS_MM and box["x_min"] <= box["x_max"] and box["y_min"] <= box["y_max"]
+        ]
     single = occupied_region_for_job(job_path, margin_mm=margin_mm, plate_number=plate_number)
     return [single] if single is not None else None
 

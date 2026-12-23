@@ -590,6 +590,66 @@ class TestPerObjectHeights:
         assert {r.name for r in regions} == {"tall_part", "short_part"}
 
 
+def _two_parts_and(feature: str | None, *, top: float = 42.0, labelled: bool = True) -> str:
+    """Two parts, and beside them in the right front corner what the slicer
+    builds under the comment line *feature*, up to *top*."""
+    start, end = ("; start printing object, id: {}", "; stop printing object") if labelled else ("; {}", ";")
+    layers = [";LAYER_CHANGE"]
+    for z in (0.2, top):
+        layers.append(f"G1 Z{z} F600")
+        for name, near, far in ((190, "X10 Y10", "X40 Y40"), (191, "X100 Y100", "X120 Y120")):
+            layers += [start.format(name), ";TYPE:Outer wall", f"G1 {near} E1.0", f"G1 {far} E2.0", end]
+        if feature is not None:
+            layers += [feature, "G1 X180 Y5 E1.0", "G1 X215 Y35 E2.0", "G1 X5 Y215 F9000"]
+    return "\n".join(layers) + "\n"
+
+
+class TestWhatTheSlicerBuildsBesideTheParts:
+    """A prime tower stands on the plate as tall as the parts, under no object's label."""
+
+    @pytest.mark.parametrize("feature", ["; FEATURE: Prime tower", ";TYPE:Prime tower", ";TYPE:Wipe tower"])
+    def test_a_prime_tower_is_in_the_way(self, tmp_path: Path, feature: str):
+        gcode = tmp_path / "plate.gcode"
+        gcode.write_text(_two_parts_and(feature))
+        regions = occupied_regions_for_job(str(gcode))
+        assert [r.name for r in regions] == ["190", "191", "prime tower"]
+        tower = regions[-1]
+        assert (tower.x_min, tower.x_max, tower.y_min, tower.y_max, tower.z_top_mm) == (180.0, 215.0, 5.0, 35.0, 42.0)
+
+        # That corner is otherwise as good as the best one.
+        assert plan_park_point(BEDSLINGER, regions[:2]).xy == (215.0, 5.0)
+        parked = plan_live_park(BEDSLINGER, (5.0, 215.0), regions)
+        assert parked.ok, parked.reason
+        assert not tower.contains(*parked.waypoints[-1])
+        _assert_route_proven_clear(parked, regions)
+
+    def test_a_tower_is_no_finished_part_to_take_off(self, tmp_path: Path):
+        gcode = tmp_path / "plate.gcode"
+        gcode.write_text(_two_parts_and(";TYPE:Prime tower"))
+        assert [r.source for r in occupied_regions_for_job(str(gcode))] == [
+            "object_markers", "object_markers", "slicer_feature",
+        ]
+
+    @pytest.mark.parametrize(("top", "names"), [(0.6, ["190", "191"]), (42.0, ["190", "191", "skirt"])])
+    def test_a_skirt_counts_when_it_is_built_as_tall_as_the_parts(self, tmp_path: Path, top: float, names: list[str]):
+        gcode = tmp_path / "plate.gcode"
+        gcode.write_text(_two_parts_and(";TYPE:Skirt/Brim", top=top))
+        assert [r.name for r in occupied_regions_for_job(str(gcode))] == names
+
+    @pytest.mark.parametrize("feature", [None, ";TYPE:Custom"])
+    def test_a_print_with_nothing_beside_the_parts_reads_as_the_parts(self, tmp_path: Path, feature: str | None):
+        gcode = tmp_path / "plate.gcode"
+        gcode.write_text(_two_parts_and(feature))
+        assert [r.name for r in occupied_regions_for_job(str(gcode))] == ["190", "191"]
+
+    def test_a_file_that_labels_no_part_is_one_box_around_everything(self, tmp_path: Path):
+        gcode = tmp_path / "plate.gcode"
+        gcode.write_text(_two_parts_and(";TYPE:Prime tower", labelled=False))
+        (everything,) = occupied_regions_for_job(str(gcode))
+        assert everything.source == "gcode_bbox"
+        assert (everything.x_min, everything.x_max, everything.y_min, everything.y_max) == (10.0, 215.0, 5.0, 120.0)
+
+
 class TestTruncationRefusal:
     """A scan that stops early may UNDER-cover the plate — the one
     direction occupancy must never err in.  Refuse instead."""
