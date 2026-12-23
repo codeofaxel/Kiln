@@ -2102,6 +2102,8 @@ class BambuAdapter(PrinterAdapter):
     _MODEL_REPORT_HOLDS_MOVES: ClassVar[bool] = True
     reports_filament_activity: ClassVar[bool] = True
     can_record_its_own_video: ClassVar[bool] = True
+    #: The slots the running print's start named, on a printer that says which ones it took.
+    _slots_asked: SlotsAsked | None = None
 
     @property
     def camera_fitted_at_factory(self) -> bool | None:
@@ -2179,8 +2181,6 @@ class BambuAdapter(PrinterAdapter):
         self._gcode_state_time: float = 0.0
         self._stop_sent_at: float = 0.0
         self._tool_slot_start_sent_at: float = 0.0
-        #: The slots the running print's start named, on a printer that says which ones it took.
-        self._slots_asked: SlotsAsked | None = None
         self._cadence = TelemetryCadence()
         self._last_forced_refresh: float = 0.0
         self._connected = False

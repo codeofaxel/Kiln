@@ -334,6 +334,7 @@ def test_copies_on_chosen_trays_carry_those_trays_colors(tmp_path: Path, monkeyp
     from kiln import server
 
     monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
+    monkeypatch.setattr(server, "_adapter", None)
     with mock.patch.object(server, "_check_auth", return_value=None), \
             mock.patch.object(server, "run_reslice_and_print", return_value={"success": True, "gcode_path": "/x.gcode"}), \
             mock.patch.object(server, "ams_status", return_value=_FOUR_TRAYS):
@@ -351,6 +352,7 @@ def test_objects_given_no_color_get_none_made_up_in_the_file(tmp_path: Path, mon
     from kiln import server
 
     monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
+    monkeypatch.setattr(server, "_adapter", None)
     objects = [{"file_path": _box_stl(tmp_path, "a"), "material_id": "pla"},
                {"file_path": _box_stl(tmp_path, "b"), "material_id": "petg"}]
     with mock.patch.object(server, "_check_auth", return_value=None), \
