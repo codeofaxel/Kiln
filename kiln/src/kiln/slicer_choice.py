@@ -30,7 +30,7 @@ import logging
 import os
 import plistlib
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -781,15 +781,70 @@ def named_again(asked: str | None) -> dict[str, str]:
     return {"slicer": asked} if asked else {}
 
 
-def on_reply(reply: dict[str, Any], choice: dict[str, Any] | None) -> dict[str, Any]:
-    """*reply* with a slice's ``slicer_choice`` at its top, where the person
-    and their AI read it, and said in the ``message`` of a reply about
-    something done.  A slice that reported none (``None``) changes nothing."""
-    if not isinstance(choice, dict):
-        return reply
-    reply["slicer_choice"] = choice
-    said, message = choice.get("said"), reply.get("message")
-    if said and message and reply.get("success", True) and f"with {choice.get('name')}" not in message:
-        ends = "" if message.rstrip().endswith((".", "!", "?")) else "."
-        reply["message"] = f"{message.rstrip()}{ends} {said}"
+#: What a slice says of its slicer: which one made it and why, and another one
+#: on this computer that would suit the job better.
+_OF_A_SLICE = ("slicer_choice", "slicer_advice")
+
+
+def said_of(made: Any) -> dict[str, Any]:
+    """What *made*, a slice or what was kept of one, says of its slicer: for
+    :func:`on_reply`, or to keep until there is a reply to say it on."""
+    found = {key: made.get(key) if isinstance(made, Mapping) else getattr(made, key, None) for key in _OF_A_SLICE}
+    return {key: value for key, value in found.items() if isinstance(value, dict)}
+
+
+def on_reply(reply: dict[str, Any], *slices: Any) -> dict[str, Any]:
+    """*reply* with what its *slices* say of their slicer (:func:`said_of`)
+    at its top, where the person and their AI read it, and in the
+    ``message`` of a reply about something done, once: which slicer made the
+    file and why, then another one here that would suit the job better.
+
+    Of several slices, one whose slicer stood in for the person's default is
+    said before the others, and one suggestion is said, the first that is
+    news.  It is nowhere else in the reply: a refusal carries none, not in a
+    step it lists either, and a reply about a sliced plate that waits for the
+    person's yes carries it beside those words, never in them.  What is said
+    only once is noted as said here, so this makes one reply."""
+    from kiln._pro_slicer_advice_bridge import still_to_say, was_said
+
+    said = [said_of(each) for each in slices]
+    choices = [each["slicer_choice"] for each in said if "slicer_choice" in each]
+    advice = [each["slicer_advice"] for each in said if "slicer_advice" in each]
+    if advice:
+        reply.update({key: _without_advice(part) for key, part in reply.items()})
+    advice = [each for each in advice if still_to_say(each)]
+    done = bool(reply.get("success", reply.get("status") != "error"))
+    if choices:
+        choice = reply["slicer_choice"] = next((one for one in choices if one.get("why") == STOOD_IN), choices[0])
+        if done and f"with {choice.get('name')}" not in str(reply.get("message")):
+            _say_last(reply, choice.get("said"))
+    if advice and (done or _waits_for_a_yes(reply)):
+        offered = reply["slicer_advice"] = next((one for one in advice if one.get("says")), advice[0])
+        if done:
+            _say_last(reply, offered.get("says"))
+            was_said(offered)
     return reply
+
+
+def _without_advice(part: Any) -> Any:
+    """*part* of a reply, a slice or a list of steps, with no suggestion in it."""
+    if isinstance(part, Mapping):
+        return {key: _without_advice(value) for key, value in part.items() if key != "slicer_advice"}
+    return [_without_advice(each) for each in part] if isinstance(part, list) else part
+
+
+def _say_last(reply: dict[str, Any], sentence: str | None) -> None:
+    """End *reply*'s ``message`` with *sentence*, unless it has no message or
+    says it already."""
+    message = reply.get("message")
+    if sentence and message and sentence not in message:
+        ends = "" if message.rstrip().endswith((".", "!", "?")) else "."
+        reply["message"] = f"{message.rstrip()}{ends} {sentence}"
+
+
+def _waits_for_a_yes(reply: Mapping[str, Any]) -> bool:
+    """Whether *reply* is about a sliced plate that starts on the person's yes to it."""
+    from kiln.several_filaments import APPROVAL_CODE
+
+    error = reply.get("error")
+    return APPROVAL_CODE in (reply.get("code"), error.get("code") if isinstance(error, Mapping) else None)

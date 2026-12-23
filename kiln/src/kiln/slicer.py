@@ -5481,9 +5481,7 @@ def estimates_for_result(result: SliceResult, material: str | None = None) -> di
     derive_filament_weight(estimates, material)
     if result.filament is not None:
         estimates["filament"] = result.filament.to_dict()
-    if result.slicer_choice is not None:
-        estimates["slicer_choice"] = result.slicer_choice
-    return estimates
+    return {**estimates, **slicer_choice.said_of(result)}
 
 
 def _parse_gcode_estimates(gcode_path: str) -> dict[str, Any]:
@@ -5764,13 +5762,13 @@ def slice_multicolor_copies(
         success=True,
         output_path=merged_path,
         slicer=result.slicer,
-        message=f"Sliced {count} multi-color copies of {Path(input_path).name}",
         filament=result.filament,
         supports=supports,
+        # What the plate's slice says of its slicer is said of the copies.
+        **slicer_choice.on_reply(
+            {"message": f"Sliced {count} multi-color copies of {Path(input_path).name}"}, result,
+        ),
     )
-    if result.slicer_choice is not None:
-        merged_result.slicer_choice = result.slicer_choice
-        merged_result.message = f"{merged_result.message}. {result.slicer_choice['said']}"
     # The file that prints gets its own record, and the owner's word to
     # print anyway is kept on it.
     from kiln.print_lineage import note_soft_nozzle

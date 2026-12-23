@@ -31,7 +31,6 @@ import os
 from typing import Any
 
 from kiln import plain_words as _plain_words
-from kiln import slicer_choice
 from kiln.quoted_text import fence
 from kiln.slicer_estimate import estimate_sentence, keep_estimate
 
@@ -139,7 +138,7 @@ def part_stl_path(part: Any, design_dir: str) -> str:
 
 def slice_stl(
     stl_path: str, profile: str | None, *, placement: Any = "auto", asks: dict[str, Any] | None = None,
-    told: dict[str, Any] | None = None,
+    told: list[Any] | None = None,
 ) -> str:
     """Slice one STL through the real slicing engine; return the gcode path.
 
@@ -152,9 +151,7 @@ def slice_stl(
     *asks* is the owner's word to print anyway and the filament-to-nozzle
     map (:func:`kiln.slicer.owner_asks`), and the slicer the person named
     (``slicer_path``), handed to the slice as given.  *told*, when given, is
-    filled with the slice's ``slicer_choice`` for the reply; over several
-    slices it keeps the one the person most needs to read, a slicer that
-    stood in for their default.
+    given the slice, for what the reply says of its slicer.
 
     :raises RuntimeError: When the plate gate refuses (its sentence is the
         message), or the slicer fails or emits nothing — callers convert
@@ -172,11 +169,8 @@ def slice_stl(
         raise RuntimeError(
             getattr(result, "message", "") or "slicer produced no output"
         )
-    choice = getattr(result, "slicer_choice", None)
-    if told is not None and isinstance(choice, dict) and (
-        "slicer_choice" not in told or choice.get("why") == slicer_choice.STOOD_IN
-    ):
-        told["slicer_choice"] = choice
+    if told is not None:
+        told.append(result)
     return result.output_path
 
 
@@ -366,7 +360,9 @@ def _apply_parameters_to_scad(
     return scad_code, applied, not_in_source, skipped
 
 
-def _rebuild_parametric(recipe: Any, design_dir: str, asks: dict[str, Any] | None = None) -> dict[str, Any]:
+def _rebuild_parametric(
+    recipe: Any, design_dir: str, asks: dict[str, Any] | None = None, told: list[Any] | None = None,
+) -> dict[str, Any]:
     """Re-derive geometry from the recipe's OpenSCAD source, then rebuild.
 
     Apply the recipe's numeric parameters to the source, recompile, keep
@@ -396,7 +392,6 @@ def _rebuild_parametric(recipe: Any, design_dir: str, asks: dict[str, Any] | Non
             **_plain_words.detail_field(exc),
         }
 
-    told: dict[str, Any] = {}
     try:
         gcode_path = slice_stl(compiled_stl, None, asks=asks, told=told)
     except Exception as exc:
@@ -420,7 +415,7 @@ def _rebuild_parametric(recipe: Any, design_dir: str, asks: dict[str, Any] | Non
     except Exception as exc:
         _logger.warning("Failed to save updated recipe: %s", exc)
 
-    return slicer_choice.on_reply({
+    return {
         **_print_time(recipe),
         "status": "success",
         "mode": "parametric",
@@ -434,11 +429,12 @@ def _rebuild_parametric(recipe: Any, design_dir: str, asks: dict[str, Any] | Non
         "parameters_skipped": skipped,
         "compiled_stl": recipe.stl_path,
         **artifact,
-    }, told.get("slicer_choice"))
+    }
 
 
 def _rebuild_mesh(
     recipe: Any, design_dir: str, asks: dict[str, Any] | None = None, *, recipe_file: str = "",
+    told: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Re-slice the recipe's recorded meshes exactly as they are.
 
@@ -450,7 +446,6 @@ def _rebuild_mesh(
     """
     from kiln.design_recipe import save_recipe
 
-    told: dict[str, Any] = {}
     part_results: list[dict[str, Any]] = []
     if recipe.parts:
         for part in recipe.parts:
@@ -548,7 +543,7 @@ def _rebuild_mesh(
             "build; re-derive the base model with `update_scad_parameter` + "
             "`compile_scad`, then re-split."
         )
-    return slicer_choice.on_reply(result, told.get("slicer_choice"))
+    return result
 
 
 def apply_brief_to_recipe(recipe_path: str, brief_id: str) -> None:
@@ -588,7 +583,9 @@ def apply_brief_to_recipe(recipe_path: str, brief_id: str) -> None:
         )
 
 
-def rebuild_design_from_recipe(recipe_path: str, *, asks: dict[str, Any] | None = None) -> dict[str, Any]:
+def rebuild_design_from_recipe(
+    recipe_path: str, *, asks: dict[str, Any] | None = None, told: list[Any] | None = None,
+) -> dict[str, Any]:
     """Re-execute the full build pipeline from a saved recipe.
 
     Parametric recipes (those carrying OpenSCAD source and no split parts)
@@ -599,6 +596,8 @@ def rebuild_design_from_recipe(recipe_path: str, *, asks: dict[str, Any] | None 
     :param asks: The owner's word to print anyway, the filament-to-nozzle
         map and the slicer they named, handed to every slice
         (:func:`slice_stl`).
+    :param told: Given every slice made, for what the reply says of their
+        slicer (:func:`kiln.slicer_choice.on_reply`).
     :returns: Dict with the print artifact, the mode used, and per-part or
         per-parameter detail.
     """
@@ -608,6 +607,6 @@ def rebuild_design_from_recipe(recipe_path: str, *, asks: dict[str, Any] | None 
     recipe, design_dir = loaded
 
     if recipe.source_scad and not recipe.parts:
-        return _rebuild_parametric(recipe, design_dir, asks)
+        return _rebuild_parametric(recipe, design_dir, asks, told)
     resolved = resolve_recipe(recipe_path)
-    return _rebuild_mesh(recipe, design_dir, asks, recipe_file=resolved[0] if resolved else "")
+    return _rebuild_mesh(recipe, design_dir, asks, recipe_file=resolved[0] if resolved else "", told=told)

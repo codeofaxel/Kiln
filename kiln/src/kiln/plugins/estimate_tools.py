@@ -463,7 +463,7 @@ class _EstimateToolsPlugin:
                     # someone will plan a plate around.
                     response["plate_note"] = sinfo["plate_note"]
                     response["message"] = f"{message} {sinfo['plate_note']}"
-                slicer_choice.on_reply(response, getattr(result, "slicer_choice", None))
+                slicer_choice.on_reply(response, result)
                 return say_when_assumed(named_material, response)
 
             except ProjectPlateError as exc:
@@ -706,7 +706,7 @@ class _EstimateToolsPlugin:
                 _attach_placement(response, sinfo["placement"])
                 if sinfo.get("plate_note"):
                     response["plate_note"] = sinfo["plate_note"]
-                return _with_learned_time(response, printer_id)
+                return slicer_choice.on_reply(_with_learned_time(response, printer_id), result)
             except Exception as exc:
                 from kiln.slicer import ProjectPlateError
 

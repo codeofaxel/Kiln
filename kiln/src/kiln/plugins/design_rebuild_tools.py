@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiln import slicer_choice
 from kiln.tool_annotations import destructive
 
 _logger = logging.getLogger(__name__)
@@ -125,7 +126,8 @@ class _DesignRebuildPlugin:
             )
             if slicer:
                 asks["slicer_path"] = slicer
-            result = rebuild_design_from_recipe(recipe_path, asks=asks)
+            told: list[Any] = []
+            result = rebuild_design_from_recipe(recipe_path, asks=asks, told=told)
             # A parameter change can lift a feature off its host; the
             # re-derived mesh gets the compile door's own check.
             from kiln.fusion_check import attach_fusion_report
@@ -137,6 +139,8 @@ class _DesignRebuildPlugin:
             from kiln.front_door import join_goal
 
             join_goal(goal_id, result, result.get("compiled_stl") or result.get("stl_path"))
+            # Last: the check above can refuse what was sliced.
+            slicer_choice.on_reply(result, *told)
             try:
                 from kiln_pro.plugins.git_render_tools import (
                     _DEFAULT_STL_KEYS,

@@ -415,8 +415,8 @@ def job_status(job_id: str) -> dict:
             "success": True,
             "job": job.to_dict(),
         }
-        # Which slicer made its plate, for a job Kiln sliced at its turn.
-        slicer_choice.on_reply(response, (job.metadata or {}).get("slicer_choice"))
+        # What its plate's slice says of its slicer, for a job Kiln sliced at its turn.
+        slicer_choice.on_reply(response, job.metadata)
         waiting = _waiting(job)
         if waiting is not None:
             # Why a queued job has not started: the last print still on the

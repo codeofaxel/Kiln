@@ -1230,7 +1230,7 @@ class _GenerationAIToolsPlugin:
                         f"to begin printing after review."
                     )
 
-                slicer_choice.on_reply(resp, getattr(slice_result, "slicer_choice", None))
+                slicer_choice.on_reply(resp, slice_result)
                 from kiln.front_door import join_goal
                 from kiln.fusion_check import attach_fusion_report
 

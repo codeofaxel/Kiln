@@ -3528,7 +3528,7 @@ class _SlicerToolsPlugin:
                 # the gate, the upload and show_on_stage mean.
                 name_stage_file(response)
                 _attach_placement(response, place_info)
-                return response
+                return slicer_choice.on_reply(response, result)
             except ProjectPlateError as exc:
                 return plate_choice_refusal(exc)
             except SlicerNotFoundError as exc:
@@ -3910,7 +3910,7 @@ class _SlicerToolsPlugin:
                 # the gate, the upload and show_on_stage mean.
                 name_stage_file(response)
                 _attach_placement(response, place_info)
-                return response
+                return slicer_choice.on_reply(response, result)
             except ProjectPlateError as exc:
                 return plate_choice_refusal(exc)
             except SlicerNotFoundError as exc:
@@ -4791,13 +4791,13 @@ class _SlicerToolsPlugin:
                     "message": outer_message,
                     **print_keeping.reply_fields(print_result),
                 }
-                slicer_choice.on_reply(resp, getattr(result, "slicer_choice", None))
                 if verdict.error is not None:
                     # A start that did not happen carries its code and its
                     # sentence where every reader of a refusal looks for
                     # them: held by Kiln before sending, or not taken by the
                     # printer.
                     resp["error"] = verdict.error
+                slicer_choice.on_reply(resp, result)
                 # Top-level beside the message, as start_print carries it:
                 # this door composes its own message, so the reader would
                 # otherwise have to open the nested print block to learn

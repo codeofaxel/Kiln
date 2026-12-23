@@ -22744,7 +22744,8 @@ def design_to_gcode_pipeline(
             from kiln.front_door import join_goal
 
             join_goal(goal_id, result_dict, result.stl_file)
-        return _recorded.say(result_dict, made_of)
+        # Last: the check above can refuse what was sliced.
+        return slicer_choice.on_reply(_recorded.say(result_dict, made_of), result)
     except Exception as exc:
         return _error_dict(f"Kiln couldn't take the design through to G-code: {_plain_words.said(exc)}.")
 
@@ -25701,7 +25702,7 @@ def _register_pro_tool_stubs(mcp_instance) -> None:
                     not_recorded = served_steps.resume_notes()
                     if not_recorded and isinstance(answer, dict):
                         answer["resume_not_recorded"] = not_recorded
-                    sliced_with = served_steps.step_slicer()
+                    sliced_with = {"slicer_choice": served_steps.step_slicer()}
                     if isinstance(answer, dict):
                         slicer_choice.on_reply(answer, sliced_with)
                     if served_steps.wanted(answer):

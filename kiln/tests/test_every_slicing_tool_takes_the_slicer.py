@@ -35,13 +35,19 @@ from typing import Any
 
 import pytest
 
-from kiln import plate_state, served_makes, served_steps, server, slicer, slicer_choice
+from kiln import served_makes, served_steps, server, slicer, slicer_choice
 from kiln.print_consent import DialogAnswer
-from kiln.printers.base import PrinterStatus
 from kiln.queue import JobStatus
 from kiln.slicer import SlicerNotFoundError
 from tests._approval_bench import PRINTER, gcode, open_shop, refusal_code, tray
-from tests._slicing_doors_bench import CALLS, STARTS_OR_QUEUES, SlicingDoors, nothing_was_done, open_doors
+from tests._slicing_doors_bench import (
+    CALLS,
+    STARTS_OR_QUEUES,
+    SlicingDoors,
+    nothing_was_done,
+    open_doors,
+    queue_turns,
+)
 from tests.test_plate_placement_doors import _cube
 from tests.test_served_steps import _send, _step
 from tests.test_slice_doors_take_the_owners_word import (  # noqa: F401 -- fixtures
@@ -350,24 +356,7 @@ class TestTheQueue:
 
     @pytest.fixture
     def turn(self, at, approved, monkeypatch):
-        """The queue's next turn on a cleared plate, through its scheduler."""
-        from kiln.events import EventBus
-        from kiln.scheduler import JobScheduler
-
-        bus = EventBus()
-        monkeypatch.setattr(server, "_get_event_bus", lambda: bus)
-        scheduler = JobScheduler(server._get_queue(), server._get_registry(), bus, poll_interval=0.1, max_retries=0)
-        scheduler._spawn = lambda work: work()
-        # Four of this part fill the plate.
-        at.part = _cube(at.folder / "box.stl", 90.0, off=(20.0, 20.0, 0.0))
-
-        def _turn() -> None:
-            at.shop.printer.status = PrinterStatus.IDLE
-            scheduler.tick()  # the last print is over, its part on the plate
-            plate_state.mark_clear(at.shop.printer, "human")
-            scheduler.tick()
-
-        return _turn
+        return queue_turns(at, monkeypatch)
 
     @staticmethod
     def _jobs() -> list[Any]:

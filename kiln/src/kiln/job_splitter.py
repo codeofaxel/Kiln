@@ -796,9 +796,8 @@ def fill_progress(plan_id: str) -> dict[str, Any] | None:
         row = per.setdefault(str(job.printer_name or ""), {
             "done": 0, "printing": 0, "waiting": 0, "failed": 0, "moved": 0, "copies_done": 0, "copies_to_come": 0,
         })
-        choice = (job.metadata or {}).get("slicer_choice")
-        if isinstance(choice, dict):
-            made_with[str(job.printer_name or "")] = {"slicer_choice": choice}
+        if said := slicer_choice.said_of(job.metadata):
+            made_with[str(job.printer_name or "")] = said
         ended = (job.metadata or {}).get("ended")
         if ((job.metadata or {}).get("failed_plate") or {}).get("decision") == "move":
             row["moved"] += 1
