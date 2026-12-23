@@ -317,8 +317,12 @@ class TestTheHostedForm:
         request = {"schema": bridge.REQUEST_SCHEMA, "occupant_gcode": {"path": path}, "sliced_gcode": None,
                    "plate": {"status": "occupied", "jobs": [{"file": "jar.gcode", "gcode": {"path": path}}, {"file": "x", "gcode": None}]}}
         wire = bridge.hosted_form(request)
-        assert wire["occupant_gcode"]["name"] == "jar.gcode" and "gz_b64" in wire["occupant_gcode"]
+        # Once: sent beside the plate's own copy too, an ordinary large plate
+        # was more than Kiln's servers take in one ask, and got no answer.
+        assert wire["occupant_gcode"] is None
+        assert json.dumps(wire).count(wire["plate"]["jobs"][0]["gcode"]["gz_b64"]) == 1
         assert wire["plate"]["jobs"][0]["gcode"]["name"] == "jar.gcode" and "path" not in wire["plate"]["jobs"][0]["gcode"]
         assert wire["plate"]["jobs"][1]["gcode"] is None
         assert request["plate"]["jobs"][0]["gcode"] == {"path": path}, "the request itself is not modified"
+        assert request["occupant_gcode"] == {"path": path}
         assert "path" not in json.dumps(wire)

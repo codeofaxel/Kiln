@@ -993,7 +993,7 @@ def _apply_plate_placement(
     occupied_info = {"plate": "occupied"}
 
     if kind == "auto":
-        probe, _reason = bridge.ask(bridge.request_for(adapter, pid, placement="auto", part=part))
+        probe, reason = bridge.ask(bridge.request_for(adapter, pid, placement="auto", part=part))
         # A region is offered only where one can be resolved: without the
         # places, naming one could only be refused.
         ways = "placement=[x, y] in mm" if _places_withheld(probe) else 'placement=[x, y] in mm, or a region such as "front-left"'
@@ -1002,13 +1002,19 @@ def _apply_plate_placement(
         # a look at the plate rather than leaving the record's word as the
         # last one.
         offer = plate_state.offer_look(adapter, state)
-        message = (
-            f"{holds} Slicing now would put the new part on top of it. Name a spot beside it "
-            f"({ways}), or clear the plate and say so."
-            + (_spots_clause(probe) if isinstance(probe, dict) else "")
-            + f" {offer.sentence}"
+        if probe is None:
+            # Nothing can check a spot right now, so one they named would be
+            # refused too: say that nothing was checked and why, and ask for
+            # the plate, never for a spot.
+            message = _no_verdict_sentence(state, reason)
+        else:
+            message = (
+                f"{holds} Slicing now would put the new part on top of it. Name a spot beside it "
+                f"({ways}), or clear the plate and say so.{_spots_clause(probe)}"
+            )
+        refusal = _placement_refusal(
+            f"{message} {offer.sentence}", "PLACEMENT_PLATE_OCCUPIED", state=state, bed=bed, verdict=probe, miss=reason,
         )
-        refusal = _placement_refusal(message, "PLACEMENT_PLATE_OCCUPIED", state=state, bed=bed, verdict=probe)
         refusal.update(offer.fields())
         return input_path, refusal, occupied_info
 

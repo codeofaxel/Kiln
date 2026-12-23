@@ -538,6 +538,24 @@ class TestNamedRegions:
         _placed, err, _info = _gate(_cube(tmp_path / "part.stl"), "back-left")
         assert err["error"]["message"] == "There is no safe spot back-left with jar v2 on the plate; there is no safe spot anywhere beside it."
 
+    @pytest.mark.parametrize("miss", [
+        sa.Miss("offline"), sa.Miss("signed_out"), sa.Miss("unanswered"),
+        sa.Miss("refused", "PAYLOAD_TOO_LARGE", "That file is too big to check another part against."),
+    ])
+    def test_no_spot_named_and_nothing_to_check_one_says_so(self, tmp_path, machine, monkeypatch, miss):
+        """A spot they named would be refused too, so none is asked for, and
+        the reason nothing was checked is said, not left out."""
+        from kiln import plate_state
+        from kiln.plugins.slicer_tools import _no_verdict_sentence
+
+        _occupy(machine)
+        monkeypatch.setattr(bridge, "ask", _Bridge((None, miss)))
+        _placed, err, _info = _gate(_cube(tmp_path / "part.stl"), None)
+        assert err["error"]["code"] == "PLACEMENT_PLATE_OCCUPIED"
+        assert err["error"]["message"].startswith(_no_verdict_sentence(plate_state.read(machine), miss))
+        assert "Name a spot" not in err["error"]["message"]
+        assert err["why"] == miss.cause and err["why_code"] == miss.code
+
     def test_no_verdict_for_the_probe_fails_closed(self, tmp_path, machine, monkeypatch):
         from kiln import plate_state
         from kiln.plugins.slicer_tools import _no_verdict_sentence
