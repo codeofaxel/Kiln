@@ -103,7 +103,7 @@ def test_a_printer_with_two_nozzles_is_not_held_and_is_not_read_as_one_feed(tmp_
 def test_a_nozzle_record_in_hand_outranks_the_bundled_count(monkeypatch) -> None:
     from kiln import slicer_profiles
 
-    monkeypatch.setattr(slicer_profiles, "printer_nozzles", lambda printer_id: None)
+    monkeypatch.setattr(slicer_profiles, "printer_nozzles", lambda printer_id, **_: None)
     monkeypatch.setattr(slicer_profiles, "_nozzle_block", lambda profile_id: None)
     # No record in hand: the bundled row's count answers.
     assert slicer_profiles.prints_with_several_nozzles("bambu_x2d") is True

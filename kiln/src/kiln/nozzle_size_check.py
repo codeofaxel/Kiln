@@ -92,18 +92,20 @@ class NozzleSizeCheck:
 
 @dataclass(frozen=True)
 class SideNozzleCheck(NozzleSizeCheck):
-    """The comparison on a printer with one nozzle fixed on the left and a
-    rack of them for the right: what the file asks of each side it prints
+    """The comparison on a printer with a nozzle on its left and one, or a
+    rack of them, on its right: what the file asks of each side it prints
     from against what that side has.
 
     :param side: The side that differs, ``"left"`` or ``"right"``.
     :param fitted_mm: Every size that side has.
     :param asked: ``(side, size)`` for each nozzle size the file prints with.
+    :param rack: The side that differs is a rack of nozzles.
     """
 
     side: str | None = None
     fitted_mm: tuple[float, ...] = ()
     asked: tuple[tuple[str, float], ...] = ()
+    rack: bool = False
 
     def sentence(self, file_name: str = "") -> str:
         name = file_name or "This file"
@@ -113,11 +115,11 @@ class SideNozzleCheck(NozzleSizeCheck):
         if self.status != "differs":
             return super().sentence(file_name)
         wrong = "plastic laid out for one nozzle size comes out the wrong width through another."
-        if self.side == "left":
+        if not self.rack:
             return (
-                f"{name} prints from the left nozzle and was sliced for a {self.file_mm:g} mm one, and this "
-                f"printer's own setting says its left nozzle is {self.printer_mm:g} mm. One of the two is wrong, and "
-                f"Kiln does not start a print while they disagree: {wrong} If the left nozzle is "
+                f"{name} prints from the {self.side} nozzle and was sliced for a {self.file_mm:g} mm one, and this "
+                f"printer's own setting says its {self.side} nozzle is {self.printer_mm:g} mm. One of the two is wrong, and "
+                f"Kiln does not start a print while they disagree: {wrong} If the {self.side} nozzle is "
                 f"{self.printer_mm:g} mm, slice the part again for {self.printer_mm:g} mm; if it is "
                 f"{self.file_mm:g} mm, correct the nozzle setting on the printer."
             )
@@ -128,7 +130,7 @@ class SideNozzleCheck(NozzleSizeCheck):
         )
 
     def ways_on(self) -> list[str]:
-        if self.side == "left":
+        if not self.rack:
             return super().ways_on()
         return [
             f"Put a {self.file_mm:g} mm nozzle on the rack.",
@@ -192,9 +194,11 @@ def check_nozzle_size(adapter: Any, job_path: str, plate_number: int | None = No
     deadline, or the printer's last report is older than its own freshness
     budget.  Never raises.
     """
-    rack = getattr(adapter, "keeps_a_hotend_rack", None)
-    if callable(rack) and rack() is True:
-        return _check_each_side(adapter, job_path, plate_number)
+    rack = _says_so(adapter, "keeps_a_hotend_rack")
+    if rack or _says_so(adapter, "_has_a_nozzle_on_each_side"):
+        each = _check_each_side(adapter, job_path, plate_number, rack=rack)
+        if each is not None:
+            return each
     try:
         plates = _plate_sizes(job_path, plate_number)
     except Exception:  # noqa: BLE001 -- a file that cannot be read states nothing
@@ -213,10 +217,23 @@ def check_nozzle_size(adapter: Any, job_path: str, plate_number: int | None = No
     if setting is None:
         return NozzleSizeCheck("unchecked", file_mm=file_mm, why=why)
     printer_mm = float(setting.diameter_mm)
-    differing = next((size for size in singles if abs(printer_mm - size) >= _SAME_SIZE_MM), None)
+    # The file doesn't say which nozzle it prints from: with two, it is compared with both.
+    sides = list(setting.by_side.values()) if setting.by_side else [(printer_mm,)]
+    fitted = [mm for sizes in sides for mm in sizes]
+    differing = next((size for size in singles if all(abs(mm - size) >= _SAME_SIZE_MM for mm in fitted)), None)
+    if not all(sides) or (differing is None and any(abs(mm - fitted[0]) >= _SAME_SIZE_MM for mm in fitted)):
+        return NozzleSizeCheck(
+            "unchecked", file_mm=file_mm, why="the file doesn't say which of the printer's nozzles it prints from",
+        )
     if differing is None:
         return NozzleSizeCheck("match", file_mm=file_mm, printer_mm=printer_mm, held_by=setting.held_by)
     return NozzleSizeCheck("differs", file_mm=differing, printer_mm=printer_mm, held_by=setting.held_by)
+
+
+def _says_so(adapter: Any, name: str) -> bool:
+    """Whether *adapter* has the method *name* and it answers ``True``."""
+    said = getattr(adapter, name, None)
+    return callable(said) and said() is True
 
 
 def _own_setting(adapter: Any) -> tuple[Any, str | None]:
@@ -242,11 +259,13 @@ def _own_setting(adapter: Any) -> tuple[Any, str | None]:
     return setting, None
 
 
-def _check_each_side(adapter: Any, job_path: str, plate_number: int | None) -> SideNozzleCheck:
-    """:func:`check_nozzle_size` on a printer with a rack of nozzles: every
-    side each plate that may print lays plastic from, against that side."""
+def _check_each_side(adapter: Any, job_path: str, plate_number: int | None, *, rack: bool) -> SideNozzleCheck | None:
+    """:func:`check_nozzle_size` on a printer with a nozzle on each side, or a
+    *rack* of them on its right: every side each plate that may print lays
+    plastic from, against that side.  ``None``, without a rack, when the file
+    doesn't say a side or the printer lists no nozzle by side."""
     from kiln.file_metadata import plate_of_print
-    from kiln.printers.bambu_nozzle_plan import SIDE_NAMES, sizes_of_file
+    from kiln.printers.bambu_nozzle_plan import RIGHT, SIDE_NAMES, sizes_of_file
 
     named = plate_number is not None and plate_of_print(job_path, plate_number) is not None
     plates = [plate_number] if named else _plate_numbers(job_path)
@@ -254,10 +273,12 @@ def _check_each_side(adapter: Any, job_path: str, plate_number: int | None) -> S
     if not asked or not all(asked):
         return SideNozzleCheck(
             "unchecked", why="the file doesn't say which side of the printer it prints from and for what nozzle size",
-        )
+        ) if rack else None
     setting, why = _own_setting(adapter)
     if setting is None:
         return SideNozzleCheck("unchecked", why=why)
+    if setting.by_side is None and not rack:
+        return None
     pairs = sorted({(side, size) for sizes in asked for side, each in sizes.items() for size in each})
     one = pairs[0][1] if len({size for _side, size in pairs}) == 1 else None
     for side, size in pairs:
@@ -269,7 +290,7 @@ def _check_each_side(adapter: Any, job_path: str, plate_number: int | None) -> S
         if all(abs(has - size) >= _SAME_SIZE_MM for has in fitted):
             return SideNozzleCheck(
                 "differs", file_mm=size, printer_mm=fitted[0] if len(fitted) == 1 else None, held_by=setting.held_by,
-                side=SIDE_NAMES[side], fitted_mm=fitted,
+                side=SIDE_NAMES[side], fitted_mm=fitted, rack=rack and side == RIGHT,
             )
     return SideNozzleCheck(
         "match", file_mm=one, printer_mm=one, held_by=setting.held_by,

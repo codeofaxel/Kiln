@@ -642,6 +642,12 @@ def _start_refused_step(
     return _refused_step("start_print", block, step_start) if block else None
 
 
+def _trays_named(use_ams: bool | None, ams_mapping: list[int] | None) -> list[int] | None:
+    """The slots a call names to print from, none of them for a print fed from outside the
+    filament units; ``None`` when it leaves them to Kiln."""
+    return [] if use_ams is False else ams_mapping or None
+
+
 def _slice_step(
     *,
     model_path: str,
@@ -1006,6 +1012,7 @@ def quick_print(
                 slicer_path=slicer_path,
                 material=material,
                 loaded_material=_loaded_material(ctx.get("adapter"), material),
+                trays=_trays_named(use_ams, ams_mapping),
                 **_owner_asks(
                     soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
                     swap_spools=swap_spools,
@@ -1468,6 +1475,7 @@ def reslice_and_print(
                 extra_args=extra_args,
                 material=material,
                 loaded_material=_loaded_material(adapter, material),
+                trays=_trays_named(use_ams, ams_mapping),
                 **_owner_asks(
                     soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
                     swap_spools=swap_spools,

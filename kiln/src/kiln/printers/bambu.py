@@ -3880,17 +3880,18 @@ class BambuAdapter(PrinterAdapter):
         )
 
     def read_nozzle_setting(self) -> NozzleSetting | None:
-        """The nozzle this printer was told it has, from its own status report: with a rack of hotends for the
-        right, the one fixed on the left, beside the sizes on each side."""
+        """The nozzle this printer was told it has, from its own status report: with a nozzle on each side, the
+        left one, beside the sizes on each side."""
         state = self.get_state()
         word, size, by_side = state.nozzle_type, state.nozzle_diameter, None
-        if self.keeps_a_hotend_rack():
+        if self._has_a_nozzle_on_each_side():
             from kiln.printers.bambu_nozzle_plan import LEFT, SIDE_NAMES, fitted_hotends
 
             with self._state_lock:
                 fitted = fitted_hotends(self._last_status)
-            word, size = next(((h.code, h.size_mm) for h in fitted if h.side == LEFT), (None, None))
-            by_side = {side: tuple(sorted({h.size_mm for h in fitted if h.side == side})) for side in SIDE_NAMES}
+            if fitted or self.keeps_a_hotend_rack():
+                word, size = next(((h.code, h.size_mm) for h in fitted if h.side == LEFT), (None, None))
+                by_side = {side: tuple(sorted({h.size_mm for h in fitted if h.side == side})) for side in SIDE_NAMES}
         material = str(word or "").strip() or None
         diameter: float | None = None
         try:
@@ -5082,6 +5083,13 @@ class BambuAdapter(PrinterAdapter):
 
         return (model_of_serial(self._serial) or self._printer_model) in MODELS
 
+    def _has_a_nozzle_on_each_side(self) -> bool:
+        """Whether this model prints from a nozzle on its left and one on its right: a unit of its AMS can feed
+        one of them alone."""
+        from kiln.printers.bambu_nozzle_plan import FIXED_PAIR
+
+        return self.keeps_a_hotend_rack() or (model_of_serial(self._serial) or self._printer_model) in FIXED_PAIR
+
     def _own_tool_box(self) -> _ToolBox | None:
         """The unit whose slots each feed a tool of their own, on a printer Kiln starts prints in several
         filaments on; ``None`` on any other."""
@@ -5619,6 +5627,7 @@ class BambuAdapter(PrinterAdapter):
                         refused_before_send=True,
                     )
                 loaded_trays = [tray for tray in loaded_trays or [] if tray["tray_id"] is not None] or loaded_trays
+                loaded_trays = self._trays_on_its_side(loaded_trays, local_path, plate_num)
                 if loaded_trays:
                     slot_idx = int(loaded_trays[0]["tray_id"])
                     ams_mapping = [slot_idx]
@@ -5794,16 +5803,21 @@ class BambuAdapter(PrinterAdapter):
                                        "the printer may ask for the filament to be pushed in before it prints.")
                                 )
 
-            if use_ams and self.keeps_a_hotend_rack():
-                from kiln.spool_sides import mapping_refusal
+            if use_ams and self._has_a_nozzle_on_each_side():
+                from kiln.printers.bambu_nozzle_plan import named_by_unit
+                from kiln.spool_sides import mapping_refusal, slices_for_either
 
                 with self._state_lock:
                     now = self._read_ams_status(self._last_status)
-                other = mapping_refusal(basename, local_path, plate_num, ams_mapping, now)
+                other = mapping_refusal(
+                    basename, local_path, plate_num, ams_mapping, now, either=slices_for_either(self),
+                )
                 if other is not None:
                     return CodedPrintResult(
                         success=False, message=other.message, refused_before_send=True, code=other.code,
                     )
+                if local_path and not own_units and not self.keeps_a_hotend_rack():
+                    own_units, reading = named_by_unit(local_path, plate_num, ams_mapping, now), now
 
             if use_ams and local_path and os.path.isfile(local_path):
                 meta = self._read_3mf_plate_meta(local_path, plate_num)
@@ -6534,6 +6548,18 @@ class BambuAdapter(PrinterAdapter):
             file_name, kwargs, reading, approved=starting_spool(), machine=stable_machine_fingerprint(self) or "",
         )
 
+    def _trays_on_its_side(self, trays: list[dict[str, Any]] | None, path: Any, plate: int) -> list[dict[str, Any]] | None:
+        """Those of *trays* that feed a nozzle plate *plate* of the file at *path* prints from; all of them where
+        that isn't said, or none does."""
+        if not trays or not self._has_a_nozzle_on_each_side():
+            return trays
+        from kiln.spool_sides import spools_for
+
+        with self._state_lock:
+            reading = self._read_ams_status(self._last_status)
+        near = {spool.tray_id for spool in spools_for(path, plate, reading).near}
+        return [tray for tray in trays if tray["tray_id"] in near] or trays
+
     def _peek_loaded_ams_trays(self) -> list[dict[str, Any]] | None:
         """Return loaded AMS trays from cached MQTT status."""
         try:
@@ -6709,13 +6735,13 @@ class BambuAdapter(PrinterAdapter):
         hotends = {
             _int_or_none(entry.get("addr_id")): entry for entry in _rack_hotends(status) or []
         }
-        rack = self.keeps_a_hotend_rack()
+        two_sides = self._has_a_nozzle_on_each_side()
         for unit in ams_data:
             if not isinstance(unit, dict):
                 continue
             unit_id = unit.get("id", 0)
             kind = _unit_kind(unit_id, unit.get("info"))
-            side = _side_fed(unit.get("info")) if rack else None
+            side = _side_fed(unit.get("info")) if two_sides else None
             zone = _zone_climate(unit)
             humidity = unit.get("humidity", zone.get("humidity"))
             humidity_int: int | None = None

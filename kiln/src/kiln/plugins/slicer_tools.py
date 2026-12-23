@@ -2001,6 +2001,7 @@ def _placed_slice(
     spacing_mm: float = 10.0,
     plate_number: int | None = None,
     finish: bool = True,
+    trays: list[int] | None = None,
     **slice_kwargs: Any,
 ) -> tuple[Any | None, dict | None, dict[str, Any]]:
     """The slice every door shares: plate gate, bed-fit gate, slicer, second verdict.
@@ -2040,6 +2041,11 @@ def _placed_slice(
     *copies* and *spacing_mm* go to the plate gate, never the slicer: with
     two or more copies it fills the plate (:func:`_fill_plate_placement`).
 
+    On a printer whose spools each feed one nozzle, a slice that will be
+    printed is made for the nozzles the spools it prints from feed: the slots
+    *trays* names, else the ones the print is sent from
+    (:func:`_nozzles_of_the_spools`).
+
     A G-code a printer will run leaves with the preview and the weight its
     screen and file list read (:func:`_finish_for_the_printer`); *finish*
     ``False`` leaves it as the slicer wrote it, for an estimate's slice.
@@ -2068,6 +2074,16 @@ def _placed_slice(
     taken = take_project_plate(input_path, plate_number, profile_path)
     if taken is not None:
         input_path = taken.path
+    nozzle_said = ""
+    if finish and slicer is None and not slice_kwargs.get("filament_map"):
+        nozzles, nozzle_said, unready = _nozzles_of_the_spools(
+            input_path, profile_path, adapter=adapter, printer_name=printer_name, trays=trays,
+            material=material_id or slice_kwargs.get("material"), slicer_path=slice_kwargs.get("slicer_path"),
+        )
+        if unready is not None:
+            return None, unready, {"placement": {"plate": "not_checked"}, "bed_fit": None, "effective_input": input_path}
+        if nozzles:
+            slice_kwargs["filament_map"] = nozzles
     if plate_gate:
         placed, err, place_info = _apply_plate_placement(
             input_path, effective_printer_id=effective_printer_id, printer_name=printer_name,
@@ -2148,6 +2164,8 @@ def _placed_slice(
         return None, edge_err, info
     say_project_plate(result, taken)
     say_colored_model(result, colored)
+    if nozzle_said:
+        result.message = f"{result.message.rstrip('.')}. {nozzle_said}" if result.message else nozzle_said
     bed_fit = info.get("bed_fit")
     if isinstance(bed_fit, dict) and bed_fit.get("error_code") == "VOLUME_UNKNOWN" and bed_fit.get("error_message"):
         # On the slice's own message, which every door shows (the CLI and
@@ -2175,6 +2193,80 @@ def _placed_slice(
     if plate_gate and finish:
         _finish_for_the_printer(result, effective_printer_id, adapter, effective_input)
     return result, None, info
+
+
+def _nozzles_of_the_spools(
+    input_path: str, profile_path: str | None, *, adapter: Any | None, printer_name: str | None, trays: list[int] | None,
+    material: str | None, slicer_path: str | None,
+) -> tuple[list[int] | None, str, dict | None]:
+    """``(filament_map, said, error)`` for a slice of *input_path* that will
+    be printed: the nozzle each filament's spool feeds
+    (:func:`kiln.spool_sides.nozzles_to_slice_for`), a sentence when that is
+    the right one, and the refusal when it can't be sliced for here.  The
+    spools are *trays* (none of them for a print fed from outside the units),
+    else the one the person said yes to, else the ones the print would be
+    sent from.  ``(None, "", None)`` on any other printer and for spools that
+    can't be told.  Never raises."""
+    import kiln.server as _srv
+    from kiln import spool_sides
+    from kiln.print_consent import current_consent
+    from kiln.print_plate import filaments_that_print
+    from kiln.slicer_profiles import nozzles_of
+
+    try:
+        record = nozzles_of(profile_path, with_map=True)
+        if record is None or trays == []:
+            return None, "", None
+        adapter = adapter if adapter is not None else _srv._resolve_adapter(printer_name)
+        if not spool_sides.is_for(profile_path, adapter):
+            return None, "", None
+        reading = adapter.get_ams_status() if hasattr(adapter, "get_ams_status") else None
+        if not reading or not spool_sides.feeds_one_nozzle(reading):
+            return None, "", None
+        if not trays:
+            wants = filaments_that_print(input_path)
+            if len(wants.filaments) >= 2 and not spool_sides.spools_for(
+                input_path, None, reading, sliced=False, wants=wants.filaments, at=wants.at, either=True,
+            ).nozzles:
+                return None, "", None  # Either nozzle prints them, or one isn't loaded: the slice settles it.
+            decision = _srv._resolve_use_ams("auto", None, adapter, material=material, file_path=input_path, sliced=False)
+            trays = decision.get("ams_mapping")
+            told = getattr(current_consent(), "spool", None) or {}
+            if len(trays or []) < 2 and isinstance(told.get("tray"), int):
+                trays = [told["tray"]]
+        nozzles, unready = spool_sides.nozzles_to_slice_for(trays, reading, record, slicer_path=slicer_path)
+        if unready is not None:
+            return None, "", _srv._error_dict(unready.message, code=unready.code)
+        other_size = _another_size_fitted(adapter, profile_path, nozzles)
+        if other_size:
+            return None, "", _srv._error_dict(other_size, code="NOZZLE_SIZE_NOT_ON_RECORD")
+        return nozzles, spool_sides.nozzle_said(trays, nozzles, reading), None
+    except Exception:  # noqa: BLE001 -- the start judges the sliced file's nozzle against its spool
+        _logger.debug("the nozzle the loaded spools feed was not read", exc_info=True)
+        return None, "", None
+
+
+def _another_size_fitted(adapter: Any, profile_path: str | None, nozzles: list[int] | None) -> str:
+    """Why a model is not sliced for the one nozzle *nozzles* puts it on: the
+    printer reports another size fitted there than the profile is for.  Empty
+    when they agree or either is not known."""
+    from kiln.slicer_profiles import nozzle_fit_of
+
+    if not nozzles or len(set(nozzles)) != 1:
+        return ""
+    from kiln.nozzle_size_check import _own_setting
+
+    fitted = (getattr(_own_setting(adapter)[0], "by_side", None) or {}).get(nozzles[0]) or ()
+    fit = nozzle_fit_of(profile_path) or {}
+    own = next((p for p in fit.get("positions") or () if p.get("id") == nozzles[0] and p.get("fitted") is True), {})
+    sliced_for = own.get("diameter_mm") or fit.get("diameter_mm")
+    if len(fitted) != 1 or not isinstance(sliced_for, (int, float)) or abs(fitted[0] - sliced_for) < 0.01:
+        return ""
+    side = "right" if nozzles[0] == 2 else "left"
+    return (
+        f"The printer reports a {fitted[0]:g} mm nozzle on its {side} side, and Kiln has this printer down for "
+        f"{sliced_for:g} mm, so nothing was sliced. Tell Kiln the size of each nozzle fitted, then slice again."
+    )
 
 
 def _caution_a_part_at_the_edge(

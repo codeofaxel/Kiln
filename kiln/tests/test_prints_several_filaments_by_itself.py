@@ -451,7 +451,7 @@ def test_heads_the_owner_said_are_fitted_count_and_are_said_as_theirs(tmp_path, 
     having given a number of filaments."""
     records["prusa_xl"] = _block(1, most=5)
     fitted = {"kind": "toolchanger", "stock": 1, "max": 5, "sliced_as": 1}
-    monkeypatch.setattr(slicer_profiles, "printer_nozzles", lambda model: fitted if model == "prusa_xl" else None)
+    monkeypatch.setattr(slicer_profiles, "printer_nozzles", lambda model, **_: fitted if model == "prusa_xl" else None)
     monkeypatch.setattr(slicer_profiles, "nozzle_positions", lambda record: 2 if record is fitted else 1)
     printer = _Printer("prusa_xl")
     assert _start(tmp_path, printer, [0, 1]) is None

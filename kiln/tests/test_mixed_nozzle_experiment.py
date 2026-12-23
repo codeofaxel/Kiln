@@ -121,6 +121,18 @@ class TestTheSlice:
         assert block["note"].startswith("Experimental: this print uses nozzles of different sizes at once")
         assert result.message.endswith(block["note"])
 
+    @pytest.mark.parametrize(("nozzle", "size"), [(1, 0.4), (2, 0.6)])
+    def test_a_print_from_one_of_them_uses_one_size_so_nobody_is_asked(self, tmp_path, served, monkeypatch, nozzle, size):
+        asked, _ = served
+        monkeypatch.setattr(slicer_profiles, "nozzle_fit_of", lambda _profile: {"diameter_mm": 0.4, "positions": _MIXED})
+        result = _slice(
+            tmp_path, _slicer_that_writes(f"; filament_map = {nozzle},{nozzle}\n", {}), _MIXED,
+            filament_map=[nozzle, nozzle],
+        )
+        assert asked == [(None, [0.4, 0.6], [nozzle, nozzle])]
+        assert "experimental" not in result.to_dict() and "Experimental" not in result.message
+        assert result.nozzle["diameter_mm"] == size
+
     def test_with_no_map_the_ask_carries_none(self, tmp_path, served):
         asked, _ = served
         _slice(tmp_path, _slicer_that_writes("; filament_map = 1,2\n", {}), _MIXED, mixed_nozzle_experiment=True)

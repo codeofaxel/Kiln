@@ -1189,6 +1189,10 @@ _NOZZLES_MARK = "# kiln_nozzles = "
 #: (:func:`fitted_record`), each ``{"id", "fitted", "diameter_mm", "material"}``.
 _FITTED_KEY = "fitted"
 
+#: The key a nozzle record keeps what a slice given a filament-to-nozzle map
+#: takes under, for a printer sliced for one nozzle without a map.
+_WITH_MAP_KEY = "with_map"
+
 
 def nozzle_positions(nozzles: Any) -> int:
     """How many nozzle positions a slice with the nozzle record *nozzles* uses.
@@ -1310,6 +1314,19 @@ def fitted_record(nozzles: Any, positions: Any) -> dict[str, Any] | None:
     if used >= 2 or fitted_count(record) > used or _names_layer_routines(record):
         return record
     return None
+
+
+def _for_a_map(record: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The nozzle *record* as a slice given a filament-to-nozzle map reads
+    it: each entry it keeps for one (:data:`_WITH_MAP_KEY`) in place of its
+    own of that name.  *record* itself when it slices for more than one
+    nozzle without a map, or keeps no settings (``preset_extras``) for one."""
+    if record is None or nozzle_positions(record) >= 2:
+        return record
+    chosen = record.get(_WITH_MAP_KEY)
+    if not isinstance(chosen, Mapping) or not isinstance(chosen.get("preset_extras"), Mapping):
+        return record
+    return {**{key: value for key, value in record.items() if key != _WITH_MAP_KEY}, **chosen}
 
 
 def _names_layer_routines(record: Mapping[str, Any]) -> bool:
@@ -1512,11 +1529,12 @@ def rect_polygon(rect: Rect) -> str:
     return f"{x0}x{y0},{x1}x{y0},{x1}x{y1},{x0}x{y1}"
 
 
-def printer_nozzles(printer_id: str | None) -> dict[str, Any] | None:
+def printer_nozzles(printer_id: str | None, *, with_map: bool = False) -> dict[str, Any] | None:
     """The nozzle record of *printer_id*'s slicer profile, with the nozzles
     its owner stated fitted on it (:func:`fitted_record`), when a slice uses
-    more than one nozzle; ``None`` otherwise.  The statement read is that of
-    the machine a slice for the model is for
+    more than one nozzle; ``None`` otherwise.  *with_map* asks about a slice
+    given a filament-to-nozzle map (:func:`_for_a_map`).  The statement read
+    is that of the machine a slice for the model is for
     (:func:`kiln.assumed_nozzle.nozzle_for_profile`), as every slice reads
     it.  Never raises."""
     if not printer_id:
@@ -1533,7 +1551,8 @@ def printer_nozzles(printer_id: str | None) -> dict[str, Any] | None:
         named = str(printer_id).strip()
         printer_name = None if named.lower().replace("-", "_") == profile_id else named
         machine = nozzle_for_profile(profile_id, printer_name=printer_name).printer_id
-        record = fitted_record(block, recorded_positions(machine))
+        positions = recorded_positions(machine)
+        record = _for_a_map(_with_fitted(block, positions)) if with_map else fitted_record(block, positions)
         return record if nozzle_positions(record) >= 2 else None
     except Exception:  # noqa: BLE001 -- no record reads as one nozzle
         logger.debug("nozzle record of %s unavailable", printer_id, exc_info=True)
@@ -1622,13 +1641,35 @@ def _with_nozzles(ini: str, nozzles: dict[str, Any] | None) -> str:
     return f"{ini}{_NOZZLES_MARK}{json.dumps(nozzles, sort_keys=True)}\n"
 
 
-def nozzles_of(profile_path: str | None) -> dict[str, Any] | None:
+def nozzles_of(profile_path: str | None, *, with_map: bool = False) -> dict[str, Any] | None:
     """The nozzle record the profile at *profile_path* carries when a slice
     with it uses more than one nozzle (:func:`nozzle_positions`), or
     ``None``: a profile for a printer sliced with one nozzle, one Kiln did
-    not write, or one that cannot be read.  Never raises."""
+    not write, or one that cannot be read.  *with_map* asks about a slice
+    given a filament-to-nozzle map (:func:`profile_for_map`).  Never raises."""
     block = nozzle_record_of(profile_path)
+    if with_map:
+        if block is None:
+            # A profile sliced with one nozzle carries no record: its printer's own.
+            row = raw_profile(profile_origin(profile_path).printer_id or "")
+            block = _with_fitted((row or {}).get("nozzles"), (nozzle_fit_of(profile_path) or {}).get("positions"))
+        block = _for_a_map(block)
     return block if nozzle_positions(block) >= 2 else None
+
+
+def profile_for_map(profile_path: str | None) -> str | None:
+    """The profile a slice given a filament-to-nozzle map is made with:
+    *profile_path* itself, or, for a printer sliced for one nozzle whose
+    record keeps what such a slice takes, the same settings carrying that
+    record.  A slice given no map never comes here."""
+    record = nozzles_of(profile_path, with_map=True)
+    if profile_path is None or record is None or record == nozzle_record_of(profile_path):
+        return profile_path
+    kept = [
+        line for line in profile_lines(Path(profile_path).read_text(encoding="utf-8"))
+        if not line.startswith(_NOZZLES_MARK)
+    ]
+    return _write_profile(_with_nozzles("\n".join(kept) + "\n", record), prefix=f"{Path(profile_path).stem}_")
 
 
 def nozzle_record_of(profile_path: str | None) -> dict[str, Any] | None:

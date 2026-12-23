@@ -33,7 +33,7 @@ from kiln.printers.bambu_nozzle_plan import (
 )
 from kiln.several_filaments import APPROVAL_CODE, PRINTER_HOLD_CODE
 from kiln.spool_sides import OTHER_NOZZLE_CODE
-from tests._h2c_report import ASK, FEEDS_LEFT, FEEDS_RIGHT, Rack, report
+from tests._h2c_report import ASK, FEEDS_BOTH, FEEDS_LEFT, FEEDS_RIGHT, Rack, report
 from tests._tool_slot_prints import BLACK, RED, WHITE, plate
 from tests.test_bambu_one_color_start_by_slot import _adapter
 
@@ -372,7 +372,7 @@ def test_a_color_loaded_on_the_other_side_only_is_printed_from_the_first_spool_o
     (True, [0], "its red PLA prints from the right nozzle, and slot A1 feeds the left one", "slot A1 feeds the left one"),
     (False, None, "every spool in the printer's AMS feeds the other nozzle", (
         "no AMS on this printer feeds the right nozzle. Connect one to it and I'll start this print, or slice the model "
-        "again through Kiln, which prints from the left nozzle."
+        "again through Kiln, which slices it for the left nozzle."
     )),
 ], ids=["slot named", "none on its side"])
 def test_a_spool_that_feeds_the_other_nozzle_is_not_printed_from(tmp_path, right, trays, words, asked):
@@ -399,7 +399,7 @@ def test_it_prints_from_the_slots_that_were_approved(tmp_path, monkeypatch):
 ], ids=str)
 def test_a_print_that_uses_no_rack_is_sent_as_it_always_was(tmp_path, model, serial, sides, extra):
     path = plate(tmp_path / NAME, [RED, BLACK], sides=sides)
-    adapter = _adapter(report(), model=model, serial=serial)
+    adapter = _adapter(report(box=FEEDS_BOTH if RIGHT in (sides or []) else FEEDS_LEFT), model=model, serial=serial)
     assert adapter.tool_slot_approval(str(path), 1, [0, 1]) is None
     assert adapter.rack_start_refusal(NAME, str(path), 1) is None
     result = adapter._start_print_impl(NAME, local_file_path=str(path), use_ams=True, ams_mapping=[0, 1])

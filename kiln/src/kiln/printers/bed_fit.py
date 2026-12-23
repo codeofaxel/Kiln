@@ -437,7 +437,7 @@ def two_nozzle_bed(printer_id: str | None) -> PrinterBed | None:
     nozzle, as tall as its own bed; ``None`` when it states none."""
     from kiln.slicer_profiles import nozzle_bed, printer_nozzles
 
-    rect = nozzle_bed(printer_nozzles(printer_id))
+    rect = nozzle_bed(printer_nozzles(printer_id, with_map=True))
     own = printer_bed(printer_id) if rect is not None else None
     if rect is None or own is None or rect[0] != 0 or rect[1] != 0:
         return None

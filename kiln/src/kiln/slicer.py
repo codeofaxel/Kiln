@@ -306,6 +306,12 @@ class FilamentNotForPlateError(MaterialNotPrintableError):
     is ``FILAMENT_NOT_FOR_PLATE`` or ``UNKNOWN_BED_TYPE``."""
 
 
+class FilamentNotForNozzleError(MaterialNotPrintableError):
+    """The nozzle a filament is mapped to is one its maker says that
+    filament can't be printed from (:func:`kiln.maker_slicer.nozzles_allowed`),
+    raised before the slicer runs.  ``code`` is ``FILAMENT_NOT_FOR_NOZZLE``."""
+
+
 class ProjectPlateError(SlicerError):
     """A project of several plates was handed over with no plate named, or
     the plate named cannot be had (:mod:`kiln.project_plates`).
@@ -333,6 +339,8 @@ REFUSED_NOZZLE_REACH = "nozzle_cannot_reach"
 REFUSED_LAYER_TOO_TALL = "layer_too_tall"
 #: The plate the print is for is one its filament's settings rule out.
 REFUSED_FILAMENT_PLATE = "filament_not_for_plate"
+#: No part fits in the space the print has, side to side or in height.
+REFUSED_DOES_NOT_FIT = "does_not_fit"
 
 
 #: How long, in seconds, a slicer may run before it is stopped, unless a
@@ -1121,6 +1129,7 @@ _ORCA_REFUSAL_WORDS = (
     (REFUSED_PATHS_COLLIDE, re.compile(r"path conflicts? found", re.IGNORECASE)),
     (REFUSED_KEPT_CLEAR, re.compile(r"too close to exclusion area", re.IGNORECASE)),
     (REFUSED_NOZZLE_REACH, re.compile(r"cannot be mapped to correct extruders", re.IGNORECASE)),
+    (REFUSED_DOES_NOT_FIT, re.compile(r"has no object fully inside it", re.IGNORECASE)),
     (REFUSED_LAYER_TOO_TALL, re.compile(
         r"layer height (?:cannot exceed|can't be greater than) nozzle diameter|too small line width", re.IGNORECASE,
     )),
@@ -1218,6 +1227,12 @@ def _orca_refusal(slicer_name: str, returncode: int, said: str) -> SlicerRefusal
             f"the middle or use the other nozzle.",
             kind=kind, code="NOZZLE_CANNOT_REACH", slicer=slicer_name,
         )
+    if kind == REFUSED_DOES_NOT_FIT:
+        return SlicerRefusal(
+            f"{slicer_name} refused to slice: the part does not fit in the space this print has, side to side "
+            f"or in height. Make it smaller, turn it, or split it into parts that fit, and slice again.",
+            kind=kind, code="DOES_NOT_FIT", slicer=slicer_name,
+        )
     if kind == REFUSED_LAYER_TOO_TALL:
         return _layer_too_tall(slicer_name)
     if kind == REFUSED_FILAMENT_PLATE:
@@ -1296,7 +1311,7 @@ def nozzle_bed_for_slice(
     a caller that already knows.  Never raises."""
     from kiln.slicer_profiles import nozzle_bed, nozzles_of
 
-    record = nozzles_of(profile)
+    record = nozzles_of(profile, with_map=filament_map not in (None, "", []))
     bed = nozzle_bed(record)
     if bed is None or not str(input_path).lower().endswith(".3mf"):
         return None
@@ -1315,6 +1330,62 @@ def nozzle_bed_for_slice(
 
         maker_ready = is_ready(record)
     return bed if maker_ready else None
+
+
+#: Left between a part and the end of a nozzle's reach, where there is room, in mm.
+_REACH_ROOM_MM = 5.0
+
+
+def _within_reach(path: str, nozzles: Any, filament_map: Sequence[int] | None) -> tuple[str, str, str] | None:
+    """The model at *path* as a plate that stands where the one nozzle
+    *filament_map* puts every filament on reaches: ``(plate, its scratch
+    folder, what was moved in words)``.  A loose mesh is laid in the middle of
+    that reach; a 3MF is moved no further than it takes.
+
+    ``None`` for a 3MF that stands there, a part too wide for it, a file that
+    can't be read, a map to more than one nozzle and a reach the record
+    doesn't state: the slicer is then handed the file as it is.  Never
+    raises."""
+    from kiln.slicer_profiles import nozzle_reaches
+    from kiln.speed_by_height import plate_3mf
+
+    reaches = nozzle_reaches(nozzles)
+    if not reaches or len(set(filament_map or ())) != 1:
+        return None
+    x0, y0, x1, y1 = reaches[filament_map[0] - 1]
+    scratch = tempfile.mkdtemp(prefix="kiln_reach_")
+    try:
+        if not path.lower().endswith(".3mf"):
+            plate = plate_3mf(path, scratch, bed_center=((x0 + x1) / 2.0, (y0 + y1) / 2.0))
+            return plate, scratch, ""
+        from kiln.printers.bed_fit import compute_3mf_geometry_bbox
+        from kiln.threemf_placement import translate_3mf
+
+        box = compute_3mf_geometry_bbox(path) or {}
+        dx = _least_move(box["x_min"], box["x_max"], x0, x1)
+        dy = _least_move(box["y_min"], box["y_max"], y0, y1)
+        if dx is not None and dy is not None and (dx or dy):
+            plate = os.path.join(scratch, os.path.basename(path))
+            translate_3mf(path, dx, dy, plate)
+            ways = [
+                f"{abs(by):.0f} mm {ahead if by > 0 else back}"
+                for by, ahead, back in ((dx, "to the right", "to the left"), (dy, "back", "forward")) if abs(by) >= 1
+            ]
+            said = f"Moved the print {' and '.join(ways)}, to where the nozzle it prints from reaches." if ways else ""
+            return plate, scratch, said
+    except Exception:  # noqa: BLE001 -- the slicer says when a part is out of the nozzle's reach
+        logger.debug("the part was not placed within the nozzle's reach", exc_info=True)
+    shutil.rmtree(scratch, ignore_errors=True)
+    return None
+
+
+def _least_move(low: float, high: float, start: float, end: float) -> float | None:
+    """The least a span from *low* to *high* moves to stand between *start*
+    and *end* with some room; ``None`` for one that doesn't fit there."""
+    room = min(_REACH_ROOM_MM, (end - start - (high - low)) / 2.0)
+    if room < 0:
+        return None
+    return start + room - low if low < start + room else end - room - high if high > end - room else 0.0
 
 
 def checked_filament_map(filament_map: Any, *, filaments: int, positions: int) -> list[int] | None:
@@ -1714,6 +1785,48 @@ def _layer_routine_machine_facts(slicer: SlicerInfo, profile: str | None) -> dic
     return layer_routine_machine_facts(nozzle_record_of(profile), slicer, profile=profile)
 
 
+def _within_limits(printer_id: str | None, facts: Mapping[str, Any]) -> dict[str, Any]:
+    """A filament's *facts* without any that would heat *printer_id* past
+    what it takes (:func:`kiln.slicer_profiles.validate_profile_for_printer`).
+    The top of a filament's range is one: the nozzle is flushed at it."""
+    from kiln.slicer_profiles import TEMPERATURE_KEYS, validate_profile_for_printer
+
+    kept: dict[str, Any] = {}
+    for key, value in facts.items():
+        heats = "filament_flush_temp" if key == "nozzle_temperature_range_high" else key
+        if printer_id and heats in TEMPERATURE_KEYS:
+            text = ",".join(map(str, value)) if isinstance(value, list) else str(value)
+            if not validate_profile_for_printer(printer_id, printer_id, settings={heats: text})["compatible"]:
+                logger.debug("%s of %s is past what %s takes, so it is not handed over", key, value, printer_id)
+                continue
+        kept[key] = value
+    return kept
+
+
+def _refuse_a_nozzle_its_maker_rules_out(
+    plate: Any, filament_map: Sequence[int] | None, profile: str | None, positions: int,
+) -> None:
+    """Raise :class:`FilamentNotForNozzleError` when *filament_map* puts a
+    filament on a nozzle its maker says it can't be printed from.  *plate*
+    holds the makers' facts, one filament after the other
+    (:func:`_plate_for_slice`)."""
+    from kiln.maker_slicer import nozzles_allowed
+    from kiln.printers.bambu_nozzle_plan import SIDE_NAMES
+
+    for number, (nozzle, maker) in enumerate(zip(filament_map or (), getattr(plate, "makers", ()), strict=False), 1):
+        allowed = nozzles_allowed(maker, positions)
+        if not allowed or nozzle in allowed:
+            continue
+        what = maker.filament_type + (f" (filament {number})" if len(filament_map or ()) > 1 else "")
+        printer = _printer_name_of(profile)
+        raise FilamentNotForNozzleError(
+            f"{maker.said} says {what} can't be printed from {f'the {printer}' if printer else 'this printer'}'s "
+            f"{SIDE_NAMES.get(nozzle, f'number {nozzle}')} nozzle, so nothing was sliced. Put it in a slot that feeds the "
+            f"{' or the '.join(SIDE_NAMES.get(one, f'number {one}') for one in allowed)} one, and slice it again.",
+            code="FILAMENT_NOT_FOR_NOZZLE",
+        )
+
+
 def _whole_file_process_facts(slicer: SlicerInfo, profile: str | None, *, filaments: int) -> dict[str, Any]:
     """The maker's settings of the print for a file of *filaments* filaments
     its slicer writes whole (:func:`kiln.maker_slicer.whole_file_process_facts`)."""
@@ -1777,16 +1890,29 @@ def _plate_for_slice(
     *,
     slots: int,
     nozzle_mm: Any = None,
+    nozzles: Mapping[str, Any] | None = None,
 ) -> Any:
     """The plate this slice is for and its filaments' makers' facts
     (:func:`kiln.maker_slicer.plate_for_print`): one filament per slot, each
     the type the file states for it, else the slice's own.  ``None`` when no
     maker's facts were read and no plate was named.
 
+    *nozzles* is the printer's nozzle record when the slice is for more than
+    one nozzle: the facts are then the ones that record names, each at its
+    nozzles (:func:`kiln.maker_slicer.at_nozzles`) and within what the
+    printer takes (:func:`_within_limits`).
+
     :raises FilamentNotForPlateError: a plate Kiln does not know, or one a
         filament's maker says it must not be printed on.
     """
-    from kiln.maker_slicer import PlateRefused, is_slicer, plate_for_print, whole_file_filament_keys
+    from kiln.maker_slicer import (
+        PlateRefused,
+        at_nozzles,
+        is_slicer,
+        plate_for_print,
+        several_nozzle_filament_keys,
+        whole_file_filament_keys,
+    )
     from kiln.slicer_filament import slicer_type_name
     from kiln.slicer_profiles import nozzle_record_of, profile_origin, roster_display_name
 
@@ -1798,6 +1924,7 @@ def _plate_for_slice(
     # The printer the slice is for, also when the generic profile stands in for it.
     origin = profile_origin(profile)
     printer_id = origin.standing_in_for or origin.printer_id
+    slicer_id = "bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer"
     try:
         choice = plate_for_print(
             kinds or [own],
@@ -1805,16 +1932,22 @@ def _plate_for_slice(
             plate=bed_type,
             nozzle=nozzle_mm,
             slicer=slicer,
-            # What the maker's routines read about the filament, for a file its slicer writes whole.
-            keys=whole_file_filament_keys(
-                nozzle_record_of(profile), "bambu_studio" if is_slicer("bambu_studio", slicer) else "orcaslicer",
-                filaments=slots,
+            # What the maker's routines read about the filament, for a file its slicer writes whole
+            # or one for more than one nozzle.
+            keys=(
+                whole_file_filament_keys(nozzle_record_of(profile), slicer_id, filaments=slots) if nozzles is None
+                else several_nozzle_filament_keys(nozzles, slicer_id)
             ),
         )
     except PlateRefused as exc:
         from kiln.plain_words import sentence
 
         raise FilamentNotForPlateError(sentence(exc), code=exc.code) from exc
+    if nozzles is not None:
+        choice = replace(choice, makers=tuple(
+            maker and replace(maker, facts=_within_limits(printer_id, at_nozzles(maker.facts, nozzles)))
+            for maker in choice.makers
+        ))
     return choice if choice.plate is not None else None
 
 
@@ -2878,11 +3011,12 @@ def _slice_with_orca(
         # slice proceeds single-filament, exactly as before.
         filament_colors: list[str] | None = None if one_color is None else [one_color or UNSTATED_COLOR]
         sources: list[dict[str, Any]] | None = None
-        from kiln.maker_slicer import is_slicer
+        from kiln.maker_slicer import is_slicer, several_nozzle_machine_facts
 
         machine_facts = (
             _whole_file_machine_facts(slicer, profile, filaments=max(slots, 1)) if whole_file
-            else _layer_routine_machine_facts(slicer, profile) if routines and not nozzles else None
+            else several_nozzle_machine_facts(nozzles, slicer, profile=profile) if nozzles
+            else _layer_routine_machine_facts(slicer, profile) if routines else None
         )
         wipe_xy: tuple[float, float] | None = None
         tower: tuple[float, float, float] | None = None
@@ -4073,10 +4207,14 @@ def _slice_file(
         nozzle_positions,
         nozzle_record_of,
         nozzles_of,
+        profile_for_map,
         profile_with_overrides,
         rect_polygon,
         unused_fitted_note,
     )
+
+    if filament_map not in (None, "", []):
+        profile = profile_for_map(profile)
 
     # A printer with a bed of its own for more than one nozzle has its 3MF
     # judged once the slice is known to be for one nozzle or more.
@@ -4167,18 +4305,22 @@ def _slice_file(
             )
         except OneNozzleInstead as miss:
             if asked_map:
-                raise NozzleMapError(
-                    f"{_plain_words.said(miss)} A filament-to-nozzle map needs it too: leave the map out and Kiln slices this "
-                    "print for one nozzle, with filament swaps.",
-                    code=miss.code,
-                ) from miss
+                without = (
+                    "Leave the map out and Kiln slices this print for nozzle 1 without it." if len(asked_map) == 1 else
+                    "A filament-to-nozzle map needs it too: leave the map out and Kiln slices this print for one nozzle, "
+                    "with filament swaps."
+                )
+                raise NozzleMapError(f"{_plain_words.said(miss)} {without}", code=miss.code) from miss
             instead = miss
             would_use = nozzle_positions(nozzles)
     experimental: dict[str, Any] | None = None
+    #: The one nozzle a map puts every filament on.
+    only_nozzle = asked_map[0] if asked_map and len(set(asked_map)) == 1 else None
     if several is not None and (mixed := mixed_size_parts(nozzles)):
-        if mixed_nozzle_experiment is not True:
-            raise NozzleMapError(mixed.message(), code=MIXED_SIZES_CODE, parts=mixed)
-        experimental = mixed_size_experiment(nozzles)
+        if only_nozzle is None:
+            if mixed_nozzle_experiment is not True:
+                raise NozzleMapError(mixed.message(), code=MIXED_SIZES_CODE, parts=mixed)
+            experimental = mixed_size_experiment(nozzles)
         nozzles = mixed_size_nozzles(profile, nozzles, asked_map)
         _refuse_sizes_the_slicer_has_no_settings_for(nozzles, several.info)
     if ext == ".3mf" and nozzle_bed(nozzles) is not None:
@@ -4398,6 +4540,9 @@ def _slice_file(
     from kiln.slicer_profiles import nozzle_fit_of
 
     nozzle = nozzle_fit_of(slicer_profile)
+    own = next((p for p in (nozzle or {}).get("positions") or () if p.get("id") == only_nozzle), {})
+    if only_nozzle is not None and own.get("fitted") is True and own.get("diameter_mm"):
+        nozzle = {**nozzle, "diameter_mm": own["diameter_mm"]}
     # Every slice for a printer whose nozzle record states a material: an
     # abrasive filament on a nozzle that is not wear-resistant is refused.
     # The owner may say to print it anyway; the slice then carries it.
@@ -4414,7 +4559,10 @@ def _slice_file(
     plate = _plate_for_slice(
         slicer, slicer_profile, input_abs, filament, bed_type,
         slots=max(slots_needed, 1), nozzle_mm=(nozzle or {}).get("diameter_mm"),
+        nozzles=nozzles if several is not None else None,
     )
+    if several is not None:
+        _refuse_a_nozzle_its_maker_rules_out(plate, asked_map, slicer_profile, nozzle_positions(nozzles))
     # The layer height the part was designed in, decided here for the same
     # reason: a relief made in whole 0.2 mm layers printed at the profile's
     # 0.3 by every door and lost its levels.  A stated layer height is the
@@ -4477,6 +4625,10 @@ def _slice_file(
                    "ask for this slice again with PrusaSlicer, which is on this computer and reads STEP.")
             )
         sliced_input = drawn
+    # A print from one nozzle of several stands where that nozzle reaches.
+    reached = _within_reach(sliced_input, nozzles, asked_map) if several is not None else None
+    if reached is not None:
+        sliced_input = reached[0]
     # A slice that carries supports keeps them off the faces the verdict
     # said print on their own, and the sliced file is read afterwards for
     # support under those faces; joints between print-in-place parts that
@@ -4540,7 +4692,7 @@ def _slice_file(
             filament=filament, nozzle=nozzle, supports=supports, layer=layer,
             nozzles=nozzles, filament_map=asked_map, several=several, maker=maker, prepare=prepare,
             whole_file=file_routines if slicer_cli_family(slicer) == _CLI_BAMBU else None,
-            plate=plate,
+            plate=plate, part_path=input_abs if reached is not None else None,
         )
 
     def _with_ranges() -> SliceResult:
@@ -4664,6 +4816,8 @@ def _slice_file(
             _say_brim_left_out(result, brim_kept or asked_brim, slicer, slicer_profile)
         if unused_note:
             result.message = f"{result.message} {unused_note}".strip()
+        if reached is not None and reached[2]:
+            result.message = f"{result.message.rstrip('.')}. {reached[2]}".lstrip(". ")
         if soft_run is not None:
             _say_soft_nozzle(result, soft_run)
         if experimental:
@@ -4706,7 +4860,7 @@ def _slice_file(
         result.message = opening_with(result.message, result.supports)
         return result
     finally:
-        for scratch in (layer_scratch, purge_scratch, kept_off_scratch):
+        for scratch in (layer_scratch, purge_scratch, kept_off_scratch, reached[1] if reached is not None else None):
             if scratch is not None:
                 shutil.rmtree(scratch, ignore_errors=True)
 
@@ -5088,9 +5242,12 @@ def _slice_decided(
     prepare: Any = None,
     plate: Any = None,
     whole_file: Any = None,
+    part_path: str | None = None,
 ) -> SliceResult:
     """Run the slicer on *sliced_input* with everything :func:`_slice_file`
-    decided; *input_abs* is the part as the caller named it.  *plate* is the
+    decided; *input_abs* is the part as the caller named it, and *part_path*
+    the one the slice's record and message name when *sliced_input* is a copy
+    of it.  *plate* is the
     plate the print is for (:class:`kiln.maker_slicer.PlateChoice`).  *prepare*,
     when given, is called with the file about to be handed to the slicer
     and a scratch folder, and returns the file to hand over in its place
@@ -5101,6 +5258,7 @@ def _slice_decided(
     either way): its routines go into the machine preset, and the result
     and the sliced file's record say which slicer it was."""
     chosen = several if several is not None else maker
+    part_path = part_path or (sliced_input if prepare is not None else None)
     one_color = _one_filament_color(input_path, input_abs, slicer_profile, multicolor)
     # Two command lines, one function.  Everything below this point is the
     # Slic3r dialect; an Orca/BambuStudio binary needs a different argv AND a
@@ -5135,7 +5293,7 @@ def _slice_decided(
                             if chosen is not None or whole_file is not None else {}
                         ),
                         **({"whole_file": True} if whole_file is not None else {}),
-                        **({"part_path": sliced_input} if prepare is not None else {}),
+                        **({"part_path": part_path} if part_path is not None else {}),
                         **({"plate": plate} if plate is not None else {}),
                         figure=filament.figure or None,
                         **({"one_color": one_color} if one_color is not None else {}),
