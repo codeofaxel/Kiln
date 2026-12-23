@@ -51,6 +51,7 @@ from kiln.printers.base import (
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
+from kiln.self_update import missing_part
 
 logger = logging.getLogger(__name__)
 
@@ -391,8 +392,6 @@ class ElegooAdapter(PrinterAdapter):
         try:
             import websocket
         except ImportError as exc:
-            from kiln.self_update import missing_part
-
             raise PrinterError(missing_part("Elegoo support", "websocket-client")) from exc
 
         with self._ws_lock:

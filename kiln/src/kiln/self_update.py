@@ -28,7 +28,6 @@ from __future__ import annotations
 import contextlib
 import importlib
 import importlib.util
-import json
 import logging
 import os
 import re
@@ -42,6 +41,7 @@ from pathlib import Path
 
 from kiln import plain_words as _plain_words
 from kiln.cli_command import shell_line
+from kiln.redaction import redact_machine_text
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +109,7 @@ class InstallRun:
     """What running an installer came to.
 
     ``argv`` is the command that decided the outcome (``None`` when there was
-    none to run), ``tail`` its last lines, ``offline`` whether a failure reads
+    none to run), ``tail`` its last lines without any address, ``offline`` whether a failure reads
     as no connection, ``no_build`` whether it reads as no prebuilt package
     fitting this computer.  ``stdout`` is the successful run's full output and
     ``error`` the words of a command that could not be started.
@@ -253,26 +253,32 @@ def _uv(which: Callable[[str], str | None]) -> str | None:
     return str(local) if local.is_file() else None
 
 
-# A requirement's package name, and the extras it asks that package for.
-_REQUIREMENT_RE = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[([^\]]*)\])?")
+# A package's name, and in a requirement the extras it is asked for.
+_NAME_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+_REQUIREMENT_RE = re.compile(rf"\s*({_NAME_RE.pattern})\s*(?:\[([^\]]*)\])?")
 _EXTRA_RE = re.compile(r"""\bextra\s*==\s*["']([^"']+)["']""")
+
+#: Kiln's own optional part that opens CAD files.
+_CAD_PART = f"{PACKAGE_NAME}[step]"
+
+
+@dataclass(frozen=True)
+class Added:
+    """What a copy of Kiln holds beyond what Kiln itself installs.
+
+    ``parts`` are Kiln's own optional parts, as the requirements that add
+    them (``kiln3d[step]``).  ``others`` are the names of packages the person
+    added themselves: names only, because where one came from is theirs to
+    say and Kiln never fetches it.
+    """
+
+    parts: tuple[str, ...] = ()
+    others: tuple[str, ...] = ()
 
 
 def _key(name: str) -> str:
     """A package name as package indexes compare it."""
     return re.sub(r"[-_.]+", "-", name).lower()
-
-
-def _packages_in(prefix: str | os.PathLike[str]) -> dict[str, metadata.Distribution]:
-    """The packages installed in the environment at *prefix*, by :func:`_key`."""
-    root = Path(prefix)
-    folders = [root / "Lib" / "site-packages", *sorted(root.glob("lib/python*/site-packages"))]
-    found: dict[str, metadata.Distribution] = {}
-    for dist in metadata.distributions(path=[str(folder) for folder in folders if folder.is_dir()]):
-        name = dist.metadata["Name"]
-        if name:
-            found.setdefault(_key(name), dist)
-    return found
 
 
 def _asks_for(dist: metadata.Distribution, extras: frozenset[str]) -> Iterator[tuple[str, frozenset[str]]]:
@@ -300,35 +306,24 @@ def _brings(packages: dict[str, metadata.Distribution], name: str, *extras: str)
     return {package for package, _ in seen}
 
 
-def _as_it_is(dist: metadata.Distribution) -> str:
-    """The requirement that installs *dist* again: from the address it came
-    from, else at its version."""
-    name = dist.metadata["Name"]
-    try:
-        origin = json.loads(dist.read_text("direct_url.json") or "{}")
-    except ValueError:
-        origin = {}
-    url = origin.get("url")
-    if not url:
-        return f"{name}=={dist.version}"
-    source = origin.get("vcs_info") or {}
-    return f"{name} @ {source['vcs']}+{url}@{source['commit_id']}" if source else f"{name} @ {url}"
+def added_to(prefix: str | os.PathLike[str] | None = None) -> Added:
+    """What was added to the Kiln at *prefix* (default: the one running here).
 
-
-def added_parts(prefix: str | os.PathLike[str] | None = None) -> list[str]:
-    """What was added to the Kiln at *prefix* (default: the one running here)
-    beyond what Kiln itself installs: the requirements that add it again.
-
-    Read from the packages that are there, so the way a part was added does
-    not matter.  One of Kiln's own optional parts is named as that
-    (``kiln3d[step]``), and the release being installed says which version of it
-    fits; these come first.  Any other package is named as it is.  A package
-    that only came along with another is left to that one.
+    Read from the packages that are there, so the way one was added does not
+    matter.  A package that only came along with another is left to that one.
+    A copy that opens CAD files through a package of the person's own counts
+    as having Kiln's part for it, so it opens them after an update too.
     """
-    packages = _packages_in(prefix or sys.prefix)
+    root = Path(prefix or sys.prefix)
+    folders = [f for f in (root / "Lib" / "site-packages", *root.glob("lib/python*/site-packages")) if f.is_dir()]
+    packages: dict[str, metadata.Distribution] = {}
+    for dist in metadata.distributions(path=[str(folder) for folder in folders]):
+        name = dist.metadata["Name"] or ""
+        if _NAME_RE.fullmatch(name):
+            packages.setdefault(_key(name), dist)
     kiln = packages.get(PACKAGE_NAME)
     if kiln is None:
-        return []
+        return Added()
     included = _brings(packages, PACKAGE_NAME)
     added = set(packages) - included
     parts: list[str] = []
@@ -337,41 +332,53 @@ def added_parts(prefix: str | os.PathLike[str] | None = None) -> list[str]:
         if needs and needs <= added:
             parts.append(f"{PACKAGE_NAME}[{extra}]")
             added -= _brings(packages, PACKAGE_NAME, extra)
-    # The package that brings the most first: what it brings needs no line.
+    if _CAD_PART not in parts and any(next(folder.glob(n), None) for folder in folders for n in ("OCP", "OCP.*")):
+        parts.append(_CAD_PART)
+    others: list[str] = []
+    # The package that brings the most first: what it brings is not named.
     for name in sorted(added, key=lambda name: (-len(_brings(packages, name)), name)):
         if name in added:
-            parts.append(_as_it_is(packages[name]))
+            others.append(name)
             added -= _brings(packages, name)
-    return parts
+    return Added(tuple(parts), tuple(others))
 
 
-def parts_to_keep(kind: str) -> list[str]:
-    """:func:`added_parts` of the Kiln running here when its update, for this
-    *kind* of install, would otherwise drop them.  Never raises: packages that
-    cannot be read never stop an update."""
+def added_here(kind: str) -> Added:
+    """:func:`added_to` the Kiln running here, when an update for this *kind*
+    of install would otherwise drop it.  Never raises: packages that cannot
+    be read never stop an update."""
     if kind != UV_TOOL:
-        return []
+        return Added()
     try:
-        return added_parts()
+        return added_to()
     except Exception:  # noqa: BLE001 -- logged; the update goes ahead without them
         logger.warning("what was added to this Kiln could not be read", exc_info=True)
-        return []
+        return Added()
 
 
-def _own(part: str) -> bool:
-    return part.startswith(f"{PACKAGE_NAME}[")
-
-
-def left_behind(argv: Sequence[str], parts: Sequence[str]) -> str:
-    """One line for the person when the update that worked, *argv*, went ahead
-    without some of *parts*: which, and the command that adds them again.
-    Empty when everything came along."""
-    lost = [part for part in parts if part not in argv]
-    if not lost:
+def others_line(others: Sequence[str]) -> str:
+    """The line naming the packages of the person's own that an update leaves
+    out.  Empty when there are none."""
+    if not others:
         return ""
-    again = shell_line([argv[0], "pip", "install", "--python", sys.executable, *lost])
-    names = ", ".join(f"`{part}`" for part in lost)
-    return f"The update could not bring along what you had added to Kiln: {names}. To add it again, run `{again}`."
+    names = ", ".join(f"`{name}`" for name in others)
+    return (
+        f"This update leaves out packages you had added to Kiln yourself: {names}. "
+        "Add them again the way you first did."
+    )
+
+
+def left_behind(argv: Sequence[str], added: Added) -> str:
+    """What the person is told when the update that worked, *argv*, went ahead
+    without something in *added*.  Empty when everything came along."""
+    lost = [part for part in added.parts if part not in argv]
+    said = []
+    if lost:
+        again = shell_line([argv[0], "pip", "install", "--python", sys.executable, *lost])
+        names = ", ".join(f"`{part}`" for part in lost)
+        said.append(f"The update could not bring along a part of Kiln you had added: {names}. To add it again, run `{again}`.")
+    said.append(others_line(added.others))
+    return " ".join(line for line in said if line)
 
 
 def update_argvs(
@@ -385,10 +392,10 @@ def update_argvs(
     for the way it was installed (:func:`install_kind`).  Empty when this
     computer has nothing that can.
 
-    *parts* is what was added to this copy (:func:`added_parts`).  uv makes
-    Kiln's environment match the command exactly, so a uv copy names them
-    all, then Kiln's own alone, then none: a part that can no longer be
-    installed never holds an update back.  pip and pipx leave them in place.
+    *parts* are Kiln's own optional parts in this copy (:class:`Added`).  uv
+    makes Kiln's environment match the command exactly, so a uv copy names
+    them, then goes without: a part that cannot be installed never holds an
+    update back.  pip and pipx leave them in place.
     """
     find_spec = find_spec or importlib.util.find_spec
     which = which or shutil.which
@@ -402,13 +409,9 @@ def update_argvs(
         if not uv:
             return []
         python = f"{sys.version_info[0]}.{sys.version_info[1]}"
-        argvs = []
-        for carried in (list(parts), [part for part in parts if _own(part)], []):
-            along = [word for part in carried for word in ("--with", part)]
-            argv = [uv, "tool", "install", "--upgrade", "--python", python, *along, PACKAGE_NAME]
-            if argv not in argvs:
-                argvs.append(argv)
-        return argvs
+        base = [uv, "tool", "install", "--upgrade", "--python", python]
+        along = [word for part in parts for word in ("--with", part)]
+        return [[*base, *carried, PACKAGE_NAME] for carried in ((along, []) if along else ([],))]
     argvs = []
     if kind == PIPX:
         pipx = which("pipx")
@@ -482,7 +485,7 @@ def run_installer(
         try:
             proc = runner(argv, capture_output=True, text=True, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 -- reported, never raised
-            last = InstallRun(ok=False, argv=argv, tail=str(exc), offline=False, error=_plain_words.sentence(exc))
+            last = InstallRun(ok=False, argv=argv, tail=_tail(str(exc)), offline=False, error=_plain_words.sentence(exc))
             continue
         stdout, stderr = proc.stdout or "", proc.stderr or ""
         if proc.returncode == 0:
@@ -504,7 +507,9 @@ def run_installer(
 
 
 def _tail(text: str) -> str:
-    return "\n".join((text or "").strip().splitlines()[-_TAIL_LINES:])
+    """The last lines an installer printed, as a reply may carry them: an
+    address in them can hold the person's sign-in, so none stays."""
+    return redact_machine_text("\n".join((text or "").strip().splitlines()[-_TAIL_LINES:]))
 
 
 # pip prints "Successfully installed kiln3d-1.2.3 ..." — pull the version back
@@ -600,8 +605,8 @@ def perform_upgrade(
             }
         kind = install_kind()
         line = update_line(kind)
-        parts = parts_to_keep(kind)
-        argvs = update_argvs(kind=kind, parts=parts)
+        added = added_here(kind)
+        argvs = update_argvs(kind=kind, parts=added.parts)
         if not argvs:
             return {
                 "ok": False,
@@ -654,7 +659,7 @@ def perform_upgrade(
         if installed is not None and installed == before:
             # An installer that reinstalls names the version it put back.
             installed = None
-        lost = left_behind(run.argv or [], parts)
+        lost = left_behind(run.argv or [], added)
         also = f" {lost}" if lost else ""
         if installed is None:
             # The installer ran clean and changed nothing → already current.
@@ -713,3 +718,24 @@ def _bridge_clause() -> str:
     except Exception:  # noqa: BLE001 -- a clause never breaks the result
         pass
     return ""
+
+
+def _main(argv: Sequence[str]) -> int:
+    """``python -m kiln.self_update --added FOLDER``, for Kiln's installers:
+    they ask the release they are about to install what it brings along from
+    the copy in FOLDER.  One requirement per line; what is left out is said
+    on the error stream, which the person sees."""
+    if len(argv) != 2 or argv[0] != "--added":
+        return 2
+    try:
+        added = added_to(argv[1])
+    except Exception:  # noqa: BLE001 -- the install goes ahead without them
+        return 1
+    print("\n".join(added.parts))
+    if added.others:
+        print(f"  {others_line(added.others)}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main(sys.argv[1:]))

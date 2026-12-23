@@ -2304,11 +2304,11 @@ def self_update(yes: bool, dry_run: bool) -> None:
         click.echo(f"Installed: {current}    (couldn't reach PyPI to check the latest)")
 
     from kiln.cli_command import shell_line
-    from kiln.self_update import install_kind, left_behind, parts_to_keep, put_back_argv, update_argvs, update_line
+    from kiln.self_update import added_here, install_kind, left_behind, put_back_argv, update_argvs, update_line
 
     kind = install_kind()
-    parts = parts_to_keep(kind)
-    argvs = update_argvs(kind=kind, parts=parts)
+    added = added_here(kind)
+    argvs = update_argvs(kind=kind, parts=added.parts)
     if not argvs:
         click.echo(f"This computer has nothing Kiln can update itself with. Update it with: {update_line()}")
         raise SystemExit(1)
@@ -2321,11 +2321,8 @@ def self_update(yes: bool, dry_run: bool) -> None:
         click.echo("Cancelled.")
         return
     code = run_program.call(cmd)
-    # The same update with less brought along, when that is what failed.
-    for fewer in argvs[1:] if parts else []:
-        if code == 0:
-            break
-        cmd = fewer
+    if code != 0 and added.parts:
+        cmd = argvs[-1]
         click.echo(f"That didn't work. Trying: {shell_line(cmd)}")
         code = run_program.call(cmd)
     again = None if code == 0 else put_back_argv(argvs, kind)
@@ -2333,7 +2330,7 @@ def self_update(yes: bool, dry_run: bool) -> None:
         cmd = again
         code = run_program.call(cmd)
     if code == 0:
-        lost = left_behind(cmd, parts)
+        lost = left_behind(cmd, added)
         if lost:
             click.echo(lost)
         _restart_bridge_after_update()

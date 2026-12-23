@@ -30,6 +30,7 @@ import click
 
 from kiln import run_program
 from kiln.cli_command import shell_line
+from kiln.redaction import redact_machine_text
 from kiln.self_update import add_argvs, add_line
 
 _DOCS_URL = "https://kiln3d.com/docs/step"
@@ -163,7 +164,7 @@ def install_step_backend(force: bool) -> None:
 
     click.echo(click.style("  Automatic install didn't complete.", fg="yellow"))
     if note:
-        click.echo("  " + note.splitlines()[-1][:200])
+        click.echo("  " + redact_machine_text(note.splitlines()[-1])[:200])
     _manual(shell_line(cmd))
 
 
