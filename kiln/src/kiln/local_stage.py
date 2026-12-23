@@ -208,7 +208,6 @@ VIEWER_TOOLS: frozenset[str] = frozenset(
         "optimize_template_params",
         "plan_mid_print_decoration",
         "prepare_ai_model_for_print",
-        "preview_decorated_mesh",
         "preview_mid_print_session",
         "rebase_design_branch",
         "rebase_feature_branch",

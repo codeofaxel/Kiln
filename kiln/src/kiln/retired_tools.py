@@ -62,6 +62,8 @@ RETIRED: dict[str, str] = {
     "setup_team": "create_org",
     "assign_artifact_to_org": "backfill_artifact_into_org",
     "estimate_price": "fulfillment_quote",
+    # Folded: one preview shows the part as it will print from the pause on.
+    "preview_decorated_mesh": "preview_mid_print_session",
 }
 
 _SSO_NOTE = (
