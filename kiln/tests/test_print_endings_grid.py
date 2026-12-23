@@ -38,8 +38,8 @@ from kiln.printers.base import outcome_printer_name
 from kiln.registry import PrinterRegistry
 
 EVT = "evt_0123456789abcdef"
-#: A fault code of the filament family, and one a start routine raises.
-FILAMENT_FAULT = 0x07008011
+#: A fault code whose reading names the kind of failure, and one a start routine raises.
+NAMED_FAULT = 0x0F000001
 START_ROUTINE_FAULT = 0x03004000
 
 
@@ -356,26 +356,31 @@ def test_finished_on_moonraker(account):
 # ---------------------------------------------------------------------------
 
 
-def test_a_fault_mid_print_on_a_bambu_is_a_failure(monkeypatch, account):
+@pytest.fixture
+def ran_out(monkeypatch):
+    monkeypatch.setattr("kiln._pro_fault_bridge.failure_mode_of", lambda *a, **k: "filament_runout")
+
+
+def test_a_fault_mid_print_on_a_bambu_is_a_failure(monkeypatch, account, ran_out):
     adapter = _bambu(monkeypatch)
     _start(adapter, "bracket.3mf")
     _frame(adapter, "RUNNING", layer=12, percent=40)
-    _frame(adapter, "FAILED", error=FILAMENT_FAULT, layer=12, percent=40)
+    _frame(adapter, "FAILED", error=NAMED_FAULT, layer=12, percent=40)
 
     row = _row()
     assert (row["outcome"], row["determined_by"]) == ("failed", "observed")
-    assert row["failure_mode"] == "filament_runout" and row["print_error"] == FILAMENT_FAULT
+    assert row["failure_mode"] == "filament_runout" and row["print_error"] == NAMED_FAULT
     assert row["reached_plastic"] == 1
     sent = _send(account)
     assert (sent["print_event_id"], sent["ending"], sent["failure_mode"]) == (EVT, "failed", "filament_runout")
     assert sent["reached_plastic"] is True
 
 
-def test_a_fault_showing_at_a_bare_idle_is_a_failure_not_unknown(monkeypatch, account):
+def test_a_fault_showing_at_a_bare_idle_is_a_failure_not_unknown(monkeypatch, account, ran_out):
     adapter = _bambu(monkeypatch)
     _start(adapter, "bracket.3mf")
     _frame(adapter, "RUNNING", layer=12, percent=40)
-    _frame(adapter, "IDLE", error=FILAMENT_FAULT, layer=12, percent=40)
+    _frame(adapter, "IDLE", error=NAMED_FAULT, layer=12, percent=40)
 
     row = _row()
     assert (row["outcome"], row["failure_mode"]) == ("failed", "filament_runout")

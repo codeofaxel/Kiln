@@ -3453,10 +3453,12 @@ def report(
                     f"- Speed: {speed_str}",
                     f"- Errors: {error_str}",
                 ])
+                from kiln.notices_said import still_to_say
                 from kiln.printers.base import describe_notices
 
                 still_shown = sd.get("cancel_note") if state_str != "idle" else None
-                if notices_said := " ".join(filter(None, [describe_notices(sd.get("notices")), still_shown])):
+                notices = describe_notices(still_to_say(adapter, jd, sd.get("notices")))
+                if notices_said := " ".join(filter(None, [notices, still_shown])):
                     lines.append(f"- Printer notices: {notices_said}")
 
                 lines.extend([
