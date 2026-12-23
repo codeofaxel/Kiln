@@ -25,8 +25,12 @@ needs_openscad = pytest.mark.skipif(shutil.which("openscad") is None, reason="Op
 
 
 @pytest.fixture()
-def preview():
+def preview(monkeypatch):
+    from kiln import model_visualizer
     from kiln.plugins.generation_tools import plugin
+
+    # No time limit on the call: the test waits for the picture from every angle.
+    monkeypatch.setattr(model_visualizer, "_CALL_BUDGET_S", 0.0)
 
     tools: dict = {}
 
