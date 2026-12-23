@@ -364,6 +364,15 @@ def _resolve_printer_name(printer_name: str | None, raw: dict[str, Any], printer
     return name
 
 
+def printer_is_set_up(*, config_path: Path | None = None) -> bool:
+    """Whether :func:`load_printer_config` has any printer to look up: one set
+    by environment variables, or one saved."""
+    if os.environ.get("KILN_PRINTER_HOST", ""):
+        return True
+    printers = _read_config_file(config_path or get_config_path()).get("printers", {})
+    return isinstance(printers, dict) and bool(printers)
+
+
 def configured_printer_name(printer_name: str | None = None, *, config_path: Path | None = None) -> str | None:
     """The name the printer :func:`load_printer_config` resolves for
     *printer_name* is saved under, the same name the tools register it

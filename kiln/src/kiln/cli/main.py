@@ -30,6 +30,7 @@ from typing import Any
 
 import click
 
+from kiln import no_printer as _no_printer
 from kiln import plain_words as _plain_words
 from kiln import run_program
 from kiln._pro_order_bridge import ServedRefusal as _ServedOrderRefusal
@@ -75,6 +76,7 @@ from kiln.cli.config import (
     _normalize_host,
     _normalize_printer_type,
     load_printer_config,
+    printer_is_set_up,
     remove_printer,
     save_printer,
     set_active_printer,
@@ -887,6 +889,30 @@ def _get_adapter_from_ctx(ctx: click.Context):
     adapter = _door_adapter(cfg, configured_printer_name(printer_name))
     also_latched_as(adapter, _resolve_emergency_printer_name(ctx, printer_name))
     return adapter
+
+
+#: :data:`kiln.no_printer.ASKED_TO_PRINT` for a person at a terminal: the
+#: commands, in the order they are run.
+_ASKED_TO_PRINT_WITH_NO_PRINTER = (
+    f"{_no_printer.SET_ONE_UP_OR_MAIL_IT} For a price, run `kiln order materials` to pick a material, "
+    "then `kiln order quote`. When you're ready to order, run `kiln order place`. "
+    f"You {_no_printer.CHECK_THEN_PAY}"
+)
+
+
+def _adapter_to_print(ctx: click.Context, *, json_mode: bool):
+    """:func:`_get_adapter_from_ctx` for a command the person asked to print
+    with.  With no printer set up it says that nothing was sent to print and
+    that a print service can make the part and mail it, then exits 1."""
+    try:
+        return _get_adapter_from_ctx(ctx)
+    except click.ClickException:
+        if printer_is_set_up():
+            raise
+    click.echo(format_error(_ASKED_TO_PRINT_WITH_NO_PRINTER, code=_no_printer.NO_PRINTER_CODE, json_mode=json_mode))
+    if not json_mode:
+        click.echo("To set up a printer, run `kiln setup`.")
+    sys.exit(1)
 
 
 def _door_adapter(cfg: dict[str, Any], name: str | None):
@@ -3889,7 +3915,9 @@ def print_cmd(
         return
 
     try:
-        adapter = _get_adapter_from_ctx(ctx)
+        # A print's status is asked of the printer; anything else asks to print.
+        asked_to_print = bool(files) and not show_status
+        adapter = _adapter_to_print(ctx, json_mode=json_mode) if asked_to_print else _get_adapter_from_ctx(ctx)
 
         # --object: extract a single object from a multi-object .gcode.3mf
         if object_name is not None:
@@ -6041,7 +6069,7 @@ def slice(
             return
 
         # --print-after: wrap for Bambu if needed, upload, and start
-        adapter = _get_adapter_from_ctx(ctx)
+        adapter = _adapter_to_print(ctx, json_mode=json_mode)
         from kiln.printers.bambu import BambuAdapter as _BambuAdapter
 
         if not isinstance(adapter, _BambuAdapter) and (
@@ -12105,7 +12133,7 @@ def generate_and_print_cmd(
         support_style, support_reason = _supports_said(plan, slice_result)
 
         # --- Step 4: Upload ---
-        adapter = _get_adapter_from_ctx(ctx)
+        adapter = _adapter_to_print(ctx, json_mode=json_mode)
         if not json_mode:
             click.echo("Uploading to printer...")
         upload_result = adapter.upload_file(slice_result.output_path)
