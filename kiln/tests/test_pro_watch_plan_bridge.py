@@ -10,7 +10,8 @@ Pinned here:
   - offline, signed out, no answer and refused each keep the plan built here
     and say once that it is the basic one and why; a person who never signed
     in is told nothing; Kiln's own servers are not asked from here;
-  - a start is never held past the budget and never fails for the plan;
+  - a start is never held past the budget and never fails for the plan (the
+    plan that arrives after it: ``test_the_watch_plan_may_arrive_late``);
   - every door that starts a print and answers an agent reaches the one call.
 
 No test here reaches a network: the served door and the upload are stood in.
@@ -351,7 +352,7 @@ def test_a_start_is_not_held_past_the_budget(wire, tmp_path, monkeypatch):
     began = time.monotonic()
     out = _plan(tmp_path)
     assert time.monotonic() - began < 2.0
-    assert out["basic_plan"]["why"] == "unanswered"
+    assert out["basic_plan"]["why"] == bridge.STILL_COMING
 
 
 def test_kilns_own_servers_are_not_asked_from_here(wire, tmp_path, monkeypatch):

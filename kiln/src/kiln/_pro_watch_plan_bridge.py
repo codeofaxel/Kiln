@@ -17,16 +17,23 @@ answer, refused) keeps the plan Kiln builds on this computer
 basic one and why; it never reads as a plan made for this part.  A person
 who never signed in is told nothing about plans, and neither is anyone
 whose servers have no such plan to give.  Nothing here raises.
+
+A plan still on its way when the wait is over is said as coming, and goes to
+the print's clock (:func:`kiln.report_clock.adopt`) when it arrives, unless
+another print has started on that printer since.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import os
 import shutil
 import tempfile
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +58,21 @@ SCHEMA = 1
 ASK_BUDGET_S: float = 20.0
 #: How long the ask itself waits once the file is there.
 _ASK_TIMEOUT_S: float = 8.0
+#: The soonest a late plan is handed over, counted from when its start gave
+#: up: the start begins the print's clock in between.
+_HAND_OVER_AFTER_S: float = 5.0
+#: What the ask answers for a start whose own time ran out.  Not a miss: the
+#: servers were not silent, and are asked again at once by the next door.
+_GAVE_UP = object()
+#: What such a start says of its plan, and the word beside it.
+STILL_COMING = "still_coming"
+_STILL_COMING_SAID = (
+    "Kiln is still getting this file ready, so the looks made for this part will follow. "
+    "Until then it watches by the basic plan."
+)
+#: The mark each start leaves on its printer, so a late plan can tell whether
+#: its own print is still the newest one there.
+_NEWEST_START = "_kiln_watch_plan_start"
 #: The most G-code text sent at a start.  Every line is passed through the
 #: rules for text that leaves this computer first, which takes time a start
 #: does not have for a longer file; past this the ask goes without the file
@@ -73,6 +95,7 @@ def watch_plan_for(
     with, or *floor* (the plan built on this computer) when none arrived,
     with one sentence saying so.  *floor* comes back untouched on Kiln's own
     servers, for a person who never signed in, and when anything here fails.
+    A plan that arrives after this has answered goes to the print's clock.
     """
     if not isinstance(floor, dict):
         return floor
@@ -81,6 +104,9 @@ def watch_plan_for(
 
         if is_hosted_multitenant():
             return floor  # Kiln's servers answer their own starts
+        this_start = object()
+        with contextlib.suppress(Exception):
+            setattr(adapter, _NEWEST_START, this_start)
         import kiln.server as _srv
 
         bearer, expired = _srv._served_bearer()
@@ -88,7 +114,12 @@ def watch_plan_for(
             if expired is None:
                 return floor  # never signed in: told nothing about plans
             return _basic(floor, Miss("signed_out", SESSION_EXPIRED_CODE))
-        answer, miss = ask_briefly(lambda _wait: _ask_within_budget(adapter, local_file, estimated_s))
+        answer, miss = ask_briefly(lambda _wait: _ask_within_budget(
+            adapter, local_file, estimated_s,
+            lambda late: _hand_over(adapter, this_start, floor, late, estimated_s),
+        ))
+        if answer is _GAVE_UP:
+            return _basic_saying(floor, _STILL_COMING_SAID, {"why": STILL_COMING})
         if miss is None:
             if isinstance(answer, dict) and answer.get("code") == NOT_SERVED_HERE:
                 return floor  # servers that have no such plan: the one built here is the whole answer
@@ -109,26 +140,59 @@ def watch_plan_for(
 # ---------------------------------------------------------------------------
 
 
-def _ask_within_budget(adapter: Any, local_file: str | None, estimated_s: float | None) -> Any:
-    """Send the file and ask, giving up at :data:`ASK_BUDGET_S`.  A start
-    that gives up is answered with ``SERVER_UNREACHABLE``; the work it left
-    behind finishes on its own thread and is thrown away."""
+def _ask_within_budget(
+    adapter: Any, local_file: str | None, estimated_s: float | None, arrived_late: Callable[[Any], None],
+) -> Any:
+    """Send the file and ask, giving up at :data:`ASK_BUDGET_S` with
+    :data:`_GAVE_UP`.  An ask given up on finishes on its own thread, which
+    then does one thing: *arrived_late* with the answer."""
     box: dict[str, Any] = {}
+    turn = threading.Lock()  # an answer is the start's or late, never both
 
     def _work() -> None:
         try:
-            box["answer"] = _ask(adapter, local_file, estimated_s)
+            got = {"answer": _ask(adapter, local_file, estimated_s)}
         except Exception as exc:  # noqa: BLE001
-            box["raised"] = exc  # raised again in the caller's thread, never shown
+            got = {"raised": exc}  # raised again in the caller's thread, never shown
+        with turn:
+            gave_up = box.get("gave_up")
+            if gave_up is None:
+                box.update(got)
+                return
+        time.sleep(max(0.0, gave_up + _HAND_OVER_AFTER_S - time.monotonic()))
+        arrived_late(got.get("answer"))
 
     worker = threading.Thread(target=_work, name="kiln-watch-plan-ask", daemon=True)
     worker.start()
     worker.join(ASK_BUDGET_S)
-    if worker.is_alive():
-        return {"status": "error", "code": "SERVER_UNREACHABLE", "error": "the plan did not arrive in time"}
+    with turn:
+        if not box:
+            box["gave_up"] = time.monotonic()
+            return _GAVE_UP
     if "raised" in box:
         raise box["raised"]
-    return box.get("answer")
+    return box["answer"]
+
+
+def _hand_over(adapter: Any, start: object, floor: dict[str, Any], answer: Any, estimated_s: float | None) -> None:
+    """Give the plan in a late *answer* to the clock of the print *start*
+    began, carried as a plan that came in time is, with its own opening words
+    alone: what the waits cost was said when the print started.  An answer
+    with no plan in it, or for a print another start has followed, goes
+    nowhere; whether the print is still on is the clock's to say.  Never
+    raises."""
+    try:
+        plan = _plan_in(answer)
+        if plan is None or getattr(adapter, _NEWEST_START, None) is not start:
+            return
+        from kiln import report_clock
+
+        watch = _carried(floor, plan, answer, estimated_s)
+        adopt = getattr(report_clock, "adopt", None)
+        if "key_moments" in watch and callable(adopt):
+            adopt(adapter, {**watch, "say_once": _opening(plan)})
+    except Exception:  # noqa: BLE001 -- the basic plan stands
+        logger.debug("late watch plan not handed over", exc_info=True)
 
 
 def _ask(adapter: Any, local_file: str | None, estimated_s: float | None) -> Any:
@@ -262,6 +326,11 @@ def _text(value: Any, limit: int = 400) -> str:
     return " ".join(str(value).split())[:limit] if isinstance(value, str) else ""
 
 
+def _opening(plan: dict[str, Any]) -> str:
+    """The plan's own opening words."""
+    return _text(plan["say_once"], 1200)
+
+
 def _texts(value: Any) -> list[str]:
     return [t for t in (_text(v) for v in value) if t] if isinstance(value, list) else []
 
@@ -337,7 +406,7 @@ def _carried(floor: dict[str, Any], plan: dict[str, Any], answer: dict[str, Any]
         "estimated_s": int(estimated_s) if isinstance(estimated_s, (int, float)) and estimated_s > 0 else None,
         "checkpoints": checkpoints,
         "cost": cost,
-        "say_once": _text(plan["say_once"], 1200) + _waits_sentence(
+        "say_once": _opening(plan) + _waits_sentence(
             wait_s, background, cost, str(floor.get("wait_setting") or ""),
         ),
         "printer_name": floor.get("printer_name"),
@@ -400,8 +469,13 @@ def _basic(floor: dict[str, Any], miss: Miss) -> dict[str, Any]:
         safe_remedy="look in on the print yourself at the moments that matter to you",
         then="Kiln asks again at the next print",
     )
+    return _basic_saying(floor, said, fields(miss))
+
+
+def _basic_saying(floor: dict[str, Any], said: str, why: dict[str, Any]) -> dict[str, Any]:
+    """*floor* saying *said* once, with *why* beside it."""
     out = dict(floor)
     out["notes"] = [*(floor.get("notes") or []), said]
     out["say_once"] = f"{floor.get('say_once') or ''} {said}".strip()
-    out["basic_plan"] = {"said": said, **fields(miss)}
+    out["basic_plan"] = {"said": said, **why}
     return out
