@@ -21782,14 +21782,11 @@ def generate_from_template(
     For a part that has to hold something, pass ``check_strength=True``: the
     reply adds ``structural_analysis`` (thin necks, cantilevers, sharp inside
     corners; the shape only, no load is checked) and
-    ``recommended_print_settings`` for ``material``, ready for
+    ``recommended_print_settings`` for ``material``.  They go straight into
     ``reslice_with_overrides`` or ``run_reslice_and_print``.
 
-    When the kiln-pro package is installed (Pro+ tier), the result MAY
-    carry an ``intent`` block describing the geometric assertions the
-    template parameters implied, and a sidecar ``<mesh>.intent.json``
-    is written next to the produced STL.  Free / public installs see
-    the result unchanged.
+    On Kiln Pro the reply can carry an ``intent`` block: what the numbers
+    asked for imply about the part, for checking it later.
 
     When you pass a parameter that sizes a hole for real hardware (a
     screw or bolt hole, a bore, a dowel or pin hole, a magnet pocket),
@@ -21809,10 +21806,9 @@ def generate_from_template(
             dimensions (e.g. ``{"arm_length": 200, "thickness": 8}``).
             Anything you leave out keeps the template's default.
         printer_id: The printer the part is for.  Its nozzle sets the
-            template's nozzle size when ``parameters`` leaves it out; leave
-            empty for the only printer Kiln knows of, else a stated default.
-            The strength check is for it too, and ``printer_used`` names it
-            when you did not.
+            template's nozzle size when ``parameters`` leaves it out, and the
+            strength check is for it; leave empty for the only printer Kiln
+            knows of, else a stated default.
         material: The filament the strength check, the print settings and
             the reinforcing are for.  Left empty, the filament the goal's
             part was last saved as, else PLA, said in ``material_used``.
@@ -21820,8 +21816,7 @@ def generate_from_template(
             suggest print settings.
         auto_reinforce: Check it, and strengthen the weak spots Kiln can.
             This can make the part larger than the sizes asked for: only
-            when the person wants that.  ``reinforcement`` lists what was
-            done and ``message`` says the new size.
+            when the person wants that.
     """
     if err := _check_auth("generate"):
         return err

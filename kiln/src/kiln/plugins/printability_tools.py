@@ -282,39 +282,28 @@ class _PrintabilityToolsPlugin:
             material: str = "",
             printer_id: str = "",
         ) -> dict:
-            """Find the optimal print orientation for a 3D model.
+            """Find the way up a 3D model prints best, and turn it that way.
 
-            Evaluates multiple rotations of the model, ranks them, and
-            reports each candidate's bed contact, support volume, print
-            height and overhang share.  Candidates come in the order Kiln
-            ranks them for this account; each candidate's ``score`` is its
-            bed-contact percentage, so a later candidate can score higher
-            than the best.  ``message`` says what the best turn changes
-            (support, overhangs, bed contact, height) or that the part
-            already sits best.  With ``apply``, writes the reoriented mesh
-            flat on the plate to ``output_path`` (a file already there is
-            replaced) and says how it prints that way up:
-            ``printability_verdict`` / ``printability_verdict_text`` are
-            ``analyze_printability``'s own, for ``material`` and
-            ``printer_id``, and ``dimensions_mm`` is its size as turned.
-            ``show_on_stage`` shows the turned part.
+            Tries several ways up and reports each one's bed contact, support
+            volume, print height and overhang share, best first, as Kiln
+            ranks them for this account.  A ``score`` is a bed-contact
+            percentage, so a later one can score higher than the best.
+            ``message`` says what the best turn changes, or that the part
+            already sits best.  With ``apply``, writes the turned mesh flat on
+            the plate, with its size and how it prints that way up
+            (``printability_verdict``, ``printability_verdict_text``:
+            ``analyze_printability``'s own).  ``show_on_stage`` shows it.
 
             Args:
-                file_path: Path to an STL or OBJ mesh file.  It is left as
-                    it is unless ``output_path`` names it.
-                candidates: Number of candidate orientations to evaluate
-                    (default 24).
-                nozzle_diameter: Nozzle size in mm the verdict is judged for,
-                    with ``apply``.  Left empty, the printer's own.
-                apply: If True, apply the best orientation and write the
-                    reoriented STL to disk.
-                output_path: Output path for the reoriented STL.  Only used
-                    when ``apply`` is True.  Defaults to
-                    ``<input>_oriented.stl``.
-                material: Plastic the verdict is judged for, with ``apply``.
-                    Left empty, no plastic is assumed and
-                    ``no_plastic_named`` says so.
-                printer_id: Printer the verdict is judged for, with ``apply``.
+                file_path: An STL or OBJ mesh.
+                candidates: How many ways up to try.
+                nozzle_diameter: Nozzle size in mm for the verdict.  Left out,
+                    the printer's own.
+                apply: Write the turned mesh.
+                output_path: Where to write it; a file already there is
+                    replaced.  Defaults to ``<input>_oriented.stl``.
+                material: Plastic for the verdict.  Left out, none is assumed.
+                printer_id: Printer for the verdict.
             """
             import kiln.server as _srv
             if err := _srv._check_auth("generate"):
