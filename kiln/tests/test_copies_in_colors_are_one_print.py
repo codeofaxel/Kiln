@@ -78,5 +78,6 @@ def test_a_slicer_that_prints_the_plate_in_one_filament_is_refused(tmp_path, _cu
         )
     said = str(refused.value)
     assert "prints every copy in one filament, so it is not handed over" in said
-    assert "slice with one of them (`--slicer`)" in said
+    assert "OrcaSlicer and Bambu Studio give each copy its own filament" in said
+    assert "ask for this slice again with" in said and "with PrusaSlicer," in said
     assert not list((tmp_path / "out").glob("*.gcode")), "a file was left behind"
