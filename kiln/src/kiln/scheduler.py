@@ -34,6 +34,7 @@ from kiln.quoted_text import fence
 from kiln.registry import PrinterNotFoundError, PrinterRegistry
 from kiln.several_filaments import APPROVAL_CODE, ASK_CODE, ATTENDED_CODE, PRINTER_HOLD_CODE, SHORT_CODE, SLOT_CODE
 from kiln.spool_pick import CHANGED_CODE
+from kiln.spool_sides import OTHER_NOZZLE_CODE
 
 logger = logging.getLogger(__name__)
 
@@ -131,8 +132,8 @@ _START_RULE_CODES = frozenset({
     # A print in several colors: nobody there for the first one, or a slot
     # that is not ready, not told apart, or too low for its color.
     ATTENDED_CODE, ASK_CODE, SLOT_CODE, SHORT_CODE, PRINTER_HOLD_CODE,
-    # Every loaded spool is another plastic than the file's.
-    MATERIAL_NOT_LOADED_CODE,
+    # Every loaded spool is another plastic than the file's, or feeds the other nozzle.
+    MATERIAL_NOT_LOADED_CODE, OTHER_NOZZLE_CODE,
 })
 #: Refusals from the start step that only a person's yes at the moment of the
 #: start can answer: a job held for one ends, once, with the start step's
@@ -1737,8 +1738,8 @@ class JobScheduler:
         logger.info("Job %s waits its turn for %s (%s)", job.id, ", ".join(sorted(busy)) or "another printer", code)
 
     def _announce_no_plastic(self, job: Any, printer_name: str, code: str, sentence: str) -> None:
-        """Say once that *job* waits for a spool of its plastic on *printer_name*."""
-        if code != MATERIAL_NOT_LOADED_CODE or (job.id, printer_name) in self._no_plastic_announced:
+        """Say once that *job* waits for a spool it can print from on *printer_name*."""
+        if code not in (MATERIAL_NOT_LOADED_CODE, OTHER_NOZZLE_CODE) or (job.id, printer_name) in self._no_plastic_announced:
             return
         self._no_plastic_announced.add((job.id, printer_name))
         self._event_bus.publish(

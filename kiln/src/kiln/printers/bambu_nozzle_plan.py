@@ -16,8 +16,8 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "HOTEND_CODE", "LEFT", "MODELS", "RIGHT", "SIDE_NAMES", "Hotend", "fitted_hotends", "sides_of_file",
-    "sizes_of_file", "start_hold",
+    "HOTEND_CODE", "LEFT", "MODELS", "RIGHT", "SIDE_NAMES", "Hotend", "fitted_hotends", "side_fed",
+    "sides_by_filament", "sides_of_file", "sizes_of_file", "start_hold",
 ]
 
 #: The models that keep a rack of hotends for their right side.
@@ -48,15 +48,11 @@ def sides_of_file(path: str, plate: int) -> frozenset[int]:
     nozzles its record lists, each filament's side, and the nozzle its start
     routine gets ready first.  Empty where that leaves a filament's side
     unsaid, or the file can't be read."""
-    from kiln.printers.print_gate import _filaments_printed_with, _gcode_head
+    from kiln.printers.print_gate import _filaments_printed_with
 
     try:
-        sliced = str(path).lower().endswith(".3mf")
-        settings, rows = _plate_record(path, plate) if sliced else ({}, [])
-        nozzles, sides = {int(row.get("extruder_id") or 0) for row in rows}, _numbers(settings.get("filament_maps"))
-        head = [line.strip() for line in _gcode_head(path, _HEAD_LINES, plate if sliced else None) or []]
-        if not set(sides) & _SIDES:
-            sides = next((_numbers(m.group(1)) for line in head if (m := _MAP_LINE.match(line))), [])
+        rows, sides, head = _stated(path, plate)
+        nozzles = {int(row.get("extruder_id") or 0) for row in rows}
         said = set(nozzles)
         if set(sides) & _SIDES:
             used = range(len(sides)) if len(set(sides)) == 1 else _filaments_printed_with(path, plate)
@@ -70,6 +66,45 @@ def sides_of_file(path: str, plate: int) -> frozenset[int]:
     except Exception:  # noqa: BLE001 -- a file that cannot be read says nothing
         logger.debug("sides of %s not read", path, exc_info=True)
         return frozenset()
+
+
+def sides_by_filament(path: str, plate: int) -> dict[int, int]:
+    """The side each filament plate *plate* of the sliced file at *path*
+    prints with is printed from, by its number in the file from 0.  Empty
+    where the file doesn't say every one's (:func:`sides_of_file`)."""
+    from kiln.printers.print_gate import _filaments_printed_with
+
+    sides = sides_of_file(path, plate)
+    printed = _filaments_printed_with(path, plate) if sides else set()
+    if len(sides) == 1:
+        return dict.fromkeys(sorted(printed), next(iter(sides)))
+    each = _stated(path, plate)[1] if printed else []
+    if any(number >= len(each) or each[number] not in _SIDES for number in printed):
+        return {}
+    return {number: each[number] for number in sorted(printed)}
+
+
+def _stated(path: str, plate: int) -> tuple[list[dict[str, str]], list[int], list[str]]:
+    """``(the nozzles the plate lists, the side of each filament the file lists, its first lines)``."""
+    from kiln.printers.print_gate import _gcode_head
+
+    sliced = str(path).lower().endswith(".3mf")
+    settings, rows = _plate_record(path, plate) if sliced else ({}, [])
+    head = [line.strip() for line in _gcode_head(path, _HEAD_LINES, plate if sliced else None) or []]
+    sides = _numbers(settings.get("filament_maps"))
+    if not set(sides) & _SIDES:
+        sides = next((_numbers(m.group(1)) for line in head if (m := _MAP_LINE.match(line))), [])
+    return rows, sides, head
+
+
+def side_fed(info: Any) -> int | None:
+    """The one side a filament unit is connected to, from the ``info`` word of
+    the printer's report.  ``None`` for one that feeds both, or doesn't say."""
+    try:
+        word = int(str(info), 16)
+    except ValueError:
+        return None
+    return {0: RIGHT, 1: LEFT}.get(word >> 8 & 0xF) if word & 0xF else None
 
 
 def sizes_of_file(path: str, plate: int) -> dict[int, set[float]]:

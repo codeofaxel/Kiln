@@ -1875,11 +1875,21 @@ _HAS_CHANGER: ContextVar[bool] = ContextVar("kiln_print_gate_has_changer", defau
 #: not seen a filament changer on.
 FILAMENT_CHANGER_CODE = "FILAMENT_CHANGER_NOT_SEEN"
 
+#: What :func:`_filaments_printed_with` read, by the file as it stood and its plate.
+_printed_with: dict[Any, frozenset[int]] = {}
+
+
 def _filaments_printed_with(job_path: str, plate_number: int | None) -> set[int]:
     """The filaments *job_path* lays plastic with: a tool the file selects
     and never prints with is not counted.  A binary G-code file is read
-    unpacked.  Empty when it cannot be read."""
+    unpacked.  Empty when it cannot be read.  A file is read whole once,
+    until it changes."""
     from kiln.gcode import extruded_mm_per_tool
+    from kiln.print_plate import _key, _remember
+
+    file = _key(str(job_path))
+    if file is not None and (kept := _printed_with.get((file, plate_number or 1))) is not None:
+        return set(kept)
 
     def lines(body: Any) -> Any:
         for raw in body:
@@ -1900,7 +1910,10 @@ def _filaments_printed_with(job_path: str, plate_number: int | None) -> set[int]
     except Exception:  # noqa: BLE001 -- a file that cannot be read holds nothing
         _logger.debug("filaments a file prints with not read", exc_info=True)
         return set()
-    return {tool for tool, mm in enumerate(laid) if mm > 0}
+    printed = frozenset(tool for tool, mm in enumerate(laid) if mm > 0)
+    if file is not None:
+        _remember(_printed_with, (file, plate_number or 1), printed)
+    return set(printed)
 
 
 def _filaments_said(count: int) -> str:

@@ -57,6 +57,8 @@ from kiln.printers.bambu_hms_text import (
     lookup_screen_text,
     wait_for_ask,
 )
+from kiln.printers.bambu_nozzle_plan import SIDE_NAMES as _SIDE_NAMES
+from kiln.printers.bambu_nozzle_plan import side_fed as _side_fed
 from kiln.printers.bambu_pauses import (
     health_unread,
     names_a_cancel,
@@ -5626,6 +5628,17 @@ class BambuAdapter(PrinterAdapter):
                                        "the printer may ask for the filament to be pushed in before it prints.")
                                 )
 
+            if use_ams and self.keeps_a_hotend_rack():
+                from kiln.spool_sides import mapping_refusal
+
+                with self._state_lock:
+                    now = self._read_ams_status(self._last_status)
+                other = mapping_refusal(basename, local_path, plate_num, ams_mapping, now)
+                if other is not None:
+                    return CodedPrintResult(
+                        success=False, message=other.message, refused_before_send=True, code=other.code,
+                    )
+
             if use_ams and local_path and os.path.isfile(local_path):
                 meta = self._read_3mf_plate_meta(local_path, plate_num)
                 if meta is not None:
@@ -6526,11 +6539,13 @@ class BambuAdapter(PrinterAdapter):
         hotends = {
             _int_or_none(entry.get("addr_id")): entry for entry in _rack_hotends(status) or []
         }
+        rack = self.keeps_a_hotend_rack()
         for unit in ams_data:
             if not isinstance(unit, dict):
                 continue
             unit_id = unit.get("id", 0)
             kind = _unit_kind(unit_id, unit.get("info"))
+            side = _side_fed(unit.get("info")) if rack else None
             zone = _zone_climate(unit)
             humidity = unit.get("humidity", zone.get("humidity"))
             humidity_int: int | None = None
@@ -6632,6 +6647,8 @@ class BambuAdapter(PrinterAdapter):
                     unit_out["name"] = label
             if kind is not None:
                 unit_out["kind"] = kind
+            if side is not None:
+                unit_out["feeds_nozzle"] = _SIDE_NAMES[side]
             if humidity_raw_int is not None:
                 unit_out["humidity_raw"] = humidity_raw_int
             if temp_c is not None:

@@ -27,9 +27,9 @@ from tests.test_bambu_one_color_start_by_slot import _adapter
 
 H2C = {"model": "bambu_h2c", "serial": "31B00A000000001"}
 NAME = "part.gcode.3mf"
-#: An ordinary four-slot AMS, on a printer that is ready for a print.
+#: An ordinary four-slot AMS that feeds the left nozzle, on a printer that is ready for a print.
 REPORT = {
-    "ams": {"ams": [{"id": "0", "info": "1003", "tray": [
+    "ams": {"ams": [{"id": "0", "info": "1103", "tray": [
         {"id": str(i), "tray_type": "PLA", "tray_color": c + "FF", "remain": 80}
         for i, c in enumerate([RED, BLACK, WHITE, "8E9089"])]}], "tray_now": "255"},
     "gcode_state": "IDLE", "print_error": 0, "nozzle_diameter": "0.4", "sdcard": False,

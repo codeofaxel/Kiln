@@ -36,6 +36,7 @@ from kiln.ams_routing import (
 )
 from kiln.loaded_plastic import PLASTIC_DIFFERS_CODE
 from kiln.quoted_text import fence
+from kiln.spool_sides import spools_for
 
 logger = logging.getLogger(__name__)
 
@@ -229,6 +230,7 @@ def for_the_start(
         return as_given
     trays = loaded_trays(reading)
     by_id = {t.tray_id: t for t in trays}
+    sides = spools_for(path, kwargs.get("plate_number"), trays)
     name = _named(file_name)
     if approved is None:
         if kwargs.get("use_ams", True) is not True or not trays or path is None:
@@ -245,6 +247,15 @@ def for_the_start(
             if tray is None or want is None or not unsure_of(want.material, tray):
                 return as_given
             trays = [tray]
+        elif sides.far:
+            # A slot that feeds the nozzle this print doesn't come out of is not one to pick.
+            trays = sides.near
+            if not trays:
+                miss = sides.nothing_near(want or Filament(hex6=None))
+                return SpoolStart(kwargs, refused={
+                    "code": miss.code,
+                    "reason": f"Kiln did not start {name}. {miss.message} Nothing was sent to the printer.",
+                })
         if want is not None and (why := no_plastic_said(want, trays)):
             return SpoolStart(kwargs, refused={
                 "code": MATERIAL_NOT_LOADED_CODE,

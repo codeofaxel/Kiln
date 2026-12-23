@@ -140,7 +140,7 @@ with contextlib.suppress(ImportError):
     import kiln_pro  # noqa: F401 — triggers compat shim installation
 
 
-from kiln import kept_yes, parse_float_env, parse_int_env, screen_code, slicer_choice, startup_failure
+from kiln import kept_yes, parse_float_env, parse_int_env, screen_code, slicer_choice, spool_sides, startup_failure
 from kiln.auth import AuthManager
 from kiln.bed_leveling import BedLevelManager, LevelingPolicy
 
@@ -3204,6 +3204,12 @@ def _spools_for_the_start(
     trays = loaded_trays(adapter.get_ams_status())
     material = (arguments or {}).get("material")
     material = material if isinstance(material, str) and material.strip() else None
+    sides = spool_sides.spools_for(
+        local, (arguments or {}).get("plate_number"), trays, sliced=plate is not None and plate.listed > 0,
+        filaments=len(wanted),
+    )
+    if mapping is None:
+        trays, wanted = sides.near, sides.sided(wanted, plate.at if plate is not None else ())
     if not wanted:
         if mapping is not None and len(mapping) == 1:
             fed = trays_that_feed([Filament(hex6=None)], trays, mapping=mapping).trays
@@ -3241,28 +3247,35 @@ def _spools_for_the_start(
     return trays_that_feed(wanted, trays, mapping=mapping, material=material, held_to_color=held_to_color)
 
 
-def spool_wait_said(file_name: str, printer_name: str | None) -> str:
-    """Why a job just queued will wait for a spool of its plastic, read from
-    the printer now; ``""`` when it will not, or it cannot be told yet: no
-    printer named with several set up, no copy of the file to read."""
+def spool_wait_said(file_name: str, printer_name: str | None) -> tuple[str, str]:
+    """``(code, sentence)``: why a job just queued will wait for a spool it
+    can print from, read from the printer now; ``("", "")`` when it will not,
+    or it cannot be told yet: no printer named with several set up, no copy of
+    the file to read."""
     try:
         if not printer_name and len(_get_registry().list_names()) != 1:
-            return ""
+            return "", ""
         adapter = _resolve_adapter(printer_name)
         local = _local_copy_of(file_name)
         if not local or not local.lower().endswith(".3mf") or not hasattr(adapter, "get_ams_status"):
-            return ""
-        from kiln.ams_routing import Filament, loaded_trays, no_plastic_said
+            return "", ""
+        from kiln.ams_routing import MATERIAL_NOT_LOADED_CODE, Filament, loaded_trays, no_plastic_said
         from kiln.print_plate import filaments_that_print
 
         wanted = filaments_that_print(local).filaments
         material = _file_plastic(local, wanted) if len(wanted) <= 1 else None
         if not material:
-            return ""
-        return no_plastic_said(Filament(hex6=None, material=material), loaded_trays(adapter.get_ams_status()))
+            return "", ""
+        want = Filament(hex6=None, material=material)
+        sides = spool_sides.spools_for(local, None, loaded_trays(adapter.get_ams_status()))
+        if sides.far and not sides.near:
+            miss = sides.nothing_near(want)
+            return miss.code, miss.message
+        said = no_plastic_said(want, sides.near)
+        return (MATERIAL_NOT_LOADED_CODE, said) if said else ("", "")
     except Exception:  # noqa: BLE001 -- the queue says it when the job's turn comes
         logger.debug("what a queued job waits for was not read", exc_info=True)
-        return ""
+        return "", ""
 
 
 def _slice_facts(
@@ -11825,6 +11838,7 @@ def _slots_that_hold(tool_name: str, file_value: str, arguments: dict[str, Any])
             _resolve_adapter(arguments.get("printer_name")), _local_copy_of(file_value),
             material=material if isinstance(material, str) else None, sliced=not model,
             use_ams=use, ams_mapping=mapping, plate_number=plate if isinstance(plate, int) else None,
+            queued=tool_name == "submit_job",
         )
         if held is not None and model:
             asked = slicer_choice.asked_for(arguments.get("slicer"), arguments.get("slicer_path"))
@@ -11850,19 +11864,21 @@ def _tool_slots_refusal(decision: dict[str, Any], file_name: str, printer_name: 
 def _tool_slots_first(
     adapter: Any, file_path: str | None, *, material: str | None = None, plate_number: int | None = None,
     sliced: bool = True,
-    use_ams: str | bool | None = "auto", ams_mapping: list[int] | None = None,
+    use_ams: str | bool | None = "auto", ams_mapping: list[int] | None = None, queued: bool = False,
 ) -> dict[str, Any] | None:
     """The spool decision for the sliced file at *file_path* (or, with
-    *sliced* false, the model it will be sliced from), asked before the file is sent, on a printer whose slots each feed a tool of their own;
-    ``None`` on any other printer, or when nothing holds the print.  A file
-    whose start has to say which nozzle to use is held here too."""
+    *sliced* false, the model it will be sliced from), asked before the file is sent, on a printer whose slots each feed a tool of their own,
+    or whose units each feed one nozzle; ``None`` on any other printer, or when nothing holds the print.  A file
+    whose start has to say which nozzle to use is held here too.  A job
+    *queued* on units that each feed one nozzle waits in line for its spool."""
     try:
         from kiln.printers.print_gate import _rack_side_verdict
         from kiln.several_filaments import has_tool_slots
 
         if sliced and file_path and (held := _rack_side_verdict(adapter, file_path, file_path, plate_number or 1)):
             return {**held, "warnings": [held["reason"]], "options": [{"action": "slice_again"}, {"action": "start_from_bambu_studio"}]}
-        if not hasattr(adapter, "get_ams_status") or not has_tool_slots(adapter.get_ams_status()):
+        reading = adapter.get_ams_status() if hasattr(adapter, "get_ams_status") else None
+        if not has_tool_slots(reading) and (queued or not spool_sides.feeds_one_nozzle(reading)):
             return None
         wanted_auto = use_ams is None or use_ams is True or str(use_ams).lower().strip() in ("auto", "", "true", "1", "yes")
         if not wanted_auto:
@@ -12051,7 +12067,6 @@ def _resolve_spools(
     # spool on a second unit (or an AMS HT) is routed by the printer's own
     # id for it.  ``tray_type`` is the loaded-indicator: a tray with a type
     # set counts as loaded whatever its remaining amount reads.
-    from kiln.ams_routing import empty_slots as _empty_slots
     from kiln.ams_routing import loaded_trays as _loaded_trays
     from kiln.ams_routing import may_feed, plan_ams_mapping, spool_miss
     from kiln.print_plate import filaments_that_print
@@ -12099,6 +12114,25 @@ def _resolve_spools(
             list(wanted), ams_info, ams_mapping, file_path=file_path, sliced=sliced, material=material,
             plate_number=plate_number, in_order=sliced or named_here,
         )
+    # A slot that feeds the nozzle this print does not come out of cannot be printed from.
+    sides = spool_sides.spools_for(file_path, plate_number, trays, sliced=sliced, filaments=len(wanted or []))
+    if ams_mapping is not None:
+        whole = plate is not None and len(plate.at) == len(ams_mapping)
+        other = spool_sides.mapping_refusal(
+            os.path.basename(str(file_path or "")), file_path, plate_number,
+            plate.for_the_file(ams_mapping) if whole else ams_mapping, ams_info,
+        )
+        if other is not None:
+            return _spool_miss_decision(other)
+    else:
+        trays, wanted = sides.near, sides.sided(wanted, plate.at if plate is not None else ())
+        if not trays:
+            from kiln.ams_routing import Filament as _Filament
+
+            of = material or _file_plastic(file_path, wanted)
+            return _spool_miss_decision(
+                sides.nothing_near(wanted[0] if len(wanted) == 1 else _Filament(hex6=None, material=of)),
+            )
     if wanted and any(getattr(f, "hex6", None) for f in wanted):
         # One filament is matched out of the spools it may print from.
         may = (may_feed(wanted[0], trays) if len(wanted) == 1 else None) or trays
@@ -12139,7 +12173,7 @@ def _resolve_spools(
             in_use = {m.get("slot") for m in plan.matches if m.get("slot") is not None}
             miss = spool_miss(
                 wanted, trays, plan=plan, names=[asked.name] if asked is not None else (),
-                sliced=sliced, free_slots=_empty_slots(ams_info), noun=noun, reslice=reslice,
+                sliced=sliced, free_slots=sides.empty(ams_info), noun=noun, reslice=reslice,
                 judge=_stand_in_judge(goal, file_path),
                 on_record=spools_on_record(
                     [wanted[i] if i in plan.unmatched else None for i in range(len(wanted))],
@@ -12148,7 +12182,7 @@ def _resolve_spools(
             )
             if miss is not None:
                 color = _asked_color_block(asked, "held", plan, trays) if asked is not None else None
-                return _spool_miss_decision(miss, plan=plan, color=color)
+                return _spool_miss_decision(sides.worded(miss, wanted), plan=plan, color=color)
             return {
                 "use_ams": True,
                 "ams_mapping": None,
@@ -12179,7 +12213,7 @@ def _resolve_spools(
         found, _ = tray_for(want, trays)
         if found is None:
             miss = spool_miss([want], trays, sliced=sliced, judge=_stand_in_judge(goal, file_path), reslice=reslice)
-            return _spool_miss_decision(miss)
+            return _spool_miss_decision(sides.worded(miss, [want]))
         chosen = found
         line = first_spool_said(want.material, chosen, first=chosen is trays[0])
         if line:
@@ -12189,12 +12223,13 @@ def _resolve_spools(
         if not matching:
             from kiln.ams_routing import Filament as _Filament
 
+            of_it = _Filament(hex6=None, material=material)
             miss = spool_miss(
-                [_Filament(hex6=None, material=material)], trays, color_counts=False, sliced=sliced,
+                [of_it], trays, color_counts=False, sliced=sliced,
                 judge=_stand_in_judge(goal, file_path), reslice=reslice,
             )
             if miss is not None:
-                return _spool_miss_decision(miss)
+                return _spool_miss_decision(sides.worded(miss, [of_it]))
             return {"use_ams": True, "ams_mapping": None, "selection": None, "blocked": True,
                     "code": "AMS_MATERIAL_NOT_LOADED", "warnings": [f"No loaded spool is {material}."]}
         chosen = max(matching, key=lambda t: -1 if t.remain is None else t.remain)
@@ -14556,7 +14591,9 @@ def ams_status() -> dict:
     Each tray carries its unit's own ``slot`` (0-3), the printer's
     ``tray_id`` for it (``unit * 4 + slot`` on a chained unit, the unit id
     itself on an AMS HT) and Studio's ``name`` (``A1``…``D4``, ``HT-A``);
-    each unit carries its ``name`` (``A``, ``HT-B``).  ``feeding`` is the
+    each unit carries its ``name`` (``A``, ``HT-B``), and ``feeds_nozzle``
+    (``left``, ``right``) on a printer whose units each feed one nozzle: a
+    print draws only from the side it prints from.  ``feeding`` is the
     tray feeding the nozzle -- ``{tray_id, unit, slot, name, source}``, or
     ``None`` when nothing feeds -- and ``feeding_source`` says which field
     of the printer's report it came from.  The raw ``tray_now`` is kept as

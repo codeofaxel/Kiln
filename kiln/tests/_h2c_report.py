@@ -31,11 +31,11 @@ def nozzles(left: float | None = 0.4, mounted: float | None = 0.6, rack: dict[in
 
 
 def report(**fitted: Any) -> dict[str, Any]:
-    """A printer that is ready for a print, with an ordinary four-slot AMS.
+    """A printer that is ready for a print, with an ordinary four-slot AMS that feeds the left nozzle.
     What it says is its nozzle is the one mounted on the right."""
     mounted = fitted.get("mounted", 0.6) or 0.4
     return {
-        "ams": {"ams": [{"id": "0", "info": "1003", "tray": [
+        "ams": {"ams": [{"id": "0", "info": "1103", "tray": [
             {"id": str(i), "tray_type": "PLA", "tray_color": color + "FF", "remain": 80}
             for i, color in enumerate([RED, BLACK, WHITE, GRAY])]}], "tray_now": "255"},
         "device": {"nozzle": nozzles(**fitted)},

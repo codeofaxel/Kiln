@@ -118,6 +118,8 @@ class Filament:
     material: str | None = None
     #: ``False`` for a filament the file lists and lays no plastic with.
     used: bool = True
+    #: The nozzle it prints from (``"left"``, ``"right"``), on a printer whose slots each feed one (:mod:`kiln.spool_sides`).
+    nozzle: str | None = None
 
     @property
     def label(self) -> str:
@@ -289,6 +291,8 @@ class Tray:
     prints_from: bool = False
     #: Whether the slot's color says nothing about the spool in it.
     unlabeled: bool = False
+    #: The one nozzle its unit feeds (``"left"``, ``"right"``), where the printer says so.
+    feeds: str | None = None
 
     @property
     def tray_id(self) -> int:
@@ -337,18 +341,23 @@ def loaded_trays(ams_info: dict[str, Any] | None) -> list[Tray]:
                 name=found.name, start_id=found.tray_id if found.kind is not None else None,
                 own_tool=box is not None, prints_from=box is not None and found.slot in box.prints_from,
                 unlabeled=box is not None and hex6 == UNPICKED_COLOR,
+                feeds=found.unit_record.get("feeds_nozzle"),
             )
         )
     out.sort(key=lambda t: (t.unit, t.slot))
     return out
 
 
-def empty_slots(ams_info: dict[str, Any] | None) -> list[str]:
-    """Studio's names for the slots an ``ams_status`` reading reports empty."""
+def empty_slots(ams_info: dict[str, Any] | None, nozzle: str | None = None) -> list[str]:
+    """Studio's names for the slots an ``ams_status`` reading reports empty:
+    those that feed *nozzle*, when one is named and the printer says."""
     out: list[str] = []
     if not isinstance(ams_info, dict):
         return out
-    return [found.name for found in _reading_slots(ams_info) if not found.loaded]
+    return [
+        found.name for found in _reading_slots(ams_info)
+        if not found.loaded and (nozzle is None or found.unit_record.get("feeds_nozzle") in (None, nozzle))
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -508,6 +517,8 @@ def plan_ams_mapping(
 
     # Every (extruder, tray) pairing scored; None = not an acceptable match
     def _score(f: Filament, t: Tray) -> tuple[float, float | None, str | None] | None:
+        if not reaches(f, t):
+            return None
         # An unstated material on the file's side is unjudgeable, as is an
         # unread one on the tray's; a known disagreement is never a match.
         same = True if f.material is None or t.material.upper() == UNREAD_MATERIAL else same_plastic(f.material, t.material)
@@ -685,6 +696,11 @@ class Feed:
     #: wrote into a file of one filament is nobody's choice, so a loaded
     #: spool of the right plastic is never short of it.
     by_color: bool = False
+
+
+def reaches(want: Filament, tray: Tray) -> bool:
+    """Whether *tray* feeds the nozzle *want* prints from: no only where both are said and differ."""
+    return want.nozzle is None or tray.feeds is None or want.nozzle == tray.feeds
 
 
 def unsure_of(wanted: str | None, tray: Tray) -> bool:
@@ -1165,7 +1181,7 @@ def _parts_missing(wanted: list[Filament], trays: list[Tray], plan: AmsPlan, nam
 
     subs: dict[int, list[Tray]] = {}
     for i in missing:
-        fits = [t for t in trays if t.tray_id not in used
+        fits = [t for t in trays if t.tray_id not in used and reaches(wanted[i], t)
                 and (wanted[i].material is None or same_plastic(wanted[i].material, t.material))]
         subs[i] = _nearest(wanted[i].hex6, fits)[:4]
     spare = [t for t in trays if t.tray_id not in used]
