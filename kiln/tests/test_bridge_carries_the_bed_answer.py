@@ -21,21 +21,25 @@ from kiln import bridge_client, plate_state
 from kiln.bridge_client import BED_IS_CLEAR, BED_QUESTION, BRIDGE_REFUSED_CODE, AskCard, handle_relay_request, with_bed_question
 from kiln.outbound_guard import scrub_relayed
 from kiln.plugins import slicer_tools
-from kiln.printers.base import PrinterStatus
+from kiln.printers.base import PrinterState, PrinterStatus
 
 SERIAL = "01P00A000000001"
 PART = "gear_ornament_v2.3mf"
 
 
+def _reading(state: PrinterStatus, **more) -> PrinterState:
+    return PrinterState(connected=True, state=state, tool_temp_actual=24.0, **more)
+
+
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
     monkeypatch.setenv("KILN_HOME", str(tmp_path / "kiln-home"))
-    found = SimpleNamespace(name="bambu", serial=SERIAL, _printer_model="bambu_p1s", now=PrinterStatus.IDLE)
+    found = SimpleNamespace(name="bambu", serial=SERIAL, _printer_model="bambu_p1s", now=_reading(PrinterStatus.IDLE))
 
     def get_state():
         if isinstance(found.now, Exception):
             raise found.now
-        return SimpleNamespace(state=found.now)
+        return found.now
 
     found.get_state = get_state
     monkeypatch.setattr("kiln.server._resolve_adapter", lambda name=None: found)
@@ -98,10 +102,16 @@ def _status_read() -> dict:
 
 #: What a printer may say when what is on its bed may be a job in progress,
 #: or when it says nothing at all.
-NOT_AT_REST = [
-    PrinterStatus.PRINTING, PrinterStatus.PAUSED, PrinterStatus.BUSY, PrinterStatus.CANCELLING,
-    PrinterStatus.OFFLINE, PrinterStatus.STALE, PrinterStatus.UNKNOWN, RuntimeError("no answer"),
-]
+NOT_AT_REST = {
+    **{state.value: _reading(state) for state in (
+        PrinterStatus.PRINTING, PrinterStatus.PAUSED, PrinterStatus.BUSY, PrinterStatus.CANCELLING, PrinterStatus.UNKNOWN,
+    )},
+    "a fault shown over a running job": _reading(PrinterStatus.PRINTING, print_error=0x03008014),
+    "an idle reading that has expired": _reading(PrinterStatus.IDLE, state_age_seconds=900.0, state_stale_after_seconds=60.0),
+    "connected, and nothing heard yet": PrinterState(connected=True, state=PrinterStatus.IDLE),
+    "offline": PrinterState(connected=False, state=PrinterStatus.OFFLINE),
+    "no answer": RuntimeError("no answer"),
+}
 
 
 class TestTheComputerSaysThereIsSomethingToAsk:
@@ -124,7 +134,7 @@ class TestTheComputerSaysThereIsSomethingToAsk:
         plate_state.mark_clear(machine, plate_state.SAID_DIRECTLY)
         assert BED_QUESTION not in with_bed_question("printer_status", {}, _status_read())
 
-    @pytest.mark.parametrize("now", NOT_AT_REST, ids=str)
+    @pytest.mark.parametrize("now", NOT_AT_REST.values(), ids=NOT_AT_REST)
     def test_nothing_is_asked_by_any_door_unless_the_printer_says_it_is_at_rest(self, machine, now):
         _last_print_on_record(machine)
         machine.now = now
@@ -135,7 +145,7 @@ class TestTheComputerSaysThereIsSomethingToAsk:
 
     def test_a_printer_showing_its_last_print_failed_is_at_rest(self, machine):
         asked = _last_print_on_record(machine)
-        machine.now = PrinterStatus.ERROR
+        machine.now = _reading(PrinterStatus.ERROR, print_error=0x0300400C)
         assert bridge_client.bed_to_ask_about("garage")["ref"] == asked["ref"]
 
     def test_a_print_refused_for_the_part_on_the_bed_carries_the_question(self, machine, make):
@@ -201,7 +211,7 @@ class TestNothingElseDoes:
         _last_print_on_record(machine)
         self._still_refused(machine, make, _approval(make, **{BED_IS_CLEAR: ref}))
 
-    @pytest.mark.parametrize("now", NOT_AT_REST, ids=str)
+    @pytest.mark.parametrize("now", NOT_AT_REST.values(), ids=NOT_AT_REST)
     def test_not_while_a_job_may_be_running_there(self, machine, make, now):
         """A job started at the printer itself leaves Kiln's record as it was,
         so the printer is asked before the answer is taken."""
