@@ -87,7 +87,8 @@ FOUND = "found"
 #: Those, and a program named as one of :data:`SLICERS` that nobody but the
 #: person and this computer's administrators can change: the ``slicer_path``
 #: some tools have beside ``slicer``, and the most any slice takes from words
-#: that carry nothing.
+#: that carry nothing.  On Windows, which does not say who can, it is
+#: :data:`FOUND`.
 LIKE_ONE = "like_one"
 #: Those, and any other program nobody else can change: what a person types
 #: at a terminal.
@@ -446,12 +447,14 @@ def _look_up(asked: Any, so: str, may_start: str) -> Any:
     for path in here:
         if not _names_a_place(asked) and _squash(asked) in map(_squash, (os.path.basename(path), _slicer.slicer_name(path))):
             return _found_at(path)
-    program = program_at(asked)
+    if is_hosted_multitenant() or (may_start == LIKE_ONE and not hasattr(os, "getuid")):
+        # The shared server is nobody's computer, and Windows does not say who else may change a file.
+        may_start = FOUND
+    # A place on another computer is not even looked at for words from a chat: looking signs in to it.
+    program = None if may_start == FOUND and asked.startswith(("\\\\", "//")) else program_at(asked)
     known = _one_of(here, program) if program else None
     if known is not None:
         return _found_at(known)
-    if is_hosted_multitenant():
-        may_start = FOUND
     if program is not None and may_start == ANY:
         return _found_at(program)
     if program is not None and may_start != FOUND:
@@ -769,7 +772,7 @@ def kept_elsewhere() -> str:
 def default_gone() -> str | None:
     """The person's default slicer, as people call it, when it isn't on this
     computer any more; ``None`` when it is here, and when they set none."""
-    return said_default() if missing() else None
+    return said_default() if _default_program() is None and missing() else None
 
 
 def named_again(asked: str | None) -> dict[str, str]:

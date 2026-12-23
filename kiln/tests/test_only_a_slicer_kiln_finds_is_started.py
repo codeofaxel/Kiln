@@ -173,11 +173,15 @@ class TestAtATerminal:
         )
         assert not theirs.started and config.get_config_path().read_text() == SETTINGS
 
-    @pytest.mark.parametrize(("mode", "started"), [(0o755, True), (0o775, True), (0o1777, True), (0o777, False)])
-    def test_the_folder_it_is_in_counts_too(self, theirs, tmp_path, mode, started):
-        # What everybody can write to, anybody can swap a program in, unless it is sticky.
+    @pytest.mark.parametrize(("mode", "group", "started"), [
+        (0o755, "staff", True), (0o775, "admin", True), (0o775, "staff", False),
+        (0o1777, "staff", True), (0o1775, "staff", True), (0o777, "admin", False),
+    ])
+    def test_the_folder_it_is_in_counts_too(self, theirs, monkeypatch, mode, group, started):
+        # Whoever can write to a folder can swap a program in it, unless it is sticky.
         folder = Path(theirs.path).parent.parent
         folder.chmod(mode)
+        monkeypatch.setattr(grp, "getgrgid", lambda _gid: grp.struct_group((group, "x", 4242, ["somebody"])))
         code, said = _typed("slicer", theirs.path, "--json")
         assert (code == 0, theirs.started) == (started, started), said
         if not started:
@@ -215,6 +219,7 @@ class TestAtATerminal:
             "change it. Let only your own account change it, or set another as your default."
         )
         assert not theirs.started
+        assert slicer_choice.default_gone() is None, "it is on this computer, so nobody is told it is gone"
 
     def test_one_slice_may_be_made_with_it(self, theirs, part, tmp_path):
         code, said = _typed("slice", part, "--slicer", theirs.path, "-o", str(tmp_path / "out"))
@@ -261,6 +266,22 @@ class TestTheOlderArgument:
         assert not {path, "/bin/sh", os.path.realpath("/bin/sh")} & set(started), started
         assert "Kiln slices with a slicer it finds on this computer, so nothing was sliced." in out["error"]["message"]
         assert config.get_config_path().read_text() == SETTINGS
+
+    def test_on_windows_it_is_a_slicer_kiln_finds_and_no_other(self, tmp_path, monkeypatch, started):
+        copy = Program(tmp_path / "home" / "nightly builds" / "OrcaSlicer", tmp_path / "it ran")
+        asked = slicer_choice.asked_for(None, copy.path)
+        assert slicer_choice.missing(asked) is None
+        monkeypatch.delattr(os, "getuid")  # Windows has none: who else may change a file is not said there
+        assert str(slicer_choice.missing(asked)).startswith("Kiln slices with a slicer it finds on this computer")
+        assert not copy.started and copy.path not in started
+
+    @pytest.mark.parametrize("place", [r"\\elsewhere\share\OrcaSlicer.exe", "//elsewhere/share/OrcaSlicer"])
+    def test_a_place_on_another_computer_is_not_looked_at(self, theirs, monkeypatch, place):
+        looked: list[str] = []
+        monkeypatch.setattr(slicer_choice, "program_at", lambda given: looked.append(given))
+        for asked in (slicer_choice.asked_for(place), place):
+            assert str(slicer_choice.missing(asked)).startswith("Kiln slices with a slicer it finds on this computer")
+        assert place not in looked
 
     def test_a_copy_in_a_folder_of_their_own_makes_the_one_slice_and_saves_nothing(self, part, tmp_path):
         copy = Program(tmp_path / "home" / "nightly builds" / "OrcaSlicer", tmp_path / "it ran")

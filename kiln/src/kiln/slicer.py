@@ -674,9 +674,9 @@ def others_can_change(program: str) -> str | None:
     could be swapped for another.  ``None`` when only this person and the
     computer's administrators can.
 
-    A folder its group may write to is an ordinary one (``/Applications``,
-    Homebrew's), and in one everybody writes to nobody can swap what is not
-    theirs while it is sticky (``/tmp``)."""
+    A folder the administrators' group may write to is an ordinary one
+    (``/Applications``, Homebrew's), and in one others write to nobody can
+    swap what is not theirs while it is sticky (``/tmp``)."""
     if not hasattr(os, "getuid"):
         # A person typed that path at their own terminal, and Windows doesn't say it in a file's mode.
         return None if os.path.exists(program) else program
@@ -686,11 +686,9 @@ def others_can_change(program: str) -> str | None:
             st = os.lstat(path)
         except OSError:
             return path
-        if path == program:
-            shared = st.st_mode & 0o002 or (st.st_mode & 0o020 and not _closed_group(st.st_gid))
-        else:
-            shared = st.st_mode & 0o002 and not st.st_mode & stat.S_ISVTX
-        if shared or st.st_uid not in {0, os.getuid()}:
+        shared = st.st_mode & 0o002 or (st.st_mode & 0o020 and not _closed_group(st.st_gid))
+        sticky = path != program and st.st_mode & stat.S_ISVTX
+        if (shared and not sticky) or st.st_uid not in {0, os.getuid()}:
             return path
         folder = os.path.dirname(path)
         if folder == path:
