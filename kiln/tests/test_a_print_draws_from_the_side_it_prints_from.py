@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from kiln import server, spool_sides
-from kiln.ams_routing import Filament, loaded_trays
+from kiln.ams_routing import Filament
 from kiln.printers import print_gate
 from kiln.printers.bambu_nozzle_plan import LEFT, RIGHT, side_fed, sides_by_filament
 from kiln.spool_sides import OTHER_NOZZLE_CODE
@@ -81,8 +81,8 @@ def test_a_print_with_no_spool_on_its_side_is_not_started(shop, door):
     assert here.sent == []
     said = f"{doors._message(answer)} {json.dumps(answer, ensure_ascii=False)}"
     said = " ".join(said.replace("│", " ").split())
-    assert "comes out of the left nozzle" in said and "the right one" in said, said
-    assert "in a slot that feeds the left nozzle" in said
+    assert "comes out of the left nozzle, and no AMS on this printer feeds the left nozzle." in said, said
+    assert "Connect one to it and I'll start this print, or slice the model for the right nozzle in Bambu Studio" in said
 
 
 @pytest.mark.parametrize("door", ["start_print", "slice_and_print", "run_quick_print", "run_reslice_and_print"])
@@ -249,8 +249,8 @@ def test_a_color_loaded_on_the_other_side_is_said_to_be_there(tmp_path, white):
     decision = _decided(_h2c(ON_THE_RIGHT, ON_THE_LEFT), path)
     assert decision["blocked"] and decision["code"] == OTHER_NOZZLE_CODE
     assert decision["warnings"][0] == (
-        "The orange PLA in slot A3 feeds the right nozzle, and this print takes it from the left one. Put it in a slot "
-        "that feeds the left nozzle and I'll start it, or pick a color that is loaded there."
+        "The orange PLA in slot A3 feeds the right nozzle, and this print takes it from the left one. Put it in AMS B "
+        "(it feeds the left nozzle) and I'll start it, or pick a color that is loaded there."
     )
     offered = [o["slot"] for o in decision["options"] if o["action"] == "print_from_slot"]
     assert sorted(offered) == (["B1"] if white == LEFT else ["B1", "B2"])
@@ -266,7 +266,7 @@ def test_a_color_loaded_nowhere_is_to_be_loaded_on_its_side(tmp_path):
     )
     one_side = _decided(adapter, plate(tmp_path / "left.gcode.3mf", [WHITE, BLUE], sides=[LEFT, LEFT]))
     assert "Load blue into empty slot B3, or pick" in one_side["warnings"][0]
-    assert one_side["warnings"][0].endswith("Load it into a slot that feeds the left nozzle.")
+    assert one_side["warnings"][0].endswith("Load it into AMS B (it feeds the left nozzle).")
     assert next(o for o in one_side["options"] if o["action"] == "load_spool")["empty_slots"] == ["B3"]
     both = _decided(adapter, plate(tmp_path / "both.gcode.3mf", [ORANGE, BLUE, WHITE], sides=[LEFT, RIGHT, LEFT]))
     assert "The orange PLA in slot A3 feeds the right nozzle, and this print takes it from the left one." in both["warnings"][0]
@@ -285,9 +285,47 @@ def test_another_plastic_on_its_side_names_the_spool_on_the_other(tmp_path):
     decision = _decided(_h2c(ON_THE_RIGHT, petg), plate(tmp_path / "one.gcode.3mf", [doors.GREEN], sides=[LEFT]), material="PLA")
     assert decision["blocked"] and decision["code"] == OTHER_NOZZLE_CODE, decision
     assert decision["warnings"][0] == (
-        "The white PLA in slot A1 feeds the right nozzle, and this print takes it from the left one. Put it in a slot "
-        "that feeds the left nozzle and I'll start it."
+        "The white PLA in slot A1 feeds the right nozzle, and this print takes it from the left one. Put it in AMS B "
+        "(it feeds the left nozzle) and I'll start it."
     )
+
+
+_EMPTY = {**ON_THE_LEFT, "tray": []}
+_NO_LEFT = (
+    "no AMS on this printer feeds the left nozzle. Connect one to it and I'll start this print, or slice the model for "
+    "the right nozzle in Bambu Studio and I'll start that file."
+)
+
+
+@pytest.mark.parametrize("others, where", [
+    ([_EMPTY], "Put it in AMS B (it feeds the left nozzle) and I'll start it."),
+    ([_EMPTY, {**_EMPTY, "id": "2"}], "Put it in a slot that feeds the left nozzle (AMS B or C) and I'll start it."),
+    ([{**_EMPTY, "info": FEEDS_BOTH}], "Put it in a slot that feeds the left nozzle and I'll start it."),
+    ([], _NO_LEFT),
+], ids=["one", "two", "one that feeds both", "none"])
+def test_where_a_spool_goes_is_said_by_the_name_of_its_unit(tmp_path, others, where):
+    """A person is sent to a unit they have, and never to a slot no unit of theirs has."""
+    adapter = _h2c(ON_THE_RIGHT, *others)
+    path = plate(tmp_path / "one.gcode.3mf", [WHITE], sides=[LEFT])
+    decision = _decided(adapter, path)
+    assert decision["blocked"] and decision["code"] == OTHER_NOZZLE_CODE
+    assert decision["warnings"][0].endswith(where), decision["warnings"][0]
+    assert decision["warnings"][0].startswith("This print comes out of the left nozzle, and ")
+    [option] = decision["options"]
+    assert (option["action"], option["feeds_nozzle"]) == ("load_spool", "left")
+    # A slot named for it all the same is refused with the same way out.
+    named = _start(adapter, path, [0]).message
+    assert ("Put the spool in" in named, "No AMS on this printer feeds the left nozzle. Connect one" in named) == (bool(others), not others)
+
+
+def test_a_print_from_both_nozzles_says_which_one_nothing_feeds(tmp_path):
+    """White prints from the right, orange from the left; the one AMS feeds the right."""
+    decision = _decided(_h2c(ON_THE_RIGHT), plate(tmp_path / "two.gcode.3mf", [WHITE, ORANGE], sides=[RIGHT, LEFT]))
+    assert decision["blocked"] and decision["code"] == OTHER_NOZZLE_CODE
+    assert decision["warnings"][0] == (
+        "The orange PLA in slot A3 feeds the right nozzle, and this print takes it from the left one. N" + _NO_LEFT[1:]
+    )
+    assert [o["feeds_nozzle"] for o in decision["options"] if o["action"] == "load_spool"] == ["left"]
 
 
 def test_a_model_kiln_will_slice_comes_out_of_the_left_nozzle(tmp_path):
@@ -295,5 +333,5 @@ def test_a_model_kiln_will_slice_comes_out_of_the_left_nozzle(tmp_path):
     decision = _decided(adapter, None, material="PLA", sliced=False)
     assert decision["ams_mapping"] in ([4], [5]), decision
     several = [Filament("FFFFFF", "PLA"), Filament("161616", "PLA")]
-    trays = loaded_trays(adapter.get_ams_status())
-    assert spool_sides.spools_for(None, None, trays, sliced=False, filaments=len(several)).far == []
+    reading = adapter.get_ams_status()
+    assert spool_sides.spools_for(None, None, reading, sliced=False, filaments=len(several)).far == []

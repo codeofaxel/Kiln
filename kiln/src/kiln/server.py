@@ -3201,11 +3201,12 @@ def _spools_for_the_start(
             return unknown
         drawn = drawn_for(local, status, number)
         return Feed([d.tray for d in drawn]) if len(drawn) == len(wanted) else unknown
-    trays = loaded_trays(adapter.get_ams_status())
+    reading = adapter.get_ams_status()
+    trays = loaded_trays(reading)
     material = (arguments or {}).get("material")
     material = material if isinstance(material, str) and material.strip() else None
     sides = spool_sides.spools_for(
-        local, (arguments or {}).get("plate_number"), trays, sliced=plate is not None and plate.listed > 0,
+        local, (arguments or {}).get("plate_number"), reading, sliced=plate is not None and plate.listed > 0,
         filaments=len(wanted),
     )
     if mapping is None:
@@ -3259,7 +3260,7 @@ def spool_wait_said(file_name: str, printer_name: str | None) -> tuple[str, str]
         local = _local_copy_of(file_name)
         if not local or not local.lower().endswith(".3mf") or not hasattr(adapter, "get_ams_status"):
             return "", ""
-        from kiln.ams_routing import MATERIAL_NOT_LOADED_CODE, Filament, loaded_trays, no_plastic_said
+        from kiln.ams_routing import MATERIAL_NOT_LOADED_CODE, Filament, no_plastic_said
         from kiln.print_plate import filaments_that_print
 
         wanted = filaments_that_print(local).filaments
@@ -3267,7 +3268,7 @@ def spool_wait_said(file_name: str, printer_name: str | None) -> tuple[str, str]
         if not material:
             return "", ""
         want = Filament(hex6=None, material=material)
-        sides = spool_sides.spools_for(local, None, loaded_trays(adapter.get_ams_status()))
+        sides = spool_sides.spools_for(local, None, adapter.get_ams_status())
         if sides.far and not sides.near:
             miss = sides.nothing_near(want)
             return miss.code, miss.message
@@ -12150,7 +12151,7 @@ def _resolve_spools(
             plate_number=plate_number, in_order=sliced or named_here,
         )
     # A slot that feeds the nozzle this print does not come out of cannot be printed from.
-    sides = spool_sides.spools_for(file_path, plate_number, trays, sliced=sliced, filaments=len(wanted or []))
+    sides = spool_sides.spools_for(file_path, plate_number, ams_info, sliced=sliced, filaments=len(wanted or []))
     if ams_mapping is not None:
         whole = plate is not None and len(plate.at) == len(ams_mapping)
         other = spool_sides.mapping_refusal(

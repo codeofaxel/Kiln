@@ -17,6 +17,7 @@ from kiln.ams_routing import (
     Filament,
     SpoolMiss,
     Tray,
+    _cap,
     _color_name,
     _listed,
     _option,
@@ -44,6 +45,8 @@ class SpoolSides:
     far: list[Tray] = field(default_factory=list)
     #: The nozzle each filament of the file prints from, by its number there from 0.
     nozzles: dict[int, str] = field(default_factory=dict)
+    #: The units that feed each nozzle, by name, loaded or empty; none unless every unit says which it feeds.
+    units: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def one(self) -> str | None:
@@ -70,6 +73,12 @@ class SpoolSides:
         """What is said when every loaded spool feeds the other nozzle."""
         side = self.one or ""
         fits = _that_hold(want, self.far)
+        if _unfed(side, self.units):
+            return SpoolMiss(
+                OTHER_NOZZLE_CODE,
+                f"This print comes out of the {side} nozzle, and {_no_unit(side)}",
+                [_option("load_spool", material=want.material, hex6=want.hex6, feeds_nozzle=side)],
+            )
         if fits:
             slots = _listed([t.where for t in fits])
             held = f"the {_spool(None, fits[0].material)} in {slots} {'feeds' if len(fits) == 1 else 'feed'}"
@@ -80,7 +89,7 @@ class SpoolSides:
         return SpoolMiss(
             OTHER_NOZZLE_CODE,
             f"This print comes out of the {side} nozzle, and {held} the {_OTHER.get(side, 'other')} one. "
-            f"{way} in a slot that feeds the {side} nozzle and I'll start it.",
+            f"{way} in {_slot_for(side, self.units)} and I'll start it.",
             [_option("load_spool", material=want.material, hex6=want.hex6, feeds_nozzle=side)],
         )
 
@@ -100,16 +109,50 @@ class SpoolSides:
         if not missing:
             return miss
         it = "it" if len(missing) == 1 else "each"
-        slot = f"a slot that feeds the {missing[0] + ' nozzle' if len(set(missing)) == 1 else 'nozzle it prints from'}"
+        slot = _slot_for(missing[0], self.units) if len(set(missing)) == 1 else "a slot that feeds the nozzle it prints from"
         options = [
             {**o, "feeds_nozzle": sides[o.get("part") or 0]} if o["action"] == "load_spool" else o for o in miss.options
         ]
+        if unfed := next((side for side in missing if _unfed(side, self.units)), None):
+            return SpoolMiss(OTHER_NOZZLE_CODE, " ".join([*loaded, _cap(_no_unit(unfed))]), options)
         if len(loaded) < len(missing):
             return SpoolMiss(miss.code, " ".join([miss.message, *loaded, f"Load {it} into {slot}."]), options)
         way = f"Put {it} in {slot} and I'll start it"
         if any(o["action"] == "print_from_slot" for o in options):
             way += ", or pick a color that is loaded there"
         return SpoolMiss(OTHER_NOZZLE_CODE, " ".join([*loaded, f"{way}."]), options)
+
+
+def _unfed(side: str, units: dict[str, list[str]]) -> bool:
+    """Whether the printer says of every unit that it feeds the other nozzle than the *side* one."""
+    return bool(units) and not units.get(side)
+
+
+def _slot_for(side: str, units: dict[str, list[str]]) -> str:
+    """Where a spool that prints from the *side* nozzle goes, by the units that feed it."""
+    named = units.get(side) or []
+    if len(named) == 1:
+        return f"AMS {named[0]} (it feeds the {side} nozzle)"
+    return f"a slot that feeds the {side} nozzle" + (f" (AMS {_listed(named, 'or')})" if named else "")
+
+
+def _no_unit(side: str) -> str:
+    """What is said, and what a person can do, when no unit feeds the *side* nozzle."""
+    other = (
+        "slice the model for the right nozzle in Bambu Studio and I'll start that file" if side == "left" else
+        "slice the model again through Kiln, which prints from the left nozzle"
+    )
+    return f"no AMS on this printer feeds the {side} nozzle. Connect one to it and I'll start this print, or {other}."
+
+
+def _units(reading: Any) -> dict[str, list[str]]:
+    """The units of *reading* that feed each nozzle, by name; none unless every unit says which it feeds."""
+    listed: dict[str, list[str]] = {}
+    for unit in reading.get("units") or []:
+        if not (unit.get("feeds_nozzle") and unit.get("name")):
+            return {}
+        listed.setdefault(unit["feeds_nozzle"], []).append(unit["name"])
+    return listed
 
 
 def _that_hold(want: Filament, trays: Sequence[Tray]) -> list[Tray]:
@@ -125,19 +168,20 @@ def feeds_one_nozzle(reading: Any) -> bool:
 
 
 def spools_for(
-    path: Any, plate_number: Any, trays: Sequence[Tray], *, sliced: bool = True, filaments: int = 1,
+    path: Any, plate_number: Any, reading: Any, *, sliced: bool = True, filaments: int = 1,
 ) -> SpoolSides:
-    """The *trays* the print at *path* can draw from, and those it can't.  A
-    model not *sliced* yet, in one of *filaments*, comes out of the nozzle
-    Kiln's own slice uses; one in several is not told."""
+    """The spools of *reading* the print at *path* can draw from, and those it
+    can't.  A model not *sliced* yet, in one of *filaments*, comes out of the
+    nozzle Kiln's own slice uses; one in several is not told."""
+    trays = loaded_trays(reading)
     if not any(t.feeds for t in trays):
-        return SpoolSides(list(trays))
+        return SpoolSides(trays)
     from kiln.printers.bambu_nozzle_plan import LEFT, SIDE_NAMES
 
     nozzles = _nozzles(path, plate_number) if sliced else {0: SIDE_NAMES[LEFT]} if filaments < 2 else {}
     drawn = set(nozzles.values())
     far = [t for t in trays if drawn and t.feeds and t.feeds not in drawn]
-    return SpoolSides([t for t in trays if t not in far], far, nozzles)
+    return SpoolSides([t for t in trays if t not in far], far, nozzles, _units(reading))
 
 
 def _nozzles(path: Any, plate_number: Any) -> dict[int, str]:
@@ -164,11 +208,15 @@ def mapping_refusal(
         feeds = slot.unit_record.get("feeds_nozzle") if slot is not None else None
         if slot is None or feeds in (None, side):
             continue
-        near = [t for t in loaded_trays(reading) if t.feeds in (None, side)]
-        way = f"Name {_listed([t.where for t in near], 'or')}" if near else f"Put the spool in a slot that feeds the {side} nozzle"
+        near, units = [t for t in loaded_trays(reading) if t.feeds in (None, side)], _units(reading)
+        way = (
+            f"Name {_listed([t.where for t in near], 'or')}, then start it again." if near else
+            _cap(_no_unit(side)) if _unfed(side, units) else
+            f"Put the spool in {_slot_for(side, units)}, then start it again."
+        )
         return SpoolMiss(OTHER_NOZZLE_CODE, (
             f"Kiln did not start {file_name}: it prints from the {side} nozzle, and slot {slot.name} feeds the {feeds} "
-            f"one. Nothing was sent to the printer. {way}, then start it again."
+            f"one. Nothing was sent to the printer. {way}"
         ), [
             _option("print_from_slot", tray=t, material=t.material, color=_color_name(t.hex6), hex6=t.hex6) for t in near
         ] or [_option("load_spool", feeds_nozzle=side)])

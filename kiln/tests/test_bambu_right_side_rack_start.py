@@ -346,17 +346,20 @@ def test_a_color_loaded_on_the_other_side_only_is_printed_from_the_first_spool_o
     assert [sent["ams_mapping"] for sent in rack.started] == [[5]]
 
 
-@pytest.mark.parametrize("right, trays, words", [
-    (True, [0], "its red PLA prints from the right nozzle, and slot A1 feeds the left one"),
-    (False, None, "every spool in the printer's AMS feeds the other nozzle"),
+@pytest.mark.parametrize("right, trays, words, asked", [
+    (True, [0], "its red PLA prints from the right nozzle, and slot A1 feeds the left one", "slot A1 feeds the left one"),
+    (False, None, "every spool in the printer's AMS feeds the other nozzle", (
+        "no AMS on this printer feeds the right nozzle. Connect one to it and I'll start this print, or slice the model "
+        "again through Kiln, which prints from the left nozzle."
+    )),
 ], ids=["slot named", "none on its side"])
-def test_a_spool_that_feeds_the_other_nozzle_is_not_printed_from(tmp_path, right, trays, words):
+def test_a_spool_that_feeds_the_other_nozzle_is_not_printed_from(tmp_path, right, trays, words, asked):
     path, rack = _right(tmp_path), Rack([17])
     _a_box_on_each_side(rack, right=right)
     held = rack.adapter.rack_start_refusal(NAME, str(path), 1, trays=trays)
     assert held and words in held["reason"] and not rack.asked
     first = server._tool_slots_first(rack.adapter, str(path), ams_mapping=trays)
-    assert first and first["code"] == OTHER_NOZZLE_CODE and "feeds the left one" in first["warnings"][0]
+    assert first and first["code"] == OTHER_NOZZLE_CODE and asked in first["warnings"][0], first
 
 
 def test_it_prints_from_the_slots_that_were_approved(tmp_path, monkeypatch):

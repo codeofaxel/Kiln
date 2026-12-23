@@ -230,7 +230,7 @@ def for_the_start(
         return as_given
     trays = loaded_trays(reading)
     by_id = {t.tray_id: t for t in trays}
-    sides = spools_for(path, kwargs.get("plate_number"), trays)
+    sides = spools_for(path, kwargs.get("plate_number"), reading)
     name = _named(file_name)
     if approved is None:
         if kwargs.get("use_ams", True) is not True or not trays or path is None:

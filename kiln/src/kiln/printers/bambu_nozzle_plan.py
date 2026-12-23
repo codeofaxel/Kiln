@@ -364,7 +364,7 @@ def _slots_chosen(path: str, plate: int, trays: Sequence[int] | None, reading: A
     from kiln.spool_sides import spools_for
 
     printed, loaded = filaments_that_print(path, plate), loaded_trays(reading)
-    sides = spools_for(path, plate, loaded)
+    sides = spools_for(path, plate, reading)
     wanted = sides.sided(printed.filaments, printed.at)
     if not loaded:
         return [], (
