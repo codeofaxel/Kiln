@@ -44,6 +44,9 @@ logger = logging.getLogger(__name__)
 NOT_KNOWN = "not known"
 #: The key a structured reply carries :meth:`PrintReport.to_dict` under.
 REPLY_KEY = "print_figures"
+#: What a report says of a running print whose printer reports no fault and
+#: whose heaters are on target: what was read, and that no picture was judged.
+NO_FAULT_READ = "The printer reports no fault and its heaters are on target. Kiln has not judged the picture."
 
 #: The largest G-code file read whole for a weight its slicer did not state.
 _COUNT_MOVES_BYTES = 4 * 1024 * 1024
@@ -59,20 +62,33 @@ _MATERIAL_WORDS = re.compile(r"[A-Za-z0-9.\-]{1,14}\+?(?: \+ [A-Za-z0-9.\-]{1,14
 _COUNTER_OFF_THE_LAYERS = 20.0
 
 
-def progress_words(completion: Any, current_layer: Any = None, total_layers: Any = None) -> str:
+def progress_words(
+    completion: Any, current_layer: Any = None, total_layers: Any = None, *, at_work: bool = True,
+) -> str:
     """The printer's progress as a report says it: ``56% complete``,
     ``layer 7 of 45, and the printer's own counter reads 56%``, or
-    ``progress not known``."""
-    if isinstance(completion, bool) or not isinstance(completion, (int, float)) or not 0 <= completion <= 100:
-        return "progress not known"
-    pct = float(completion)
+    ``progress not known``.
+
+    At layer 0 of a known layer count nothing is called complete, whatever
+    the printer's counter reads: ``getting ready, layer 0 of 20``, with the
+    counter beside it once it is above zero.  *at_work* is whether the
+    printer is working on the print; when it is not, the same words without
+    ``getting ready``."""
+    known = isinstance(completion, (int, float)) and not isinstance(completion, bool) and 0 <= completion <= 100
+    counter = f"{float(completion):.0f}%" if known else None
     try:
         layer, layers = int(current_layer), int(total_layers)
     except (TypeError, ValueError):
         layer, layers = -1, 0
-    if layers > 0 and 0 <= layer <= layers and abs(pct - 100.0 * layer / layers) > _COUNTER_OFF_THE_LAYERS:
-        return f"layer {layer} of {layers}, and the printer's own counter reads {pct:.0f}%"
-    return f"{pct:.0f}% complete"
+    where = f"layer {layer} of {layers}"
+    if layers > 0 and layer == 0:
+        where = f"getting ready, {where}" if at_work else where
+        return where if counter in (None, "0%") else f"{where}, and the printer's own counter reads {counter}"
+    if counter is None:
+        return "progress not known"
+    if layers > 0 and 0 <= layer <= layers and abs(completion - 100.0 * layer / layers) > _COUNTER_OFF_THE_LAYERS:
+        return f"{where}, and the printer's own counter reads {counter}"
+    return f"{counter} complete"
 
 
 def headline(state: Any, job_block: dict[str, Any], report: PrintReport | None = None) -> str:
@@ -84,7 +100,7 @@ def headline(state: Any, job_block: dict[str, Any], report: PrintReport | None =
         at = f"{layer} / {layers}" if layer is not None and layers is not None else "N/A"
         words = f"layer {at}, the printer's own progress counter reads 0 and has not started counting yet"
     else:
-        words = progress_words(job_block.get("completion"), layer, layers)
+        words = progress_words(job_block.get("completion"), layer, layers, at_work=_at_work(state))
     silent = _silent_for(state)
     if silent is not None:
         then = "how far along it was is not known" if words.startswith("progress not") else f"{words} then"
@@ -93,6 +109,15 @@ def headline(state: Any, job_block: dict[str, Any], report: PrintReport | None =
         then = "" if words.startswith("progress not") else f"; when last heard: {words}"
         return f"the printer cannot be reached{then}"
     return "nothing is printing" if report is not None and report.nothing_printing else words
+
+
+def _at_work(state: Any) -> bool:
+    """Whether the printer is working on its print, as far as *state* says:
+    not when it is paused, stopping, stopped, at fault or not heard from."""
+    from kiln.printers.base import PrinterStatus, as_status
+
+    now = as_status(getattr(state, "state", None))
+    return now is None or now in (PrinterStatus.PRINTING, PrinterStatus.BUSY)
 
 
 def current_reading(state: Any) -> bool:
