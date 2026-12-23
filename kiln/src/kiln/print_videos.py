@@ -87,9 +87,9 @@ _ENDINGS = {"completed": "finished", "success": "finished", "failed": "failed", 
 #: Said once per printer when a yes also has the printer record its own video
 #: and no question this person answered here said so.
 RECORDS_TOO = (
-    "Your yes to print videos also has this printer record its own video of a print, when it has room. "
-    "That one stays on the printer, where its maker's app can show it. "
-    "To stop both, tell your AI you don't want print videos on this printer."
+    "Heads up: with print videos on, your printer also saves its own timelapse when it has space. "
+    "You'll find it in the printer's app. "
+    "To stop both, say you don't want print videos on this printer."
 )
 #: The word kept with a printer's said lines once that has been said.
 _RECORDS_TOO_SAID = "own_recording"
