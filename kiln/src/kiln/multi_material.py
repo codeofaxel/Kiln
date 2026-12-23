@@ -525,6 +525,11 @@ def from_klipper_toolheads(
     )
 
 
+def cfs_slot_name(slot: int) -> str:
+    """A Creality CFS slot as its box labels it: ``1A`` is the first box's first slot."""
+    return f"{slot // 4 + 1}{'ABCD'[slot % 4]}"
+
+
 def from_creality_cfs(cfs: dict[str, Any]) -> MultiMaterialStatus:
     """A :class:`MultiMaterialStatus` from Creality's ``get_cfs_status`` reading."""
     detected = bool(cfs.get("detected"))
@@ -542,6 +547,7 @@ def from_creality_cfs(cfs: dict[str, Any]) -> MultiMaterialStatus:
                 slot=_int_or(slot.get("slot"), index),
                 material=material or UNREAD_MATERIAL,
                 hex6=hex6,
+                name=str(slot["name"]) if isinstance(slot.get("name"), str) else None,
             ))
     slots.sort(key=lambda t: t.slot)
     if not detected and not slots:
@@ -553,6 +559,7 @@ def from_creality_cfs(cfs: dict[str, Any]) -> MultiMaterialStatus:
         source="creality:get_cfs_status",
         slots=tuple(slots),
         num_slots=len(raw_slots) if isinstance(raw_slots, list) and raw_slots else None,
+        tool_map=tuple(tool_map) if (tool_map := _as_list(cfs.get("tool_map"))) else None,
         warnings=warnings,
     )
 

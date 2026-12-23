@@ -13,6 +13,7 @@ from kiln import plain_words as _plain_words
 from kiln.nozzle_size_check import MISMATCH_CODE as NOZZLE_SIZE_MISMATCH
 from kiln.printer_model_check import MISMATCH_CODE as PRINTER_MODEL_MISMATCH
 from kiln.printers.bambu_nozzle_plan import HOTEND_CODE
+from kiln.slot_order import SLOT_ORDER_CODE
 from kiln.tiers_and_terms import plan_offer, upgrade_nudge_block
 from kiln.untrusted_zip import UntrustedZipFile
 
@@ -1869,7 +1870,8 @@ def answer_one_color(use_ams: Any) -> None:
 
 
 #: Set for a call whose person said the printer changes filament itself
-#: (an explicit true for the feed), read by :func:`_no_changer_verdict`.
+#: (an explicit true for the feed), read by :func:`_no_changer_verdict` and
+#: :func:`_slot_order_verdict`.
 _HAS_CHANGER: ContextVar[bool] = ContextVar("kiln_print_gate_has_changer", default=False)
 
 #: A file that prints with several filaments, started on a printer Kiln has
@@ -1982,7 +1984,9 @@ def _no_changer_verdict(
     """Hold a file that prints with more filaments than this printer prints
     in one job by itself (:func:`kiln.printer_feeds.printer_feeds`), on a
     printer Kiln has not seen a filament changer on, unless the person said
-    it has one; ``None`` otherwise.  Never raises."""
+    it has one; ``None`` otherwise.  On one it has seen, the file's colors
+    are held to the slots they come from (:func:`_slot_order_verdict`).
+    Never raises."""
     try:
         needed = len(_filaments_printed_with(job_path, plate_number))
         if needed < 2:
@@ -1991,7 +1995,7 @@ def _no_changer_verdict(
 
         status = multi_material_status(adapter)
         if status.detected:
-            return None
+            return _slot_order_verdict(status, job_path, file_name, plate_number)
         from kiln.printer_feeds import printer_feeds
 
         model, machine = _resolve_printer_model(adapter), getattr(adapter, "_kiln_registered_name", None)
@@ -2022,6 +2026,26 @@ def _no_changer_verdict(
     except Exception:  # noqa: BLE001 -- a check that cannot be made holds nothing
         _logger.debug("filament-changer check not made", exc_info=True)
         return None
+
+
+def _slot_order_verdict(
+    status: Any, job_path: str, file_name: str, plate_number: int | None,
+) -> dict[str, Any] | None:
+    """Hold a file whose colors sit in other slots than the ones a printer
+    that keeps its own table of them takes them from
+    (:mod:`kiln.slot_order`), unless the person said to start it as it is;
+    ``None`` otherwise."""
+    from kiln.print_plate import filaments_that_print
+    from kiln.slot_order import drawn_from, held
+
+    plate = filaments_that_print(job_path, plate_number)
+    name = os.path.basename(str(file_name)) or os.path.basename(str(job_path))
+    verdict = held(name, drawn_from(plate.filaments, status, plate.at))
+    if verdict is not None and _HAS_CHANGER.get():
+        # One answer, one start: it is used up by the start it answered.
+        _HAS_CHANGER.set(False)
+        return None
+    return verdict
 
 
 def _rack_side_verdict(
@@ -2303,7 +2327,9 @@ def run_adapter_gate(
         verdict["inspected"] = "sent_copy"
     elif fetched:
         verdict["inspected"] = "printer_copy"
-        if verdict.get("blocked") and verdict.get("code") not in (*_PAIRING_CODES, FILAMENT_CHANGER_CODE, HOTEND_CODE):
+        if verdict.get("blocked") and verdict.get("code") not in (
+            *_PAIRING_CODES, FILAMENT_CHANGER_CODE, SLOT_ORDER_CODE, HOTEND_CODE,
+        ):
             verdict["reason"] = (
                 f"{verdict.get('reason', '')} This is the printer's own copy of "
                 f"{os.path.basename(str(file_name))}, read back from its storage: the file "

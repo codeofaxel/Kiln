@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO, ClassVar
@@ -103,6 +104,15 @@ _CFS_OBJECT_KEYWORDS: tuple[str, ...] = (
     "spool",
     "material",
 )
+#: The filament boxes in the ``box`` report of Creality's own firmware: each
+#: states a list per fact, one entry per slot, and these words for nothing.
+_BOX_UNITS: tuple[str, ...] = ("T1", "T2", "T3", "T4")
+_BOX_SLOT_LETTERS = "ABCD"
+_BOX_NOTHING: frozenset[str] = frozenset({"", "-1", "none", "unknown"})
+_BOX_FACTS: tuple[str, ...] = ("vender", "remain_len", "color_value", "material_type")
+#: The models that report is read for: Kiln slices a print in several colors
+#: with their maker's own change of filament.
+_BOX_MODELS: frozenset[str] = frozenset({"k2", "k2_plus", "k2_pro", "creality_hi"})
 _CFS_COMMAND_KEYWORDS: tuple[str, ...] = (
     "cfs",
     "filament",
@@ -682,6 +692,84 @@ def _normalize_cfs_slot(data: dict[str, Any], path: str) -> dict[str, Any]:
     }
 
 
+def _box_slot(name: Any) -> int | None:
+    """The number, from 0, of the slot a box report calls ``T1A`` to ``T4D``."""
+    said = str(name)
+    if len(said) != 3 or said[:2] not in _BOX_UNITS or said[2] not in _BOX_SLOT_LETTERS:
+        return None
+    return _BOX_UNITS.index(said[:2]) * len(_BOX_SLOT_LETTERS) + _BOX_SLOT_LETTERS.index(said[2])
+
+
+def _box_fact(values: Any, index: int) -> str:
+    """What a box report's list of one fact says of the slot at *index*."""
+    return str(values[index]).strip() if isinstance(values, list) and len(values) > index else ""
+
+
+def _box_slot_holds(said: dict[str, str]) -> bool:
+    """Whether a slot of a box report holds a spool.  Its tag reading says so.
+    A spool with no tag shows by its length; a slot that still names a
+    material keeps the length of a spool taken out, so it is empty."""
+    if said["vender"].lower() not in ("", "-1", "none"):
+        return True
+    try:
+        length = float(said["remain_len"])
+    except ValueError:
+        return False
+    return length > 0 and said["material_type"].lower() in _BOX_NOTHING
+
+
+def _box_slots(status: dict[str, Any]) -> list[dict[str, Any]]:
+    """The slots of every connected filament box in the ``box`` report of
+    Creality's own firmware, worded as :func:`_normalize_cfs_slot` words one:
+    numbered from 0, four to a box, an empty one with no material and no
+    color.  Which slot is feeding is not said there."""
+    from kiln.multi_material import cfs_slot_name
+
+    box = status.get("box")
+    if not isinstance(box, dict):
+        return []
+    groups = box.get("same_material")
+    names = {
+        str(group[0]): str(group[3])
+        for group in (groups if isinstance(groups, list) else ()) if isinstance(group, list) and len(group) > 3
+    }
+    slots: list[dict[str, Any]] = []
+    for unit_number, unit_name in enumerate(_BOX_UNITS):
+        unit = box.get(unit_name)
+        if not isinstance(unit, dict) or str(unit.get("state")).lower() in (*_BOX_NOTHING, "disconnect"):
+            continue
+        for index in range(len(_BOX_SLOT_LETTERS)):
+            said = {fact: _box_fact(unit.get(fact), index) for fact in _BOX_FACTS}
+            holds = _box_slot_holds(said)
+            color = re.fullmatch(r"0([0-9A-Fa-f]{6})", said["color_value"]) if holds else None
+            slots.append({
+                "slot": unit_number * len(_BOX_SLOT_LETTERS) + index,
+                "name": cfs_slot_name(unit_number * len(_BOX_SLOT_LETTERS) + index),
+                "material": names.get(said["material_type"], "unknown") if holds else None,
+                "color": f"#{color[1]}" if color else None,
+                "remaining": None,
+                "rfid": None,
+                "loaded": None,
+                "source_path": f"box.{unit_name}[{index}]",
+                "raw": said,
+            })
+    return slots
+
+
+def _box_tool_map(status: dict[str, Any]) -> list[int] | None:
+    """The slot each filament number of a print file is drawn from, by the
+    printer's own table in its ``box`` report; ``None`` when it states none."""
+    box = status.get("box")
+    table = box.get("map") if isinstance(box, dict) else None
+    if not isinstance(table, dict) or not table:
+        return None
+    drawn = list(range(len(_BOX_UNITS) * len(_BOX_SLOT_LETTERS)))
+    for tool, slot in ((_box_slot(tool), _box_slot(slot)) for tool, slot in table.items()):
+        if tool is not None and slot is not None:
+            drawn[tool] = slot
+    return drawn
+
+
 def _extract_cfs_slots(status: dict[str, Any]) -> list[dict[str, Any]]:
     slots: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -1149,7 +1237,8 @@ class CrealityAdapter(PrinterAdapter):
         except PrinterError as exc:
             warnings.append(f"G-code help query failed: {exc}")
 
-        slots = _extract_cfs_slots(status)
+        own_box = _box_slots(status) if self._box_is_read() else []
+        slots = own_box or _extract_cfs_slots(status)
         # Only slots the printer reports show a CFS: the objects and commands
         # that match these words are on printers with no CFS as well.
         detected = bool(slots)
@@ -1171,6 +1260,7 @@ class CrealityAdapter(PrinterAdapter):
             "candidate_commands": candidate_commands,
             "slots": slots,
             "slot_count": len(slots) if slots else None,
+            "tool_map": _box_tool_map(status) if own_box else None,
             "raw_status": status,
             "warnings": warnings,
             "next_steps": [
@@ -1179,6 +1269,14 @@ class CrealityAdapter(PrinterAdapter):
                 "Capture /printer/objects/list, /printer/objects/query, and gcode/help output from real hardware before enabling active slot commands.",
             ],
         }
+
+    def _box_is_read(self) -> bool:
+        """Whether this printer is one whose own box report is read
+        (:data:`_BOX_MODELS`), however its owner spells the model."""
+        from kiln.printer_profile_ids import resolve_declared_model
+
+        named = (self._model, self.declared_printer_model())
+        return any(resolve_declared_model(model)[0] in _BOX_MODELS for model in named if model)
 
     def _cfs_object_names_cached(self) -> list[str]:
         """CFS-shaped Moonraker object names, discovered once per adapter."""

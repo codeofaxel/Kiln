@@ -1,0 +1,271 @@
+"""The filament box of a Creality K2 is seen, and each color is held to the
+slot the printer takes it from.
+
+The printer's own firmware reports the box as a list per fact for each box,
+and keeps a table of which slot each filament of a file is drawn from.  Kiln
+reads both and sets neither: a file whose colors sit in other slots is held
+at the start, at every door, and the person is told which spool goes where.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from unittest.mock import patch
+
+import pytest
+
+from kiln import print_consent, print_signoff, server
+from kiln.ams_routing import Filament
+from kiln.multi_material import from_creality_cfs, from_happy_hare, multi_material_status
+from kiln.plugins.slicer_tools import _one_feed_reader
+from kiln.printers import print_gate
+from kiln.printers.creality import CrealityAdapter
+from kiln.slot_order import SLOT_ORDER_CODE, drawn_from, held
+
+from .test_swap_stops_start_with_a_person import _isolated, _Printer, _registered, db  # noqa: F401
+
+ORANGE, BLACK, WHITE = "FF5500", "111111", "FFFFFF"
+_TAGGED = "AB1240276A21010010FF55000165000001000000"
+
+
+def _unit(vender=(_TAGGED,) * 4, length=("35", "57", "52", "52"), color=None, material=("101001",) * 4) -> dict:
+    colors = [f"0{c}" for c in (ORANGE, BLACK, WHITE, "0000FF")] if color is None else list(color)
+    return {
+        "state": "connect", "filament": "None", "temperature": "27", "version": "1.1.3",
+        "vender": list(vender), "remain_len": list(length), "color_value": colors, "material_type": list(material),
+    }
+
+
+#: What a box address with nothing on it says.
+_NO_UNIT = {
+    "state": "None", "filament": "None", "vender": "-1", "remain_len": "-1", "color_value": "-1", "material_type": "-1",
+}
+
+
+def _box(t1=None, t2=None, *, table=None, state="connect", names=(("101001", "PLA"),)) -> dict:
+    slots = [f"T{unit}{letter}" for unit in range(1, 5) for letter in "ABCD"]
+    return {
+        "state": state, "filament": 1, "auto_refill": 1, "enable": 1,
+        "map": {**{slot: slot for slot in slots}, **(table or {})},
+        "same_material": [[code, "0FF5500", ["T1A"], name] for code, name in names],
+        "T1": t1 or _unit(), "T2": t2 or _NO_UNIT, "T3": _NO_UNIT, "T4": _NO_UNIT,
+    }
+
+
+def _k2(box: dict | None, model: str | None = "k2_plus") -> CrealityAdapter:
+    """A printer whose own firmware reports *box*."""
+    def answer(path, params=None, **_):
+        if path == "/printer/objects/list":
+            return {"result": {"objects": ["toolhead", "print_stats", *(["box"] if box is not None else [])]}}
+        if path == "/printer/objects/query":
+            return {"result": {"status": {"box": copy.deepcopy(box)} if "box" in (params or {}) else {}}}
+        return {"result": {}}
+
+    with patch.object(CrealityAdapter, "_resolve_moonraker_url", lambda self: "http://127.0.0.1:9"):
+        printer = CrealityAdapter("127.0.0.1", model=model)
+    printer._backend._get_json = answer
+    return printer
+
+
+def _loaded(printer) -> list[tuple[str | None, str, str | None]]:
+    return [(t.name, t.material, t.hex6) for t in multi_material_status(printer).slots]
+
+
+class TestTheBoxIsSeen:
+    def test_the_spools_it_holds(self):
+        printer = _k2(_box())
+        status = multi_material_status(printer)
+        assert status.kind == "cfs" and status.num_slots == 4 and status.tool_map[:4] == (0, 1, 2, 3)
+        assert _loaded(printer) == [
+            ("1A", "PLA", ORANGE), ("1B", "PLA", BLACK), ("1C", "PLA", WHITE), ("1D", "PLA", "0000FF"),
+        ]
+        assert _one_feed_reader(printer, None)() is False
+
+    def test_a_spool_taken_out_leaves_an_empty_slot(self):
+        """The printer keeps the color, the material and the length of the
+        spool last seen there; only its tag reading goes."""
+        unit = _unit(vender=(_TAGGED, "none", _TAGGED, "-1"))
+        assert [name for name, _m, _c in _loaded(_k2(_box(unit)))] == ["1A", "1C"]
+
+    def test_a_spool_with_no_tag(self):
+        """Seen by the reading itself, or by its length alone."""
+        unit = _unit(
+            vender=("unknown", "none", "none", "none"), length=("-1", "42", "-1", "0"),
+            material=("unknown", "-1", "101001", "101001"),
+        )
+        assert _loaded(_k2(_box(unit))) == [("1A", "UNKNOWN", ORANGE), ("1B", "UNKNOWN", BLACK)]
+
+    def test_a_second_box(self):
+        names = [name for name, _m, _c in _loaded(_k2(_box(t2=_unit())))]
+        assert names == ["1A", "1B", "1C", "1D", "2A", "2B", "2C", "2D"]
+
+    @pytest.mark.parametrize("box", [
+        _box(dict(_NO_UNIT), state="disconnect"), _box(dict(_NO_UNIT), state="None"), None, {"T1": 7, "map": 3},
+    ], ids=["no box on it", "just switched on", "no report", "nonsense"])
+    def test_a_printer_with_none_holds_one_spool(self, box):
+        printer = _k2(box)
+        assert multi_material_status(printer).kind == "none" and _one_feed_reader(printer, None)() is True
+
+    @pytest.mark.parametrize("model", ["K2 Plus Combo", "Creality K2 Pro", "k2", "Creality Hi Combo"])
+    def test_however_its_owner_spells_the_model(self, model):
+        assert multi_material_status(_k2(_box(), model)).kind == "cfs"
+
+    def test_a_model_said_later(self):
+        printer = _k2(_box(), None)
+        assert multi_material_status(printer).kind == "none"
+        printer.declare_printer_model("K2 Plus")
+        assert multi_material_status(printer).kind == "cfs"
+
+    def test_a_model_with_no_color_change_of_its_makers_reads_as_before(self):
+        assert multi_material_status(_k2(_box(), "k1_max")).kind == "none"
+
+
+def _wants(*colors: str) -> list[Filament]:
+    return [Filament(hex6=color, material="PLA") for color in colors]
+
+
+class TestEachColorIsInTheSlotItComesFrom:
+    def _held(self, wanted, box=None, at=None):
+        return held("two.gcode", drawn_from(wanted, multi_material_status(_k2(box or _box())), at))
+
+    def test_in_order_it_prints(self):
+        assert self._held(_wants(ORANGE, BLACK)) is None
+
+    def test_the_other_way_round_it_is_held(self):
+        verdict = self._held(_wants(BLACK, ORANGE))
+        assert verdict["code"] == SLOT_ORDER_CODE
+        assert verdict["reason"].startswith(
+            "This printer takes the filaments of two.gcode from these slots: black PLA from slot 1A, which holds "
+            "orange PLA and orange PLA from slot 1B, which holds black PLA. It would print in the wrong colors, so "
+            "Kiln did not start it. Put black PLA in slot 1A and orange PLA in slot 1B, then start it again."
+        )
+
+    def test_the_printers_own_table_decides(self):
+        """A table the printer kept from an earlier print is the one used."""
+        swapped = _box(table={"T1A": "T1B", "T1B": "T1A"})
+        assert self._held(_wants(BLACK, ORANGE), swapped) is None
+        assert self._held(_wants(ORANGE, BLACK), swapped)["code"] == SLOT_ORDER_CODE
+
+    def test_a_filament_the_print_never_lays_down_is_not_counted(self):
+        assert self._held(_wants(ORANGE, WHITE), at=(0, 2)) is None
+
+    def test_an_empty_slot_is_said(self):
+        verdict = self._held(_wants(ORANGE, BLACK), _box(_unit(vender=(_TAGGED, "none", _TAGGED, _TAGGED))))
+        assert "black PLA from slot 1B, which holds nothing." in verdict["reason"]
+
+    def test_a_spool_the_printer_names_nothing_of_is_not_judged(self):
+        unit = _unit(vender=(_TAGGED, "unknown", _TAGGED, _TAGGED), color=(f"0{ORANGE}", "unknown", "-1", "-1"),
+                     material=("101001", "unknown", "101001", "101001"))
+        assert self._held(_wants(ORANGE, BLACK), _box(unit)) is None
+
+    def test_one_filament_is_not_held(self):
+        assert self._held(_wants(BLACK)) is None
+
+    def test_a_changer_that_can_match_colors_itself_is_not_held_to_its_table(self):
+        gates = from_happy_hare({
+            "num_gates": 2, "gate_status": [1, 1], "gate_material": ["PLA", "PLA"], "gate_color": [ORANGE, BLACK],
+            "ttg_map": [0, 1],
+        })
+        assert drawn_from(_wants(BLACK, ORANGE), gates) == []
+
+
+def _file(tmp_path, first: str, second: str) -> str:
+    path = tmp_path / "two.gcode"
+    path.write_text(
+        f"; filament_colour = #{first};#{second}\n; filament_type = PLA;PLA\n"
+        "G28\nM83\nT0\n;LAYER_CHANGE\n;Z:0.2\nG1 Z0.2\nG1 X10 Y10 E5\nT1\nG1 X20 Y20 E5\n"
+        "; filament used [mm] = 5.0, 5.0\n; filament used [g] = 1.0, 1.0\n",
+        encoding="utf-8",
+    )
+    return str(path)
+
+
+class TestEveryStart:
+    """The start step holds it for a door that never asked, and the doors
+    that ask first say it before the person is asked."""
+
+    @pytest.fixture
+    def printer(self, monkeypatch):
+        cfs = _k2(_box()).get_cfs_status()
+        monkeypatch.setattr(_Printer, "get_multi_material_status", lambda self: from_creality_cfs(cfs), raising=False)
+        printer = _registered("k2_plus", "SERIAL-K")
+        printer.declare_printer_model("k2_plus")
+        return printer
+
+    def _start(self, printer, path):
+        print_signoff.grant("start_print", "two.gcode", "k2_plus", source=print_consent.SOURCE_ELICITED)
+        return printer.start_print("two.gcode", local_file_path=path)
+
+    def test_the_start_step(self, printer, tmp_path):
+        held_back = self._start(printer, _file(tmp_path, BLACK, ORANGE))
+        assert held_back.refused_before_send is True and held_back.code == SLOT_ORDER_CODE and printer.sent == []
+        assert self._start(printer, _file(tmp_path, ORANGE, BLACK)).success and printer.sent == ["two.gcode"]
+
+    def test_the_person_can_start_it_as_it_is_once(self, printer, tmp_path):
+        crossed = _file(tmp_path, BLACK, ORANGE)
+        print_gate.answer_one_color("true")
+        assert self._start(printer, crossed).success
+        assert self._start(printer, crossed).code == SLOT_ORDER_CODE
+
+    def test_the_doors_say_it_before_they_ask(self, printer, tmp_path):
+        crossed = server._resolve_use_ams("auto", None, printer, file_path=_file(tmp_path, BLACK, ORANGE))
+        assert crossed["blocked"] is True and crossed["code"] == SLOT_ORDER_CODE
+        right = server._resolve_use_ams("auto", None, printer, file_path=_file(tmp_path, ORANGE, BLACK))
+        assert not right.get("blocked")
+        assert right["warnings"] == [
+            "This printer takes orange PLA from slot 1A and black PLA from slot 1B, and each slot holds its filament."
+        ]
+
+    def test_the_question_names_the_slots(self, printer, tmp_path, monkeypatch):
+        monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: printer)
+        facts = server._slice_facts("start_print", _file(tmp_path, ORANGE, BLACK), "k2_plus", {})
+        assert [where for _c, _m, where in facts.filaments] == ["slot 1A", "slot 1B"]
+
+
+class TestPartsInDifferentColors:
+    """The door that puts parts on one plate, each in its own filament."""
+
+    @pytest.fixture
+    def ask(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
+        model = tmp_path / "cube.stl"
+        model.write_text(
+            "solid cube\n facet normal 0 0 1\n  outer loop\n   vertex 0 0 0\n   vertex 10 0 0\n   vertex 0 10 0\n"
+            "  endloop\n endfacet\nendsolid cube\n", encoding="utf-8",
+        )
+        sliced: list[dict] = []
+        monkeypatch.setattr(server, "_check_auth", lambda *a, **k: None)
+        monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: _k2(_box()))
+        monkeypatch.setattr(server, "run_reslice_and_print", lambda **kw: sliced.append(kw) or {"success": True})
+
+        def print_parts(*colors):
+            parts = [
+                {"file_path": str(model), "material_id": material, **({"color": f"#{color}"} if color else {})}
+                for material, color in zip(("pla", "pla_plus"), colors, strict=True)
+            ]
+            return server.multi_material_print(objects_json=json.dumps(parts), printer_id="k2_plus"), sliced
+
+        print_parts.model = str(model)
+        return print_parts
+
+    def test_in_the_order_of_the_slots_they_print(self, ask):
+        result, sliced = ask(ORANGE, BLACK)
+        assert result["success"] is True and [call["use_ams"] for call in sliced] == [None]
+
+    def test_the_other_way_round_nothing_is_sliced(self, ask):
+        result, sliced = ask(BLACK, ORANGE)
+        assert result["error"]["code"] == SLOT_ORDER_CODE and sliced == []
+
+    def test_a_color_nobody_gave_is_not_held_against_the_spools(self, ask):
+        result, sliced = ask(None, None)
+        assert result["success"] is True and [call["use_ams"] for call in sliced] == [True]
+
+    def test_copies_with_slots_of_their_own_choosing_are_told_how(self, ask, monkeypatch):
+        monkeypatch.setattr(server, "ams_status", lambda: {"success": False})
+        result = server.multi_color_copies(
+            model_path=ask.model, copies=2, ams_slots=[2, 0], colors=["#ffffff", "#ff5500"], printer_id="k2_plus",
+        )
+        said = result["error"]["message"]
+        assert result["error"]["code"] == "MULTI_MATERIAL_NOT_DRIVEN"
+        assert "takes the first color of a print from its first slot" in said and "`slice_and_print`" in said

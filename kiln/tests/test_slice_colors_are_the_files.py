@@ -374,7 +374,10 @@ def test_every_note_kept_on_a_slices_record_is_read_back() -> None:
     import kiln
     from kiln import print_lineage
 
-    own_readers = {print_lineage.SPEED_BY_HEIGHT_KEY: print_lineage.speed_by_height_of}
+    own_readers = {
+        print_lineage.SPEED_BY_HEIGHT_KEY: print_lineage.speed_by_height_of,
+        "untried_changes": print_lineage.untried_changes,
+    }
     read_back = inspect.getsource(print_lineage._answer)
     kept: set[str] = set()
     for source in _Path(kiln.__file__).parent.rglob("*.py"):

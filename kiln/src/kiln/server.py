@@ -3167,7 +3167,13 @@ def _spools_for_the_start(
         return unknown
     adapter = _resolve_adapter(printer_name)
     if not hasattr(adapter, "get_ams_status"):
-        return unknown
+        if len(wanted) < 2:
+            return unknown
+        from kiln.multi_material import multi_material_status
+        from kiln.slot_order import drawn_from
+
+        drawn = drawn_from(wanted, multi_material_status(adapter), plate.at if plate is not None else None)
+        return Feed([d.tray for d in drawn]) if drawn else unknown
     trays = loaded_trays(adapter.get_ams_status())
     material = (arguments or {}).get("material")
     material = material if isinstance(material, str) and material.strip() else None
@@ -11032,12 +11038,15 @@ def _undriven_multi_material_decision(
 ) -> dict[str, Any]:
     """The routing decision for a printer whose filament changes Kiln does not drive.
 
-    Three printers land here and each gets a different sentence:
+    Four printers land here and each gets a different sentence:
 
     * **no unit** (``kind="none"``) — a single-feed printer.  The shape
       the callers have always had: ``use_ams=False``, no warnings.
     * **could not ask** (``kind="unknown"``) — the probe failed.  Said as
       such; never mistaken for "no unit".
+    * **a unit whose own table of slots a start goes by** (a Creality CFS)
+      — each color is held to the slot it comes from
+      (:mod:`kiln.slot_order`): said when it is there, ``blocked`` when not.
     * **a unit Kiln reads but does not drive** (Happy Hare, AFC) — the
       gate map judges the file's colors through the SAME matcher the
       AMS gate uses, so a file whose colors the loaded gates cannot
@@ -11064,9 +11073,23 @@ def _undriven_multi_material_decision(
 
     from kiln.ams_routing import plan_ams_mapping
     from kiln.print_plate import filaments_that_print
+    from kiln.slot_order import drawn_from, held, said
 
+    at: tuple[int, ...] | None = None
     if wanted is None and file_path:
-        wanted = filaments_that_print(file_path, plate_number).filaments
+        plate = filaments_that_print(file_path, plate_number)
+        wanted, at = plate.filaments, plate.at
+    drawn = drawn_from(list(wanted), mm, at) if len(wanted or []) >= 2 else []
+    if drawn:
+        out["plan"] = plan_ams_mapping(list(wanted), list(mm.slots)).to_dict()
+        in_other_slots = held(os.path.basename(str(file_path or "")) or "this print", drawn)
+        if in_other_slots is not None:
+            out.update(blocked=True, code=in_other_slots["code"], slots=in_other_slots["slots"])
+            warnings_out.append(in_other_slots["reason"])
+        else:
+            out["in_order"] = True
+            warnings_out.append(f"This printer takes {said(drawn)}, and each slot holds its filament.")
+        return out
     colored = [f for f in (wanted or []) if getattr(f, "hex6", None)]
     if colored and mm.slots:
         plan = plan_ams_mapping(list(wanted), list(mm.slots))
@@ -11140,14 +11163,19 @@ def _refuse_undriven_multi_material(
     composed_path: str,
     *,
     needs: int,
+    names_slots: bool = False,
 ) -> dict[str, Any] | None:
     """Refuse a per-object filament print at a printer Kiln does not drive.
 
     ``multi_material_print`` and ``multi_color_copies`` compose a 3MF with
     one extruder per object and then rely on the print gate routing each
-    extruder to a slot.  Only a Bambu AMS has that path.  At any other
-    printer the objects come out in ONE filament — and a warning attached
-    to a print that has already started is too late to say so.
+    extruder to a slot.  Only a Bambu AMS has that path, and a printer that
+    takes each filament from the slot its own table names
+    (:func:`kiln.slot_order.goes_by_its_table`) needs none of it: such a
+    print goes on, unless the door sends slots of its own choosing
+    (*names_slots*).  At any other printer the objects come out in ONE
+    filament — and a warning attached to a print that has already started
+    is too late to say so.
 
     Returns ``None`` when the target is driven by Kiln (proceed), or when
     no printer can be resolved at all (the print step fails on its own
@@ -11173,11 +11201,20 @@ def _refuse_undriven_multi_material(
     except Exception as exc:
         logger.debug("%s: no printer to judge multi-material against (%s)", tool, exc)
         return None
+    from kiln.slot_order import goes_by_its_table
+
     mm = multi_material_status(adapter)
-    if mm.driven_by_kiln:
+    own_table = goes_by_its_table(mm)
+    if mm.driven_by_kiln or own_table and not names_slots:
         return None
     where = printer_name or _resolve_effective_printer_name(None)
-    if mm.detected:
+    if own_table:
+        why = (
+            f"Kiln can't choose slots on the {mm.label}: this printer takes the first color of a print from its "
+            "first slot, the second from its second, and so on."
+        )
+        hint = f"Print {composed_path} with `slice_and_print`, with the spools loaded in that order."
+    elif mm.detected:
         why = (
             f"{mm.describe()} Kiln cannot route the {needs} filaments this print "
             f"needs to its slots, so the objects would print in one filament."
@@ -27774,8 +27811,10 @@ def multi_material_print(
 ) -> dict:
     """Print multiple objects in different materials/colors on one build plate.
 
-    **Only a printer Kiln drives can make this print** — today a Bambu with
-    an AMS.  At any other printer (a Klipper MMU Kiln can read but not
+    **Only a printer whose filament changes Kiln can count on makes this
+    print** — today a Bambu with an AMS, or a Creality K2 whose filament box
+    Kiln reads, which takes the first filament from its first slot, the
+    second from its second.  At any other printer (a Klipper MMU Kiln can read but not
     route, or a single-feed machine) a multi-filament plate is REFUSED
     before slicing with code ``MULTI_MATERIAL_NOT_DRIVEN``: the objects
     would all come out in one filament.  The refusal carries what Kiln saw
@@ -28222,6 +28261,10 @@ def multi_material_print(
         # gate from the materials and colors named here.
         ams_mapping_list: list[int] | None = None
         ams_info: list[dict[str, Any]] = []
+        # Each spool sits in the slot this printer takes it from, by its
+        # plastic: a color nobody gave is only the preview's, so the start
+        # does not hold the spools to it.
+        held_to_material = False
 
         if auto_ams:
             from kiln.ams_routing import Filament as _Filament
@@ -28252,6 +28295,7 @@ def multi_material_print(
             if refusal is not None:
                 refusal["multi_material_3mf"] = output_3mf
                 return refusal
+            held_to_material = spools.get("in_order") is True and any(key not in given for key in keys)
             matches = (spools.get("plan") or {}).get("matches") or []
             if spools.get("use_ams") and spools.get("ams_mapping") and len(matches) == len(sorted_filaments):
                 ams_mapping_list = list(spools["ams_mapping"])
@@ -28291,7 +28335,7 @@ def multi_material_print(
                 printer_id=printer_id,
                 overrides=_json.dumps(merged_overrides) if merged_overrides else None,
                 slicer_path=slicer_path,
-                use_ams=True if ams_mapping_list else None,
+                use_ams=True if ams_mapping_list or held_to_material else None,
                 ams_mapping=_json.dumps(ams_mapping_list) if ams_mapping_list else None,
                 filament_map=filament_map or None,
                 soft_nozzle_confirmed=soft_nozzle_confirmed is True,
@@ -28735,7 +28779,7 @@ def multi_color_copies(
         # not drive it was forwarded anyway and dropped by the adapter, so
         # every copy printed in one color with a soft "unchecked" warning.
         if refusal := _refuse_undriven_multi_material(
-            "multi_color_copies", None, output_3mf, needs=n_copies,
+            "multi_color_copies", None, output_3mf, needs=n_copies, names_slots=True,
         ):
             return refusal
         # The person previewed model_path; the plate is copies of it.
