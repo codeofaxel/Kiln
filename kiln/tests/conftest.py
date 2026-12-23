@@ -823,6 +823,37 @@ def _printer_addresses_do_not_answer(monkeypatch):
     monkeypatch.setattr(requests, "head", head)
 
 
+#: The settings ``kiln.server`` read before any test ran, by name.
+_SERVER_SETTINGS: dict[str, object] = {}
+
+
+def pytest_runtest_setup(item):
+    """Note the server's settings once, before the first test can change them."""
+    srv = sys.modules.get("kiln.server")
+    if srv is None or _SERVER_SETTINGS:
+        return
+    for name in srv._reload_env_config.__code__.co_names:
+        if name.startswith("_") and name.isupper():
+            _SERVER_SETTINGS[name] = getattr(srv, name)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    """No test may inherit the printer an earlier test saved.
+
+    ``kiln.server._reload_env_config`` writes what it reads into the module,
+    where nothing puts it back: a test that saves a printer and reloads leaves
+    that printer's address behind, and a later test that names no printer is
+    answered by it instead of by its own.  Put back after every fixture of the
+    test is undone, so a patched setting is restored first.
+    """
+    yield
+    srv = sys.modules.get("kiln.server")
+    if srv is not None:
+        for name, value in _SERVER_SETTINGS.items():
+            setattr(srv, name, value)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_printer_registry():
     """No test may inherit printers registered by an earlier test.

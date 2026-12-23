@@ -12,6 +12,7 @@ command's result is never touched.
 from __future__ import annotations
 
 import json
+import threading
 import time
 
 import pytest
@@ -268,7 +269,18 @@ def watching(home, monkeypatch):
     monkeypatch.setattr(head_moves, "HZ", 200.0)
     head_moves._PAUSED.clear()
     head_moves._RUNNING.clear()
+    before = set(threading.enumerate())
     yield
+    # A log still asking this printer where its head is would ask on into
+    # the next test, and have Kiln working with a printer that test never
+    # had.  Stop each, and wait for what follows it.
+    started = [t for t in threading.enumerate() if t not in before]
+    for thread in started:
+        if isinstance(thread, bench.PositionLog):
+            thread.stop()
+    for thread in started:
+        if thread.name.startswith(("bench-", "kiln-head-moves", "kiln-first-print-offer")):
+            thread.join(timeout=10.0)
     head_moves._PAUSED.clear()
     head_moves._RUNNING.clear()
 

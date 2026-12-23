@@ -478,15 +478,17 @@ class TestDesignIdCannotEscapeTheRoot:
         """The sharp end: this call is the one that os.makedirs()."""
         import os
 
-        root = tmp_path / "designs"
-        root.mkdir()
+        # In a folder of its own: Kiln keeps its database beside it.
+        beside = tmp_path / "library"
+        root = beside / "designs"
+        root.mkdir(parents=True)
         monkeypatch.setattr("kiln.plugins.version_tools._DESIGNS_ROOT", str(root))
-        before = set(os.listdir(tmp_path))
         with pytest.raises(ValueError):
             _ensure_design_dir(hostile)
-        assert set(os.listdir(tmp_path)) == before, (
+        assert os.listdir(beside) == ["designs"], (
             "a refused design_id still created something next to the root"
         )
+        assert not (tmp_path / "pwned").exists(), "a refused design_id climbed out of the root"
         assert not list(root.iterdir()), "a refused design_id created a directory"
 
     def test_ordinary_ids_are_untouched(self, monkeypatch, tmp_path):

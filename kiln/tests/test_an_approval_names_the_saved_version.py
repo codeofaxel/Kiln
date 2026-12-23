@@ -35,7 +35,7 @@ LABEL = "a part Kiln made today"
 def home(tmp_path, monkeypatch):
     """This computer's records, empty, on a plain install, signed out."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    (tmp_path / "home" / ".kiln").mkdir(parents=True)
+    (tmp_path / "home" / ".kiln").mkdir(parents=True, exist_ok=True)
     monkeypatch.delenv("KILN_DESIGNS_DIR", raising=False)
     monkeypatch.delenv("KILN_HOSTED_MULTITENANT", raising=False)
     monkeypatch.delenv("KILN_SKIP_PREVIEW_GATE", raising=False)
