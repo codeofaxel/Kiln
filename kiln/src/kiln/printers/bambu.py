@@ -81,6 +81,7 @@ from kiln.printers.base import (
     FILAMENT_LOADING,
     FILAMENT_UNLOADING,
     NOT_A_PICTURE,
+    SLOTS_NOTICE,
     STALE_STATE_WARN_AGE,
     CameraHandshake,
     CameraStreamError,
@@ -3769,7 +3770,7 @@ class BambuAdapter(PrinterAdapter):
             faults = [f for f in faults or () if f.get("code") not in told] or None
         asked = self._slots_asked
         if asked is not None and asked.said:
-            notices = [*(notices or ()), {"kind": "filament_slots", "text": f"{asked.said} {SLOTS_LEFT}"}]
+            notices = [*(notices or ()), {"kind": SLOTS_NOTICE, "text": f"{asked.said} {SLOTS_LEFT}"}]
         cancel_code: int | None = None
         unread = names_a_cancel(print_error_int) and health_unread(status.get("hms"))
         # A list Kiln cannot read holds a start, and never stops a print that is running.

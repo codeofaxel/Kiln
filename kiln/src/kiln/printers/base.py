@@ -677,16 +677,14 @@ def describe_fault_remedy(fix: str | None = None, *, doing: Any = None, reading:
 
 
 def describe_notices(notices: Any) -> str:
-    """The printer's notices on one line, each with its code, where it has
-    one, and what Kiln reads in it, or ``""`` when it has none."""
+    """The printer's notices on one line, each with its code and what Kiln
+    reads in it, or ``""`` when it has none."""
     entries = [n for n in notices if isinstance(n, dict)] if isinstance(notices, list) else []
-    lines: list[str] = []
-    for n in entries:
-        if not n.get("code") and isinstance(n.get("text"), str):
-            lines.append(n["text"])
-        else:
-            lines.extend(describe_screen_faults([{**n, "screen_text": n.get("text")}]))
-    return "; ".join(lines)
+    return "; ".join(describe_screen_faults([{**n, "screen_text": n.get("text")} for n in entries]))
+
+
+#: The kind of Kiln's own notice about the slots a print takes, which has words and no code.
+SLOTS_NOTICE = "filament_slots"
 
 
 def describe_screen_faults(faults: Any) -> list[str]:
@@ -698,9 +696,11 @@ def describe_screen_faults(faults: Any) -> list[str]:
         if not isinstance(entry, dict):
             continue
         code = entry.get("code")
-        if not isinstance(code, str) or not code:
-            continue
         text = entry.get("screen_text")
+        if not isinstance(code, str) or not code:
+            if entry.get("kind") == SLOTS_NOTICE and isinstance(text, str) and text:
+                lines.append(text)
+            continue
         if isinstance(text, str) and text:
             lines.append(f"{code}: {text}")
         elif entry.get("kind") == "hms":
