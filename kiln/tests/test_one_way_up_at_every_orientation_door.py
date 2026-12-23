@@ -9,7 +9,6 @@ a plain install.
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -19,11 +18,13 @@ from tests import _real_exports as rx
 
 trimesh = pytest.importorskip("trimesh")
 
-#: What the old name has always answered with.
+#: What the old name has always answered with, and says in the same words.
 OLD_REPLY = {
-    "path", "rotation_x_deg", "rotation_y_deg", "overhang_percentage", "max_overhang_angle",
-    "printability_verdict", "printability_verdict_text", "printability_material", "dimensions_mm",
+    "overhang_percentage", "max_overhang_angle", "printability_verdict", "printability_verdict_text",
+    "printability_material", "dimensions_mm",
 }
+#: What it spells its own way; the tool says these in ``output_path`` and ``result``.
+OLD_SPELLINGS = {"path", "rotation_x_deg", "rotation_y_deg"}
 
 
 def _tee(path: Path) -> str:
@@ -50,16 +51,22 @@ def _block(path: Path) -> str:
     return str(path)
 
 
+def _pill(path: Path) -> str:
+    """A rod with round ends: some of it overhangs whichever way up it stands."""
+    trimesh.creation.capsule(20, 6, count=[12, 12]).export(str(path))
+    return str(path)
+
+
 def _call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """The registered tool's reply, the first in its session."""
-    from kiln import server, served_public
+    from kiln import served_public, server
 
     served_public._reset_for_tests()
     with rx.without_kiln_pro():
         return rx.call(server.mcp, name, args)
 
 
-@pytest.mark.parametrize("make", [_tee, _ell, _block], ids=["tee", "ell", "block"])
+@pytest.mark.parametrize("make", [_tee, _ell, _block, _pill], ids=["tee", "ell", "block", "pill"])
 def test_the_old_name_turns_a_part_as_the_tool_does(tmp_path: Path, make: Any) -> None:
     part = make(tmp_path / "part.stl")
     turned = _call("auto_orient_model", {"file_path": part, "apply": True, "output_path": str(tmp_path / "new.stl")})
@@ -68,14 +75,16 @@ def test_the_old_name_turns_a_part_as_the_tool_does(tmp_path: Path, make: Any) -
 
     old = _call("optimize_print_orientation", {"file_path": part, "output_path": str(tmp_path / "old.stl")})
     assert old.get("success") is True, old
-    assert set(old) >= OLD_REPLY, sorted(OLD_REPLY - set(old))
+    assert set(old) >= OLD_REPLY | OLD_SPELLINGS, sorted((OLD_REPLY | OLD_SPELLINGS) - set(old))
     assert old["path"] == str(tmp_path / "old.stl")
+    if make is _pill:
+        assert turned["max_overhang_angle"] > 45, turned
 
     assert (old["rotation_x_deg"], old["rotation_y_deg"]) == (best["rotation_x"], best["rotation_y"])
     assert best["rotation_z"] == 0
     assert Path(old["path"]).read_bytes() == Path(turned["output_path"]).read_bytes()
-    for same in ("printability_verdict", "printability_verdict_text", "dimensions_mm", "no_plastic_named"):
-        assert old[same] == turned[same]
+    for same in (*sorted(OLD_REPLY), "no_plastic_named"):
+        assert old[same] == turned[same], same
     # What each says about Kiln Pro's order is the same.
     assert old.get("upgrade_hint") == turned.get("upgrade_hint")
 
@@ -150,6 +159,7 @@ def test_a_check_that_could_not_be_made_is_said_and_the_turn_stands(tmp_path: Pa
     assert turned.get("success") is True and Path(turned["output_path"]).is_file(), turned
     assert turned["printability_verdict"] == "check"
     assert turned["printability_verdict_text"] == "Turned, and not checked: This model is too large to check here."
+    assert turned["dimensions_mm"]["height_mm"] == 35.0, "what was measured is still said"
 
 
 def test_a_ranking_alone_judges_and_writes_nothing(tmp_path: Path) -> None:

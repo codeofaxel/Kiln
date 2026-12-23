@@ -21,19 +21,28 @@ from kiln.tool_annotations import destructive, read_only
 _logger = logging.getLogger(__name__)
 
 
-def _as_turned(checked: dict[str, Any], material: str) -> dict[str, Any]:
-    """What *checked*, ``analyze_printability``'s reply on a part Kiln has just
-    turned, says about it the way up it now stands.  When that check did not
+def _as_turned(turned: Any, checked: dict[str, Any], material: str) -> dict[str, Any]:
+    """A part Kiln has just turned, the way up it now stands: its size and
+    overhangs, as *turned* measured the file, and how it prints, as *checked*,
+    ``analyze_printability``'s reply on it, says.  When that check did not
     finish, the reply says so, and the turned file stands."""
+    measured = {
+        "dimensions_mm": turned.dimensions_mm,
+        "overhang_percentage": turned.overhang_percentage,
+        "max_overhang_angle": turned.max_overhang_angle_deg,
+    }
     if not checked.get("success"):
         why = str((checked.get("error") or {}).get("message") or "the check did not finish.")
-        return {"printability_verdict": "check", "printability_verdict_text": f"Turned, and not checked: {why}"}
+        return {
+            **measured,
+            "printability_verdict": "check", "printability_verdict_text": f"Turned, and not checked: {why}",
+        }
     said = {key: checked[key] for key in ("bed_used", "no_plastic_named", "fastener_advice") if key in checked}
     return {
+        **measured,
         "printability_verdict": checked["verdict"],
         "printability_verdict_text": checked["message"],
         "printability_material": material,
-        "dimensions_mm": checked["report"]["dimensions_mm"],
         **said,
     }
 
@@ -290,9 +299,10 @@ class _PrintabilityToolsPlugin:
             percentage, so a later one can score higher than the best.
             ``message`` says what the best turn changes, or that the part
             already sits best.  With ``apply``, writes the turned mesh flat on
-            the plate, with its size and how it prints that way up
-            (``printability_verdict``, ``printability_verdict_text``:
-            ``analyze_printability``'s own).  ``show_on_stage`` shows it.
+            the plate, with its size, its steepest overhang and how it prints
+            that way up (``printability_verdict``,
+            ``printability_verdict_text``: ``analyze_printability``'s own).
+            ``show_on_stage`` shows it.
 
             Args:
                 file_path: An STL or OBJ mesh.
@@ -327,6 +337,7 @@ class _PrintabilityToolsPlugin:
                 ranking_fields,
                 worth_turning,
             )
+            from kiln.generation.validation import analyze_mesh
 
             try:
                 result = find_optimal_orientation(file_path, candidates=candidates)
@@ -366,6 +377,7 @@ class _PrintabilityToolsPlugin:
                     ))
                     resp["message"] += f"  Reoriented file: {oriented_path}"
                     resp.update(_as_turned(
+                        analyze_mesh(oriented_path),
                         analyze_printability(
                             oriented_path, nozzle_diameter, material=material, printer_id=printer_id,
                         ),
@@ -411,7 +423,6 @@ class _PrintabilityToolsPlugin:
 
             if err := _srv._check_auth("generate"):
                 return err
-            from kiln.generation.validation import analyze_mesh
             from kiln.tool_results import unwrap_tool_result
 
             in_place = file_path if file_path.lower().endswith(".stl") else None
@@ -421,13 +432,10 @@ class _PrintabilityToolsPlugin:
             reply = unwrap_tool_result(answered)
             if reply.get("oriented_file"):
                 best = reply["result"]["best"]
-                turned = analyze_mesh(reply["oriented_file"])
                 reply.update(
                     path=reply["oriented_file"],
                     rotation_x_deg=round(best["rotation_x"], 1),
                     rotation_y_deg=round(best["rotation_y"], 1),
-                    overhang_percentage=turned.overhang_percentage,
-                    max_overhang_angle=turned.max_overhang_angle_deg,
                 )
             return answered
 
