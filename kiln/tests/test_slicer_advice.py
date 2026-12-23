@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
@@ -253,15 +254,13 @@ def test_a_prusaslicer_project_says_what_it_holds(tmp_path):
         heights="object_id=1|0.0;0.2;5.0;0.2;6.0;0.1",
     )
     assert bridge.in_the_project(path) == (
-        "prusaslicer",
+        "PrusaSlicer-2.9.4",
         ["height_ranges", "layer_heights", "object_settings", "painted_seam", "painted_supports", "zones"], 2,
     )
 
 
-@pytest.mark.parametrize(("app", "slicer"), [
-    ("BambuStudio-02.09.01.70", "bambustudio"), ("BambuStudio-2.3.2", "orcaslicer"), ("Creality_Print V6.2.0", "crealityprint"),
-])
-def test_an_orca_family_project_says_what_it_holds_and_who_saved_it(tmp_path, app, slicer):
+@pytest.mark.parametrize("app", ["BambuStudio-02.09.01.70", "BambuStudio-2.3.2", "Creality_Print V6.2.0"])
+def test_an_orca_family_project_says_what_it_holds_and_who_saved_it(tmp_path, app):
     path = _project(
         tmp_path / "b.3mf", app, paint=' paint_supports="4"',
         bambu=(
@@ -272,7 +271,39 @@ def test_an_orca_family_project_says_what_it_holds_and_who_saved_it(tmp_path, ap
         bambu_settings='{"wall_loops": "2", "name": "project_settings", "extruder": "1"}',
         bambu_ranges="<objects/>",
     )
-    assert bridge.in_the_project(path) == (slicer, ["object_settings", "painted_supports", "support_marks"], 2)
+    assert bridge.in_the_project(path) == (app, ["object_settings", "painted_supports", "support_marks"], 2)
+
+
+@pytest.mark.parametrize(("app", "told"), [
+    ("PrusaSlicer-2.9.4+MacOS-arm64", "PrusaSlicer-2.9.4"), ("PrusaSlicer-2.9.4 for Jane, key 1234", "PrusaSlicer-2.9.4"),
+    ("Jane's own program 4", ""), ("OrcaSlicer", ""), ("Kiln", ""),
+])
+def test_only_a_slicers_own_name_and_version_are_told_of_who_saved_it(tmp_path, app, told):
+    assert bridge.in_the_project(_project(tmp_path / "a.3mf", app))[0] == told
+
+
+def test_a_file_made_to_be_slow_to_look_through_is_not(tmp_path):
+    """Half-open tags by the million, and a settings part that unpacks past
+    what Kiln reads: neither holds up a slice that is already made."""
+    path = tmp_path / "slow.3mf"
+    half_open = '<metadata name="Application" ' * 40_000 + "<item " * 400_000 + "<item" + " a" * 1_000_000
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("3D/3dmodel.model", half_open)
+    began = time.monotonic()
+    assert bridge.in_the_project(str(path)) == ("", [], 1)
+    assert time.monotonic() - began < 5
+
+    large = _project(tmp_path / "large.3mf", "PrusaSlicer-2.9.4", paint=' slic3rpe:custom_seam="8"')
+    assert bridge.in_the_project(large)[1] == ["painted_seam"]
+    with zipfile.ZipFile(large, "a", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Metadata/Slic3r_PE_layer_heights_profile.txt", "0" * (bridge._MOST_BESIDE + 1))
+    assert bridge.in_the_project(large) == ("", [], 1), "a project read in part would be judged on that part"
+
+
+def test_a_project_larger_than_kiln_looks_through_says_nothing(tmp_path, monkeypatch):
+    path = _project(tmp_path / "a.3mf", "PrusaSlicer-2.9.4", paint=' slic3rpe:custom_seam="8"')
+    monkeypatch.setattr(bridge, "_MOST_SHAPES", 100)
+    assert bridge.in_the_project(path) == ("", [], 1)
 
 
 def test_a_plain_file_holds_nothing_and_an_unreadable_one_is_not_guessed_at(tmp_path):
@@ -291,7 +322,7 @@ def test_a_project_each_program_really_saved_holds_nothing_nobody_put_there(name
     from pathlib import Path
 
     saved_by, holds, parts = bridge.in_the_project(str(Path(__file__).parent / "data" / name))
-    assert saved_by == name.split("/")[1].split("_saved")[0].replace("_", "") and holds == [] and parts == 1
+    assert saved_by.startswith(("PrusaSlicer-2.", "BambuStudio-")) and holds == [] and parts == 1
 
 
 # --- a real slice, with a server standing in ---

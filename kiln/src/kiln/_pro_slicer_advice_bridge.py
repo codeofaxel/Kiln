@@ -30,6 +30,8 @@ import zipfile
 from collections.abc import Mapping
 from typing import Any
 
+from kiln.gcode_metadata import read_member_text
+
 logger = logging.getLogger(__name__)
 
 WIRE_TOOL = "slicer_advice"
@@ -48,8 +50,15 @@ _THEIR_OWN = re.compile(
     r"(?:^|_)(?:printhost|host|port|apikey|key|password|user|notes?|ids?|name|filename|serial)(?:_|$)"
 )
 
-_APPLICATION = re.compile(rb"""<metadata\b[^>]*\bname\s*=\s*["']Application["'][^>]*>([^<]*)<""")
-_ITEM = re.compile(rb"<item\b[^>]*>")
+#: Where a project names the program that saved it, near the top of the file,
+#: and the part of that line the servers are told: a slicer's own name and
+#: version, and no other word somebody put there.
+_APPLICATION = re.compile(
+    rb"""<metadata\b[^<>]{0,1024}?\bname\s{0,8}=\s{0,8}["']Application["'][^<>]{0,1024}>([^<]{0,64})<"""
+)
+_APPLICATION_WITHIN = 64 * 1024
+_A_SLICER = re.compile(r"(?:PrusaSlicer|OrcaSlicer|BambuStudio|Creality_Print)[-_ V]{1,3}\d[\d.]{0,23}")
+_ITEM = re.compile(rb"<item\b[^<>]{0,4096}>")
 _NOT_PRINTED = re.compile(rb"""\bprintable\s*=\s*["']0["']""")
 #: What is painted on a project's faces, as either family writes it: the
 #: attribute's name, and one that says something.
@@ -57,36 +66,34 @@ _PAINTED = {
     "painted_supports": (b"custom_supports", b"paint_supports"),
     "painted_seam": (b"custom_seam", b"paint_seam"),
 }
-_SAYS_SOMETHING = rb"""\s*=\s*["'][^"']"""
+_SAYS_SOMETHING = rb"""\s{0,8}=\s{0,8}["'][^"']"""
 _PIECE = 1024 * 1024
 #: How much of the end of one piece is read again with the next, so a mark
 #: that falls across two pieces is still seen.
-_OVERLAP = 256
+_OVERLAP = 5 * 1024
+#: The most Kiln unpacks of a project's shapes to look for these marks, and of
+#: any other part of it.  A project past either says nothing.
+_MOST_SHAPES = 512 * _PIECE
+_MOST_BESIDE = 16 * _PIECE
 
 __all__ = ["WIRE_TOOL", "in_the_project", "note_slicer"]
 
 
-def _saved_by(application: str) -> str:
-    """The slicer that saved a project naming *application*, ``""`` for a
-    file no slicer saved or one Kiln cannot place."""
-    if application.startswith("PrusaSlicer"):
-        return "prusaslicer"
-    if application.startswith("OrcaSlicer") or re.fullmatch(r"BambuStudio-\d+\.\d+\.\d+", application):
-        return "orcaslicer"  # it writes the other's name with a version of its own
-    if re.fullmatch(r"BambuStudio-\d+\.\d+\.\d+\.\d+", application):
-        return "bambustudio"
-    if application.startswith("Creality"):
-        return "crealityprint"
-    return ""
+def _saved_by(head: bytes) -> str:
+    """The slicer a project's *head* names as the one that saved it, with its
+    version, as the project writes them; ``""`` when it names none."""
+    found = _APPLICATION.search(head)
+    named = _A_SLICER.match(found.group(1).decode("utf-8", "replace").strip()) if found else None
+    return named.group() if named else ""
 
 
 def _setting_names(zf: zipfile.ZipFile, names: Mapping[str, str]) -> frozenset[str]:
     """The print settings the project itself lists, by name."""
     if (own := names.get("metadata/project_settings.config")) is not None:
-        saved = json.loads(zf.read(own))
+        saved = json.loads(read_member_text(zf, own, _MOST_BESIDE))
         return frozenset(saved) if isinstance(saved, dict) else frozenset()
     if (own := names.get("metadata/slic3r_pe.config")) is not None:
-        lines = zf.read(own).decode("utf-8", "replace").splitlines()
+        lines = read_member_text(zf, own, _MOST_BESIDE).splitlines()
         return frozenset(line.lstrip("; ").split("=", 1)[0].strip() for line in lines if "=" in line)
     return frozenset()
 
@@ -123,10 +130,10 @@ def _by_height(zf: zipfile.ZipFile, names: Mapping[str, str]) -> set[str]:
     layers that vary."""
     held: set[str] = set()
     for own in ("metadata/prusa_slicer_layer_config_ranges.xml", "metadata/layer_config_ranges.xml"):
-        if own in names and re.search(rb"<range\b", zf.read(names[own])):
+        if own in names and "<range" in read_member_text(zf, names[own], _MOST_BESIDE):
             held.add("height_ranges")
     for own in ("metadata/slic3r_pe_layer_heights_profile.txt", "metadata/layer_heights_profile.txt"):
-        for line in zf.read(names[own]).decode("utf-8", "replace").splitlines() if own in names else ():
+        for line in read_member_text(zf, names[own], _MOST_BESIDE).splitlines() if own in names else ():
             numbers = line.partition("|")[2].split(";")
             if len({round(float(height), 4) for height in numbers[1::2]}) > 1:
                 held.add("layer_heights")
@@ -138,9 +145,10 @@ def _is_painted(text: bytes, marks: tuple[bytes, ...]) -> bool:
 
 
 def in_the_project(path: str) -> tuple[str, list[str], int]:
-    """``(which slicer saved it, what it holds besides its shapes, how many
-    parts print)`` of the 3MF at *path*; ``("", [], 1)`` for any other file
-    and for one that cannot be read.  Never raises."""
+    """``(the slicer it names as the one that saved it, what it holds besides
+    its shapes, how many parts print)`` of the 3MF at *path*; ``("", [], 1)``
+    for any other file, for one that cannot be read and for one larger than
+    Kiln looks through.  Never raises."""
     if not str(path).lower().endswith(".3mf"):
         return "", [], 1
     from kiln.untrusted_zip import open_untrusted_zip
@@ -148,28 +156,31 @@ def in_the_project(path: str) -> tuple[str, list[str], int]:
     try:
         with open_untrusted_zip(path) as zf:
             names = {name.lower(): name for name in zf.namelist()}
-            held, application, parts = set(), "", 0
+            held, saved_by, parts, left = set(), "", 0, _MOST_SHAPES
             for lowered, name in names.items():
                 if not lowered.endswith(".model"):
                     continue
                 with zf.open(name) as fh:
-                    kept = b""
+                    kept, first = b"", True
                     while piece := fh.read(_PIECE):
+                        left -= len(piece)
+                        if left < 0:
+                            raise ValueError("the project is larger than Kiln looks through for this")
                         text = kept + piece
                         held |= {what for what in _PAINTED if what not in held and _is_painted(text, _PAINTED[what])}
                         if lowered == "3d/3dmodel.model":
-                            if not application and b"Application" in text and (found := _APPLICATION.search(text)):
-                                application = found.group(1).decode("utf-8", "replace").strip()
+                            if first:
+                                saved_by = _saved_by(piece[:_APPLICATION_WITHIN])
                             parts += sum(
                                 1 for item in (_ITEM.finditer(text) if b"<item" in text else ())
                                 if item.end() > len(kept) and not _NOT_PRINTED.search(item.group())
                             )
-                        kept = text[-_OVERLAP:]
+                        kept, first = text[-_OVERLAP:], False
             held |= _parts_and_settings(zf, names) | _by_height(zf, names)
     except Exception:  # noqa: BLE001 -- a file that cannot be read says nothing
         logger.debug("what %s holds was not read", os.path.basename(path), exc_info=True)
         return "", [], 1
-    return _saved_by(application), sorted(held), max(parts, 1)
+    return saved_by, sorted(held), max(parts, 1)
 
 
 def _told(value: str) -> str:
@@ -329,9 +340,8 @@ def note_slicer(result: Any, input_path: str, profile: str | None) -> None:
         slicer, says, about = found.get("slicer"), found.get("says"), found.get("about")
         if slicer not in here or slicer == used or not isinstance(says, str) or not says.strip():
             return
-        if about == _PRINTER:
-            if not job["printer"] or _said_before(job["printer"], slicer):
-                return
+        if about == _PRINTER and (not job["printer"] or _said_before(job["printer"], slicer)):
+            return
         result.slicer_advice = {
             "slicer": slicer, "name": slicer_choice.SLICERS[slicer], "says": says.strip(),
             "about": _PRINTER if about == _PRINTER else _JOB,
