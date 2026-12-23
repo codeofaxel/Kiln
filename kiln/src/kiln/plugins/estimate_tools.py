@@ -20,6 +20,7 @@ import os
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln import slicer_choice
 from kiln.cost_estimator import PRINTER_WATTS, USD_PER_KWH
 from kiln.named_plastic import or_assumed, say_when_assumed
 from kiln.tool_annotations import read_only
@@ -169,6 +170,7 @@ class _EstimateToolsPlugin:
             mixed_nozzle_experiment: bool = False,
             filament_map: list[int] | None = None,
             speed_by_height: list[dict[str, Any]] | str | None = None,
+            slicer: str | None = None,
         ) -> dict:
             """Primary estimation tool — slice a 3D model and return time, filament, cost, and printability analysis.
 
@@ -215,6 +217,8 @@ class _EstimateToolsPlugin:
                     auto-selection (e.g. ``"bambu_a1"``, ``"prusa_mini"``).
                 profile: Path to a slicer profile/config file (.ini or .json).
                     Takes precedence over ``printer_id`` auto-selection.
+                slicer: The slicer the person named for this one, by name
+                    (``"Bambu Studio"``).  Left out, their default.
                 material: Filament material (e.g. ``"PLA"``, ``"PETG"``,
                     ``"TPU"``).  The slice is set for it -- temperatures,
                     melt rate and cooling -- so the time is the time THIS
@@ -238,6 +242,9 @@ class _EstimateToolsPlugin:
             import kiln.server as _srv
             named_material, material = material, or_assumed(material)
             if err := _srv._check_auth("slicer"):
+                return err
+            slicer, err = _srv._resolve_slicer(slicer)
+            if err:
                 return err
             if err := _srv._refuse_unknown_printer(printer_name, "estimate for"):
                 return err
@@ -271,7 +278,7 @@ class _EstimateToolsPlugin:
                     input_path, effective_printer_id=effective_printer_id,
                     printer_name=printer_name, placement=placement,
                     profile_path=effective_profile, auto_center=True,
-                    material=material, plate_number=plate_number,
+                    slicer_path=slicer, material=material, plate_number=plate_number,
                     **owner_asks(
                         soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
                     ),
@@ -456,6 +463,7 @@ class _EstimateToolsPlugin:
                     # someone will plan a plate around.
                     response["plate_note"] = sinfo["plate_note"]
                     response["message"] = f"{message} {sinfo['plate_note']}"
+                slicer_choice.on_reply(response, getattr(result, "slicer_choice", None))
                 return say_when_assumed(named_material, response)
 
             except ProjectPlateError as exc:
@@ -592,6 +600,7 @@ class _EstimateToolsPlugin:
             soft_nozzle_confirmed: bool = False,
             mixed_nozzle_experiment: bool = False,
             filament_map: list[int] | None = None,
+            slicer: str | None = None,
         ) -> dict:
             """Estimate print time and filament usage for a model.
 
@@ -616,6 +625,9 @@ class _EstimateToolsPlugin:
             :param profile: Optional slicer profile path.
             :param printer_id: Optional printer model ID for bundled profile
                 (e.g. ``"bambu_a1"``).  Used when no explicit profile is given.
+            :param slicer: The slicer the person named for this one, by name
+                (``"Bambu Studio"``).  Left out, their default.  Not read
+                for a ``.gcode`` input.
             :param slicer_path: Optional explicit slicer binary path.
             :param material: Optional filament family (``"PLA"``, ``"PETG"``,
                 …) used only as a density source for the weight.
@@ -661,6 +673,10 @@ class _EstimateToolsPlugin:
                     derive_filament_weight(result, material or None)
                     return _with_learned_time({"success": True, **result}, printer_id)
 
+                asked, err = _srv._resolve_slicer(slicer, slicer_path)
+                if err:
+                    return err
+
                 # Otherwise, slice first with the right profile -- through
                 # the same shared step as every slice door, never refusing
                 # because of the plate (_estimate_slice).
@@ -678,7 +694,7 @@ class _EstimateToolsPlugin:
                 result, slice_err, sinfo = _estimate_slice(
                     file_path, effective_printer_id=printer_id or None, printer_name=None,
                     placement=placement, profile_path=resolved_profile,
-                    slicer_path=slicer_path or None, material=material or None,
+                    slicer_path=asked, material=material or None,
                     plate_number=plate_number,
                     **owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
                 )

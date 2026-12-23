@@ -276,7 +276,10 @@ def slicer_stopped(returncode: int, said: str) -> SlicerError:
 
 
 class SlicerNotFoundError(SlicerError):
-    """Raised when no slicer binary is found on the system."""
+    """Raised when the slicer named, or the person's default, is not on this
+    computer, and when no slicer is.  ``code`` is what every door answers."""
+
+    code = slicer_choice.NOT_HERE
 
 
 class MaterialNotPrintableError(SlicerError):
@@ -5404,6 +5407,8 @@ def estimates_for_result(result: SliceResult, material: str | None = None) -> di
     derive_filament_weight(estimates, material)
     if result.filament is not None:
         estimates["filament"] = result.filament.to_dict()
+    if result.slicer_choice is not None:
+        estimates["slicer_choice"] = result.slicer_choice
     return estimates
 
 
