@@ -112,9 +112,9 @@ class InstallRun:
     """What running an installer came to.
 
     ``argv`` is the command that decided the outcome (``None`` when there was
-    none to run), ``tail`` its last lines without any address, ``offline`` whether a failure reads
-    as no connection, ``no_build`` whether it reads as no prebuilt package
-    fitting this computer.  ``stdout`` is the successful run's full output and
+    none to run), ``tail`` its last lines with no address in them, ``offline``
+    whether a failure reads as no connection, ``no_build`` whether it reads as
+    no prebuilt package fitting this computer.  ``stdout`` is the successful run's full output and
     ``error`` the words of a command that could not be started.
     """
 
@@ -686,7 +686,6 @@ def perform_upgrade(
             # An installer that reinstalls names the version it put back.
             installed = None
         lost = left_behind(run.argv or [], added)
-        also = f" {lost}" if lost else ""
         if installed is None:
             # The installer ran clean and changed nothing → already current.
             return {
@@ -695,7 +694,7 @@ def perform_upgrade(
                 "current": before,
                 "restart_required": False,
                 "left_behind": lost,
-                "message": f"You're already on the latest Kiln ({before}). Nothing to do.{also}",
+                "message": f"You're already on the latest Kiln ({before}). {lost or 'Nothing to do.'}",
             }
         return {
             "ok": True,
@@ -704,7 +703,7 @@ def perform_upgrade(
             "installed": installed,
             "restart_required": True,
             "left_behind": lost,
-            "message": f"Updated Kiln {before} → {installed}. {RESTART_NOTE}{_bridge_clause()}{also}",
+            "message": f"Updated Kiln {before} → {installed}. {RESTART_NOTE}{_bridge_clause()} {lost}".rstrip(),
         }
 
 

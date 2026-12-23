@@ -220,6 +220,21 @@ def test_no_reply_carries_an_address(copy, monkeypatch, fails):
     assert TOKEN not in said and "example.com" not in said, said
 
 
+def test_the_line_said_with_the_restart_still_names_what_was_left_out(monkeypatch):
+    """The restart after an update writes its own line, the only one said
+    when Kiln updated itself."""
+    from kiln import update_restart
+
+    monkeypatch.setattr(update_restart, "_holding", lambda: ([], []))
+    monkeypatch.setattr(update_restart, "restart_bridge", lambda *_a, **_k: update_restart.NOT_RUNNING)
+    monkeypatch.setattr(update_restart, "_can_restart_self", lambda: False)
+    left_out = self_update.others_line(["acme-private"])
+
+    said = update_restart.after_update({"status": "updated", "installed": "1.6.4", "left_behind": left_out})["message"]
+
+    assert "1.6.4" in said and said.endswith(left_out)
+
+
 # ---------------------------------------------------------------------------
 # A failed update leaves a Kiln that works
 # ---------------------------------------------------------------------------
