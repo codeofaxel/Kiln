@@ -3341,8 +3341,9 @@ def _slice_facts(
         elif len(wanted) < 2 and local:
             with contextlib.suppress(Exception):  # a box that cannot be read is not spoken of
                 needs = Filament(hex6=wanted[0].hex6 if asked else None, material=_plastic_of_the_call(arguments, wanted))
-                called_with = _named_slicer(arguments)
-                facts = _with_no_slot_named(facts, needs, local, number, _resolve_adapter(printer_name), called_with)
+                facts = _with_no_slot_named(
+                    facts, needs, local, number, _resolve_adapter(printer_name), _named_slicer(arguments),
+                )
         return facts
     except Exception:  # noqa: BLE001 -- the approval opens without the facts
         logger.debug("consent: the print's facts were not read", exc_info=True)
@@ -3367,8 +3368,12 @@ def _with_no_slot_named(
 ) -> Any:
     """*facts* of a print in one filament no spool is named for, on a printer
     with a filament box: that the print calls for none of its slots, or that
-    the slot it calls for does not hold what it *needs*."""
+    the slot it calls for does not hold what it *needs*.  A plastic the call,
+    the file or the printer names is said only as a filament type
+    (:func:`kiln.print_consent.facts_material`)."""
+    from kiln.ams_routing import UNREAD_MATERIAL
     from kiln.multi_material import multi_material_status
+    from kiln.print_consent import facts_material
     from kiln.slot_order import goes_by_its_table, one_filament_said
 
     if not callable(getattr(adapter, "get_cfs_status", None)):
@@ -3377,7 +3382,12 @@ def _with_no_slot_named(
     called = _calls_for_a_slot(local, plate_number, adapter, slicer_path) if goes_by_its_table(status) else None
     if called is None:
         return facts
-    return dataclasses.replace(facts, color_note=one_filament_said(status, needs, called=called))
+    needs = dataclasses.replace(needs, material=facts_material(needs.material) or None)
+    status = dataclasses.replace(status, slots=tuple(
+        dataclasses.replace(tray, material=facts_material(tray.material) or UNREAD_MATERIAL) for tray in status.slots
+    ))
+    said = one_filament_said(status, needs if needs.hex6 or needs.material else None, called=called)
+    return dataclasses.replace(facts, color_note=said)
 
 
 def _named_slicer(arguments: dict[str, Any] | None) -> str | None:
@@ -3388,11 +3398,9 @@ def _named_slicer(arguments: dict[str, Any] | None) -> str | None:
 
 def _plastic_of_the_call(arguments: dict[str, Any] | None, wanted: list[Any]) -> str | None:
     """The plastic a call names for a print in one filament, else its file's."""
-    from kiln.ams_routing import plastic_words
-
     named = (arguments or {}).get("material")
     if isinstance(named, str) and named.strip():
-        return plastic_words(named)
+        return named.strip()
     return wanted[0].material if wanted else None
 
 
