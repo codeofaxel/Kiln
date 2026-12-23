@@ -19,6 +19,7 @@ from kiln.ams_routing import (
     Tray,
     _cap,
     _color_name,
+    _is_spool_type,
     _listed,
     _option,
     _spool,
@@ -196,11 +197,13 @@ def _nozzles(path: Any, plate_number: Any) -> dict[int, str]:
 
 
 def _material_of(path: Any, plate_number: Any, number: int) -> str | None:
-    """The material the file names for its filament *number*, from 0."""
+    """The material the file names for its filament *number*, from 0;
+    ``None`` for words that are no filament type."""
     from kiln.print_plate import filaments_that_print
 
     plate = filaments_that_print(path, plate_number)
-    return next((f.material for at, f in zip(plate.at, plate.filaments, strict=True) if at == number), None)
+    named = next((f.material for at, f in zip(plate.at, plate.filaments, strict=True) if at == number), None)
+    return named if named and _is_spool_type(named) else None
 
 
 def mapping_refusal(
