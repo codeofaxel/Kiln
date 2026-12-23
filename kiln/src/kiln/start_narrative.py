@@ -12,7 +12,8 @@ kiln-pro (https://kiln3d.com), served free to any signed-in user: read
 in-process where kiln-pro is installed, and asked of Kiln's servers one
 model at a time everywhere else (kept for the session).  Without it, every
 Bambu gets the generic line below.  When the reading could not be asked
-for, the line says why in the shared voice (:mod:`kiln.served_answer`).
+for, the line says why in the shared voice (:mod:`kiln.served_answer`); it
+points at a sign-in only where a sign-in is what is missing.
 
 Non-Bambu printers get nothing from this module.
 """
@@ -81,9 +82,8 @@ GENERIC_BAMBU_START_STAGE_LINE = (
     "model is free with a Kiln sign-in."
 )
 
-#: The generic lines' last sentence, which points at a sign-in.  Right for
-#: an install that has none; replaced by why when it does and still could
-#: not ask.
+#: The generic lines' last sentence, which points at a sign-in.
+#: :func:`_generic` is the one place that decides whether it is said.
 _SIGN_IN_TAIL = " Kiln's stage-by-stage reading for this model is free with a Kiln sign-in."
 
 
@@ -196,16 +196,34 @@ def _served_stage_line(model: str, nozzle_target_c: float) -> str | None:
     return line
 
 
+def _holds_a_sign_in() -> bool:
+    """Whether this install holds a Kiln sign-in, one that has run out
+    included.  Read from the sign-in file alone, never the network."""
+    try:
+        from kiln.auth_session import stored_session_state
+
+        return stored_session_state() != "signed_out"
+    except Exception:  # noqa: BLE001 -- unsure never points anyone at a sign-in
+        return True
+
+
 def _generic(line: str, model: str) -> str:
-    """*line* as it stands, or with its sign-in pointer replaced by why the
-    reading could not be asked for when the install is signed in."""
+    """*line* with its last sentence made true for this install: the sign-in
+    pointer where the install holds no sign-in or the servers no longer take
+    the one it holds, why the reading could not be asked for when it could
+    not, and neither when there was simply no reading to give."""
+    if not line.endswith(_SIGN_IN_TAIL):
+        return line
+    without = line[: -len(_SIGN_IN_TAIL)]
     miss = _last_miss.get(model) if model else None
-    if miss is None or miss.cause == "signed_out" or not line.endswith(_SIGN_IN_TAIL):
+    if miss is None:
+        return without if _holds_a_sign_in() else line
+    if miss.cause == "signed_out":
         return line
     from kiln.served_answer import clause
 
     why = clause(miss, feature="servers", cannot="get this model's stage-by-stage reading")
-    return f"{line[: -len(_SIGN_IN_TAIL)]} {why}."
+    return f"{without} {why}."
 
 
 def start_narrative(adapter: Any) -> list[str] | None:
