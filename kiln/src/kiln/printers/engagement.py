@@ -111,6 +111,7 @@ GATED_ACTIONS = frozenset(
         "reported_firmware_version",
         "get_firmware_status",
         "tool_slot_approval",
+        "rack_start_refusal",
         "keeps_job_inside",
         # Acts on the machine
         "start_print",
@@ -996,6 +997,7 @@ _READ_ACTIONS = frozenset(
         "reported_firmware_version",
         "get_firmware_status",
         "tool_slot_approval",
+        "rack_start_refusal",
         "keeps_job_inside",
     }
 )

@@ -3830,7 +3830,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
             can_ask = False
     always_row, window_row = _always_allow_dialog_row(aimed), _standing_window_dialog_row(aimed)
     if this_plate and not (always_row or window_row):
-        always_row, window_row = _plate_yes_dialog_rows(aimed)
+        always_row, window_row = _plate_yes_dialog_rows(aimed, _asks_for_this_plate(facts))
     bed = _bed_row(aimed, why_said=bool(always_row or window_row)) if recovery is None else None
     if not can_ask:
         return await _offer_screen_code(
@@ -3871,7 +3871,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
             "plate": str(facts.tool_slot_approval["plate"]) if facts.tool_slot_approval else None,
             # A yes the account holds does not start a print from several tool slots.
             "kiln account": (
-                f"{_ACCOUNT_HELD[_account_passed_over.get()][0]}, but {_ASKS_FOR_THIS_PLATE}, so Kiln is asking you"
+                f"{_ACCOUNT_HELD[_account_passed_over.get()][0]}, but {_asks_for_this_plate(facts)}, so Kiln is asking you"
                 if _account_passed_over.get() in _ACCOUNT_HELD else None
             ),
             # What is left for them to check, when no picture settled it.
@@ -6190,15 +6190,22 @@ def _always_allow_dialog_row(aimed: str) -> str | None:
 _ASKS_FOR_THIS_PLATE = "a print in several colors on this printer needs a yes to this plate and its spools"
 
 
-def _plate_yes_dialog_rows(aimed: str) -> tuple[str | None, str | None]:
-    """The always-allow and standing-window rows for a print from several
-    tool slots asked about while a standing permission covers *aimed*."""
+def _asks_for_this_plate(facts: Any) -> str:
+    """The same for the print *facts* are of: one bound to its nozzles is asked about for those too."""
+    if (facts.tool_slot_approval or {}).get("hotends"):
+        return "a print from the right nozzle on this printer needs a yes to this plate, its spools and its nozzles"
+    return _ASKS_FOR_THIS_PLATE
+
+
+def _plate_yes_dialog_rows(aimed: str, why: str = _ASKS_FOR_THIS_PLATE) -> tuple[str | None, str | None]:
+    """The always-allow and standing-window rows for a print that needs a
+    yes to its plate (*why*) while a standing permission covers *aimed*."""
     with contextlib.suppress(Exception):
         from kiln import consent_windows
 
         if consent_windows.always_for(aimed) is not None:
-            return f"on, but {_ASKS_FOR_THIS_PLATE}, so Kiln is asking you", None
-    return None, f"open, but {_ASKS_FOR_THIS_PLATE}, so Kiln is asking you"
+            return f"on, but {why}, so Kiln is asking you", None
+    return None, f"open, but {why}, so Kiln is asking you"
 
 
 def _standing_window_dialog_row(aimed: str) -> str | None:
@@ -11866,17 +11873,45 @@ def _tool_slots_first(
     sliced: bool = True,
     use_ams: str | bool | None = "auto", ams_mapping: list[int] | None = None, queued: bool = False,
 ) -> dict[str, Any] | None:
+    """What holds a print of *file_path*, asked before the file is sent: the
+    spools (:func:`_spools_first`), then, for a print whose start says which
+    nozzle on the printer's rack to use, the printer's own answer about it
+    (``rack_start_refusal``).  ``None`` when nothing holds it."""
+    held = _spools_first(
+        adapter, file_path, material=material, plate_number=plate_number, sliced=sliced, use_ams=use_ams,
+        ams_mapping=ams_mapping, queued=queued,
+    )
+    judge = getattr(adapter, "rack_start_refusal", None)
+    if held is not None or not (sliced and file_path and callable(judge)):
+        return held
+    try:
+        off = str(use_ams).lower().strip() in ("false", "0", "no")
+        refused = judge(file_path, file_path, plate_number or 1, trays=ams_mapping, use_ams=not off)
+    except Exception:  # noqa: BLE001 -- the start step asks the printer again before anything prints
+        logger.debug("the printer was not asked about its nozzles before the question", exc_info=True)
+        return None
+    return _held_for_its_nozzle(refused) if isinstance(refused, dict) else None
+
+
+def _held_for_its_nozzle(held: dict[str, Any]) -> dict[str, Any]:
+    return {**held, "warnings": [held["reason"]], "options": [{"action": "slice_again"}, {"action": "start_from_bambu_studio"}]}
+
+
+def _spools_first(
+    adapter: Any, file_path: str | None, *, material: str | None, plate_number: int | None, sliced: bool,
+    use_ams: str | bool | None, ams_mapping: list[int] | None, queued: bool,
+) -> dict[str, Any] | None:
     """The spool decision for the sliced file at *file_path* (or, with
     *sliced* false, the model it will be sliced from), asked before the file is sent, on a printer whose slots each feed a tool of their own,
     or whose units each feed one nozzle; ``None`` on any other printer, or when nothing holds the print.  A file
-    whose start has to say which nozzle to use is held here too.  A job
+    whose start can't say which nozzle to use is held here too.  A job
     *queued* on units that each feed one nozzle waits in line for its spool."""
     try:
         from kiln.printers.print_gate import _rack_side_verdict
         from kiln.several_filaments import has_tool_slots
 
         if sliced and file_path and (held := _rack_side_verdict(adapter, file_path, file_path, plate_number or 1)):
-            return {**held, "warnings": [held["reason"]], "options": [{"action": "slice_again"}, {"action": "start_from_bambu_studio"}]}
+            return _held_for_its_nozzle(held)
         reading = adapter.get_ams_status() if hasattr(adapter, "get_ams_status") else None
         if not has_tool_slots(reading) and (queued or not spool_sides.feeds_one_nozzle(reading)):
             return None

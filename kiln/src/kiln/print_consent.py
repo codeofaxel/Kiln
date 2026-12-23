@@ -1552,8 +1552,8 @@ def slice_facts_words(facts: SliceFacts | None, *, slots: bool = True) -> str:
     With *slots* false (a banner or a phone's alert): ``About 2 hours, 38 g,
     orange and white PLA.``  More filaments than :data:`FILAMENTS_NAMED_MAX`
     are counted (``4 colors``; :func:`slots_words` lists them).  A
-    one-spool printer's stops for a filament change follow.  ``""`` when no
-    fact is known."""
+    one-spool printer's stops for a filament change follow, and with *slots*
+    the nozzles a yes to this plate is for.  ``""`` when no fact is known."""
     if facts is None:
         return ""
     about = [w for w in (
@@ -1579,6 +1579,10 @@ def slice_facts_words(facts: SliceFacts | None, *, slots: bool = True) -> str:
     sentences = [said[:1].upper() + said[1:] + "."] if said else []
     if facts.color_note:
         sentences.append(facts.color_note)
+    if slots and (hotends := (facts.tool_slot_approval or {}).get("hotends")):
+        from kiln.printers.bambu_nozzle_plan import nozzles_said
+
+        sentences.append(nozzles_said(hotends))
     if facts.swaps:
         sentences.append(f"It stops {facts.swaps} time{'s' if facts.swaps != 1 else ''} for you to change the filament.")
     return " ".join(sentences)

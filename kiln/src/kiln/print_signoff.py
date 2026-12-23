@@ -1138,12 +1138,21 @@ def _another_plate(cleared: Clearance, file_name: str, kwargs: dict[str, Any] | 
     }
 
 
+def prints_that_need_it(adapter: Any) -> str:
+    """How the prints *adapter*'s printer starts only on a yes to their own sliced plate and spools
+    print: ``in several colors``."""
+    said = getattr(adapter, "_prints_that_need_it", None)
+    how = said() if callable(said) else None
+    return how if isinstance(how, str) else "in several colors"
+
+
 def tool_slot_refusal(
     file_name: str, cleared: Clearance | None = None, *, judged: bool = False, local_path: str | None = None,
+    prints: str = "in several colors",
 ) -> dict[str, str]:
     """Why a print from several tool slots was not started on the approval Kiln holds (*cleared*).
     *judged* is ``False`` when the check itself could not finish; *local_path* is this computer's
-    copy of the file being started, when the start names one."""
+    copy of the file being started, when the start names one; *prints* is :func:`prints_that_need_it`'s."""
     from kiln.several_filaments import APPROVAL_CODE
 
     name = os.path.basename(str(file_name or "")) or "this file"
@@ -1158,12 +1167,12 @@ def tool_slot_refusal(
         why = "nobody has approved this sliced plate and the spools it prints from"
     elif not cleared.tool_slot_approval:
         why = {
-            SOURCE_WINDOW: "a standing permission for this printer does not cover a print in several colors",
-            SOURCE_ALWAYS: "always allow for this printer does not cover a print in several colors",
+            SOURCE_WINDOW: f"a standing permission for this printer does not cover a print {prints}",
+            SOURCE_ALWAYS: f"always allow for this printer does not cover a print {prints}",
             SOURCE_STANDING_OPT_IN: (
-                "a yes given ahead of time, such as a watched folder's, does not cover a print in several colors"
+                f"a yes given ahead of time, such as a watched folder's, does not cover a print {prints}"
             ),
-            SOURCE_QUEUED: "a print in several colors cannot be started from the queue",
+            SOURCE_QUEUED: f"a print {prints} cannot be started from the queue",
             SOURCE_DERIVED: "the yes was given before the file was sliced, not to this sliced plate",
         }.get(cleared.source, "the yes Kiln holds was not given to this sliced plate and the spools it prints from")
         why += "; it needs a yes to this sliced plate and the spools it prints from"
@@ -1175,7 +1184,7 @@ def tool_slot_refusal(
     elif cleared.yes_sha256 != cleared.tool_slot_approval.get("sha256"):
         why = "the approval was given for a different file"
     elif not cleared.approval_id and (cleared.from_record or cleared.source == SOURCE_QUEUED):
-        return kept_for_later_refusal(name, local_path=local_path)
+        return kept_for_later_refusal(name, local_path=local_path, prints=prints)
     elif not cleared.approval_id:
         why = "the approval covers more than one print, and this one needs a yes of its own"
     else:
@@ -1189,24 +1198,27 @@ def tool_slot_refusal(
     )
     if before_slicing and local_path:
         return {"code": code, "reason": (
-            f"Kiln sliced {name} and did not start it: the yes was given before it was sliced, and a print in "
-            "several colors starts only on a yes to the sliced plate and the spools it prints from. The file is "
+            f"Kiln sliced {name} and did not start it: the yes was given before it was sliced, and a print "
+            f"{prints} starts only on a yes to the sliced plate and the spools it prints from. The file is "
             f"on the printer and at {local_path}, and nothing was started. To start it, ask Kiln to start "
             f"{name}: Kiln shows the sliced plate and its spools and asks."
         )}
     return {"code": code, "reason": f"Kiln did not start {name}: {why}. Nothing was sent to the printer. {ask}"}
 
 
-def kept_for_later_refusal(file_name: str, *, local_path: str | None = None, adding: bool = False) -> dict[str, str]:
+def kept_for_later_refusal(
+    file_name: str, *, local_path: str | None = None, adding: bool = False, prints: str = "in several colors",
+) -> dict[str, str]:
     """Why a print from several tool slots does not wait in the queue or a watched folder: said when
-    it is added (*adding*) and when a stored yes is tried.  *local_path* is this computer's copy."""
+    it is added (*adding*) and when a stored yes is tried.  *local_path* is this computer's copy;
+    *prints* is :func:`prints_that_need_it`'s."""
     from kiln.several_filaments import APPROVAL_CODE
 
     name = os.path.basename(str(file_name or "")) or "this file"
     what = f"add {name} to the queue" if adding else f"start {name}"
     where = f" The file is at {local_path}." if local_path else ""
     return {"code": APPROVAL_CODE, "reason": (
-        f"Kiln did not {what}: a print in several colors cannot be started from the queue or on a yes kept for "
+        f"Kiln did not {what}: a print {prints} cannot be started from the queue or on a yes kept for "
         "a later start; it needs a yes to this sliced plate and the spools it prints from, given as it starts. "
         f"Nothing was sent to the printer.{where} To start it, ask Kiln to start {name}: Kiln shows the sliced "
         "plate and its spools and asks."
@@ -1257,7 +1269,10 @@ def adapter_verdict(
         or not cleared.preview_sha256 or not cleared.door or cleared.door == "described"
         or cleared.yes_sha256 != cleared.tool_slot_approval.get("sha256")
     ):
-        return tool_slot_refusal(file_name, cleared, judged=True, local_path=(kwargs or {}).get("local_file_path"))
+        return tool_slot_refusal(
+            file_name, cleared, judged=True, local_path=(kwargs or {}).get("local_file_path"),
+            prints=prints_that_need_it(adapter),
+        )
     # A clearance that says "resume" is only ever as good as the check
     # above, which has just said no: it clears nothing here.
     if cleared is not None and cleared.source != SOURCE_RESUME:

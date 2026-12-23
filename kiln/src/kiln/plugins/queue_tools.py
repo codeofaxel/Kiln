@@ -95,6 +95,7 @@ def add_refusal(file_name: str, printer_name: str | None) -> dict[str, str] | No
     import kiln.server as _srv
     from kiln import several_filaments
     from kiln.machine_repairs import queue_refusal
+    from kiln.print_signoff import prints_that_need_it
 
     if refused := queue_refusal(printer_name):
         return refused
@@ -107,9 +108,10 @@ def add_refusal(file_name: str, printer_name: str | None) -> dict[str, str] | No
             for name in registry.list_names():
                 if several_filaments.queue_refusal(registry.get(name), file_name, local):
                     held.append(name)
+            prints = prints_that_need_it(registry.get(held[0])) if held else ""
         except Exception:  # noqa: BLE001 -- the start step judges the printer the job reaches
             return None
-        return several_filaments.unnamed_queue_refusal(file_name, held) if held else None
+        return several_filaments.unnamed_queue_refusal(file_name, held, prints) if held else None
     try:
         target = _srv._resolve_adapter(printer_name)
     except Exception:  # noqa: BLE001 -- the start step judges a printer it can reach

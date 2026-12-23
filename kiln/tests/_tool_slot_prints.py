@@ -78,20 +78,26 @@ def gcode(
     return "\n".join([*lines, "M104 S0", "M140 S0", ""])
 
 
-def _slice_record(colors: list[str], used: list[int], tools: list[str] | None, sides: list[int] | None) -> str:
+def _slice_record(
+    colors: list[str], used: list[int], tools: list[str] | None, sides: list[int] | None,
+    groups: list[int] | None = None,
+) -> str:
     """The plate's own record.  With *sides* it also says what a file for a
     printer with a nozzle on each side does: every filament's side, the group
-    each filament used prints with, and one nozzle for each group."""
-    groups = {side: n for n, side in enumerate(sorted({sides[i] for i in used}))} if sides else {}
+    each filament used prints with (*groups*, else one for each side), and one
+    nozzle for each group."""
+    by_side = {side: n for n, side in enumerate(sorted({sides[i] for i in used}))} if sides else {}
+    of = {i: groups[i] if groups else by_side[sides[i]] for i in used} if sides else {}
+    kind = {i: tools[i] if tools else "Standard" for i in used}
     rows = "".join(
         f'<filament id="{i + 1}" type="PLA" color="#{colors[i]}" used_g="2.00"'
-        + (f' group_id="{groups[sides[i]]}" nozzle_diameter="0.40"' if sides else "")
-        + f' volume_type="{tools[i] if tools else "Standard"}"/>'
+        + (f' group_id="{of[i]}" nozzle_diameter="0.40"' if sides else "")
+        + f' volume_type="{kind[i]}"/>'
         for i in used
     )
     nozzles = "".join(
-        f'<nozzle id="{n}" extruder_id="{side}" nozzle_diameter="0.4" volume_type="Standard"/>'
-        for side, n in groups.items()
+        f'<nozzle id="{n}" extruder_id="{side}" nozzle_diameter="0.4" volume_type="{what}"/>'
+        for n, side, what in sorted({(of[i], sides[i], kind[i]) for i in of})
     )
     maps = f'<metadata key="filament_maps" value="{" ".join(map(str, sides))}"/>' if sides else ""
     return (
@@ -101,11 +107,14 @@ def _slice_record(colors: list[str], used: list[int], tools: list[str] | None, s
 
 
 def plate(
-    path: Path, colors: list[str], *, tools: list[str] | None = None, sides: list[int] | None = None, **shape: Any,
+    path: Path, colors: list[str], *, tools: list[str] | None = None, sides: list[int] | None = None,
+    groups: list[int] | None = None, **shape: Any,
 ) -> Path:
     """A sliced plate archive the upload door accepts; *tools* is the kind of
     tool its record names for each filament and *sides* the side of the
-    printer each one prints from (1 left, 2 right), none unless given."""
+    printer each one prints from (1 left, 2 right), none unless given.  With
+    *groups*, the nozzle each filament shares or has to itself, the file also
+    lists the order its filaments come in, as a slicer's own does."""
     from PIL import Image
 
     def png(w: int, h: int) -> bytes:
@@ -124,7 +133,9 @@ def plate(
             zf.writestr(slot, png(w, h))
         zf.writestr("Metadata/plate_no_light_1.png", png(512, 512))
         if tools or sides:
-            zf.writestr("Metadata/slice_info.config", _slice_record(colors, used, tools, sides))
+            zf.writestr("Metadata/slice_info.config", _slice_record(colors, used, tools, sides, groups))
+        if groups:
+            zf.writestr("Metadata/filament_sequence.json", json.dumps({"plate_1": {"sequence": [i + 1 for i in used]}}))
     assert bambu_3mf.bambu_archive_problems(path) == []
     return path
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import ftplib
 import hashlib
 import hmac
@@ -4979,11 +4980,86 @@ class BambuAdapter(PrinterAdapter):
             return f"ftp://{_BAMBU_FTP_URL_DIR}/{basename}"
         return f"file:///sdcard/model/{basename}"
 
-    def rack_side_hold(self, file_name: str, path: Any, plate: int) -> dict[str, str] | None:
-        """The refusal for a start that has to say which hotend on this printer's rack to use; ``None`` for any other."""
+    def rack_side_hold(self, file_name: str, path: Any, plate: int, *, resume: bool = False) -> dict[str, str] | None:
+        """The refusal for a file whose start can't say which hotend on this printer's rack to use, *resume* for
+        one that goes on with a print; ``None`` for any other."""
         from kiln.printers.bambu_nozzle_plan import start_hold
 
-        return start_hold(file_name, path, plate) if self.keeps_a_hotend_rack() else None
+        return start_hold(file_name, path, plate, resume=resume) if self.keeps_a_hotend_rack() else None
+
+    def rack_start_refusal(
+        self, file_name: str, path: str, plate: int, *, trays: Any = None, use_ams: Any = None,
+    ) -> dict[str, str] | None:
+        """Why a print from this printer's rack can't be started as things stand, by the printer's own answer
+        about its hotends; ``None`` when it can, and for a print that uses none of them."""
+        if self._prints_from_the_rack(path, plate, {}) is not True:
+            return None
+        from kiln.printers.bambu_nozzle_plan import settled_start
+
+        name = os.path.basename(file_name)
+        return self._rack_hold(name, path, plate, use_ams=use_ams) or settled_start(self, name, path, plate, trays).refused
+
+    def _rack_hold(
+        self, name: str, path: Any, plate: int, *, use_ams: Any = None, resume: bool = False,
+    ) -> dict[str, str] | None:
+        """The refusal for a start from the rack that needs nothing asked of the printer."""
+        from kiln.printers.bambu_nozzle_plan import held
+
+        if (refused := self.rack_side_hold(name, path, plate, resume=resume)) is not None or use_ams is not False:
+            return refused
+        return held(name, (
+            "this start was told not to use the printer's AMS, and Kiln starts a print from this printer's right side "
+            "only from the AMS for now"
+        ), "Start it again without that, or start this file from Bambu Studio.")
+
+    def _prints_from_the_rack(self, file_name: str, plate: int, kwargs: dict[str, Any]) -> bool | None:
+        """Whether this start uses a hotend from this printer's rack; ``None`` when Kiln has no copy of the file
+        on this computer, or the file doesn't say."""
+        if not self.keeps_a_hotend_rack():
+            return False
+        from kiln.printers.bambu_nozzle_plan import RIGHT, sides_of_file
+        from kiln.printers.print_gate import _resolve_local_job
+
+        path = _resolve_local_job(file_name, kwargs)
+        sides = sides_of_file(path, plate) if path else frozenset()
+        return RIGHT in sides if sides else None
+
+    def _lists_fresh_locked(self) -> bool:
+        """Whether the printer listed its filament slots and its nozzles a moment ago."""
+        budget = min(self._cadence.stale_after_seconds(), STALE_STATE_WARN_AGE)
+        ages = [self._field_age_locked(key) for key in ("ams_slots", "rack_tools")]
+        return all(age is not None and age <= budget for age in ages)
+
+    def _fresh_report(self) -> dict[str, Any] | None:
+        """The printer's report with its slots and nozzles as they are now, asked for again when they were
+        listed too long ago; ``None`` when it sends none."""
+        self._ensure_mqtt()
+        deadline, asked = time.monotonic() + min(2.0, self._timeout / 2), False
+        while True:
+            with self._state_lock:
+                if self._lists_fresh_locked():
+                    return copy.deepcopy(self._last_status)
+            if time.monotonic() >= deadline:
+                return None
+            if not asked:
+                self._publish_command({"pushing": {"sequence_id": self._next_seq(), "command": "pushall"}})
+                asked = True
+            time.sleep(0.05)
+
+    #: How long the printer has to answer a question asked before a start.
+    _ANSWER_WAIT_S: float = 10.0
+
+    def _answer_to(self, question: dict[str, Any]) -> dict[str, Any] | None:
+        """The printer's answer to *question*, known by the number it was asked under; ``None`` when none comes in time."""
+        number, asked_at = self._next_seq(), time.monotonic()
+        self._publish_command({"print": {**question, "sequence_id": number}})
+        while time.monotonic() - asked_at < self._ANSWER_WAIT_S:
+            with self._state_lock:
+                came_at, _, _, answer = self.__dict__.get("_command_answers", {}).get(number, (0.0, "", "", {}))
+            if came_at >= asked_at and answer.get("command") == question["command"]:
+                return answer
+            time.sleep(0.05)
+        return None
 
     def keeps_a_hotend_rack(self) -> bool:
         """Whether this model has one nozzle fixed on the left and a rack of hotends for the right."""
@@ -5002,7 +5078,12 @@ class BambuAdapter(PrinterAdapter):
         """Whether Kiln starts prints in several filaments on this printer's own tool slots."""
         return self._own_tool_box() is not None
 
+    def _prints_that_need_it(self) -> str:
+        return "from the right nozzle" if self.keeps_a_hotend_rack() else super()._prints_that_need_it()
+
     def _requires_tool_slot_approval(self, file_name: str, plate: int, kwargs: dict[str, Any]) -> bool:
+        if self.keeps_a_hotend_rack():
+            return self._prints_from_the_rack(file_name, plate, kwargs) is not False
         return self._prints_several_filaments(file_name, plate, kwargs) is not False
 
     def _prints_several_filaments(self, file_name: str, plate: int, kwargs: dict[str, Any]) -> bool | None:
@@ -5034,6 +5115,8 @@ class BambuAdapter(PrinterAdapter):
         from kiln.resume_provenance import file_sha256
         from kiln.several_filaments import approval_slots
 
+        if self._prints_from_the_rack(path, plate, {}) is True:
+            return self._rack_approval(path, plate, mapping)
         if not self._starts_several_filaments() or not path.lower().endswith(".3mf"):
             return None
         digest = file_sha256(path)
@@ -5050,6 +5133,19 @@ class BambuAdapter(PrinterAdapter):
         if len(slots) < 2 or file_sha256(path) != digest:
             return None
         return {"sha256": digest, "plate": plate, "slots": slots}
+
+    def _rack_approval(self, path: str, plate: int, mapping: list[int] | None) -> dict[str, Any] | None:
+        """The same for a print from the rack, with the hotend the printer gives each filament."""
+        from kiln.printers.bambu_nozzle_plan import settled_start
+        from kiln.resume_provenance import file_sha256
+
+        digest = file_sha256(path)
+        start = settled_start(self, os.path.basename(path), path, plate, mapping)
+        if not digest or start.refused is not None or file_sha256(path) != digest:
+            return None
+        return {
+            "sha256": digest, "plate": plate, "slots": start.slots, "mapping": start.mapping, "hotends": start.hotends,
+        }
 
     def _fresh_tool_slots_locked(self) -> tuple[dict[str, Any], str]:
         """Read the separately numbered slots and tools from the current report."""
@@ -5118,6 +5214,14 @@ class BambuAdapter(PrinterAdapter):
 
         name = os.path.basename(file_name)
         local = _resolve_local_job(file_name, kwargs)
+        if self.keeps_a_hotend_rack():
+            resume = bool(kwargs.get("resume_from_paused")) or is_resume_mode_3mf(name)
+            held = self._rack_hold(name, local, plate, use_ams=kwargs.get("use_ams"), resume=resume)
+            with self._state_lock:
+                status = dict(self._last_status)
+            return self._printer_hold_refusal(name, status) if held is None else CodedPrintResult(
+                success=False, message=held["reason"], refused_before_send=True, code=held["code"],
+            )
         if local is None:
             return self._tool_slots_report_refusal(
                 name, "Kiln has no copy of this file on this computer, so it cannot tell which filaments it "
@@ -5213,13 +5317,15 @@ class BambuAdapter(PrinterAdapter):
         )
 
     def _send_tool_slot_start(
-        self, name: str, local_path: str, plate: int, command: dict[str, Any],
+        self, name: str, local_path: str, plate: int, command: dict[str, Any], *, rack: bool = False,
     ) -> tuple[PrintResult | None, float]:
-        """Check the approved bytes and the current machine before publishing once."""
+        """Check the approved bytes and the current machine before publishing once.  A print from the *rack* is
+        sent with the hotends the printer names when it is asked here, and only when they are the ones approved."""
         from kiln.emergency_start import start_refusal as _stopped
         from kiln.print_signoff import starting_tool_slot_approval
+        from kiln.printers.bambu_nozzle_plan import fitted_hotends, settled_start, slot_pairs
         from kiln.resume_provenance import sent_sha256
-        from kiln.several_filaments import approval_slots, decide, job_of_file
+        from kiln.several_filaments import approval_slots, decide, job_of_file, spools_named
 
         approval = starting_tool_slot_approval()
         if not approval:
@@ -5242,10 +5348,30 @@ class BambuAdapter(PrinterAdapter):
             return CodedPrintResult(
                 success=False, message=stopped["reason"], code=stopped["code"], refused_before_send=True,
             ), 0
+        start = None
+        if rack:
+            start = settled_start(
+                self, name, local_path, plate, command["ams_mapping"], calibrate=command["flow_cali"],
+            )
+            if start.refused is not None:
+                return CodedPrintResult(
+                    success=False, message=start.refused["reason"], code=start.refused["code"], refused_before_send=True,
+                ), 0
+            if start.hotends != approval.get("hotends"):
+                return self._approval_refusal(name, "the printer would print it from another nozzle than was approved"), 0
+            command.update(
+                ams_mapping=start.mapping, ams_mapping2=start.pairs, nozzle_mapping=start.nozzles,
+                nozzle_offset_cali=start.offset_check,
+            )
 
         client = self._ensure_mqtt()
         with self._state_lock:
-            reading, why = self._fresh_tool_slots_locked()
+            if start is None:
+                reading, why = self._fresh_tool_slots_locked()
+            else:
+                same = self._lists_fresh_locked() and fitted_hotends(self._last_status) == start.fitted
+                reading = self._read_ams_status(self._last_status)
+                why = "" if same else "the nozzles on the printer changed while Kiln was starting it"
             if why:
                 return self._tool_slots_report_refusal(name, why), 0
             status = self._last_status
@@ -5266,21 +5392,22 @@ class BambuAdapter(PrinterAdapter):
             if held := self._printer_hold_refusal(name, status):
                 return held, 0
             mapping = command["ams_mapping"]
-            decision = decide(job, reading, mapping=mapping, name=name)
-            if decision.refused:
-                return CodedPrintResult(
-                    success=False, message=decision.message, refused_before_send=True, code=decision.code,
-                ), 0
-            if (
-                approval_slots(mapping, reading) != approval.get("slots")
-                or _mapping_pairs(mapping, reading) != command["ams_mapping2"]
-            ):
+            if start is None:
+                decision = decide(job, reading, mapping=mapping, name=name)
+                if decision.refused:
+                    return CodedPrintResult(
+                        success=False, message=decision.message, refused_before_send=True, code=decision.code,
+                    ), 0
+                names, pairs = decision.names, _mapping_pairs(mapping, reading)
+            else:
+                names, pairs = spools_named(mapping, reading), slot_pairs(mapping, reading)
+            if approval_slots(mapping, reading) != approval.get("slots") or pairs != command["ams_mapping2"]:
                 return self._approval_refusal(name, "the loaded filament slots changed after approval"), 0
             command["md5"] = md5.hexdigest()
             sent_at = time.monotonic()
             previous = self._tool_slot_start_sent_at, self._slots_asked
             self._tool_slot_start_sent_at = sent_at
-            self._slots_asked = SlotsAsked(name, sent_at, command["ams_mapping2"], decision.names)
+            self._slots_asked = SlotsAsked(name, sent_at, command["ams_mapping2"], names)
             try:
                 self._publish_command({"print": command}, client=client)
             except Exception as exc:  # the publish may have written to the socket
@@ -5364,7 +5491,10 @@ class BambuAdapter(PrinterAdapter):
 
         from kiln.printers.print_gate import printed_plate_number
 
-        held = self.rack_side_hold(basename, kwargs.get("local_file_path"), printed_plate_number(kwargs))
+        held = self.rack_side_hold(
+            basename, kwargs.get("local_file_path"), printed_plate_number(kwargs),
+            resume=bool(kwargs.get("resume_from_paused")) or is_resume_mode_3mf(basename),
+        )
         if held is not None:
             return CodedPrintResult(
                 success=False, message=held["reason"], refused_before_send=True, code=held["code"],
@@ -5387,6 +5517,16 @@ class BambuAdapter(PrinterAdapter):
             use_ams = kwargs.get("use_ams", False)
 
             strict_start = self._requires_tool_slot_approval(basename, plate_num, kwargs)
+            #: A print from the rack: it feeds from the slots that were approved.
+            rack = strict_start and self.keeps_a_hotend_rack()
+            if rack:
+                from kiln.print_signoff import starting_tool_slot_approval
+
+                ams_mapping, use_ams = (starting_tool_slot_approval() or {}).get("mapping"), True
+                if not ams_mapping:
+                    return self._approval_refusal(basename, (
+                        "nobody has approved this sliced plate with the spools and the nozzles it prints from"
+                    ))
             local_path = kwargs.get("local_file_path")
             file_md5 = ""
             if not strict_start and local_path and os.path.isfile(local_path):
@@ -5516,7 +5656,7 @@ class BambuAdapter(PrinterAdapter):
                 tool_rack = _rack_hotends(self._last_status) is not None
             other_units = bool(kinds)
             known_only = _KIND_UNKNOWN not in kinds.values()
-            separately_numbered = other_units or self._starts_several_filaments()
+            separately_numbered = not rack and (other_units or self._starts_several_filaments())
             if separately_numbered:
                 fed = [entry for entry in ams_mapping if entry != -1]
                 continues = bool(kwargs.get("resume_from_paused")) or is_resume_mode_3mf(basename)
@@ -5719,9 +5859,11 @@ class BambuAdapter(PrinterAdapter):
                 "subtask_id": "0",
                 "task_id": "0",
             }
-            if own_tools is not None:
+            if own_tools is not None or rack:
                 try:
-                    refused, command_sent_at = self._send_tool_slot_start(basename, local_path, plate_num, command)
+                    refused, command_sent_at = self._send_tool_slot_start(
+                        basename, local_path, plate_num, command, rack=rack,
+                    )
                 except PrinterError:
                     raise
                 except Exception:  # noqa: BLE001 -- a final file or safety check did not finish
@@ -5730,6 +5872,8 @@ class BambuAdapter(PrinterAdapter):
                 if refused is not None:
                     return refused
                 already_active = False
+                if rack:
+                    several_said = f"Printing {_listed(self._slots_asked.names.values(), last='and', quoted=False)}."
             else:
                 from kiln.several_filaments import spools_named
 

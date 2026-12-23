@@ -1,11 +1,12 @@
 """An H2C has one nozzle fixed on the left and a rack of hotends for the right.
 A start of a print from the right side has to say which nozzle on the rack to
-use, and Kiln's start does not say it.
+use, so one whose file doesn't tell Kiln enough to ask the printer is held.
 
-Covered: a print from the right side, a file that doesn't say which side, and
-a file Kiln has no copy of are not started, at the start step, at the shared
-gate and before anyone is asked, with nothing sent; a print from the left side
-and Kiln's own files start as before; and other models are not touched.
+Covered: a print from the right side whose file leaves that out, one that goes
+on with another print, a file that doesn't say which side, and a file Kiln has
+no copy of are not started, at the start step, at the shared gate and before
+anyone is asked, with nothing sent; a print from the left side and Kiln's own
+files start as before; and other models are not touched.
 """
 
 from __future__ import annotations
@@ -66,7 +67,7 @@ def _held(adapter: Any, result: Any, *words: str) -> None:
 
 @pytest.mark.parametrize("resume", [False, True], ids=["fresh", "resume"])
 @pytest.mark.parametrize("sides", [[RIGHT], [RIGHT, LEFT], [LEFT, RIGHT], [RIGHT, RIGHT]], ids=str)
-def test_a_print_from_the_right_side_is_not_started(tmp_path, sides, resume):
+def test_a_print_from_the_right_side_the_file_says_too_little_of_is_not_started(tmp_path, sides, resume):
     path = plate(tmp_path / NAME, [RED, BLACK][: len(sides)], sides=sides)
     adapter = _h2c()
     arguments = {"use_ams": True, "ams_mapping": list(range(len(sides)))}
@@ -74,7 +75,8 @@ def test_a_print_from_the_right_side_is_not_started(tmp_path, sides, resume):
         arguments["resume_from_paused"] = True
     _held(
         adapter, _start(adapter, path, **arguments),
-        "the file is fine", "right side", "which nozzle on the rack to use", "when it sends a print",
+        "right side", *(["it goes on with a print", "which nozzle on the rack"] if resume else
+                        ["doesn't say enough", "which nozzle on the rack to use"]),
     )
 
 
@@ -156,7 +158,7 @@ def test_the_printers_own_copy_is_judged_in_the_same_words(tmp_path, monkeypatch
     read_back.write_bytes(path.read_bytes())
     monkeypatch.setattr(print_gate, "_fetch_printer_copy", lambda *_: str(read_back))
     verdict = print_gate.run_adapter_gate(_h2c(), NAME, {})
-    assert verdict["code"] == HOTEND_CODE and "the file is fine" in verdict["reason"]
+    assert verdict["code"] == HOTEND_CODE and "it prints from this printer's right side" in verdict["reason"]
     assert "not safe to start" not in verdict["reason"]
 
 

@@ -3276,6 +3276,10 @@ class PrinterAdapter(ABC):
         """For such a start, the refusal that does not depend on the approval, or ``None``."""
         return None
 
+    def _prints_that_need_it(self) -> str:
+        """How a print that needs such an approval prints, as a refusal says it."""
+        return "in several colors"
+
     def _spool_for_the_start(self, file_name: str, kwargs: dict[str, Any]) -> Any:
         """The slot a start in one filament is sent from
         (:class:`kiln.spool_pick.SpoolStart`), or ``None`` where Kiln names none."""

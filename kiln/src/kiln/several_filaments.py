@@ -717,27 +717,28 @@ def queue_refusal(adapter: Any, file_name: str, local_path: str | None = None) -
     """The refusal for adding *file_name* to the queue or a watched folder for *adapter*'s printer, when
     starting it needs a yes to its sliced plate and spools (:func:`kiln.print_signoff.kept_for_later_refusal`);
     ``None`` otherwise, or when that cannot be told."""
-    several = getattr(adapter, "_prints_several_filaments", None)
-    if not callable(several):
-        return None
+    asks = [getattr(adapter, name, None) for name in ("_prints_several_filaments", "_prints_from_the_rack")]
+    here = {"local_file_path": local_path} if local_path else {}
     try:
-        held = several(str(file_name), 1, {"local_file_path": local_path} if local_path else {}) is True
+        held = any(callable(ask) and ask(str(file_name), 1, here) is True for ask in asks)
     except Exception:  # noqa: BLE001 -- an unread file is judged when it is started
         return None
     if not held:
         return None
-    from kiln.print_signoff import kept_for_later_refusal
+    from kiln.print_signoff import kept_for_later_refusal, prints_that_need_it
 
-    return kept_for_later_refusal(file_name, local_path=local_path, adding=True)
+    return kept_for_later_refusal(
+        file_name, local_path=local_path, adding=True, prints=prints_that_need_it(adapter),
+    )
 
 
-def unnamed_queue_refusal(file_name: str, printers: list[str]) -> dict[str, str]:
-    """The refusal for adding *file_name* to the queue with no printer named, when it prints in
-    several colors and *printers* start such a print only on a yes to its sliced plate and spools."""
+def unnamed_queue_refusal(file_name: str, printers: list[str], prints: str = "in several colors") -> dict[str, str]:
+    """The refusal for adding *file_name* to the queue with no printer named, when *printers* start
+    a print that *prints* so only on a yes to its sliced plate and spools."""
     name = os.path.basename(str(file_name or "")) or "this file"
     where = " or ".join(printers)
     return {"code": APPROVAL_CODE, "reason": (
-        f"Kiln did not add {name} to the queue: it prints in several colors and names no printer, so Kiln "
+        f"Kiln did not add {name} to the queue: it prints {prints} and names no printer, so Kiln "
         f"cannot tell whose spools it would print from. Nothing was sent to a printer. To print it on {where}, "
         f"ask Kiln to start {name} there: Kiln shows the sliced plate and its spools and asks. To queue it "
         "for another printer, name that printer."
