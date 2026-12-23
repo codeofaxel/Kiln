@@ -152,6 +152,12 @@ kiln_run() {
     fi
 }
 
+# Downloads the release, and any parts named, into uv's own store.  Nothing
+# is installed.
+fetch() {
+    "$UV" tool run --isolated --python "$KILN_PYTHON" "$@" --from "$SPEC" python -c pass
+}
+
 install() {
     BIN_DIR="$("$UV" tool dir --bin)" || die "uv couldn't name its program folder"
     KILN="$BIN_DIR/kiln"
@@ -180,8 +186,34 @@ install() {
     fi
 
     step "Installing Kiln $VERSION"
-    "$UV" tool install --force --python "$KILN_PYTHON" "$SPEC" || die "couldn't install Kiln $VERSION"
+    # A copy that is here already is replaced only once everything is
+    # downloaded.  Its optional parts of Kiln come along: the release being
+    # installed says which those are.
+    OLD="$("$UV" tool dir)/$PKG"
+    set --
+    missed=""
+    if [ -d "$OLD" ]; then
+        fetch || die "couldn't download Kiln $VERSION; the Kiln you have is unchanged"
+        parts="$("$UV" tool run --quiet --python "$KILN_PYTHON" --from "$SPEC" \
+            python -m kiln.self_update --added "$OLD" || true)"
+        while IFS= read -r part; do
+            if [ -n "$part" ]; then set -- "$@" --with "$part"; fi
+        done <<EOF
+$parts
+EOF
+        if [ $# -gt 0 ] && ! fetch "$@"; then
+            missed="$parts"
+            set --
+        fi
+    fi
+    "$UV" tool install --force --python "$KILN_PYTHON" "$@" "$SPEC" || die "couldn't install Kiln $VERSION"
     [ -x "$KILN" ] || die "Kiln installed, but $KILN is missing"
+    if [ -n "$missed" ]; then
+        warn "these optional parts of Kiln couldn't be downloaded, so they were left out; add each again with:"
+        printf '%s\n' "$missed" | while IFS= read -r part; do
+            warn "  $UV pip install --python \"$OLD/bin/python\" \"$part\""
+        done
+    fi
 
     step "Connecting Kiln to your AI apps"
     if [ -n "$ONLY" ]; then
