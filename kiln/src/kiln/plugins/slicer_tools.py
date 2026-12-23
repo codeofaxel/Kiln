@@ -3305,8 +3305,8 @@ class _SlicerToolsPlugin:
                     result's ``slicer_choice`` says which one made it and
                     why; one that isn't on this computer is refused
                     (``SLICER_NOT_FOUND``) with the ones that are.
-                slicer_path: Explicit path to the slicer binary.  Auto-detected
-                    if omitted.  A print for a printer whose maker's slicer
+                slicer_path: The older form of ``slicer``; it also takes the path
+                    to a copy of one.  A print for a printer whose maker's slicer
                     runs its own routines within a print carries them only
                     when that slicer makes it; made by another, the result's
                     ``time_lapse`` says the file has no time-lapse step, and
@@ -3590,8 +3590,8 @@ class _SlicerToolsPlugin:
             room beside the part is refused (``BRIM_PAST_BED``) with the width that
             fits; a skirt past the edge of the bed is dropped and said in ``bed_fit``.
 
-            Requires PrusaSlicer or OrcaSlicer installed locally.
-            Use kiln find-slicer or the find_slicer MCP tool to verify.
+            Requires a slicer on this computer: PrusaSlicer, OrcaSlicer, Bambu Studio
+            or Creality Print.  ``find_slicer`` says which are here.
 
             Args:
                 mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused
@@ -3631,8 +3631,8 @@ class _SlicerToolsPlugin:
                     system temp directory.
                 slicer: The slicer the person named for this one, by name
                     (``"Bambu Studio"``).  Left out, their default.
-                slicer_path: Explicit path to the slicer binary.  Auto-detected
-                    if omitted.
+                slicer_path: The older form of ``slicer``; it also takes the path
+                    to a copy of one.
                 printer_name: Registered printer this reslice is FOR.  Omit
                     for the default printer.  Naming a second machine
                     resolves its profile, its bed and its temperature

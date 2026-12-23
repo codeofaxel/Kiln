@@ -23945,7 +23945,7 @@ def run_reslice_and_print(
         profile_path: Explicit slicer profile. Overrides printer_id auto-selection.
         slicer: The slicer the person named for this one, by name
             (``"Bambu Studio"``).  Left out, their default.
-        slicer_path: Explicit path to the slicer binary.
+        slicer_path: The older form of ``slicer``; it also takes the path to a copy of one.
         material: Filament material (e.g. ``"PLA"``).  It sets the slice's
             temperatures, melt rate and cooling -- a setting you also pass in
             ``overrides`` stays yours -- and its density weighs the print
@@ -24208,7 +24208,7 @@ def multi_copy_print(
         slicer: The slicer the person named for this one, by name
             (``"Bambu Studio"``).  Left out, their default.  With ``fill``,
             the copies queued for the next plates are sliced with it too.
-        slicer_path: Explicit path to the slicer binary.
+        slicer_path: The older form of ``slicer``; it also takes the path to a copy of one.
         fill: Place as many copies as fit on the plate as it stands.
         preview_token: Token from ``issue_preview_token`` proving this model
             was shown to the person before printing.  Required beside their
@@ -28043,7 +28043,7 @@ def multi_material_print(
             ``'{"fill_density": "30%"}'``).
         slicer: The slicer the person named for this one, by name
             (``"Bambu Studio"``).  Left out, their default.
-        slicer_path: Explicit path to slicer binary.
+        slicer_path: The older form of ``slicer``; it also takes the path to a copy of one.
         preview_token: Token from ``issue_preview_token`` on the plate a
             call without one built (``plate_path``), proving it was shown to
             the person before printing.  The call carrying it prints that
@@ -28698,7 +28698,7 @@ def multi_color_copies(
         plate-size lookup when arranging the copies.
     :param slicer: The slicer the person named for this one, by name
         (``"Bambu Studio"``).  Left out, their default.
-    :param slicer_path: Explicit path to slicer binary.
+    :param slicer_path: The older form of ``slicer``; it also takes the path to a copy of one.
     :returns: Dict with print result, object details, and AMS mapping.
     :param preview_token: Token from ``issue_preview_token`` proving this
         model was shown to the person before printing.  Required beside their

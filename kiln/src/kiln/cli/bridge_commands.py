@@ -926,7 +926,7 @@ def _slicer_note() -> None:
             click.echo(click.style(
                 f"  One more thing: {gone} is your default slicer, and it isn't on this computer any more.", fg="yellow",
             ))
-            click.echo("  Nothing can be sliced here until it is back, or you set another as your default.")
+            click.echo("  Put it back or set another as your default, or name the one to use when you slice.")
             return
         click.echo(click.style("  One more thing — printing needs a slicer.", fg="yellow"))
         click.echo(f"  {install_advice()}")

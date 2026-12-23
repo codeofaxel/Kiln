@@ -628,7 +628,8 @@ class _EstimateToolsPlugin:
             :param slicer: The slicer the person named for this one, by name
                 (``"Bambu Studio"``).  Left out, their default.  Not read
                 for a ``.gcode`` input.
-            :param slicer_path: Optional explicit slicer binary path.
+            :param slicer_path: The older form of ``slicer``; it also takes the
+                path to a copy of one.
             :param material: Optional filament family (``"PLA"``, ``"PETG"``,
                 …) used only as a density source for the weight.
             :returns: Dict with time, filament, and layer estimates.
