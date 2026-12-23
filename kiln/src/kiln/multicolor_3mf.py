@@ -1591,15 +1591,12 @@ def _cut_into_volumes(volume: _CopyVolume, runs: list[Any]) -> list[_CopyVolume]
 def _plate_build_objects(
     zf: Any, tp: Any, *, whole: bool = False, marks: bool = False,
 ) -> list[tuple[Any, list[_CopyVolume]]] | None:
-    """Every build object of the opened 3MF *zf* with its placed parts (mesh,
-    world transform, extruder, mirror flag, name), in build order, for both
-    plate rewrites; ``None`` when the file cannot be read that way (no model,
-    a refused sidecar, a part that is not plain, a PrusaSlicer object of
-    several volumes, an object placed twice, or past the reader's budget).
-    *whole* reads a PrusaSlicer object of several volumes as its volumes,
-    each of its own kind, an object placed twice as two, and leaves out one
-    the file says not to print.  *marks* reads a part that cuts, or says
-    where supports go, as what it is."""
+    """Every build object of the opened 3MF *zf* with its placed parts, in
+    build order; ``None`` when the file cannot be read that way.  *whole*
+    reads a PrusaSlicer object of several volumes as its volumes and an
+    object placed twice as two, and leaves out one the file says not to
+    print.  *marks* reads a part that cuts, or says where supports go, as
+    what it is."""
     archive = tp._ModelArchive(zf, [], keep_mesh=True)
     root_transform = archive.root_transform_mm()
     if archive.root is None or root_transform is None:
@@ -1817,12 +1814,11 @@ def _write_prusa_multipart_copy(input_path: str, out_path: str) -> bool:
 
 def one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: bool = False, marks: bool = False) -> bool:
     """Write *out_path*: *input_path* with every build object joined into ONE
-    object of parts, each keeping its place on the bed, filament and painting.
-    *as_kiln_plate* also writes a single-object plate keeping only the
-    source's pictures and the stops placed at layer heights, none of another
-    slicer's settings.  *marks* keeps a part that cuts, or says where supports
-    go.  ``False``, nothing written, with fewer than two objects (and not
-    *as_kiln_plate*) or parts it cannot read; slice the original."""
+    object of parts, each keeping its place, filament and painting.
+    *as_kiln_plate* writes a single-object plate with the source's pictures
+    and layer stops and none of another slicer's settings.  *marks* keeps a
+    part that cuts or places supports.  ``False``, nothing written, with
+    fewer than two objects or parts it cannot read; slice the original."""
     try:
         return _write_one_object_copy(input_path, out_path, as_kiln_plate=as_kiln_plate, marks=marks)
     except Exception:  # noqa: BLE001 — the caller slices the original instead
@@ -1834,19 +1830,12 @@ def one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: bool = Fal
 
 
 def volumes_stated_copy(input_path: str, out_path: str, *, one_filament: bool = False) -> dict[str, int] | None:
-    """Write *out_path*: the 3MF PrusaSlicer saved at *input_path*, each
-    object with its parts, their filaments, kinds and painting stated in
-    ``model_settings.config``, and its modifiers left out.  *one_filament*
-    states every part on the first filament, unpainted.
-
+    """Write *out_path*: the 3MF PrusaSlicer saved at *input_path*, with each
+    object's parts, filaments, kinds and painting stated and its modifiers
+    left out; *one_filament* states every part on the first filament.
     Returns how many volumes were left out, by kind, or ``None``, nothing
-    written, when the file has nothing to state (it already carries that
-    settings file, or prints in one filament and only holds parts that
-    print) or cannot be read part by part; slice the original.
-
-    :raises PartsNotRead: it cannot be read part by part, and holds a volume
-        that is not plastic.
-    """
+    written, when there is nothing to state; slice the original.  Raises
+    :class:`PartsNotRead` for a file it cannot read that holds a volume that is not plastic."""
     kinds: list[str | None] = []
     try:
         with UntrustedZipFile(input_path) as zf:
