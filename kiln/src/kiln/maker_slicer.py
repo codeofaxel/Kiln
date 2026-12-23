@@ -519,7 +519,7 @@ PROCESS_PRESET = "process_preset"
 SEVERAL_NOZZLES = "several_nozzles"
 
 #: The filament setting that says which nozzles the maker lets a filament be
-#: printed from: 1 for the first, 2 for the second, added up.
+#: printed from (read by :func:`nozzles_allowed`).
 PRINTED_FROM = "filament_printable"
 
 #: The record's names for the settings that list what a maker's preset keeps
@@ -1567,10 +1567,7 @@ def _filament_facts(
     keys: Sequence[str] = (), product: str | None = None,
 ) -> MakerFilament | None:
     """*bundle*'s preset for *filament_type* on one of the printer presets
-    *printers*: the one of *product*'s own name first when it has it, then its
-    maker's generic preset for the type, then the maker's own named for the
-    type alone (``Snapmaker PLA @U1``), then any named for the type alone,
-    then the others, by name."""
+    *printers*, preferring one made for *product* when the bundle has it."""
     wanted = filament_type.strip().casefold()
     maker = bundle.vendor.casefold()
     asked = str(product or "").strip().casefold()

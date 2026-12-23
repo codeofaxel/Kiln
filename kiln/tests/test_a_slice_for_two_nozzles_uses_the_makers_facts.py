@@ -1,11 +1,10 @@
 """A slice for a printer with two nozzles is handed the filament and printer
 settings its record names, as the maker's slicer states them.
 
-Covers :mod:`kiln.maker_slicer` (each value read for the kind of nozzle at
-each side, and the sides a filament may be printed from),
+Covers :mod:`kiln.maker_slicer`,
 :func:`kiln.slicer_orca.settings_to_orca_presets` (what the caller stated
-stands, each filament has its own maker's values), and the refusal before
-slicing of a filament on a nozzle its maker rules out.
+stands), and the refusal before slicing of a filament on a nozzle its maker
+rules out.
 """
 
 from __future__ import annotations

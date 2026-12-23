@@ -1129,7 +1129,7 @@ def settings_to_orca_presets(
         process["initial_layer_line_width"] = f"{first_width:g}"
 
     if multicolor or nozzle_positions(nozzles) >= 2:
-        # Each line as wide as the nozzle lays it.
+        # Line widths for each nozzle.
         try:
             nozzle = float(settings.get("nozzle_diameter", "0.4"))
         except (TypeError, ValueError):

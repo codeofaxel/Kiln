@@ -231,10 +231,8 @@ def _by_side(trays: Sequence[Tray]) -> dict[str, list[Tray]]:
 
 
 def _sides_for(wants: Sequence[Filament], trays: Sequence[Tray]) -> list[str]:
-    """The nozzle each filament of a model in several is sliced for: the one
-    its spool feeds, and the one no other filament is held to for a filament
-    with a spool on both sides.  Empty when every filament has one on both,
-    or one has none."""
+    """The nozzle each filament of a model in several is sliced for; empty
+    when Kiln does not choose one."""
     held = [{side for side, near in _by_side(trays).items() if _that_hold(want, near)} for want in wants]
     settled = {side for sides in held if len(sides) == 1 for side in sides}
     if not settled or not all(held):

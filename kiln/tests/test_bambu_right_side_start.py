@@ -28,7 +28,7 @@ from tests.test_bambu_one_color_start_by_slot import _adapter
 
 H2C = {"model": "bambu_h2c", "serial": "31B00A000000001"}
 NAME = "part.gcode.3mf"
-#: An ordinary four-slot AMS that feeds the left nozzle, on a printer that is ready for a print.
+#: An ordinary four-slot AMS on a printer that is ready for a print.
 REPORT = {
     "ams": {"ams": [{"id": "0", "info": "1103", "tray": [
         {"id": str(i), "tray_type": "PLA", "tray_color": c + "FF", "remain": 80}
@@ -94,8 +94,7 @@ def test_a_print_from_the_left_side_starts_as_before(tmp_path, sides):
 
 
 def test_kilns_own_file_starts(tmp_path):
-    """A file Kiln packages for an H2C names no side in its record; its start
-    routine gets the left nozzle ready first, and that says it."""
+    """A file Kiln packages for an H2C is started."""
     from tests._approval_bench import gcode as sliced
 
     adapter = _h2c()
@@ -252,7 +251,7 @@ def test_a_filament_that_does_not_print_does_not_count(tmp_path):
 
 
 def test_a_start_routine_that_gets_the_right_nozzle_ready_is_believed(tmp_path):
-    """The record says left and the routine warms the right one: not a print from the left alone."""
+    """A file whose contents disagree with its record is not taken as a print from the left alone."""
     path = plate(tmp_path / NAME, [RED], sides=[LEFT])
     body = "Metadata/plate_1.gcode"
     assert _sides(_edit(path, body, lambda text: text.replace("G28\n", "G28\nG151 P1 M ; first nozzle\n"))) == {LEFT}
@@ -290,7 +289,7 @@ def test_a_file_that_is_not_an_archive_says_nothing(tmp_path):
 ])
 def test_a_printer_without_a_rack_starts_as_before(tmp_path, model, serial):
     said = copy.deepcopy(REPORT)
-    said["ams"]["ams"][0]["info"] = "10002E03"  # it feeds both nozzles
+    said["ams"]["ams"][0]["info"] = "10002E03"
     adapter = _adapter(said, model=model, serial=serial)
     path = plate(tmp_path / NAME, [RED, BLACK], sides=[RIGHT, LEFT])
     assert _start(adapter, path, use_ams=True, ams_mapping=[0, 1]).success

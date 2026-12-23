@@ -114,7 +114,7 @@ def plate(
     tool its record names for each filament and *sides* the side of the
     printer each one prints from (1 left, 2 right), none unless given.  With
     *groups*, the nozzle each filament shares or has to itself, the file also
-    lists the order its filaments come in, as a slicer's own does."""
+    lists the order of its filaments."""
     from PIL import Image
 
     def png(w: int, h: int) -> bytes:

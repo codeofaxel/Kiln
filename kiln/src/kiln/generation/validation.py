@@ -936,8 +936,8 @@ def _is_bed_supported_triangle(
     that judges overhangs or supports calls it: in this module
     ``analyze_mesh``, ``estimate_support_volume`` and
     ``predict_print_failures``; ``printability`` and ``support_assessment``
-    import it for theirs.  Keep it that way — the bug it fixes came from
-    one door growing its own answer.
+    import it for theirs.  Keep it that way: every door that judges the
+    plate uses this one definition.
     """
     threshold = _bed_threshold_z(z_min, layer_height)
     return all(v[2] <= threshold for v in tri)

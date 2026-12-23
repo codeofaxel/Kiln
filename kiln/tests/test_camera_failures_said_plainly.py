@@ -5,9 +5,8 @@ fake printer camera, a fake web camera, a scripted camera socket, a stubbed
 stream program) and checks what a person reads: no program, protocol, port or
 address, no tool call, one or two sentences.  The specifics an agent needs
 (which address, what answered, the exit code, the exception) ride in
-``detail``.  Every failure names a code: a reader that gets none (the web
-Monitor) cannot say why there is no picture, and one read from the printer's
-own failure says the printer is switched off when only its camera is.  Then
+``detail``.  Every failure names a camera code, so a page can say plainly why
+there is no picture.  Then
 the doors: ``printer_snapshot`` hands ``detail`` beside ``error``, and live
 video says why it cannot start in the same plain words.
 """

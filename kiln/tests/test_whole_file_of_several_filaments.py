@@ -475,7 +475,7 @@ class TestAPrinterThatChangesFilamentByItself:
         assert seen["machine"]["change_filament_gcode"] == _CHANGE
 
     def test_a_start_somebody_stated_opens_it(self, tmp_path):
-        """Theirs opens the file; the changes and the end are the maker's."""
+        """A start somebody stated opens the file."""
         seen: dict = {}
         _slice(
             tmp_path, record=_SEVERAL_ONLY, printer_id="invented_two", found_first=_studio(), installed=_studio(),

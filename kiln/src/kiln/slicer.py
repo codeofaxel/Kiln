@@ -1787,8 +1787,8 @@ def _layer_routine_machine_facts(slicer: SlicerInfo, profile: str | None) -> dic
 
 def _within_limits(printer_id: str | None, facts: Mapping[str, Any]) -> dict[str, Any]:
     """A filament's *facts* without any that would heat *printer_id* past
-    what it takes (:func:`kiln.slicer_profiles.validate_profile_for_printer`).
-    The top of a filament's range is one: the nozzle is flushed at it."""
+    what it takes (:func:`kiln.slicer_profiles.validate_profile_for_printer`),
+    the top of its range included."""
     from kiln.slicer_profiles import TEMPERATURE_KEYS, validate_profile_for_printer
 
     kept: dict[str, Any] = {}

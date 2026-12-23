@@ -802,8 +802,7 @@ def on_reply(reply: dict[str, Any], *slices: Any) -> dict[str, Any]:
     file and why, then another one here that would suit the job better.
 
     Of several slices, one whose slicer stood in for the person's default is
-    said before the others, and one suggestion is said, the first that is
-    news.  It is nowhere else in the reply: a refusal carries none, not in a
+    said before the others, and at most one suggestion is said.  It is nowhere else in the reply: a refusal carries none, not in a
     step it lists either, and a reply about a sliced plate that waits for the
     person's yes carries it beside those words, never in them.  What is said
     only once is noted as said here, so this makes one reply."""
