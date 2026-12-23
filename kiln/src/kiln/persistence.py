@@ -2712,19 +2712,56 @@ class KilnDB:
             d["metadata"] = json.loads(d["metadata"])
         return d
 
-    def list_print_history(
-        self,
-        printer_name: str | None = None,
-        status: str | None = None,
-        limit: int = 50,
-    ) -> list[dict[str, Any]]:
-        """Return print history records, newest first.
+    #: How long an ended print took, in seconds, as SQL over a
+    #: ``print_outcomes`` row named ``o``
+    #: (:func:`kiln.print_figures.row_took` in Python).
+    _PRINT_TOOK = (
+        "CASE WHEN o.print_seconds > 0 THEN o.print_seconds "
+        "WHEN (o.determined_by = 'observed' OR o.outcome = 'unknown') AND o.ended_at >= o.created_at "
+        "THEN o.ended_at - o.created_at END"
+    )
 
-        Args:
-            printer_name: Filter by printer name, or ``None`` for all.
-            status: Filter by status string, or ``None`` for all.
-            limit: Maximum rows to return.
+    @classmethod
+    def _every_print_sql(cls) -> str:
+        """One row for every print this computer saw end, in the print
+        history's columns, as a relation to select from.
+
+        A job the queue ran is its ``print_history`` row; any other print is
+        its own ``print_outcomes`` row, which every print Kiln starts has.
+        The print a queue job started has both and is taken once, as the job:
+        by the job's id, or as the print that opened on that printer while the
+        job ran.  Left out: a print still running, and a job known only from
+        the printer's own log (:meth:`printer_log_summary`).  ``judged`` is 1
+        for an ending that says something about the printer.
         """
+        judged = judged_ending_sql("o", about=ABOUT_THE_MACHINE)
+        return f"""(
+            SELECT id, job_id, printer_name, file_name, status, duration_seconds, material_type,
+                   file_hash, slicer_profile, notes, agent_id, metadata, started_at, completed_at,
+                   created_at, NULL AS material_grams,
+                   CASE WHEN status IN ('completed', 'failed') THEN 1 ELSE 0 END AS judged
+            FROM print_history
+            UNION ALL
+            SELECT NULL AS id, o.job_id, o.printer_name, o.file_name,
+                   CASE o.outcome WHEN 'success' THEN 'completed' WHEN 'partial' THEN 'failed'
+                        ELSE o.outcome END AS status,
+                   {cls._PRINT_TOOK} AS duration_seconds, o.material_type, o.file_hash,
+                   NULL AS slicer_profile, CASE WHEN o.note_by IS NOT NULL THEN o.notes END AS notes,
+                   o.agent_id, NULL AS metadata, o.created_at AS started_at, o.ended_at AS completed_at,
+                   o.created_at, o.material_grams, CASE WHEN {judged} THEN 1 ELSE 0 END AS judged
+            FROM print_outcomes AS o
+            WHERE o.outcome <> 'pending' AND COALESCE(o.determined_by, '') <> '{PRINTER_LOG}'
+              AND o.job_id NOT IN (SELECT job_id FROM print_history)
+              AND NOT EXISTS (
+                  SELECT 1 FROM print_history AS h
+                  WHERE h.printer_name = o.printer_name AND h.started_at IS NOT NULL
+                    AND o.created_at >= h.started_at - {cls.PRINT_MATCH_BEFORE_S}
+                    AND o.created_at <= COALESCE(h.completed_at, h.started_at + {cls.PRINT_MATCH_OPEN_S})
+              )
+        ) AS every_print"""
+
+    @staticmethod
+    def _print_history_where(printer_name: str | None, status: str | None) -> tuple[str, list[Any]]:
         clauses: list[str] = []
         params: list[Any] = []
         if printer_name is not None:
@@ -2733,14 +2770,31 @@ class KilnDB:
         if status is not None:
             clauses.append("status = ?")
             params.append(status)
+        return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
 
-        where = ""
-        if clauses:
-            where = "WHERE " + " AND ".join(clauses)
+    def list_print_history(
+        self,
+        printer_name: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+        *,
+        queue_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Return print history records, newest first: every print this
+        computer saw end, whichever way it was started.
 
+        Args:
+            printer_name: Filter by printer name, or ``None`` for all.
+            status: Filter by status string, or ``None`` for all.
+            limit: Maximum rows to return.
+            queue_only: Only the jobs the queue ran, for a reader that sets
+                them beside the outcome rows itself.
+        """
+        where, params = self._print_history_where(printer_name, status)
+        relation = "print_history" if queue_only else self._every_print_sql()
         params.append(limit)
         rows = self._conn.execute(
-            f"SELECT * FROM print_history {where} ORDER BY completed_at DESC LIMIT ?",
+            f"SELECT * FROM {relation}{where} ORDER BY COALESCE(completed_at, started_at, created_at) DESC LIMIT ?",
             params,
         ).fetchall()
 
@@ -2749,6 +2803,11 @@ class KilnDB:
             d = dict(row)
             if d.get("metadata"):
                 d["metadata"] = json.loads(d["metadata"])
+            if d.get("id", 0) is None:
+                del d["id"]
+            d.pop("judged", None)
+            if d.get("material_grams", 0) is None:
+                del d["material_grams"]
             results.append(d)
         return results
 
@@ -2762,45 +2821,46 @@ class KilnDB:
         Lets a limited listing say "20 of 400" instead of presenting its
         page as the whole story.
         """
-        clauses: list[str] = []
-        params: list[Any] = []
-        if printer_name is not None:
-            clauses.append("printer_name = ?")
-            params.append(printer_name)
-        if status is not None:
-            clauses.append("status = ?")
-            params.append(status)
-        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-        row = self._conn.execute(
-            f"SELECT COUNT(*) FROM print_history {where}", params
-        ).fetchone()
+        where, params = self._print_history_where(printer_name, status)
+        row = self._conn.execute(f"SELECT COUNT(*) FROM {self._every_print_sql()}{where}", params).fetchone()
         return int(row[0]) if row else 0
 
+    def print_durations(self, file_hash: str) -> list[float]:
+        """How long each print of the file *file_hash* took, in seconds, for
+        the prints whose time is known."""
+        rows = self._conn.execute(
+            f"SELECT duration_seconds FROM {self._every_print_sql()} "
+            "WHERE file_hash = ? AND duration_seconds IS NOT NULL",
+            (file_hash,),
+        ).fetchall()
+        return [float(r[0]) for r in rows]
+
     def get_printer_stats(self, printer_name: str) -> dict[str, Any]:
-        """Aggregate statistics for a printer.
+        """Aggregate statistics for a printer, over every print it was seen
+        to end (:meth:`list_print_history`).
 
         Returns dict with ``total_prints``, ``success_rate``,
         ``settled_prints``, ``avg_duration_seconds``, and ``total_print_hours``.
-        The success rate counts only prints whose ending is known: a print
-        that ended ``unknown`` (the printer went idle and said nothing of how)
-        is neither a success nor a failure.
+        The success rate counts only the prints that finished or failed: one
+        whose ending nobody knows, one a person cancelled, and one a power cut
+        or an empty spool stopped is neither.
         """
         row = self._conn.execute(
-            """
+            f"""
             SELECT
                 COUNT(*) AS total_prints,
-                SUM(CASE WHEN status = 'unknown' THEN 0 ELSE 1 END) AS settled,
-                SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS successes,
-                AVG(CASE WHEN duration_seconds IS NOT NULL THEN duration_seconds END) AS avg_duration,
+                SUM(judged) AS settled,
+                SUM(CASE WHEN status = 'completed' THEN judged ELSE 0 END) AS successes,
+                AVG(duration_seconds) AS avg_duration,
                 COALESCE(SUM(duration_seconds), 0.0) AS total_seconds
-            FROM print_history
+            FROM {self._every_print_sql()}
             WHERE printer_name = ?
             """,
             (printer_name,),
         ).fetchone()
         total = row["total_prints"] if row else 0
         settled = (row["settled"] or 0) if row else 0
-        successes = row["successes"] if row else 0
+        successes = (row["successes"] or 0) if row else 0
         avg_dur = row["avg_duration"] if row else None
         total_secs = row["total_seconds"] if row else 0.0
         return {
@@ -2813,17 +2873,32 @@ class KilnDB:
         }
 
     def update_print_notes(self, job_id: str, notes: str) -> bool:
-        """Update the notes field on a print history record.
+        """Write *notes* on the print *job_id* names: the queue job's record,
+        else the print's own outcome row, where it is an agent's note and
+        never replaces the person's (:mod:`kiln.outcome_note`).
 
         Returns ``True`` if a row was updated.
         """
+        from kiln.outcome_note import clean_note
+
         with self._write_lock:
             cur = self._conn.execute(
                 "UPDATE print_history SET notes = ? WHERE job_id = ?",
                 (notes, job_id),
             )
+            written = cur.rowcount > 0
+            note = clean_note(notes)
+            if not written and note:
+                row = self._conn.execute(
+                    "SELECT id, note_by FROM print_outcomes WHERE job_id = ? AND outcome <> 'pending' "
+                    "ORDER BY created_at DESC LIMIT 1",
+                    (job_id,),
+                ).fetchone()
+                if row is not None and row[1] != "person":
+                    self._write_note_locked(row[0], {"notes": note, "note_by": "agent"}, row[1], ending_taken=True)
+                    written = True
             self._conn.commit()
-            return cur.rowcount > 0
+            return written
 
     # ------------------------------------------------------------------
     # Agent memory

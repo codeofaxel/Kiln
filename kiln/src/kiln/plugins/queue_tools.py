@@ -891,7 +891,10 @@ class _QueueToolsPlugin:
 
         @mcp.tool(annotations=read_only("Job history"))
         def job_history(limit: int = 20, status: str | None = None) -> dict:
-            """Get history of completed, failed, and cancelled print jobs.
+            """Get history of completed, failed, and cancelled queue jobs.
+
+            Only jobs the print queue ran.  For every print, started from the
+            queue or directly, use ``print_history``.
 
             Args:
                 limit: Maximum number of jobs to return (default 20, max 100).

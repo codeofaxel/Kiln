@@ -6928,25 +6928,30 @@ def monitor(ctx: click.Context, interval: float,
     "-s",
     "filter_status",
     default=None,
-    type=click.Choice(["completed", "failed", "cancelled"]),
-    help="Filter by job status.",
+    type=click.Choice(["completed", "failed", "cancelled", "unknown"]),
+    help="Filter by how the print ended.",
 )
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def history(limit: int, filter_status: str | None, json_mode: bool) -> None:
-    """Show print history from the local database.
+    """Show print history from the local database, newest first.
 
-    Displays past print jobs with status, duration, timestamps and, for a
-    print Kiln started whose file stated it, how much plastic it used.
+    Every print this computer saw end, started from the queue or directly,
+    with how it ended, how long it took and, for a print Kiln started whose
+    file stated it, how much plastic it used.
     """
     try:
         from kiln.persistence import get_db
 
         db = get_db()
-        jobs = db.list_jobs(status=filter_status, limit=min(limit, 100))
+        prints = db.list_print_history(status=filter_status, limit=min(limit, 100))
         from kiln.material_used import for_prints, with_material_used
 
-        used = for_prints({**j, "job_id": j.get("id")} for j in jobs)
-        jobs = [with_material_used(j, used.get(j.get("id"))) for j in jobs]
+        used = for_prints(prints)
+        jobs = [
+            {**with_material_used(p, used.get(p.get("job_id"))), "id": p.get("job_id"),
+             "submitted_at": p.get("started_at") or p.get("completed_at") or p.get("created_at")}
+            for p in prints
+        ]
 
         click.echo(format_history(jobs, json_mode=json_mode))
 

@@ -429,14 +429,18 @@ def _loaded_rows(db: Any) -> list[dict[str, Any]]:
 
 
 def _history_rows(db: Any) -> list[dict[str, Any]]:
-    """The completed prints, cut down to what consumption reads."""
+    """The completed prints, cut down to what consumption reads: how long a
+    length of filament each used, worked back from its weight for a print
+    whose record holds that instead."""
     rows: list[dict[str, Any]] = []
     for rec in db.list_print_history(status="completed", limit=10000):
         meta = rec.get("metadata")
         filament_mm = meta.get("filament_used_mm") if isinstance(meta, dict) else None
+        if filament_mm is None and rec.get("material_grams"):
+            filament_mm = round(rec["material_grams"] / _mm_to_grams(1.0, rec.get("material_type")), 1)
         rows.append({
             "material_type": rec.get("material_type"),
-            "completed_at": rec.get("completed_at"),
+            "completed_at": rec.get("completed_at") or rec.get("started_at"),
             "filament_used_mm": filament_mm,
         })
     return rows

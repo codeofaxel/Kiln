@@ -209,29 +209,29 @@ class TestWait:
 class TestHistory:
     def test_history_json(self, runner):
         mock_db = MagicMock()
-        mock_db.list_jobs.return_value = [
+        mock_db.list_print_history.return_value = [
             {"id": "j1", "file_name": "benchy.gcode", "status": "completed"},
         ]
         with patch("kiln.persistence.get_db", return_value=mock_db):
             result = runner.invoke(cli, ["history", "--json"])
         assert result.exit_code == 0
-        mock_db.list_jobs.assert_called_once_with(status=None, limit=20)
+        mock_db.list_print_history.assert_called_once_with(status=None, limit=20)
 
     def test_history_with_filter(self, runner):
         mock_db = MagicMock()
-        mock_db.list_jobs.return_value = []
+        mock_db.list_print_history.return_value = []
         with patch("kiln.persistence.get_db", return_value=mock_db):
             result = runner.invoke(cli, ["history", "--status", "failed", "--json"])
         assert result.exit_code == 0
-        mock_db.list_jobs.assert_called_once_with(status="failed", limit=20)
+        mock_db.list_print_history.assert_called_once_with(status="failed", limit=20)
 
     def test_history_with_limit(self, runner):
         mock_db = MagicMock()
-        mock_db.list_jobs.return_value = []
+        mock_db.list_print_history.return_value = []
         with patch("kiln.persistence.get_db", return_value=mock_db):
             result = runner.invoke(cli, ["history", "-n", "5", "--json"])
         assert result.exit_code == 0
-        mock_db.list_jobs.assert_called_once_with(status=None, limit=5)
+        mock_db.list_print_history.assert_called_once_with(status=None, limit=5)
 
 
 # ---------------------------------------------------------------------------

@@ -22982,7 +22982,8 @@ def print_history(
     status: str | None = None,
     limit: int = 20,
 ) -> dict:
-    """Get recent print history with success/failure tracking.
+    """Get recent print history with success/failure tracking: every print
+    this computer saw end, started from the queue or directly.
 
     Args:
         printer_name: Filter by printer name, or all printers if omitted.
@@ -23062,13 +23063,21 @@ def annotate_print(job_id: str, notes: str) -> dict:
     if err := _check_auth("history"):
         return err
     try:
-        record = get_db().get_print_record(job_id)
-        if record is None:
+        db = get_db()
+        kept = None
+        if db.get_print_record(job_id) is None:
+            kept = db.get_print_outcome(job_id)
+            if kept is None or kept.get("outcome") == "pending":
+                return _error_dict(
+                    f"No print history record found for job '{job_id}'.",
+                    code="NOT_FOUND",
+                )
+        updated = db.update_print_notes(job_id, notes)
+        if not updated and kept is not None and kept.get("note_by") == "person":
             return _error_dict(
-                f"No print history record found for job '{job_id}'.",
-                code="NOT_FOUND",
+                "This print already carries a note in the person's own words, and Kiln keeps it.",
+                code="NOTE_KEPT",
             )
-        updated = get_db().update_print_notes(job_id, notes)
         if not updated:
             return _error_dict(
                 f"Kiln couldn't update the notes for job '{job_id}'.",

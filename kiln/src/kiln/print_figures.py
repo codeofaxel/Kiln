@@ -763,6 +763,13 @@ def _took(adapter: Any, job_block: dict[str, Any], row: dict[str, Any] | None) -
     own = _own_seconds(job_block)
     if own is not None and getattr(adapter, "_DURATION_SEMANTICS", None) != "stopwatch":
         return own
+    return row_took(row)
+
+
+def row_took(row: dict[str, Any] | None) -> int | None:
+    """How long the ended print on *row* took, in seconds: its own timing,
+    else start to end when Kiln was there for the end; ``None`` when not
+    known."""
     if not row:
         return None
     timed = _positive(row.get("print_seconds"))

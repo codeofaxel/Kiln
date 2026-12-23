@@ -218,12 +218,7 @@ def generate_print_certificate(file_path: str) -> PrintCertificate | None:
             break
 
     # Query print history for time ranges.
-    history_rows = db._conn.execute(
-        "SELECT duration_seconds FROM print_history WHERE file_hash = ? AND duration_seconds IS NOT NULL",
-        (fhash,),
-    ).fetchall()
-
-    durations = [int(dict(r)["duration_seconds"]) for r in history_rows if dict(r).get("duration_seconds")]
+    durations = [int(seconds) for seconds in db.print_durations(fhash) if seconds]
     time_range = (min(durations), max(durations)) if durations else (0, 0)
 
     return PrintCertificate(

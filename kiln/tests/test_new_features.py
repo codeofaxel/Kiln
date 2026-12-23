@@ -193,7 +193,7 @@ class TestHistoryCommand:
     def test_history_empty(self):
         with patch("kiln.persistence.get_db") as mock_get_db:
             mock_db = MagicMock()
-            mock_db.list_jobs.return_value = []
+            mock_db.list_print_history.return_value = []
             mock_get_db.return_value = mock_db
 
             runner = CliRunner()
@@ -221,7 +221,7 @@ class TestHistoryCommand:
 
         with patch("kiln.persistence.get_db") as mock_get_db:
             mock_db = MagicMock()
-            mock_db.list_jobs.return_value = jobs
+            mock_db.list_print_history.return_value = jobs
             mock_get_db.return_value = mock_db
 
             runner = CliRunner()
@@ -235,7 +235,7 @@ class TestHistoryCommand:
     def test_history_status_filter(self):
         with patch("kiln.persistence.get_db") as mock_get_db:
             mock_db = MagicMock()
-            mock_db.list_jobs.return_value = []
+            mock_db.list_print_history.return_value = []
             mock_get_db.return_value = mock_db
 
             runner = CliRunner()
@@ -245,7 +245,7 @@ class TestHistoryCommand:
             )
 
         assert result.exit_code == 0
-        mock_db.list_jobs.assert_called_once_with(status="failed", limit=20)
+        mock_db.list_print_history.assert_called_once_with(status="failed", limit=20)
 
 
 # ---------------------------------------------------------------------------

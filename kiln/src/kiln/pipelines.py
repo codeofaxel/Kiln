@@ -2152,7 +2152,7 @@ def benchmark(
                         f"Printer stats: {stats.get('total_prints', 0)} prints, "
                         f"{stats.get('success_rate', 0):.0%} success rate"
                         if stats.get("settled_prints", stats.get("total_prints", 0))
-                        else f"Printer stats: {stats.get('total_prints', 0)} prints, none with a known ending yet"
+                        else f"Printer stats: {stats.get('total_prints', 0)} prints, none finished or failed yet"
                     ),
                     data=stats,
                     duration_seconds=time.time() - step_start,
