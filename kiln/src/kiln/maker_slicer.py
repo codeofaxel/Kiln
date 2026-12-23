@@ -702,34 +702,6 @@ def _per_variant(settings: Mapping[str, Any], theirs: Any, ours: Any) -> dict[st
     return out
 
 
-def sides_that_print(
-    filament: str | None, printer: str | None, *, nozzle: Any = None, slicer: Any = None,
-) -> tuple[str, ...]:
-    """The nozzles of *printer* (Kiln's id for it, or its name) that its maker
-    lets *filament* be printed from: ``"left"``, ``"right"`` or both.
-    *filament* is a type (``TPU``) or a product's name (``Bambu TPU 95A HF``),
-    whose own settings are read where the maker keeps some.
-
-    Read from the settings the maker's slicer on this computer holds
-    (:func:`maker_filament`), so it is empty when they do not say, for a
-    printer with one nozzle, and with no such slicer here.  Never raises."""
-    try:
-        from kiln.printers.bambu_nozzle_plan import SIDE_NAMES
-        from kiln.slicer_filament import slicer_type_name
-        from kiln.slicer_profiles import roster_display_name
-
-        named = " ".join(str(filament or "").split())
-        name = roster_display_name(str(printer or "")) or printer
-        maker = maker_filament(slicer_type_name(named) or named, name, nozzle=nozzle, slicer=slicer,
-                               keys=(PRINTED_FROM,), product=named)
-        if maker is None or maker.nozzles != len(SIDE_NAMES):
-            return ()
-        return tuple(SIDE_NAMES[one] for one in nozzles_allowed(maker, maker.nozzles))
-    except Exception:  # noqa: BLE001 -- sides that cannot be read are sides not known
-        logger.debug("the nozzles a filament may be printed from were not read", exc_info=True)
-        return ()
-
-
 def nozzles_allowed(maker: MakerFilament | None, positions: int) -> tuple[int, ...]:
     """Which of *positions* nozzles, numbered from 1, the maker lets its
     filament *maker* be printed from (:data:`PRINTED_FROM` among its facts);

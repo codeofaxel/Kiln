@@ -11,7 +11,6 @@ slicing of a filament on a nozzle its maker rules out.
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -150,22 +149,6 @@ class TestWhatIsRead:
         assert ms.several_nozzle_filament_keys(RECORD, "orcaslicer") == ()
 
 
-class TestTheSidesThatPrintAFilament:
-    @pytest.mark.parametrize(("filament", "sides"), [
-        ("PLA", ("left", "right")), ("TPU", ("left",)), ("Bambu TPU 95A HF", ("left", "right")), ("PEEK", ()), ("", ()),
-    ])
-    def test_are_the_makers_own(self, studio, filament, sides):
-        assert ms.sides_that_print(filament, PRINTER) == sides
-
-    def test_a_printer_with_one_nozzle_has_none(self, studio):
-        assert ms.maker_filament("PLA", ONE_NOZZLE, keys=(ms.PRINTED_FROM,)).facts
-        assert ms.sides_that_print("PLA", "bambu_p1s") == ()
-
-    def test_with_no_such_slicer_nothing_is_known(self, monkeypatch):
-        monkeypatch.setattr(ms, "_find", lambda slicer_id: None)
-        assert ms.sides_that_print("TPU", PRINTER) == ()
-
-
 def _presets(settings: dict | None = None, *, kinds=("PLA",), stated=(), **kw):
     makers = [SimpleNamespace(plates={}, facts=ms.at_nozzles(_maker(kind).facts, RECORD)) for kind in kinds]
     colors = ["#FF0000", "#00FF00"][: len(kinds)] if len(kinds) > 1 else None
@@ -247,12 +230,3 @@ class TestAHeatPastThePrinter:
         assert slicer._within_limits(PRINTER, facts) == {"fan_note": ["900"]}
         fine = {"filament_flush_temp": ["230"], "nozzle_temperature_range_high": ["240"]}
         assert slicer._within_limits(PRINTER, fine) == fine
-
-
-_REAL = Path("/Applications/BambuStudio.app/Contents/MacOS/BambuStudio")
-
-
-@pytest.mark.skipif(not _REAL.exists() and not shutil.which("BambuStudio"), reason="Bambu Studio is not installed")
-def test_the_installed_slicer_says_which_sides_print_a_soft_filament():
-    assert ms.sides_that_print("TPU", PRINTER) == ("left",)
-    assert ms.sides_that_print("PLA", PRINTER) == ("left", "right")
