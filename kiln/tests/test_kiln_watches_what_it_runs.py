@@ -145,18 +145,49 @@ def test_a_second_machine_cannot_be_watched_on_a_one_machine_plan(_bench):
     assert block["error"]["code"] == "TIER_CONCURRENT_WATCH_LIMIT"
 
 
-def test_the_refusal_names_what_is_still_free(_bench):
-    """A refusal that hides the free path reads as "Kiln can't see your
-    printer" — which is false, and is the shape that turns a bounded free
-    tier into a broken-feeling one."""
+def test_the_refusal_names_the_printer_being_watched_and_the_way_to_switch(_bench):
+    """A plan for one printer works with the one being watched, so nothing
+    through Kiln is promised for the other: the printer itself always works."""
     garage, workshop, _shed = _bench
     server._watchers["w1"] = _LiveWatcher(garage)
 
     msg = server._watch_capacity_error(workshop, "workshop")["error"]["message"]
 
-    assert "printer_status" in msg          # looking stays free
-    assert "stopping any machine" in msg    # and so does stopping
-    assert "pricing" in msg                 # and the way to get more
+    assert msg.startswith(
+        "Kiln is watching garage, and your plan covers one printer at a time. To watch workshop "
+        "instead, stop watching garage first. You can always check or stop workshop at the printer itself. "
+    ), msg
+    assert "free" not in msg and "printer_status" not in msg
+    assert "192.0.2.10" not in msg          # the name it goes by, never its address
+    assert "pricing" in msg                 # and the way to watch both
+
+
+def test_a_watched_printer_with_no_saved_name_is_not_named_by_its_address(_bench):
+    _garage, workshop, _shed = _bench
+    server._watchers["w1"] = _LiveWatcher(_FakePrinter("192.0.2.77"))
+
+    msg = server._watch_capacity_error(workshop, "workshop")["error"]["message"]
+
+    assert msg.startswith("Kiln is watching another printer, ") and "192.0.2.77" not in msg
+
+
+def test_a_plan_for_several_printers_is_told_how_many_and_never_sold_itself(_bench, monkeypatch):
+    from kiln import tiers_and_terms
+
+    garage, workshop, shed = _bench
+    monkeypatch.setattr("kiln.licensing.max_printers_for_tier", lambda _tier: 2)
+    monkeypatch.setattr(
+        tiers_and_terms, "plan_offer", lambda *_a, **_k: tiers_and_terms.PlanOffer("", True, covered=True),
+    )
+    server._watchers["w1"] = _LiveWatcher(garage)
+    server._watchers["w2"] = _LiveWatcher(shed)
+
+    msg = server._watch_capacity_error(workshop, "workshop")["error"]["message"]
+
+    assert msg == (
+        "Kiln is watching 2 printers, the most your plan covers at a time. To watch workshop instead, "
+        "stop watching one of them first. You can always check or stop workshop at the printer itself."
+    )
 
 
 def test_watching_the_machine_already_watched_is_not_a_new_machine(_bench):

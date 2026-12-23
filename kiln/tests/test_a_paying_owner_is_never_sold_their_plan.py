@@ -327,7 +327,7 @@ def test_a_second_live_watch(caller, monkeypatch, kind):
     monkeypatch.setattr(server, "_watched_machines", lambda *_a, **_k: {"voron"})
     monkeypatch.setattr(registry, "machine_fingerprint", lambda _adapter: "ender")
     refusal = server._watch_capacity_error(object(), "ender")["error"]
-    assert refusal["code"] == "TIER_CONCURRENT_WATCH_LIMIT" and "printer_status" in refusal["message"]
+    assert refusal["code"] == "TIER_CONCURRENT_WATCH_LIMIT" and "at the printer itself" in refusal["message"]
     if kind in SOLD:
         assert "kiln3d.com/pricing" in refusal["message"]
     else:

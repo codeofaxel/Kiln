@@ -6346,6 +6346,20 @@ def _drying_advisor_line(after: str = "") -> str:
     return said if offer.sells else f"{said} {offer.words}"
 
 
+def _names_of_machines(fingerprints: set[str]) -> list[str]:
+    """The name each of these printers goes by, sorted.  One that is not
+    registered here is left out: its fingerprint holds its serial number or
+    its address, which is nothing to say to a person."""
+    from kiln.registry import machine_fingerprint
+
+    registry = _get_registry()
+    named = {}
+    for name in registry.list_machines():
+        with contextlib.suppress(Exception):
+            named[machine_fingerprint(registry.get(name))] = name
+    return sorted(named[one] for one in fingerprints if one in named)
+
+
 def _watch_capacity_error(adapter: PrinterAdapter, target_name: str) -> dict | None:
     """Refuse a NEW persistent watch beyond the tier's machine limit.
 
@@ -6355,13 +6369,11 @@ def _watch_capacity_error(adapter: PrinterAdapter, target_name: str) -> dict | N
     automatically.  The explicit watchers escaped that rule and
     let a plan for one machine keep continuous eyes on a whole farm.
 
-    Deliberately NOT limited, at any tier: LOOKING.  ``printer_status``,
-    ``monitor_print``, ``printer_snapshot`` and ``emergency_status`` are
-    one-shot and stay free and unlimited on every machine — that is how
-    a user finds out a machine is in trouble.  Nor is any stop path
-    touched: pause, cancel and emergency stop reach every machine at
-    every tier, always.  What is limited is Kiln keeping a running
-    service pointed at a machine on the user's behalf.
+    What a look at the other machine, or a stop sent to it, does meanwhile
+    is the one-printer rule's to say (:mod:`kiln.printers.engagement`): on a
+    plan for one printer Kiln works with the one it is watching.  So the
+    sentence here points at the other machine itself, whose own screen and
+    controls always work, and promises nothing through Kiln.
 
     Re-watching a machine Kiln already watches is always allowed — it is
     the same machine, not a new one.  Soft-passes on anything it cannot
@@ -6387,19 +6399,25 @@ def _watch_capacity_error(adapter: PrinterAdapter, target_name: str) -> dict | N
 
         from kiln.tiers_and_terms import plan_offer
 
-        watching = ", ".join(sorted(already)[:3])
+        if cap == 1:
+            watched = _names_of_machines(already)
+            headline = (
+                f"Kiln is watching {watched[0] if watched else 'another printer'}, and your plan covers "
+                f"one printer at a time. To watch {target_name} instead, stop watching "
+                f"{watched[0] if watched else 'that one'} first."
+            )
+        else:
+            headline = (
+                f"Kiln is watching {len(already)} printers, the most your plan covers at a time. "
+                f"To watch {target_name} instead, stop watching one of them first."
+            )
+        offer = plan_offer("business", "Watching several printers at once")
+        plan = (offer.tail if cap == 1 else offer.nudge)(
+            "With Kiln Business, Kiln watches all your printers at once: https://kiln3d.com/pricing"
+        )
         _audit("watch_capacity", "blocked", details={"printer_name": target_name})
         return _error_dict(
-            f"Kiln already has a live watch running on {len(already)} "
-            f"machine(s) and this plan covers {cap} at a time"
-            + (f" ({watching})." if cap <= 3 else ".")
-            + f" Stop that watch to move it to {target_name!r}, or check "
-            "this machine any time with `printer_status(printer_name=...)`, "
-            "`monitor_print(...)` or `printer_snapshot(...)`; those are free "
-            "on every machine, and so is stopping any machine. "
-            + plan_offer("business", "Watching several printers at once").tail(
-                "Kiln Business watches your printers together: https://kiln3d.com/pricing"
-            ),
+            f"{headline} You can always check or stop {target_name} at the printer itself. {plan}".strip(),
             code="TIER_CONCURRENT_WATCH_LIMIT",
             retryable=False,
         )
