@@ -1567,6 +1567,14 @@ def _whole_file_machine_facts(slicer: SlicerInfo, profile: str | None, *, filame
     return whole_file_machine_facts(nozzle_record_of(profile), slicer, profile=profile, filaments=filaments)
 
 
+def _purges_by_itself(slicer: SlicerInfo, profile: str | None, filaments: int) -> bool:
+    """Whether the printer purges each change of filament itself: its maker's
+    settings give it one extruder for every filament and keep the purge out of
+    the tower."""
+    facts = _whole_file_machine_facts(slicer, profile, filaments=filaments)
+    return facts.get("single_extruder_multi_material") == "1" and facts.get("purge_in_prime_tower") == "0"
+
+
 def _layer_routine_machine_facts(slicer: SlicerInfo, profile: str | None) -> dict[str, Any]:
     """The maker's settings of the printer its routines within the print
     read (:func:`kiln.maker_slicer.layer_routine_machine_facts`)."""
@@ -3894,17 +3902,23 @@ def _slice_file(
     # slicer, whole, or refused here.
     whole_several = None
     if several is None and instead is None and slots_needed >= 2:
-        from kiln.maker_slicer import slicer_for_several_filaments
+        from kiln.maker_slicer import named_by, slicer_for_several_filaments, tools_held
 
-        whole_several = slicer_for_several_filaments(
-            nozzle_record_of(profile), slicer, chosen=slicer_path is not None, profile=profile,
-            filaments=slots_needed, printer=_printer_id_of(profile),
-            colors=int((multicolor or {}).get("filaments_used") or slots_needed),
-        )
+        # A printer read as holding one spool keeps the slice in one filament,
+        # and its spool swaps, unless its maker's slicer makes it.  One with a
+        # tool per filament never holds one spool.
+        record = nozzle_record_of(profile)
+        tool_each = tools_held(record) is not None
+        if tool_each or feeds_one is not True or named_by(record, slicer):
+            whole_several = slicer_for_several_filaments(
+                record, slicer, chosen=slicer_path is not None, profile=profile,
+                filaments=slots_needed, printer=_printer_id_of(profile),
+                colors=int((multicolor or {}).get("filaments_used") or slots_needed),
+            )
         if whole_several is not None:
             slicer = whole_several.info
-            # Its record says it feeds a tool per filament.
-            feeds_one = False
+            if tool_each:
+                feeds_one = False
     if (
         slicer_path is None
         and slots_needed >= 2
@@ -4093,6 +4107,14 @@ def _slice_file(
     # handed over without it when this slice decided another layer: the
     # object's setting would win over the profile the reply names.
     sliced_input, layer_scratch = for_the_slicer(input_abs, layer)
+    # A printer whose maker keeps the purge out of the tower purges each change
+    # itself, by the volumes its file states: the plate goes without the ones
+    # Kiln composed it with, which size a tower.
+    purge_scratch: str | None = None
+    if whole_several is not None and _purges_by_itself(slicer, slicer_profile, slots_needed):
+        from kiln.project_plates import for_a_printer_that_purges
+
+        sliced_input, purge_scratch = for_a_printer_that_purges(sliced_input)
     # OrcaSlicer and Bambu Studio do not read a STEP file from the command
     # line: they are handed Kiln's mesh of it, the one the slice is drawn as.
     if slicer_cli_family(slicer) == _CLI_BAMBU and ext in (".step", ".stp"):
@@ -4328,7 +4350,7 @@ def _slice_file(
         result.message = opening_with(result.message, result.supports)
         return result
     finally:
-        for scratch in (layer_scratch, kept_off_scratch):
+        for scratch in (layer_scratch, purge_scratch, kept_off_scratch):
             if scratch is not None:
                 shutil.rmtree(scratch, ignore_errors=True)
 

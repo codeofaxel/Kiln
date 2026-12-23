@@ -8,13 +8,15 @@ filament is unchanged.
 
 from __future__ import annotations
 
+import json
 import os
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from kiln import maker_slicer, slicer_profiles
+from kiln import maker_slicer, maker_slicer_notes, slicer_profiles
 from kiln.maker_slicer import (
     FILAMENT_KEYS,
     FILE_KEYS,
@@ -65,6 +67,28 @@ _RECORD = {
             FILAMENT_KEYS: ["filament_id"],
             MACHINE_KEYS: ["invented_flag"],
             SEVERAL_FILAMENTS: _SEVERAL,
+        },
+    },
+}
+
+#: A printer with one nozzle that changes filament by itself, whose record
+#: names its maker's slicer for a print of several filaments and nothing for a
+#: print of one.
+_SEVERAL_ONLY = {
+    "kind": "single",
+    "stock": 1,
+    "max": 1,
+    "sliced_as": 1,
+    "maker_slicer": {
+        "name": "bambu_studio",
+        "routines": {
+            "vendor": "Invented",
+            "min_profile_version": "01.02.00.00",
+            "preset": "Invented Two {nozzle} nozzle",
+            SEVERAL_FILAMENTS: {
+                FILE_KEYS: ["machine_start_gcode", "change_filament_gcode", "machine_end_gcode"],
+                MACHINE_KEYS: ["invented_rack"],
+            },
         },
     },
 }
@@ -179,7 +203,7 @@ class TestTheMakersSlicerWritesItWhole:
     def test_the_file_opens_ends_and_changes_filament_with_the_printers_own(self, tmp_path):
         seen: dict = {}
         _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen)
-        assert seen["machine"]["machine_start_gcode"] == "TWO START\nLINE TWO"
+        assert seen["machine"]["machine_start_gcode"] == "G28\nTWO START\nLINE TWO"
         assert seen["machine"]["machine_end_gcode"] == "COMMON END"
         assert seen["machine"]["change_filament_gcode"] == _CHANGE
 
@@ -211,7 +235,7 @@ class TestAPrintOfOneFilamentIsMadeAsItIs:
     def test_it_carries_nothing_the_record_names_for_several(self, tmp_path):
         seen: dict = {}
         _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen, filaments=1)
-        assert seen["machine"]["machine_start_gcode"] == "TWO START\nLINE TWO"
+        assert seen["machine"]["machine_start_gcode"] == "G28\nTWO START\nLINE TWO"
         assert seen["machine"].get("change_filament_gcode") != _CHANGE
         assert "invented_rack" not in seen["machine"]
         assert "invented_tower" not in seen["process"]
@@ -313,6 +337,56 @@ class TestRefusedBeforeAnythingIsSliced:
         assert said.endswith("and slice again.") and said.count(". ") == 1
 
 
+class TestTheAdviceNamesASlicerKilnCanRead:
+    """The newest OrcaSlicer keeps its makers' settings where Kiln cannot read
+    them, so a person is told which version to install, wherever Kiln says to
+    get it."""
+
+    _RECORD = {**_SEVERAL_ONLY, "maker_slicer": {**_SEVERAL_ONLY["maker_slicer"], "name": "orcaslicer"}}
+    _GET = "Install OrcaSlicer 2.3.2 (free) from github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.3.2 and slice again."
+
+    def _said(self, *, installed, files=(), nozzle="0.4", record=_RECORD) -> str:
+        orca = SlicerInfo(path="/fake/OrcaSlicer", name="orcaslicer", version="OrcaSlicer-2.3.2") if installed else None
+        with (
+            patch("kiln.maker_slicer._find", return_value=orca),
+            patch("kiln.maker_slicer._vendor_files", return_value=list(files)),
+            patch("kiln.maker_slicer._nozzle_size", return_value=nozzle),
+            pytest.raises(NozzleMapError) as refused,
+        ):
+            maker_slicer.slicer_for_several_filaments(record, _prusa(), chosen=False, printer=_HELD_START)
+        assert refused.value.code == NEEDS_MAKER_SLICER
+        return str(refused.value)
+
+    def test_when_it_is_not_installed(self):
+        assert self._said(installed=False).endswith(f"a print in one color still slices without OrcaSlicer. {self._GET}")
+
+    def test_when_the_one_installed_keeps_them_where_kiln_cannot_read_them(self):
+        said = self._said(installed=True)
+        assert said.startswith("The OrcaSlicer installed does not hold its maker's printer settings where Kiln can read them")
+        assert said.endswith(self._GET)
+
+    def test_when_the_settings_it_holds_are_too_old(self, tmp_path):
+        routines = {**self._RECORD["maker_slicer"]["routines"], "min_profile_version": "99.0"}
+        record = {**self._RECORD, "maker_slicer": {**self._RECORD["maker_slicer"], "routines": routines}}
+        said = self._said(installed=True, files=[_preset_bundle(tmp_path)], record=record)
+        assert "older than the 99.0 Kiln needs" in said and said.endswith(self._GET)
+
+    def test_a_nozzle_size_its_maker_has_no_settings_for_is_not_a_slicer_to_install(self, tmp_path):
+        said = self._said(installed=True, files=[_preset_bundle(tmp_path)], nozzle="0.15")
+        assert said.endswith("Fit a 0.4 mm nozzle, or print it in one color, and slice again.")
+        assert "Install" not in said
+
+    def test_the_notes_and_the_checkup_name_it_too(self):
+        for need in (maker_slicer.INSTALL, maker_slicer.UPDATE):
+            miss = maker_slicer.Miss("orcaslicer", need, floor="2.3.0")
+            assert maker_slicer_notes._what_to_do(miss) == "Install OrcaSlicer 2.3.2 (free)"
+            assert maker_slicer.install_words(miss) == {
+                "download": "github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.3.2",
+            }
+        studio = maker_slicer.Miss("bambu_studio", maker_slicer.UPDATE, floor="2.0.0")
+        assert maker_slicer_notes._what_to_do(studio) == "Update Bambu Studio to 2.0.0 or newer (free)"
+
+
 #: The same record with a rack of two tools on its one nozzle position.
 _TWO_TOOLS = {**_RECORD, "positions": [{"id": 1, "hotends": 2}]}
 
@@ -344,6 +418,152 @@ class TestNoMoreColorsThanTheRackHolds:
         assert maker_slicer.tools_held(both) == 7
         assert maker_slicer.tools_held({"positions": [{"id": 1}, {"id": 2}]}) is None
         assert maker_slicer.tools_held(None) is None
+
+
+class TestAPrinterThatChangesFilamentByItself:
+    """Its record names its maker's slicer for several filaments alone."""
+
+    def _slice(self, tmp_path, **kwargs):
+        return _slice(tmp_path, record=_SEVERAL_ONLY, printer_id=_HELD_START, **kwargs)
+
+    def test_a_print_of_several_filaments_is_the_makers_whole_file(self, tmp_path):
+        seen: dict = {}
+        self._slice(tmp_path, found_first=_prusa(), installed=_studio(), seen=seen)
+        assert seen["ran"] == "/fake/BambuStudio"
+        assert seen["machine"]["change_filament_gcode"] == _CHANGE
+        assert seen["machine"]["machine_end_gcode"] == "COMMON END"
+        assert seen["machine"]["invented_rack"] == ["7"]
+
+    def test_a_print_of_one_filament_is_not(self, tmp_path):
+        seen: dict = {}
+        result = self._slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen, filaments=1)
+        assert "TWO START" not in seen["machine"].get("machine_start_gcode", "")
+        assert seen["machine"].get("change_filament_gcode") != _CHANGE and "invented_rack" not in seen["machine"]
+        assert result.start_routine is None
+
+    @pytest.mark.parametrize("found", [_prusa(), SlicerInfo(path="/fake/OrcaSlicer", name="orcaslicer")])
+    def test_one_that_holds_one_spool_slices_as_it_did(self, tmp_path, found):
+        """The same printer without its filament changer, or with one spool on
+        it, is asked for no slicer of its maker's."""
+        seen: dict = {}
+        other = found if found.name == "orcaslicer" else None
+        result = self._slice(tmp_path, found_first=found, installed=None, seen=seen, one_feed=True, other_dialect=other)
+        assert result.success and seen["ran"] == found.path
+
+    @pytest.mark.parametrize("one_feed", [False, None])
+    def test_one_that_feeds_several_or_was_not_read_needs_the_makers_slicer(self, tmp_path, one_feed):
+        seen: dict = {}
+        with pytest.raises(NozzleMapError) as refused:
+            self._slice(tmp_path, found_first=_prusa(), installed=None, seen=seen, one_feed=one_feed)
+        assert refused.value.code == NEEDS_MAKER_SLICER and "ran" not in seen
+
+    def test_a_slicer_that_would_write_the_changes_anyway_writes_the_makers(self, tmp_path):
+        seen: dict = {}
+        self._slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen, one_feed=True)
+        assert seen["machine"]["change_filament_gcode"] == _CHANGE
+
+    def test_a_printer_with_a_tool_for_each_filament_never_holds_one_spool(self, tmp_path):
+        seen: dict = {}
+        _slice(
+            tmp_path, found_first=_prusa(), installed=_studio(), seen=seen, one_feed=True,
+            record={**_RECORD, "positions": [{"id": 1, "hotends": 2}]},
+        )
+        assert seen["ran"] == "/fake/BambuStudio"
+
+
+class TestAPrinterThatPurgesByItself:
+    """A printer that purges each change of filament by the volumes its file
+    states is told the ones its maker's slicer works out from the colors, not
+    the ones Kiln composed the plate with."""
+
+    _RECORD = {
+        **_SEVERAL_ONLY,
+        "maker_slicer": {
+            "name": "bambu_studio",
+            "routines": {
+                **_SEVERAL_ONLY["maker_slicer"]["routines"],
+                SEVERAL_FILAMENTS: {
+                    FILE_KEYS: ["machine_start_gcode", "change_filament_gcode", "machine_end_gcode"],
+                    MACHINE_KEYS: ["single_extruder_multi_material", "purge_in_prime_tower"],
+                },
+            },
+        },
+    }
+
+    def _handed_over(self, tmp_path, monkeypatch, project: dict, *, in_the_tower="0") -> dict:
+        """What the plate the slicer is handed states of its project."""
+        whole, held = _preset_with_a_rack, {}
+
+        def preset(*args, **kwargs):
+            resolved, vendor, shown = whole(*args, **kwargs)
+            own = {"single_extruder_multi_material": "1", "purge_in_prime_tower": in_the_tower}
+            return {**resolved, **own}, vendor, shown
+
+        def project_of(plate) -> dict:
+            with zipfile.ZipFile(plate) as zf:
+                return json.loads(zf.read("Metadata/project_settings.config"))
+
+        def stated(plate):
+            with zipfile.ZipFile(plate, "a") as zf:
+                zf.writestr("Metadata/project_settings.config", json.dumps(project))
+
+        writes = _studio_that_writes
+
+        def reads_the_plate(header, seen, **more):
+            run = writes(header, seen, **more)
+
+            def reading(cmd, **kwargs):
+                held.update(next(project_of(arg) for arg in cmd if str(arg).endswith("plate.3mf")))
+                return run(cmd, **kwargs)
+
+            return reading
+
+        monkeypatch.setattr(f"{__name__}._preset_with_a_rack", preset)
+        monkeypatch.setattr(f"{__name__}._studio_that_writes", reads_the_plate)
+        _slice(
+            tmp_path, found_first=_studio(), installed=_studio(), seen={}, record=self._RECORD,
+            printer_id=_HELD_START, noted=stated,
+        )
+        return held
+
+    def test_the_volumes_kiln_composed_the_plate_with_are_left_out(self, tmp_path, monkeypatch):
+        composed = {"flush_volumes_matrix": ["0", "30", "30", "0"], "flush_multiplier": ["1"], "filament_type": ["PLA", "PLA"]}
+        handed = self._handed_over(tmp_path, monkeypatch, composed)
+        assert handed == {"flush_multiplier": ["1"], "filament_type": ["PLA", "PLA"]}
+
+    @pytest.mark.parametrize("project", [
+        {"flush_volumes_matrix": ["0", "800", "800", "0"], "flush_multiplier": ["1"], "filament_type": ["PLA", "PETG"]},
+        {"flush_volumes_matrix": ["0", "30", "30", "0"], "flush_multiplier": ["1"], "printer_model": "Invented"},
+    ], ids=["two plastics Kiln could not check", "a project a person saved"])
+    def test_these_volumes_stay(self, tmp_path, monkeypatch, project):
+        assert self._handed_over(tmp_path, monkeypatch, project) == project
+
+    def test_a_printer_that_purges_into_its_tower_keeps_the_plates_volumes(self, tmp_path, monkeypatch):
+        composed = {"flush_volumes_matrix": ["0", "30", "30", "0"], "flush_multiplier": ["1"]}
+        assert self._handed_over(tmp_path, monkeypatch, composed, in_the_tower="1") == composed
+
+
+class TestTheFileHomesThePrinter:
+    """A maker's start can leave homing to a macro of the printer's own, which
+    Kiln's start check cannot always read, so the file homes first."""
+
+    @pytest.mark.parametrize(("start", "opens"), [
+        ("M140 S0\nINVENTED_START", "G28\nM140 S0\nINVENTED_START"),
+        ("M140 S0\nG28\nINVENTED_START", "M140 S0\nG28\nINVENTED_START"),
+        ("M140 S0\n  G28 X Y ; near the chute", "M140 S0\n  G28 X Y ; near the chute"),
+        ("M140 S0\nG280 ; a wipe", "G28\nM140 S0\nG280 ; a wipe"),
+    ])
+    def test_a_start_with_no_home_of_its_own_gets_one(self, tmp_path, start, opens):
+        whole = _preset_with_a_rack
+
+        def preset(*args, **kwargs):
+            resolved, vendor, shown = whole(*args, **kwargs)
+            return {**resolved, "machine_start_gcode": start}, vendor, shown
+
+        seen: dict = {}
+        with patch(f"{__name__}._preset_with_a_rack", preset):
+            _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen)
+        assert seen["machine"]["machine_start_gcode"] == opens
 
 
 class TestARecordThatNamesNothingForSeveral:

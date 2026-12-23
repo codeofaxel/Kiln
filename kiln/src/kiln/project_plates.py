@@ -513,6 +513,52 @@ def saved_purge_settings(path: str) -> dict[str, list[str]] | None:
     }
 
 
+#: All a plate Kiln composed states of its project: a project a slicer saved
+#: states its printer, its print and its filaments too.
+_KILNS_PROJECT = frozenset({"flush_volumes_matrix", "flush_multiplier", "filament_type"})
+
+
+def for_a_printer_that_purges(path: str) -> tuple[str, str | None]:
+    """The plate at *path* for a printer that purges each change of filament
+    itself, by the volumes its print file states, and a scratch folder for the
+    caller to remove (``None`` when there is none).
+
+    The volumes a plate Kiln composed states size a purge tower.  The slicer
+    is handed a copy without them, so the file states the ones it works out
+    from the filaments' colors.  The conservative purge between two plastics
+    Kiln could not check stays, and so do the volumes of a project a person
+    saved; any other file is handed over as it is.  Never raises."""
+    from kiln.material_safety import _CONSERVATIVE_PURGE_MM3
+    from kiln.untrusted_zip import UntrustedArchiveError, open_untrusted_zip
+
+    if not str(path).lower().endswith(".3mf"):
+        return path, None
+    scratch: str | None = None
+    try:
+        with open_untrusted_zip(path) as zf:
+            saved = json.loads(_text(zf, _PROJECT)) if _PROJECT in zf.namelist() else {}
+            if not isinstance(saved, dict) or not set(saved) <= _KILNS_PROJECT:
+                return path, None
+            volumes = [float(v) for v in saved.get("flush_volumes_matrix") or ()]
+            if max(volumes, default=0.0) >= _CONSERVATIVE_PURGE_MM3:
+                return path, None
+            stated = {k: v for k, v in saved.items() if k != "flush_volumes_matrix"}
+            stated["flush_multiplier"] = ["1"]
+            scratch = tempfile.mkdtemp(prefix="kiln_purge_")
+            copy = os.path.join(scratch, os.path.basename(path))
+            with zipfile.ZipFile(copy, "w", zipfile.ZIP_DEFLATED) as zout:
+                for info in zf.infolist():
+                    if info.filename != _PROJECT:
+                        zout.writestr(info, zf.read(info.filename))
+                zout.writestr(_PROJECT, json.dumps(stated, indent=2))
+        return copy, scratch
+    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, UntrustedArchiveError):
+        logger.debug("plate %s handed over as it is", path, exc_info=True)
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
+        return path, None
+
+
 def saved_purge_mm3(path: str) -> float | None:
     """The most plastic one change of filament purges, by the purge volumes
     the project at *path* saved (:func:`saved_purge_settings`), mm^3;

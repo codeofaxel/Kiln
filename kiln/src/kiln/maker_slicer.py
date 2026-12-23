@@ -53,7 +53,9 @@ class _Known:
     or version banner carries, where it is downloaded, its Homebrew cask,
     when it has one, and how it keeps its makers' settings: the kind of file
     (``ini`` or ``json``) and the folder of the person's own settings it
-    keeps newer copies in (``(application, folder)``)."""
+    keeps newer copies in (``(application, folder)``).  ``version`` is the
+    one to install when its newest keeps those settings where Kiln cannot
+    read them, and ``download`` is then that version's page."""
 
     said: str
     marks: tuple[str, ...]
@@ -61,6 +63,12 @@ class _Known:
     cask: str | None
     bundle: str
     own_copies: tuple[str, str]
+    version: str | None = None
+
+    @property
+    def to_get(self) -> str:
+        """What a person installs, by name."""
+        return f"{self.said} {self.version}" if self.version else self.said
 
 
 _KNOWN: dict[str, _Known] = {
@@ -71,7 +79,10 @@ _KNOWN: dict[str, _Known] = {
         "PrusaSlicer", ("prusaslicer", "prusa-slicer"), "prusa3d.com/p/prusaslicer", "prusaslicer", "ini",
         ("PrusaSlicer", "vendor"),
     ),
-    "orcaslicer": _Known("OrcaSlicer", ("orca",), "orcaslicer.com", None, "json", ("OrcaSlicer", "system")),
+    "orcaslicer": _Known(
+        "OrcaSlicer", ("orca",), "github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.3.2", None, "json",
+        ("OrcaSlicer", "system"), version="2.3.2",
+    ),
 }
 
 #: What a person does about a :class:`Miss`.
@@ -88,7 +99,8 @@ class Miss:
     :data:`UPDATE` or :data:`USE` (slicing with it, at ``path``, is the
     fix), or ``None`` when nothing the person does fixes it; ``have`` the
     version installed and ``floor`` the oldest Kiln accepts, when known;
-    ``why`` the clause saying what is wrong, when there is one."""
+    ``why`` the clause saying what is wrong, when there is one, and ``fix``
+    what the person does about it when that is not getting the slicer."""
 
     slicer: str
     need: str | None
@@ -96,11 +108,23 @@ class Miss:
     floor: str | None = None
     why: str | None = None
     path: str | None = None
+    fix: str | None = None
 
     @property
     def said(self) -> str:
         """The slicer's name, as people call it."""
         return _KNOWN[self.slicer].said
+
+    @property
+    def to_get(self) -> str:
+        """What a person installs, by name: the slicer, or one version of it."""
+        return _KNOWN[self.slicer].to_get
+
+    @property
+    def updates(self) -> bool:
+        """Whether updating the slicer is the fix.  One whose newest version
+        Kiln cannot read is installed in the version it can."""
+        return self.need == UPDATE and _KNOWN[self.slicer].version is None
 
 _VERSION = re.compile(r"\d+(?:\.\d+)+")
 #: A routine's setting name: lowercase words ending in ``gcode``.
@@ -180,6 +204,14 @@ def is_slicer(slicer_id: str, info: Any) -> bool:
     return any(mark in seen or mark in banner for mark in _KNOWN[slicer_id].marks)
 
 
+def named_by(nozzles: Any, info: Any) -> bool:
+    """Whether the installed slicer *info* is the maker's slicer the nozzle
+    record *nozzles* names."""
+    raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
+    slicer_id = raw.get("name") if isinstance(raw, Mapping) else None
+    return slicer_id in _KNOWN and is_slicer(slicer_id, info)
+
+
 def said_name(info: Any) -> str:
     """The installed slicer *info* as people call it: a slicer Kiln knows
     by its name, any other by its program's file name."""
@@ -219,9 +251,8 @@ def _miss(slicer_id: str, why: str, *, need: str | None = None, have: str | None
     from kiln.slicer import NozzleMapError, OneNozzleInstead
 
     known = _KNOWN[slicer_id]
-    remedy = fix or (
-        f"install or update it from {known.download}, or set KILN_SLICER_PATH to its binary, and slice again"
-    )
+    get_it = f"install {known.to_get}" if known.version else "install or update it"
+    remedy = fix or f"{get_it} from {known.download}, or set KILN_SLICER_PATH to its binary, and slice again"
     said = (
         f"This print is for more than one nozzle, and {why}, so nothing was sliced. "
         f"Kiln slices this printer for more than one nozzle with {known.said}: {remedy}."
@@ -396,7 +427,7 @@ def _one_nozzle_routines(
                         f"the {_KNOWN[slicer_id].said} installed does not state every setting this printer's routines read"
                     )
         except _Unready as unready:
-            return Miss(slicer=slicer_id, need=unready.need, why=unready.why)
+            return Miss(slicer=slicer_id, need=unready.need, why=unready.why, fix=unready.fix)
         sliced_with = {
             "slicer": slicer_id, "name": _KNOWN[slicer_id].said, "version": shown,
             "profile": bundle, "profile_version": bundle_version,
@@ -708,7 +739,7 @@ def slicer_for_several_filaments(
             fix=f"Use {held} colors or fewer and slice again",
             code=MORE_FILAMENTS_THAN_TOOLS,
         )
-    said, where = _KNOWN[slicer_id].said, _KNOWN[slicer_id].download
+    said, to_get, where = _KNOWN[slicer_id].said, _KNOWN[slicer_id].to_get, _KNOWN[slicer_id].download
     # Said of a printer Kiln holds a start for: what still slices without the maker's slicer.
     still = "" if only_maker else f"; a print in one color still slices without {said}"
     info = current if is_slicer(slicer_id, current) else _find(slicer_id)
@@ -734,14 +765,15 @@ def slicer_for_several_filaments(
         )
     if miss.need == INSTALL:
         why = f"{said} writes this printer's print file in more than one color, and it isn't installed on this computer"
-        fix = f"Install {said} (free) from {where} and slice again"
+        fix = f"Install {to_get} (free) from {where} and slice again"
     elif miss.need == UPDATE:
         floor = f" to {miss.floor} or newer" if miss.floor else ""
         why = miss.why or f"the {said} on this computer is {miss.have or 'an older one'}, older than Kiln needs for this printer"
-        fix = f"Update {said}{floor} (free) from {where} and slice again"
+        fix = f"{f'Update {said}{floor}' if miss.updates else f'Install {to_get}'} (free) from {where} and slice again"
     else:
         why = miss.why or f"the {said} on this computer does not hold this printer's settings where Kiln can read them"
-        fix = f"Install {said} again from {where} and slice again"
+        again = f"{said} again" if to_get == said else f"{to_get} (free)"
+        fix = miss.fix or f"Install {again} from {where} and slice again"
     raise _several_filaments_refusal(why, fix=fix, still=still)
 
 
@@ -960,12 +992,21 @@ def _resolved(bundle: _Bundle, name: str, depth: int = 0) -> dict[str, Any]:
 
 class _Unready(Exception):
     """Why the routines a record asks for cannot be read here: ``why``, a
-    clause, and ``need``, :data:`UPDATE` when updating the slicer is the fix."""
+    clause, ``need``, :data:`UPDATE` when updating the slicer is the fix, and
+    ``fix``, what to do when no version of the slicer is."""
 
-    def __init__(self, why: str, *, need: str | None = None) -> None:
+    def __init__(self, why: str, *, need: str | None = None, fix: str | None = None) -> None:
         super().__init__(why)
         self.why = why
         self.need = need
+        self.fix = fix
+
+
+#: A start that homes by itself.  A whole file whose start leaves homing to a
+#: macro of the printer's own is opened with a home, so it homes the printer
+#: whatever that macro does
+#: (:func:`kiln.printers.bed_fit.check_gcode_has_homing`).
+_OWN_HOME = re.compile(r"(?m)^\s*G28(?!\d)")
 
 
 def _maker_routines(
@@ -990,6 +1031,9 @@ def _maker_routines(
     routines = {key: resolved[key] for key in keys if isinstance(resolved.get(key), str)}
     if len(routines) != len(keys):
         raise _Unready(f"the {_KNOWN[slicer_id].said} installed does not state every routine this printer needs")
+    start = routines.get("machine_start_gcode")
+    if which == FILE_KEYS and start is not None and not _OWN_HOME.search(start):
+        routines["machine_start_gcode"] = f"G28\n{start}"
     return routines, vendor, shown
 
 
@@ -1027,7 +1071,12 @@ def _maker_printer_preset(
     try:
         resolved = _resolved(newest, wanted)
     except (KeyError, OSError, ValueError):
-        raise _Unready(f"the {said} installed has no settings for this printer with that nozzle") from None
+        # Every maker has settings for the usual size: another size is one it may have none for.
+        other = nozzle_size not in ("", "0.4")
+        raise _Unready(
+            f"the {said} installed has no settings for this printer with that nozzle",
+            fix="Fit a 0.4 mm nozzle, or print it in one color, and slice again" if other else None,
+        ) from None
     return resolved, vendor, shown
 
 

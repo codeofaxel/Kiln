@@ -139,12 +139,10 @@ def _get_it(miss: Any) -> tuple[str, dict[str, str]]:
 
 def _what_to_do(miss: Any) -> str:
     """``Install <slicer> (free)`` / ``Update <slicer> to <version> or newer (free)``."""
-    from kiln.maker_slicer import UPDATE
-
-    if miss.need == UPDATE:
+    if miss.updates:
         floor = f" to {miss.floor} or newer" if miss.floor else ""
         return f"Update {miss.said}{floor} (free)"
-    return f"Install {miss.said} (free)"
+    return f"Install {miss.to_get} (free)"
 
 
 def _swaps_sentence(swaps: int | None) -> str:
@@ -171,11 +169,9 @@ def _tools_in(path: str | None) -> tuple[int, int] | None:
 
 def _colors_because(printer: str | None, nozzles: int, miss: Any) -> str:
     """``Bambu Lab H2D's two-nozzle and multi-color slicing needs Bambu Studio``."""
-    from kiln.maker_slicer import UPDATE
-
     whose = f"{_printer_name(printer)}'s" if printer else "This printer's"
     kind = "two-nozzle" if nozzles == 2 else f"{nozzles}-nozzle"
-    needs = f"{miss.said} {miss.floor} or newer" if miss.need == UPDATE and miss.floor else miss.said
+    needs = f"{miss.said} {miss.floor} or newer" if miss.updates and miss.floor else miss.to_get
     return f"{whose} {kind} and multi-color slicing needs {needs}"
 
 
@@ -534,7 +530,7 @@ def setup_line(printer_model: str | None, *, positions: Sequence[Mapping[str, An
         if found is None:
             return ""
         printer_id, name, record, count = found
-        from kiln.maker_slicer import UPDATE, ready_for
+        from kiln.maker_slicer import ready_for
 
         miss = ready_for(record)
         if miss is None or _note(printer_id).get("suggested"):
@@ -542,12 +538,12 @@ def setup_line(printer_model: str | None, *, positions: Sequence[Mapping[str, An
         _note(printer_id, suggested=time.strftime("%Y-%m-%d"))
         has, _all, uses = _nozzles_words(count)
         when = (
-            f"is updated{f' to {miss.floor} or newer' if miss.floor else ''}"
-            if miss.need == UPDATE else "is installed"
+            f"{miss.said} is updated{f' to {miss.floor} or newer' if miss.floor else ''}"
+            if miss.updates else f"{miss.to_get} is installed"
         )
         where, _fields = _get_it(miss)
         return (
-            f"Your {name} has {has}. Kiln uses {uses} once {miss.said} {when} (free). "
+            f"Your {name} has {has}. Kiln uses {uses} once {when} (free). "
             f"Until then, multi-color prints use one nozzle with filament swaps. Get it from {where}."
         )
     except Exception:  # noqa: BLE001 -- a printer is added whether or not this is said
@@ -587,21 +583,21 @@ def doctor_row(printer_model: str | None, *, positions: Sequence[Mapping[str, An
         if found is None:
             return None
         _printer_id, _name, record, count = found
-        from kiln.maker_slicer import UPDATE, ready_for
+        from kiln.maker_slicer import ready_for
 
         label = "two_nozzles" if count == 2 else f"{count}_nozzles"
         miss = ready_for(record)
         if miss is None:
             return {"name": label, "ok": True, "detail": "ready"}
         where, fields = _get_it(miss)
-        verb = "update" if miss.need == UPDATE else "install"
-        floor = f" to {miss.floor} or newer" if miss.need == UPDATE and miss.floor else ""
+        floor = f" to {miss.floor} or newer" if miss.floor else ""
+        get_it = f"update {miss.said}{floor}" if miss.updates else f"install {miss.to_get}"
         use = _nozzles_words(count)[2]
         row: dict[str, Any] = {
             "name": label,
             "ok": True,
             "warn": True,
-            "detail": f"{verb} {miss.said}{floor} to use {use}: {where}",
+            "detail": f"{get_it} to use {use}: {where}",
         }
         if fields.get("command"):
             row["command"] = fields["command"]

@@ -101,7 +101,8 @@ class TestTheMakersSlicerWritesTheWholeFile:
     def test_the_file_opens_and_ends_with_the_printers_own(self, tmp_path):
         seen: dict = {}
         result = _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen)
-        assert seen["machine"]["machine_start_gcode"] == "TWO START\nLINE TWO"
+        # The maker's start names no home of its own, so the file opens with one.
+        assert seen["machine"]["machine_start_gcode"] == "G28\nTWO START\nLINE TWO"
         assert seen["machine"]["machine_end_gcode"] == "COMMON END"
         assert result.start_routine["in_file"] is True and result.start_routine["slicer"] == "bambu_studio"
 
