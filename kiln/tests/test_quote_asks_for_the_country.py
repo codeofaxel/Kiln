@@ -155,6 +155,14 @@ class TestTheTools:
         assert nobody_asked_to_mail["fulfillment"] == {"available": False, "quote": None, "error": None}
         assert plain_install == []
 
+    def test_the_comparison_says_which_country_its_mailed_price_is_for(self, monkeypatch, model):
+        order_service.remove(monkeypatch)
+        countries = _served_quotes(monkeypatch)
+        reply = _call("compare_print_options", file_path=model, fulfillment_material_id="pla", shipping_country="de")
+        assert reply["fulfillment"]["available"] is True, reply["fulfillment"]
+        assert reply["fulfillment"]["shipping_country"] == "DE"
+        assert countries == ["DE"]
+
     def test_a_timeline_with_neither_shipping_days_nor_a_country_is_the_question(self, plain_install):
         _question_of(_call("estimate_timeline", technology="FDM"))
 

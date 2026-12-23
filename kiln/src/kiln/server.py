@@ -8690,9 +8690,10 @@ def _no_printer_refusal() -> dict[str, Any]:
         hosted = is_hosted_multitenant()
     if hosted:
         hint = _NO_PRINTER_HOSTED_HINT
-    elif _no_printer.asked_to_print(_tool_context.current_tool_name()):
-        message = _no_printer.ASKED_TO_PRINT
+    elif _no_printer.before_a_print(tool := _tool_context.current_tool_name()):
         hint = f"{_no_printer.MAIL_IT_HINT}\n{hint}"
+        if _no_printer.asked_to_print(tool, _tool_context.current_tool_arguments()):
+            message = _no_printer.ASKED_TO_PRINT
     return {
         "success": False,
         "error": {"code": _no_printer.NO_PRINTER_CODE, "message": message, "retryable": False},
@@ -21012,6 +21013,9 @@ def compare_print_options(
         "quote": fulfillment_quote_data,
         "error": fulfillment_error,
     }
+    if mailed:
+        # Where a mailed price is for.
+        result["fulfillment"]["shipping_country"] = shipping_country
     if no_country:
         result["fulfillment"]["code"] = COUNTRY_NEEDED_CODE
     elif size_refusal is not None:

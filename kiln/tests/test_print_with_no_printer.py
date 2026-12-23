@@ -178,9 +178,15 @@ class TestInChat:
         assert mail == MAIL_STEP
         assert "register_printer" in setup
 
-    def test_the_check_before_a_print_says_it_too(self):
-        reply = _call("preflight_check")
+    @pytest.mark.parametrize("named", ["file_path", "remote_file"])
+    def test_the_check_before_a_print_says_it_when_it_names_the_file(self, named, model):
+        reply = _call("preflight_check", **{named: model})
         assert reply["error"] == {"code": "NO_PRINTER_CONFIGURED", "message": IN_CHAT, "retryable": False}
+        assert reply["agent_hint"].startswith(MAIL_STEP + "\n")
+
+    def test_the_check_with_no_file_offers_nothing_and_tells_the_agent_how(self):
+        reply = _call("preflight_check")
+        assert reply["error"]["message"] == SHORT
         assert reply["agent_hint"].startswith(MAIL_STEP + "\n")
 
     @pytest.mark.parametrize("install", ["signed out", "signed in", "offline"])
