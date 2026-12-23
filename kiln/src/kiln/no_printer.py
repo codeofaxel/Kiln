@@ -10,6 +10,8 @@ sentence, because nobody asked it for a print.
 
 from __future__ import annotations
 
+from typing import Any
+
 #: The code beside every sentence here.  The print monitor panels read it to
 #: show setup rather than "printer offline".
 NO_PRINTER_CODE = "NO_PRINTER_CONFIGURED"
@@ -60,11 +62,18 @@ PRINT_TOOLS = frozenset(
     }
 )
 
-#: The check an agent runs before every print.  It starts nothing, but with no
-#: printer set up it is where "print this" gets its answer.
+#: The check an agent runs before every print.  It starts nothing, so it
+#: answers like a print only when it was handed the file to print.
 CHECKS_BEFORE_A_PRINT = frozenset({"preflight_check"})
+_FILE_TO_PRINT = ("file_path", "remote_file")
 
 
-def asked_to_print(tool: str | None) -> bool:
-    """Whether a person whose agent is running *tool* asked for a print."""
+def before_a_print(tool: str | None) -> bool:
+    """Whether an agent runs *tool* to print or on the way to a print."""
     return tool in PRINT_TOOLS or tool in CHECKS_BEFORE_A_PRINT
+
+
+def asked_to_print(tool: str | None, arguments: dict[str, Any]) -> bool:
+    """Whether a person whose agent called *tool* with *arguments* asked for
+    a print of something."""
+    return tool in PRINT_TOOLS or (before_a_print(tool) and any(arguments.get(name) for name in _FILE_TO_PRINT))
