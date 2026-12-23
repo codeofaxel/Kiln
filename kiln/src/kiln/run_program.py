@@ -123,6 +123,14 @@ def _lift(stream: Any, opened: list[int]) -> Any:
     return copy
 
 
+def _own_python() -> str:
+    """This Python, or the one its environment was made from when that
+    environment is gone: uv can remove it while Kiln updates itself."""
+    if os.path.exists(sys.executable):
+        return sys.executable
+    return getattr(sys, "_base_executable", None) or sys.executable
+
+
 def _prepare(
     args: Any, kwargs: dict[str, Any], *, captures_stdout: bool = False
 ) -> tuple[Any, dict[str, Any], list[int]]:
@@ -151,8 +159,9 @@ def _prepare(
             raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), where)
     if cwd is not None or new_session:
         restore = "1" if kw.get("restore_signals", True) else "0"
+        python = _own_python()
         argv = [
-            sys.executable,
+            python,
             "-I",
             "-S",
             "-c",
@@ -163,7 +172,7 @@ def _prepare(
             program,
             *argv,
         ]
-        program = sys.executable
+        program = python
 
     opened: list[int] = []
     for name in ("stdin", "stdout", "stderr"):

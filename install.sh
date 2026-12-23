@@ -152,6 +152,19 @@ kiln_run() {
     fi
 }
 
+# Downloads the release, and any parts named, into uv's own store.  Nothing
+# is installed.  -I, here and below, keeps Python from loading a file out of
+# the folder this is run from.
+fetch() {
+    "$UV" tool run --isolated --python "$KILN_PYTHON" "$@" --from "$SPEC" python -I -c pass
+}
+
+# One of Kiln's own optional parts, kiln3d[name], and nothing else.
+is_part() {
+    case "$1" in "${PKG}["*"]") name="${1#"${PKG}["}" ;; *) return 1 ;; esac
+    case "${name%"]"}" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+}
+
 install() {
     BIN_DIR="$("$UV" tool dir --bin)" || die "uv couldn't name its program folder"
     KILN="$BIN_DIR/kiln"
@@ -180,8 +193,34 @@ install() {
     fi
 
     step "Installing Kiln $VERSION"
-    "$UV" tool install --force --python "$KILN_PYTHON" "$SPEC" || die "couldn't install Kiln $VERSION"
+    # A copy that is here already is replaced only once everything is
+    # downloaded.  Its optional parts of Kiln come along: the release being
+    # installed says which those are.
+    OLD="$("$UV" tool dir)/$PKG" || die "uv couldn't name the folder it keeps programs in"
+    set --
+    missed=""
+    if [ -d "$OLD" ]; then
+        fetch || die "couldn't download Kiln $VERSION; the Kiln you have is unchanged"
+        said="$("$UV" tool run --quiet --python "$KILN_PYTHON" --from "$SPEC" \
+            python -I -m kiln.self_update --added "$OLD" || true)"
+        while IFS= read -r part; do
+            if is_part "$part"; then set -- "$@" --with "$part"; fi
+        done <<EOF
+$said
+EOF
+        if [ $# -gt 0 ] && ! fetch "$@"; then
+            for part in "$@"; do
+                if is_part "$part"; then missed="$missed \"$part\""; fi
+            done
+            set --
+        fi
+    fi
+    "$UV" tool install --force --python "$KILN_PYTHON" "$@" "$SPEC" || die "couldn't install Kiln $VERSION"
     [ -x "$KILN" ] || die "Kiln installed, but $KILN is missing"
+    if [ -n "$missed" ]; then
+        warn "optional parts of Kiln that this copy had couldn't be downloaded, so they were left out. To add them again:"
+        warn "$UV pip install --python \"$OLD/bin/python\"$missed"
+    fi
 
     step "Connecting Kiln to your AI apps"
     if [ -n "$ONLY" ]; then

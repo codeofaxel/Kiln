@@ -190,10 +190,9 @@ class SerialPrinterAdapter(PrinterAdapter):
         try:
             import serial as _serial  # noqa: F401
         except ImportError as exc:
-            raise PrinterError(
-                "pyserial is required for USB/serial printers: pip install pyserial",
-                cause=exc,
-            ) from exc
+            from kiln.self_update import missing_part
+
+            raise PrinterError(missing_part("A printer on a USB cable", "pyserial"), cause=exc) from exc
 
         if not port:
             raise ValueError("port must not be empty")

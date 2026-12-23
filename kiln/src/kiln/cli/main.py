@@ -773,10 +773,9 @@ def _make_bare_adapter(cfg: dict[str, Any]):
         )
     elif ptype == "elegoo":
         if ElegooAdapter is None:
-            raise click.ClickException(
-                "Elegoo support requires websocket-client. "
-                "Install it with: uv pip install 'kiln3d[elegoo]' or pip install websocket-client"
-            )
+            from kiln.self_update import missing_part
+
+            raise click.ClickException(missing_part("Elegoo support", "websocket-client"))
         # save_printer writes the ID as ``mainboard_id`` (the key the MCP
         # server reads too); ``serial`` is what older configs carried.
         return ElegooAdapter(host=host, mainboard_id=cfg.get("mainboard_id") or cfg.get("serial") or "")
@@ -2330,22 +2329,44 @@ def self_update(yes: bool, dry_run: bool) -> None:
     else:
         click.echo(f"Installed: {current}    (couldn't reach PyPI to check the latest)")
 
-    from kiln.self_update import update_argvs, update_line
+    from kiln.cli_command import shell_line
+    from kiln.self_update import (
+        added_here,
+        install_kind,
+        left_behind,
+        put_back_argv,
+        start,
+        update_argvs,
+        update_line,
+    )
 
-    argvs = update_argvs()
+    kind = install_kind()
+    added = added_here(kind)
+    argvs = update_argvs(kind=kind, parts=added.parts)
     if not argvs:
         click.echo(f"This computer has nothing Kiln can update itself with. Update it with: {update_line()}")
         raise SystemExit(1)
     cmd = argvs[0]
-    printable = " ".join(cmd)
+    printable = shell_line(cmd)
     if dry_run:
         click.echo(f"Would run: {printable}")
         return
     if not yes and not click.confirm(f"Run '{printable}'?", default=True):
         click.echo("Cancelled.")
         return
-    code = run_program.call(cmd)
+    code = start(run_program.call, cmd)
+    if code != 0 and added.parts:
+        cmd = argvs[-1]
+        click.echo(f"That didn't work. Trying: {shell_line(cmd)}")
+        code = start(run_program.call, cmd)
+    again = None if code == 0 else put_back_argv(argvs, kind)
+    if again:
+        cmd = again
+        code = start(run_program.call, cmd)
     if code == 0:
+        lost = left_behind(cmd, added)
+        if lost:
+            click.echo(lost)
         _restart_bridge_after_update()
     raise SystemExit(code)
 

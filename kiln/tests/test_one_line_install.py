@@ -394,7 +394,13 @@ case "$1 $2" in
   "tool install") mkdir -p "$STUB_BIN"; cp "$STUB_KILN" "$STUB_BIN/kiln"; chmod +x "$STUB_BIN/kiln" ;;
   "tool list") [ -x "$STUB_BIN/kiln" ] && echo "kiln3d v0" ;;
   "tool uninstall") rm -f "$STUB_BIN/kiln" ;;
-  "tool run") shift 2; while [ "$1" != kiln ]; do shift; done; shift; exec "$STUB_KILN" "$@" ;;
+  "tool run")
+    case " $* " in *" python "*)
+      case " $* " in *" $STUB_NO_DOWNLOAD "*) echo "error: no route to host" >&2; exit 1 ;; esac
+      case " $* " in *" --added "*) printf '%s' "$STUB_ALSO_SAYS" ;; esac
+      while [ "$1" != python ]; do shift; done; shift; exec "$STUB_KILN_PYTHON" "$@" ;;
+    esac
+    shift 2; while [ "$1" != kiln ]; do shift; done; shift; exec "$STUB_KILN" "$@" ;;
 esac
 """
 
@@ -438,6 +444,10 @@ def _stubs(tmp_path: Path) -> dict[str, str]:
         "STUB_BIN": str(h / ".local" / "bin"),
         "STUB_KILN": str(kiln),
         "STUB_PYTHON": sys.executable,
+        # What a download has to ask for to fail; never asked for by default.
+        "STUB_NO_DOWNLOAD": "nothing",
+        # Lines the release prints beside its own when asked what comes along.
+        "STUB_ALSO_SAYS": "",
         "KILN_TELEMETRY": "false",
         **_NO_NETWORK,
     }
@@ -460,6 +470,138 @@ def _run_piped(env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
 def _calls(env: dict[str, str]) -> list[str]:
     log = Path(env["STUB_LOG"])
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+def _a_copy_with_the_cad_part(env: dict[str, str]) -> None:
+    """A Kiln already installed, holding Kiln's CAD part and a package of the
+    person's own.  The stand-in uv keeps its tools beside its programs, and
+    runs the release in an environment that holds this checkout's Kiln."""
+    release = Path(env["STUB_LOG"]).with_name("release")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(release)], check=True, timeout=120)
+    packages = next(release.glob("lib/python*/site-packages"))
+    (packages / "kiln.pth").write_text(f"{SRC}\n", encoding="utf-8")
+    env["STUB_KILN_PYTHON"] = str(release / "bin" / "python")
+    site = Path(env["STUB_BIN"]) / "kiln3d" / "lib" / "python3.12" / "site-packages"
+    for name, extra in {
+        "kiln3d": 'Provides-Extra: step\nRequires-Dist: cadquery-ocp-novtk<8.1,>=7.9; extra == "step"\n',
+        "cadquery-ocp-novtk": "",
+        "acme-private": "",
+    }.items():
+        info = site / f"{name.replace('-', '_')}-2.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Metadata-Version: 2.4\nName: {name}\nVersion: 2.0\n{extra}", encoding="utf-8")
+
+
+_FETCH = "uv tool run --isolated --python 3.12 {}--from kiln3d==9.8.7 python -I -c pass"
+_PUT = "uv tool install --force --python 3.12 {}kiln3d==9.8.7"
+
+
+@posix_only
+def test_script_brings_along_the_optional_parts_a_copy_has(tmp_path: Path) -> None:
+    """Running the installer again keeps the CAD part, and everything is
+    downloaded before the copy that works is replaced."""
+    env = _stubs(tmp_path)
+    _a_copy_with_the_cad_part(env)
+
+    proc = _run_piped(env, "--version", "9.8.7", "--only", "cursor")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    calls = _calls(env)
+    with_cad = "--with kiln3d[step] "
+    assert _PUT.format(with_cad) in calls, calls
+    assert calls.index(_FETCH.format("")) < calls.index(_FETCH.format(with_cad)) < calls.index(_PUT.format(with_cad))
+    # A package of the person's own is named, never asked for.
+    assert "`acme-private`" in proc.stderr
+    assert not [call for call in calls if "acme" in call]
+
+
+@posix_only
+def test_script_leaves_a_working_copy_alone_when_the_release_cannot_be_downloaded(tmp_path: Path) -> None:
+    env = {**_stubs(tmp_path), "STUB_NO_DOWNLOAD": "kiln3d==9.8.7"}
+    _a_copy_with_the_cad_part(env)
+
+    proc = _run_piped(env, "--version", "9.8.7", "--only", "cursor")
+
+    assert proc.returncode == 1
+    assert "the Kiln you have is unchanged" in proc.stderr
+    assert not [call for call in _calls(env) if call.startswith("uv tool install")]
+
+
+@posix_only
+def test_script_goes_on_without_a_part_it_cannot_download_and_says_so(tmp_path: Path) -> None:
+    env = {**_stubs(tmp_path), "STUB_NO_DOWNLOAD": "kiln3d[step]"}
+    _a_copy_with_the_cad_part(env)
+
+    proc = _run_piped(env, "--version", "9.8.7", "--only", "cursor")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _PUT.format("") in _calls(env)
+    assert 'pip install --python' in proc.stderr and '"kiln3d[step]"' in proc.stderr
+
+
+@posix_only
+def test_script_runs_nothing_from_the_folder_it_is_started_in(tmp_path: Path, monkeypatch) -> None:
+    env = _stubs(tmp_path)
+    _a_copy_with_the_cad_part(env)
+    opened = tmp_path / "opened"
+    (opened / "kiln").mkdir(parents=True)
+    ran = tmp_path / "ran"
+    for name in ("json.py", "re.py", "kiln/__init__.py", "kiln/self_update.py"):
+        (opened / name).write_text(f"open({str(ran)!r}, 'a').write(__name__ + ' ')\n", encoding="utf-8")
+    monkeypatch.chdir(opened)
+    # The stand-in kiln starts this Python in the folder; the real one does not.
+    env["STUB_PYTHON"] = "/usr/bin/true"
+
+    proc = _run_piped(env, "--version", "9.8.7", "--only", "cursor")
+
+    assert not ran.exists(), ran.read_text(encoding="utf-8")
+    assert _PUT.format("--with kiln3d[step] ") in _calls(env), proc.stdout + proc.stderr
+
+
+#: What an installer may be told, and whether it is one of Kiln's own parts.
+_SAID = {
+    "kiln3d[step]": True,
+    "kiln3d[a.b_c-9]": True,
+    "acme-private": False,
+    "acme-private @ https://pkgs.example.com/x.whl": False,
+    "kiln3d": False,
+    "kiln3d[]": False,
+    "kiln3d[step": False,
+    "kiln3d[step]==1.0": False,
+    "kiln3d[step] --index-url https://pkgs.example.com": False,
+    "kiln3d[step][qr]": False,
+    "kiln3d[$(touch x)]": False,
+    " kiln3d[qr]": False,
+    "xkiln3d[qr]": False,
+    "--index-url=https://pkgs.example.com": False,
+}
+
+
+@posix_only
+def test_script_takes_only_kilns_own_parts_from_what_it_is_told(tmp_path: Path) -> None:
+    env = _stubs(tmp_path)
+    _a_copy_with_the_cad_part(env)
+    env["STUB_ALSO_SAYS"] = "".join(f"{line}\n" for line in _SAID)
+
+    proc = _run_piped(env, "--version", "9.8.7", "--only", "cursor")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    along = "--with kiln3d[step] --with kiln3d[a.b_c-9] --with kiln3d[step] "
+    assert [call for call in _calls(env) if "--with" in call] == [_FETCH.format(along), _PUT.format(along)]
+
+
+def test_the_windows_installer_takes_the_same_steps_and_the_same_lines() -> None:
+    script = INSTALL_PS1.read_text(encoding="utf-8")
+    steps = [
+        "tool run --isolated --python $KilnPython --from $Spec python -I -c pass",
+        "python -I -m kiln.self_update --added $old",
+        "tool run --isolated --python $KilnPython @with --from $Spec python -I -c pass",
+        "tool install --force --python $KilnPython @with $Spec",
+    ]
+    assert [script.count(step) for step in steps] == [1, 1, 1, 1]
+    assert sorted(steps, key=script.index) == steps
+    accepted = re.search(r"-cmatch '([^']+)'", script)[1].replace(r"\z", r"\Z")
+    assert {line: bool(re.match(accepted, line)) for line in _SAID} == _SAID
 
 
 @posix_only
