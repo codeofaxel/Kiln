@@ -774,17 +774,22 @@ def unattended_refusal(
 ) -> dict[str, str] | None:
     """The refusal for a start no person asked for in the call making it, of a
     print in several filaments on a printer whose slots each feed a tool of
-    their own, until that printer has finished one; ``None`` otherwise.
+    their own, or that Kiln sliced for a model whose color changes it has not
+    seen on a real one (:func:`kiln.print_lineage.untried_changes`), until
+    that printer has finished one; ``None`` otherwise.
     A file that cannot be read is refused as such a print is.  Never raises."""
     if a_person_asked:
         return None
     try:
         reading = adapter.get_ams_status() if hasattr(adapter, "get_ams_status") else None
-        if not has_tool_slots(reading):
-            return None
+        own_tools = has_tool_slots(reading)
     except Exception:  # noqa: BLE001 -- a printer that cannot be read is judged by its own start step
         logger.debug("filament slots not read for an unattended start", exc_info=True)
-        return None
+        own_tools = False
+    if not own_tools:
+        local_copy = _untried_file(file_name, local_copy)
+        if local_copy is None:
+            return None
     job = job_of_file(local_copy, plate_number)
     if (job is not None and not job.several) or finished_one(adapter, db=db):
         return None
@@ -795,13 +800,36 @@ def unattended_refusal(
     base = str(file_name or "").replace("\\", "/").rsplit("/", 1)[-1]
     shown = fence(base) if base else "this print"
     where = getattr(adapter, "_kiln_registered_name", None) or "this printer"
+    then = (
+        "Ask Kiln to start it: Kiln shows the sliced plate and its spools and asks." if own_tools
+        else "Start it yourself when you are at the printer, and watch its first color change."
+    )
     return {
         "reason": (
             f"{shown} prints in several colors, and {where} hasn't finished one of those through Kiln yet, so Kiln "
-            "did not start it without you. Ask Kiln to start it: Kiln shows the sliced plate and its spools and asks."
+            f"did not start it without you. {then}"
         ),
         "code": ATTENDED_CODE,
     }
+
+
+def _untried_file(file_name: str, local_copy: str | None) -> str | None:
+    """The file a start would print, when Kiln sliced it in several colors for
+    a model whose color changes it has not seen on a real one
+    (:func:`kiln.print_lineage.untried_changes`), else ``None``: its local
+    copy, or with none the file Kiln sliced under that name."""
+    from kiln.print_lineage import untried_changes
+
+    paths = [local_copy]
+    if not local_copy:
+        try:
+            from kiln.monitor_twin import sliced_entry_for
+
+            entry = sliced_entry_for(str(file_name or "")) or {}
+        except Exception:  # noqa: BLE001 -- no record: nothing to read
+            entry = {}
+        paths = [entry.get("wrapped"), entry.get("output")]
+    return next((path for path in paths if isinstance(path, str) and untried_changes(path)), None)
 
 
 def _one_filament(path: str | None, plate_number: int | None) -> bool:

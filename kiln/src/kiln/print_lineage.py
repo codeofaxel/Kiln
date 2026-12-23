@@ -568,18 +568,21 @@ def speed_by_height_of(path: str | None) -> dict[str, Any] | None:
     made with, or ``None``: for a file no record of this computer's holds,
     and one sliced with no ranges.  The answer is the record's, never the
     file's own words.  Never raises."""
-    sha = _bytes_of(path)
-    if sha is None:
-        return None
-    try:
-        with _lock:
-            data = _load()
-        record = _slice_of(data, sha)
-        wish = record.get(SPEED_BY_HEIGHT_KEY) if record is not None else None
-        return dict(wish) if isinstance(wish, dict) else None
-    except Exception:  # noqa: BLE001 -- an unreadable record states no wish
-        logger.debug("speed ranges not read from the slice's record", exc_info=True)
-        return None
+    return _noted_on_record(path, SPEED_BY_HEIGHT_KEY)
+
+
+def note_untried_changes(output_path: str | None) -> bool:
+    """Keep, on the record of the sliced file at *output_path*, that it was
+    sliced in several colors for a printer model whose color changes Kiln has
+    not seen on a real one.  ``False`` when the file has no record.  Never
+    raises."""
+    return _note_on_record(output_path, "untried_changes", {"hardware_unverified": True})
+
+
+def untried_changes(path: str | None) -> bool:
+    """Whether Kiln's record says that of the print file at *path*
+    (:func:`note_untried_changes`).  Never raises."""
+    return _noted_on_record(path, "untried_changes") is not None
 
 
 def note_material_swap(output_path: str | None, swap: dict[str, Any] | None) -> bool:
@@ -595,6 +598,23 @@ def _note_on_record(output_path: str | None, key: str, value: dict[str, Any] | N
     return isinstance(value, dict) and _note_on_slice(
         _bytes_of(output_path), lambda record: record.update({key: dict(value)}),
     )
+
+
+def _noted_on_record(path: str | None, key: str) -> dict[str, Any] | None:
+    """What :func:`_note_on_record` kept under *key* for the print file at
+    *path*; ``None`` when there is no record of it, or none of that."""
+    sha = _bytes_of(path)
+    if sha is None:
+        return None
+    try:
+        with _lock:
+            data = _load()
+        record = _slice_of(data, sha)
+        kept = record.get(key) if record is not None else None
+        return dict(kept) if isinstance(kept, dict) else None
+    except Exception:  # noqa: BLE001 -- an unreadable record states nothing
+        logger.debug("%s not read from the slice's record", key, exc_info=True)
+        return None
 
 
 def _bytes_of(path: str | os.PathLike[str] | None) -> str | None:
