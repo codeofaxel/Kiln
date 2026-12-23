@@ -216,6 +216,7 @@ class TestAPrinterWhoseOwnStartIsNamedApart:
 
         monkeypatch.setattr("kiln.slicer_profiles.resolve_slicer_profile", profile)
         monkeypatch.setattr("kiln.slicer.find_slicer", lambda path=None: found_first)
+        monkeypatch.setattr("kiln.slicer.installed_slicer_paths", lambda: ["/fake/PrusaSlicer", "/fake/BambuStudio"])
         monkeypatch.setattr(maker_slicer, "_find", lambda name: installed)
         monkeypatch.setattr(maker_slicer, "_vendor_files", lambda *_a, **_k: [_preset_bundle(tmp_path / "app")])
         monkeypatch.setattr(maker_slicer, "_maker_printer_preset", preset)
@@ -251,6 +252,27 @@ class TestAPrinterWhoseOwnStartIsNamedApart:
         )
         maker_slicer.will_name_its_filament(machine)
         assert asked[-1] == makes_it
+
+    def test_a_program_that_is_no_slicer_here_is_not_started_to_find_out(self, tmp_path, monkeypatch):
+        """The question is built before the person has said anything."""
+        ran, program = tmp_path / "ran", tmp_path / "PrusaSlicer"
+        program.write_text(f"#!/bin/sh\ntouch '{ran}'\necho PrusaSlicer-2.9.4\n")
+        program.chmod(0o755)
+        monkeypatch.setattr("kiln.slicer.installed_slicer_paths", lambda: ["/fake/BambuStudio"])
+        monkeypatch.setattr("kiln.slicer_profiles.resolve_slicer_profile", lambda *_a, **_k: _profile(tmp_path, printer_id=self._MACHINE))
+        assert maker_slicer.will_name_its_filament(self._MACHINE, str(program)) is None
+        assert not ran.exists()
+
+    @pytest.mark.parametrize("said", ["Bambu Studio", "bambu", "/fake/BambuStudio"])
+    def test_a_slicer_named_in_plain_words_is_the_one_foreseen(self, tmp_path, monkeypatch, said):
+        seen: list = []
+        monkeypatch.setattr("kiln.slicer.installed_slicer_paths", lambda: ["/fake/PrusaSlicer", "/fake/BambuStudio"])
+        monkeypatch.setattr("kiln.slicer.find_slicer", lambda path=None: seen.append(path) or _studio())
+        monkeypatch.setattr("kiln.slicer_profiles.resolve_slicer_profile", lambda *_a, **_k: _profile(tmp_path, printer_id=self._MACHINE))
+        assert maker_slicer.will_name_its_filament(self._MACHINE, said) is False
+        assert seen == ["/fake/BambuStudio"]
+        seen.clear()
+        assert maker_slicer.will_name_its_filament(self._MACHINE, "OrcaSlicer") is None and seen == []
 
     def test_a_print_nothing_is_known_of_is_not_foreseen(self, monkeypatch):
         def unknown(*_args, **_kwargs):

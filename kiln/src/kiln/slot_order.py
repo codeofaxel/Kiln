@@ -42,7 +42,7 @@ class Drawn:
         """What the slot holds, in words."""
         if self.tray is None:
             return "nothing"
-        material = None if self.tray.material == UNREAD_MATERIAL else self.tray.material
+        material = "filament" if self.tray.material == UNREAD_MATERIAL else self.tray.material
         return Filament(hex6=self.tray.hex6, material=material).label
 
     @property

@@ -1107,17 +1107,34 @@ def _reported_type(tray: Tray) -> str:
     return facts_material(tray.material)
 
 
+def _type_of(material: str | None) -> str:
+    """A file's plastic as an approval may name it: its filament type, or the
+    one a spool of it is reported as (``PLA SILK`` is PLA).  ``""`` for words
+    that are neither, which are never shown."""
+    from kiln.print_consent import facts_material
+
+    raw = str(material or "").strip()
+    known = facts_material(raw) or facts_material(_reported_as(raw) or "")
+    return plastic_words(known) if known else ""
+
+
 def plastic_note(wanted: str | None, tray: Tray) -> str:
     """One sentence when *tray* is not known to be the plastic a file is made
     for; ``""`` when it is, or either is not stated."""
     if not wanted or tray.material.upper() == UNREAD_MATERIAL:
         return ""
-    same, made = same_plastic(wanted, tray.material), f"The file is made for {plastic_words(wanted)}"
-    called = _reported_type(tray)
+    same = same_plastic(wanted, tray.material)
+    if same:
+        return ""
+    called, kind = _reported_type(tray), _type_of(wanted)
+    if not kind:
+        return ("Kiln can't tell what plastic the file is made for, "
+                + (f"and the printer calls that spool {called}." if called else "or what plastic that spool is."))
+    made = f"The file is made for {kind}"
     if same is None:
-        return (f"{made}, and Kiln can't tell whether that spool is {plastic_words(wanted)}"
+        return (f"{made}, and Kiln can't tell whether that spool is {kind}"
                 + (f": the printer calls it {called}." if called else "."))
-    return "" if same else f"{made}, and that spool is another plastic" + (f", {called}." if called else ".")
+    return f"{made}, and that spool is another plastic" + (f", {called}." if called else ".")
 
 
 def no_plastic_said(want: Filament, trays: Sequence[Tray]) -> str:

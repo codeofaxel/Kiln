@@ -765,13 +765,22 @@ def will_name_its_filament(
     printer's own start, which its maker's slicer writes, and that start
     does.  The slicer *slicer_path* names makes it, else the one a slice
     naming none takes, for the printer Kiln calls *printer_name*.  ``None``
-    when it could not be told.  Never raises."""
+    when it could not be told: *slicer_path* is none of the slicers on this
+    computer, by its place or its name, and is not started to find out.  Never
+    raises."""
     try:
         from kiln import slicer_choice
         from kiln.printer_profile_ids import map_printer_hint_to_profile_id
-        from kiln.slicer import find_slicer
+        from kiln.slicer import find_slicer, installed_slicer_paths
         from kiln.slicer_profiles import nozzle_record_of, resolve_slicer_profile
 
+        if slicer_path is not None:
+            named, here = slicer_choice.read(slicer_path), {os.path.realpath(path): path for path in installed_slicer_paths()}
+            slicer_path = here.get(os.path.realpath(os.path.expanduser(slicer_path))) or next(
+                (info.path for info in slicer_choice.installed() if named and slicer_choice.which(info) == named), None,
+            )
+            if slicer_path is None:
+                return None
         printer = map_printer_hint_to_profile_id(printer) or printer
         profile = resolve_slicer_profile(printer, printer_name=printer_name)
         record, current = nozzle_record_of(profile), find_slicer(slicer_path)
