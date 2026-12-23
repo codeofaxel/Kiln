@@ -84,6 +84,16 @@ def plates_in(path: str | os.PathLike[str]) -> tuple[int, ...]:
     return found
 
 
+def is_sliced(path: str | os.PathLike[str]) -> bool:
+    """Whether the file at *path* is a print already, as G-code or an archive
+    that holds some, and not a model still to be sliced."""
+    from kiln.binary_gcode import is_binary_gcode
+    from kiln.printers.print_file_scan import is_gcode
+
+    name = os.fspath(path)
+    return is_gcode(name) or is_binary_gcode(name) or bool(plates_in(name))
+
+
 def plate_that_prints(path: str | os.PathLike[str] | None, plate_number: Any = None) -> int | None:
     """The plate a start of the file at *path* prints, when the file holds
     several: the one named, else plate 1.  ``None`` for a file that is one

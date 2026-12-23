@@ -106,14 +106,14 @@ def said(drawn: Sequence[Drawn]) -> str:
     return _listed([f"{d.filament.label} from {d.where}" for d in drawn])
 
 
-def one_filament_said(status: MultiMaterialStatus, wanted: Filament | None, *, sliced: bool) -> str:
+def one_filament_said(status: MultiMaterialStatus, wanted: Filament | None, *, called: bool) -> str:
     """Where a print in one filament comes from on a printer that goes by its
-    table: a *sliced* file that calls for no slot, or a model not sliced yet,
-    whose file will call for its first filament."""
-    if sliced:
+    table: the first slot when its file calls for its filament by number
+    (*called*), else the filament at the nozzle."""
+    if not called:
         return (
-            "This file does not call for a slot, so it prints from the filament at the nozzle. If none is loaded "
-            "there, load one from the printer's screen before it starts."
+            "This print calls for no slot, so it comes from the filament at the nozzle. If none is loaded there, "
+            "load one from the printer's screen before it starts."
         )
     first = drawn_from([wanted or Filament(hex6=None)], status)[0]
     if wanted is None or first.right:

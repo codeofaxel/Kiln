@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import copy
 import json
+import zipfile
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -18,7 +20,9 @@ import pytest
 from kiln import declared_color, print_consent, print_signoff, server
 from kiln.ams_routing import Filament
 from kiln.multi_material import from_creality_cfs, from_happy_hare, multi_material_status
+from kiln.multicolor_3mf import _CONTENT_TYPES, _RELS
 from kiln.plugins.slicer_tools import _one_feed_reader
+from kiln.print_plate import filaments_that_print, is_sliced
 from kiln.printers import print_gate
 from kiln.printers.creality import CrealityAdapter
 from kiln.slot_order import SLOT_ORDER_CODE, drawn_for, drawn_from, held
@@ -234,8 +238,34 @@ def _one(tmp_path, *, tool: str = "T0\n", material: str = "PLA", asked: str | No
     return str(path)
 
 
+def _colored(path, color: str) -> str:
+    """A model that states one color of its own."""
+    corners = "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in ((0, 0, 0), (9, 0, 0), (0, 9, 0), (0, 0, 9)))
+    faces = "".join(
+        f'<triangle v1="{a}" v2="{b}" v3="{c}" pid="9" p1="0"/>' for a, b, c in ((0, 2, 1), (0, 1, 3), (1, 2, 3), (0, 3, 2))
+    )
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("[Content_Types].xml", _CONTENT_TYPES)
+        zf.writestr("_rels/.rels", _RELS)
+        zf.writestr(
+            "3D/3dmodel.model",
+            '<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter"'
+            ' xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"'
+            ' xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02"><resources>'
+            f'<m:colorgroup id="9"><m:color color="#{color}"/></m:colorgroup>'
+            f'<object id="1" type="model"><mesh><vertices>{corners}</vertices><triangles>{faces}</triangles></mesh></object>'
+            '</resources><build><item objectid="1"/></build></model>',
+        )
+    return str(path)
+
+
 class TestAPrintInOneFilament:
     """Its file calls for the first filament, which the printer takes from a slot too."""
+
+    AT_THE_NOZZLE = (
+        "This print calls for no slot, so it comes from the filament at the nozzle. If none is loaded there, "
+        "load one from the printer's screen before it starts."
+    )
 
     @pytest.fixture
     def printer(self, monkeypatch):
@@ -275,14 +305,10 @@ class TestAPrintInOneFilament:
         """Held to no slot, whatever they hold; the question before the start says so too."""
         k2, path = printer(_box()), _one(tmp_path, tool="", asked=BLACK)
         monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: k2)
-        prints_from = (
-            "This file does not call for a slot, so it prints from the filament at the nozzle. If none is loaded there, "
-            "load one from the printer's screen before it starts."
-        )
         assert drawn_for(path, multi_material_status(k2)) == []
         said = server._resolve_use_ams("auto", None, k2, file_path=path)
-        assert not said.get("blocked") and said["warnings"][0] == prints_from
-        assert server._slice_facts("start_print", path, "k2_plus", {}).color_note == prints_from
+        assert not said.get("blocked") and said["warnings"][0] == self.AT_THE_NOZZLE
+        assert server._slice_facts("start_print", path, "k2_plus", {}).color_note == self.AT_THE_NOZZLE
         assert server._slice_facts("start_print", _one(tmp_path), "k2_plus", {}).color_note == ""
         assert self._start(k2, _one(tmp_path, tool="", asked=BLACK)).success
 
@@ -295,12 +321,68 @@ class TestAPrintInOneFilament:
         assert [where for _c, _m, where in facts.filaments] == ["slot 1A"]
         assert server._resolve_use_ams("auto", None, k2, file_path=_one(tmp_path, asked=BLACK))["blocked"] is True
 
-    def test_a_model_not_sliced_yet_is_told_where_it_will_come_from(self, printer):
-        said = server._resolve_use_ams("auto", None, printer(_box()), wanted=_wants(BLACK), sliced=False)
-        assert not said.get("blocked") and said["warnings"] == [
+    @pytest.fixture
+    def model(self, monkeypatch, tmp_path):
+        """``model(calls)``: a model not sliced yet, whose file will call for its filament or not; one that
+        states a *color* of its own is a 3MF."""
+        from kiln import maker_slicer
+
+        def model(calls, color=None):
+            monkeypatch.setattr(maker_slicer, "will_name_its_filament", lambda *_a, **_k: calls)
+            if color:
+                return _colored(tmp_path / "part.3mf", color)
+            path = tmp_path / "part.stl"
+            path.write_text("solid part\nendsolid part\n", encoding="utf-8")
+            return str(path)
+        return model
+
+    def test_a_model_not_sliced_yet_is_told_where_it_will_come_from(self, printer, model):
+        def told(calls):
+            said = server._resolve_use_ams("auto", None, printer(_box()), file_path=model(calls), wanted=_wants(BLACK), sliced=False)
+            assert not said.get("blocked")
+            return said["warnings"]
+
+        assert told(True)[0] == (
             "This printer takes a print in one filament from slot 1A, which holds orange PLA. Put black PLA there "
             "before it starts."
-        ]
+        )
+        assert told(False)[0] == self.AT_THE_NOZZLE
+        assert not any("slot" in line for line in told(None))
+
+    def test_the_question_about_a_model_names_the_slot(self, printer, model, monkeypatch):
+        """Before it is sliced, in the same words as any other loaded spool."""
+        k2 = printer(_box())
+        monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: k2)
+
+        def asked(calls, **arguments):
+            facts = server._slice_facts("slice_and_print", model(calls), "k2_plus", arguments)
+            return print_consent.slice_facts_words(facts)
+
+        assert asked(True, material="PLA") == "Orange PLA from slot 1A."
+        assert asked(True, material="PETG").endswith(
+            "This printer takes a print in one filament from slot 1A, which holds orange PLA. Put PETG there before it starts."
+        )
+        assert asked(False, material="PLA").endswith(self.AT_THE_NOZZLE)
+        assert "slot" not in asked(None, material="PLA")
+
+    def test_a_model_that_states_its_color_is_a_model_all_the_same(self, printer, model, monkeypatch):
+        k2 = printer(_box())
+        monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: k2)
+        for color in (ORANGE, BLACK):
+            path = model(True, color)
+            assert [f.hex6 for f in filaments_that_print(path).filaments] == [color] and not is_sliced(path)
+            facts = server._slice_facts("slice_and_print", path, "k2_plus", {"material": "PLA"})
+            assert print_consent.slice_facts_words(facts).startswith("Orange PLA from slot 1A.")
+            assert facts.color_note == ("" if color == ORANGE else "The file says black, and that spool is not that color.")
+        assert is_sliced(_one(Path(path).parent)) is True
+
+    def test_an_empty_first_slot_is_said_before_the_yes(self, printer, model, monkeypatch):
+        k2 = printer(_box(_unit(vender=("none", _TAGGED, _TAGGED, _TAGGED), length=("0", "57", "52", "52"))))
+        monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: k2)
+        facts = server._slice_facts("slice_and_print", model(True), "k2_plus", {"material": "PLA"})
+        assert facts.color_note == (
+            "This printer takes a print in one filament from slot 1A, which holds nothing. Put PLA there before it starts."
+        )
 
 
 class TestPartsInDifferentColors:

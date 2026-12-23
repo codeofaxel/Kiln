@@ -752,6 +752,38 @@ def maker_slicer_for_own_start(
         return None
 
 
+#: A start that calls for the print's first filament by number (``T[initial_tool]``).
+_CALLS_FOR_ITS_FILAMENT = re.compile(r"(?m)^[ \t]*T[\[{\d]")
+
+
+def will_name_its_filament(
+    printer: str | None, slicer_path: str | None = None, *, printer_name: str | None = None,
+) -> bool | None:
+    """Whether the file of a print in one filament for the model *printer*,
+    not sliced yet, will call for that filament by number: it opens with the
+    printer's own start, which its maker's slicer writes, and that start
+    does.  The slicer *slicer_path* names makes it, else the one a slice
+    naming none takes, for the printer Kiln calls *printer_name*.  ``None``
+    when it could not be told.  Never raises."""
+    try:
+        from kiln.printer_profile_ids import map_printer_hint_to_profile_id
+        from kiln.slicer import find_slicer
+        from kiln.slicer_profiles import nozzle_record_of, resolve_slicer_profile
+
+        printer = map_printer_hint_to_profile_id(printer) or printer
+        profile = resolve_slicer_profile(printer, printer_name=printer_name)
+        record, current = nozzle_record_of(profile), find_slicer(slicer_path)
+        if slicer_path is None:
+            current = maker_slicer_for_own_start(record, current, printer=printer, profile=profile) or current
+        read = slicer_for_file_routines(record, current, profile=profile)
+        if read is None or isinstance(read, Miss):
+            return False
+        return bool(_CALLS_FOR_ITS_FILAMENT.search(read.routines.get("machine_start_gcode", "")))
+    except Exception:  # noqa: BLE001 -- a slice that cannot be foreseen is not spoken of
+        logger.debug("whether a print names its filament was not read", exc_info=True)
+        return None
+
+
 def slicer_for_several_filaments(
     nozzles: Any, current: Any, *, chosen: bool, profile: str | None = None, filaments: int = 2,
     printer: str | None = None, colors: int | None = None,

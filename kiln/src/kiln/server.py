@@ -3170,9 +3170,22 @@ def _spools_for_the_start(
         if len(wanted) < 2 and not callable(getattr(adapter, "get_cfs_status", None)):
             return unknown
         from kiln.multi_material import multi_material_status
-        from kiln.slot_order import drawn_for
+        from kiln.print_plate import is_sliced
+        from kiln.slot_order import drawn_for, drawn_from
 
-        drawn = drawn_for(local, multi_material_status(adapter), (arguments or {}).get("plate_number"))
+        status, number = multi_material_status(adapter), (arguments or {}).get("plate_number")
+        if len(wanted) < 2 and local and not is_sliced(local):
+            # The slot the file made from this model will call for, when it will call for one.
+            first = drawn_from([Filament(hex6=None)], status)
+            tray = first[0].tray if first else None
+            if (
+                tray is not None
+                and same_plastic(_plastic_of_the_call(arguments, wanted), tray.material) is not False
+                and _calls_for_a_slot(local, number, adapter, _named_slicer(arguments))
+            ):
+                return Feed([tray])
+            return unknown
+        drawn = drawn_for(local, status, number)
         return Feed([d.tray for d in drawn]) if len(drawn) == len(wanted) else unknown
     trays = loaded_trays(adapter.get_ams_status())
     material = (arguments or {}).get("material")
@@ -3325,9 +3338,11 @@ def _slice_facts(
                 facts = _with_the_spool(
                     facts, wanted[0] if wanted else None, fed[0], _resolve_adapter(printer_name), missing=bool(missing),
                 )
-        elif len(wanted) == 1 and plate.listed:
+        elif len(wanted) < 2 and local:
             with contextlib.suppress(Exception):  # a box that cannot be read is not spoken of
-                facts = _with_no_slot_named(facts, local, number, _resolve_adapter(printer_name))
+                needs = Filament(hex6=wanted[0].hex6 if asked else None, material=_plastic_of_the_call(arguments, wanted))
+                called_with = _named_slicer(arguments)
+                facts = _with_no_slot_named(facts, needs, local, number, _resolve_adapter(printer_name), called_with)
         return facts
     except Exception:  # noqa: BLE001 -- the approval opens without the facts
         logger.debug("consent: the print's facts were not read", exc_info=True)
@@ -3347,19 +3362,38 @@ def _with_the_spool(facts: Any, want: Any, tray: Any, adapter: Any, *, missing: 
     )
 
 
-def _with_no_slot_named(facts: Any, local: str | None, plate_number: Any, adapter: Any) -> Any:
-    """*facts* with what a sliced print in one filament comes from, when the
-    printer has a filament box and the file calls for none of its slots."""
+def _with_no_slot_named(
+    facts: Any, needs: Any, local: str, plate_number: Any, adapter: Any, slicer_path: str | None,
+) -> Any:
+    """*facts* of a print in one filament no spool is named for, on a printer
+    with a filament box: that the print calls for none of its slots, or that
+    the slot it calls for does not hold what it *needs*."""
     from kiln.multi_material import multi_material_status
-    from kiln.print_plate import names_its_filament
     from kiln.slot_order import goes_by_its_table, one_filament_said
 
-    if not local or not callable(getattr(adapter, "get_cfs_status", None)):
+    if not callable(getattr(adapter, "get_cfs_status", None)):
         return facts
     status = multi_material_status(adapter)
-    if not goes_by_its_table(status) or names_its_filament(local, plate_number):
+    called = _calls_for_a_slot(local, plate_number, adapter, slicer_path) if goes_by_its_table(status) else None
+    if called is None:
         return facts
-    return dataclasses.replace(facts, color_note=one_filament_said(status, None, sliced=True))
+    return dataclasses.replace(facts, color_note=one_filament_said(status, needs, called=called))
+
+
+def _named_slicer(arguments: dict[str, Any] | None) -> str | None:
+    """The slicer a call names, or ``None`` when it leaves that to Kiln."""
+    named = (arguments or {}).get("slicer_path")
+    return named if isinstance(named, str) and named.strip() else None
+
+
+def _plastic_of_the_call(arguments: dict[str, Any] | None, wanted: list[Any]) -> str | None:
+    """The plastic a call names for a print in one filament, else its file's."""
+    from kiln.ams_routing import plastic_words
+
+    named = (arguments or {}).get("material")
+    if isinstance(named, str) and named.strip():
+        return plastic_words(named)
+    return wanted[0].material if wanted else None
 
 
 #: The doors that print a file as it is, and the ones that slice a model with
@@ -11045,6 +11079,24 @@ def _asked_color_block(asked: Any, outcome: str, plan: Any, trays: list[Any]) ->
     )
     return block
 
+
+def _calls_for_a_slot(
+    file_path: str | None, plate_number: Any, adapter: Any, slicer_path: str | None = None,
+) -> bool | None:
+    """Whether a print in one filament calls for that filament by number: a
+    sliced file by what it says, a model by the slicer that will make it.
+    ``None`` when that could not be told."""
+    from kiln.maker_slicer import will_name_its_filament
+    from kiln.print_plate import is_sliced, names_its_filament
+    from kiln.printers.print_gate import _resolve_printer_model
+
+    if file_path and is_sliced(file_path):
+        return names_its_filament(file_path, plate_number)
+    return will_name_its_filament(
+        _resolve_printer_model(adapter), slicer_path, printer_name=getattr(adapter, "_kiln_registered_name", None),
+    )
+
+
 def _undriven_multi_material_decision(
     mm: Any,
     ams_mapping: list[int] | None,
@@ -11110,7 +11162,9 @@ def _undriven_multi_material_decision(
             warnings_out.append(f"This printer takes {said(drawn)}, and {holds}.")
         return out
     if goes_by_its_table(mm) and len(wanted or []) < 2:
-        warnings_out.append(one_filament_said(mm, wanted[0] if wanted else None, sliced=bool(file_path)))
+        called = _calls_for_a_slot(file_path, plate_number, adapter)
+        if called is not None:
+            warnings_out.append(one_filament_said(mm, wanted[0] if wanted else None, called=called))
         return out
     colored = [f for f in (wanted or []) if getattr(f, "hex6", None)]
     if colored and mm.slots:

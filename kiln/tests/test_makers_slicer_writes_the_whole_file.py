@@ -193,6 +193,44 @@ class TestAPrinterWhoseOwnStartIsNamedApart:
             assert "MY START" in seen["machine"]["machine_start_gcode"]
 
 
+    @pytest.mark.parametrize(("start", "found_first", "installed", "named", "calls"), [
+        ("G28\nTWO START\nT[initial_tool]", _prusa(), _studio(), None, True),
+        ("G28\nTWO START\nT[initial_tool]", _studio(), _studio(), None, True),
+        ("G28\nTWO START", _studio(), _studio(), None, False),
+        ("G28\nTWO START\nT[initial_tool]", _prusa(), _studio(), "/fake/PrusaSlicer", False),
+        ("G28\nTWO START\nT[initial_tool]", _prusa(), None, None, False),
+    ], ids=["another slicer first", "the maker's first", "a start that calls for none", "another named", "not installed"])
+    def test_whether_a_print_will_call_for_its_filament(
+        self, tmp_path, monkeypatch, start, found_first, installed, named, calls,
+    ):
+        """Told before it is sliced, from the slicer that will make it."""
+        asked: list = []
+        whole = maker_slicer._maker_printer_preset
+
+        def preset(*args, **kwargs):
+            resolved, vendor, shown = whole(*args, **kwargs)
+            return {**resolved, "machine_start_gcode": start}, vendor, shown
+
+        def profile(printer, **_kwargs):
+            asked.append(printer)
+            return _profile(tmp_path, printer_id=self._MACHINE)
+
+        monkeypatch.setattr("kiln.slicer_profiles.resolve_slicer_profile", profile)
+        monkeypatch.setattr("kiln.slicer.find_slicer", lambda path=None: found_first)
+        monkeypatch.setattr(maker_slicer, "_find", lambda name: installed)
+        monkeypatch.setattr(maker_slicer, "_vendor_files", lambda *_a, **_k: [_preset_bundle(tmp_path / "app")])
+        monkeypatch.setattr(maker_slicer, "_maker_printer_preset", preset)
+        assert maker_slicer.will_name_its_filament("Creality K2 Plus", named) is calls
+        assert asked == ["k2_plus"]
+
+    def test_a_print_nothing_is_known_of_is_not_foreseen(self, monkeypatch):
+        def unknown(*_args, **_kwargs):
+            raise KeyError("no such printer")
+
+        monkeypatch.setattr("kiln.slicer_profiles.resolve_slicer_profile", unknown)
+        assert maker_slicer.will_name_its_filament("invented_two") is None
+
+
 class TestWithoutTheMakersSlicer:
     def test_the_slice_is_made_and_no_print_file_is(self, tmp_path):
         seen: dict = {}
