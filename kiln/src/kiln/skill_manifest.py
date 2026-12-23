@@ -292,7 +292,7 @@ class SkillManifest:
             "order_a_print_without_a_printer": [
                 "kiln_signin() — " + ORDERING_LINE,
                 "fulfillment_materials(search) — the print service's materials; use a material id in the quote",
-                "fulfillment_quote(file_path, material_id) — price, lead time and shipping options for the part",
+                "fulfillment_quote(file_path, material_id, shipping_country) — price, lead time and shipping options for the part; ask the person which country it ships to first, the price depends on it",
                 "issue_preview_token(file_path, door) — after the person has seen the part",
                 "issue_shipping_confirmation_token(quote_id, shipping_option_id) — after the person confirms where it ships",
                 "fulfillment_order(quote_id, shipping_option_id, preview_token, shipping_confirmation_token) — place the order; only after the person's own confirmation",

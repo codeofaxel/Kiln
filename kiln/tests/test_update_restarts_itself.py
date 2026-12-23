@@ -279,7 +279,7 @@ def test_kiln_self_update_restarts_the_bridge(cycles, bridge, monkeypatch):
 
     monkeypatch.setattr(version_check, "latest_version", lambda *a, **k: "1.6.1")
     monkeypatch.setattr(self_update, "update_argvs", lambda **_kw: [["uv", "tool", "install", "kiln3d"]])
-    monkeypatch.setattr("kiln.cli.main.run_program.call", lambda cmd: 0)
+    monkeypatch.setattr("kiln.cli.main.run_program.call", lambda cmd, **_: 0)
 
     out = CliRunner().invoke(cli, ["self-update", "--yes"])
 

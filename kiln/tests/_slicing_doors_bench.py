@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,8 +20,9 @@ from typing import Any
 
 import pytest
 
-from kiln import server, slicer, slicer_choice
+from kiln import plate_state, server, slicer, slicer_choice
 from kiln.monitor_twin import note_sliced
+from kiln.printers.base import PrinterStatus
 from tests._approval_bench import PRINTER, Shop, gcode, open_shop
 from tests.test_plate_placement_doors import _cube
 
@@ -41,6 +43,10 @@ class SlicingDoors:
         self.asked: list[str | None] = []
         self.generated: list[str] = []
         self.plan_id = ""
+        #: What Kiln's servers say of a slice another slicer here would suit
+        #: better, and the slices they were asked about.
+        self.suggest: Callable[[dict[str, Any]], dict[str, Any] | None] = lambda job: None
+        self.compared: list[dict[str, Any]] = []
 
     def slice(self, input_path: str, *, output_dir: str | None = None, output_name: str | None = None,
               slicer_path: str | None = None, **_: Any) -> Any:
@@ -59,6 +65,18 @@ class SlicingDoors:
         )
         slicer._say_slicer(result, choice)
         return result
+
+    def serve(self, tool: str, **asked: Any) -> dict[str, Any]:
+        """Kiln's servers, for the two answers a door here needs: where a
+        run's copies go, and whether another slicer suits a job better."""
+        if tool == "plan_fleet_fill":
+            from tests.test_fleet_fill_door import _fill
+
+            return {"success": True, "fill": _fill(**{PRINTER: (2, 2, 1, "clear")})}
+        if tool == "slicer_advice":
+            self.compared.append(asked)
+            return {"success": True, "suggestion": self.suggest(asked)}
+        return {"status": "error", "error": "no network in tests"}
 
     @property
     def sent_or_started(self) -> list[Any]:
@@ -130,27 +148,34 @@ STARTS_OR_QUEUES = frozenset({
 })
 
 
-def open_doors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, install: Callable[..., dict[str, str]]) -> SlicingDoors:
-    from kiln import persistence
+def open_doors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, install: Callable[..., dict[str, str]], *,
+    slices_stood_in: bool = True, bench: type[SlicingDoors] = SlicingDoors, **printers: Any,
+) -> Any:
+    """The *bench*, with *printers* on it (one, named :data:`PRINTER`, when none
+    are given).  With *slices_stood_in* off, the slicing step is the real one
+    and starts the program at the slicer's path (``tests/_a_slicer_program.py``)."""
+    from kiln import persistence, served_answer
     from kiln.generation.base import GenerationJob, GenerationResult, GenerationStatus
     from kiln.persistence import KilnDB
     from kiln.plugins import recovery_tools
     from kiln.queue import PrintQueue
-    from tests.test_fleet_fill_door import _fill
 
-    at = SlicingDoors(open_shop(monkeypatch, tmp_path), tmp_path, install)
-    monkeypatch.setattr(slicer, "_slice_file", at.slice)
+    # A temporary folder of its own: `multi_material_print` builds every plate
+    # at one place in the shared one, where another test's would replace it.
+    (tmp_path / "temp").mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "temp"))
+    at = bench(open_shop(monkeypatch, tmp_path, **printers), tmp_path, install)
+    if slices_stood_in:
+        monkeypatch.setattr(slicer, "_slice_file", at.slice)
     queue = PrintQueue()
     monkeypatch.setattr(server, "_get_queue", lambda: queue)
     db = KilnDB(str(tmp_path / "kiln.db"))
     monkeypatch.setattr(persistence, "get_db", lambda: db)
     monkeypatch.setattr("kiln.account_plan._covers", lambda needed: True)
     monkeypatch.setattr(recovery_tools, "_model_time_cache", {})
-    # The one served answer a door here needs: where a run's copies go.
-    monkeypatch.setattr(server, "_pro_api_call", lambda tool, **kw: (
-        {"success": True, "fill": _fill(**{PRINTER: (2, 2, 1, "clear")})} if tool == "plan_fleet_fill"
-        else {"status": "error", "error": "no network in tests"}
-    ))
+    monkeypatch.setattr(server, "_pro_api_call", at.serve)
+    monkeypatch.setattr(served_answer, "_service_down_until", 0.0)
 
     class _Provider:
         display_name = "bench"
@@ -168,7 +193,7 @@ def open_doors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, install: Callabl
     # OpenSCAD stood in: the model it would write is the bracket.
     monkeypatch.setattr(
         "kiln.parametric.compile_scad_code",
-        lambda _code, output_path=None, **_kw: shutil.copyfile(at.part, output_path) or output_path,
+        lambda _code, output_path=None, **_kw: str(shutil.copyfile(at.part, output_path or at.folder / "made.stl")),
     )
     # A plate of several colors prints on this printer as it would on one Kiln
     # drives the changer of.
@@ -180,6 +205,33 @@ def open_doors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, install: Callabl
         ]}],
     })
     return at
+
+
+def queue_turns(at: SlicingDoors, monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """The queue's next turn on a cleared plate, through its scheduler, for
+    copies of a part that four of fill the plate."""
+    from kiln.events import EventBus
+    from kiln.scheduler import JobScheduler
+
+    bus = EventBus()
+    monkeypatch.setattr(server, "_get_event_bus", lambda: bus)
+    scheduler = JobScheduler(server._get_queue(), server._get_registry(), bus, poll_interval=0.1, max_retries=0)
+
+    def _and_wait(work: Callable[[], None]) -> None:
+        plate = threading.Thread(target=work)
+        plate.start()
+        plate.join()
+
+    scheduler._spawn = _and_wait
+    at.part = _cube(at.folder / "box.stl", 90.0, off=(20.0, 20.0, 0.0))
+
+    def turn() -> None:
+        at.shop.printer.status = PrinterStatus.IDLE
+        scheduler.tick()  # the last print is over, its part on the plate
+        plate_state.mark_clear(at.shop.printer, "human")
+        scheduler.tick()
+
+    return turn
 
 
 def nothing_was_done(at: SlicingDoors) -> SimpleNamespace:

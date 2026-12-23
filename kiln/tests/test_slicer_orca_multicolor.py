@@ -544,9 +544,9 @@ class TestPrusaAutoSwitch:
             seen["multicolor"] = multicolor
             from kiln.slicer import SliceResult
 
-            Path(out_file).write_text("T0\n; filament used\n")
+            Path(out_file).write_text("".join(f"T{n}\nG1 X{n + 1} E1\n" for n in range(3)) + "; filament used\n")
             return SliceResult(success=True, output_path=out_file,
-                               slicer=slicer.name, message="Sliced")
+                               slicer=slicer.name, message=f"Sliced -> {Path(out_file).name}")
 
         with (
             patch("kiln.slicer.find_slicer", return_value=_prusa_info()),
@@ -561,7 +561,8 @@ class TestPrusaAutoSwitch:
             )
         assert seen["slicer"].name == "orcaslicer"
         assert result.success
-        assert "auto-selected" in result.message
+        assert f"-> {Path(result.output_path).name} with OrcaSlicer, which Kiln picked to keep the colors." in result.message
+        assert result.message.count("OrcaSlicer") == 1
         # The evidence is gathered once and handed on, so the backend
         # never re-scans the archive to learn what slice_file already knew.
         assert seen["multicolor"]["filament_slots_needed"] == 3
@@ -646,7 +647,7 @@ class TestPrusaAutoSwitch:
                 profile=_profile_ini(tmp_path),
             )
         assert result.success
-        assert "auto-selected" not in result.message
+        assert "to keep the colors" not in result.message
 
 
 class TestProfileSlotCount:

@@ -1,9 +1,10 @@
 """Consumer-facing tools plugin (tax, shipping, onboarding).
 
 Provides MCP tools for tax estimation, jurisdiction lookup, donation info,
-consumer onboarding, material recommendations, price estimates and timeline
-estimates.  Where an order can ship, and whether its address is complete, is
-answered by Kiln's servers when the order is priced and confirmed.
+consumer onboarding, material recommendations and timeline estimates.  What
+an order costs comes from the print service (``fulfillment_quote``).  Where
+an order can ship, and whether its address is complete, is answered by
+Kiln's servers when the order is priced and confirmed.
 
 Migrated from server.py to reduce monolith size.  The original tool
 definitions in server.py remain authoritative until removed; this plugin
@@ -79,7 +80,6 @@ class _ConsumerToolsPlugin:
         - donate_info
         - consumer_onboarding
         - suggest_material_for_order
-        - estimate_price
         - estimate_timeline
     """
 
@@ -383,61 +383,12 @@ class _ConsumerToolsPlugin:
                 _logger.exception("Unexpected error in suggest_material_for_order")
                 return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
 
-        @mcp.tool(annotations=read_only("Estimate order price"))
-        def estimate_price(
-            technology: str,
-            volume_cm3: float | None = None,
-            dimensions_x_mm: float | None = None,
-            dimensions_y_mm: float | None = None,
-            dimensions_z_mm: float | None = None,
-            quantity: int = 1,
-        ) -> dict:
-            """Get an instant price estimate before requesting a full quote.
-
-            Args:
-                technology: Manufacturing technology: FDM, SLA, SLS, MJF, or DMLS.
-                volume_cm3: Part volume in cubic centimeters (if known).
-                dimensions_x_mm: Bounding box X dimension in mm (alternative to volume).
-                dimensions_y_mm: Bounding box Y dimension in mm.
-                dimensions_z_mm: Bounding box Z dimension in mm.
-                quantity: Number of copies (default 1).
-
-            Returns a low/high price range based on typical per-cm3 pricing for
-            the technology.  For exact pricing, use ``fulfillment_quote`` with a
-            real model file.
-
-            Either ``volume_cm3`` or all three dimension parameters must be provided.
-            """
-            from kiln.server import _error_dict
-
-            try:
-                from kiln.consumer import estimate_price as _estimate
-
-                dims = None
-                if dimensions_x_mm and dimensions_y_mm and dimensions_z_mm:
-                    dims = {"x": dimensions_x_mm, "y": dimensions_y_mm, "z": dimensions_z_mm}
-                result = _estimate(
-                    technology,
-                    volume_cm3=volume_cm3,
-                    dimensions_mm=dims,
-                    quantity=quantity,
-                )
-                return {
-                    "success": True,
-                    "estimate": result.to_dict(),
-                }
-            except ValueError as exc:
-                return _error_dict(_plain_words.sentence(exc), code="INVALID_INPUT")
-            except Exception as exc:
-                _logger.exception("Unexpected error in estimate_price")
-                return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")
-
         @mcp.tool(annotations=read_only("Estimate order timeline"))
         def estimate_timeline(
             technology: str,
             shipping_days: int | None = None,
             quantity: int = 1,
-            country: str = "US",
+            country: str = "",
         ) -> dict:
             """Estimate order-to-delivery timeline with per-stage breakdown.
 
@@ -445,12 +396,17 @@ class _ConsumerToolsPlugin:
                 technology: Manufacturing technology (FDM, SLA, SLS, MJF, DMLS).
                 shipping_days: Known shipping days from a quote (optional).
                 quantity: Number of copies (larger quantities add production time).
-                country: Destination country code for shipping estimate fallback.
+                country: The country it ships to, as the person said it, in its
+                    two-letter ISO code (``"DE"``, ``"GB"``), when no quote gave
+                    the shipping days.  Kiln never assumes one: with neither
+                    given the reply is the question to ask the person
+                    (``COUNTRY_NEEDED``).
 
             Returns a stage-by-stage timeline (order confirmation, production,
             quality check, packaging, shipping) with estimated days per stage
             and a total delivery date.
             """
+            from kiln.fulfillment_service import CountryNeeded
             from kiln.server import _error_dict
 
             try:
@@ -466,6 +422,8 @@ class _ConsumerToolsPlugin:
                     "success": True,
                     "timeline": timeline.to_dict(),
                 }
+            except CountryNeeded as exc:
+                return _error_dict(str(exc), code=exc.code)
             except Exception as exc:
                 _logger.exception("Unexpected error in estimate_timeline")
                 return _error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")

@@ -90,9 +90,9 @@ class TestTheReportHidesThePercentOnTheSameFlag:
         assert report.splitlines()[0] == "Print Status — 3% complete"
 
     def test_layer_zero_at_zero_percent_is_the_start_sequence_not_pending(self):
-        """Layer 0 is the start block, which has its own line; the percent
-        stays, because 0% before the first layer is the truth."""
+        """Layer 0 is the start block: the print is getting ready, and no
+        percent of it is called complete."""
         report = self._report(
             {"file_name": "part.gcode", "completion": 0.0, "current_layer": 0, "total_layers": 225}
         )
-        assert report.splitlines()[0] == "Print Status — 0% complete"
+        assert report.splitlines()[0] == "Print Status — getting ready, layer 0 of 225"

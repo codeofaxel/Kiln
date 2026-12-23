@@ -30,6 +30,7 @@ from typing import Any
 
 import click
 
+from kiln import no_printer as _no_printer
 from kiln import plain_words as _plain_words
 from kiln import run_program
 from kiln._pro_order_bridge import ServedRefusal as _ServedOrderRefusal
@@ -75,6 +76,7 @@ from kiln.cli.config import (
     _normalize_host,
     _normalize_printer_type,
     load_printer_config,
+    printer_is_set_up,
     remove_printer,
     save_printer,
     set_active_printer,
@@ -439,15 +441,18 @@ _slicer_option = click.option(
 )
 
 
-def _slicer_or_exit(asked: str | None, *, json_mode: bool) -> None:
-    """Exit, before anything else happens, when the slicer named for a slice
-    or the person's default is not on this computer, or is a program someone
-    else could change (:func:`kiln.slicer_choice.missing`)."""
+def _slicer_or_exit(asked: str | None, *, json_mode: bool) -> str | None:
+    """The slicer typed for a slice, ``None`` for none.  Exits, before
+    anything else happens, when it or the person's default is not on this
+    computer, or is a program someone else could change
+    (:func:`kiln.slicer_choice.missing`)."""
     from kiln import slicer_choice
 
-    if (gone := slicer_choice.missing(asked, may_start=slicer_choice.TYPED)) is not None:
+    asked = slicer_choice.typed(asked) if asked else None
+    if (gone := slicer_choice.missing(asked)) is not None:
         click.echo(format_error(gone, code="SLICER_NOT_FOUND", json_mode=json_mode))
         sys.exit(1)
+    return asked
 
 
 def _slicer_check() -> dict[str, Any]:
@@ -809,10 +814,9 @@ def _make_bare_adapter(cfg: dict[str, Any]):
         )
     elif ptype == "elegoo":
         if ElegooAdapter is None:
-            raise click.ClickException(
-                "Elegoo support requires websocket-client. "
-                "Install it with: uv pip install 'kiln3d[elegoo]' or pip install websocket-client"
-            )
+            from kiln.self_update import missing_part
+
+            raise click.ClickException(missing_part("Elegoo support", "websocket-client"))
         # save_printer writes the ID as ``mainboard_id`` (the key the MCP
         # server reads too); ``serial`` is what older configs carried.
         return ElegooAdapter(host=host, mainboard_id=cfg.get("mainboard_id") or cfg.get("serial") or "")
@@ -927,6 +931,30 @@ def _get_adapter_from_ctx(ctx: click.Context):
     return adapter
 
 
+#: :data:`kiln.no_printer.ASKED_TO_PRINT` for a person at a terminal: the
+#: commands, in the order they are run.
+_ASKED_TO_PRINT_WITH_NO_PRINTER = (
+    f"{_no_printer.SET_ONE_UP_OR_MAIL_IT} For a price, run `kiln order materials` to pick a material, "
+    "then `kiln order quote`. When you're ready to order, run `kiln order place`. "
+    f"You {_no_printer.CHECK_THEN_PAY}"
+)
+
+
+def _adapter_to_print(ctx: click.Context, *, json_mode: bool):
+    """:func:`_get_adapter_from_ctx` for a command the person asked to print
+    with.  With no printer set up it says that nothing was sent to print and
+    that a print service can make the part and mail it, then exits 1."""
+    try:
+        return _get_adapter_from_ctx(ctx)
+    except click.ClickException:
+        if printer_is_set_up():
+            raise
+    click.echo(format_error(_ASKED_TO_PRINT_WITH_NO_PRINTER, code=_no_printer.NO_PRINTER_CODE, json_mode=json_mode))
+    if not json_mode:
+        click.echo("To set up a printer, run `kiln setup`.")
+    sys.exit(1)
+
+
 def _door_adapter(cfg: dict[str, Any], name: str | None):
     """An adapter a command hands out to start prints on: named as the tools
     name the same printer, so every record about it (needs repair, the plastic
@@ -1018,6 +1046,8 @@ def cli_gate(
     json_mode: bool,
     material: str | None = None,
     spools: dict[str, Any] | None = None,
+    copies: tuple[int, int] = (1, 1),
+    says: tuple[int, int] | None = None,
 ) -> dict[str, Any] | None:
     """The CLI's door to the one preview gate — the same verdict the MCP
     doors get, worded for a terminal, exiting on a no.
@@ -1030,7 +1060,9 @@ def cli_gate(
     second, and a shell with nobody at it gets the refusal, unless a
     standing window a person opened covers this printer.  *spools* are the
     feed and the trays the command names (``use_ams``, ``ams_mapping``,
-    ``plate_number``), so the question says the color that prints.
+    ``plate_number``), so the question says the color that prints.  *copies*
+    is how many of the part one plate of it holds, so it says that too;
+    *says* is the number it says where the slice counts them another way.
     """
     from kiln.cli.config import configured_printer_name
     from kiln.print_signoff import CODE_NOT_CONFIRMED
@@ -1040,6 +1072,7 @@ def cli_gate(
     printer_name = configured_printer_name(printer_name) or printer_name
     block = _preview_gate_error(
         tool, file_path, preview_token, printer_name=printer_name, plate_number=(spools or {}).get("plate_number"),
+        copies=copies,
     )
     if block is None:
         return _standing_window_after_gate(json_mode)
@@ -1062,7 +1095,7 @@ def cli_gate(
 
         if confirm_print_at_terminal(
             tool=tool, file_path=file_path, printer_name=printer_name, json_mode=json_mode,
-            preview_token=preview_token, material=material, spools=spools,
+            preview_token=preview_token, material=material, spools=spools, copies=copies, says=says,
         ):
             return None
     message = message.replace(
@@ -2342,22 +2375,45 @@ def self_update(yes: bool, dry_run: bool) -> None:
     else:
         click.echo(f"Installed: {current}    (couldn't reach PyPI to check the latest)")
 
-    from kiln.self_update import update_argvs, update_line
+    from kiln.cli_command import shell_line
+    from kiln.self_update import (
+        added_here,
+        install_kind,
+        left_behind,
+        put_back_argvs,
+        start,
+        update_argvs,
+        update_line,
+    )
 
-    argvs = update_argvs()
+    kind = install_kind()
+    added = added_here(kind)
+    argvs = update_argvs(kind=kind, parts=added.parts)
     if not argvs:
         click.echo(f"This computer has nothing Kiln can update itself with. Update it with: {update_line()}")
         raise SystemExit(1)
     cmd = argvs[0]
-    printable = " ".join(cmd)
+    printable = shell_line(cmd)
     if dry_run:
         click.echo(f"Would run: {printable}")
         return
     if not yes and not click.confirm(f"Run '{printable}'?", default=True):
         click.echo("Cancelled.")
         return
-    code = run_program.call(cmd)
+    code = start(run_program.call, cmd)
+    if code != 0 and added.parts:
+        cmd = argvs[-1]
+        click.echo(f"That didn't work. Trying: {shell_line(cmd)}")
+        code = start(run_program.call, cmd)
+    if code != 0:
+        for cmd in put_back_argvs(argvs, kind):
+            code = start(run_program.call, cmd)
+            if code == 0:
+                break
     if code == 0:
+        lost = left_behind(cmd, added)
+        if lost:
+            click.echo(lost)
         _restart_bridge_after_update()
     raise SystemExit(code)
 
@@ -3233,58 +3289,6 @@ def _job_with_learned_time(job: Any, adapter: Any, state: Any) -> dict[str, Any]
     return jd
 
 
-def _generate_print_comment_cli(
-    state_str: str,
-    *,
-    completion: float | None,
-    tool_actual: float | None,
-    tool_target: float | None,
-    bed_actual: float | None,
-    bed_target: float | None,
-    print_error: int | None,
-    pause: str | None = None,
-    changing_tool: bool = False,
-    starting_up: bool = False,
-) -> str:
-    """Generate a health observation comment about the print; *pause* is the
-    sentence for a pause or an ask the printer's own code names,
-    *changing_tool* whether the printer is changing tools, and *starting_up*
-    whether it states a step of its own start-up."""
-    if pause:
-        return pause
-    if print_error and print_error > 0:
-        return f"Error detected (code {print_error}). Check printer."
-    if state_str == "paused":
-        return "Print is paused."
-    if state_str not in ("printing", "preparing"):
-        return f"Printer state: {state_str}."
-
-    comments: list[str] = []
-    if changing_tool:
-        comments.append("Changing tools.")
-    elif (
-        tool_actual is not None and tool_target is not None and tool_target > 0 and abs(tool_actual - tool_target) > 10
-    ):
-        if tool_actual < tool_target:
-            comments.append("Nozzle still heating up.")
-        elif not starting_up:
-            comments.append("Nozzle temperature deviation detected.")
-    if bed_actual is not None and bed_target is not None and bed_target > 0 and abs(bed_actual - bed_target) > 10:
-        if bed_actual < bed_target:
-            comments.append("Bed still heating up.")
-        elif not starting_up:
-            comments.append("Bed temperature deviation detected.")
-
-    if completion is not None and completion >= 90:
-        comments.append("Almost done!")
-    elif completion is not None and completion < 5 and state_str == "printing":
-        comments.append("Print just started.")
-
-    if not comments:
-        comments.append("Print progressing normally.")
-    return " ".join(comments)
-
-
 @cli.command()
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 @click.option("--no-snapshot", is_flag=True, help="Skip camera snapshot.")
@@ -3314,7 +3318,8 @@ def report(
 
     while True:
         try:
-            from kiln.print_figures import REPLY_KEY, current_reading, headline, report_of, unread_words
+            from kiln.print_figures import REPLY_KEY, current_reading, faults_named, headline, report_of, unread_words
+            from kiln.print_figures import comment as report_comment
             from kiln.printers.base import read_status
 
             state, job = read_status(adapter)
@@ -3343,13 +3348,9 @@ def report(
             speed_profile = sd.get("speed_profile")
             speed_magnitude = sd.get("speed_magnitude")
             print_error = sd.get("print_error", 0)
-            from kiln.printers.bambu_tool_slots import load_ask_said
             from kiln.printers.progress_motion import in_own_start_up
 
-            pause_said = (
-                " ".join(t for t in (sd.get("fault_note"), sd.get("fault_remedy")) if t)
-                if sd.get("pause_kind") else load_ask_said(print_error)
-            )
+            faults = faults_named(sd)
 
             # Snapshot
             snapshot_line = "Skipped"
@@ -3379,8 +3380,12 @@ def report(
                     else:
                         snapshot_line = f"Snapshot capture failed: {_plain_words.said(snap_exc)}"
 
-            comment = _generate_print_comment_cli(
+            from kiln.safety_profiles import hotter_than_made_for
+
+            too_hot = hotter_than_made_for(sd, adapter)
+            comment = report_comment(
                 state_str,
+                last_known=sd.get("last_known_state"),
                 completion=completion,
                 # A nozzle reading that carries a note is left out of the comment.
                 tool_actual=None if sd.get("tool_temp_note") else tool_actual,
@@ -3388,14 +3393,16 @@ def report(
                 bed_actual=bed_actual,
                 bed_target=bed_target,
                 print_error=print_error,
-                pause=pause_said or (sd.get("cancel_note") if state_str == "idle" else None),
+                pause=faults.pause or (sd.get("cancel_note") if state_str == "idle" else None),
                 changing_tool=bool(sd.get("changing_tool")),
                 starting_up=in_own_start_up(sd, jd),
+                current_layer=current_layer,
+                total_layers=total_layers,
+                faults=faults.beside_the_pause,
+                too_hot=bool(too_hot),
             )
-            from kiln.safety_profiles import hotter_than_made_for
-
-            if too_hot := hotter_than_made_for(sd, adapter):
-                comment = f"{too_hot} {comment}".removesuffix(" Print progressing normally.")
+            if too_hot:
+                comment = f"{too_hot} {comment}".strip()
             if unread is not None:
                 comment = unread if comment.startswith("Printer state:") else f"{unread} {comment}"
 
@@ -3448,8 +3455,6 @@ def report(
                     if speed_profile is not None and speed_magnitude is not None
                     else "N/A"
                 )
-                error_str = f"Code {print_error}" if print_error and print_error > 0 and not pause_said else "None"
-
                 lines = [
                     f"Print Status \u2014 {headline(state, jd, figures)}",
                     f"- File: {file_name}",
@@ -3463,7 +3468,7 @@ def report(
                     lines.append(f"- Chamber: {chamber_actual:.0f}\u00b0C")
                 lines.extend([
                     f"- Speed: {speed_str}",
-                    f"- Errors: {error_str}",
+                    f"- Errors: {faults.line}",
                 ])
                 from kiln.notices_said import still_to_say
                 from kiln.printers.base import describe_notices
@@ -3929,7 +3934,9 @@ def print_cmd(
         return
 
     try:
-        adapter = _get_adapter_from_ctx(ctx)
+        # A print's status is asked of the printer; anything else asks to print.
+        asked_to_print = bool(files) and not show_status
+        adapter = _adapter_to_print(ctx, json_mode=json_mode) if asked_to_print else _get_adapter_from_ctx(ctx)
 
         # --object: extract a single object from a multi-object .gcode.3mf
         if object_name is not None:
@@ -5872,7 +5879,7 @@ def slice(
         raise click.UsageError(
             "--plate does not combine with --print-after: slice the plate, then print the file that slice names"
         )
-    _slicer_or_exit(slicer, json_mode=json_mode)
+    slicer = _slicer_or_exit(slicer, json_mode=json_mode)
     # An OBJ that carries material colors is sliced as one shape: say so,
     # beside the output rather than in it.  A glTF is sliced in its colors,
     # and the slice's own message says so.
@@ -5893,6 +5900,8 @@ def slice(
     if taken_plate is not None:
         input_file = taken_plate.path
     if print_after:
+        in_colors = ams_mapping is not None and len([n for n in ams_mapping.split(",") if n.strip()]) == copies
+        counted = (1, 1) if copies < 2 else (1 if fill else copies, copies)
         # Gated on the model the person can preview, before the slicer
         # runs; the clearance covers the slice made from it by lineage.
         window = cli_gate(
@@ -5902,6 +5911,8 @@ def slice(
                 "use_ams": True if ams_mapping is not None else use_ams,
                 "ams_mapping": f"[{ams_mapping.strip().strip(',')}]" if ams_mapping else None,
             },
+            # Copies in a color each are sliced as the part itself, not a plate of it.
+            copies=(1, 1) if in_colors else counted, says=counted,
         )
     else:
         window = None
@@ -6082,7 +6093,7 @@ def slice(
             return
 
         # --print-after: wrap for Bambu if needed, upload, and start
-        adapter = _get_adapter_from_ctx(ctx)
+        adapter = _adapter_to_print(ctx, json_mode=json_mode)
         from kiln.printers.bambu import BambuAdapter as _BambuAdapter
 
         if not isinstance(adapter, _BambuAdapter) and (
@@ -6309,7 +6320,7 @@ def slicer_cmd(name: tuple[str, ...], json_mode: bool) -> None:
         raise click.UsageError(f"{asked} is a model. To slice it, run: kiln slice {shlex.quote(asked)}")
     if asked:
         try:
-            said = slicer_choice.set_default(asked, may_start=slicer_choice.TYPED)["said"]
+            said = slicer_choice.set_default(slicer_choice.typed(asked))["said"]
         except (SlicerNotFoundError, ValueError) as exc:
             code = "SLICER_NOT_FOUND" if isinstance(exc, SlicerNotFoundError) else "NOT_SAVED"
             click.echo(format_error(str(exc), code=code, json_mode=json_mode))
@@ -7026,25 +7037,30 @@ def monitor(ctx: click.Context, interval: float,
     "-s",
     "filter_status",
     default=None,
-    type=click.Choice(["completed", "failed", "cancelled"]),
-    help="Filter by job status.",
+    type=click.Choice(["completed", "failed", "cancelled", "unknown"]),
+    help="Filter by how the print ended.",
 )
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def history(limit: int, filter_status: str | None, json_mode: bool) -> None:
-    """Show print history from the local database.
+    """Show print history from the local database, newest first.
 
-    Displays past print jobs with status, duration, timestamps and, for a
-    print Kiln started whose file stated it, how much plastic it used.
+    Every print this computer saw end, started from the queue or directly,
+    with how it ended, how long it took and, for a print Kiln started whose
+    file stated it, how much plastic it used.
     """
     try:
         from kiln.persistence import get_db
 
         db = get_db()
-        jobs = db.list_jobs(status=filter_status, limit=min(limit, 100))
+        prints = db.list_print_history(status=filter_status, limit=min(limit, 100))
         from kiln.material_used import for_prints, with_material_used
 
-        used = for_prints({**j, "job_id": j.get("id")} for j in jobs)
-        jobs = [with_material_used(j, used.get(j.get("id"))) for j in jobs]
+        used = for_prints(prints)
+        jobs = [
+            {**with_material_used(p, used.get(p.get("job_id"))), "id": p.get("job_id"),
+             "submitted_at": p.get("started_at") or p.get("completed_at") or p.get("created_at")}
+            for p in prints
+        ]
 
         click.echo(format_history(jobs, json_mode=json_mode))
 
@@ -7105,6 +7121,43 @@ def _require_order_service(json_mode: bool) -> Any:
     """
     del json_mode
     return _order_service_or_served()
+
+
+def _typed_country(typed: str) -> str:
+    """A two-letter country code from what a person typed."""
+    from kiln.fulfillment_service import ship_to
+
+    code = ship_to(typed)
+    if len(code) != 2 or not code.isalpha():
+        raise click.UsageError("Type the country's two-letter code, like US or DE.")
+    return code
+
+
+def _country_or_ask(country: str, *, json_mode: bool) -> str:
+    """The country a mailed print ships to: the one given, else what the
+    person at this terminal answers, else ``""`` when nobody is here to ask
+    (``--json``, a script)."""
+    from kiln.fulfillment_service import COUNTRY_NEEDED, ship_to
+
+    given = ship_to(country)
+    if given or json_mode or not _sharing_confirmable():
+        return given
+    click.echo(COUNTRY_NEEDED)
+    return click.prompt("Two-letter country code, like US or DE", value_proc=_typed_country)
+
+
+def _country_or_refuse(country: str, *, json_mode: bool) -> str:
+    """:func:`_country_or_ask`, for a command that has nothing to say without
+    a country: it stops with the question."""
+    from kiln.fulfillment_service import COUNTRY_NEEDED, COUNTRY_NEEDED_CODE
+
+    answered = _country_or_ask(country, json_mode=json_mode)
+    if not answered:
+        click.echo(format_error(COUNTRY_NEEDED, code=COUNTRY_NEEDED_CODE, json_mode=json_mode))
+        if not json_mode:
+            click.echo("Add it as `--country`, with its two-letter code: `--country DE`.")
+        sys.exit(1)
+    return answered
 
 
 def _get_fulfillment_provider(service: Any) -> Any:
@@ -7218,7 +7271,7 @@ def order_materials(json_mode: bool) -> None:
 @click.argument("file_path", type=click.Path(exists=True))
 @click.option("--material", "-m", required=True, help="Material ID (from 'kiln order materials').")
 @click.option("--quantity", "-q", default=1, help="Number of copies (default 1).")
-@click.option("--country", default="US", help="Shipping country code (default US).")
+@click.option("--country", default="", help="Country it ships to, as its two-letter code (US, DE). The price depends on it.")
 @click.option("--as-sent", "as_sent", is_flag=True, help="Price the file exactly as it is, without standing it up.")
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def order_quote(file_path: str, material: str, quantity: int, country: str, as_sent: bool, json_mode: bool) -> None:
@@ -7226,6 +7279,8 @@ def order_quote(file_path: str, material: str, quantity: int, country: str, as_s
 
     Upload a model file (STL, 3MF, OBJ) and receive pricing, lead time,
     and shipping options from Craftcloud's network of 150+ print services.
+    The price is for one country: Kiln asks which one when ``--country`` is
+    left out, before the file is read, and never assumes it.
     A model that arrived with no real size is refused before it is uploaded;
     set its size with ``rescale_model(file_path, longest_side_mm=...)`` first.
     A model that arrived lying down is priced standing up, from a turned
@@ -7234,6 +7289,7 @@ def order_quote(file_path: str, material: str, quantity: int, country: str, as_s
     from kiln.arrival import priced_size, size_not_chosen
     from kiln.fulfillment_service import file_to_price
 
+    country = _country_or_refuse(country, json_mode=json_mode)
     if (refusal := size_not_chosen(file_path)) is not None:
         click.echo(format_error(refusal["message"], code=refusal["code"], json_mode=json_mode))
         sys.exit(1)
@@ -7256,6 +7312,8 @@ def order_quote(file_path: str, material: str, quantity: int, country: str, as_s
             )
         )
         quote_data = quote.to_dict()
+        # Every price says which country it is for.
+        quote_data["shipping_country"] = country
         kiln_fee = 0.0
         # Kiln's servers price their fee into the quote they return; only a
         # provider this machine settles with has the fee worked out here.
@@ -7874,63 +7932,11 @@ def order_recommend(
         sys.exit(1)
 
 
-@order.command("estimate")
-@click.argument("technology")
-@click.option("--volume", type=float, default=None, help="Part volume in cm³.")
-@click.option("--x", "dim_x", type=float, default=None, help="Bounding box X dimension (mm).")
-@click.option("--y", "dim_y", type=float, default=None, help="Bounding box Y dimension (mm).")
-@click.option("--z", "dim_z", type=float, default=None, help="Bounding box Z dimension (mm).")
-@click.option("--quantity", "-q", default=1, help="Number of copies.")
-@click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
-def order_estimate(
-    technology: str,
-    volume: float | None,
-    dim_x: float | None,
-    dim_y: float | None,
-    dim_z: float | None,
-    quantity: int,
-    json_mode: bool,
-) -> None:
-    """Get an instant price estimate before requesting a full quote.
-
-    TECHNOLOGY: FDM, SLA, SLS, MJF, or DMLS.
-
-    Provide either --volume or --x --y --z dimensions.
-    """
-    from kiln.consumer import estimate_price
-
-    try:
-        dims = None
-        if dim_x and dim_y and dim_z:
-            dims = {"x": dim_x, "y": dim_y, "z": dim_z}
-        result = estimate_price(
-            technology,
-            volume_cm3=volume,
-            dimensions_mm=dims,
-            quantity=quantity,
-        )
-        data = result.to_dict()
-        if json_mode:
-            click.echo(json.dumps({"status": "success", "data": data}, indent=2))
-        else:
-            click.echo(f"\n  Price Estimate ({result.technology})")
-            click.echo(
-                f"  Range: ${result.estimated_price_low:.2f} — ${result.estimated_price_high:.2f} {result.currency}"
-            )
-            if result.volume_cm3:
-                click.echo(f"  Volume: {result.volume_cm3} cm³")
-            click.echo(f"  Confidence: {result.confidence}")
-            click.echo(f"  {result.note}\n")
-    except ValueError as exc:
-        click.echo(format_error(str(exc), json_mode=json_mode))
-        sys.exit(1)
-
-
 @order.command("timeline")
 @click.argument("technology")
 @click.option("--shipping-days", type=int, default=None, help="Known shipping days from quote.")
 @click.option("--quantity", "-q", default=1, help="Number of copies.")
-@click.option("--country", default="US", help="Destination country code.")
+@click.option("--country", default="", help="Country it ships to, as its two-letter code (US, DE).")
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def order_timeline(
     technology: str,
@@ -7942,9 +7948,14 @@ def order_timeline(
     """Estimate order-to-delivery timeline with stage breakdown.
 
     TECHNOLOGY: FDM, SLA, SLS, MJF, or DMLS.
+
+    Without --shipping-days from a quote, the time depends on the country it
+    ships to: Kiln asks which one when --country is left out.
     """
     from kiln.consumer import estimate_timeline
 
+    if shipping_days is None:
+        country = _country_or_refuse(country, json_mode=json_mode)
     try:
         timeline = estimate_timeline(
             technology,
@@ -7957,6 +7968,8 @@ def order_timeline(
             click.echo(json.dumps({"status": "success", "data": data}, indent=2))
         else:
             click.echo(f"\n  Order Timeline ({technology.upper()})")
+            if timeline.country:
+                click.echo(f"  Ships to: {timeline.country}")
             click.echo(f"  Total: {timeline.total_days} days")
             click.echo(f"  Estimated delivery: {timeline.estimated_delivery_date}")
             click.echo(f"  Confidence: {timeline.confidence}\n")
@@ -9493,7 +9506,7 @@ def estimate_before_design_cmd(
 @click.option("--quantity", "-q", default=1, type=int, help="Quantity for fulfillment.")
 @click.option("--electricity-rate", default=USD_PER_KWH, type=float, help="USD per kWh.")
 @click.option("--printer-wattage", default=PRINTER_WATTS, type=float, help="Printer watts.")
-@click.option("--country", default="US", help="Shipping country code.")
+@click.option("--country", default="", help="Country the mailed print ships to, as its two-letter code (US, DE).")
 @click.option(
     "--provider",
     default=None,
@@ -9512,11 +9525,19 @@ def compare_cost(
     provider: str | None,
     json_mode: bool,
 ) -> None:
-    """Compare local printing cost vs. outsourced manufacturing."""
+    """Compare local printing cost vs. outsourced manufacturing.
+
+    The mailed price depends on the country it ships to: with
+    --fulfillment-material and no --country, Kiln asks which one.
+    """
     import json as _json
 
     from kiln.cost_estimator import CostEstimator
+    from kiln.fulfillment_service import COUNTRY_NEEDED, COUNTRY_NEEDED_CODE
 
+    if fulfillment_material:
+        country = _country_or_ask(country, json_mode=json_mode)
+    mailed = bool(fulfillment_material) and bool(country)
     result: dict = {}
 
     # Local estimate
@@ -9544,9 +9565,11 @@ def compare_cost(
     # the one that quotes through Kiln's servers.
     from kiln.arrival import size_not_chosen
 
-    size_refusal = size_not_chosen(file_path) if fulfillment_material else None
-    service = _order_service_or_served() if fulfillment_material and size_refusal is None else None
-    if size_refusal is not None:
+    size_refusal = size_not_chosen(file_path) if mailed else None
+    service = _order_service_or_served() if mailed and size_refusal is None else None
+    if fulfillment_material and not mailed:
+        result["fulfillment"] = {"available": False, "error": COUNTRY_NEEDED, "code": COUNTRY_NEEDED_CODE}
+    elif size_refusal is not None:
         result["fulfillment"] = {
             "available": False,
             "error": size_refusal["message"],
@@ -9615,7 +9638,7 @@ def compare_cost(
                     raise
 
             quote = _get_quote_with_fallback()
-            result["fulfillment"] = {"available": True, "quote": quote.to_dict()}
+            result["fulfillment"] = {"available": True, "shipping_country": country, "quote": quote.to_dict()}
             if priced.pose:
                 result["fulfillment"]["pose"] = priced.block()
         except FulfillmentError as exc:
@@ -9648,6 +9671,7 @@ def compare_cost(
             if said := (result["fulfillment"].get("pose") or {}).get("said"):
                 click.echo(f"  {said}")
             click.echo(f"  Material:   {q['material']}")
+            click.echo(f"  Ships to:   {country}")
             click.echo(f"  Unit price: ${q['unit_price']:.2f}")
             click.echo(f"  Total:      ${q['total_price']:.2f}")
             if q.get("lead_time_days"):
@@ -12081,7 +12105,7 @@ def generate_and_print_cmd(
     from kiln.slicer import SlicerError, SlicerNotFoundError
 
     _refuse_unsupported_generation(provider, image, json_mode=json_mode)
-    _slicer_or_exit(slicer, json_mode=json_mode)
+    slicer = _slicer_or_exit(slicer, json_mode=json_mode)
 
     try:
         # --- Step 1: Generate ---
@@ -12185,7 +12209,7 @@ def generate_and_print_cmd(
         support_style, support_reason = _supports_said(plan, slice_result)
 
         # --- Step 4: Upload ---
-        adapter = _get_adapter_from_ctx(ctx)
+        adapter = _adapter_to_print(ctx, json_mode=json_mode)
         if not json_mode:
             click.echo("Uploading to printer...")
         upload_result = adapter.upload_file(slice_result.output_path)

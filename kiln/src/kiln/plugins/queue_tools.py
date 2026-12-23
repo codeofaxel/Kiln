@@ -416,8 +416,8 @@ def job_status(job_id: str) -> dict:
             "success": True,
             "job": job.to_dict(),
         }
-        # Which slicer made its plate, for a job Kiln sliced at its turn.
-        slicer_choice.on_reply(response, (job.metadata or {}).get("slicer_choice"))
+        # What its plate's slice says of its slicer, for a job Kiln sliced at its turn.
+        slicer_choice.on_reply(response, job.metadata)
         waiting = _waiting(job)
         if waiting is not None:
             # Why a queued job has not started: the last print still on the
@@ -895,7 +895,10 @@ class _QueueToolsPlugin:
 
         @mcp.tool(annotations=read_only("Job history"))
         def job_history(limit: int = 20, status: str | None = None) -> dict:
-            """Get history of completed, failed, and cancelled print jobs.
+            """Get history of completed, failed, and cancelled queue jobs.
+
+            Only jobs the print queue ran.  For every print, started from the
+            queue or directly, use ``print_history``.
 
             Args:
                 limit: Maximum number of jobs to return (default 20, max 100).

@@ -20,7 +20,8 @@ Kiln starts the program it slices with, so a path given through a tool can
 only be a slicer Kiln finds itself, or the one the person set as their
 default.  Any other program is refused before anything is started
 (:data:`FOUND`); the person sets it themselves, at a terminal
-(:data:`TYPED`).
+(:func:`typed`).  What may be started goes with the words that name it, and
+words that carry nothing may start the least.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ import logging
 import os
 import plistlib
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -80,13 +81,19 @@ _ENV = "KILN_SLICER_PATH"
 NOT_HERE = "SLICER_NOT_FOUND"
 
 #: Which programs a path may name.  A slicer Kiln finds on this computer
-#: itself, or the one the person set as their default: all a tool can ask for.
+#: itself, or the one the person set as their default: all ``slicer`` can ask
+#: for.
 FOUND = "found"
-#: Any that nobody but the person and this computer's administrator can
-#: change: what a person types at a terminal.
+#: Those, and a program named as one of :data:`SLICERS` that nobody but the
+#: person and this computer's administrators can change: the ``slicer_path``
+#: some tools have beside ``slicer``, and the most any slice takes from words
+#: that carry nothing.  On Windows, which does not say who can, it is
+#: :data:`FOUND`.
+LIKE_ONE = "like_one"
+#: Those, and any other program nobody else can change: what a person types
+#: at a terminal.
 TYPED = "typed"
-#: Any at all: ``KILN_SLICER_PATH``, and the ``slicer_path`` some tools have
-#: beside ``slicer``, which names it for that one call.
+#: Any at all: ``KILN_SLICER_PATH``, the person's own environment.
 ANY = "any"
 
 #: How a refusal ends its first sentence, by what was asked for: a slice, or
@@ -106,7 +113,8 @@ class Choice:
     :data:`STOOD_IN`.  *default* is the default a stand-in gave way for, as
     people call it, and *because* what in the print it cannot do; *by_env*
     says ``KILN_SLICER_PATH`` names the default; *note* is a sentence the
-    person is owed beside it."""
+    person is owed beside it.  *picked_for* is what Kiln picked it for, to
+    follow "which Kiln picked", when the print itself decided it."""
 
     info: Any
     why: str
@@ -114,6 +122,7 @@ class Choice:
     by_env: bool = False
     note: str = ""
     because: str = ""
+    picked_for: str = ""
 
     @property
     def theirs(self) -> bool:
@@ -133,7 +142,7 @@ class Choice:
         if self.why == STOOD_IN:
             what = f": {self.because}" if self.because else ""
             return f"because Kiln can't make this print with {self.default}, {self._whose}{what}"
-        return "which Kiln picked"
+        return f"which Kiln picked{self.picked_for}"
 
     @property
     def clause(self) -> str:
@@ -187,9 +196,17 @@ def _names_a_place(asked: str) -> bool:
 
 def names_none(asked: Any) -> bool:
     """Whether *asked* names no slicer for a slice: nothing at all, or a word
-    for whichever one Kiln would use anyway ("default", "auto")."""
+    for whichever one Kiln would use anyway ("default", "auto").  A path
+    always names one, whatever it is called."""
     text = _unquoted(asked).lower()
-    return "".join(word for word in re.findall(r"[a-z0-9]+", text) if word not in _FILLER) in _NONE_NAMED
+    words = "".join(word for word in re.findall(r"[a-z0-9]+", text) if word not in _FILLER)
+    return words in _NONE_NAMED and not _names_a_place(text)
+
+
+def _goes_back(asked: Any) -> bool:
+    """Whether *asked* is a word for going back to Kiln picking."""
+    text = _unquoted(asked)
+    return _squash(text) in NO_DEFAULT and not _names_a_place(text)
 
 
 def _spelled(asked: Any) -> tuple[str | None, str]:
@@ -344,11 +361,32 @@ def _one_of(paths: Iterable[str], program: str) -> str | None:
 def their_program(found: Iterable[str]) -> str | None:
     """The program the person set as their default by its path, while Kiln may
     start it: one of the slicers Kiln *found*, or one nobody else on this
-    computer can change.  ``None`` for a default set by name, and for none."""
-    from kiln.slicer import _installed_safely
-
+    computer can change, as the file itself.  ``None`` for a default set by
+    name, and for none."""
     program = _default_program()
-    return program if program and (_one_of(found, program) or _installed_safely(program)) else None
+    if program is None:
+        return None
+    real = os.path.realpath(program)
+    return _one_of(found, program) or (None if _others_change(real) else real)
+
+
+def _others_change(program: str) -> tuple[str, str] | None:
+    """What another account on this computer can change of the file *program*,
+    and what is the person's to close, both as said to them; ``None`` when
+    nobody else can change it."""
+    from kiln.slicer import others_can_change
+
+    path = others_can_change(program)
+    if path is None:
+        return None
+    return ("it", "it") if path == program else (f"what is in `{path}`", "that folder")
+
+
+def _named_as_one(program: str) -> bool:
+    """Whether the file *program*, or the Mac app it is in, is named as one of
+    :data:`SLICERS`; nothing is started to find out."""
+    app = re.search(r"([^/]+)\.app/Contents/MacOS/[^/]+$", program)
+    return any(which(_found_at(name)) for name in (program, app and app.group(1)) if name)
 
 
 def _default_program() -> str | None:
@@ -367,7 +405,7 @@ def _of_version(copies: list[Any], version: str) -> Any | None:
     return None
 
 
-def _copy_named(slicer: str, version: str, so: str, may_start: str = FOUND) -> Any:
+def _copy_named(slicer: str, version: str, so: str, may_start: str) -> Any:
     """The installed copy of *slicer* (a key of :data:`SLICERS`), or the one
     of its *version* when one was named."""
     from kiln import slicer as _slicer
@@ -396,9 +434,9 @@ def _copy_named(slicer: str, version: str, so: str, may_start: str = FOUND) -> A
     return match
 
 
-def _look_up(asked: Any, so: str, may_start: str = FOUND) -> Any:
+def _look_up(asked: Any, so: str, may_start: str) -> Any:
     """:func:`look_up`, with the version read only when one was named: a path
-    is judged here, and nothing it names is started."""
+    is judged here by *may_start*, and nothing it names is started."""
     from kiln import slicer as _slicer
     from kiln.runtime_env import is_hosted_multitenant
 
@@ -411,36 +449,70 @@ def _look_up(asked: Any, so: str, may_start: str = FOUND) -> Any:
     for path in here:
         if not _names_a_place(asked) and _squash(asked) in map(_squash, (os.path.basename(path), _slicer.slicer_name(path))):
             return _found_at(path)
-    program = program_at(asked)
+    if is_hosted_multitenant() or (may_start == LIKE_ONE and not hasattr(os, "getuid")):
+        # The shared server is nobody's computer, and Windows does not say who else may change a file.
+        may_start = FOUND
+    # A place on another computer is not even looked at for words from a chat: looking signs in to it.
+    program = None if may_start == FOUND and asked.startswith(("\\\\", "//")) else program_at(asked)
     known = _one_of(here, program) if program else None
     if known is not None:
         return _found_at(known)
-    if may_start == FOUND or is_hosted_multitenant():
-        if place:
-            raise _not_found(f"Kiln slices with a slicer it finds on this computer{so}. {_here()}")
-    elif program is not None:
-        if may_start == TYPED and not _slicer._installed_safely(program):
-            raise _not_found(
-                f"Kiln won't start `{program}`, because another account on this computer can change it{so}. "
-                "Let only your own account change it, then try again."
-            )
+    if program is not None and may_start == ANY:
         return _found_at(program)
-    elif place:
-        raise _not_found(f"There is no slicer Kiln can start at `{asked}`{so}. {_here()}")
+    if program is not None and may_start != FOUND:
+        # Judged and started as the file itself, whatever leads to it.
+        program = os.path.realpath(program)
+        change = _others_change(program)
+        if change is None and (may_start == TYPED or _named_as_one(program)):
+            return _found_at(program)
+        if change is not None and may_start == TYPED:
+            raise _not_found(
+                f"Kiln won't start `{program}`, because another account on this computer can change {change[0]}{so}. "
+                f"Let only your own account change {change[1]}, then try again."
+            )
+    if place:
+        raise _not_found(
+            f"Kiln slices with a slicer it finds on this computer{so}. {_here()}"
+            if program is not None or may_start == FOUND else
+            f"There is no slicer Kiln can start at `{asked}`{so}. {_here()}"
+        )
     raise _not_found(
         f"Kiln doesn't slice with {asked}{so}. It slices with {_listed(SLICERS.values(), 'or')}. {_here()}"
     )
 
 
-def look_up(asked: Any, *, so: str = SLICING, may_start: str = FOUND) -> Any:
+class _Typed(str):
+    """What a person typed at a terminal."""
+
+    may_start = TYPED
+
+
+class _ForThisCall(str):
+    """A program's path given as ``slicer_path``, for that one call."""
+
+    may_start = LIKE_ONE
+
+
+def typed(asked: Any) -> str:
+    """*asked* as the words of the person at a terminal, where the path of a
+    program kept anywhere may name it (:data:`TYPED`)."""
+    return _Typed(str(asked or ""))
+
+
+def _may_start(asked: Any) -> str:
+    """What *asked* may start, by where the words came from."""
+    return getattr(asked, "may_start", FOUND)
+
+
+def look_up(asked: Any, *, so: str = SLICING) -> Any:
     """The slicer on this computer *asked* names: a slicer's plain name, with
-    or without its version, or the path of its program, when *may_start*
-    (:data:`FOUND`, :data:`TYPED`, :data:`ANY`) allows that program.  Raises
-    :class:`kiln.slicer.SlicerNotFoundError`, saying what is installed, when
-    there is none, with nothing started; never answers with another.  *so*
-    ends the sentence that says so (:data:`SLICING`, :data:`SETTING`,
-    :data:`LOOKING`)."""
-    found = _look_up(asked, so, may_start)
+    or without its version, or the path of its program, when words from where
+    *asked* came may start it (:data:`FOUND`, :func:`typed`,
+    :func:`asked_for`).  Raises :class:`kiln.slicer.SlicerNotFoundError`,
+    saying what is installed, when there is none, with nothing started; never
+    answers with another.  *so* ends the sentence that says so
+    (:data:`SLICING`, :data:`SETTING`, :data:`LOOKING`)."""
+    found = _look_up(asked, so, _may_start(asked))
     return found if found.version else _info(found.path)
 
 
@@ -453,7 +525,7 @@ def default() -> str | None:
     if kept is None or isinstance(kept, bool):
         return None
     kept = _unquoted(kept)
-    return None if _squash(kept) in NO_DEFAULT or not kept else kept
+    return None if not kept or _goes_back(kept) else kept
 
 
 def said_default() -> str | None:
@@ -476,11 +548,12 @@ def _the_default(so: str) -> Choice | None:
         return None
     slicer, version = _spelled(kept)
     program = _default_program()
-    if program and _one_of(_slicer.installed_slicer_paths(), program) is None:
+    change = None if program is None else _others_change(os.path.realpath(program))
+    if program and change and _one_of(_slicer.installed_slicer_paths(), program) is None:
         raise _not_found(
-            f"Kiln won't start {said_name(_found_at(program))}, your default slicer, because another account on this "
-            f"computer can change its program (`{program}`){so}. Let only your own account change it, or set another "
-            "as your default."
+            f"Kiln won't start {said_name(_found_at(program))}, your default slicer (`{program}`), because another "
+            f"account on this computer can change {change[0]}{so}. Let only your own account change {change[1]}, or "
+            "set another as your default."
         )
     try:
         return Choice(_look_up(kept, so, TYPED if _names_a_place(kept) else FOUND), DEFAULT)
@@ -523,15 +596,10 @@ def _from_env() -> tuple[Any | None, str]:
         return None, f"`{_ENV}` names `{named}`, which isn't on this computer."
 
 
-class _ForThisCall(str):
-    """A slicer given as ``slicer_path``, the argument some tools have beside
-    ``slicer``: any program on this computer, for that one call."""
-
-
-def _decide(asked: Any, so: str, may_start: str = FOUND) -> Choice:
+def _decide(asked: Any, so: str) -> Choice:
     """:func:`choose`, with the slicer's version not read."""
     if not names_none(asked):
-        return Choice(_look_up(asked, so, ANY if isinstance(asked, _ForThisCall) else may_start), NAMED)
+        return Choice(_look_up(asked, so, _may_start(asked)), NAMED)
     theirs = _the_default(so)
     if theirs is not None:
         return theirs
@@ -551,30 +619,30 @@ def _decide(asked: Any, so: str, may_start: str = FOUND) -> Choice:
     raise _not_found(_slicer._no_slicer_sentence())
 
 
-def choose(asked: Any = None, *, so: str = SLICING, may_start: str = FOUND) -> Choice:
+def choose(asked: Any = None, *, so: str = SLICING) -> Choice:
     """The slicer for one slice, and why it is the one.  *asked* is the
-    slicer the person named for it, by name or by the path of its program,
-    when *may_start* allows it (:func:`look_up`).
+    slicer the person named for it, by name or by the path of its program
+    (:func:`look_up`).
 
     Raises :class:`kiln.slicer.SlicerNotFoundError` when the slicer they
     named, or the one they set as their default, is not on this computer,
     and when none is; *so* ends its first sentence (:func:`look_up`)."""
-    choice = _decide(asked, so, may_start)
+    choice = _decide(asked, so)
     return choice if choice.info.version else replace(choice, info=_info(choice.info.path))
 
 
-def missing(asked: Any = None, *, may_start: str = FOUND) -> str | None:
+def missing(asked: Any = None) -> str | None:
     """What the person is told when the slicer they named, or the one they set
-    as their default, is not on this computer, or is a program *may_start*
-    does not allow (:func:`look_up`); ``None`` when it is here, or when they
-    chose none.  Asked before anything else is done, so nothing is started,
-    made, asked or paid for on the way to a slice that cannot be."""
+    as their default, is not on this computer, or is a program Kiln does not
+    start (:func:`look_up`); ``None`` when it is here, or when they chose
+    none.  Asked before anything else is done, so nothing is started, made,
+    asked or paid for on the way to a slice that cannot be."""
     from kiln.slicer import SlicerNotFoundError
 
     if names_none(asked) and default() is None:
         return None
     try:
-        _decide(asked, SLICING, may_start)
+        _decide(asked, SLICING)
     except SlicerNotFoundError as exc:
         return str(exc)
     return None
@@ -607,7 +675,7 @@ def why(asked: Any, info: Any) -> Choice:
     from kiln.slicer import SlicerNotFoundError
 
     try:
-        choice = _decide(asked, SLICING, ANY)
+        choice = _decide(asked_for(None, asked), SLICING)
         if choice.info.path == getattr(info, "path", None):
             return replace(choice, info=info)
     except SlicerNotFoundError:
@@ -624,32 +692,32 @@ def ask_again_with(info: Any) -> str:
     return f"{name} is on this computer: ask for this slice again with {name}"
 
 
-def made_with(choice: Choice, info: Any, because: str = "") -> Choice:
+def made_with(choice: Choice, info: Any, because: str = "", picked_for: str = "") -> Choice:
     """*choice* once the slice is made with *info*: the same choice when it is
     the slicer chosen, a stand-in when the person's default gave way to it
     (*because* is what in the print the default cannot do), and Kiln's own
-    pick otherwise."""
+    pick otherwise (*picked_for* is what it was picked for)."""
     if getattr(info, "path", None) == getattr(choice.info, "path", None):
         return choice
     if choice.why == DEFAULT:
         return Choice(info, STOOD_IN, default=said_name(choice.info), by_env=choice.by_env, because=because)
-    return replace(choice, info=info)
+    return replace(choice, info=info, picked_for=picked_for)
 
 
-def set_default(asked: Any, *, may_start: str = FOUND) -> dict[str, Any]:
+def set_default(asked: Any) -> dict[str, Any]:
     """Make *asked* the slicer every later slice uses when none is named, and
     say so: ``{"default", "name", "said"}``.  A word of :data:`NO_DEFAULT`
     goes back to Kiln picking.  Raises
     :class:`kiln.slicer.SlicerNotFoundError`, with nothing started and nothing
-    saved, when it is not on this computer or is a program *may_start* does
-    not allow (:func:`look_up`), and :class:`ValueError` when the choice could
-    not be saved."""
+    saved, when it is not on this computer or is a program Kiln does not start
+    (:func:`look_up`), and :class:`ValueError` when the choice could not be
+    saved."""
     from kiln.cli.config import save_setting, settings_unreadable
     from kiln.slicer import SlicerNotFoundError, found_slicer_paths
 
     kept, name = None, None
-    if _squash(asked) not in NO_DEFAULT:
-        info = look_up(asked, so=SETTING, may_start=may_start)
+    if not _goes_back(asked):
+        info = look_up(asked, so=SETTING)
         slicer = read(asked)
         # A name is kept as the name, so the slicer is still found once it is
         # updated or moved, unless the name would find another copy of it.
@@ -681,11 +749,14 @@ def set_default(asked: Any, *, may_start: str = FOUND) -> dict[str, Any]:
 
 
 def asked_for(slicer: Any, slicer_path: Any = None) -> str | None:
-    """The slicer a call names: its ``slicer``, else its ``slicer_path``;
-    ``None`` when it names neither.  Only a ``slicer_path`` may be any
-    program on this computer (:func:`missing`, :func:`choose`)."""
-    named, for_this_call = (str(given or "").strip() for given in (slicer, slicer_path))
-    return named or (_ForThisCall(for_this_call) if for_this_call else None)
+    """The slicer a call names: its ``slicer``, else its ``slicer_path``,
+    whose path may also name a copy Kiln does not find itself
+    (:data:`LIKE_ONE`); ``None`` when it names neither."""
+    for given, by_path in ((slicer, str), (slicer_path, _ForThisCall)):
+        words = str(given or "").strip()
+        if words:
+            return given if hasattr(given, "may_start") else by_path(words) if _names_a_place(words) else words
+    return None
 
 
 def kept_elsewhere() -> str:
@@ -703,7 +774,7 @@ def kept_elsewhere() -> str:
 def default_gone() -> str | None:
     """The person's default slicer, as people call it, when it isn't on this
     computer any more; ``None`` when it is here, and when they set none."""
-    return said_default() if missing() else None
+    return said_default() if _default_program() is None and missing() else None
 
 
 def named_again(asked: str | None) -> dict[str, str]:
@@ -712,15 +783,70 @@ def named_again(asked: str | None) -> dict[str, str]:
     return {"slicer": asked} if asked else {}
 
 
-def on_reply(reply: dict[str, Any], choice: dict[str, Any] | None) -> dict[str, Any]:
-    """*reply* with a slice's ``slicer_choice`` at its top, where the person
-    and their AI read it, and said in the ``message`` of a reply about
-    something done.  A slice that reported none (``None``) changes nothing."""
-    if not isinstance(choice, dict):
-        return reply
-    reply["slicer_choice"] = choice
-    said, message = choice.get("said"), reply.get("message")
-    if said and message and reply.get("success", True) and f"with {choice.get('name')}" not in message:
-        ends = "" if message.rstrip().endswith((".", "!", "?")) else "."
-        reply["message"] = f"{message.rstrip()}{ends} {said}"
+#: What a slice says of its slicer: which one made it and why, and another one
+#: on this computer that would suit the job better.
+_OF_A_SLICE = ("slicer_choice", "slicer_advice")
+
+
+def said_of(made: Any) -> dict[str, Any]:
+    """What *made*, a slice or what was kept of one, says of its slicer: for
+    :func:`on_reply`, or to keep until there is a reply to say it on."""
+    found = {key: made.get(key) if isinstance(made, Mapping) else getattr(made, key, None) for key in _OF_A_SLICE}
+    return {key: value for key, value in found.items() if isinstance(value, dict)}
+
+
+def on_reply(reply: dict[str, Any], *slices: Any) -> dict[str, Any]:
+    """*reply* with what its *slices* say of their slicer (:func:`said_of`)
+    at its top, where the person and their AI read it, and in the
+    ``message`` of a reply about something done, once: which slicer made the
+    file and why, then another one here that would suit the job better.
+
+    Of several slices, one whose slicer stood in for the person's default is
+    said before the others, and one suggestion is said, the first that is
+    news.  It is nowhere else in the reply: a refusal carries none, not in a
+    step it lists either, and a reply about a sliced plate that waits for the
+    person's yes carries it beside those words, never in them.  What is said
+    only once is noted as said here, so this makes one reply."""
+    from kiln._pro_slicer_advice_bridge import still_to_say, was_said
+
+    said = [said_of(each) for each in slices]
+    choices = [each["slicer_choice"] for each in said if "slicer_choice" in each]
+    advice = [each["slicer_advice"] for each in said if "slicer_advice" in each]
+    if advice:
+        reply.update({key: _without_advice(part) for key, part in reply.items()})
+    advice = [each for each in advice if still_to_say(each)]
+    done = bool(reply.get("success", reply.get("status") != "error"))
+    if choices:
+        choice = reply["slicer_choice"] = next((one for one in choices if one.get("why") == STOOD_IN), choices[0])
+        if done and f"with {choice.get('name')}" not in str(reply.get("message")):
+            _say_last(reply, choice.get("said"))
+    if advice and (done or _waits_for_a_yes(reply)):
+        offered = reply["slicer_advice"] = next((one for one in advice if one.get("says")), advice[0])
+        if done:
+            _say_last(reply, offered.get("says"))
+            was_said(offered)
     return reply
+
+
+def _without_advice(part: Any) -> Any:
+    """*part* of a reply, a slice or a list of steps, with no suggestion in it."""
+    if isinstance(part, Mapping):
+        return {key: _without_advice(value) for key, value in part.items() if key != "slicer_advice"}
+    return [_without_advice(each) for each in part] if isinstance(part, list) else part
+
+
+def _say_last(reply: dict[str, Any], sentence: str | None) -> None:
+    """End *reply*'s ``message`` with *sentence*, unless it has no message or
+    says it already."""
+    message = reply.get("message")
+    if sentence and message and sentence not in message:
+        ends = "" if message.rstrip().endswith((".", "!", "?")) else "."
+        reply["message"] = f"{message.rstrip()}{ends} {sentence}"
+
+
+def _waits_for_a_yes(reply: Mapping[str, Any]) -> bool:
+    """Whether *reply* is about a sliced plate that starts on the person's yes to it."""
+    from kiln.several_filaments import APPROVAL_CODE
+
+    error = reply.get("error")
+    return APPROVAL_CODE in (reply.get("code"), error.get("code") if isinstance(error, Mapping) else None)

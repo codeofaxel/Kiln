@@ -23,10 +23,14 @@ from requests.exceptions import ConnectTimeout, RequestException, Timeout
 from kiln import plain_words as _plain_words
 from kiln.printers import read_back as _read_back
 from kiln.printers.base import (
+    CAMERA_REFUSED,
+    CAMERA_UNREACHABLE,
     DEFAULT_LOAD_LENGTH_MM,
     DEFAULT_PURGE_LENGTH_MM,
     DEFAULT_UNLOAD_LENGTH_MM,
+    NO_WEBCAM,
     ActiveSlotReading,
+    CameraStreamError,
     FilamentHandlingUnsupported,
     FilamentOpPlan,
     FilamentOpResult,
@@ -689,10 +693,7 @@ class MoonrakerWebSocketMonitor:
     def start(self) -> None:
         """Start the background listener thread."""
         if not _WS_AVAILABLE:
-            logger.warning(
-                "websocket-client not installed -- push monitoring unavailable. "
-                "Install with: pip install websocket-client"
-            )
+            logger.warning("websocket-client is missing from this copy of Kiln -- push monitoring unavailable")
             return
 
         if self._thread is not None and self._thread.is_alive():
@@ -2338,6 +2339,10 @@ class MoonrakerAdapter(PrinterAdapter):
         Its still address when one is listed, else the first frame of its
         video address.  With no camera listed: the printer's own camera
         folder, then the video address the printer serves outside the list.
+
+        Only reading the list asks the printer; everything after it asks the
+        camera, so a failure there is a :class:`CameraStreamError`, never a
+        printer that did not answer.
         """
         try:
             payload = self._get_json("/server/webcams/list")
@@ -2349,8 +2354,9 @@ class MoonrakerAdapter(PrinterAdapter):
                 still = self._unlisted_camera_still()
                 if still is not None:
                     return still
-                raise PrinterError(
-                    "No webcams configured in Moonraker. Add a webcam via Moonraker's webcam configuration."
+                raise CameraStreamError(
+                    "No webcams configured in Moonraker. Add a webcam via Moonraker's webcam configuration.",
+                    code=NO_WEBCAM,
                 )
 
             cam = webcams[0] if isinstance(webcams[0], dict) else {}
@@ -2361,8 +2367,11 @@ class MoonrakerAdapter(PrinterAdapter):
                 or cam.get("urlStream")
             )
             if not address:
-                raise PrinterError(
-                    "Webcam found in Moonraker but no snapshot URL configured. Check your webcam configuration."
+                raise CameraStreamError(
+                    "The printer's camera is set up without an address, so Kiln can't get its picture. "
+                    "Add the camera's address on the printer's own web page, then try again.",
+                    code=CAMERA_UNREACHABLE,
+                    detail="the first entry of Moonraker's webcam list has no snapshot or stream address",
                 )
             address = str(address)
             if address.startswith("/"):
@@ -2371,22 +2380,28 @@ class MoonrakerAdapter(PrinterAdapter):
         except PrinterError:
             raise
         except Timeout as exc:
-            raise PrinterError(
-                "Webcam snapshot timed out after 10s. Check that the webcam service is running and accessible."
+            raise CameraStreamError(
+                "The printer's camera didn't answer in time. Check that the camera is on, then try again.",
+                code=CAMERA_UNREACHABLE,
+                detail=f"{exc.__class__.__name__} at the camera's address",
             ) from exc
         except ReqConnectionError as exc:
-            raise PrinterError(
-                "Kiln couldn't get a picture from the webcam: it couldn't connect. Check that the "
-                "webcam is set up and the printer is online."
+            raise CameraStreamError(
+                "Kiln couldn't connect to the printer's camera. Check that the camera is on and that its "
+                "address on the printer's own web page is right, then try again.",
+                code=CAMERA_UNREACHABLE,
+                detail=f"{exc.__class__.__name__} at the camera's address",
             ) from exc
         except RequestException as exc:
-            raise PrinterError(
+            raise CameraStreamError(
                 f"Kiln couldn't get a picture from the webcam: {_plain_words.said(exc)}. "
                 "Check the webcam's setup in Moonraker.",
+                code=CAMERA_UNREACHABLE,
             ) from exc
         except Exception as exc:
-            raise PrinterError(
+            raise CameraStreamError(
                 f"Kiln couldn't get a picture from the webcam: {_plain_words.said(exc)}.",
+                code=CAMERA_UNREACHABLE,
             ) from exc
 
     def _camera_get(self, address: str, *, timeout: float | tuple[float, float]) -> requests.Response:
@@ -2398,9 +2413,10 @@ class MoonrakerAdapter(PrinterAdapter):
             if first is None:
                 first = asked.origin
             elif asked.origin != first:
-                raise PrinterError(
+                raise CameraStreamError(
                     "The webcam's address sent Kiln to another machine, so Kiln did not follow it. "
                     "Check the webcam's address in Moonraker's webcam configuration.",
+                    code=CAMERA_REFUSED,
                     detail=f"{redact_url_credentials(address)} is off the first address's origin",
                 )
             if self._api_key and asked.origin == home and not asked.has_login:
@@ -2413,9 +2429,10 @@ class MoonrakerAdapter(PrinterAdapter):
             location = str(response.headers.get("Location") or "")
             response.close()
             address = urljoin(asked.request.url, location)
-        raise PrinterError(
+        raise CameraStreamError(
             "The webcam's address kept sending Kiln elsewhere, so Kiln stopped. "
             "Check the webcam's address in Moonraker's webcam configuration.",
+            code=CAMERA_REFUSED,
             detail=f"more than {_CAMERA_REDIRECTS} redirects, last {redact_url_credentials(address)}",
         )
 
@@ -2424,16 +2441,20 @@ class MoonrakerAdapter(PrinterAdapter):
         response = self._camera_get(address, timeout=timeout)
         try:
             if not response.ok:
-                raise PrinterError(
-                    f"Webcam snapshot failed (HTTP {response.status_code}). Check that the webcam service is running."
+                raise CameraStreamError(
+                    "The printer's camera answered, but gave no picture. Check that the camera is running, "
+                    "then try again.",
+                    code=CAMERA_REFUSED,
+                    detail=f"HTTP {response.status_code} at the camera's address",
                 )
             content_type = str(response.headers.get("Content-Type") or "")
             picture = picture_from_answer(response.iter_content(_CAMERA_CHUNK_BYTES), content_type)
         finally:
             response.close()
         if picture is None:
-            raise PrinterError(
+            raise CameraStreamError(
                 "The webcam's video sent no picture in time. Check that the webcam service is running.",
+                code=CAMERA_UNREACHABLE,
                 detail=f"{redact_url_credentials(address)}: no whole picture within the read bound ({content_type})",
             )
         return picture or None

@@ -39,6 +39,12 @@ The axes, mirroring the web resolver's inputs exactly:
   (:func:`kiln.camera_addon.block`), whose ``status``, ``message`` and
   ``command`` a panel says in place of a bare no-picture caption.  Absent
   means nothing is waiting.
+* ``reports`` — the print's reports as Kiln wrote them, oldest first, for the
+  panel to draw.  Composed for the panel's own poll, never for a tool's
+  answer to an agent.  ``text`` is one report, whole: someone else's words in
+  it (the print file's name) stand between the marks of
+  :mod:`kiln.quoted_text`, and a panel draws it as text, never as markup.
+  Absent means no report is kept.
 """
 
 from __future__ import annotations
@@ -72,6 +78,18 @@ VIDEO_KEYS: tuple[str, ...] = (
     "measured_fps",
 )
 
+#: One report's keys in the ``reports`` list, as
+#: :func:`kiln.report_clock.reports_for_screen` names them.
+REPORT_KEYS: tuple[str, ...] = (
+    "id",
+    "because",
+    "percent",
+    "layer",
+    "text",
+    "seconds_ago",
+    "on_screen",
+)
+
 
 def is_active_print_state(state: Any) -> bool:
     """True when the machine's state word means a print is on it."""
@@ -90,6 +108,7 @@ def compose_monitor_payload(
     video: dict[str, Any] | None = None,
     video_note: str | None = None,
     camera_addon: dict[str, Any] | None = None,
+    reports: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The ``kiln.monitor.v1`` snapshot — pure composition, no I/O.
 
@@ -169,4 +188,9 @@ def compose_monitor_payload(
         payload["video_note"] = video_note
     if isinstance(camera_addon, dict) and camera_addon:
         payload["camera_addon"] = dict(camera_addon)
+    if reports:
+        # Projected like the video block, so nothing else of Kiln's record of
+        # the print can ride along.  The text goes whole: a cut could take off
+        # a closing quote mark.
+        payload["reports"] = [{key: report.get(key) for key in REPORT_KEYS} for report in reports]
     return payload

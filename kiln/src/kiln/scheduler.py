@@ -960,7 +960,9 @@ class JobScheduler:
                 slicer_path=slicer_choice.asked_for(None, fill.get("slicer_path")),
                 copies=int(fill.get("copies") or 1),
                 spacing_mm=float(fill.get("spacing_mm") or 10.0),
-                signoff=(job.metadata or {}).get("preview_signoff"),
+                signoff=print_signoff.for_what_is_left(
+                    (job.metadata or {}).get("preview_signoff"), int(fill.get("copies") or 1),
+                ),
                 started_by="scheduler",
                 still_wanted=lambda: self._cancelled_sentence(job.id),
                 **({"keep_record": (job.metadata or {}).get("keep_record")}
@@ -1017,10 +1019,10 @@ class JobScheduler:
         if isinstance(speeds, dict):
             # What this printer's slice made of the run's speeds, per range.
             self._queue.update_metadata(job.id, {"speed_by_height": speeds})
-        made_with = (getattr(sliced, "data", None) or {}).get("slicer_choice") if sliced is not None else None
-        if isinstance(made_with, dict):
-            # Which slicer made this plate, and why.
-            self._queue.update_metadata(job.id, {"slicer_choice": made_with})
+        made_with = slicer_choice.said_of(getattr(sliced, "data", None))
+        if made_with:
+            # What this plate's slice says of its slicer, in place of what an earlier try's said.
+            self._queue.update_metadata(job.id, {**dict.fromkeys(slicer_choice.said_of(job.metadata)), **made_with})
         if result is not None and getattr(result, "success", False):
             started_file = start_data.get("file_name")
             if started_file:

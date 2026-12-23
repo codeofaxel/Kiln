@@ -264,7 +264,7 @@ class TestFullPipeline:
     def test_history_shows_past_jobs(self, runner):
         """Step 7: View print history."""
         mock_db = MagicMock()
-        mock_db.list_jobs.return_value = [
+        mock_db.list_print_history.return_value = [
             {"id": "j1", "file_name": "model.gcode", "status": "completed",
              "started_at": 1700000000, "completed_at": 1700003600,
              "printer_name": "voron"},

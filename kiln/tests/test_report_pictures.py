@@ -87,9 +87,9 @@ def _call(adapter: Any, **kw: Any) -> dict[str, Any]:
 
 
 def _in_between() -> dict[str, Any]:
-    """The report at 25% of a print whose report at 14% was shown."""
+    """The report at 25% of a print whose report at 14% was handed over."""
     a = _adapter((_state(), 14))
-    report_clock.shown(a, _state(), JobProgress(file_name="part.gcode", completion=14))
+    report_clock.handed(a, _state(), JobProgress(file_name="part.gcode", completion=14))
     return _call(_adapter((_state(), 25), serial=a.serial))
 
 
@@ -97,7 +97,7 @@ def _at_the_first_layer(clock: _Clock) -> dict[str, Any]:
     a = _adapter((_state(), 1), serial="W2")
     report_clock.begin(a, watch_plan.build_watch_plan())
     report_clock.look(a, _state(), JobProgress(completion=1))
-    clock.now += watch_plan.FIRST_LAYER_AT_S
+    clock.now += 120
     return _call(a)
 
 
@@ -141,8 +141,11 @@ class TestUntilThePersonAsks:
             ),
         }
 
-    def test_an_ending_is_told_as_before(self) -> None:
-        assert "next" not in _call(_adapter((_state(PrinterStatus.IDLE), 100)))
+    def test_an_ending_names_the_call_that_brings_its_picture(self) -> None:
+        """Not "an ending needs no next step": with none, whether the last look happens is left to the agent."""
+        out = _call(_adapter((_state(PrinterStatus.IDLE), 100)))
+        assert out["outcome"] == "completed"
+        assert "monitor_print()" in out["next"] and "still" in out["next"]
 
 
 class TestOnlyAtKeyMoments:
@@ -218,7 +221,7 @@ class TestThePersonCanSeeIt:
             mock.patch("kiln.server._get_adapter", return_value=_adapter((_state(), 40))),
             mock.patch("kiln.hardware_stops.observe", return_value=None),
         ):
-            report_clock.shown(_adapter((_state(), 14)), _state(), JobProgress(file_name="part.gcode", completion=14))
+            report_clock.handed(_adapter((_state(), 14)), _state(), JobProgress(file_name="part.gcode", completion=14))
             out = server.await_print_completion(timeout=3, poll_interval=1)
         assert out["outcome"] == "report_due" and out["report"].count(self.LINE) == 1
 

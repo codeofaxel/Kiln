@@ -1230,7 +1230,7 @@ class _GenerationAIToolsPlugin:
                         f"to begin printing after review."
                     )
 
-                slicer_choice.on_reply(resp, getattr(slice_result, "slicer_choice", None))
+                slicer_choice.on_reply(resp, slice_result)
                 from kiln.front_door import join_goal
                 from kiln.fusion_check import attach_fusion_report
 
@@ -1290,9 +1290,11 @@ class _GenerationAIToolsPlugin:
             :param printer_id: The printer the part is for.
             :param goal_id: The saved goal's id from ``design_session``.
             """
+            from kiln.server import generate_from_template
+
             if err := _srv._check_auth("generate"):
                 return err
-            return _srv.generate_from_template(
+            return generate_from_template(
                 template_id, parameters, goal_id=goal_id, printer_id=printer_id or "", material=material,
                 check_strength=True, auto_reinforce=auto_reinforce,
             )

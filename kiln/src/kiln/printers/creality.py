@@ -11,7 +11,9 @@ from urllib.parse import urlparse, urlunparse
 import requests
 
 from kiln.printers.base import (
+    CAMERA_UNREACHABLE,
     ActiveSlotReading,
+    CameraStreamError,
     FilamentOpPlan,
     FilamentOpResult,
     FirmwareStatus,
@@ -1076,7 +1078,7 @@ class CrealityAdapter(PrinterAdapter):
             raise camera_addon.refusal(part=camera_addon.RECEIVER)
         host = self._camera_host()
         if not host:
-            raise PrinterError("Kiln couldn't tell where this printer's camera is.")
+            raise CameraStreamError("Kiln couldn't tell where this printer's camera is.", code=CAMERA_UNREACHABLE)
         from kiln.streaming import note_video_call_still
 
         try:

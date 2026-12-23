@@ -292,8 +292,17 @@ def after_update(result: dict[str, Any]) -> dict[str, Any]:
 
     *result* is :func:`kiln.self_update.perform_upgrade`'s; only an
     ``updated`` one changes.  Adds ``restart`` (``"now"``,
-    ``"after_print"`` or ``"by_hand"``) and rewrites ``message``.
+    ``"after_print"`` or ``"by_hand"``) and rewrites ``message``, which still
+    names anything the update left behind.
     """
+    out = _finish_update(result)
+    lost = str(result.get("left_behind") or "")
+    if lost and out is not result:
+        out["message"] = f"{out['message']} {lost}"
+    return out
+
+
+def _finish_update(result: dict[str, Any]) -> dict[str, Any]:
     version = str(result.get("installed") or "")
     if result.get("status") != "updated" or not version or _hosted():
         return result

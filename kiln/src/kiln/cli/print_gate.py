@@ -357,6 +357,8 @@ def confirm_print_at_terminal(
     preview_token: str | None = None,
     material: str | None = None,
     spools: dict[str, Any] | None = None,
+    copies: tuple[int, int] = (1, 1),
+    says: tuple[int, int] | None = None,
 ) -> bool:
     """Ask the person at this terminal.  ``True`` on a yes (clearance granted),
     ``False`` when nobody is here to ask.  Exits the command on a no.
@@ -369,6 +371,9 @@ def confirm_print_at_terminal(
     described, the person is told so, and the record says ``described``.
     Both halves then go through the one gate every door uses.  *spools* are
     the feed and trays the command names, for the color the question says.
+    *copies* is how many of the part one plate of the command holds
+    (:data:`kiln.print_consent.Copies`), said first in the question; *says*
+    is the number it says where the slice counts them another way.
     """
     if not _person_is_present():
         return False
@@ -380,6 +385,8 @@ def confirm_print_at_terminal(
     where = f" on {printer_name}" if printer_name else ""
     # What the print itself is, as the approval dialog says it.
     from kiln.print_consent import (
+        COPIES_ROW,
+        copies_row,
         display_name,
         missing_words,
         row_label,
@@ -392,11 +399,14 @@ def confirm_print_at_terminal(
 
     # The part is named by the rule every approval names it by, with what
     # the print takes and prints in.
-    asked = start_question(display_name(file_path), where)
+    said_copies = says or copies
+    asked = start_question(display_name(file_path), where, said_copies)
     facts = _slice_facts(tool, file_path, printer_name, spools)
     missing = missing_words(facts)
     if missing:
         click.echo(missing)
+    if filled := copies_row(said_copies, one_plate=True):
+        click.echo(f"{row_label(COPIES_ROW)}: {filled}")
 
     judged = _approval_judged_for({"material": material or ""}, printer_name)
     for row, said in what_the_print_is(name, file_path, **judged).items():
@@ -480,11 +490,14 @@ def confirm_print_at_terminal(
             tool_slot_approval=facts.tool_slot_approval,
             spool=facts.spool,
             approval_id=print_signoff.new_approval_id() if facts.tool_slot_approval else "",
+            copies=copies,
         )
     )
     from kiln.server import _plate_yes_for, _preview_gate_error
 
-    block = _preview_gate_error(tool, file_path, token, printer_name=printer_name, plate_number=plate_number)
+    block = _preview_gate_error(
+        tool, file_path, token, printer_name=printer_name, plate_number=plate_number, copies=copies,
+    )
     if block is not None:
         refusal = block.get("error") if isinstance(block.get("error"), dict) else {}
         logger.debug("terminal start refused after a yes: %s", refusal or block)

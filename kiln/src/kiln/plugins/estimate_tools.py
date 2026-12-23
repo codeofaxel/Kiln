@@ -463,7 +463,7 @@ class _EstimateToolsPlugin:
                     # someone will plan a plate around.
                     response["plate_note"] = sinfo["plate_note"]
                     response["message"] = f"{message} {sinfo['plate_note']}"
-                slicer_choice.on_reply(response, getattr(result, "slicer_choice", None))
+                slicer_choice.on_reply(response, result)
                 return say_when_assumed(named_material, response)
 
             except ProjectPlateError as exc:
@@ -628,7 +628,8 @@ class _EstimateToolsPlugin:
             :param slicer: The slicer the person named for this one, by name
                 (``"Bambu Studio"``).  Left out, their default.  Not read
                 for a ``.gcode`` input.
-            :param slicer_path: Optional explicit slicer binary path.
+            :param slicer_path: The older form of ``slicer``; it also takes the
+                path to a copy of one.
             :param material: Optional filament family (``"PLA"``, ``"PETG"``,
                 …) used only as a density source for the weight.
             :returns: Dict with time, filament, and layer estimates.
@@ -706,7 +707,7 @@ class _EstimateToolsPlugin:
                 _attach_placement(response, sinfo["placement"])
                 if sinfo.get("plate_note"):
                     response["plate_note"] = sinfo["plate_note"]
-                return _with_learned_time(response, printer_id)
+                return slicer_choice.on_reply(_with_learned_time(response, printer_id), result)
             except Exception as exc:
                 from kiln.slicer import ProjectPlateError
 

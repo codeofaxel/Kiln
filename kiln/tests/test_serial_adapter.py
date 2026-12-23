@@ -190,7 +190,7 @@ class TestSerialPrinterAdapterConstructor:
         try:
             import kiln.printers.serial_adapter as mod
             importlib.reload(mod)
-            with pytest.raises(PrinterError, match="pyserial is required"):
+            with pytest.raises(PrinterError, match="`pyserial`, a part of Kiln"):
                 mod.SerialPrinterAdapter(port="/dev/ttyUSB0")
         finally:
             if old is not None:
@@ -1452,7 +1452,7 @@ class TestImportGuard:
         try:
             import kiln.printers.serial_adapter as mod
             importlib.reload(mod)
-            with pytest.raises(PrinterError, match="pyserial is required"):
+            with pytest.raises(PrinterError, match="`pyserial`, a part of Kiln"):
                 mod.SerialPrinterAdapter(port="/dev/ttyUSB0")
         finally:
             if old is not None:

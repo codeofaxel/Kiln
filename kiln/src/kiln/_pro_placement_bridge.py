@@ -259,9 +259,12 @@ def hosted_form(request: dict[str, Any]) -> dict[str, Any]:
     ``{"path": p}`` becomes ``{"name": basename, "gz_b64": ...}``; a body
     over :data:`MAX_GZ_BYTES` after gzip, or a path that cannot be read,
     travels as ``null`` and the engine then uses the record's box; a body is
-    never truncated.  The request itself is not modified.
+    never truncated.  A file ``plate.jobs`` already carries is not sent a
+    second time as ``occupant_gcode``.  The request itself is not modified.
     """
     out = dict(request)
+    if _on_the_plate_already(out.get("plate"), out.get("occupant_gcode")):
+        out["occupant_gcode"] = None
     for field in _GCODE_FIELDS:
         out[field] = _wire_ref(out.get(field))
     # Every part on the plate carries its own file too (``plate.jobs[].gcode``);
@@ -277,6 +280,14 @@ def hosted_form(request: dict[str, Any]) -> dict[str, Any]:
             ],
         }
     return out
+
+
+def _on_the_plate_already(plate: Any, occupant: Any) -> bool:
+    """Whether one of the plate's own jobs carries the file *occupant* names."""
+    jobs = plate.get("jobs") if isinstance(plate, dict) else None
+    return isinstance(occupant, dict) and isinstance(jobs, list) and any(
+        isinstance(job, dict) and job.get("gcode") == occupant for job in jobs
+    )
 
 
 def _wire_ref(entry: Any) -> Any:

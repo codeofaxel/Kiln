@@ -293,8 +293,9 @@ def analyze_printer_trends(
     window = lookback_days if lookback_days is not None else _LOOKBACK_DAYS
     cutoff = time.time() - (window * 86400)
 
-    # Fetch print history records (returned newest-first; reverse to chronological)
-    history = db.list_print_history(printer_name=printer_name, limit=500)
+    # Fetch the queue's records (returned newest-first; reverse to
+    # chronological); every other print is in the outcome records below.
+    history = db.list_print_history(printer_name=printer_name, limit=500, queue_only=True)
     history = [r for r in history if (r.get("completed_at") or r.get("created_at", 0)) >= cutoff]
     history.reverse()
 

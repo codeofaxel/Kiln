@@ -3826,9 +3826,12 @@ class DesignToGCodeResult:
     #: The plate-clearance verdict when the plate still held the last print
     #: (see ``kiln._pro_placement_bridge``); ``None`` on a clear plate.
     placement: dict[str, Any] | None = None
-    #: Which slicer made the G-code and why (:mod:`kiln.slicer_choice`);
-    #: ``None`` with no G-code.
+    #: Which slicer made the G-code and why, and another one on this computer
+    #: that would suit it better, for the reply
+    #: (:func:`kiln.slicer_choice.on_reply`); ``None`` with no G-code, or
+    #: nothing to suggest.
     slicer_choice: dict[str, Any] | None = None
+    slicer_advice: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -3843,7 +3846,6 @@ class DesignToGCodeResult:
             "structural_risks": self.structural_risks,
             "success": self.success,
             "placement": self.placement,
-            **({"slicer_choice": self.slicer_choice} if self.slicer_choice else {}),
         }
 
 
@@ -3999,6 +4001,7 @@ def design_to_gcode(
         else:
             result.gcode_file = slice_result.output_path
             result.slicer_choice = getattr(slice_result, "slicer_choice", None)
+            result.slicer_advice = getattr(slice_result, "slicer_advice", None)
             result.steps_completed.append("slicing")
             if sinfo["placement"].get("plate") == "occupied":
                 result.placement = sinfo["placement"].get("placement")

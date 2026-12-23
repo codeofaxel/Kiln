@@ -37,6 +37,10 @@ camera (see WHAT THE RESULT SAYS ABOUT THE PANEL below).
 ``KILN_MONITOR_INLINE_CAMERA=1`` puts the frame in the result for a host
 that renders panels and cannot proxy tools back.
 
+The print's reports do NOT ride the result either.  They come on the same
+poll, for the panel to draw, and the panel names the ones it drew in the
+poll's ``drew`` (:func:`_reports_for_panel`).
+
 WHAT THE RESULT SAYS ABOUT THE PANEL
 ------------------------------------
 A declared MCP Apps extension does not prove a panel is drawn where the
@@ -53,6 +57,11 @@ line in the text report and a ``live_monitor`` block in
 * ``open`` — the host has READ the monitor document this session, or a
   panel has polled ``kiln_monitor_snapshot``: the panel is proven to draw
   here, and the line says it is open and refreshing itself.
+
+A report the wait hands over (:func:`carried_report`) brings no panel with
+it, so it is ``open`` only while a panel polls, ``closed`` in an app that
+draws panels and has none up, and ``none`` only in an app that draws none:
+the same app is never told two different things.
 
 The description clause stamped on the tools tells the agent to repeat
 that line, never to assume a panel from the description.
@@ -87,6 +96,7 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln.mcp_compat import (
+    an_app_is_calling,
     result_is_error,
     result_structured_content,
     set_result_structured_content,
@@ -177,8 +187,8 @@ LIVE_MONITOR_LINES: dict[str, str] = {
         "Live monitor: the panel an earlier call opened is still live above "
         "and refreshes itself."
     ),
-    # A report a wait handed over, in an app that draws the panel but has
-    # none up now (it was closed, or its tab is hidden).
+    # A report a wait handed over, in an app that draws panels but has none
+    # up now (none was opened, it was closed, or its tab is hidden).
     "closed": f"Live monitor: not open in this app right now; it is also at {WEB_MONITOR_URL} (sign-in required).",
 }
 
@@ -198,6 +208,10 @@ CAMERA_LINES: dict[str, str] = {
     "repeat": "Camera: live in the panel above.",
     "closed": f"Camera: frame captured; the live camera is in the monitor at {WEB_MONITOR_URL}.",
 }
+
+#: The same line in a report the panel draws, which tells of a moment gone by:
+#: the saved frame's path is the agent's and never reaches the panel.
+PANEL_REPORT_CAMERA_LINE = "Camera: frame captured."
 
 #: The line after ``Camera:``, also ``live_monitor.snapshot_note``: the panel is
 #: the person's view, and this saved frame is the agent's own to look at.
@@ -506,13 +520,15 @@ def compose_local_payload(
     include_camera: bool = False,
     include_video: bool = False,
     include_capabilities: bool = False,
+    reports: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The ``kiln.monitor.v1`` snapshot for THIS machine's printer.
 
     Direct transport: the bridge axis reports the spec's direct block —
     there is no bridge and none is needed, and the panel's resolver must be
     able to tell that from "bridge up".  Matches the hosted door's direct
-    mode byte for byte.
+    mode byte for byte.  *reports* come from the panel's own poll alone, so
+    no tool's answer to an agent carries them.
     """
     # Capabilities are a fact about the machine, read once: the panel asks
     # for them on its first poll of a print and never again,
@@ -547,12 +563,37 @@ def compose_local_payload(
         video=video,
         video_note=video_note,
         camera_addon=addon,
+        reports=reports,
     )
     if printer_name:
         # The panel polls with the same argument the entry call named, so a
         # multi-printer setup keeps watching the machine it asked about.
         payload["printer_name_arg"] = printer_name
     return payload
+
+
+def _reports_for_panel(printer_name: str | None, drew: list[str] | None) -> list[dict[str, Any]]:
+    """The reports kept for this printer's print, for the panel to draw, once
+    the ones it says it *drew* are noted (:mod:`kiln.report_clock`).  Each is
+    as written, but for the agent's own saved frame, which is not named.
+
+    Never raises: a poll whose reports cannot be read is answered without them.
+    """
+    try:
+        from kiln import report_clock
+        from kiln.server import _resolve_adapter
+
+        adapter = _resolve_adapter(printer_name)
+        if drew:
+            with contextlib.suppress(Exception):
+                report_clock.reached(adapter, drew, "panel")
+        return [
+            {**report, "text": _CAMERA_PATH_LINE.sub(PANEL_REPORT_CAMERA_LINE, report["text"])}
+            for report in report_clock.reports_for_screen(adapter)
+        ]
+    except Exception:  # noqa: BLE001 -- bookkeeping never costs the panel its poll
+        logger.debug("the print's reports were not read for the panel", exc_info=True)
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -633,11 +674,14 @@ def _register_snapshot_verb(mcp: Any) -> bool:
             include_camera: bool = False,
             include_video: bool = False,
             include_capabilities: bool = False,
+            drew: list[str] | None = None,
         ) -> dict:
             """Internal support for Kiln's inline print monitor.
 
-            Returns the composed printer snapshot the rendered panel polls.
-            Called by the panel itself; not useful to call directly.
+            Returns the composed printer snapshot the rendered panel polls,
+            with the print's reports for it to draw; ``drew`` names the ones
+            it has drawn.  Called by the panel itself; not useful to call
+            directly.
             """
             # The poll is the panel's proof of life: the next monitor call
             # reads it to say whether a live panel is already above.
@@ -648,6 +692,7 @@ def _register_snapshot_verb(mcp: Any) -> bool:
                     include_camera=include_camera,
                     include_video=include_video,
                     include_capabilities=include_capabilities,
+                    reports=_reports_for_panel(printer_name, drew),
                 )
             }
 
@@ -1070,6 +1115,22 @@ def _host_proven_to_render() -> bool:
     return any(now - at <= PANEL_LIVE_WINDOW_SECONDS for at in _panel_polls.values())
 
 
+def _calling_app_draws_panels() -> bool:
+    """Whether the app whose call is being served draws panels, read from that
+    call as :func:`_install_result_hook` reads its own.  ``False`` with no app
+    on the other end, and where the inline monitor is switched off."""
+    if not enabled():
+        return False
+    try:
+        from kiln.server import _current_mcp_request_context, mcp
+
+        ctx = _current_mcp_request_context.get()
+        return an_app_is_calling(ctx) and _host_renders_apps(mcp, ctx)
+    except Exception:  # noqa: BLE001 -- an app that cannot be read is asked to show the report itself
+        logger.debug("whether this app draws panels was not read", exc_info=True)
+        return False
+
+
 def _is_json_text(text: str) -> bool:
     """A text block that is a JSON document (a dict-returning tool's result)
     is left as it is: a line appended to it would corrupt what the agent
@@ -1131,10 +1192,16 @@ def _graded_report(text: str, grade: str, block: dict[str, Any], *, picture: boo
 def carried_report(text: str, printer_name: str | None, *, picture: bool = True) -> tuple[str, dict[str, Any]]:
     """``monitor_print``'s report as another tool hands it over: the text for
     the person, and the ``live_monitor`` block.  The panel is said to be open
-    only while it is polling; ``panel`` is ``"closed"`` in an app that has
-    drawn it and has none up now, ``"none"`` in one that never has.  *picture*
-    is whether the agent is given the report's still."""
-    grade = "repeat" if _panel_is_live(printer_name) else "closed" if _host_proven_to_render() else "none"
+    only while it is polling; ``panel`` is ``"closed"`` in an app that draws
+    panels, by its own word or by having drawn one, and has none up now, and
+    ``"none"`` only in one that draws none.  *picture* is whether the agent is
+    given the report's still."""
+    if _panel_is_live(printer_name):
+        grade = "repeat"
+    elif _host_proven_to_render() or _calling_app_draws_panels():
+        grade = "closed"
+    else:
+        grade = "none"
     block = _live_monitor_block(grade)
     said, _ = _graded_report(text, grade, block, picture=picture)
     return said, block

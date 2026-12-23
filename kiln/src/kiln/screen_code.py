@@ -636,7 +636,7 @@ def issue(
     *, tool: str, file_name: str, file_sha256: str, printer_name: str | None, host: str = "",
     printer_label: str = "", subject: str = "", ticket: str = "", detail: str = "", whole: bool = False,
     rows: Mapping[str, str] | None = None, local_path: str = "", slice_facts: Any = None,
-    terms: Mapping[str, Any] | None = None,
+    terms: Mapping[str, Any] | None = None, copies: tuple[int, int] = (1, 1),
 ) -> dict[str, Any]:
     """Show a code for this print, or say why not.  The result NEVER
     carries the code.  Outcomes: ``shown`` (``again`` when it was already
@@ -653,7 +653,8 @@ def issue(
     prints in (:class:`kiln.print_consent.SliceFacts`).  *terms* are the
     same facts as data (:data:`kiln.kept_yes.Terms`): a live code whose words
     no longer say what would print is replaced by a new one, never shown
-    again."""
+    again.  *copies* is how many of the part would print
+    (:data:`kiln.print_consent.Copies`), said before its name."""
     if not screen_available():
         return {"outcome": UNAVAILABLE, "reason": "no_screen"}
     if tool in ACTION_TOOLS and not subject_fits(subject, detail, whole=whole):
@@ -696,9 +697,9 @@ def issue(
         named = missing = facts = ""
         if _door(tool) == "print":
             with contextlib.suppress(Exception):
-                from kiln.print_consent import display_name, missing_words, slice_facts_words
+                from kiln.print_consent import display_name, missing_words, several_of, slice_facts_words
 
-                named = display_name(local_path or file_name, file_sha256=file_sha256)
+                named = several_of(display_name(local_path or file_name, file_sha256=file_sha256), copies)
                 missing = missing_words(slice_facts)
                 # A print from several tool slots is approved for its plate and spools: both are said.
                 bound = getattr(slice_facts, "tool_slot_approval", None)

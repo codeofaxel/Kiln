@@ -541,6 +541,17 @@ def _plastic_said(job: dict[str, Any]) -> str:
     return str(used.get("said") or "") if isinstance(used, dict) else ""
 
 
+def _history_duration(job: dict[str, Any]) -> str:
+    """How long *job* took, in words: its own ``duration_seconds`` when the
+    record carries that key, else start to end."""
+    if "duration_seconds" in job:
+        seconds = job["duration_seconds"]
+    else:
+        started, completed = job.get("started_at"), job.get("completed_at")
+        seconds = completed - started if started and completed else None
+    return NOT_KNOWN if seconds is None else format_time(seconds)
+
+
 def format_history(
     jobs: list[dict[str, Any]],
     *,
@@ -548,7 +559,8 @@ def format_history(
 ) -> str:
     """Format job history records.
 
-    Expects dicts from ``KilnDB.list_jobs()`` or ``PrintQueue.list_jobs()``.
+    Expects dicts from ``PrintQueue.list_jobs()``, or from
+    ``KilnDB.list_print_history()`` with ``id`` and ``submitted_at`` added.
     """
     if json_mode:
         return json.dumps(
@@ -576,13 +588,7 @@ def format_history(
             status = j.get("status", "unknown")
             color = {"completed": "green", "failed": "red", "cancelled": "yellow"}.get(status, "white")
 
-            # Duration from timestamps
-            started = j.get("started_at")
-            completed = j.get("completed_at")
-            if started and completed:
-                duration = format_time(completed - started)
-            else:
-                duration = NOT_KNOWN
+            duration = _history_duration(j)
 
             # Date
             submitted = j.get("submitted_at")
@@ -608,10 +614,7 @@ def format_history(
     lines = [f"{'File':<30} {'Status':<12} {'Printer':<15} {'Duration':>10} {'Date'}"]
     lines.append("-" * 80)
     for j in jobs:
-        started = j.get("started_at")
-        completed = j.get("completed_at")
-        duration = format_time(completed - started) if started and completed else NOT_KNOWN
-
+        duration = _history_duration(j)
         submitted = j.get("submitted_at")
         if submitted is not None:
             try:
@@ -622,7 +625,7 @@ def format_history(
             date_str = ""
 
         lines.append(
-            f"{j.get('file_name', ''):<30} {j.get('status', ''):<12} "
+            f"{j.get('file_name') or '':<30} {j.get('status', ''):<12} "
             f"{(j.get('printer_name') or ''):<15} {duration:>10} {date_str}"
             + (f"  {_plastic_said(j)}" if _plastic_said(j) else "")
         )
@@ -753,6 +756,7 @@ def format_quote(
     total = quote.get("total_price", 0)
     currency = quote.get("currency", "USD")
     lead = quote.get("lead_time_days")
+    ships_to = quote.get("shipping_country", "")
     delivered = _delivered_total(quote)
 
     if RICH_AVAILABLE:
@@ -763,6 +767,8 @@ def format_quote(
         table.add_row("Provider", provider)
         table.add_row("Material", material)
         table.add_row("Quantity", str(qty))
+        if ships_to:
+            table.add_row("Ships to", ships_to)
         table.add_row("Subtotal", f"{currency} {total:.2f}")
 
         fee_info = quote.get("kiln_fee")
@@ -794,6 +800,7 @@ def format_quote(
         f"Provider: {provider}",
         f"Material: {material}",
         f"Quantity: {qty}",
+        *([f"Ships to: {ships_to}"] if ships_to else []),
         f"Subtotal: {currency} {total:.2f}",
     ]
     fee_info = quote.get("kiln_fee")

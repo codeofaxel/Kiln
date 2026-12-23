@@ -517,9 +517,9 @@ class _SmartPrintToolsPlugin:
                 "print": verdict.to_dict(),
                 "message": message,
             }
-            slicer_choice.on_reply(result, getattr(slice_result, "slicer_choice", None))
             if verdict.error is not None:
                 result["error"] = verdict.error
+            slicer_choice.on_reply(result, slice_result)
             # Top-level beside the message, as start_print carries it.
             if verdict.what_you_will_see:
                 result["what_you_will_see"] = list(verdict.what_you_will_see)

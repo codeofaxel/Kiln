@@ -14,6 +14,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 
 # Set by the program that launches Kiln when it knows the right command better
 # than Kiln can guess, e.g. "uvx --from kiln3d==1.5.0 kiln".
@@ -25,6 +26,18 @@ _ON_WINDOWS = os.name == "nt"
 def _quoted(path: str) -> str:
     """A path quoted the way this computer's shell reads it."""
     return subprocess.list2cmdline([path]) if _ON_WINDOWS else shlex.quote(path)
+
+
+# What needs no quotes in cmd, PowerShell or sh.
+_BARE_WORD = re.compile(r"[A-Za-z0-9_@%+=:,./\\-]+" if _ON_WINDOWS else r"[A-Za-z0-9_@%+=:,./-]+")
+
+
+def shell_line(words: Sequence[str]) -> str:
+    """*words*, a command Kiln would run, as the one line that runs it when
+    pasted into this computer's shell."""
+    return " ".join(
+        word if _BARE_WORD.fullmatch(word) else f'"{word}"' if _ON_WINDOWS else shlex.quote(word) for word in words
+    )
 
 
 def kiln_command(subcommand: str, *values: str) -> str:

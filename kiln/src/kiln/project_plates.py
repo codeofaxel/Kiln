@@ -32,7 +32,7 @@ import shutil
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -478,6 +478,31 @@ def printed_parts_only(path: str, *, out_dir: str | None = None) -> tuple[str, d
         logger.debug("parts of %s that never print not read", path, exc_info=True)
         return None
     return out, left_out
+
+
+def without_settings(path: str, out: str, names: Collection[str]) -> bool:
+    """Write *out*: the project at *path* with the settings *names* left out
+    of the ones it saved, and everything else as it is.  ``False``, nothing
+    written, when it saved none of them or cannot be read.  Never raises."""
+    from kiln.untrusted_zip import UntrustedArchiveError, open_untrusted_zip
+
+    try:
+        with open_untrusted_zip(path) as zf:
+            saved = json.loads(_text(zf, _PROJECT))
+            kept = {key: value for key, value in saved.items() if key not in names}
+            if len(kept) == len(saved):
+                return False
+            with _written_whole(out) as zout:
+                for info in zf.infolist():
+                    if info.filename == _PROJECT:
+                        zout.writestr(_entry(info), json.dumps(kept))
+                    else:
+                        with zf.open(info) as src, zout.open(_entry(info), "w", force_zip64=True) as dst:
+                            shutil.copyfileobj(src, dst, _COPY_PIECE_BYTES)
+    except (OSError, ValueError, KeyError, AttributeError, zipfile.BadZipFile, UntrustedArchiveError):
+        logger.debug("settings of %s not left out", path, exc_info=True)
+        return False
+    return True
 
 
 #: The most one change of filament is believed to purge, mm^3.  A figure

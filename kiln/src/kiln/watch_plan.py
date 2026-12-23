@@ -69,12 +69,18 @@ STOP_PHRASE = "stop watching"
 REPORT_EVERY_S = 600
 REPORT_EVERY_PERCENT = 10
 
-#: Seconds after the start for the first look, timed to land in the first
-#: layer once the printer's start sequence is done.
-FIRST_LAYER_AT_S = 180
-
-#: The second look, once the early layers are down.
+#: The first two looks are each of a layer.  Their seconds count from the
+#: first plastic: how far into the first layer its look comes, and when each
+#: comes on a printer that names no layer.
+FIRST_LAYER_AT_S = 60
 EARLY_LAYERS_AT_S = 600
+_FIRST_LOOKS: tuple[dict[str, Any], ...] = (
+    {"at_s": FIRST_LAYER_AT_S, "layer": 1, "relative_to": "first_plastic", "look": "first layer", "camera": True},
+    {
+        "at_s": EARLY_LAYERS_AT_S, "layer": 3, "approximate": True, "relative_to": "first_plastic",
+        "look": "early layers holding to the bed", "camera": True,
+    },
+)
 
 #: How long one blocking wait may run in each app, by the name the app gives
 #: at the handshake, never past one report's interval.  A row matches the
@@ -332,14 +338,7 @@ def build_watch_plan(
     """
     wait_s = max(1, int(wait_s))
     until = int(estimated_s) if estimated_s is not None and estimated_s > 0 else None
-    checkpoints: list[dict[str, Any]] = [
-        point
-        for point in (
-            {"at_s": FIRST_LAYER_AT_S, "look": "first layer", "camera": True},
-            {"at_s": EARLY_LAYERS_AT_S, "look": "early layers holding to the bed", "camera": True},
-        )
-        if until is None or point["at_s"] < until
-    ]
+    checkpoints: list[dict[str, Any]] = [dict(look) for look in _FIRST_LOOKS]
     stops = sorted(float(s) for s in (hardware_stops_s or ()) if s is not None and s > 0)
     for s in stops:
         # A hardware stop gets a look before it, at it, and after it (the
@@ -385,7 +384,6 @@ def build_watch_plan(
     checks = "" if background else waits_said(wait_s, reports, wakeups, per_hour)
     short = short_wait_said(wait_s, wait_setting) if checks else ""
 
-    first = f", a look at the first layer in about {_minutes(FIRST_LAYER_AT_S)} minutes," if checkpoints[:1] and checkpoints[0]["look"] == "first layer" else ""
     stop_line = f" I'll have you at the printer for the stop at {_minutes(stops[-1])} minutes, when the parts go in." if stops else ""
     return {
         "default": "on",
@@ -410,8 +408,9 @@ def build_watch_plan(
             "why": why,
         },
         "say_once": (
-            f"I'll watch this print to the end: {REPORT_RULE_SAID}{first or ','} and right away if it pauses or the "
-            f"printer reports a fault.{stop_line} That is {spend}{checks}, each one a turn on your AI plan. Say "
+            f"I'll watch this print to the end: {REPORT_RULE_SAID}, a look at the first layer as it goes down, and "
+            f"right away if it pauses or the printer reports a fault.{stop_line} That is {spend}{checks}, each one a "
+            "turn on your AI plan. Say "
             f"\"{END_ONLY_PHRASE}\", tell me how often you want them, or say \"{STOP_PHRASE}\" to end it "
             f"all.{short} If I go quiet before it ends, write anything here and I'll pick the watch back up."
         ),

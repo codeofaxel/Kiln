@@ -116,8 +116,9 @@ def _plan_fill(
     )
     if not candidates:
         return _srv._error_dict("No registered printer can accept this file type.", code="NO_ELIGIBLE_PRINTERS")
+    advice: list[dict[str, Any]] = []
     times, per_model, model_of = _printer_times(
-        file_path, [str(c["printer_id"]) for c in candidates], adapters, str(material).strip(),
+        file_path, [str(c["printer_id"]) for c in candidates], adapters, str(material).strip(), advice=advice,
         **slicer_choice.named_again(slicer),
     )
     answer = fleet_fill.ask(
@@ -149,7 +150,7 @@ def _plan_fill(
         if plan.get("now") or plan.get("later") else "Nothing can be queued as the plates stand."
     )
     choice = _plates_choice(slicer)
-    return {
+    return slicer_choice.on_reply({
         **({_recorded.REPLY_KEY: made_of.block()} if made_of.sentence else {}),
         **({"slicer_choice": choice} if choice else {}),
         "success": True,
@@ -165,7 +166,7 @@ def _plan_fill(
                 go,
             ) if part
         ),
-    }
+    }, *({"slicer_advice": each} for each in advice))
 
 
 def _plates_choice(slicer: str | None) -> dict[str, Any] | None:
@@ -185,10 +186,12 @@ def _plates_choice(slicer: str | None) -> dict[str, Any] | None:
 
 def _printer_times(
     file_path: str, names: list[str], adapters: dict, material: str | None, *, slicer: str | None = None,
+    advice: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, dict[str, float]], dict[str, tuple[float, float]], dict[str, str]]:
     """Each printer's estimated time for the part, used by the copies plan,
     from the slicer its plates are sliced with (*slicer*, as the person named
-    it, else their default).
+    it, else their default).  *advice* is given each slice's
+    ``slicer_advice``, for the plan's reply.
 
     Returns ``(times per printer, times per model, each printer's model)``;
     a printer whose model could not be sliced here, or that has no model
@@ -207,7 +210,7 @@ def _printer_times(
     for name, model in model_of.items():
         if model:
             first_of.setdefault(model, name)
-    per_model = _model_times(file_path, first_of, material, **slicer_choice.named_again(slicer))
+    per_model = _model_times(file_path, first_of, material, advice=advice, **slicer_choice.named_again(slicer))
     times: dict[str, dict[str, float]] = {}
     for name, model in model_of.items():
         if model not in per_model:
@@ -359,54 +362,60 @@ _SLICE_WORKERS = 4
 #: go first.
 _TIMES_KEPT_SECONDS = 600
 _TIMES_KEPT_MAX = 64
-_model_time_cache: dict[tuple[str, str, str, str, str], tuple[float, tuple[float, float] | None]] = {}
+_model_time_cache: dict[tuple[str, str, str, str, str], tuple[float, tuple[float, float] | None, dict | None]] = {}
 _model_time_lock = threading.Lock()
 
 
 def _model_times(
     file_path: str, model_printer: dict[str, str], material: str | None, *, slicer: str | None = None,
+    advice: list[dict[str, Any]] | None = None,
 ) -> dict[str, tuple]:
     """``{model: (seconds each copy adds, seconds each plate costs once,
     grams each copy adds, grams each plate costs once)}`` from the slicer,
     using the model's own profile for one printer of that model.  The grams
     are ``None`` when the slicer wrote no filament weight.  A model that
-    could not be sliced is left out."""
+    could not be sliced is left out.  *advice* is given each model's
+    ``slicer_advice``, in order."""
     import time
     from concurrent.futures import ThreadPoolExecutor
 
     digest = _file_digest(file_path)
     made_with = slicer or slicer_choice.default() or ""
 
-    def one(item: tuple[str, str]) -> tuple[str, tuple[float, float] | None]:
+    def one(item: tuple[str, str]) -> tuple[str, tuple[float, float] | None, dict | None]:
         model, printer = item
         key = (digest or "", model, printer, material or "", made_with)
         with _model_time_lock:
             kept = _model_time_cache.get(key)
         if digest and kept and time.monotonic() - kept[0] < _TIMES_KEPT_SECONDS:
-            return model, kept[1]
-        result = _sliced_model_time(file_path, model, printer, material, **slicer_choice.named_again(slicer))
+            return model, *kept[1:]
+        result, said = _sliced_model_time(file_path, model, printer, material, **slicer_choice.named_again(slicer))
         if digest:
             with _model_time_lock:
-                _model_time_cache[key] = (time.monotonic(), result)
+                _model_time_cache[key] = (time.monotonic(), result, said)
                 while len(_model_time_cache) > _TIMES_KEPT_MAX:
                     _model_time_cache.pop(next(iter(_model_time_cache)))
-        return model, result
+        return model, result, said
 
     with ThreadPoolExecutor(max_workers=_SLICE_WORKERS) as pool:
-        return {model: t for model, t in pool.map(one, model_printer.items()) if t is not None}
+        timed = list(pool.map(one, model_printer.items()))
+    if advice is not None:
+        advice.extend(said for _model, _time, said in timed if said)
+    return {model: t for model, t, _said in timed if t is not None}
 
 
 def _sliced_model_time(
     file_path: str, model: str, printer: str, material: str | None, *, slicer: str | None = None,
-) -> tuple[float, float, float | None, float | None] | None:
+) -> tuple[tuple[float, float, float | None, float | None] | None, dict[str, Any] | None]:
     """``(seconds each copy adds, seconds each plate costs once, grams each
     copy adds, grams each plate costs once)`` for one model, or ``None`` when
-    the slicer could not do the part for it.  The grams are ``None`` unless
-    both slices state their filament weight."""
+    the slicer could not do the part for it, and the slice's
+    ``slicer_advice``.  The grams are ``None`` unless both slices state their
+    filament weight."""
     named = slicer_choice.named_again(slicer)
     single = _sliced_reading(file_path, model, printer, material, **named)
     if single is None:
-        return None
+        return None, None
     pair = None
     try:
         from kiln.auto_orient import duplicate_stl_on_plate
@@ -420,7 +429,7 @@ def _sliced_model_time(
         pair = None
     seconds = _per_copy_and_plate(single[0], pair[0] if pair else None)
     grams = _per_copy_and_plate(single[1], pair[1] if pair else None) if single[1] and (not pair or pair[1]) else None
-    return (*seconds, *(grams or (None, None)))
+    return (*seconds, *(grams or (None, None))), single[2]
 
 
 def _per_copy_and_plate(one: float, two: float | None) -> tuple[float, float]:
@@ -441,10 +450,10 @@ def _sliced_seconds(file_path: str, model: str, printer: str, material: str | No
 
 def _sliced_reading(
     file_path: str, model: str, printer: str, material: str | None, *, slicer: str | None = None,
-) -> tuple[float, float | None] | None:
-    """The slicer's own time for *file_path* on *model* and the grams of
-    filament it says the plate uses (``None`` when it wrote none), or
-    ``None`` when it could not slice the part."""
+) -> tuple[float, float | None, dict[str, Any] | None] | None:
+    """The slicer's own time for *file_path* on *model*, the grams of
+    filament it says the plate uses (``None`` when it wrote none) and the
+    slice's ``slicer_advice``, or ``None`` when it could not slice the part."""
     import shutil
     import tempfile
 
@@ -469,7 +478,7 @@ def _sliced_reading(
         if not seconds:
             return None
         grams = slicer_filament_totals("\n".join(read_head_and_tail(result.output_path))).weight_g
-        return float(seconds), (float(grams) if grams else None)
+        return float(seconds), (float(grams) if grams else None), getattr(result, "slicer_advice", None)
     except Exception:  # noqa: BLE001 -- a model the slicer cannot do gets no time, never a guess
         _logger.debug("could not slice %s for %s", file_path, model, exc_info=True)
         return None
@@ -1040,7 +1049,10 @@ class _RecoveryToolsPlugin:
             if submit:
                 if not plan_id:
                     return _srv._error_dict("To submit, pass the `plan_id` the plan gave you.", code="VALIDATION_ERROR")
-                if block := _srv._preview_gate_error("plan_multi_copy_split", file_path, preview_token):
+                if block := _srv._preview_gate_error(
+                    "plan_multi_copy_split", file_path, preview_token,
+                    copies=_srv._copies_asked("plan_multi_copy_split", {"plan_id": plan_id, "submit": True}),
+                ):
                     return block
                 from kiln.slicer import owner_asks
 

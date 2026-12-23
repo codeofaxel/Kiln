@@ -143,17 +143,12 @@ class PipelineResult:
             if used:
                 d["material_used"] = used
                 break
-        # Which slicer made the file, and why, the same way.
-        for step in self.steps:
-            choice = (step.data or {}).get("slicer_choice")
-            if choice:
-                slicer_choice.on_reply(d, choice)
-                break
         # A refusal answered whole in its own sentence has its code beside it.
         stopped = (self.steps[-1].data or {}).get("code") if self.steps and not self.success else None
         if stopped in _SAID_WHOLE_CODES:
             d["code"] = stopped
-        return d
+        # Which slicer made the file and why, and another one here that would suit it better.
+        return slicer_choice.on_reply(d, *(step.data or {} for step in self.steps))
 
 
 #: Refusals whose own sentence is the whole answer: it says what was made, if anything, and what to do next.
@@ -491,16 +486,16 @@ def _owner_asks(
 
 
 def _slice_step_data(result: Any) -> dict[str, Any]:
-    """What a slice step records: the file, the slicer and why it was that
-    one, the filament it was weighed with, the nozzle it was sliced for, whether it carries supports,
+    """What a slice step records: the file, the slicer, why it was that one
+    and another here that would suit the job better, the filament it was
+    weighed with, the nozzle it was sliced for, whether it carries supports,
     the colors a multicolor file asked for that the slice prints in fewer
     filaments (its sentence is in the step's message too), the spool swaps
     the print stops for or the plan offered, where each filament's color
     came from, and Kiln's notes on a slice that irons."""
-    data: dict[str, Any] = {"output_path": result.output_path, "slicer": result.slicer}
-    choice = getattr(result, "slicer_choice", None)
-    if isinstance(choice, dict):
-        data["slicer_choice"] = choice
+    data: dict[str, Any] = {
+        "output_path": result.output_path, "slicer": result.slicer, **slicer_choice.said_of(result),
+    }
     ironing = getattr(result, "ironing", None)
     if ironing is not None:
         data["ironing"] = ironing
@@ -2179,7 +2174,7 @@ def benchmark(
                         f"Printer stats: {stats.get('total_prints', 0)} prints, "
                         f"{stats.get('success_rate', 0):.0%} success rate"
                         if stats.get("settled_prints", stats.get("total_prints", 0))
-                        else f"Printer stats: {stats.get('total_prints', 0)} prints, none with a known ending yet"
+                        else f"Printer stats: {stats.get('total_prints', 0)} prints, none finished or failed yet"
                     ),
                     data=stats,
                     duration_seconds=time.time() - step_start,

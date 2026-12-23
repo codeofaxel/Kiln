@@ -113,6 +113,33 @@ def test_a_content_block_result_is_read():
     assert daily_stats._result_looks_failed([_Block()]) is True
 
 
+def test_a_refused_call_the_server_ran_is_a_failure_and_not_a_download():
+    """The real shape: the installed MCP package runs the tool and wraps its
+    reply, and the dispatch hook counts what comes back."""
+    import asyncio
+    import functools
+
+    from kiln import server
+    from kiln.mcp_compat import FastMCP, call_registered_tool
+
+    def download_model() -> dict:
+        return _envelope("FILE_NOT_FOUND")
+
+    app = FastMCP("counter-test")
+    app.tool()(download_model)
+    app._tool_manager.call_tool = functools.partial(app._tool_manager.call_tool, convert_result=True)
+    result = asyncio.run(call_registered_tool(app, "download_model"))
+    assert not isinstance(result, dict), "the reply was not wrapped, so this proves nothing"
+
+    server._record_local_tool_call("download_model", result)
+
+    day = _today()
+    assert day["tool_calls"] == {"download_model": 1}
+    assert day["downloads"] == 0
+    assert day["tool_failures"] == {"download_model": 1}
+    assert day["tool_failures_refused"] == {"download_model": 1}
+
+
 # ---------------------------------------------------------------------------
 # Refused apart from broke
 # ---------------------------------------------------------------------------

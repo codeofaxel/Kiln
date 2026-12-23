@@ -993,7 +993,7 @@ def _apply_plate_placement(
     occupied_info = {"plate": "occupied"}
 
     if kind == "auto":
-        probe, _reason = bridge.ask(bridge.request_for(adapter, pid, placement="auto", part=part))
+        probe, reason = bridge.ask(bridge.request_for(adapter, pid, placement="auto", part=part))
         # A region is offered only where one can be resolved: without the
         # places, naming one could only be refused.
         ways = "placement=[x, y] in mm" if _places_withheld(probe) else 'placement=[x, y] in mm, or a region such as "front-left"'
@@ -1002,13 +1002,19 @@ def _apply_plate_placement(
         # a look at the plate rather than leaving the record's word as the
         # last one.
         offer = plate_state.offer_look(adapter, state)
-        message = (
-            f"{holds} Slicing now would put the new part on top of it. Name a spot beside it "
-            f"({ways}), or clear the plate and say so."
-            + (_spots_clause(probe) if isinstance(probe, dict) else "")
-            + f" {offer.sentence}"
+        if probe is None:
+            # Nothing can check a spot right now, so one they named would be
+            # refused too: say that nothing was checked and why, and ask for
+            # the plate, never for a spot.
+            message = _no_verdict_sentence(state, reason)
+        else:
+            message = (
+                f"{holds} Slicing now would put the new part on top of it. Name a spot beside it "
+                f"({ways}), or clear the plate and say so.{_spots_clause(probe)}"
+            )
+        refusal = _placement_refusal(
+            f"{message} {offer.sentence}", "PLACEMENT_PLATE_OCCUPIED", state=state, bed=bed, verdict=probe, miss=reason,
         )
-        refusal = _placement_refusal(message, "PLACEMENT_PLATE_OCCUPIED", state=state, bed=bed, verdict=probe)
         refusal.update(offer.fields())
         return input_path, refusal, occupied_info
 
@@ -1313,6 +1319,11 @@ def _fill_plate_placement(
             return input_path, _srv._error_dict(
                 f"Kiln couldn't lay the copies out ({_plain_words.said(exc)}), so nothing was sliced.", code="PLACEMENT_UNPLACEABLE",
             ), {"plate": status}
+        from kiln.print_signoff import COPY_REPEATED, note_copy
+
+        # Copies of the part and nothing else on the plate.  Beside a part
+        # still on it (above) they are a plate the person has not seen.
+        note_copy(input_path, merged, how=COPY_REPEATED, held=len(corners))
         return merged, None, {"plate": status, "fill": _fill_info(len(corners), "engine")}
     bed_w, bed_d = (bed[0], bed[1]) if bed else (_FILL_DEFAULT_BED_MM, _FILL_DEFAULT_BED_MM)
     capacity = grid_capacity(input_path, spacing_mm=spacing_mm, bed_width_mm=bed_w, bed_depth_mm=bed_d)
@@ -3321,8 +3332,8 @@ class _SlicerToolsPlugin:
                     result's ``slicer_choice`` says which one made it and
                     why; one that isn't on this computer is refused
                     (``SLICER_NOT_FOUND``) with the ones that are.
-                slicer_path: Explicit path to the slicer binary.  Auto-detected
-                    if omitted.  A print for a printer whose maker's slicer
+                slicer_path: The older form of ``slicer``; it also takes the path
+                    to a copy of one.  A print for a printer whose maker's slicer
                     runs its own routines within a print carries them only
                     when that slicer makes it; made by another, the result's
                     ``time_lapse`` says the file has no time-lapse step, and
@@ -3544,7 +3555,7 @@ class _SlicerToolsPlugin:
                 # the gate, the upload and show_on_stage mean.
                 name_stage_file(response)
                 _attach_placement(response, place_info)
-                return response
+                return slicer_choice.on_reply(response, result)
             except ProjectPlateError as exc:
                 return plate_choice_refusal(exc)
             except SlicerNotFoundError as exc:
@@ -3606,8 +3617,8 @@ class _SlicerToolsPlugin:
             room beside the part is refused (``BRIM_PAST_BED``) with the width that
             fits; a skirt past the edge of the bed is dropped and said in ``bed_fit``.
 
-            Requires PrusaSlicer or OrcaSlicer installed locally.
-            Use kiln find-slicer or the find_slicer MCP tool to verify.
+            Requires a slicer on this computer: PrusaSlicer, OrcaSlicer, Bambu Studio
+            or Creality Print.  ``find_slicer`` says which are here.
 
             Args:
                 mixed_nozzle_experiment: The person has said yes, for this print, to a slice refused
@@ -3647,8 +3658,8 @@ class _SlicerToolsPlugin:
                     system temp directory.
                 slicer: The slicer the person named for this one, by name
                     (``"Bambu Studio"``).  Left out, their default.
-                slicer_path: Explicit path to the slicer binary.  Auto-detected
-                    if omitted.
+                slicer_path: The older form of ``slicer``; it also takes the path
+                    to a copy of one.
                 printer_name: Registered printer this reslice is FOR.  Omit
                     for the default printer.  Naming a second machine
                     resolves its profile, its bed and its temperature
@@ -3926,7 +3937,7 @@ class _SlicerToolsPlugin:
                 # the gate, the upload and show_on_stage mean.
                 name_stage_file(response)
                 _attach_placement(response, place_info)
-                return response
+                return slicer_choice.on_reply(response, result)
             except ProjectPlateError as exc:
                 return plate_choice_refusal(exc)
             except SlicerNotFoundError as exc:
@@ -4807,13 +4818,13 @@ class _SlicerToolsPlugin:
                     "message": outer_message,
                     **print_keeping.reply_fields(print_result),
                 }
-                slicer_choice.on_reply(resp, getattr(result, "slicer_choice", None))
                 if verdict.error is not None:
                     # A start that did not happen carries its code and its
                     # sentence where every reader of a refusal looks for
                     # them: held by Kiln before sending, or not taken by the
                     # printer.
                     resp["error"] = verdict.error
+                slicer_choice.on_reply(resp, result)
                 # Top-level beside the message, as start_print carries it:
                 # this door composes its own message, so the reader would
                 # otherwise have to open the nested print block to learn

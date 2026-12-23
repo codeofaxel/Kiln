@@ -14,6 +14,10 @@ same routes Kiln's hosted connector uses), and says a miss in one of the
 four causes.  :data:`NOT_INCLUDED` is said only when the servers the install
 asks offer no ordering at all (an operator's own server address without
 the routes).
+
+A mailed price is for one country.  Every door that asks for one reads the
+country through :func:`ship_to` and, with none given, answers
+:data:`COUNTRY_NEEDED` before the model is read or sent.
 """
 
 from __future__ import annotations
@@ -49,6 +53,30 @@ NOT_INCLUDED = (
 #: cancels only on a written request and the refusal says where to write.
 #: Every door says them as they are, never wrapped in "Failed to cancel".
 WORDED_CANCEL_REFUSALS = frozenset({"NOTHING_TO_CANCEL", "CANCEL_NOT_SUPPORTED"})
+
+
+#: The code beside :data:`COUNTRY_NEEDED`.
+COUNTRY_NEEDED_CODE = "COUNTRY_NEEDED"
+
+#: What every door that prices or times a mailed print asks when nobody said
+#: where it ships.  One home, so each door asks it in the same words.
+COUNTRY_NEEDED = "Which country should it ship to? The price depends on it."
+
+
+class CountryNeeded(ValueError):
+    """A mailed print was priced or timed with no country to ship it to."""
+
+    code = COUNTRY_NEEDED_CODE
+
+    def __init__(self) -> None:
+        super().__init__(COUNTRY_NEEDED)
+
+
+def ship_to(country: object) -> str:
+    """The country a door was given, as its code is written (``"DE"``), or
+    ``""`` when it was given none: a question for the person
+    (:data:`COUNTRY_NEEDED`), never a country Kiln picks."""
+    return str(country or "").strip().upper()
 
 
 def order_service() -> ModuleType | None:

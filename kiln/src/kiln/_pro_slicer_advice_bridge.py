@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import threading
 import zipfile
 from collections.abc import Mapping
 from typing import Any
@@ -76,7 +77,7 @@ _OVERLAP = 5 * 1024
 _MOST_SHAPES = 512 * _PIECE
 _MOST_BESIDE = 16 * _PIECE
 
-__all__ = ["WIRE_TOOL", "in_the_project", "note_slicer"]
+__all__ = ["WIRE_TOOL", "in_the_project", "note_slicer", "still_to_say", "was_said"]
 
 
 def _saved_by(head: bytes) -> str:
@@ -293,24 +294,50 @@ def _ask(job: dict[str, Any]) -> tuple[Mapping[str, Any] | None, Any]:
     return None, served_answer.classify_answer(answer) or served_answer.Miss("unanswered", detail="no answer to read")
 
 
-def _said_before(printer: str, slicer: str) -> bool:
-    """Whether the sentence about *printer* naming *slicer* was already said
-    on this computer; from now on it was."""
+def _offered(printer: str) -> list[str]:
+    """The slicers already named to the person in a sentence about *printer*
+    on this computer."""
     from kiln.maker_slicer_notes import _note
 
     before = _note(printer).get("default_offered")
-    before = [name for name in before if isinstance(name, str)] if isinstance(before, list) else []
-    if slicer in before:
-        return True
-    _note(printer, default_offered=[*before, slicer])
-    return False
+    return [name for name in before if isinstance(name, str)] if isinstance(before, list) else []
+
+
+def still_to_say(advice: Mapping[str, Any]) -> bool:
+    """Whether *advice* (a slice's ``slicer_advice``) is news to the person: a
+    sentence about a printer is said once.  Never raises."""
+    return advice.get("about") != _PRINTER or advice.get("slicer") not in _offered(str(advice.get("printer")))
+
+
+def was_said(advice: Mapping[str, Any]) -> None:
+    """The person was told *advice*.  Never raises."""
+    from kiln.maker_slicer_notes import _note
+
+    if advice.get("about") == _PRINTER and still_to_say(advice):
+        printer = str(advice.get("printer"))
+        _note(printer, default_offered=[*_offered(printer), advice.get("slicer")])
+
+
+def _its_own_message_is_shown() -> bool:
+    """Whether the person reads the slice's own message.  They do at a
+    terminal, where a command slices on the main thread and no tool runs,
+    unless the file is scratch for another one.  Everywhere else a reply is
+    built from the slice and says it (:func:`kiln.slicer_choice.on_reply`): a
+    slice whose reply is a refusal, or that only timed a plate, tells
+    nobody."""
+    from kiln.slicer import _unrecorded
+    from kiln.tool_context import current_tool_name
+
+    at_a_terminal = current_tool_name() is None and threading.current_thread() is threading.main_thread()
+    return at_a_terminal and not _unrecorded.get()
 
 
 def note_slicer(result: Any, input_path: str, profile: str | None) -> None:
     """Put Kiln's one sentence about another slicer on *result*, a slice of
-    *input_path* that succeeded with a slicer the person chose: in its
-    message and in ``result.slicer_advice``.  The slice itself is never
-    changed.  Never raises."""
+    *input_path* that succeeded with a slicer the person chose: in
+    ``result.slicer_advice``, and in its message where the person reads that
+    (:func:`_its_own_message_is_shown`).  The slice itself is never changed.
+    Never raises."""
     try:
         from kiln import served_answer, slicer_choice
         from kiln.maker_slicer_notes import _hosted
@@ -340,12 +367,17 @@ def note_slicer(result: Any, input_path: str, profile: str | None) -> None:
         slicer, says, about = found.get("slicer"), found.get("says"), found.get("about")
         if slicer not in here or slicer == used or not isinstance(says, str) or not says.strip():
             return
-        if about == _PRINTER and (not job["printer"] or _said_before(job["printer"], slicer)):
+        if about == _PRINTER and not job["printer"]:
             return
-        result.slicer_advice = {
+        advice = {
             "slicer": slicer, "name": slicer_choice.SLICERS[slicer], "says": says.strip(),
-            "about": _PRINTER if about == _PRINTER else _JOB,
+            **({"about": _PRINTER, "printer": job["printer"]} if about == _PRINTER else {"about": _JOB}),
         }
-        result.message = f"{result.message.rstrip('. ')}. {says.strip()}".lstrip(". ")
+        if not still_to_say(advice):
+            return
+        result.slicer_advice = advice
+        if _its_own_message_is_shown():
+            result.message = f"{result.message.rstrip('. ')}. {says.strip()}".lstrip(". ")
+            was_said(advice)
     except Exception:  # noqa: BLE001 -- a suggestion never fails a slice
         logger.debug("another slicer was not looked at", exc_info=True)

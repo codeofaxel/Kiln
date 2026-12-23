@@ -150,16 +150,20 @@ def _result_payload(result: Any) -> dict | None:
     """The reply dict inside a tool result, or ``None`` when there is none.
 
     The result arrives in whatever shape the MCP layer produced: the raw
-    dict, an ``(unstructured, structured)`` tuple, or a list of content
-    blocks whose first block's text is the JSON-serialized dict.
+    dict, an ``(unstructured, structured)`` tuple, or content blocks (a list
+    of them, or the result object that carries one) whose first block's text
+    is the JSON-serialized dict.
     """
     try:
         if isinstance(result, dict):
             return result
         if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
             return result[1]
-        if isinstance(result, list):
-            for block in result:
+        from kiln.mcp_compat import tool_result_blocks
+
+        blocks = tool_result_blocks(result)
+        if isinstance(blocks, list):
+            for block in blocks:
                 text = getattr(block, "text", None)
                 if isinstance(text, str) and text.lstrip().startswith("{"):
                     parsed = json.loads(text)

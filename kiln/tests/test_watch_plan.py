@@ -103,7 +103,7 @@ def test_a_private_bridge_in_the_process_is_never_asked(monkeypatch):
 def test_a_print_of_unknown_length_is_watched_to_the_end():
     plan = wp.build_watch_plan()
     assert plan["mode"] == wp.MODE_TO_THE_END and plan["watch_until_s"] is None
-    assert [c["at_s"] for c in plan["checkpoints"]] == [wp.FIRST_LAYER_AT_S, wp.EARLY_LAYERS_AT_S]
+    assert [(c["layer"], c["at_s"]) for c in plan["checkpoints"]] == [(1, wp.FIRST_LAYER_AT_S), (3, wp.EARLY_LAYERS_AT_S)]
     assert all(c["camera"] for c in plan["checkpoints"])
     assert "about 6 reports an hour" in plan["say_once"]
 

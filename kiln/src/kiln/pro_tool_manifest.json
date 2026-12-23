@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-12-22T05:02:54.883060+00:00",
-  "tool_count": 423,
+  "generated": "2026-12-23T04:19:59.544660+00:00",
+  "tool_count": 422,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -2917,14 +2917,14 @@
             "description": "What that filament costs per kg (default 20)."
           },
           "electricity_cost_per_kwh": {
-            "default": 0.12,
+            "default": 0.18,
             "type": "number",
-            "description": "Your electricity price per kWh (default 0.12)."
+            "description": "Your electricity price per kWh (default: the US average)."
           },
           "printer_power_watts": {
-            "default": 150.0,
+            "default": 120.0,
             "type": "number",
-            "description": "The printer's average draw in watts (default 150)."
+            "description": "The printer's average draw in watts (default 120)."
           },
           "labor_minutes": {
             "default": 0.0,
@@ -18783,14 +18783,14 @@
             "description": "The default filament price in US dollars per kilogram for every item that does not name its own. Omitted, Kiln's built-in price for the material is used; must not be negative."
           },
           "electricity_rate": {
-            "default": 0.12,
+            "default": 0.18,
             "type": "number",
-            "description": "The default electricity price in US dollars per kWh for every item, 0.12 unless set; must not be negative."
+            "description": "The default electricity price in US dollars per kWh for every item, the US average unless set; must not be negative."
           },
           "printer_wattage": {
-            "default": 200.0,
+            "default": 120.0,
             "type": "number",
-            "description": "The default average power draw in watts for every item, 200 unless set; must not be negative."
+            "description": "The default average power draw in watts for every item, 120 unless set; must not be negative."
           }
         },
         "required": [
@@ -18859,14 +18859,14 @@
             "description": "Filament price in US dollars per kilogram. Omitted, Kiln's built-in price for the material is used; must not be negative."
           },
           "electricity_rate": {
-            "default": 0.12,
+            "default": 0.18,
             "type": "number",
-            "description": "Electricity price in US dollars per kWh, defaults to 0.12; must not be negative."
+            "description": "Electricity price in US dollars per kWh, the US average unless set; must not be negative."
           },
           "printer_wattage": {
-            "default": 200.0,
+            "default": 120.0,
             "type": "number",
-            "description": "The printer's average power draw in watts, defaults to 200; must not be negative."
+            "description": "The printer's average power draw in watts, defaults to 120; must not be negative."
           }
         },
         "required": [
@@ -22370,90 +22370,8 @@
       }
     },
     {
-      "name": "preview_decorated_mesh",
-      "description": "Render a 3D preview of a mid-print decorated part (Pro). Opens Kiln's interactive inline 3D stage on the result (orbit/zoom panel in MCP Apps hosts; hosted sessions add a browser stage link).",
-      "tier": "pro",
-      "access": "pro",
-      "category": "print_intelligence",
-      "parameters": {
-        "properties": {
-          "session_id": {
-            "default": "",
-            "type": "string",
-            "description": "Session key from decorate_during_print. Resolved against the engine's persistent root + legacy tempdir fallbacks.  Provenance sidecar supplies decoration spec + depth if not overridden."
-          },
-          "engine_output_dir": {
-            "default": "",
-            "type": "string",
-            "description": "Direct path to session dir. Higher priority than session_id."
-          },
-          "source_gcode_path": {
-            "default": "",
-            "type": "string",
-            "description": "Explicit path to the pre-carve source gcode used to derive the part's XY bounds. When omitted and a session is given, the engine's carved gcode is used (its XY envelope equals the source's \u2014 the carver never adds new XY)."
-          },
-          "decoration": {
-            "default": "kiln",
-            "type": "string",
-            "description": "Override the provenance-derived decoration spec.  v1 supports \"kiln\"; other specs surface DECORATION_NOT_SUPPORTED with the allow-list."
-          },
-          "depth_mm": {
-            "default": 0.8,
-            "type": "number",
-            "description": "Deboss depth in mm, (0, 5] (default 0.8)."
-          },
-          "image_scale": {
-            "default": 0.6,
-            "type": "number",
-            "description": "Decoration size as a fraction of the part's shorter top-face axis.  Default 0.6."
-          },
-          "output_dir": {
-            "default": "",
-            "type": "string",
-            "description": "Directory for the rendered PNGs + decorated STL.  Empty = a fresh kiln_preview_stl_* tempdir.  A named folder must be new or empty (``OUTPUT_EXISTS`` otherwise): the files have fixed names, so an earlier preview there is never written over."
-          },
-          "width": {
-            "default": 800,
-            "type": "integer",
-            "description": "Render width in pixels.  Default 800."
-          },
-          "height": {
-            "default": 600,
-            "type": "integer",
-            "description": "Render height in pixels.  Default 600."
-          },
-          "color": {
-            "default": "#FFFFFF",
-            "type": "string",
-            "description": "Filament color for the render (hex). Defaults to white."
-          }
-        },
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Preview decorated mesh",
-        "readOnlyHint": false,
-        "destructiveHint": false,
-        "openWorldHint": false
-      },
-      "offline": {
-        "schema_version": 1,
-        "kind": "made"
-      },
-      "inputs": {
-        "files": {
-          "source_gcode_path": "one",
-          "decoration": "inline"
-        },
-        "outputs": {
-          "engine_output_dir": "folder",
-          "output_dir": "folder"
-        }
-      }
-    },
-    {
       "name": "preview_mid_print_session",
-      "description": "One-call approval gate for a mid-print decoration (Pro). Opens Kiln's interactive inline 3D stage on the result (orbit/zoom panel in MCP Apps hosts; hosted sessions add a browser stage link).",
+      "description": "Show a mid-print edit for approval before it prints (Pro). Opens Kiln's interactive inline 3D stage on the result (orbit/zoom panel in MCP Apps hosts; hosted sessions add a browser stage link).",
       "tier": "pro",
       "access": "pro",
       "category": "print_intelligence",
@@ -22472,29 +22390,54 @@
           "decoration": {
             "default": "",
             "type": "string",
-            "description": "Override the provenance-derived decoration spec.  Empty = use the session's."
+            "description": "What the edit was asked for, echoed back. Changes nothing in the pictures."
           },
           "depth_mm": {
             "default": 0.0,
             "type": "number",
-            "description": "Override the session's requested depth. 0.0 = use the session's (for the layer-impact report's DEPTH_SHY check)."
+            "description": "The depth the edit was asked for, so ``layer_impact`` can say when the file cuts less or more. 0.0 (default) = the session's own.  Changes nothing in the pictures."
           },
           "image_scale": {
             "default": 0.0,
             "type": "number",
-            "description": "Override the session's image_scale. 0.0 (default) = the scale the session was carved with, else 0.6."
+            "description": "Changes nothing; kept for older calls."
           },
           "regen_thumbnail": {
             "default": true,
             "type": "boolean",
-            "description": "When True (default), also regenerate the 3MF's embedded thumbnails so the printer screen matches the render.  Set False to skip the thumbnail swap (faster, but Bambu screen will show the undecorated source thumbnail on upload)."
+            "description": "When True (default), a session's 3MF also gets its embedded thumbnails redrawn so the printer screen matches the render.  Set False to skip that (faster, but the Bambu screen will show the undecorated source thumbnail on upload)."
+          },
+          "source_gcode_path": {
+            "default": "",
+            "type": "string",
+            "description": "The edited G-code to draw, as the edit returned it.  Not the printer-ready 3MF."
+          },
+          "output_dir": {
+            "default": "",
+            "type": "string",
+            "description": "Folder for the pictures and the decorated STL.  Empty = a fresh one.  A named folder must be new or empty (``OUTPUT_EXISTS`` otherwise): the files have fixed names, so an earlier preview there is never written over."
+          },
+          "width": {
+            "default": 800,
+            "type": "integer",
+            "description": "Picture width in pixels.  Default 800."
+          },
+          "height": {
+            "default": 600,
+            "type": "integer",
+            "description": "Picture height in pixels.  Default 600."
+          },
+          "color": {
+            "default": "#FFFFFF",
+            "type": "string",
+            "description": "Filament color for the pictures (hex). Defaults to white.  A filament change is drawn in its own two colors."
           }
         },
         "type": "object"
       },
       "annotations": {
         "title": "Preview a mid-print edit",
-        "readOnlyHint": true,
+        "readOnlyHint": false,
         "destructiveHint": false,
         "openWorldHint": false
       },
@@ -22502,13 +22445,14 @@
         "schema_version": 1,
         "kind": "made"
       },
-      "served": false,
       "inputs": {
         "files": {
-          "decoration": "inline"
+          "decoration": "inline",
+          "source_gcode_path": "one"
         },
         "outputs": {
-          "engine_output_dir": "folder"
+          "engine_output_dir": "folder",
+          "output_dir": "folder"
         }
       }
     },
@@ -23208,7 +23152,7 @@
           },
           "decorated_stl_path": {
             "type": "string",
-            "description": "STL whose render becomes the 3MF's thumbnail PNGs.  Typically the ``stl_path`` from a prior ``preview_decorated_mesh`` call."
+            "description": "STL whose render becomes the 3MF's thumbnail PNGs.  Typically the ``stl_path`` from a prior ``preview_mid_print_session`` call."
           },
           "output_path": {
             "default": "",

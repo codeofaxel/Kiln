@@ -44,6 +44,13 @@ logger = logging.getLogger(__name__)
 NOT_KNOWN = "not known"
 #: The key a structured reply carries :meth:`PrintReport.to_dict` under.
 REPLY_KEY = "print_figures"
+#: What every report says of the picture it carries.
+PICTURE_NOT_JUDGED = "Kiln has not judged the picture."
+#: What a report says of a running print whose printer reports no fault and
+#: whose heaters are on target: what was read, and that no picture was judged.
+NO_FAULT_READ = f"The printer reports no fault and its heaters are on target. {PICTURE_NOT_JUDGED}"
+#: How far a heater may be from its setting and still be on it, in degrees C.
+_HEATER_ON_TARGET_C = 10.0
 
 #: The largest G-code file read whole for a weight its slicer did not state.
 _COUNT_MOVES_BYTES = 4 * 1024 * 1024
@@ -59,20 +66,33 @@ _MATERIAL_WORDS = re.compile(r"[A-Za-z0-9.\-]{1,14}\+?(?: \+ [A-Za-z0-9.\-]{1,14
 _COUNTER_OFF_THE_LAYERS = 20.0
 
 
-def progress_words(completion: Any, current_layer: Any = None, total_layers: Any = None) -> str:
+def progress_words(
+    completion: Any, current_layer: Any = None, total_layers: Any = None, *, at_work: bool = True,
+) -> str:
     """The printer's progress as a report says it: ``56% complete``,
     ``layer 7 of 45, and the printer's own counter reads 56%``, or
-    ``progress not known``."""
-    if isinstance(completion, bool) or not isinstance(completion, (int, float)) or not 0 <= completion <= 100:
-        return "progress not known"
-    pct = float(completion)
+    ``progress not known``.
+
+    At layer 0 of a known layer count nothing is called complete, whatever
+    the printer's counter reads: ``getting ready, layer 0 of 20``, with the
+    counter beside it once it is above zero.  *at_work* is whether the
+    printer is working on the print; when it is not, the same words without
+    ``getting ready``."""
+    known = isinstance(completion, (int, float)) and not isinstance(completion, bool) and 0 <= completion <= 100
+    counter = f"{float(completion):.0f}%" if known else None
     try:
         layer, layers = int(current_layer), int(total_layers)
     except (TypeError, ValueError):
         layer, layers = -1, 0
-    if layers > 0 and 0 <= layer <= layers and abs(pct - 100.0 * layer / layers) > _COUNTER_OFF_THE_LAYERS:
-        return f"layer {layer} of {layers}, and the printer's own counter reads {pct:.0f}%"
-    return f"{pct:.0f}% complete"
+    where = f"layer {layer} of {layers}"
+    if layers > 0 and layer == 0:
+        where = f"getting ready, {where}" if at_work else where
+        return where if counter in (None, "0%") else f"{where}, and the printer's own counter reads {counter}"
+    if counter is None:
+        return "progress not known"
+    if layers > 0 and 0 <= layer <= layers and abs(completion - 100.0 * layer / layers) > _COUNTER_OFF_THE_LAYERS:
+        return f"{where}, and the printer's own counter reads {counter}"
+    return f"{counter} complete"
 
 
 def headline(state: Any, job_block: dict[str, Any], report: PrintReport | None = None) -> str:
@@ -84,7 +104,7 @@ def headline(state: Any, job_block: dict[str, Any], report: PrintReport | None =
         at = f"{layer} / {layers}" if layer is not None and layers is not None else "N/A"
         words = f"layer {at}, the printer's own progress counter reads 0 and has not started counting yet"
     else:
-        words = progress_words(job_block.get("completion"), layer, layers)
+        words = progress_words(job_block.get("completion"), layer, layers, at_work=_at_work(state))
     silent = _silent_for(state)
     if silent is not None:
         then = "how far along it was is not known" if words.startswith("progress not") else f"{words} then"
@@ -93,6 +113,15 @@ def headline(state: Any, job_block: dict[str, Any], report: PrintReport | None =
         then = "" if words.startswith("progress not") else f"; when last heard: {words}"
         return f"the printer cannot be reached{then}"
     return "nothing is printing" if report is not None and report.nothing_printing else words
+
+
+def _at_work(state: Any) -> bool:
+    """Whether the printer is working on its print, as far as *state* says:
+    not when it is paused, stopping, stopped, at fault or not heard from."""
+    from kiln.printers.base import PrinterStatus, as_status
+
+    now = as_status(getattr(state, "state", None))
+    return now is None or now in (PrinterStatus.PRINTING, PrinterStatus.BUSY)
 
 
 def current_reading(state: Any) -> bool:
@@ -138,6 +167,138 @@ def _no_reading_because(state: Any) -> str | None:
     if silent is not None:
         return f"Kiln has not heard from the printer for {silent}"
     return "Kiln cannot reach the printer" if _out_of_reach(state) else None
+
+
+@dataclass(frozen=True)
+class FaultsNamed:
+    """What a reading says is wrong, as a report says it.
+
+    ``pause`` is the sentence for a pause, or for a hand the printer asks
+    for, that its own code names (``""`` for none), and ``line`` the report's
+    ``Errors`` line, which then carries only what else the printer reports.
+    ``beside_the_pause`` is whether it reports anything else."""
+
+    pause: str
+    line: str
+    beside_the_pause: bool
+
+
+def faults_named(state: dict[str, Any]) -> FaultsNamed:
+    """What the reading *state* (a printer state as a dict) says is wrong:
+    each code as the printer's own screen shows it, with Kiln's reading of it
+    beside it when there is one."""
+    from kiln.printers.bambu_pauses import pause_kind_of, pause_named_by
+    from kiln.printers.bambu_tool_slots import load_ask_of, load_ask_said
+    from kiln.printers.base import describe_screen_faults, format_error_code
+
+    code, note, faults = state.get("print_error") or 0, state.get("fault_note"), state.get("faults")
+    pause = ""
+    if pause_kind_of(state):
+        pause = " ".join(t for t in (note, state.get("fault_remedy")) if t)
+        faults = [f for f in faults or [] if pause_named_by(f.get("code")) is None]
+    elif asked := load_ask_said(code):
+        pause = asked
+        faults = [f for f in faults or [] if load_ask_of(f.get("code")) is None]
+    shown = 0 if pause else code
+    pretty = format_error_code(shown)
+    line = f"Code {pretty} (raw {shown})" if pretty else f"Code {shown}" if shown else "None"
+    if note and not pause:
+        line = f"{line} — {note}"
+    on_screen = describe_screen_faults(faults)
+    if on_screen:
+        line = f"{line} — Screen: " + "; ".join(on_screen)
+    return FaultsNamed(pause, line, bool(faults or note))
+
+
+def comment(
+    state_str: str,
+    *,
+    last_known: str | None = None,
+    completion: float | None,
+    tool_actual: float | None,
+    tool_target: float | None,
+    bed_actual: float | None,
+    bed_target: float | None,
+    print_error: int | None,
+    pause: str | None = None,
+    changing_tool: bool = False,
+    starting_up: bool = False,
+    current_layer: int | None = None,
+    total_layers: int | None = None,
+    faults: Any = None,
+    too_hot: bool = False,
+) -> str:
+    """The comment a report closes with.
+
+    *pause* is the sentence for a pause or an ask the printer's own code
+    names, which is said in place of an error.  *changing_tool* is whether
+    the printer is changing tools.  *starting_up* is whether the printer
+    states it is on a step of its own start-up.  *faults* is what else the
+    printer names as wrong, and *too_hot* whether the caller says a heater is
+    past its limit.  With nothing of its own to say, the comment claims only
+    what this reading shows, and ``""`` beside a heater past its limit."""
+    if pause:
+        return pause
+    if print_error and print_error > 0:
+        # The form the printer's own screen and Bambu's HMS pages use, so
+        # the number in the report is one a user can actually look up; the
+        # raw decimal stays beside it.
+        from kiln.printers.base import format_error_code
+
+        pretty = format_error_code(print_error)
+        shown = f"{pretty}, raw {print_error}" if pretty else str(print_error)
+        return f"Error detected (code {shown}). Check printer."
+    if state_str == "paused":
+        return "Print is paused."
+    if state_str not in ("printing", "preparing"):
+        # What the printer was last seen doing decides what to do next.
+        if state_str == "stale" and last_known:
+            return f"Printer state: stale — last seen {last_known}."
+        return f"Printer state: {state_str}."
+
+    comments: list[str] = []
+    if changing_tool:
+        comments.append("Changing tools.")
+    elif _off_target(tool_actual, tool_target):
+        if tool_actual < tool_target:
+            comments.append("Nozzle still heating up.")
+        elif not starting_up:
+            comments.append("Nozzle temperature deviation detected.")
+    if _off_target(bed_actual, bed_target):
+        if bed_actual < bed_target:
+            comments.append("Bed still heating up.")
+        elif not starting_up:
+            comments.append("Bed temperature deviation detected.")
+
+    if total_layers and current_layer == 0:
+        comments.append("Print just started.")
+    elif completion is not None and completion >= 90:
+        comments.append("Almost done!")
+    elif completion is not None and completion < 5 and state_str == "printing":
+        comments.append("Print just started.")
+
+    if not comments and not too_hot:
+        both_read = None not in (tool_actual, tool_target, bed_actual, bed_target)
+        on_target = both_read and tool_target > 0 and not (
+            _off_target(tool_actual, tool_target) or _off_target(bed_actual, bed_target)
+        )
+        comments.append(_nothing_wrong_read(bool(faults), on_target))
+    return " ".join(comments)
+
+
+def _off_target(actual: float | None, target: float | None) -> bool:
+    """Whether a heater that is on was read away from its setting."""
+    return actual is not None and target is not None and target > 0 and abs(actual - target) > _HEATER_ON_TARGET_C
+
+
+def _nothing_wrong_read(faults: bool, on_target: bool) -> str:
+    """What a report says of a running print it has nothing else to say of:
+    only what this reading showed, and that no picture was judged."""
+    if faults:
+        return f"The printer reports a fault: see Errors. {PICTURE_NOT_JUDGED}"
+    if on_target:
+        return NO_FAULT_READ
+    return f"The printer reports no fault. {PICTURE_NOT_JUDGED}"
 
 
 def duration(seconds: Any) -> str:
@@ -602,6 +763,13 @@ def _took(adapter: Any, job_block: dict[str, Any], row: dict[str, Any] | None) -
     own = _own_seconds(job_block)
     if own is not None and getattr(adapter, "_DURATION_SEMANTICS", None) != "stopwatch":
         return own
+    return row_took(row)
+
+
+def row_took(row: dict[str, Any] | None) -> int | None:
+    """How long the ended print on *row* took, in seconds: its own timing,
+    else start to end when Kiln was there for the end; ``None`` when not
+    known."""
     if not row:
         return None
     timed = _positive(row.get("print_seconds"))

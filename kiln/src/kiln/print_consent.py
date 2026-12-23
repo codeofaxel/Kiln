@@ -133,6 +133,12 @@ SCOPE_FLEET = "fleet"
 #: A consent that covers any file (a window is about printers, not files).
 ANY_FILE = "*"
 
+#: How many copies of the part one plate of a print may hold, the fewest and
+#: the most: ``(2, 2)`` for 2 copies, ``(1, 6)`` for as many of 6 as fit.
+Copies = tuple[int, int]
+#: One of the part: every print whose question said no number.
+ONE_COPY: Copies = (1, 1)
+
 
 def grade_of(source: str) -> str | None:
     """``"A"`` when the host or the account held the pen, ``"B"`` when a
@@ -545,6 +551,9 @@ class PrintConsent:
     tool_slot_approval: dict[str, Any] | None = None
     #: The spool the question named (:func:`kiln.spool_pick.picked`), or ``None``.
     spool: dict[str, Any] | None = None
+    #: How many copies of the part the question said: a start of any other
+    #: number is a print they were not asked about.
+    copies: Copies = ONE_COPY
 
     def scope_covers(self, printer_name: str | None) -> bool:
         if self.scope is None:
@@ -1349,15 +1358,40 @@ def what_the_print_is(
     )
 
 
-def start_question(named: str, where: str = "") -> str:
+def several_of(named: str, copies: Copies = ONE_COPY) -> str:
+    """The part *named*, with how many of it said first when it is more than
+    one: ``2 copies of bracket``."""
+    return f"{copies[1]} copies of {named}" if copies[1] > 1 else named
+
+
+#: The row that says how a plate filled with copies prints
+#: (:func:`copies_row`), beside the ones about the print itself.
+COPIES_ROW = "copies"
+
+
+def copies_row(copies: Copies, *, one_plate: bool = False) -> str | None:
+    """What the person is told when as many copies as fit go on the plate and
+    the rest wait, or ``None`` when all of them print at once.  *one_plate*
+    is a door that prints this plate and queues nothing after it."""
+    if copies[0] == copies[1]:
+        return None
+    if one_plate:
+        return "as many as fit on the plate print now; Kiln says how many that is"
+    return "as many as fit on the plate print now; the rest wait, and print once this plate is taken off and cleared"
+
+
+def start_question(named: str, where: str = "", copies: Copies = ONE_COPY) -> str:
     """``Start printing “KILN tag” v3 on Bambu Lab A1?``: the question for the
     part *named* (:func:`display_name`) on the printer *where* names
     (`` on <printer>``, or ``""``).  A saved version's name (its quotes are
     its own) and Kiln's own words for a part are written as they are; a
-    file's own name is quoted."""
-    if is_saved_version_name(named) or is_kiln_label(named):
-        return f"Start printing {named}{where}?"
-    return f"Start printing “{named}”{where}?" if named else f"Start printing this file{where}?"
+    file's own name is quoted.  More than one of it is said first
+    (:func:`several_of`)."""
+    if not named:
+        named = "this file"
+    elif not (is_saved_version_name(named) or is_kiln_label(named)):
+        named = f"“{named}”"
+    return f"Start printing {several_of(named, copies)}{where}?"
 
 
 @dataclass(frozen=True)
@@ -1616,6 +1650,7 @@ def describe_print_request(
     terminal_available: bool = True,
     file_sha256: str = "",
     slice_facts: SliceFacts | None = None,
+    copies: Copies = ONE_COPY,
 ) -> str:
     """The question a person is actually asked, in their words.
 
@@ -1643,10 +1678,12 @@ def describe_print_request(
     they agreed to.  *terminal_available* is False on the hosted server,
     where the person has no terminal and the only way to close it is to
     say so.
+
+    *copies* is how many of the part would print, said first.
     """
     where = f" on {printer_name}" if printer_name else " on the default printer"
     lines = [w for w in (missing_words(slice_facts),) if w]
-    lines.append(start_question(display_name(file_name, file_sha256=file_sha256), where))
+    lines.append(start_question(display_name(file_name, file_sha256=file_sha256), where, copies))
     lines.extend(w for w in (slice_facts_words(slice_facts, slots=True),) if w)
     rows = {**(extra or {}), "slots": slots_words(slice_facts)}
     for key, value in rows.items():

@@ -119,7 +119,7 @@ class TestEveryDoorSaysItWhenTheServersOfferNoOrdering:
         model = tmp_path / "part.stl"
         model.write_text("solid part\nendsolid part\n")
 
-        result = server.compare_print_options(file_path=str(model), fulfillment_material_id="pla-white")
+        result = server.compare_print_options(file_path=str(model), fulfillment_material_id="pla-white", shipping_country="US")
 
         assert result["success"] is True
         assert result["local"]["error"] == "no local estimate in this test"

@@ -15,7 +15,7 @@ kiln-highlights:end -->
 
 Kiln is the open-source MCP server for 3D printing. Describe what you want to exist, and your AI agent designs the part, checks it will print, and prints it on your own 3D printer, or has it printed and shipped to you. You approve every print, and every version is kept, so you can try the risky idea and keep the one that worked.
 
-It works with the AI app you already use: ChatGPT, Claude, Gemini, GitHub Copilot, Grok, Codex, Cursor and more.
+It works with the AI app you already use: ChatGPT, Claude, Gemini, GitHub Copilot, Grok, Codex, Cursor and more. To try it with nothing to install, add Kiln from [ChatGPT's plugin directory](https://chatgpt.com/plugins/plugin_asdk_app_6aea99f97ff081918c2b8350f4c0e2cf) or [Claude's connector directory](https://claude.ai/directory/connectors/kiln).
 
 [Watch a jar go from the screen to a hand →](https://kiln3d.com/?utm_source=pypi&utm_medium=package-page#demo)
 

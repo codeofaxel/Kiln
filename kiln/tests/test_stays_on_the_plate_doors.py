@@ -19,6 +19,9 @@ import pytest
 import kiln._pro_stands_bridge as bridge
 from tests._stands_answers import FLAT, HOLDS, LIKELY, MAY, MISSES, servers_say
 
+#: The real ask, taken before ``conftest`` stands in for it in every test.
+_ASKS_THE_SERVERS = bridge._served
+
 
 def _box_stl(tmp_path, x: float, y: float, z: float, name: str = "part.stl") -> str:
     """A closed box standing on the plate, as a binary STL."""
@@ -197,6 +200,49 @@ def test_a_step_on_the_way_to_a_print_waits_briefly(tmp_path, monkeypatch):
     asked = servers_say(monkeypatch, HOLDS)
     _run_stability_check(_box_stl(tmp_path, 20, 20, 5), {})
     assert asked[0]["brief"] is True
+
+
+@pytest.mark.parametrize("brief", [True, False])
+def test_the_part_itself_reaches_the_servers_whoever_asked(tmp_path, monkeypatch, brief):
+    """Only the network is stood in for.  ``conftest`` stands in for the whole
+    ask in every other test, so all of them passed while the ask made on the
+    way to a print left without its part and was refused every time."""
+    import json
+    import urllib.request
+
+    import kiln.server as server
+    from kiln import auth_session, served_makes
+
+    class _Reply:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self):
+            return json.dumps(HOLDS).encode()
+
+    sent: list[dict] = []
+
+    def urlopen(req, timeout=None):
+        sent.append(json.loads(req.data))
+        return _Reply()
+
+    class _Bearer:
+        token, state, detail = "test-bearer", "ok", ""
+
+    monkeypatch.setattr(auth_session, "resolve_api_bearer", lambda: _Bearer())
+    monkeypatch.setattr(server, "_heartbeat_device_header", lambda: {})
+    monkeypatch.setattr(served_makes, "_upload_file", lambda path, on_miss=None: ("file-token-" + "0" * 24, ""))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(bridge, "_served", _ASKS_THE_SERVERS)
+    monkeypatch.setattr(bridge, "_service_down_until", 0.0)
+    got = bridge.on_the_plate(_box_stl(tmp_path, 20, 20, 5), material="PLA", brief=brief)
+    assert sent[-1]["file_tokens"] == {"part_paths": [{"token": "file-token-" + "0" * 24, "name": "part.stl"}]}
+    assert got.checked is True and got.said == HOLDS["verdict"]
 
 
 def test_a_part_at_risk_is_offered_another_way_up(tmp_path, monkeypatch):

@@ -23,11 +23,15 @@ from kiln import plain_words as _plain_words
 from kiln.cli_command import kiln_command
 from kiln.printers import read_back
 from kiln.printers.base import (
+    CAMERA_REFUSED,
+    CAMERA_UNREACHABLE,
     CODE_DID_NOT_ANSWER,
+    NOT_A_PICTURE,
     STALE_STATE_WARN_AGE,
     ActiveSlotReading,
     CameraHandshake,
     CameraRequest,
+    CameraStreamError,
     FilamentHandlingUnsupported,
     FilamentOpPlan,
     FilamentOpResult,
@@ -51,6 +55,7 @@ from kiln.printers.base import (
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
+from kiln.self_update import missing_part
 
 logger = logging.getLogger(__name__)
 
@@ -391,10 +396,7 @@ class ElegooAdapter(PrinterAdapter):
         try:
             import websocket
         except ImportError as exc:
-            raise PrinterError(
-                "Elegoo SDCP support requires the websocket-client package.  "
-                "Install it with: pip install 'kiln3d[elegoo]' or pip install websocket-client",
-            ) from exc
+            raise PrinterError(missing_part("Elegoo support", "websocket-client")) from exc
 
         with self._ws_lock:
             # Tear down stale connection.
@@ -1320,7 +1322,7 @@ class ElegooAdapter(PrinterAdapter):
         url = str(data.get("VideoUrl") or "").strip()
         if not url:
             self._last_video_refusal = (
-                "The printer enabled video but reported no stream address."
+                "The printer turned its camera's video on but gave no address for it."
             )
             return None
         if "://" not in url:
@@ -1395,26 +1397,30 @@ class ElegooAdapter(PrinterAdapter):
         """A picture from the printer's own camera: the first frame of the video address it names."""
         url = self.get_stream_url()
         if url is None:
-            raise PrinterError(
-                self._last_video_refusal or "The printer gave no address for its camera.",
+            raise CameraStreamError(
+                self._last_video_refusal or "The printer gave no address for its camera.", code=CAMERA_UNREACHABLE
             )
         if not url.lower().startswith(("http://", "https://")):
-            raise PrinterError(
+            raise CameraStreamError(
                 "Kiln can't take a picture from this printer's camera: it sends its video in a "
                 "form Kiln does not read.",
+                code=NOT_A_PICTURE,
                 detail=f"video address {shown_address(url)}",
             )
         asked = self._own_camera_request(url)
         if asked is None:
-            raise PrinterError(self._last_video_refusal or "The printer gave no address for its camera.")
+            raise CameraStreamError(
+                self._last_video_refusal or "The printer gave no address for its camera.", code=CAMERA_REFUSED
+            )
         try:
             with self._camera_session.send(
                 asked.request, stream=True, allow_redirects=False, timeout=(self._VIDEO_CONNECT_S, self._VIDEO_READ_S)
             ) as resp:
                 if not resp.ok:
-                    raise PrinterError(
+                    raise CameraStreamError(
                         "The printer's camera refused the picture request. Check the camera on the "
                         "printer's own web page, then try again.",
+                        code=CAMERA_REFUSED,
                         detail=f"{shown_address(url)} answered HTTP {resp.status_code}",
                     )
                 content_type = str(resp.headers.get("Content-Type") or "")
@@ -1422,15 +1428,17 @@ class ElegooAdapter(PrinterAdapter):
         except PrinterError:
             raise
         except requests.RequestException as exc:
-            raise PrinterError(
+            raise CameraStreamError(
                 "Kiln couldn't reach the printer's camera. Check the printer is on and on the same "
                 "network as this computer.",
+                code=CAMERA_UNREACHABLE,
                 detail=f"{shown_address(url)}: {exc.__class__.__name__}: {exc}",
             ) from exc
         if not picture:
-            raise PrinterError(
+            raise CameraStreamError(
                 "The printer's camera sent no picture in time. Check the camera on the printer's own "
                 "web page, then try again.",
+                code=CAMERA_UNREACHABLE,
                 detail=f"{shown_address(url)}: no whole picture within the read bound ({content_type})",
             )
         return picture

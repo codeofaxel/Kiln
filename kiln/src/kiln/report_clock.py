@@ -9,9 +9,17 @@ once given, replaces the ten minutes and the tenth for the rest of the print.
 The numbers are :mod:`kiln.watch_plan`'s.
 
 The wait (``await_print_completion``) asks :func:`look` on every reading and
-comes back when something is owed.  ``monitor_print`` calls :func:`shown`, so
-a report the agent fetched by itself counts.  :func:`overdue` names the
-prints whose report is late, for the line that rides other tools' results.
+comes back when something is owed.  Only the report it gives the agent
+(:func:`handed`) starts the next interval and uses up the checkpoints the
+print has reached; a report read any other way (:func:`fetched`) puts an owed
+one off by two minutes at most.  Neither says the person saw it.  Each report
+handed over is kept for a surface that draws for the person
+(:func:`reports_for_screen`), and only such a surface says it was drawn
+(:func:`reached`).  :func:`overdue` names the prints whose report is late, for
+the line that rides other tools' results.
+
+A plan that comes after its print started takes the place of the one the
+start answered with (:func:`adopt`).
 
 One record per machine, in this process only: a restart forgets it, and the
 first reading after that owes a report to a print already ten minutes in.
@@ -25,6 +33,7 @@ import re
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,9 +42,13 @@ from kiln.watch_plan import REPORT_EVERY_PERCENT, REPORT_EVERY_S
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "Look", "Wait", "begin", "changed", "changes", "enter_wait", "leave_wait", "longest_wait", "look", "name_to_call",
-    "overdue", "shown", "stop", "superseded", "wait_key",
+    "PLAN_ARRIVED", "Look", "Wait", "adopt", "begin", "changed", "changes", "enter_wait", "faults_told", "fetched",
+    "handed", "leave_wait", "longest_wait", "look", "name_to_call", "overdue", "plan_arrived", "reached",
+    "reports_for_screen", "stop", "superseded", "wait_key",
 ]
+
+#: What a person is told, before the plan's own opening words, when the plan made for their part comes after the start.
+PLAN_ARRIVED = "The looks made for this part have arrived."
 
 #: How long after a start command the printer may still describe the job
 #: before it, so a changed job is the one that was started.
@@ -45,8 +58,11 @@ _SETTLE_S = 600.0
 _NO_LAYER_YET_S = 120.0
 #: How far progress falls before it is another print's.
 _ANOTHER_PRINT_PERCENT = 5.0
-#: A checkpoint reached this soon after a report rides the next report.
+#: A checkpoint reached this soon after a report rides the next report, and a
+#: report read outside a wait puts an owed one off by this long at most.
 _RIDES_S = 120.0
+#: How many of a print's reports are kept for a surface to draw.
+_KEPT_REPORTS = 12
 #: How late a report is before :func:`overdue` names it, and how many times
 #: one print's is named: an agent told this often has been told to stop.
 _LATE_S = 60.0
@@ -63,16 +79,20 @@ class _Print:
 
     began_at: float
     started_here: bool = False
-    #: The plan's checkpoints nobody has been shown yet.
+    #: The plan's checkpoints no report has been handed over for yet.
     looks: list[dict[str, Any]] = field(default_factory=list)
+    #: What to tell the person of a plan that came after the start, until a wait does.
+    arrived: str = ""
     #: The person's own cadence in seconds: 0 is none, ``None`` is Kiln's.
     every_s: float | None = None
     name: str | None = None
     job_id: str | None = None
     percent: float | None = None
+    #: The layer the printer last said it was on, where it counts them.
+    layer: float | None = None
     paused: bool | None = None
     resumed_at: float | None = None
-    #: When the first layer or the first percent of it was seen.
+    #: When the first layer was seen; on a printer that counts none, the first percent with its heaters up.
     laying_at: float | None = None
     codes: frozenset[str] | None = None
     #: What the printer last said of how it runs: its file, its settings, and its faults and notes.
@@ -85,8 +105,12 @@ class _Print:
     #: How many changes Kiln has made or seen, or could not rule out, and how many of them a report has followed.
     changes: int = 0
     changes_shown: int = 0
+    #: When a wait last handed a report over, and at what percent.
     shown_at: float | None = None
     shown_percent: float = 0.0
+    #: When a report was last read outside a wait, and when the one now owed was first found owed.
+    fetched_at: float | None = None
+    owed_at: float | None = None
     named_late_at: float | None = None
     named_late: int = 0
     #: Somebody is following this print: it was started here, or a wait was called on it.
@@ -125,6 +149,8 @@ class Look:
 
 _lock = threading.Lock()
 _prints: dict[str, _Print] = {}
+#: The reports handed over for each machine's print, kept past its end until another begins.
+_reports: dict[str, list[dict[str, Any]]] = {}
 
 
 def _now() -> float:
@@ -142,6 +168,13 @@ def _key(adapter: Any) -> str:
 
 def _number(value: Any) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _layer(job: Any) -> float | None:
+    """The layer the printer says it is on; ``None`` where it counts none, which a 0 with no number of layers
+    beside it also says."""
+    layer = _number(getattr(job, "current_layer", None))
+    return layer if layer or _number(getattr(job, "total_layers", None)) else None
 
 
 def _codes(state: Any) -> frozenset[str]:
@@ -219,20 +252,70 @@ def changes(adapter: Any) -> int:
         return 0 if record is None else record.changes
 
 
+def _looks_of(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """The plan's checkpoints without its finish, which the end of the print brings."""
+    finish = (plan.get("finish") or {}).get("look")
+    return [dict(c) for c in plan.get("checkpoints") or () if isinstance(c, dict) and (finish is None or c.get("id") != finish)]
+
+
 def begin(adapter: Any, plan: dict[str, Any] | None) -> None:
     """The printer took a print started here; *plan* is its watch plan.  Never raises."""
     if adapter is None:
         return
     try:
-        plan = plan or {}
-        finish = (plan.get("finish") or {}).get("look")
-        looks = [dict(c) for c in plan.get("checkpoints") or () if isinstance(c, dict) and (finish is None or c.get("id") != finish)]
+        looks, key = _looks_of(plan or {}), _key(adapter)
         with _lock:
-            _prints[_key(adapter)] = _Print(
+            _prints[key] = _Print(
                 began_at=_now(), started_here=True, followed=True, looks=looks, name=name_to_call(adapter),
             )
+            _reports.pop(key, None)
     except Exception:  # noqa: BLE001 -- bookkeeping never touches a start
         logger.debug("report clock not started", exc_info=True)
+
+
+def adopt(adapter: Any, plan: dict[str, Any] | None) -> bool:
+    """The watch plan made for the print started on *adapter* came after the start.  Never raises.
+
+    Its checkpoints replace the ones not reached yet, without those whose
+    layer the print has passed, and the next wait hands over its opening
+    words once (:func:`plan_arrived`).  ``False``, with nothing changed, when
+    no print started here is on, the person said to stop watching it, or the
+    plan has no checkpoint still to come.
+    """
+    try:
+        key = _key(adapter)
+        with _lock:
+            record = _prints.get(key)
+            if record is None or not record.started_here or record.stopped or not isinstance(plan, dict):
+                return False
+            # Just after a start the printer may still name the last layer of the job before it.
+            layer = None if _now() - record.began_at < _NO_LAYER_YET_S else record.layer
+            ahead = [p for p in _looks_of(plan) if layer is None or (_number(p.get("layer")) or layer) >= layer]
+            if not ahead:
+                return False
+            record.looks = ahead
+            opening = plan.get("say_once")
+            record.arrived = f"{PLAN_ARRIVED} {opening if isinstance(opening, str) else ''}".strip()
+            return True
+    except Exception:  # noqa: BLE001 -- the plan the start answered with stands
+        logger.debug("late watch plan not taken in", exc_info=True)
+        return False
+
+
+def plan_arrived(adapter: Any) -> str:
+    """What to tell the person of a plan :func:`adopt` took in, once; ``""`` with nothing to tell, and for a
+    person who asked to hear only at the end.  Never raises."""
+    try:
+        key = _key(adapter)
+        with _lock:
+            record = _prints.get(key)
+            if record is None or record.every_s == 0:
+                return ""
+            said, record.arrived = record.arrived, ""
+            return said
+    except Exception:  # noqa: BLE001 -- bookkeeping never breaks a wait
+        logger.debug("late watch plan not said", exc_info=True)
+        return ""
 
 
 def name_to_call(adapter: Any) -> str | None:
@@ -274,7 +357,7 @@ def _read(adapter: Any, state: Any, job: Any, now: float) -> tuple[_Print | None
         or (percent is not None and record.percent is not None and percent < record.percent - _ANOTHER_PRINT_PERCENT)
     ):
         if record.started_here and now - record.began_at < _SETTLE_S:
-            record.job_id = record.percent = record.laying_at = None
+            record.job_id = record.percent = record.layer = record.laying_at = None
             record.shown_percent = 0.0
             record.changes += 1
         else:
@@ -285,6 +368,7 @@ def _read(adapter: Any, state: Any, job: Any, now: float) -> tuple[_Print | None
         record = _prints[key] = _Print(
             began_at=now - min(max(elapsed, 0.0), REPORT_EVERY_S), name=name_to_call(adapter), shown_percent=percent or 0.0,
         )
+        _reports.pop(key, None)
 
     paused = run == PrinterStatus.PAUSED
     was_running = record.paused is False
@@ -303,7 +387,11 @@ def _read(adapter: Any, state: Any, job: Any, now: float) -> tuple[_Print | None
     record.paused = paused
     record.job_id = job_id or record.job_id
     record.percent = percent if percent is not None else record.percent
-    if record.laying_at is None and (percent or _number(getattr(job, "current_layer", None))):
+    layer = _layer(job)
+    record.layer = layer if layer is not None else record.layer
+    if layer is not None and layer < 1:
+        record.laying_at = None  # its own count says no layer is down, whatever its percent reads
+    elif record.laying_at is None and (layer or (percent and not _far_below(state))):
         record.laying_at = now
     if record.codes is None:
         record.codes = _codes(state)
@@ -312,10 +400,11 @@ def _read(adapter: Any, state: Any, job: Any, now: float) -> tuple[_Print | None
 
 def _reached(record: _Print, job: Any, now: float) -> list[dict[str, Any]]:
     """The plan's unseen checkpoints this reading has come to: by the
-    printer's own layer where the checkpoint names one, else by the clock."""
+    printer's own layer where the checkpoint names one, else by the clock,
+    counted from the start, the resume, or the first plastic laid."""
     if record.started_here and now - record.began_at < _NO_LAYER_YET_S:
         return []
-    layer = _number(getattr(job, "current_layer", None))
+    layer = _layer(job)
     counted_from = {"start": record.began_at, "resume": record.resumed_at}
     out = []
     for point in record.looks:
@@ -331,12 +420,36 @@ def _reached(record: _Print, job: Any, now: float) -> list[dict[str, Any]]:
     return out
 
 
+def _owed(record: _Print, job: Any, now: float) -> tuple[str, tuple[dict[str, Any], ...]]:
+    """Why the plan, the clock or the print's progress owes a report, ``""`` when none does, and the checkpoints
+    it comes to."""
+    # A checkpoint brings a report of its own at Kiln's pace; just after a report, and at
+    # the person's pace, it rides the next one.
+    points = tuple(_reached(record, job, now))
+    since = now - record.last_at
+    if points and record.every_s is None and since >= _RIDES_S:
+        return "the print came to a checkpoint of its watch plan", points
+    every = REPORT_EVERY_S if record.every_s is None else record.every_s
+    if since >= every:
+        return f"{_minutes(every)} since the last report", points
+    if record.every_s is None and record.percent is not None:
+        gained = record.percent - record.shown_percent
+        if gained >= REPORT_EVERY_PERCENT:
+            return f"another {gained:.0f}% of the print is done", points
+    return "", ()
+
+
+def _just_read(record: _Print, now: float) -> bool:
+    """A report was read outside a wait less than :data:`_RIDES_S` ago."""
+    return record.fetched_at is not None and now - record.fetched_at < _RIDES_S
+
+
 def look(adapter: Any, state: Any, job: Any, *, every_s: float | None = None) -> Look:
     """Whether this reading owes the person a report, and why.
 
     *every_s* is the person's own cadence and holds for the rest of the
     print: it replaces the clock and the tenth, and 0 leaves only a pause, a
-    new fault and the ending.  Asking marks nothing as shown.
+    new fault and the ending.  Asking marks nothing as handed over.
     """
     now = _now()
     with _lock:
@@ -352,20 +465,14 @@ def look(adapter: Any, state: Any, job: Any, *, every_s: float | None = None) ->
             return Look("the printer is reporting something new", was_running=was_running, on=True, changed=True)
         if record.every_s == 0:
             return Look(was_running=was_running, on=True)
-        # A checkpoint brings a report of its own at Kiln's pace; just after a report, and at
-        # the person's pace, it rides the next one.
-        reached = tuple(_reached(record, job, now))
-        since = now - record.last_at
-        if reached and record.every_s is None and since >= _RIDES_S:
-            return Look("the print came to a checkpoint of its watch plan", reached, was_running, True, record.changed)
-        every = REPORT_EVERY_S if record.every_s is None else record.every_s
-        if since >= every:
-            return Look(f"{_minutes(every)} since the last report", reached, was_running, True, record.changed)
-        if record.every_s is None and record.percent is not None:
-            gained = record.percent - record.shown_percent
-            if gained >= REPORT_EVERY_PERCENT:
-                return Look(f"another {gained:.0f}% of the print is done", reached, was_running, True, record.changed)
-        return Look(was_running=was_running, on=True)
+        because, points = _owed(record, job, now)
+        if not because:
+            record.owed_at = None
+            return Look(was_running=was_running, on=True)
+        record.owed_at = now if record.owed_at is None else record.owed_at
+        if _just_read(record, now) and now - record.owed_at < _RIDES_S:
+            return Look(was_running=was_running, on=True)
+        return Look(because, points, was_running, True, record.changed)
 
 
 def _minutes(seconds: float) -> str:
@@ -373,26 +480,115 @@ def _minutes(seconds: float) -> str:
     return "1 minute" if count == 1 else f"{count} minutes"
 
 
-def shown(adapter: Any, state: Any, job: Any, report: str | None = None) -> None:
-    """The whole report on this reading, *report* when its words are at hand, went to the agent.  Never raises."""
+def handed(adapter: Any, state: Any, job: Any, report: str | None = None, because: str = "") -> dict[str, Any] | None:
+    """A wait gave the agent the report this reading owed.  Never raises.
+
+    The next interval starts and the checkpoints the print has reached are
+    used up.  The report is kept for a surface to draw, and returned as it is
+    kept: ``{"id", "because", "percent", "layer", "text"}``.  With no
+    *report* (none could be written) the interval starts all the same, the
+    checkpoints stay owed, and ``None`` is returned.
+    """
+    try:
+        from kiln.printers.base import unread_note
+
+        now, key = _now(), _key(adapter)
+        with _lock:
+            # Held from before the reading: a print that ended while its report was written keeps its earlier ones.
+            kept = _reports.get(key, [])
+            record, _ = _read(adapter, state, job, now)
+            if record is None:
+                return None
+            record.shown_at, record.shown_percent = now, record.percent or 0.0
+            record.fetched_at = record.owed_at = None
+            record.fans_shown, record.changes_shown = record.fans, record.changes
+            record.codes = (record.codes or frozenset()) | _codes(state)
+            record.named_late = 0
+            if report is None:
+                return None
+            done = _reached(record, job, now)
+            record.looks, record.said = [p for p in record.looks if p not in done], _words(report)
+            # A reading too old to vouch for passes on neither figure as today's.
+            current = unread_note(state) is None
+            layer = _layer(job) if current else None
+            entry = {
+                "id": uuid.uuid4().hex[:12], "because": because,
+                "percent": _number(getattr(job, "completion", None)) if current else None,
+                "layer": None if layer is None else int(layer), "text": report,
+            }
+            _reports[key] = [*kept, {**entry, "at": now, "drawn_on": None}][-_KEPT_REPORTS:]
+            return entry
+    except Exception:  # noqa: BLE001 -- bookkeeping never breaks a report
+        logger.debug("handed report not noted", exc_info=True)
+        return None
+
+
+def fetched(adapter: Any, state: Any, job: Any, report: str | None = None) -> None:
+    """A report was read outside a wait's hand-over.  Never raises.
+
+    It starts no interval, uses up no checkpoint and makes no fault old news.
+    A report the clock, the print's progress or a checkpoint owes is put off
+    by :data:`_RIDES_S` seconds at most; a pause or a new fault never is.
+    """
     try:
         now = _now()
         with _lock:
             record, _ = _read(adapter, state, job, now)
             if record is None:
                 return
-            done = _reached(record, job, now)
+            record.fetched_at, record.named_late = now, 0
             words = record.said if report is None else _words(report)
-            if done or record.fans != record.fans_shown or words != record.said:
+            if record.fans != record.fans_shown or words != record.said or _reached(record, job, now):
                 record.changes += 1  # the report came to something the wait may not have seen
-            record.fans_shown, record.said = record.fans, words
-            record.looks = [p for p in record.looks if p not in done]
-            record.codes = (record.codes or frozenset()) | _codes(state)
-            record.shown_at, record.shown_percent = now, record.percent or 0.0
-            record.changes_shown = record.changes
-            record.named_late = 0
     except Exception:  # noqa: BLE001 -- bookkeeping never breaks a report
-        logger.debug("report not noted", exc_info=True)
+        logger.debug("fetched report not noted", exc_info=True)
+
+
+def faults_told(adapter: Any, state: Any) -> None:
+    """A wait told the agent of the faults this reading names, so the same ones are not news again.  Never raises."""
+    try:
+        key = _key(adapter)
+        with _lock:
+            if (record := _prints.get(key)) is not None:
+                record.codes = (record.codes or frozenset()) | _codes(state)
+    except Exception:  # noqa: BLE001 -- bookkeeping never breaks an answer
+        logger.debug("told faults not noted", exc_info=True)
+
+
+def reports_for_screen(adapter: Any, limit: int = _KEPT_REPORTS) -> list[dict[str, Any]]:
+    """The newest *limit* reports handed over for this machine's print, or for its last one until another
+    begins, oldest first: ``{"id", "because", "percent", "layer", "text", "seconds_ago", "on_screen"}``.
+    ``on_screen`` is whether a surface has said it drew that report.  Never raises."""
+    try:
+        now, key = _now(), _key(adapter)
+        with _lock:
+            kept = _reports.get(key, [])[-limit:] if limit > 0 else []
+            return [
+                {
+                    **{name: r[name] for name in ("id", "because", "percent", "layer", "text")},
+                    "seconds_ago": max(0, round(now - r["at"])), "on_screen": r["drawn_on"] is not None,
+                }
+                for r in kept
+            ]
+    except Exception:  # noqa: BLE001 -- a surface with no reports draws the rest
+        logger.debug("kept reports not read", exc_info=True)
+        return []
+
+
+def reached(adapter: Any, ids: Any, where: str) -> int:
+    """The surface *where*, which draws for the person, drew the reports *ids*: how many were not known to be
+    drawn before.  Only such a surface calls this, never an agent.  Never raises."""
+    try:
+        key = _key(adapter)
+        drawn = {ids} if isinstance(ids, str) else {str(i) for i in ids or ()}
+        with _lock:
+            fresh = [r for r in _reports.get(key, ()) if r["id"] in drawn and r["drawn_on"] is None]
+            for r in fresh:
+                r["drawn_on"] = str(where)
+            return len(fresh)
+    except Exception:  # noqa: BLE001 -- bookkeeping never breaks a surface
+        logger.debug("drawn reports not noted", exc_info=True)
+        return 0
 
 
 def overdue() -> list[str | None]:
@@ -403,6 +599,8 @@ def overdue() -> list[str | None]:
     Only a print somebody was following is named (one started here, or one a
     wait was called on) and has not been told to stop: a look at a printer's status enrolls nobody, and a
     fleet's queue never fills a conversation with reports nobody asked for.
+    A print whose report was read a moment ago is left for
+    :data:`_RIDES_S` seconds, so the report's own answer never asks for it.
     """
     now = _now()
     late: list[str | None] = []
@@ -411,7 +609,7 @@ def overdue() -> list[str | None]:
             every = REPORT_EVERY_S if record.every_s is None else record.every_s
             if not every or not record.followed or record.stopped:
                 continue
-            if now - record.last_at < every + _LATE_S:
+            if now - record.last_at < every + _LATE_S or _just_read(record, now):
                 continue
             if record.named_late >= _LATE_TIMES or (
                 record.named_late_at is not None and now - record.named_late_at < every
@@ -482,7 +680,8 @@ def stop(adapter: Any) -> bool:
 
 
 def _reset_for_tests() -> None:
-    """Forget every print and every wait."""
+    """Forget every print, every kept report and every wait."""
     with _lock:
         _prints.clear()
+        _reports.clear()
         _waits.clear()
