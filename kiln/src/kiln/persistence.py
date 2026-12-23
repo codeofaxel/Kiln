@@ -2841,9 +2841,8 @@ class KilnDB:
 
         Returns dict with ``total_prints``, ``success_rate``,
         ``settled_prints``, ``avg_duration_seconds``, and ``total_print_hours``.
-        The success rate counts only the prints that finished or failed: one
-        whose ending nobody knows, one a person cancelled, and one a power cut
-        or an empty spool stopped is neither.
+        The success rate counts only the prints whose ending says something
+        about the printer; ``settled_prints`` is how many those are.
         """
         row = self._conn.execute(
             f"""

@@ -190,12 +190,8 @@ class TestDetect3mfMulticolor:
         )
 
     def test_sub_triangle_painting_counts_filaments_not_strings(self, tmp_path):
-        """Distinct paint encodings are counted by the filaments their leaves
-        reference, not by string.  Here three distinct strings — state 2 painted
-        whole ("8"), and two split shapes whose leaves are states 2 and 0 ("081" /
-        "085") — reference two filaments: paint state 2 and the base filament,
-        which is filament 1 when the file names none.
-        """
+        """Distinct paint encodings are counted by the filaments they
+        reference, not by string: here three strings reference two."""
         path = tmp_path / "split_paint.3mf"
         model = (
             '<?xml version="1.0"?><model><resources><object id="1">'

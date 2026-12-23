@@ -1,7 +1,7 @@
 """A notice that asks for nothing is said in a print's first report, not all of them.
 
-The printer is the real Bambu adapter fed reports.  It keeps its videos in
-storage of its own, so its "no USB drive" notice is nothing to act on.
+The printer is the real Bambu adapter fed reports, one of which carries a
+notice that needs no action.
 """
 
 from __future__ import annotations

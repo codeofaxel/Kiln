@@ -274,7 +274,7 @@ class TestAPlanThatComesAfterTheStart:
         assert [point["id"] for point in bench.waits()["look"]] == ["b"]
 
     def test_the_layer_of_the_job_before_leaves_no_look_out(self, bench: _Bench) -> None:
-        """Just after a start the printer can still name where the last print ended."""
+        """A look planned after the start is still owed when the print reaches its layer."""
         bench.starts(self.BASIC)
         bench.later(20, percent=100, layer=20)
         bench.waits()
@@ -334,7 +334,7 @@ class TestAPlanThatComesAfterTheStart:
 
 class TestAPrintStillGettingReady:
     def test_no_look_counts_from_a_percent_that_climbs_at_layer_0(self, bench: _Bench) -> None:
-        """Nine minutes of a start routine with the printer's own percent climbing."""
+        """No look comes due before the print itself has begun."""
         since_plastic = {"at_s": 60, "relative_to": "first_plastic", "camera": True}
         bench.starts({**since_plastic, "layer": 1, "look": "first layer"}, {**since_plastic, "look": "a minute in"})
         for minute in range(1, 10):
@@ -359,7 +359,7 @@ class TestAPrintStillGettingReady:
         assert [point["look"] for point in bench.waits()["look"]] == ["first layer"]
 
     def test_a_layer_of_0_beside_no_number_of_layers_holds_no_look_back(self, bench: _Bench) -> None:
-        """A file that carries no layer numbers leaves the printer at layer 0 from end to end."""
+        """A print with no layer count still gets its first-layer look."""
         bench.job = {"completion": 0.0, "current_layer": 0, "total_layers": 0}
         bench.starts({"at_s": 60, "relative_to": "first_plastic", **FIRST_LAYER})
         bench.later(130, percent=2)

@@ -82,7 +82,7 @@ class Computer:
         self.ran.append(os.path.basename(cmd[0]))
         if "--load-settings" in cmd:
             return several_nozzles._slicer_that_writes("", {}, body=self.body)(cmd, **more)
-        # PrusaSlicer prints every part in one filament.
+        # This stand-in cannot make the print of two filaments.
         one = "".join(line for line in self.body.splitlines(keepends=True) if line.strip() not in ("T0", "T1"))
         Path(cmd[cmd.index("--output") + 1]).write_text(one)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -230,8 +230,8 @@ def test_a_step_file_goes_to_the_slicer_here_that_opens_it_when_none_is_named(co
 
 
 class TestCopiesInTheirOwnColors:
-    """Two copies, each in a filament of its own: PrusaSlicer prints every
-    part of a plate in one."""
+    """Two copies, each in a filament of its own, asked of a slicer that
+    cannot make them."""
 
     @pytest.fixture
     def copies(self, computer, tmp_path, monkeypatch) -> Slice:
@@ -269,11 +269,9 @@ class TestCopiesInTheirOwnColors:
 
 
 class TestAProjectANewerSlicerSaved:
-    """OrcaSlicer stops at a project a newer slicer saved, and at settings in
-    it whose values it does not take.  It is handed the project so it opens."""
+    """A project saved by a newer slicer still slices in OrcaSlicer."""
 
-    #: What a project states: its presets and machine, one setting OrcaSlicer takes, and two it does not, saved by a
-    #: newer slicer for the slicer to work out.
+    #: What a project saved by a newer slicer states: its presets, machine and settings.
     SAVED = {
         "printer_settings_id": "a printer", "print_settings_id": "a process", "filament_settings_id": ["one", "two"],
         "nozzle_diameter": ["0.4"], "printable_height": "250", "seam_position": "random",
