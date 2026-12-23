@@ -1438,6 +1438,26 @@ def _isolate_hardware_stops(tmp_path_factory, monkeypatch):
     hardware_stops.forget_process_state()
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _lookups_stay_offline_between_tests():
+    """What the three stubs below give way to when a test ends: not the network.
+
+    Each lookup runs on a thread of its own, and one still running when its
+    test ends finds that test's stub undone.  In that instant the real
+    request went out, and the answer it kept was read by every later test.
+    Set once the test files are imported, so a file that keeps the real
+    function for a test of its own still has it.
+    """
+    from kiln import auth_session, version_check
+    from kiln.printers import bambu_hms_text
+
+    with pytest.MonkeyPatch.context() as session:
+        session.setattr(bambu_hms_text, "_fetch_table", lambda device_type: None)
+        session.setattr(version_check, "_fetch_latest_from_pypi", lambda: None)
+        session.setattr(auth_session, "_post_json", lambda path, body, *, bearer="": (0, {}))
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _no_real_machine_credential_calls(monkeypatch):
     """Keep the two machine-credential calls off the network, suite-wide.
