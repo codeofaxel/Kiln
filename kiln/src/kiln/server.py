@@ -9791,13 +9791,20 @@ def _generate_print_comment(
     pause: str | None = None,
     changing_tool: bool = False,
     starting_up: bool = False,
+    current_layer: int | None = None,
+    total_layers: int | None = None,
+    faults: Any = None,
+    too_hot: bool = False,
 ) -> str:
     """Generate an auto-observation comment about print health.
 
     *pause* is the sentence for a pause or an ask the printer's own code
     names, which is said in place of an error.  *changing_tool* is whether
     the printer is changing tools.  *starting_up* is whether the printer
-    states it is on a step of its own start-up.
+    states it is on a step of its own start-up.  *faults* is what else the
+    printer names as wrong, and *too_hot* whether the caller says a heater is
+    past its limit.  With nothing of its own to say, the comment claims only
+    what this reading shows, and ``""`` beside a heater past its limit.
     """
     if pause:
         return pause
@@ -9840,15 +9847,31 @@ def _generate_print_comment(
             elif not starting_up:
                 comments.append("Bed temperature deviation detected.")
 
-    if completion is not None and completion >= 90:
+    if total_layers and current_layer == 0:
+        comments.append("Print just started.")
+    elif completion is not None and completion >= 90:
         comments.append("Almost done!")
     elif completion is not None and completion < 5 and state_str == "printing":
         comments.append("Print just started.")
 
-    if not comments:
-        comments.append("Print progressing normally.")
+    if not comments and not too_hot:
+        on_target = bool(tool_target) and all(
+            actual is not None and target is not None and (target <= 0 or abs(actual - target) <= 10)
+            for actual, target in ((tool_actual, tool_target), (bed_actual, bed_target))
+        )
+        comments.append(_nothing_wrong_read(bool(faults), on_target))
 
     return " ".join(comments)
+
+
+def _nothing_wrong_read(faults: bool, on_target: bool) -> str:
+    """What a report says of a running print it has nothing else to say of: only what this reading showed, and
+    that no picture was judged."""
+    if faults:
+        return "The printer reports a fault: see Errors. Kiln has not judged the picture."
+    if on_target:
+        return _print_figures.NO_FAULT_READ
+    return "The printer reports no fault. Kiln has not judged the picture."
 
 
 def _resolve_brief_context(brief_id: str) -> dict | None:
@@ -10263,7 +10286,9 @@ def monitor_print(
 
         # --- Comments ---
         from kiln.printers.progress_motion import in_own_start_up
+        from kiln.safety_profiles import hotter_than_made_for
 
+        _too_hot = hotter_than_made_for(sd, adapter)
         comment = _generate_print_comment(
             state_str,
             last_known=sd.get("last_known_state"),
@@ -10276,12 +10301,14 @@ def monitor_print(
             pause=_pause_said or (sd.get("cancel_note") if state_str == "idle" else None),
             changing_tool=bool(sd.get("changing_tool")),
             starting_up=in_own_start_up(state, job),
+            current_layer=current_layer,
+            total_layers=total_layers,
+            faults=_faults_said or _fault_note,
+            too_hot=bool(_too_hot),
         )
         # Whatever else is said of the print, a heater past its limit is said first.
-        from kiln.safety_profiles import hotter_than_made_for
-
-        if _too_hot := hotter_than_made_for(sd, adapter):
-            comment = f"{_too_hot} {comment}".removesuffix(" Print progressing normally.")
+        if _too_hot:
+            comment = f"{_too_hot} {comment}".strip()
         if _stale_warning:
             # A printer not heard from is said once, not again as its state.
             _state_only = _unread and comment.startswith("Printer state:")
@@ -10397,7 +10424,7 @@ def monitor_print(
         if report_pictures() == "key_moments":
             lines.append(_PICTURES_LINE)
         report = "\n".join(lines)
-        report_clock.shown(adapter, state, job, report)
+        report_clock.fetched(adapter, state, job, report)
         return report
 
     except PrinterNotFoundError:
@@ -20218,6 +20245,8 @@ def await_print_completion(
     back at once at a pause, a fault or a hardware stop, at the end of the
     print, and at the timeout.  ``next`` always says what to do; keep
     calling until the print has ended or the person says "stop watching".
+    ``plan_arrived``, when there is one, is for the person, once: the watch
+    plan made for this part came after the start.
 
     A host that runs tools in the background (the MCP tasks extension) gets
     a task back instead of a blocked call: keep working,
@@ -20410,19 +20439,24 @@ def _wait_for_the_print(
         except Exception:  # noqa: BLE001 -- an ending is told without them
             logger.debug("await_print_completion: print figures not read", exc_info=True)
 
-    def _offer_last_look(result: dict) -> None:
-        """With pictures set to key moments, an ending names the call that brings its picture."""
+    def _say_what_ends_it(result: dict) -> None:
+        """An ending says what the agent does last: the whole final report, a line on the part, and whatever
+        else the answer holds for the person."""
         if result.get("outcome") == "timeout" or result.get("state") == PrinterStatus.OFFLINE.value:
             return
-        from kiln.cli.config import report_pictures
         from kiln.watch_plan import MONITOR_TOOL, call_of
 
-        if report_pictures() == "key_moments":
-            on = (result.get("job") or {}).get("printer_name") or printer_name
-            result.setdefault("next", (
-                f"Tell the person how it ended, with the whole report from {call_of(MONITOR_TOOL, on)}: open the still "
-                "that comes with it and add one line on what the camera shows."
-            ))
+        on = (result.get("job") or {}).get("printer_name") or printer_name
+        part = "the finished part" if result.get("outcome") == "completed" else "how the part looks"
+        steps = [
+            "Tell the person what `message` says." if result.get("message") else "",
+            f"Call {call_of(MONITOR_TOOL, on)} once more and show the person the whole final report as written, then one "
+            f"line on {part}, from the still that comes with the report when there is one.",
+            "Tell them what goes in now, from `hardware`." if result.get("hardware") else "",
+            "Ask them the question in `ask_the_person`." if result.get("ask_the_person") else "",
+            "This print is over, so do not call this wait again for it.",
+        ]
+        result.setdefault("next", " ".join(filter(None, steps)))
 
     def _attach_goal(result: dict) -> dict:
         """Add the design_goal block to a terminal-state result, and silently
@@ -20442,7 +20476,7 @@ def _wait_for_the_print(
             ending_question.attach(result, printer_name, ending_can_owe=False)
         if _goal_ctx is not None:
             result["design_goal"] = _goal_ctx
-        _offer_last_look(result)
+        _say_what_ends_it(result)
         try:
             from kiln import community_autofire
 
@@ -20470,6 +20504,8 @@ def _wait_for_the_print(
 
     every_s = None if report_every_minutes is None else max(0.0, float(report_every_minutes)) * 60
     print_is_on = False
+    #: The printer the print is on, once this wait has read it there.
+    read_on: Any = None
 
     def _again(name: str | None) -> str:
         """This wait, as the agent calls it again."""
@@ -20513,8 +20549,8 @@ def _wait_for_the_print(
         written = monitor_print(printer_name=name, goal_id=goal_id)
         # The report reads the printer again, so it can name a change this wait has not seen.
         changed = owed.key_moment or report_clock.changes(watched) != before
-        # Counted here too: a report that could not be written is not asked for on every reading.
-        report_clock.shown(watched, state, job)
+        # Counted without a report too: one that could not be written is not asked for on every reading.
+        report_clock.handed(watched, state, job, written if isinstance(written, str) else None, because=owed.because)
         monitor_call = call_of(MONITOR_TOOL, name)
         if not isinstance(written, str):
             error = written.get("error") if isinstance(written, dict) else None
@@ -20530,6 +20566,9 @@ def _wait_for_the_print(
         out["next"] = after_a_report(
             _again(name), monitor_call, panel_open={"open": True, "closed": False}.get(panel), picture=picture,
         )
+        if arrived := report_clock.plan_arrived(watched):
+            out["plan_arrived"] = arrived
+            out["next"] = f"First tell the person `plan_arrived` as written. {out['next']}"
         return out
 
     def _pause(elapsed: float) -> dict | None:
@@ -20571,12 +20610,17 @@ def _wait_for_the_print(
             }
         if elapsed >= timeout:
             if print_is_on:
-                # Nothing new, so nothing for the person: only what the agent needs to go on.
+                # Nothing new, so nothing for the person but a plan that has just come: only what the agent needs to go on.
+                arrived = report_clock.plan_arrived(read_on)
                 return {
                     "success": True,
                     "outcome": "timeout",
                     **({} if last_pct is None else {"completion": round(last_pct)}),
-                    "next": f"Say nothing; call {_again(printer_name)} again.",
+                    **({"plan_arrived": arrived} if arrived else {}),
+                    "next": (
+                        f"Tell the person `plan_arrived` as written and nothing else, then call {_again(printer_name)} again."
+                        if arrived else f"Say nothing; call {_again(printer_name)} again."
+                    ),
                 }
             return _attach_goal({
                 "success": True,
@@ -20642,7 +20686,7 @@ def _wait_for_the_print(
                     except (PrinterError, PrinterNotFoundError, RuntimeError):
                         logger.debug("the job's printer was not read", exc_info=True)
                     else:
-                        last_pct = on_job.completion
+                        last_pct, read_on = on_job.completion, on
                         owed = report_clock.look(on, on_state, on_job, every_s=every_s)
                         if owed.because:
                             return _report_due(on, job.printer_name, on_state, on_job, owed, elapsed)
@@ -20652,7 +20696,7 @@ def _wait_for_the_print(
                 continue
 
             # --- Direct printer tracking (no job_id) ---
-            adapter = _resolve_adapter(printer_name)
+            adapter = read_on = _resolve_adapter(printer_name)
             state = adapter.get_state()
             job_progress = adapter.get_job()
             owed = report_clock.look(adapter, state, job_progress, every_s=every_s)
@@ -20702,6 +20746,7 @@ def _wait_for_the_print(
 
                 banner = fault_banner(state, printer_name=outcome_printer_name(adapter))
                 if banner and banner.get("needs_person"):
+                    report_clock.faults_told(adapter, state)
                     return {
                         "success": True,
                         "outcome": "needs_person",

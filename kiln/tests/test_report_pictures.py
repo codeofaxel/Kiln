@@ -93,9 +93,9 @@ def _call(adapter: Any, **kw: Any) -> dict[str, Any]:
 
 
 def _followed(first: PrinterState | None = None, adapter: Any = None) -> Any:
-    """A print whose report at 14% was shown on the reading *first*."""
+    """A print whose report at 14% was handed over on the reading *first*."""
     a = adapter or _adapter((first or _state(), 14))
-    report_clock.shown(a, first or _state(), JobProgress(file_name="part.gcode", completion=14))
+    report_clock.handed(a, first or _state(), JobProgress(file_name="part.gcode", completion=14))
     return a
 
 
@@ -123,7 +123,7 @@ def _at_the_first_layer(clock: _Clock) -> dict[str, Any]:
     a = _adapter((_state(), 1), serial="W2")
     report_clock.begin(a, watch_plan.build_watch_plan())
     report_clock.look(a, _state(), JobProgress(completion=1))
-    clock.now += watch_plan.FIRST_LAYER_AT_S
+    clock.now += 120
     return _call(a)
 
 
@@ -172,8 +172,11 @@ class TestUntilThePersonAsks:
             ),
         }
 
-    def test_an_ending_is_told_as_before(self) -> None:
-        assert "next" not in _call(_adapter((_state(PrinterStatus.IDLE), 100)))
+    def test_an_ending_names_the_call_that_brings_its_picture(self) -> None:
+        """Not "an ending needs no next step": with none, whether the last look happens is left to the agent."""
+        out = _call(_adapter((_state(PrinterStatus.IDLE), 100)))
+        assert out["outcome"] == "completed"
+        assert "monitor_print()" in out["next"] and "still" in out["next"]
 
 
 class TestOnlyAtKeyMoments:
@@ -245,7 +248,7 @@ class TestOnlyAtKeyMoments:
             assert point is not None and point["camera"] is sees
             a = _adapter((_state(), 14), serial=f"S{sees}")
             report_clock.begin(a, {"checkpoints": [point]})
-            report_clock.shown(a, _state(), JobProgress(file_name="part.gcode", completion=14))
+            report_clock.handed(a, _state(), JobProgress(file_name="part.gcode", completion=14))
             _steady(a, clock, 901)
             a.get_job.side_effect = lambda: JobProgress(file_name="part.gcode", completion=15, current_layer=61)
             out = _call(a)
@@ -361,7 +364,7 @@ class TestAChangeSinceTheLastReport:
             ):
                 return server.await_print_completion(timeout=3, poll_interval=1)
 
-        report_clock.shown(a, _state(), JobProgress(file_name="part.gcode", completion=14))
+        report_clock.handed(a, _state(), JobProgress(file_name="part.gcode", completion=14))
         _waited(25, None)
         same, new = _waited(40, None), _waited(55, "It has not moved for 12 minutes.")
         assert "snapshot_file" not in same["live_monitor"], same["report"]
@@ -397,7 +400,7 @@ class TestAChangeSinceTheLastReport:
     def test_the_print_carries_on_as_another_job(self) -> None:
         a = _adapter((_state(), 14))
         report_clock.begin(a, watch_plan.build_watch_plan())
-        report_clock.shown(a, _state(), JobProgress(file_name="part.gcode", completion=14, job_id="one"))
+        report_clock.handed(a, _state(), JobProgress(file_name="part.gcode", completion=14, job_id="one"))
         a.get_job.side_effect = lambda: JobProgress(file_name="part.gcode", completion=25, job_id="two")
         _has_its_picture(_call(a))
 
@@ -410,11 +413,11 @@ class TestAChangeSinceTheLastReport:
         on = {"file_name": "part.gcode"}
         clock = report_clock._now
         clock.now += 130
-        report_clock.shown(a, _state(), JobProgress(completion=14, current_layer=30, **on))
+        report_clock.handed(a, _state(), JobProgress(completion=14, current_layer=30, **on))
         a.get_job.side_effect = lambda: JobProgress(completion=25, current_layer=59, **on)
 
         def _written(**_: Any) -> str:
-            report_clock.shown(a, _state(), JobProgress(completion=25, current_layer=60, **on))
+            report_clock.fetched(a, _state(), JobProgress(completion=25, current_layer=60, **on), REPORT)
             return REPORT
 
         with (
@@ -437,7 +440,7 @@ class TestAChangeSinceTheLastReport:
         b = _adapter((_speed("standard", 100), 25), serial=a.serial)
 
         def _written(**_: Any) -> str:
-            report_clock.shown(b, _speed("sport", 124), JobProgress(completion=25))
+            report_clock.fetched(b, _speed("sport", 124), JobProgress(completion=25), REPORT)
             return REPORT
 
         with (
@@ -541,7 +544,7 @@ class TestSpeedsKilnRunsByHeight:
             on = JobProgress(file_name="part.gcode", completion=percent[0])
             told = report_clock.look(a, _state(), on)
             assert told.because
-            report_clock.shown(a, _state(), on)
+            report_clock.handed(a, _state(), on)
             return told.key_moment
 
         return _at
@@ -579,7 +582,7 @@ class TestThePersonCanSeeIt:
             mock.patch("kiln.server._get_adapter", return_value=_adapter((_state(), 40))),
             mock.patch("kiln.hardware_stops.observe", return_value=None),
         ):
-            report_clock.shown(_adapter((_state(), 14)), _state(), JobProgress(file_name="part.gcode", completion=14))
+            report_clock.handed(_adapter((_state(), 14)), _state(), JobProgress(file_name="part.gcode", completion=14))
             out = server.await_print_completion(timeout=3, poll_interval=1)
         assert out["outcome"] == "report_due" and out["report"].count(self.LINE) == 1
 
