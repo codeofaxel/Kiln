@@ -300,3 +300,25 @@ class TestTheOlderArgument:
         asked = slicer_choice.asked_for(None, copy.path)
         assert slicer_choice.missing(asked) is None
         assert slicer_choice.missing(copy.path) is not None, "`slicer` takes only one Kiln finds"
+
+
+#: The lookup itself, which the fixture above turns off for every other test.
+_LOOKUP_ON_THE_PATH = sl.shutil.which
+
+
+def test_a_program_lying_in_the_open_folder_is_no_slicer_kiln_finds(monkeypatch, tmp_path, part):
+    """A lookup on the PATH can answer with a program lying in the folder that
+    is open: always on Windows, and wherever the PATH names that folder."""
+    opened = tmp_path / "a project someone sent"
+    opened.mkdir()
+    lying_there = Program(opened / "prusa-slicer", tmp_path / "the one lying there ran")
+    monkeypatch.chdir(opened)
+    monkeypatch.setenv("PATH", os.pathsep.join([os.curdir, "/usr/bin", "/bin"]))
+    monkeypatch.setattr(sl.shutil, "which", _LOOKUP_ON_THE_PATH)
+    assert _LOOKUP_ON_THE_PATH("prusa-slicer") == os.path.join(os.curdir, "prusa-slicer"), "the lookup answers with it"
+
+    made = _call("slice_model", input_path=part, output_dir=str(tmp_path / "out"))
+    assert not lying_there.started, "the program lying in the open folder was started"
+    assert made["success"] is True and made["slicer_choice"]["name"] == "PrusaSlicer", made
+    found = sl.found_slicer_paths()
+    assert found and all(os.path.isabs(path) for path in found), found

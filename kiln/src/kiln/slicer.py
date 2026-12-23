@@ -765,6 +765,14 @@ def _windows_slicers() -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def _on_the_path(name: str) -> str | None:
+    """The program *name* on the ``PATH``, by its full path.  A lookup can
+    also answer with one lying in the folder that is open, and that one is no
+    slicer Kiln finds."""
+    found = shutil.which(name)
+    return found if found and os.path.isabs(found) else None
+
+
 def installed_slicer_paths() -> list[str]:
     """Every slicer Kiln can run on this computer, in the order Kiln picks
     one: the program the person set as their default by its path, then the
@@ -783,7 +791,7 @@ def found_slicer_paths() -> list[str]:
     asked = os.environ.get("KILN_SLICER_PATH")
     named = slicer_choice.read(asked)
     paths = [program] if named is None and (program := slicer_choice.program_at(asked)) else []
-    paths += [found for name in _SLICER_NAMES if (found := shutil.which(name))]
+    paths += [found for name in _SLICER_NAMES if (found := _on_the_path(name))]
     paths += [path for path in _MACOS_PATHS if _runs(path)]
     paths += _windows_slicers() + _flatpak_slicers() + _appimage_slicers()[0]
     if named is not None:
