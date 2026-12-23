@@ -3167,13 +3167,13 @@ def _spools_for_the_start(
         return unknown
     adapter = _resolve_adapter(printer_name)
     if not hasattr(adapter, "get_ams_status"):
-        if len(wanted) < 2:
+        if len(wanted) < 2 and not callable(getattr(adapter, "get_cfs_status", None)):
             return unknown
         from kiln.multi_material import multi_material_status
-        from kiln.slot_order import drawn_from
+        from kiln.slot_order import drawn_for
 
-        drawn = drawn_from(wanted, multi_material_status(adapter), plate.at if plate is not None else None)
-        return Feed([d.tray for d in drawn]) if drawn else unknown
+        drawn = drawn_for(local, multi_material_status(adapter), (arguments or {}).get("plate_number"))
+        return Feed([d.tray for d in drawn]) if len(drawn) == len(wanted) else unknown
     trays = loaded_trays(adapter.get_ams_status())
     material = (arguments or {}).get("material")
     material = material if isinstance(material, str) and material.strip() else None
@@ -3325,6 +3325,9 @@ def _slice_facts(
                 facts = _with_the_spool(
                     facts, wanted[0] if wanted else None, fed[0], _resolve_adapter(printer_name), missing=bool(missing),
                 )
+        elif len(wanted) == 1 and plate.listed:
+            with contextlib.suppress(Exception):  # a box that cannot be read is not spoken of
+                facts = _with_no_slot_named(facts, local, number, _resolve_adapter(printer_name))
         return facts
     except Exception:  # noqa: BLE001 -- the approval opens without the facts
         logger.debug("consent: the print's facts were not read", exc_info=True)
@@ -3342,6 +3345,21 @@ def _with_the_spool(facts: Any, want: Any, tray: Any, adapter: Any, *, missing: 
         facts, spool=picked(tray, stable_machine_fingerprint(adapter) or ""),
         color_note=spool_note(want, tray, color=not missing),
     )
+
+
+def _with_no_slot_named(facts: Any, local: str | None, plate_number: Any, adapter: Any) -> Any:
+    """*facts* with what a sliced print in one filament comes from, when the
+    printer has a filament box and the file calls for none of its slots."""
+    from kiln.multi_material import multi_material_status
+    from kiln.print_plate import names_its_filament
+    from kiln.slot_order import goes_by_its_table, one_filament_said
+
+    if not local or not callable(getattr(adapter, "get_cfs_status", None)):
+        return facts
+    status = multi_material_status(adapter)
+    if not goes_by_its_table(status) or names_its_filament(local, plate_number):
+        return facts
+    return dataclasses.replace(facts, color_note=one_filament_said(status, None, sliced=True))
 
 
 #: The doors that print a file as it is, and the ones that slice a model with
@@ -11073,22 +11091,26 @@ def _undriven_multi_material_decision(
 
     from kiln.ams_routing import plan_ams_mapping
     from kiln.print_plate import filaments_that_print
-    from kiln.slot_order import drawn_from, held, said
+    from kiln.slot_order import drawn_for, drawn_from, goes_by_its_table, held, one_filament_said, said
 
-    at: tuple[int, ...] | None = None
-    if wanted is None and file_path:
-        plate = filaments_that_print(file_path, plate_number)
-        wanted, at = plate.filaments, plate.at
-    drawn = drawn_from(list(wanted), mm, at) if len(wanted or []) >= 2 else []
+    if file_path and len(wanted or []) < 2:
+        drawn = drawn_for(file_path, mm, plate_number)
+        wanted = filaments_that_print(file_path, plate_number).filaments if wanted is None else wanted
+    else:
+        drawn = drawn_from(list(wanted or []), mm) if len(wanted or []) >= 2 else []
     if drawn:
-        out["plan"] = plan_ams_mapping(list(wanted), list(mm.slots)).to_dict()
+        out["plan"] = plan_ams_mapping([d.filament for d in drawn], list(mm.slots)).to_dict()
         in_other_slots = held(os.path.basename(str(file_path or "")) or "this print", drawn)
         if in_other_slots is not None:
             out.update(blocked=True, code=in_other_slots["code"], slots=in_other_slots["slots"])
             warnings_out.append(in_other_slots["reason"])
         else:
             out["in_order"] = True
-            warnings_out.append(f"This printer takes {said(drawn)}, and each slot holds its filament.")
+            holds = "that slot holds it" if len(drawn) == 1 else "each slot holds its filament"
+            warnings_out.append(f"This printer takes {said(drawn)}, and {holds}.")
+        return out
+    if goes_by_its_table(mm) and len(wanted or []) < 2:
+        warnings_out.append(one_filament_said(mm, wanted[0] if wanted else None, sliced=bool(file_path)))
         return out
     colored = [f for f in (wanted or []) if getattr(f, "hex6", None)]
     if colored and mm.slots:

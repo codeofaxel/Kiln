@@ -212,6 +212,15 @@ def named_by(nozzles: Any, info: Any) -> bool:
     return slicer_id in _KNOWN and is_slicer(slicer_id, info)
 
 
+def changes_filament_by_itself(nozzles: Any) -> bool:
+    """Whether the nozzle record *nozzles* names what a print of several
+    filaments takes (:data:`SEVERAL_FILAMENTS`): a printer that changes
+    filament by itself when its filament changer is fitted."""
+    raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
+    routines = raw.get("routines") if isinstance(raw, Mapping) else None
+    return isinstance(routines, Mapping) and isinstance(routines.get(SEVERAL_FILAMENTS), Mapping)
+
+
 def said_name(info: Any) -> str:
     """The installed slicer *info* as people call it: a slicer Kiln knows
     by its name, any other by its program's file name."""
@@ -486,7 +495,9 @@ FILE_KEYS = "file_keys"
 
 #: The same list, for a printer whose print files earlier versions of Kiln
 #: open and end with routines of their own: those versions do not read this
-#: name, and go on as they were.
+#: name, and go on as they were.  Its maker's slicer makes such a print
+#: whenever it is installed and no other was named
+#: (:func:`maker_slicer_for_own_start`).
 OWN_FILE_KEYS = "own_file_keys"
 
 #: The record's key for the filament settings the maker's routines read: a
@@ -536,7 +547,8 @@ def _whole_file_asked(nozzles: Any, filaments: int = 1) -> Mapping[str, Any] | N
     for name in (FILE_KEYS, FILAMENT_KEYS, MACHINE_KEYS):
         base, added = asked.get(name), more.get(name)
         if isinstance(added, (list, tuple)):
-            merged[name] = [*(base if isinstance(base, (list, tuple)) else ()), *added]
+            # A name both lists hold is asked for once.
+            merged[name] = list(dict.fromkeys([*(base if isinstance(base, (list, tuple)) else ()), *added]))
     return merged
 
 
@@ -675,18 +687,66 @@ def own_start_from_maker(nozzles: Any, printer: str | None) -> bool:
         return False
 
 
-def maker_slicer_for_own_start(nozzles: Any, current: Any, *, printer: str | None) -> Any | None:
+#: The setting a caller states a start or an end of their own under, by the
+#: maker's name for that routine.
+_STATED_AS = {"machine_start_gcode": "start_gcode", "machine_end_gcode": "end_gcode"}
+
+
+def routines_stated(profile: str | None) -> frozenset[str]:
+    """The maker's names for the routines the settings file *profile* carries
+    a caller's own of."""
+    from kiln.slicer import ini_to_settings
+    from kiln.slicer_profiles import profile_origin
+
+    stated = profile_origin(profile).stated & set(_STATED_AS.values())
+    if not stated or not profile:
+        return frozenset()
+    settings = ini_to_settings(profile)
+    return frozenset(key for key, name in _STATED_AS.items() if name in stated and str(settings.get(name) or "").strip())
+
+
+def keeping_stated(
+    named: SeveralNozzleSlicer, *, printer: str | None, profile: str | None, filaments: int = 1,
+) -> SeveralNozzleSlicer | None:
+    """*named* without the routines the caller stated their own of in the
+    settings file *profile*: a routine somebody chose is theirs.  ``None``
+    for a print of one filament with one of them stated, which carries none
+    of the maker's, as :func:`with_file_routines` has it.  A Bambu printer's
+    file is packaged with the printer's own routines and is left as named."""
+    from kiln.printers.bambu_3mf import holds_own_sequences
+
+    if holds_own_sequences(printer) is not None or not (stated := routines_stated(profile)):
+        return named
+    if filaments < 2:
+        return None
+    return replace(named, routines={key: text for key, text in named.routines.items() if key not in stated})
+
+
+def maker_slicer_for_own_start(
+    nozzles: Any, current: Any, *, printer: str | None, profile: str | None = None,
+) -> Any | None:
     """The installed maker's slicer a slice for *printer* is made with in
     place of *current*, when Kiln holds no start of that printer's own and
-    its record names the routines its maker's slicer writes the file with
-    (:func:`own_start_from_maker`).  ``None`` when *current* already is that
-    slicer, it is not installed, or Kiln holds the printer's start.  Never
-    raises."""
+    its record names the routines its maker's slicer writes the file with:
+    a printer only that slicer writes a file for
+    (:func:`own_start_from_maker`), or one whose record names them under
+    :data:`OWN_FILE_KEYS`, when the slicer states them for *profile*, the
+    slice's settings file, and the caller stated none of their own there.
+    ``None`` when *current* already is that slicer, it is not installed, or
+    Kiln holds the printer's start.  Never raises."""
     try:
-        if not own_start_from_maker(nozzles, printer):
+        raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
+        name = raw.get("name") if isinstance(raw, Mapping) else None
+        if name not in _KNOWN or is_slicer(name, current):
             return None
-        name = nozzles["maker_slicer"]["name"]
-        return None if is_slicer(name, current) else _find(name)
+        if own_start_from_maker(nozzles, printer):
+            return _find(name)
+        routines = raw.get("routines")
+        if not isinstance(routines, Mapping) or routines.get(OWN_FILE_KEYS) is None or routines_stated(profile):
+            return None
+        found = _find(name)
+        read = slicer_for_file_routines(nozzles, found, profile=profile) if found is not None else None
+        return None if read is None or isinstance(read, Miss) else found
     except Exception:  # noqa: BLE001 -- a slicer that cannot be judged is never swapped in
         logger.debug("maker's slicer for the printer's own start not judged", exc_info=True)
         return None

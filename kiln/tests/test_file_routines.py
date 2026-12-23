@@ -158,6 +158,15 @@ class TestTheRecord:
         assert read[0] == read[1] and read[0]
 
 
+    def test_a_routine_named_in_both_lists_is_read_once(self, tmp_path):
+        named = _ONE["maker_slicer"]["routines"]
+        routines = {**named, maker_slicer.SEVERAL_FILAMENTS: {FILE_KEYS: list(named[FILE_KEYS])}}
+        record = {**_ONE, "maker_slicer": {**_ONE["maker_slicer"], "routines": routines}}
+        with patch("kiln.maker_slicer._vendor_files", return_value=[_bundle(tmp_path / "app")]):
+            read = slicer_for_file_routines(record, _prusa(), profile=_profile(tmp_path, record), filaments=2)
+        assert set(read.routines) == set(named[FILE_KEYS])
+
+
 class TestTheSettingsFile:
     def test_kilns_start_gives_way_to_the_printers_own(self, tmp_path):
         profile = _profile(tmp_path)

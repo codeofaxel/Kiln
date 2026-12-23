@@ -77,29 +77,79 @@ def drawn_from(
     return out
 
 
+def drawn_for(
+    path: str | None, status: MultiMaterialStatus, plate_number: Any = None, *, name: str | None = None,
+) -> list[Drawn]:
+    """:func:`drawn_from` for the plate that prints of the file at *path*
+    (called *name* on the printer).  A print in one filament is held to a
+    color only when someone asked for one, and is empty here when its file
+    calls for no filament by number: it prints from the one at the nozzle."""
+    from kiln.print_plate import filaments_that_print, names_its_filament
+
+    if not path or not goes_by_its_table(status):
+        return []
+    plate = filaments_that_print(path, plate_number)
+    wanted = list(plate.filaments)
+    if len(wanted) == 1:
+        if not names_its_filament(path, plate_number):
+            return []
+        from kiln.spool_pick import _asked_color
+
+        asked = _asked_color(path, name or path)
+        color = asked.hex6.lstrip("#").upper() if asked is not None and asked.hex6 else None
+        wanted = [Filament(hex6=color, material=wanted[0].material)]
+    return drawn_from(wanted, status, plate.at)
+
+
 def said(drawn: Sequence[Drawn]) -> str:
     """``orange PLA from slot 1A and black PLA from slot 1B``."""
     return _listed([f"{d.filament.label} from {d.where}" for d in drawn])
+
+
+def one_filament_said(status: MultiMaterialStatus, wanted: Filament | None, *, sliced: bool) -> str:
+    """Where a print in one filament comes from on a printer that goes by its
+    table: a *sliced* file that calls for no slot, or a model not sliced yet,
+    whose file will call for its first filament."""
+    if sliced:
+        return (
+            "This file does not call for a slot, so it prints from the filament at the nozzle. If none is loaded "
+            "there, load one from the printer's screen before it starts."
+        )
+    first = drawn_from([wanted or Filament(hex6=None)], status)[0]
+    if wanted is None or first.right:
+        return f"This printer takes a print in one filament from {first.where}, which holds {first.holds}."
+    return (
+        f"This printer takes a print in one filament from {first.where}, which holds {first.holds}. "
+        f"Put {first.filament.label} there before it starts."
+    )
 
 
 def held(name: str, drawn: Sequence[Drawn]) -> dict[str, Any] | None:
     """The refusal for the file *name* when a filament it uses is not in the
     slot it is *drawn* from; ``None`` when every one is."""
     wrong = [d for d in drawn if not d.right]
-    if len(drawn) < 2 or not wrong:
+    if not wrong:
         return None
     comes = _listed([f"{d.filament.label} from {d.where}, which holds {d.holds}" for d in wrong])
+    if len(drawn) == 1:
+        d = drawn[0]
+        why = (
+            f"This printer takes the filament of {name} from {d.where}, which holds {d.holds}, and the print is in "
+            f"{d.filament.label}. Kiln did not start it."
+        )
+    else:
+        why = (
+            f"This printer takes the filaments of {name} from these slots: {comes}. It would print in the wrong "
+            "colors, so Kiln did not start it."
+        )
     put = f"Put {_listed([f'{d.filament.label} in {d.where}' for d in wrong])}, then start it again."
-    relabel = "If the printer has the wrong color for a slot, set the right one on its screen, then start it again."
+    relabel = "If the printer shows the wrong filament for a slot, set the right one on its screen, then start it again."
     once = "To start it this once anyway, have your AI assistant start it again with `use_ams` set to true."
     return {
         "ok": False,
         "blocked": True,
         "code": SLOT_ORDER_CODE,
-        "reason": (
-            f"This printer takes the filaments of {name} from these slots: {comes}. It would print in the wrong "
-            f"colors, so Kiln did not start it. {put} {relabel} {once}"
-        ),
+        "reason": f"{why} {put} {relabel} {once}",
         "slots": [
             {"slot": d.where, "wants": d.filament.label, "holds": d.holds, "right": d.right} for d in drawn
         ],

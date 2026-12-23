@@ -37,7 +37,7 @@ from kiln.printers.bambu_3mf import _package_plate, multi_nozzle_print_package, 
 from kiln.slicer import NozzleMapError, SlicerInfo, slice_file
 from kiln.slicer_orca import settings_to_orca_presets
 
-from .test_maker_slicer import _SETTINGS, _plate, _preset_bundle, _prusa, _studio
+from .test_maker_slicer import _SETTINGS, _plate, _preset_bundle, _prusa, _slicer_swapping, _studio
 from .test_maker_slicer import _slicer_that_writes as _prusa_that_writes
 from .test_slicer_multi_nozzle import _slicer_that_writes as _studio_that_writes
 
@@ -145,10 +145,10 @@ def _preset_with_a_rack(*args, **kwargs):
     return {**resolved, "invented_flag": "1", "invented_rack": ["7"]}, vendor, shown
 
 
-def _profile(tmp_path: Path, record: dict, printer_id: str) -> str:
-    merged = dict(_SETTINGS)
+def _profile(tmp_path: Path, record: dict, printer_id: str, stated: dict[str, str] | None = None) -> str:
+    merged = {**_SETTINGS, **(stated or {})}
     slicer_profiles._apply_profile_invariants(merged)
-    body = slicer_profiles._settings_to_ini(merged, "Invented", printer_id=printer_id, stated=[])
+    body = slicer_profiles._settings_to_ini(merged, "Invented", printer_id=printer_id, stated=list(stated or ()))
     ini = tmp_path / f"{printer_id}.ini"
     ini.write_text(slicer_profiles._with_nozzles(body, slicer_profiles.fitted_record(record, None)))
     return str(ini)
@@ -156,7 +156,7 @@ def _profile(tmp_path: Path, record: dict, printer_id: str) -> str:
 
 def _slice(
     tmp_path, *, found_first, installed, seen, filaments=2, record=_RECORD, printer_id=_NO_START,
-    other_dialect=None, noted=None, **kwargs,
+    other_dialect=None, noted=None, stated=None, **kwargs,
 ):
     plate = _plate(tmp_path, filaments)
     if noted is not None:
@@ -181,7 +181,7 @@ def _slice(
     ):
         return slice_file(
             plate, output_dir=str(tmp_path / "out"),
-            profile=_profile(tmp_path, record, printer_id), **kwargs,
+            profile=_profile(tmp_path, record, printer_id, stated), **kwargs,
         )
 
 
@@ -452,6 +452,19 @@ class TestAPrinterThatChangesFilamentByItself:
         result = self._slice(tmp_path, found_first=found, installed=None, seen=seen, one_feed=True, other_dialect=other)
         assert result.success and seen["ran"] == found.path
 
+    @pytest.mark.parametrize(("record", "told"), [
+        (_SEVERAL_ONLY, "Kiln sees no filament changer on this printer, so it sliced this for one filament. If one is "
+                        "fitted, wait a minute after switching the printer on, then slice it again."),
+        ({**_SEVERAL_ONLY, "maker_slicer": {}}, "This printer holds one spool, so Kiln sliced it for one filament."),
+    ], ids=["one that can have a changer", "one that never has"])
+    def test_one_that_shows_no_changer_is_not_said_to_have_none(self, tmp_path, monkeypatch, record, told):
+        """It may be fitted and not read yet: the person is told what to do then."""
+        monkeypatch.setattr(f"{__name__}._prusa_that_writes", lambda seen: _slicer_swapping(seen, 0, tools=1))
+        said = _slice(
+            tmp_path, record=record, printer_id=_HELD_START, found_first=_prusa(), installed=None, seen={}, one_feed=True,
+        ).message
+        assert told in said and ("holds one spool" in said) is (told.startswith("This printer holds"))
+
     @pytest.mark.parametrize("one_feed", [False, None])
     def test_one_that_feeds_several_or_was_not_read_needs_the_makers_slicer(self, tmp_path, one_feed):
         seen: dict = {}
@@ -463,6 +476,17 @@ class TestAPrinterThatChangesFilamentByItself:
         seen: dict = {}
         self._slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen, one_feed=True)
         assert seen["machine"]["change_filament_gcode"] == _CHANGE
+
+    def test_a_start_somebody_stated_opens_it(self, tmp_path):
+        """Theirs opens the file; the changes and the end are the maker's."""
+        seen: dict = {}
+        _slice(
+            tmp_path, record=_SEVERAL_ONLY, printer_id="invented_two", found_first=_studio(), installed=_studio(),
+            seen=seen, stated={"start_gcode": "G28\\nMY START"},
+        )
+        machine = seen["machine"]
+        assert "MY START" in machine["machine_start_gcode"] and "TWO START" not in machine["machine_start_gcode"]
+        assert machine["change_filament_gcode"] == _CHANGE and machine["machine_end_gcode"] == "COMMON END"
 
     def test_a_printer_with_a_tool_for_each_filament_never_holds_one_spool(self, tmp_path):
         seen: dict = {}

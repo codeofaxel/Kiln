@@ -1372,7 +1372,8 @@ class SliceFacts:
     times a one-spool printer stops for the person to change the filament.
     ``spool`` is the slot a print in one filament is sent from, as its yes
     carries it (:func:`kiln.spool_pick.picked`), and ``color_note`` one
-    sentence when that spool is not the color the file names.
+    sentence when that spool is not the color the file names, or when the
+    file chooses none on a printer with a filament box.
     A fact that is not known is left empty, never guessed."""
 
     seconds: int | None = None

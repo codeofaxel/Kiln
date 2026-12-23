@@ -15,13 +15,13 @@ from unittest.mock import patch
 
 import pytest
 
-from kiln import print_consent, print_signoff, server
+from kiln import declared_color, print_consent, print_signoff, server
 from kiln.ams_routing import Filament
 from kiln.multi_material import from_creality_cfs, from_happy_hare, multi_material_status
 from kiln.plugins.slicer_tools import _one_feed_reader
 from kiln.printers import print_gate
 from kiln.printers.creality import CrealityAdapter
-from kiln.slot_order import SLOT_ORDER_CODE, drawn_from, held
+from kiln.slot_order import SLOT_ORDER_CODE, drawn_for, drawn_from, held
 
 from .test_swap_stops_start_with_a_person import _isolated, _Printer, _registered, db  # noqa: F401
 
@@ -159,9 +159,6 @@ class TestEachColorIsInTheSlotItComesFrom:
                      material=("101001", "unknown", "101001", "101001"))
         assert self._held(_wants(ORANGE, BLACK), _box(unit)) is None
 
-    def test_one_filament_is_not_held(self):
-        assert self._held(_wants(BLACK)) is None
-
     def test_a_changer_that_can_match_colors_itself_is_not_held_to_its_table(self):
         gates = from_happy_hare({
             "num_gates": 2, "gate_status": [1, 1], "gate_material": ["PLA", "PLA"], "gate_color": [ORANGE, BLACK],
@@ -221,6 +218,89 @@ class TestEveryStart:
         monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: printer)
         facts = server._slice_facts("start_print", _file(tmp_path, ORANGE, BLACK), "k2_plus", {})
         assert [where for _c, _m, where in facts.filaments] == ["slot 1A", "slot 1B"]
+
+
+def _one(tmp_path, *, tool: str = "T0\n", material: str = "PLA", asked: str | None = None) -> str:
+    """A print in one filament as Kiln writes it, in a gray nobody chose;
+    *asked* is the color somebody asked for."""
+    path = tmp_path / "one.gcode"
+    path.write_text(
+        f"; kiln_slot_colors = not_stated\n; filament_colour = #808080\n; filament_type = {material}\nG28\nM83\n{tool}"
+        ";LAYER_CHANGE\n;Z:0.2\nG1 Z0.2\nG1 X10 Y10 E5\n; filament used [mm] = 5.0\n; filament used [g] = 1.0\n",
+        encoding="utf-8",
+    )
+    if asked:
+        declared_color.record(str(path), declared_color.ShownColor("the color asked for", f"#{asked}"))
+    return str(path)
+
+
+class TestAPrintInOneFilament:
+    """Its file calls for the first filament, which the printer takes from a slot too."""
+
+    @pytest.fixture
+    def printer(self, monkeypatch):
+        """``printer(box)``: the start step's printer, with *box* on it."""
+        def with_box(box):
+            cfs = _k2(box).get_cfs_status()
+            monkeypatch.setattr(_Printer, "get_cfs_status", lambda self: cfs, raising=False)
+            monkeypatch.setattr(_Printer, "get_multi_material_status", lambda self: from_creality_cfs(cfs), raising=False)
+            printer = _registered("k2_plus", "SERIAL-K")
+            printer.declare_printer_model("k2_plus")
+            return printer
+        return with_box
+
+    def _start(self, printer, path):
+        print_signoff.grant("start_print", "one.gcode", "k2_plus", source=print_consent.SOURCE_ELICITED)
+        return printer.start_print("one.gcode", local_file_path=path)
+
+    def test_it_starts_from_a_slot_that_holds_its_plastic(self, printer, tmp_path):
+        assert self._start(printer(_box()), _one(tmp_path)).success
+
+    def test_a_color_someone_asked_for_is_held_to_the_slot(self, printer, tmp_path):
+        k2 = printer(_box())
+        held_back = self._start(k2, _one(tmp_path, asked=BLACK))
+        assert held_back.code == SLOT_ORDER_CODE and k2.sent == []
+        assert held_back.message.startswith(
+            "This printer takes the filament of one.gcode from slot 1A, which holds orange PLA, and the print is in "
+            "black PLA. Kiln did not start it. Put black PLA in slot 1A, then start it again."
+        )
+        assert self._start(k2, _one(tmp_path, asked=ORANGE)).success
+
+    def test_another_plastic_or_an_empty_slot_is_held(self, printer, tmp_path):
+        assert self._start(printer(_box()), _one(tmp_path, material="PETG")).code == SLOT_ORDER_CODE
+        empty = printer(_box(_unit(vender=("none", _TAGGED, _TAGGED, _TAGGED))))
+        assert "from slot 1A, which holds nothing," in self._start(empty, _one(tmp_path)).message
+
+    def test_a_file_that_calls_for_no_slot_says_what_it_prints_from(self, printer, tmp_path, monkeypatch):
+        """Held to no slot, whatever they hold; the question before the start says so too."""
+        k2, path = printer(_box()), _one(tmp_path, tool="", asked=BLACK)
+        monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: k2)
+        prints_from = (
+            "This file does not call for a slot, so it prints from the filament at the nozzle. If none is loaded there, "
+            "load one from the printer's screen before it starts."
+        )
+        assert drawn_for(path, multi_material_status(k2)) == []
+        said = server._resolve_use_ams("auto", None, k2, file_path=path)
+        assert not said.get("blocked") and said["warnings"][0] == prints_from
+        assert server._slice_facts("start_print", path, "k2_plus", {}).color_note == prints_from
+        assert server._slice_facts("start_print", _one(tmp_path), "k2_plus", {}).color_note == ""
+        assert self._start(k2, _one(tmp_path, tool="", asked=BLACK)).success
+
+    def test_the_doors_say_the_slot(self, printer, tmp_path, monkeypatch):
+        k2 = printer(_box())
+        monkeypatch.setattr(server, "_resolve_adapter", lambda name=None: k2)
+        right = server._resolve_use_ams("auto", None, k2, file_path=_one(tmp_path))
+        assert right["warnings"] == ["This printer takes PLA from slot 1A, and that slot holds it."]
+        facts = server._slice_facts("start_print", _one(tmp_path), "k2_plus", {})
+        assert [where for _c, _m, where in facts.filaments] == ["slot 1A"]
+        assert server._resolve_use_ams("auto", None, k2, file_path=_one(tmp_path, asked=BLACK))["blocked"] is True
+
+    def test_a_model_not_sliced_yet_is_told_where_it_will_come_from(self, printer):
+        said = server._resolve_use_ams("auto", None, printer(_box()), wanted=_wants(BLACK), sliced=False)
+        assert not said.get("blocked") and said["warnings"] == [
+            "This printer takes a print in one filament from slot 1A, which holds orange PLA. Put black PLA there "
+            "before it starts."
+        ]
 
 
 class TestPartsInDifferentColors:

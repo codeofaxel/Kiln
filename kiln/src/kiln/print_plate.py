@@ -205,6 +205,13 @@ def filaments_that_print(path: str | os.PathLike[str] | None, plate_number: Any 
     return PlateFilaments([listed[i] for i in places], places, len(listed))
 
 
+def names_its_filament(path: str | os.PathLike[str], plate_number: Any = None) -> bool:
+    """Whether the plate that prints calls for its filament by number (``T0``).
+    One that does not prints from the filament at the nozzle, whichever it is."""
+    name = os.fspath(path)
+    return bool(_tools_that_print(name, plate_that_prints(name, plate_number)))
+
+
 _TOOL_LINE = re.compile(rb"(?m)^[ \t]*T(\d{1,3})(?!\d)")
 _LAYS_PLASTIC = re.compile(rb"^\s*G0*[123]\b(?=[^;]*[XYIJ]-?[\d.])[^;]*E(?!-)(?!0*\.?0*(?:\s|;|$))[\d.]", re.I)
 

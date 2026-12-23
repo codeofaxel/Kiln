@@ -23,6 +23,7 @@ from kiln.maker_slicer import (
     FILAMENT_KEYS,
     FILE_KEYS,
     MACHINE_KEYS,
+    OWN_FILE_KEYS,
     MakerFilament,
     maker_slicer_for_own_start,
     maker_writes_whole_file,
@@ -142,6 +143,54 @@ class TestWhenItGivesWay:
         with patch("kiln.maker_slicer._find", return_value=_studio()):
             assert maker_slicer_for_own_start(bare, _prusa(), printer=_PRINTER) is None
             assert maker_slicer_for_own_start(None, _prusa(), printer=_PRINTER) is None
+
+
+class TestAPrinterWhoseOwnStartIsNamedApart:
+    """Kiln can write this printer's file, with a start that is not the
+    printer's own: its maker's slicer makes the print when it can state that
+    start, and any other slicer still makes one without it."""
+
+    _MACHINE = "invented_two"
+
+    @pytest.fixture(autouse=True)
+    def _named_apart(self, monkeypatch):
+        routines = {
+            OWN_FILE_KEYS if key == FILE_KEYS else key: value
+            for key, value in _RECORD["maker_slicer"]["routines"].items()
+        }
+        record = {**_RECORD, "maker_slicer": {**_RECORD["maker_slicer"], "routines": routines}}
+        monkeypatch.setitem(globals(), "_RECORD", record)
+
+    def test_an_unnamed_slicer_gives_way_to_the_makers(self, tmp_path):
+        seen: dict = {}
+        result = _slice(tmp_path, found_first=_prusa(), installed=_studio(), seen=seen, printer_id=self._MACHINE)
+        assert seen["ran"] == "/fake/BambuStudio" and result.start_routine["in_file"] is True
+        assert seen["machine"]["machine_start_gcode"] == "G28\nTWO START\nLINE TWO"
+
+    def test_not_to_one_that_cannot_state_it(self, tmp_path, monkeypatch):
+        routines = {**_RECORD["maker_slicer"]["routines"], "min_profile_version": "99.00.00.00"}
+        newer = {**_RECORD, "maker_slicer": {**_RECORD["maker_slicer"], "routines": routines}}
+        monkeypatch.setitem(globals(), "_RECORD", newer)
+        seen: dict = {}
+        result = _slice(tmp_path, found_first=_prusa(), installed=_studio(), seen=seen, printer_id=self._MACHINE)
+        assert seen["ran"] == "/fake/PrusaSlicer" and result.start_routine["in_file"] is False
+
+    def test_a_named_slicer_and_a_computer_without_it_slice_as_before(self, tmp_path):
+        for installed, named in ((_studio(), {"slicer_path": "/fake/PrusaSlicer"}), (None, {})):
+            seen: dict = {}
+            result = _slice(tmp_path, found_first=_prusa(), installed=installed, seen=seen, printer_id=self._MACHINE, **named)
+            assert seen["ran"] == "/fake/PrusaSlicer" and result.start_routine["in_file"] is False
+
+    @pytest.mark.parametrize("found_first", [_prusa(), _studio()], ids=["another slicer first", "the maker's slicer first"])
+    def test_a_start_somebody_stated_is_theirs(self, tmp_path, found_first):
+        seen: dict = {}
+        result = _slice(
+            tmp_path, found_first=found_first, installed=_studio(), seen=seen, printer_id=self._MACHINE,
+            stated={"start_gcode": "G28\\nMY START"},
+        )
+        assert seen["ran"] == found_first.path and result.start_routine is None
+        if "machine" in seen:
+            assert "MY START" in seen["machine"]["machine_start_gcode"]
 
 
 class TestWithoutTheMakersSlicer:

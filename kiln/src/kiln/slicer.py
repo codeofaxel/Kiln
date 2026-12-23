@@ -1855,7 +1855,15 @@ def multicolor_flatten_note(
         if one_spool:
             # No slicer prints several filaments at once from one spool; what
             # this printer can do instead is said by the spool swap plan.
-            fix = "This printer holds one spool, so Kiln sliced it for one filament."
+            from kiln.maker_slicer import changes_filament_by_itself
+            from kiln.slicer_profiles import nozzle_record_of
+
+            fix = (
+                "Kiln sees no filament changer on this printer, so it sliced this for one filament. If one is "
+                "fitted, wait a minute after switching the printer on, then slice it again."
+                if changes_filament_by_itself(nozzle_record_of(profile))
+                else "This printer holds one spool, so Kiln sliced it for one filament."
+            )
         elif made_with == _CLI_BAMBU:
             # Already sliced by a slicer that keeps every color: another
             # would not help.
@@ -3941,7 +3949,9 @@ def _slice_file(
     if several is None and instead is None and slicer_path is None and slots_needed < 2:
         from kiln.maker_slicer import maker_slicer_for_own_start
 
-        own_start = maker_slicer_for_own_start(nozzle_record_of(profile), slicer, printer=_printer_id_of(profile))
+        own_start = maker_slicer_for_own_start(
+            nozzle_record_of(profile), slicer, printer=_printer_id_of(profile), profile=profile,
+        )
         if own_start is not None:
             slicer = own_start
 
@@ -4022,17 +4032,20 @@ def _slice_file(
     without_file_routines = None
     if several is None and instead is None and (slots_needed < 2 or whole_several is not None):
         from kiln.maker_slicer import Miss as _RoutineMiss
-        from kiln.maker_slicer import slicer_for_file_routines, with_file_routines
+        from kiln.maker_slicer import keeping_stated, routines_stated, slicer_for_file_routines, with_file_routines
 
         named = whole_several or slicer_for_file_routines(nozzle_record_of(profile), slicer, profile=slicer_profile)
         if isinstance(named, _RoutineMiss):
-            without_file_routines = named
+            # A file with a start or an end somebody chose is not told what adds the printer's own.
+            without_file_routines = None if routines_stated(slicer_profile) else named
         elif named is not None and slicer_cli_family(slicer) == _CLI_PRUSA:
             carrying = with_file_routines(slicer_profile, named.routines)
             if carrying != slicer_profile:
                 slicer_profile, file_routines = carrying, named
         elif named is not None and slicer_cli_family(slicer) == _CLI_BAMBU:
-            file_routines = named
+            file_routines = keeping_stated(
+                named, printer=_printer_id_of(profile), profile=slicer_profile, filaments=max(slots_needed, 1),
+            )
     # Supports, decided at the same place: a caller's statement (a stated
     # support_material, or their own profile) is read and kept.
     # A project keeps the supports its person saved in it.

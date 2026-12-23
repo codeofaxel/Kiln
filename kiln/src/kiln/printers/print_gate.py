@@ -1989,13 +1989,16 @@ def _no_changer_verdict(
     Never raises."""
     try:
         needed = len(_filaments_printed_with(job_path, plate_number))
-        if needed < 2:
+        # A print in one filament is held only to the slot a filament box draws it from.
+        if needed < 2 and not callable(getattr(adapter, "get_cfs_status", None)):
             return None
         from kiln.multi_material import multi_material_status
 
         status = multi_material_status(adapter)
         if status.detected:
             return _slot_order_verdict(status, job_path, file_name, plate_number)
+        if needed < 2:
+            return None
         from kiln.printer_feeds import printer_feeds
 
         model, machine = _resolve_printer_model(adapter), getattr(adapter, "_kiln_registered_name", None)
@@ -2035,12 +2038,10 @@ def _slot_order_verdict(
     that keeps its own table of them takes them from
     (:mod:`kiln.slot_order`), unless the person said to start it as it is;
     ``None`` otherwise."""
-    from kiln.print_plate import filaments_that_print
-    from kiln.slot_order import drawn_from, held
+    from kiln.slot_order import drawn_for, held
 
-    plate = filaments_that_print(job_path, plate_number)
     name = os.path.basename(str(file_name)) or os.path.basename(str(job_path))
-    verdict = held(name, drawn_from(plate.filaments, status, plate.at))
+    verdict = held(name, drawn_for(job_path, status, plate_number, name=name))
     if verdict is not None and _HAS_CHANGER.get():
         # One answer, one start: it is used up by the start it answered.
         _HAS_CHANGER.set(False)
@@ -2328,7 +2329,7 @@ def run_adapter_gate(
     elif fetched:
         verdict["inspected"] = "printer_copy"
         if verdict.get("blocked") and verdict.get("code") not in (
-            *_PAIRING_CODES, FILAMENT_CHANGER_CODE, SLOT_ORDER_CODE, HOTEND_CODE,
+            *_PAIRING_CODES, FILAMENT_CHANGER_CODE, SLOT_ORDER_CODE, HOTEND_CODE, COLORS_FLATTENED_CODE,
         ):
             verdict["reason"] = (
                 f"{verdict.get('reason', '')} This is the printer's own copy of "

@@ -164,6 +164,21 @@ def test_a_file_whose_note_says_its_colors_were_folded_is_held_until_the_person_
     assert print_gate._colors_flattened_verdict(str(plain), "plain.gcode", None) is None
 
 
+def test_the_printers_own_copy_of_one_is_not_called_unsafe(tmp_path: Path, monkeypatch) -> None:
+    """Only Kiln writes that note, so the copy read back from the printer is Kiln's own file."""
+    from kiln.printers import print_gate
+    from kiln.printers.creality import CrealityAdapter
+    from kiln.slicer import COLORS_FLATTENED_LINE
+
+    copy = tmp_path / "read-back.gcode"
+    copy.write_text(COLORS_FLATTENED_LINE + '{"v":1,"in_file":2,"printed":1}\nG28\nG1 X1 Y1 E1\n')
+    monkeypatch.setattr(print_gate, "_fetch_printer_copy", lambda *_: str(copy))
+    monkeypatch.setattr(CrealityAdapter, "_resolve_moonraker_url", lambda self: "http://127.0.0.1:9")
+    held = print_gate.run_adapter_gate(CrealityAdapter("127.0.0.1", model="k2_plus"), "plate.gcode", {})
+    assert held["code"] == print_gate.COLORS_FLATTENED_CODE and "Kiln did not start it" in held["reason"]
+    assert "not safe to start" not in held["reason"] and "current Kiln" not in held["reason"]
+
+
 def test_every_start_meets_the_hold_and_every_feed_choice_answers_it() -> None:
     """The hold sits in the start step every start passes through; and every
     function that takes a feed (``use_ams``) and starts a print passes it to
