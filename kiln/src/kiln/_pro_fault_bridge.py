@@ -6,6 +6,8 @@ Every door that shows a fault -- ``printer_status``'s ``fault_note`` and
 bus, ``troubleshoot_printer``'s code lookup -- reaches the reading through
 ``kiln.printers.bambu.read_bambu_fault``, and that function asks here first.
 So a reading lives in exactly one place and every door says the same thing.
+The record of a print that stopped takes the kind of failure its code names
+from the same answer (:func:`failure_mode_of`).
 
 Why the readings are not in this repo.  A fault code's cause and fix are
 know-how Kiln has paid for (a vendor page read closely, an owner thread
@@ -148,6 +150,34 @@ def safety_alert(code: str, *, kind: str = "hms", wait: bool = True) -> dict[str
         logger.debug("kiln-pro AMS safety alert failed for %s: %s", code, exc)
         return None
     return dict(alert) if isinstance(alert, dict) and alert.get("means") else None
+
+
+def failure_mode_of(code: str, *, kind: str = "print_error", wait: bool = True) -> str | None:
+    """The kind of failure a fault code names, one of
+    :data:`kiln.failure_vocabulary.VALID_FAILURE_MODES`, or ``None``.
+
+    Local with kiln-pro installed, else from the same served answer as the
+    reading (no second request).  ``None`` for a code that names no kind and
+    while no answer has reached this install, which a record keeps as
+    ``"other"``.
+    """
+    if not code or not isinstance(code, str):
+        return None
+    try:
+        from kiln_pro.device_intelligence.hms_catalog import failure_mode_for
+    except ImportError:
+        answer = served_reading(code, kind=kind, wait=wait)
+        mode = answer.get("failure_mode") if answer else None
+    else:
+        try:
+            mode = failure_mode_for(code, namespace=kind)
+        except Exception as exc:  # noqa: BLE001 -- a reading is never worth a crash
+            logger.debug("kiln-pro failure mode failed for %s: %s", code, exc)
+            return None
+    from kiln.failure_vocabulary import UNNAMED_CAUSE, VALID_FAILURE_MODES
+
+    named = isinstance(mode, str) and mode in VALID_FAILURE_MODES and mode != UNNAMED_CAUSE
+    return mode if named else None
 
 
 def served_guide_for_code(code: str, *, kind: str | None = None) -> tuple[str, int] | None:
@@ -402,6 +432,7 @@ __all__ = [
     "WIRE_TOOL",
     "available",
     "decode_fault",
+    "failure_mode_of",
     "forget",
     "miss_for",
     "note_for",

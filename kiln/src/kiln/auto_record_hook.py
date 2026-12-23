@@ -83,6 +83,7 @@ import threading
 import time
 from typing import Any
 
+from kiln.failure_vocabulary import UNNAMED_CAUSE
 from kiln.printers.bambu_pauses import names_a_cancel, pause_named_by
 
 _logger = logging.getLogger(__name__)
@@ -362,26 +363,64 @@ def cancel_intent_pending(printer_name: str) -> bool:
         return False
 
 
-#: Screen codes that say the filament ran out.
-_RAN_OUT_CODES: frozenset[int] = frozenset({0x03008004, 0x03008015})
-_FEEDING_UNITS: frozenset[int] = frozenset({0x07, 0x12, 0x18, 0x2A})
-_RAN_OUT_ENDINGS: frozenset[int] = frozenset({0x8011, 0x801A, 0xC030})
+def _mode_named_by(print_error_code: int, *, wait: bool) -> str | None:
+    """The failure mode Kiln's reading of a firmware error code names, or
+    ``None`` (:func:`kiln._pro_fault_bridge.failure_mode_of`).  Never raises."""
+    try:
+        from kiln._pro_fault_bridge import failure_mode_of
+        from kiln.printers.base import format_error_code
+
+        shown = format_error_code(print_error_code)
+        return failure_mode_of(shown, kind="print_error", wait=wait) if shown else None
+    except Exception as exc:  # noqa: BLE001 -- a reading never costs a record
+        _logger.debug("failure mode not read for code %s: %s", print_error_code, exc)
+        return None
 
 
 def _failure_mode_from_code(print_error_code: int) -> str:
-    """Map a firmware error code to a canonical failure_mode.
+    """The canonical failure_mode a firmware error code is recorded under.
 
     Only a code that says a mode outright gives one; every other code gives
-    "other".  The code itself is kept on the record, and the operator can
-    refine via a manual record_print_outcome call with a specific
-    failure_mode.
+    "other", and so does one whose reading has not reached this computer.
+    Never waits: an ending is recorded on the printer's own message thread.
+    The code itself is kept on the record, and the operator can refine via a
+    manual record_print_outcome call with a specific failure_mode.
     """
-    code = int(print_error_code or 0)
-    if code in _RAN_OUT_CODES or (
-        (code >> 24) & 0xFF in _FEEDING_UNITS and code & 0xFFFF in _RAN_OUT_ENDINGS
-    ):
-        return "filament_runout"
-    return "other"
+    return _mode_named_by(print_error_code, wait=False) or UNNAMED_CAUSE
+
+
+def _name_failure_soon(row_id: Any, print_error_code: int) -> None:
+    """Fill in the mode of a failure just recorded as "other", when the
+    reading of its code arrives.
+
+    On a thread of its own, so no record waits for it.  The wait is a few
+    seconds at most and the thread is not a daemon, so a process about to end
+    finishes it.  Never raises.
+    """
+    if not print_error_code or isinstance(row_id, bool) or not isinstance(row_id, int):
+        return
+    try:
+        from kiln.persistence import get_db
+
+        threading.Thread(
+            target=name_failure, args=(get_db(), row_id, print_error_code), name="kiln-failure-mode", daemon=False,
+        ).start()
+    except Exception as exc:  # noqa: BLE001 -- the record stands as it is
+        _logger.debug("failure mode not asked for on row %s: %s", row_id, exc)
+
+
+def name_failure(db: Any, row_id: int, print_error_code: int) -> None:
+    """Give the reading of *print_error_code* its few seconds to arrive, and
+    write the mode it names on row *row_id*, recorded as "other".  Never
+    raises."""
+    mode = _mode_named_by(print_error_code, wait=True)
+    if mode is None:
+        return
+    try:
+        if db.name_failure(row_id, mode, print_error=print_error_code):
+            _logger.info("auto_record_hook: row %s names its failure: %r", row_id, mode)
+    except Exception as exc:  # noqa: BLE001 -- the record stands as it is
+        _logger.debug("failure mode not written on row %s: %s", row_id, exc)
 
 
 def _infer_outcome(
@@ -627,6 +666,8 @@ def fire_terminal_state_hook(
 
     if not reached_written:
         _note_reached_plastic(printer_name, file_name or job_id, reached, settled=True)
+    if failure_mode == UNNAMED_CAUSE and isinstance(result, dict):
+        _name_failure_soon(result.get("outcome_id"), print_error_code)
     link_soon()
 
     _logger.info(
@@ -1196,7 +1237,9 @@ def reconcile_pending_outcomes(
                 # Seen to stop now; a row settled on a later reconnect keeps
                 # no ending time for a word the printer did not name.
                 update["ended_at"] = time.time()
-            db.save_print_outcome(update)
+            row_id = db.save_print_outcome(update)
+            if failure_mode == UNNAMED_CAUSE:
+                _name_failure_soon(row_id, row_error)
             resolved.append({**row, "outcome": outcome, "notes": note})
             # Share a success or failure resolution with the community
             # pool; ``unknown`` contributes nothing.

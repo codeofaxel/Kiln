@@ -10331,10 +10331,12 @@ def monitor_print(
                 f"- Errors: {error_str}",
             ]
         )
+        from kiln.notices_said import still_to_say
         from kiln.printers.base import describe_notices
 
         _still_shown = sd.get("cancel_note") if state_str != "idle" else None
-        if _notices_said := " ".join(filter(None, [describe_notices(sd.get("notices")), _still_shown])):
+        _notices = describe_notices(still_to_say(adapter, jd, sd.get("notices")))
+        if _notices_said := " ".join(filter(None, [_notices, _still_shown])):
             lines.append(f"- Printer notices: {_notices_said}")
 
         # --- Material and cost ---

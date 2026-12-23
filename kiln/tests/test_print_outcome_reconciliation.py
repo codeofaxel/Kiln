@@ -63,6 +63,15 @@ def _reset_hook_state():
     yield
 
 
+#: A fault code, and Kiln's reading of it naming the kind of failure it is.
+CODE = 0x0F00_0001
+
+
+@pytest.fixture
+def ran_out(monkeypatch):
+    monkeypatch.setattr("kiln._pro_fault_bridge.failure_mode_of", lambda *a, **k: "filament_runout")
+
+
 # ---------------------------------------------------------------------------
 # Layer 1 — never lose the start.
 # ---------------------------------------------------------------------------
@@ -276,7 +285,7 @@ class TestReconcileFederation:
         assert calls[0]["outcome"] == "success"
         assert calls[0]["printer_name"] == "bambu-a1"
 
-    def test_reconciled_failure_contributes_with_mode(self, tmp_kiln_env, monkeypatch):
+    def test_reconciled_failure_contributes_with_mode(self, tmp_kiln_env, monkeypatch, ran_out):
         import kiln.community_autofire as caf
 
         calls: list[dict] = []
@@ -288,7 +297,7 @@ class TestReconcileFederation:
         hook.reconcile_pending_outcomes(
             printer_name="bambu-a1",
             gcode_state="failed",
-            print_error_code=0x0700_8011,
+            print_error_code=CODE,
             current_job_label="vase",
         )
         assert len(calls) == 1
@@ -327,17 +336,17 @@ class TestReconnectReconciliation:
         assert row["outcome"] == "success"
         assert row["determined_by"] == "inferred"
 
-    def test_terminal_failed_resolves_failed_with_mode(self, tmp_kiln_env):
+    def test_terminal_failed_resolves_failed_with_mode(self, tmp_kiln_env, ran_out):
         from kiln.persistence import get_db
 
         hook.open_pending_outcome("bambu-a1", "vase.3mf")
         hook.reconcile_pending_outcomes(
             printer_name="bambu-a1",
             gcode_state="failed",
-            print_error_code=0x0700_8011,
+            print_error_code=CODE,
             current_job_label="vase",
         )
-        # A run-out spool is recorded with its cause.
+        # Recorded with the cause its code names.
         assert get_db().list_print_outcomes(printer_name="bambu-a1") == []
         row = get_db().list_print_outcomes(printer_name="bambu-a1", include_all=True)[0]
         assert row["outcome"] == "failed"
@@ -484,7 +493,7 @@ class TestAdapterGenericWiring:
         assert rows[0]["outcome"] == "unknown"
         assert rows[0]["determined_by"] == "inferred"
 
-    def test_a_fault_code_showing_at_a_bare_idle_resolves_failed(self, tmp_kiln_env):
+    def test_a_fault_code_showing_at_a_bare_idle_resolves_failed(self, tmp_kiln_env, ran_out):
         """The polled path hands the hook the fault code the state carries:
         an idle that names no ending, with a fault showing, is a failure."""
         from kiln.persistence import get_db
@@ -494,13 +503,13 @@ class TestAdapterGenericWiring:
         adapter = self._adapter()
         adapter._status = PrinterStatus.PRINTING
         adapter.get_state()
-        adapter._status, adapter._fault = PrinterStatus.IDLE, 0x07008011
+        adapter._status, adapter._fault = PrinterStatus.IDLE, CODE
         adapter.get_state()
 
         rows = get_db().list_print_outcomes(printer_name="poll-printer", include_all=True)
         assert len(rows) == 1
         assert (rows[0]["outcome"], rows[0]["failure_mode"]) == ("failed", "filament_runout")
-        assert rows[0]["print_error"] == 0x07008011
+        assert rows[0]["print_error"] == CODE
 
     def test_printing_to_error_resolves_failed(self, tmp_kiln_env):
         from kiln.persistence import get_db

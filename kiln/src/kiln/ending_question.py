@@ -153,6 +153,20 @@ def _filed_name(printer_name: str | None) -> str | None:
     return outcome_printer_name(server._get_adapter()) or None
 
 
+def _with_its_cause(row: dict[str, Any], db: Any) -> dict[str, Any]:
+    """*row*, once the reading of the code its print stopped on has had a
+    moment to arrive (:func:`kiln.auto_record_hook.name_failure`): a stop
+    whose cause is known owes no question."""
+    from kiln.failure_vocabulary import UNNAMED_CAUSE
+
+    if row.get("failure_mode") != UNNAMED_CAUSE or not row.get("print_error"):
+        return row
+    from kiln.auto_record_hook import name_failure
+
+    name_failure(db, row["id"], row["print_error"])
+    return db.get_print_outcome(row["job_id"]) or row
+
+
 def for_printer(
     printer_name: str | None, *, cancelling: bool = False, db: Any = None, experiment_only: bool = False,
 ) -> dict[str, Any] | None:
@@ -181,7 +195,7 @@ def for_printer(
             return None
         if experiment_only and not experiment_owes(row):
             return None
-        return for_row(row)
+        return for_row(_with_its_cause(row, db))
     except Exception:  # noqa: BLE001
         _logger.debug("ending question not read", exc_info=True)
         return None
