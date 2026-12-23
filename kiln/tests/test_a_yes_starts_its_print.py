@@ -12,15 +12,17 @@ included: only the slicer is a program that does not slice
 (``tests/_a_slicer_program.py``), so this runs on a computer with none.
 
 No list here is kept by hand.  The tools are the ones Kiln asks about; what
-each can be asked for is read from what it takes; the copies Kiln can make of
-a part on the way are the kinds Kiln knows.  A new one of any of these fails
-the census below until it has a walk.
+each can be asked for is read from what it takes; the places that make a copy
+of the part on the way to the printer are read from the code.  A new one of
+any of these fails the census below until it has a walk.
 """
 
 from __future__ import annotations
 
+import ast
 import itertools
 import json
+import sys
 import threading
 import zipfile
 from collections.abc import Callable
@@ -31,12 +33,14 @@ from typing import Any
 
 import pytest
 
+import kiln
 from kiln import plate_state, print_signoff, server
 from kiln.licensing import LicenseTier
 from kiln.printers.base import PrinterStatus
 from tests._a_slicer_program import parts_in, put, said, width_in
 from tests._approval_bench import PRINTER, Machine, gcode, refusal_code, reset, tray
 from tests._slicing_doors_bench import CALLS, MODEL, SlicingDoors, open_doors
+from tests.test_plate_fill_doors import _fill_verdict
 from tests.test_plate_placement_doors import _cube
 from tests.test_the_persons_slicer import computer, person  # noqa: F401 -- fixtures
 
@@ -51,6 +55,9 @@ class Bench(SlicingDoors):
     turn: Callable[[], None]
     first_part: str
     another_part: str
+    slicer_here: str
+    #: Where Kiln's service puts copies of the part, for a person it answers.
+    spots: tuple[list[float], ...] = ()
 
     def printer(self, name: str) -> Any:
         return self.shop.printers[name]
@@ -63,7 +70,11 @@ class Bench(SlicingDoors):
         }
 
     def serve(self, tool: str, **asked: Any) -> dict[str, Any]:
-        """Four of the part on each printer now, and two more on the first after."""
+        """Four of the part on each printer now, and two more on the first
+        after; and the :attr:`spots` for a plate of copies."""
+        if tool == "placement_plan" and self.spots:
+            many = int(asked["copies"])
+            return {"verdict": _fill_verdict([*self.spots[:many]], wanted=many, size=asked["part"]["size_mm"][0])}
         if tool != "plan_fleet_fill":
             return super().serve(tool, **asked)
         from tests.test_fleet_fill_door import _fill
@@ -89,13 +100,13 @@ def at(request, monkeypatch, tmp_path, computer) -> Bench:  # noqa: F811
     from kiln.events import EventBus
     from kiln.scheduler import JobScheduler
 
-    for path in computer(getattr(request, "param", "OrcaSlicer")).values():
-        put(path, gcode())
+    slicer_here = getattr(request, "param", "OrcaSlicer")
+    put(computer(slicer_here)[slicer_here], gcode())
     made = open_doors(
         monkeypatch, tmp_path, computer, slices_stood_in=False, bench=Bench,
         **{PRINTER: Machine(), ANOTHER: Machine()},
     )
-    made.first_part = made.part
+    made.first_part, made.slicer_here = made.part, slicer_here
     for machine in made.shop.printers.values():
         machine.trays = [tray(0, "FF6A13"), tray(1, "FFFFFF")]
     (tmp_path / "other").mkdir()
@@ -145,8 +156,9 @@ class Way:
     starts: tuple[int, ...] = (1,)
     #: What the question says before the part's name.
     says: str = ""
-    #: The copies of the part Kiln makes on the way (``print_signoff._COPY_KINDS``).
-    makes: frozenset[str] = frozenset()
+    #: The function that makes the copy of the part that prints, where the part
+    #: is not sliced as it is; by slicer where they differ.
+    made_in: str | dict[str, str] = ""
     #: The slicers here that can make it.
     slicers: frozenset[str] = frozenset({"PrusaSlicer", "OrcaSlicer"})
     #: Nothing starts before the queue's turn.
@@ -155,6 +167,10 @@ class Way:
     run: bool = False
     #: How wide the part is.
     width: float = WIDTH
+
+    def makers(self, slicer: str) -> set[str]:
+        made_in = self.made_in.get(slicer, "") if isinstance(self.made_in, dict) else self.made_in
+        return {made_in} if made_in else set()
 
 
 def _asks(tool: str, **more: Any) -> Callable[[Bench, str], dict[str, Any]]:
@@ -221,6 +237,14 @@ def _a_plate_of_two_materials(at: Bench, part: str) -> dict[str, Any]:
     return asked
 
 
+def _where_the_service_says(call: Callable[[Bench, str], dict[str, Any]]) -> Callable[[Bench, str], dict[str, Any]]:
+    """*call*, by a person Kiln's service answers with a spot for each copy."""
+    def placed(at: Bench, part: str) -> dict[str, Any]:
+        at.spots = ([11.0, 13.0], [109.0, 13.0], [11.0, 111.0], [109.0, 111.0])
+        return call(at, part)
+    return placed
+
+
 def _a_run(at: Bench, part: str) -> dict[str, Any]:
     """The go of a plan already made."""
     at.part, at.plan_id = part, ""
@@ -229,8 +253,9 @@ def _a_run(at: Bench, part: str) -> dict[str, Any]:
     return {**CALLS["plan_multi_copy_split"](at), "copies": 10}
 
 
-MOVED, CONVERTED, REPEATED = frozenset({"moved"}), frozenset({"converted"}), frozenset({"repeated"})
 ORCA = frozenset({"OrcaSlicer"})
+ONE_MESH = "auto_orient.duplicate_stl_on_plate"
+COPIES = {"PrusaSlicer": "slicer._slice_file", "OrcaSlicer": ONE_MESH}
 
 WALK: dict[str, dict[str, Way]] = {
     "start_print": {"a sliced file": Way(_on_the_printer)},
@@ -238,12 +263,15 @@ WALK: dict[str, dict[str, Way]] = {
     "submit_job": {"a queued plate at its turn": Way(_on_the_printer, queued=True)},
     "slice_and_print": {
         "one part": Way(_asks("slice_and_print")),
-        "a part off the bed": Way(_of_a_part(_off_the_bed, _asks("slice_and_print")), makes=MOVED),
+        "a part off the bed": Way(
+            _of_a_part(_off_the_bed, _asks("slice_and_print")), made_in="slicer_tools._auto_center_off_bed",
+        ),
     },
     "run_quick_print": {
         "one part": Way(_asks("run_quick_print")),
         "a part in another format": Way(
-            _of_a_part(_in_another_format, _asks("run_quick_print", skip_validation=False)), makes=CONVERTED,
+            _of_a_part(_in_another_format, _asks("run_quick_print", skip_validation=False)),
+            made_in="colored_model.file_to_slice",
         ),
     },
     "run_reslice_and_print": {
@@ -253,21 +281,28 @@ WALK: dict[str, dict[str, Way]] = {
     "retry_print_with_fix": {"one part": Way(_asks("retry_print_with_fix"))},
     "reprint_with_material": {"one part": Way(_asks("reprint_with_material"))},
     "multi_copy_print": {
-        "2 copies": Way(_asks("multi_copy_print", copies=2), (2,), "2 copies of ", REPEATED),
+        "2 copies": Way(_asks("multi_copy_print", copies=2), (2,), "2 copies of ", COPIES),
         "3 copies": Way(
             _asks("multi_copy_print", copies=3, spacing_mm=6.0, overrides='{"fill_density": "30%"}'), (3,),
-            "3 copies of ", REPEATED,
+            "3 copies of ", COPIES,
         ),
         "as many as fit, and all do": Way(
-            _asks("multi_copy_print", copies=2, fill=True), (2,), "2 copies of ", REPEATED,
+            _asks("multi_copy_print", copies=2, fill=True), (2,), "2 copies of ", ONE_MESH,
         ),
         "as many as fit, and the rest after": Way(
             _of_a_part(_four_fill_the_plate, _asks("multi_copy_print", copies=6, fill=True)), (4, 2),
-            "6 copies of ", REPEATED, width=90.0,
+            "6 copies of ", ONE_MESH, width=90.0,
+        ),
+        "as many as fit, where Kiln's service says": Way(
+            _where_the_service_says(_of_a_part(_four_fill_the_plate, _asks("multi_copy_print", copies=6, fill=True))),
+            (4, 2), "6 copies of ", "slicer_tools._fill_plate_placement", width=90.0,
         ),
     },
     "multi_color_copies": {
-        "a color each": Way(_asks("multi_color_copies"), (2,), slicers=ORCA),
+        "a color each, from the spools named": Way(_asks("multi_color_copies"), (2,), "2 copies of ", slicers=ORCA),
+        "a color each, from every spool loaded": Way(
+            _asks("multi_color_copies", ams_slots=None), (2,), "2 copies of ", slicers=ORCA,
+        ),
         "a color each, and how many": Way(
             _asks("multi_color_copies", copies=2, spacing_mm=6.0), (2,), "2 copies of ", slicers=ORCA,
         ),
@@ -277,7 +312,7 @@ WALK: dict[str, dict[str, Way]] = {
     },
     "plan_multi_copy_split": {
         "a run across printers": Way(
-            _of_a_part(_four_fill_the_plate, _a_run), (4, 2), "10 copies of ", REPEATED, queued=True, run=True,
+            _of_a_part(_four_fill_the_plate, _a_run), (4, 2), "10 copies of ", ONE_MESH, queued=True, run=True,
             width=90.0,
         ),
     },
@@ -321,9 +356,15 @@ def said_in_the_dialog(monkeypatch) -> list[str]:
 @pytest.mark.parametrize(("at", "tool", "name"), EVERY_WAY, indirect=["at"], ids=["-".join(w) for w in EVERY_WAY])
 def test_the_yes_starts_that_print_once_and_no_other(at, monkeypatch, said_in_the_dialog, tool, name):
     way = WALK[tool][name]
-    noted: list[str] = []
+    made_in: set[str] = set()
     real = print_signoff.note_copy
-    monkeypatch.setattr(print_signoff, "note_copy", lambda *a, how, **k: (noted.append(how), real(*a, how=how, **k)))
+
+    def _noted(*args: Any, **more: Any) -> None:
+        by = sys._getframe(1).f_code
+        made_in.add(f"{Path(by.co_filename).stem}.{by.co_name}")
+        real(*args, **more)
+
+    monkeypatch.setattr(print_signoff, "note_copy", _noted)
 
     # Another part of the same name, asked for the same way: its own yes, never this one's.
     theirs = way.call(at, at.another_part) if tool != "multi_material_print" else None
@@ -358,7 +399,7 @@ def test_the_yes_starts_that_print_once_and_no_other(at, monkeypatch, said_in_th
         at.turn()
     first_printer = {PRINTER: [(way.starts[0], way.width)]}
     assert at.started() == ({**first_printer, ANOTHER: [(4, way.width)]} if way.run else first_printer), out
-    assert set(noted) == set(way.makes), "the copies of the part Kiln made on the way"
+    assert made_in == way.makers(at.slicer_here), "where the copy of the part that prints was made"
     assert way.says in question and ("copies of" in question) == bool(way.says), question
 
     # Used: the same call again is a question again.
@@ -410,6 +451,60 @@ def test_a_yes_at_the_terminal_starts_that_print_once(at, terminal, asked, says,
     assert says in done.output and ("as many as fit on the plate print now" in done.output) == ("--fill" in asked)
 
 
+def test_copies_in_a_color_each_at_the_terminal_say_how_many(at, terminal):
+    from kiln.printers.bambu import BambuAdapter
+
+    class ABambu(Machine, BambuAdapter):
+        """The command names trays only at a Bambu.  What its file is wrapped in is not this test's."""
+
+        def __init__(self) -> None:
+            BambuAdapter.__init__(self, host="192.0.2.21", access_code="12345678", serial="01S00C000000001")
+            Machine.__init__(self)
+
+        def wrap_gcode_as_3mf(self, path: str, **_how: Any) -> str:
+            return path
+
+    trays = at.printer(PRINTER).trays
+    at.shop.printers[PRINTER] = ABambu()
+    at.printer(PRINTER).trays = trays
+    done = terminal(at.first_part, "--copies", "2", "--ams-mapping", "0,1")
+    assert "Start printing 2 copies of “" in done.output, done.output
+    assert done.exit_code == 0 and at.started() == {PRINTER: [(2, WIDTH)]}, done.output
+
+
+# ---------------------------------------------------------------------------
+# A color each, from the spools loaded when they said yes
+# ---------------------------------------------------------------------------
+
+
+def _in_colors(at: Bench, **more: Any) -> dict[str, Any]:
+    at.part = at.first_part
+    return {**CALLS["multi_color_copies"](at), "ams_slots": None, **more}
+
+
+def test_a_spool_loaded_after_the_yes_prints_no_copy_nobody_was_told_of(at, monkeypatch):
+    asked = _in_colors(at)
+    shown = {"preview_token": at.shop.token(at.part)}
+    at.shop.call("multi_color_copies", **asked, **shown)
+    assert "2 copies of" in at.shop.banners[-1]
+    at.shop.type_the_code()
+    three = [tray(n, color) for n, color in enumerate(("FF6A13", "FFFFFF", "0033CC"))]
+    monkeypatch.setattr(server, "ams_status", lambda: {"success": True, "units": [{"unit_id": "0", "trays": three}]})
+    held = at.shop.call("multi_color_copies", **asked, **shown)
+    assert refusal_code(held) == "PREVIEW_NOT_CONFIRMED" and at.started() == {}, held
+    assert "3 copies of" in at.shop.banners[-1], "asked again, about three"
+
+
+def test_fewer_spools_than_copies_print_none(at):
+    asked = _in_colors(at, copies=3)
+    shown = {"preview_token": at.shop.token(at.part)}
+    at.shop.call("multi_color_copies", **asked, **shown)
+    at.shop.type_the_code()
+    out = at.shop.call("multi_color_copies", **asked, **shown)
+    assert refusal_code(out) == "NO_MATERIAL" and at.started() == {}, out
+    assert "2 loaded spools hold PLA" in out["error"]["message"]
+
+
 # ---------------------------------------------------------------------------
 # Every tool and every way: found from the code
 # ---------------------------------------------------------------------------
@@ -429,13 +524,30 @@ SAME_PLATE: dict[str, str] = {
     "placement": "beside a part still on the plate: tests/test_plate_placement_doors.py",
 }
 
-#: The copies of a part Kiln makes that no yes to the part covers, or that are
-#: made on another path, each with where that is held.
-COPIES_ELSEWHERE: dict[str, str] = {
-    "repaired": "another part: tests/test_a_yes_for_copies_is_for_that_many.py",
-    "rescaled": "another part: tests/test_a_yes_for_copies_is_for_that_many.py",
-    "finished": "at the upload: tests/test_a_finished_copy_starts_under_its_yes.py",
+#: What makes a copy of the part and has no walk to a start above, each with
+#: what holds it instead.
+MADE_ELSEWHERE: dict[str, str] = {
+    "slicer_tools._place_copy": (
+        "beside a part still on the plate, up to the sliced file: tests/test_plate_placement_doors.py"
+    ),
+    "validation_pipeline_tools.gate_for_print": (
+        "a part repaired or put in another unit is another part, which no yes to this one starts"
+    ),
+    "server._offer_to_finish_the_file": (
+        "a sliced file, finished before the person is asked: tests/test_every_printers_file_leaves_complete.py"
+    ),
 }
+
+
+def _makers_of_a_copy(node: ast.AST, inside: str = "") -> set[str]:
+    """The functions in *node* that say they made a copy of a part."""
+    found: set[str] = set()
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.Call) and "note_copy" in (getattr(child.func, "attr", ""), getattr(child.func, "id", "")):
+            found.add(inside)
+        is_function = isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+        found |= _makers_of_a_copy(child, child.name if is_function else inside)
+    return found
 
 
 def _without_a_walk(takes: dict[str, set[str]], walked: dict[str, set[str]]) -> list[str]:
@@ -472,7 +584,14 @@ def test_every_tool_that_asks_is_walked_in_every_way_it_can_be_asked(at, every_t
     ]
 
 
-def test_every_copy_of_a_part_kiln_can_make_is_walked():
-    walked = {kind for ways in WALK.values() for way in ways.values() for kind in way.makes}
-    assert walked | COPIES_ELSEWHERE.keys() == print_signoff._COPY_KINDS
-    assert walked.isdisjoint(COPIES_ELSEWHERE)
+def test_every_place_that_makes_a_copy_of_the_part_is_walked():
+    makers = {
+        f"{path.stem}.{function}" for path in Path(kiln.__file__).parent.rglob("*.py")
+        if "note_copy(" in (code := path.read_text(encoding="utf-8")) for function in _makers_of_a_copy(ast.parse(code))
+    }
+    walked = {
+        maker for ways in WALK.values() for way in ways.values() for slicer in way.slicers for maker in way.makers(slicer)
+    }
+    assert walked | MADE_ELSEWHERE.keys() == makers
+    assert walked.isdisjoint(MADE_ELSEWHERE)
+    assert _makers_of_a_copy(ast.parse("def lay_out():\n    signoff.note_copy(part, plate)")) == {"lay_out"}

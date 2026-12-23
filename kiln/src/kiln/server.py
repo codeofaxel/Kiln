@@ -3041,12 +3041,27 @@ def _copies_asked(tool_name: str, arguments: dict[str, Any] | None) -> Copies:
 
             found = _fill_record(str(given.get("plan_id") or "")) if given.get("submit") else None
             wanted, fits = int(((found[1].get("fill") or {}) if found else {}).get("wanted") or 1), True
+        elif tool_name == "multi_color_copies" and not given.get("copies"):
+            wanted, fits = _one_from_each_spool(given), False
         else:
             wanted = int(given.get("copies") or 1) if _asks_for_consent(tool_name) else 1
             fits = str(given.get("fill")).strip().lower() in ("true", "1", "yes", "on")
     except Exception:  # noqa: BLE001 -- a number that cannot be read is refused by the tool itself
         return ONE_COPY
     return ((1 if fits else wanted), wanted) if wanted > 1 else ONE_COPY
+
+
+def _one_from_each_spool(given: dict[str, Any]) -> int:
+    """How many copies ``multi_color_copies`` prints when its call names no
+    number: one from each spool it names, else from each one loaded in its
+    plastic."""
+    spools = given.get("ams_slots")
+    if spools:
+        return len(json.loads(spools) if isinstance(spools, str) else spools)
+    from kiln.named_plastic import or_assumed
+
+    loaded = ams_status()
+    return len(_loaded_spools_of(or_assumed(given.get("material")), loaded)) if loaded.get("success") else 1
 
 
 def _print_id_for_the_account(file_value: str) -> str:
@@ -3429,6 +3444,7 @@ def _terms_of(
     (:data:`kiln.kept_yes.Terms`): the facts their question states, and the
     plate, the spools and the settings the call names."""
     use, mapping = _asked_feeds(arguments)
+    copies = _this_calls_copies.get()
     machine = ""
     with contextlib.suppress(Exception):
         from kiln.registry import stable_machine_fingerprint
@@ -3440,6 +3456,7 @@ def _terms_of(
         "kind": kind,
         "machine": machine,
         "plate": plate if isinstance(plate, int) and not isinstance(plate, bool) else 1,
+        **({"copies": list(copies)} if copies != ONE_COPY else {}),
         **({"tool_slot_approval": facts.tool_slot_approval} if facts.tool_slot_approval else {}),
         "bed": str(arguments.get("bed_type") or "auto").strip().lower(),
         **({"spool": facts.spool} if facts.spool else {}),
@@ -3593,7 +3610,7 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     _account_passed_over.set("")
     file_value = _consent_subject(tool_name, arguments)
     _this_calls_plate.set((arguments or {}).get("plate_number"))
-    copies = _copies_asked(tool_name, arguments)
+    copies = await asyncio.to_thread(_copies_asked, tool_name, arguments)
     _this_calls_copies.set(copies)
     if file_value is None or ctx is None:
         return None
@@ -10958,6 +10975,19 @@ def _ams_tray_rows(ams_result: dict[str, Any]) -> list[tuple[int, str, dict[str,
             continue
         rows.append((tid, str(tray.get("name") or found.name), tray))
     return rows
+
+
+def _loaded_spools_of(material: str, ams_result: dict[str, Any]) -> list[tuple[int, str, str]]:
+    """``(tray_id, name, "#RRGGBB")`` for each tray in an ``ams_status`` reply
+    that holds *material*: what copies in a color each print from when nobody
+    named the spools."""
+    from kiln.ams_routing import same_plastic
+
+    return [
+        (tid, name, f"#{color[:6]}")
+        for tid, name, tray in _ams_tray_rows(ams_result)
+        if same_plastic(material, tray.get("tray_type")) and len(color := tray.get("tray_color", "000000FF")) >= 6
+    ]
 
 
 def _unsuppliable_color_words(
@@ -28789,9 +28819,8 @@ def multi_color_copies(
     slicer_path, err = _resolve_slicer(slicer, slicer_path)
     if err:
         return err
-    if block := _preview_gate_error(
-        "multi_color_copies", model_path, preview_token, copies=_copies_asked("multi_color_copies", {"copies": copies}),
-    ):
+    asked_for = _copies_asked("multi_color_copies", {"copies": copies, "ams_slots": ams_slots, "material": material})
+    if block := _preview_gate_error("multi_color_copies", model_path, preview_token, copies=asked_for):
         return block
     from kiln.named_plastic import KILN_ASSUMED, named, or_assumed, say_when_assumed
 
@@ -28876,16 +28905,10 @@ def multi_color_copies(
                         "Kiln couldn't read the AMS. Give the slots yourself in `ams_slots`.",
                         code="AMS_ERROR",
                     )
-                from kiln.ams_routing import same_plastic
-
-                for tid, name, tray in _ams_tray_rows(ams_result):
-                    if same_plastic(material, tray.get("tray_type")):
-                        color_hex = tray.get("tray_color", "000000FF")
-                        # Convert RRGGBBAA to #RRGGBB
-                        if len(color_hex) >= 6:
-                            resolved_slots.append(tid)
-                            resolved_names[tid] = name
-                            resolved_colors.append(f"#{color_hex[:6]}")
+                for tid, name, color in _loaded_spools_of(material, ams_result):
+                    resolved_slots.append(tid)
+                    resolved_names[tid] = name
+                    resolved_colors.append(color)
             except Exception as exc:
                 return _error_dict(
                     f"Kiln couldn't read the AMS: {_plain_words.said(exc)}. Give the slots yourself in `ams_slots`.",
@@ -28911,12 +28934,19 @@ def multi_color_copies(
                     "options": _spool_calls(miss.options),
                 })
 
-        # Apply copies limit if specified
-        if copies is not None:
-            resolved_slots = resolved_slots[:copies]
-            resolved_colors = resolved_colors[:copies]
+        # As many as the person was told of, one from each spool.
+        wanted = asked_for[1]
+        resolved_slots = resolved_slots[:wanted]
+        resolved_colors = resolved_colors[:wanted]
 
         n_copies = len(resolved_slots)
+        if 1 < n_copies < wanted:
+            return _error_dict(
+                f"{wanted} copies in a color each need {wanted} spools, and {n_copies} loaded spools hold "
+                f"{material}. Load more, or ask for {n_copies} copies.{assumed_note}",
+                code="NO_MATERIAL",
+                retryable=False,
+            )
         if n_copies < 2:
             return _error_dict(
                 "Copies in more than one color need at least 2 AMS slots. For one color, use `start_print`.",

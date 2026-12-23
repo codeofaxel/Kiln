@@ -358,6 +358,7 @@ def confirm_print_at_terminal(
     material: str | None = None,
     spools: dict[str, Any] | None = None,
     copies: tuple[int, int] = (1, 1),
+    says: tuple[int, int] | None = None,
 ) -> bool:
     """Ask the person at this terminal.  ``True`` on a yes (clearance granted),
     ``False`` when nobody is here to ask.  Exits the command on a no.
@@ -370,8 +371,9 @@ def confirm_print_at_terminal(
     described, the person is told so, and the record says ``described``.
     Both halves then go through the one gate every door uses.  *spools* are
     the feed and trays the command names, for the color the question says.
-    *copies* is how many of the part the command prints
-    (:data:`kiln.print_consent.Copies`), said first in the question.
+    *copies* is how many of the part one plate of the command holds
+    (:data:`kiln.print_consent.Copies`), said first in the question; *says*
+    is the number it says where the slice counts them another way.
     """
     if not _person_is_present():
         return False
@@ -397,12 +399,13 @@ def confirm_print_at_terminal(
 
     # The part is named by the rule every approval names it by, with what
     # the print takes and prints in.
-    asked = start_question(display_name(file_path), where, copies)
+    said_copies = says or copies
+    asked = start_question(display_name(file_path), where, said_copies)
     facts = _slice_facts(tool, file_path, printer_name, spools)
     missing = missing_words(facts)
     if missing:
         click.echo(missing)
-    if filled := copies_row(copies, one_plate=True):
+    if filled := copies_row(said_copies, one_plate=True):
         click.echo(f"{row_label(COPIES_ROW)}: {filled}")
 
     judged = _approval_judged_for({"material": material or ""}, printer_name)

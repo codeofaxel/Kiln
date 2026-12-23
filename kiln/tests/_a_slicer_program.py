@@ -87,7 +87,8 @@ def sliced(path, filaments):
     found = corners(path)
     said = "; parts sliced: %d\n; part width: %g\n" % (len(found), max(width(p) for p in found))
     colors = "".join("T%d\nG1 X120 Y120 E1.5\n" % n for n in range(filaments)) if filaments > 1 else ""
-    return body.replace("; filament used [g]", said + colors + "; filament used [g]", 1)
+    printed, off, ended = body.partition("M104 S0")
+    return printed + colors + off + ended.replace("; filament used [g]", said + "; filament used [g]", 1)
 
 
 def after(flag):

@@ -656,7 +656,7 @@ class TestPrintingDoorsSayTheComposersSafety:
             assert refused["error"]["code"] == "PREVIEW_NOT_CONFIRMED", refused
             reslice.assert_not_called()
             token = get_preview_gate().issue(stl).token
-            said_go = set_consent(PrintConsent(tool="multi_color_copies", file_name=stl, printer_name=None))
+            said_go = set_consent(PrintConsent(tool="multi_color_copies", file_name=stl, printer_name=None, copies=(2, 2)))
             try:
                 printed = server.multi_color_copies(**kwargs, preview_token=token)
             finally:
@@ -808,7 +808,7 @@ class TestMultiMaterialPrintWaitsForTheGo:
         stl = TestPerObjectPrintsRefuse()._stl(tmp_path)
         with self._printer() as started:
             token = get_preview_gate().issue(stl, door="stage").token
-            said_go = set_consent(PrintConsent(tool="multi_color_copies", file_name=stl, printer_name=None))
+            said_go = set_consent(PrintConsent(tool="multi_color_copies", file_name=stl, printer_name=None, copies=(2, 2)))
             try:
                 printed = server.multi_color_copies(
                     model_path=stl, copies=2, ams_slots=[0, 1], material="PETG",
