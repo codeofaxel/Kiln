@@ -443,6 +443,7 @@ def _ask_for_approval(f: _Found, sha: str, printer: str) -> Any:
         return bridge_client.ask_the_account(
             file_sha256=sha, file_name=f.name, printer_name=printer,
             picture_path=picture_path, shown_door="", local_path=f.path,
+            card=bridge_client.AskCard(bed=bridge_client.bed_to_ask_about(printer)),
         )
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
