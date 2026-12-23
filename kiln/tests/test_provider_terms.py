@@ -32,7 +32,7 @@ def test_order_terms_say_who_refunds_what():
     manufacturing price and Kiln refunds only its own fee (Terms §5.6)."""
     said = " ".join(provider_terms.order_terms("craftcloud")).lower()
     for fact in (
-        "nothing is made until you pay",
+        "nothing is printed until you pay",
         "7%",
         "craftcloud refunds you in full",
         "kiln refunds its own fee",

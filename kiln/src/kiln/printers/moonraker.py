@@ -2334,15 +2334,11 @@ class MoonrakerAdapter(PrinterAdapter):
     # ------------------------------------------------------------------
 
     def get_snapshot(self) -> bytes | None:
-        """A picture from the first camera in Moonraker's webcam list.
-
-        Its still address when one is listed, else the first frame of its
-        video address.  With no camera listed: the printer's own camera
-        folder, then the video address the printer serves outside the list.
-
-        Only reading the list asks the printer; everything after it asks the
-        camera, so a failure there is a :class:`CameraStreamError`, never a
-        printer that did not answer.
+        """A picture from the first camera in Moonraker's webcam list: its still
+        address, else the first frame of its video.  With none listed: the
+        printer's own camera folder, then the video address it serves outside
+        the list.  Only reading the list asks the printer; a failure after it
+        is a :class:`CameraStreamError`.
         """
         try:
             payload = self._get_json("/server/webcams/list")
