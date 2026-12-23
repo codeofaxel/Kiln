@@ -438,14 +438,15 @@ def update_argvs(
     return argvs
 
 
-def put_back_argv(argvs: Sequence[list[str]], kind: str) -> list[str] | None:
-    """The command that installs Kiln again when a failed update of a uv copy
-    took it away, else ``None``.  uv does that when another program called
-    ``kiln`` stands where it puts Kiln's."""
-    if kind != UV_TOOL or not argvs or install_kind() == UV_TOOL:
-        return None
-    first = argvs[0]
-    return [*first[:3], "--force", *first[3:]]
+def put_back_argvs(argvs: Sequence[list[str]], kind: str) -> list[list[str]]:
+    """The commands that install Kiln again when a failed update of a uv copy
+    took it away, best first; empty when Kiln is still there.  uv takes it
+    away when another program called ``kiln`` stands where it puts Kiln's.
+    They are the update's own commands, so the last names Kiln alone: a part
+    that cannot be downloaded never keeps Kiln itself from coming back."""
+    if kind != UV_TOOL or install_kind() == UV_TOOL:
+        return []
+    return [[*argv[:3], "--force", *argv[3:]] for argv in argvs]
 
 
 def missing_part(what: str, package: str) -> str:
@@ -648,9 +649,13 @@ def perform_upgrade(
                 "message": f"This computer has nothing Kiln can update itself with. Update it with: {line}",
             }
         run = run_installer(argvs, runner=runner, timeout=timeout)
-        again = None if run.ok else put_back_argv(argvs, kind)
-        if again:
-            run = run_installer([again], runner=runner, timeout=timeout)
+        if not run.ok:
+            # One at a time: a part that could not be downloaded says nothing
+            # about Kiln itself, which uv may already have here.
+            for argv in put_back_argvs(argvs, kind):
+                run = run_installer([argv], runner=runner, timeout=timeout)
+                if run.ok:
+                    break
         if run.error:
             return {
                 "ok": False,

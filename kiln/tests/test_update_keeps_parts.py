@@ -266,6 +266,20 @@ def test_a_copy_a_failed_update_took_away_is_put_back(copy):
     assert "--force" in installer.ran[-1] and _along(installer.ran[-1]) == ["kiln3d[step]"]
 
 
+def test_kiln_comes_back_alone_when_a_part_cannot_be_downloaded(copy):
+    root = copy(CAD)
+    installer = _Installer(
+        fails=lambda argv: "--force" not in argv or "--with" in argv, says="error: Failed to fetch the package",
+        then=lambda: (root / "uv-receipt.toml").unlink(missing_ok=True),
+    )
+
+    result = self_update.perform_upgrade(runner=installer)
+
+    assert result["status"] == "updated"
+    assert "--force" in installer.ran[-1] and _along(installer.ran[-1]) == []
+    assert "`kiln3d[step]`" in result["message"]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="starts a POSIX program")
 def test_kiln_is_put_back_when_its_own_python_went_with_it(monkeypatch, tmp_path):
     """uv takes Kiln's whole environment away, the Python running this in it."""
@@ -294,15 +308,17 @@ def test_a_failed_pip_or_pipx_update_is_not_run_again_with_force(copy, monkeypat
 # ---------------------------------------------------------------------------
 
 
-def _self_update(monkeypatch, codes) -> tuple[list[list[str]], str]:
+def _self_update(monkeypatch, codes, then=None) -> tuple[list[list[str]], str]:
     """The commands ``kiln self-update`` runs when each exits as *codes*
-    says, and what it prints."""
+    says (*then* runs after each), and what it prints."""
     from kiln.cli.main import cli
 
     ran: list[list[str]] = []
 
     def call(argv, **_kwargs):
         ran.append(list(argv))
+        if then:
+            then()
         return codes[len(ran) - 1]
 
     monkeypatch.setattr("kiln.cli.main.run_program.call", call)
@@ -320,6 +336,17 @@ def test_the_terminals_update_brings_the_cad_part_along(copy, monkeypatch):
 
     assert _along(ran[0]) == ["kiln3d[step]"] and "--force" not in ran[0]
     assert "`acme-private`" in said and not [word for argv in ran for word in argv if "acme" in word]
+
+
+def test_the_terminals_update_puts_kiln_back_alone_when_a_part_cannot_come(copy, monkeypatch):
+    root = copy(CAD)
+    ran, said = _self_update(
+        monkeypatch, [1, 1, 1, 0], then=lambda: (root / "uv-receipt.toml").unlink(missing_ok=True),
+    )
+
+    assert ["--force" in argv for argv in ran] == [False, False, True, True]
+    assert _along(ran[2]) == ["kiln3d[step]"] and _along(ran[3]) == []
+    assert "`kiln3d[step]`" in said
 
 
 def test_the_terminals_update_goes_on_without_a_part_and_says_so(copy, monkeypatch):

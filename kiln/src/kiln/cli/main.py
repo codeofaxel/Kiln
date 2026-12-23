@@ -2334,7 +2334,7 @@ def self_update(yes: bool, dry_run: bool) -> None:
         added_here,
         install_kind,
         left_behind,
-        put_back_argv,
+        put_back_argvs,
         start,
         update_argvs,
         update_line,
@@ -2359,10 +2359,11 @@ def self_update(yes: bool, dry_run: bool) -> None:
         cmd = argvs[-1]
         click.echo(f"That didn't work. Trying: {shell_line(cmd)}")
         code = start(run_program.call, cmd)
-    again = None if code == 0 else put_back_argv(argvs, kind)
-    if again:
-        cmd = again
-        code = start(run_program.call, cmd)
+    if code != 0:
+        for cmd in put_back_argvs(argvs, kind):
+            code = start(run_program.call, cmd)
+            if code == 0:
+                break
     if code == 0:
         lost = left_behind(cmd, added)
         if lost:
