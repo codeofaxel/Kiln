@@ -53,6 +53,7 @@ from typing import Any
 
 from kiln.cli_command import kiln_command
 from kiln.print_consent import (
+    ONE_COPY,
     SCOPE_FLEET,
     SOURCE_ALWAYS,
     SOURCE_CI_BYPASS,
@@ -64,6 +65,7 @@ from kiln.print_consent import (
     SOURCE_STANDING_OPT_IN,
     SOURCE_TERMINAL,
     SOURCE_WINDOW,
+    Copies,
 )
 from kiln.spool_pick import GIVEN_BEFORE
 
@@ -300,6 +302,9 @@ class Clearance:
     #: The plate the start was cleared for, when its door named one; a start
     #: of the same file for another plate is not covered.
     plate_number: int | None = None
+    #: How many copies of the part the yes is for: a plate of any other
+    #: number is not covered.
+    copies: Copies = ONE_COPY
 
     def covers_printer(self, printer_name: str | None) -> bool:
         return _scope_covers(self.scope, self.printer_name, printer_name)
@@ -311,10 +316,14 @@ class Clearance:
         if mine == theirs:
             return True
         drawn, source = _sliced_from(file_name)
-        if _norm(drawn) == mine or (source is not None and _norm(source) == mine):
+        if self.copies[0] <= 1 and (_norm(drawn) == mine or (source is not None and _norm(source) == mine)):
             return True
-        # A slice of a copy that only moved the part is a slice of the part.
-        return drawn is not None and _norm(approved_part(drawn)) == mine
+        if drawn is None:
+            return False
+        # A slice of a copy that only moved the part is a slice of the part,
+        # and a slice of a plate Kiln laid it out on is that many of it.
+        part, held = copies_on(drawn)
+        return _norm(part) == mine and self.copies[0] <= held <= self.copies[1]
 
 
 def _scope_covers(scope: Any, aimed: str | None, printer_name: str | None) -> bool:
@@ -389,18 +398,22 @@ COPY_CONVERTED = "converted"
 #: Comment lines the printer's screen reads were added and every move is
 #: unchanged: a yes for the file covers the copy.
 COPY_FINISHED = "finished"
+#: The part was laid out on one plate several times and nothing else: a yes
+#: for that many of the part covers it, and a yes for one never does.
+COPY_REPEATED = "repeated"
 
-_COPY_KINDS = frozenset({COPY_MOVED, COPY_REPAIRED, COPY_RESCALED, COPY_CONVERTED, COPY_FINISHED})
+_COPY_KINDS = frozenset({COPY_MOVED, COPY_REPAIRED, COPY_RESCALED, COPY_CONVERTED, COPY_FINISHED, COPY_REPEATED})
 #: The copies that are still the part the person was shown.
 _SAME_PART = frozenset({COPY_MOVED, COPY_CONVERTED, COPY_FINISHED})
 
 #: How far a chain of copies is followed back (a copy of a copy of ...).
 _MAX_COPY_HOPS = 4
 
-#: ``(copy, part, part_hash, copy_hash, how)`` for each copy this call made,
-#: by real path.  A ContextVar, like the clearance: it lives as long as the
-#: call that made the copies, and a tuple, so no call shares another's.
-_copies: ContextVar[tuple[tuple[str, str, str, str, str], ...]] = ContextVar("kiln_part_copies", default=())
+#: ``(copy, part, part_hash, copy_hash, how, held)`` for each copy this call
+#: made, by real path; *held* is how many of the part it holds.  A
+#: ContextVar, like the clearance: it lives as long as the call that made the
+#: copies, and a tuple, so no call shares another's.
+_copies: ContextVar[tuple[tuple[str, str, str, str, str, int], ...]] = ContextVar("kiln_part_copies", default=())
 
 
 def _real(path: str | None) -> str:
@@ -413,8 +426,9 @@ def _file_hash(path: str) -> str:
     return hash_file(path)
 
 
-def note_copy(part_path: str, copy_path: str, *, how: str) -> None:
-    """Record that Kiln just made *copy_path* from *part_path*, and how.
+def note_copy(part_path: str, copy_path: str, *, how: str, held: int = 1) -> None:
+    """Record that Kiln just made *copy_path* from *part_path*, and how;
+    *held* is how many of the part a :data:`COPY_REPEATED` plate holds.
 
     Called by the code that writes the copy, right after it is written.
     The content of both files is recorded, so the copy is read as the part
@@ -426,7 +440,7 @@ def note_copy(part_path: str, copy_path: str, *, how: str) -> None:
         part, copy = _real(part_path), _real(copy_path)
         if part == copy:
             return
-        entry = (copy, part, _file_hash(part), _file_hash(copy), how)
+        entry = (copy, part, _file_hash(part), _file_hash(copy), how, int(held))
         kept = tuple(e for e in _copies.get() if e[0] != copy)
         _copies.set((*kept, entry)[-64:])
         # Kept past this call too, so a copy sliced later is still traced.
@@ -442,23 +456,23 @@ def parts_of(digest: str) -> list[str]:
     was made from, for a copy whose bytes hash to *digest*."""
     text = str(digest or "").lower()
     found: list[str] = []
-    for _copy, _part, part_hash, copy_hash, how in _copies.get():
+    for _copy, _part, part_hash, copy_hash, how, _held in _copies.get():
         n = min(len(text), len(copy_hash))
         if how in _SAME_PART and n >= 32 and text[:n] == copy_hash.lower()[:n]:
             found.append(part_hash)
     return found
 
 
-def _copy_record(path: str) -> tuple[str, str] | None:
-    """``(part, how)`` when *path* is a copy this call made and neither file
-    has changed since, else ``None``."""
+def _copy_record(path: str) -> tuple[str, str, int] | None:
+    """``(part, how, held)`` when *path* is a copy this call made and neither
+    file has changed since, else ``None``."""
     real = _real(path)
-    for copy, part, part_hash, copy_hash, how in reversed(_copies.get()):
+    for copy, part, part_hash, copy_hash, how, held in reversed(_copies.get()):
         if copy != real:
             continue
         if _file_hash(copy) != copy_hash or _file_hash(part) != part_hash:
             return None
-        return part, how
+        return part, how, held
     return None
 
 
@@ -479,17 +493,34 @@ def approved_part(path: str) -> str:
     return current
 
 
-def changed_from(path: str) -> tuple[str, str] | None:
-    """``(part, how)`` when *path* (or the part a moved copy of it is) is a
-    copy this call made that CHANGED *part*: repaired or rescaled.  A yes
-    for *part* does not cover it.  ``None`` otherwise.  Never raises."""
+def copies_on(path: str) -> tuple[str, int]:
+    """``(part, held)``: the part the file at *path* holds, and how many of
+    it.  A plate Kiln laid the part out on during this call holds as many as
+    it laid; any other file is one of the part a yes names for it
+    (:func:`approved_part`).  Never raises."""
+    plate = approved_part(path)
     try:
-        record = _copy_record(approved_part(path))
+        record = _copy_record(plate) if plate else None
+    except Exception:  # noqa: BLE001 -- unreadable lineage is no lineage
+        logger.debug("copy lineage unreadable", exc_info=True)
+        record = None
+    if record is None or record[1] != COPY_REPEATED:
+        return plate, 1
+    return approved_part(record[0]), record[2]
+
+
+def changed_from(path: str) -> tuple[str, str] | None:
+    """``(part, how)`` when *path* (or the part a moved copy of it is, or a
+    plate of it holds) is a copy this call made that CHANGED *part*: repaired
+    or rescaled.  A yes for *part* does not cover it.  ``None`` otherwise.
+    Never raises."""
+    try:
+        record = _copy_record(copies_on(path)[0])
     except Exception:  # noqa: BLE001
         return None
-    if record is None or record[1] in _SAME_PART:
+    if record is None or record[1] not in (COPY_REPAIRED, COPY_RESCALED):
         return None
-    return record
+    return record[:2]
 
 
 _current: ContextVar[Clearance | None] = ContextVar("kiln_print_clearance", default=None)
@@ -515,15 +546,17 @@ def grant(
     tool_slot_approval: dict[str, Any] | None = None,
     spool: dict[str, Any] | None = None,
     plate_number: int | None = None,
+    copies: Copies = ONE_COPY,
 ) -> Clearance:
-    """Record that this call may start *file_name* on *printer_name*."""
+    """Record that this call may start *file_name* on *printer_name*:
+    *copies* of it, when the yes was for more than one."""
     clearance = Clearance(
         tool=tool, file_name=str(file_name or ""), printer_name=printer_name, source=source, door=door,
         scope=scope, window_id=window_id or "", identity=identity or "",
         yes_sha256=str(yes_sha256 or ""), preview_sha256=str(preview_sha256 or ""),
         from_record=bool(from_record), approval_id=str(approval_id or ""), tool_slot_approval=tool_slot_approval,
         spool=spool if isinstance(spool, dict) and spool else None,
-        plate_number=plate_number,
+        plate_number=plate_number, copies=copies,
     )
     _current.set(clearance)
     if source in PERSON_NOW_SOURCES and not from_record:
@@ -760,8 +793,28 @@ def record_for(clearance: Clearance | None) -> dict[str, Any] | None:
         **({"tool_slot_approval": clearance.tool_slot_approval} if clearance.tool_slot_approval else {}),
         **({"approval_id": clearance.approval_id} if clearance.approval_id else {}),
         **({"plate_number": clearance.plate_number} if clearance.plate_number else {}),
+        **({"copies": list(clearance.copies)} if clearance.copies != ONE_COPY else {}),
         **({"given_in": call} if not clearance.from_record and (call := _this_call()) else {}),
     }
+
+
+def _copies_from_record(record: dict[str, Any]) -> Copies:
+    """How many copies a stored yes is for; one, when it names no number that
+    can be read."""
+    said = record.get("copies")
+    if isinstance(said, (list, tuple)) and len(said) == 2 and all(type(n) is int for n in said) and 1 <= said[0] <= said[1]:
+        return said[0], said[1]
+    return ONE_COPY
+
+
+def for_what_is_left(record: dict[str, Any] | None, left: int) -> dict[str, Any] | None:
+    """The stored yes *record* for a plate of a run that has *left* copies to
+    print: it never covers more of them than that."""
+    if not isinstance(record, dict) or "copies" not in record:
+        return record
+    fewest, most = _copies_from_record(record)
+    most = max(1, min(most, int(left)))
+    return {**record, "copies": [min(fewest, most), most]}
 
 
 def handed_to_the_queue(record: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -943,6 +996,7 @@ def grant_from_record(
         # A spool the record no longer holds readably is still one they were told of.
         spool=spool if spool is None or isinstance(spool, dict) else {"unread": True},
         plate_number=record.get("plate_number") if isinstance(record.get("plate_number"), int) else None,
+        copies=_copies_from_record(record),
     )
 
 

@@ -959,7 +959,9 @@ class JobScheduler:
                 slicer_path=slicer_choice.asked_for(None, fill.get("slicer_path")),
                 copies=int(fill.get("copies") or 1),
                 spacing_mm=float(fill.get("spacing_mm") or 10.0),
-                signoff=(job.metadata or {}).get("preview_signoff"),
+                signoff=print_signoff.for_what_is_left(
+                    (job.metadata or {}).get("preview_signoff"), int(fill.get("copies") or 1),
+                ),
                 started_by="scheduler",
                 still_wanted=lambda: self._cancelled_sentence(job.id),
                 **({"keep_record": (job.metadata or {}).get("keep_record")}

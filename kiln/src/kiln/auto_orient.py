@@ -1023,6 +1023,9 @@ def duplicate_stl_on_plate(
         output_path = _temp_stl_path("_multi.stl")
 
     _write_binary_stl(merged, output_path)
+    from kiln.print_signoff import COPY_REPEATED, note_copy
+
+    note_copy(file_path, output_path, how=COPY_REPEATED, held=placed)
     return output_path
 
 

@@ -139,27 +139,32 @@ def _made_from(file_name: str, printed_sha: str, kwargs: dict[str, Any] | None) 
     return []
 
 
-def covers(fact_sha: str, printed_sha: str, file_name: str, kwargs: dict[str, Any] | None = None) -> bool:
+def covers(
+    fact_sha: str, printed_sha: str, file_name: str, kwargs: dict[str, Any] | None = None, *,
+    copies: tuple[int, int] = (1, 1),
+) -> bool:
     """Whether a yes or preview given for the bytes *fact_sha* covers a
-    start that would print the bytes *printed_sha*."""
-    if same(fact_sha, printed_sha):
-        return True
-    from kiln.print_signoff import approved_part, parts_of
+    start that would print the bytes *printed_sha*.  *copies* is how many of
+    the part one plate may hold, the fewest and the most
+    (:attr:`kiln.print_signoff.Clearance.copies`)."""
+    from kiln.print_signoff import copies_on, parts_of
 
-    if any(same(fact_sha, part) for part in parts_of(printed_sha)):
-        return True
-    from kiln.monitor_twin import finished_from
+    fewest, most = copies
+    if fewest <= 1:
+        if same(fact_sha, printed_sha) or any(same(fact_sha, part) for part in parts_of(printed_sha)):
+            return True
+        from kiln.monitor_twin import finished_from
 
-    # A copy Kiln finished from the approved bytes (comment lines added, in
-    # this call or the upload before it), read from Kiln's own record.
-    if any(same(fact_sha, source) for source in finished_from(str(printed_sha))):
-        return True
+        # A copy Kiln finished from the approved bytes (comment lines added, in
+        # this call or the upload before it), read from Kiln's own record.
+        if any(same(fact_sha, source) for source in finished_from(str(printed_sha))):
+            return True
 
     for source in _made_from(file_name, printed_sha, kwargs):
-        if same(fact_sha, _sha(source)):
+        if fewest <= 1 and same(fact_sha, _sha(source)):
             return True
-        part = approved_part(source)
-        if part and part != source and same(fact_sha, _sha(part)):
+        part, held = copies_on(source)
+        if part and part != source and fewest <= held <= most and same(fact_sha, _sha(part)):
             return True
     return False
 
@@ -190,7 +195,8 @@ def refusal(
             ),
             "code": CODE_UNCHECKED,
         }
-    if all(covers(fact, printed_sha, file_name, kwargs) for fact in facts):
+    copies = getattr(clearance, "copies", None) or (1, 1)
+    if all(covers(fact, printed_sha, file_name, kwargs, copies=copies) for fact in facts):
         return None
     logger.info("approved bytes: %s on the printer is not the approved file (%s)", name, how)
     return {
