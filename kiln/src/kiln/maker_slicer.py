@@ -466,11 +466,10 @@ def slicer_for_layer_routines(
 
 def layer_routine_machine_facts(nozzles: Any, slicer: Any, *, profile: str | None = None) -> dict[str, Any]:
     """The settings of the printer that the maker's routines within the
-    print read (:func:`slicer_for_layer_routines`), such as the corner of
-    the bed one of them touches only while no part stands there: what the
-    record *nozzles* names for them (:data:`MACHINE_KEYS`), each as the
-    maker's slicer *slicer* states it.  Empty when another slicer makes the
-    slice, the record names none, or they cannot be read.  Never raises."""
+    print read (:func:`slicer_for_layer_routines`): what the record
+    *nozzles* names for them (:data:`MACHINE_KEYS`), each as the maker's
+    slicer *slicer* states it.  Empty when another slicer makes the slice,
+    the record names none, or they cannot be read.  Never raises."""
     try:
         asked = _whole_file_asked(nozzles)
         if asked is None or asked.get("layer_keys") is None:
@@ -524,8 +523,7 @@ def _whole_file_asked(nozzles: Any, filaments: int = 1) -> Mapping[str, Any] | N
     """What the record *nozzles* names for a slice that prints *filaments*
     filaments: its ``routines``, and for more than one filament the same with
     each list of :data:`SEVERAL_FILAMENTS` added to the list of its name.  A
-    record may name :data:`FILE_KEYS` there alone: that printer's maker's
-    slicer writes the whole file only for a print of several filaments.
+    record may name :data:`FILE_KEYS` there alone.
     A list under :data:`OWN_FILE_KEYS` comes back under :data:`FILE_KEYS`.
     ``None`` when the record names no routines, or none for that many
     filaments."""

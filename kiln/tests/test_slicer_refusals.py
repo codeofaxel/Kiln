@@ -294,7 +294,7 @@ class TestBambuStudioSaysWhyItRefused:
         assert _gcode_files(tmp_path / "out") == []
 
 
-#: What Bambu Studio says, with status 192, of a part in the corner of a P1S its cutter uses.
+#: A slicer's refusal of a part too close to an area of the bed the printer keeps clear.
 _IN_THE_CUTTER_CORNER = (
     "Object conflicts were detected. Please verify the slicing of all plates in Bambu Studio before uploading.\n"
     "[error] got error when validate: cube1 is too close to exclusion area, there may be collisions when printing.\n"

@@ -1,5 +1,4 @@
-"""An H2C has a nozzle fixed on the left and a rack of them for the right, and
-what it says is its nozzle is the one mounted on the right.
+"""An H2C prints from two nozzles, one on each side.
 
 Covered: a print is judged against the nozzle on the side it prints from, at
 the gate every start passes and in the pre-flight; the size Kiln slices for

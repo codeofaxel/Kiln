@@ -112,8 +112,7 @@ _BOX_UNITS: tuple[str, ...] = ("T1", "T2", "T3", "T4")
 _BOX_SLOT_LETTERS = "ABCD"
 _BOX_NOTHING: frozenset[str] = frozenset({"", "-1", "none", "unknown"})
 _BOX_FACTS: tuple[str, ...] = ("vender", "remain_len", "color_value", "material_type")
-#: The models that report is read for: Kiln slices a print in several colors
-#: with their maker's own change of filament.
+#: The models that report is read for.
 _BOX_MODELS: frozenset[str] = frozenset({"k2", "k2_plus", "k2_pro", "creality_hi"})
 _CFS_COMMAND_KEYWORDS: tuple[str, ...] = (
     "cfs",
@@ -708,9 +707,8 @@ def _box_fact(values: Any, index: int) -> str:
 
 
 def _box_slot_holds(said: dict[str, str]) -> bool:
-    """Whether a slot of a box report holds a spool.  Its tag reading says so.
-    A spool with no tag shows by its length; a slot that still names a
-    material keeps the length of a spool taken out, so it is empty."""
+    """Whether a slot of a box report holds a spool, by the facts the report
+    states of it."""
     if said["vender"].lower() not in ("", "-1", "none"):
         return True
     try:

@@ -61,7 +61,7 @@ class SlotsAsked:
     #: On a printer with a rack of hotends, the places a print from its right side alone was started with, and
     #: none for one that uses both sides; ``None`` on any other printer.
     nozzles: frozenset[int] | None = None
-    #: The layer such a printer reported before the start, which it can repeat a moment into this job.
+    #: The layer such a printer reported before the start: it is not read as this job's.
     layer_before: int = 0
     #: The printer counts this job's own layers.
     own_layers: bool = False
@@ -69,7 +69,7 @@ class SlotsAsked:
     nozzle_said: str = ""
 
     def layer(self, reported: int) -> int:
-        """The layer this job is at, 0 while the printer still repeats the one from before it."""
+        """The layer this job is at, 0 until the report speaks of this job."""
         self.own_layers = self.own_layers or self.nozzles is None or reported != self.layer_before
         return reported if self.own_layers else 0
 

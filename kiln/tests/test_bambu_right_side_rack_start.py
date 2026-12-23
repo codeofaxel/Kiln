@@ -498,7 +498,7 @@ def test_lists_that_grew_old_while_the_printer_was_asked_stop_the_start(tmp_path
 
 @pytest.mark.parametrize("pressed", ["before", "while it is asked"])
 def test_an_emergency_stop_holds_the_start_whenever_it_is_pressed(tmp_path, monkeypatch, pressed):
-    """The printer can take seconds to say which nozzle it will use, and the stop is read again after that."""
+    """The stop is read again once the printer has said which nozzle it will use."""
     from kiln import emergency_start
 
     path, rack = _right(tmp_path), Rack([17])

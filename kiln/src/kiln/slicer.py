@@ -1699,9 +1699,8 @@ def _whole_file_machine_facts(slicer: SlicerInfo, profile: str | None, *, filame
 
 
 def _purges_by_itself(slicer: SlicerInfo, profile: str | None, filaments: int) -> bool:
-    """Whether the printer purges each change of filament itself: its maker's
-    settings give it one extruder for every filament and keep the purge out of
-    the tower."""
+    """Whether the printer purges each change of filament itself, as its
+    maker's settings say."""
     facts = _whole_file_machine_facts(slicer, profile, filaments=filaments)
     return facts.get("single_extruder_multi_material") == "1" and facts.get("purge_in_prime_tower") == "0"
 
@@ -2417,7 +2416,7 @@ _TOWER_ALLOWANCE = 1.25
 #: Room kept at the bed's edge, past the tower's margin, for the skirt the
 #: slicer draws around the tower.
 _TOWER_SKIRT_MM = 3.0
-#: What one change of filament takes of Bambu Studio's prime tower, mm^3.
+#: The room kept for a Bambu Studio prime tower, mm^3 for each change of filament.
 _SQUARE_TOWER_MM3 = 90.0
 
 
@@ -2465,10 +2464,8 @@ def _wipe_tower_placement(
     slice goes without a tower rather than with one off the plate.
 
     *purged_elsewhere* says the printer's own change of filament purges away
-    from the plate: the tower holds what steadies the flow and no purge.
-    *square* says the same of a tower Bambu Studio builds, which is square
-    whatever width it is told, and grows with the filaments and with a
-    thinner layer (:data:`_SQUARE_TOWER_MM3`): it is placed for that size.
+    from the plate.  *square* says the tower is placed for the size Bambu
+    Studio builds it (:data:`_SQUARE_TOWER_MM3`).
     """
     from kiln.project_plates import saved_purge_mm3
 

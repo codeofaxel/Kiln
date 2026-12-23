@@ -47,8 +47,8 @@ __all__ = [
 
 MATCH_DELTA_E = 28.0
 
-#: A color not read, except on a unit whose slots each feed a tool of their own
-#: (:data:`kiln.bambu_trays.TOOL_BOXES`): there solid black is a black spool.
+#: The color read as "not read".  A unit of :data:`kiln.bambu_trays.TOOL_BOXES`
+#: has its own word for that (:data:`kiln.bambu_trays.UNPICKED_COLOR`).
 _UNREAD_SENTINEL = "000000"
 
 _RE_COLOR_LINE = re.compile(r";\s*filament_colou?r\s*=\s*(.+)", re.IGNORECASE)

@@ -1,10 +1,7 @@
-"""A print in several colors starts on a printer with an AMS 3H: nine slots,
-each feeding a tool of its own, one of them for 2.85 mm filament.
-
-The report is shaped as the printer gives it: a slot with nothing in it names
-no plastic and no color.  Everything goes through the registered tools or the
-printer's own start step: the slots read, the start sent, every refusal before
-anything is sent, and the slots the printer says it took held against it.
+"""A print in several colors starts on a printer with an AMS 3H, through the
+registered tools or the printer's own start step: the slots read, the start
+sent, every refusal before anything is sent, and the slots the printer says it
+took held against it.
 """
 
 from __future__ import annotations
@@ -128,7 +125,7 @@ class TestTheReport:
         assert bambu_trays.describe_tray_id(28) == "tray 28 (slot H1)"
         kinds = {32: bambu_trays.KIND_AMS_3H}
         assert bambu_trays.read_tray_id(36, kinds=kinds) == bambu_trays.TrayRef(36, 32, 8, "9")
-        # The report's older fields count a slot within its unit: no number of these.
+        # A slot number this unit does not have reads as no slot.
         assert bambu_trays.read_tray_id("1", kinds=kinds) is None
         assert bambu_trays.read_tray_id("1").name == "A2"
 
@@ -505,7 +502,7 @@ class TestTheSlotsThePrinterTook:
         assert not adapter.get_state().notices and len(live.heard()) == 1
 
     def test_a_print_the_printer_drops_at_once_is_not_called_started(self, tmp_path, monkeypatch) -> None:
-        """A file a printer accepts and cannot run fails seconds after the start."""
+        """A start the printer reports as failed is not called a success."""
         adapter = _printer()
         live = _answering(adapter, monkeypatch, [32 << 8 | 1, 32 << 8 | 3], states=("PREPARE",))
 

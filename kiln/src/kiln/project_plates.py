@@ -545,14 +545,10 @@ _KILNS_PROJECT = frozenset({"flush_volumes_matrix", "flush_multiplier", "filamen
 
 def for_a_printer_that_purges(path: str) -> tuple[str, str | None]:
     """The plate at *path* for a printer that purges each change of filament
-    itself, by the volumes its print file states, and a scratch folder for the
-    caller to remove (``None`` when there is none).
-
-    The volumes a plate Kiln composed states size a purge tower.  The slicer
-    is handed a copy without them, so the file states the ones it works out
-    from the filaments' colors.  The conservative purge between two plastics
-    Kiln could not check stays, and so do the volumes of a project a person
-    saved; any other file is handed over as it is.  Never raises."""
+    itself, and a scratch folder for the caller to remove (``None`` when there
+    is none).  A plate Kiln composed is handed over without its own purge
+    volumes unless a conservative purge applies; a project a person saved, and
+    any other file, is handed over as it is.  Never raises."""
     from kiln.material_safety import _CONSERVATIVE_PURGE_MM3
     from kiln.untrusted_zip import UntrustedArchiveError, open_untrusted_zip
 

@@ -38,7 +38,7 @@ def nozzles(left: float | None = 0.4, mounted: float | None = 0.6, rack: dict[in
 
 def report(*, box: str = FEEDS_LEFT, **fitted: Any) -> dict[str, Any]:
     """A printer that is ready for a print, with an ordinary four-slot AMS that feeds the left nozzle, or
-    as *box* says.  What it says is its nozzle is the one mounted on the right."""
+    as *box* says."""
     mounted = fitted.get("mounted", 0.6) or 0.4
     return {
         "ams": {"ams": [{"id": "0", "info": box, "tray": [

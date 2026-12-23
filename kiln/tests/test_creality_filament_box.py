@@ -87,8 +87,7 @@ class TestTheBoxIsSeen:
         assert _one_feed_reader(printer, None)() is False
 
     def test_a_spool_taken_out_leaves_an_empty_slot(self):
-        """The printer keeps the color, the material and the length of the
-        spool last seen there; only its tag reading goes."""
+        """A slot whose spool was taken out reads as empty."""
         unit = _unit(vender=(_TAGGED, "none", _TAGGED, "-1"))
         assert [name for name, _m, _c in _loaded(_k2(_box(unit)))] == ["1A", "1C"]
 
@@ -146,7 +145,7 @@ class TestEachColorIsInTheSlotItComesFrom:
         )
 
     def test_the_printers_own_table_decides(self):
-        """A table the printer kept from an earlier print is the one used."""
+        """The printer's own slot table says which slot each filament comes from."""
         swapped = _box(table={"T1A": "T1B", "T1B": "T1A"})
         assert self._held(_wants(BLACK, ORANGE), swapped) is None
         assert self._held(_wants(ORANGE, BLACK), swapped)["code"] == SLOT_ORDER_CODE

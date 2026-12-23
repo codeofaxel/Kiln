@@ -3075,7 +3075,7 @@ class BambuAdapter(PrinterAdapter):
             return None
         its_own = self._reports_job_locked(asked.file_name, asked.sent_at)
         if not its_own or state not in _PRINT_ACTIVE_STATES:
-            # The job and state before a start can stand a moment after it; once this one ran, another ends it.
+            # Kept until this start's job has run and the printer then reports another job or an end.
             if asked.ran and (not its_own or state != "pause"):
                 self._slots_asked = None
             return None

@@ -20,7 +20,7 @@ from tests._h2c_report import Rack
 from tests._tool_slot_prints import RED, WHITE, plate
 from tests.test_bambu_right_side_rack_start import LEFT, NAME, RIGHT, _both, _right, _start, _yes
 
-#: The nozzle in use and the one it is going to, as the printer says them: both right, both left, on its way.
+#: Extruder states the tests report the printer in.
 ON_RIGHT, ON_LEFT, CHANGING = 0x8002, 0x8112, 0x8012
 FROM_LEFT = "The printer is printing from its left nozzle, and Kiln asked for the right one."
 
@@ -101,7 +101,7 @@ def test_a_report_that_does_not_say_is_not_read_as_another_nozzle(tmp_path, monk
 
 
 def test_the_last_jobs_layer_is_not_this_ones(tmp_path, monkeypatch):
-    """The printer can name the new job while it still repeats the last one's layer and hotend."""
+    """A report that still carries the last job's layer is not read as this job's."""
     printing = _Printing(tmp_path, monkeypatch, layer_before=54)
     printing.says(54, ON_LEFT, 19)
     printing.says(54, ON_RIGHT, 19)

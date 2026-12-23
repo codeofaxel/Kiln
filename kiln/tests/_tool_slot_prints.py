@@ -151,10 +151,9 @@ NINE_SLOT_COLORS = ("CA2525", "FFFFFF", "8C8C8C", "000000", "1976F9", "5C0242", 
 
 
 def nine_slot_report(**slots: Any) -> dict[str, Any]:
-    """The report of a printer with an AMS 3H, as one gives it: a slot with
-    nothing in it names no plastic and no color, and slot 8 feeds the tool for
-    2.85 mm filament.  Changes go by number as in :func:`report`;
-    ``s4=None`` empties a slot and its tool."""
+    """The report of a printer with an AMS 3H, as the tests read it.  Changes
+    go by number as in :func:`report`; ``s4=None`` empties a slot and its
+    tool."""
     trays = [
         {"id": str(i), "state": 160, "print_status": 0} if color is None else
         {"id": str(i), "state": 27, "print_status": 1, "tray_type": "PLA", "tray_info_idx": "GFL99",

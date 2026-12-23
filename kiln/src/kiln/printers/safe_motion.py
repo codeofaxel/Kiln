@@ -24,8 +24,7 @@ DEFAULT_EDGE_INSET_MM = 5.0
 
 # Line cap for occupancy scans
 _OCCUPANCY_MAX_LINES = 5_000_000
-# What a slicer builds beside the parts is in the way once it stands higher
-# than an ordinary skirt: a prime tower, a draft shield.
+# What a slicer builds beside the parts counts as occupied above this height.
 _LOW_BESIDE_PARTS_MM = 2.0
 
 _LIFT_FEEDRATE = 600  # mm/min — deliberate, not a travel move

@@ -239,8 +239,7 @@ def test_each_plate_of_a_file_is_read_on_its_own(tmp_path):
 
 
 def test_the_filaments_that_print_decide_and_not_the_number_the_record_gives_them(tmp_path):
-    """One filament of three prints, the third; a record can still list it as
-    the first, whose side is another."""
+    """One filament of three prints, the third, whatever number a record gives it."""
     path = plate(tmp_path / NAME, [RED, BLACK, WHITE], sides=[LEFT, LEFT, RIGHT], used=[2])
     assert _sides(path) == {RIGHT}
     record = "Metadata/slice_info.config"

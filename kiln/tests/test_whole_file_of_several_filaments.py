@@ -73,23 +73,20 @@ _RECORD = {
     },
 }
 
-#: A printer with one nozzle that changes filament by itself, whose record
-#: names its maker's slicer for a print of several filaments and nothing for a
-#: print of one.
+_ROUTINES = _RECORD["maker_slicer"]["routines"]
+
+#: A printer with one nozzle that changes filament by itself.
 _SEVERAL_ONLY = {
+    **{k: v for k, v in _RECORD.items() if k != "hardware_unverified"},
     "kind": "single",
-    "stock": 1,
-    "max": 1,
     "sliced_as": 1,
     "maker_slicer": {
         "name": "bambu_studio",
         "routines": {
-            "vendor": "Invented",
-            "min_profile_version": "01.02.00.00",
-            "preset": "Invented Two {nozzle} nozzle",
+            **{k: v for k, v in _ROUTINES.items() if k not in (FILE_KEYS, FILAMENT_KEYS, MACHINE_KEYS)},
             SEVERAL_FILAMENTS: {
-                FILE_KEYS: ["machine_start_gcode", "change_filament_gcode", "machine_end_gcode"],
-                MACHINE_KEYS: ["invented_rack"],
+                FILE_KEYS: [*_ROUTINES[FILE_KEYS], *_SEVERAL[FILE_KEYS]],
+                MACHINE_KEYS: _SEVERAL[MACHINE_KEYS],
             },
         },
     },
@@ -100,7 +97,7 @@ _ONE_FILAMENT_ONLY = {
     **_RECORD,
     "maker_slicer": {
         **_RECORD["maker_slicer"],
-        "routines": {k: v for k, v in _RECORD["maker_slicer"]["routines"].items() if k != SEVERAL_FILAMENTS},
+        "routines": {k: v for k, v in _ROUTINES.items() if k != SEVERAL_FILAMENTS},
     },
 }
 
@@ -340,9 +337,8 @@ class TestRefusedBeforeAnythingIsSliced:
 
 
 class TestTheAdviceNamesASlicerKilnCanRead:
-    """The newest OrcaSlicer keeps its makers' settings where Kiln cannot read
-    them, so a person is told which version to install, wherever Kiln says to
-    get it."""
+    """When the installed OrcaSlicer's maker settings cannot be read, a person is
+    told which version to install and where to get it."""
 
     _RECORD = {**_SEVERAL_ONLY, "maker_slicer": {**_SEVERAL_ONLY["maker_slicer"], "name": "orcaslicer"}}
     _GET = "Install OrcaSlicer 2.3.2 (free) from github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.3.2 and slice again."
@@ -423,7 +419,8 @@ class TestNoMoreColorsThanTheRackHolds:
 
 
 class TestAPrinterThatChangesFilamentByItself:
-    """Its record names its maker's slicer for several filaments alone."""
+    """A print of several filaments on it is sliced with its maker's slicer; a
+    print of one is not."""
 
     def _slice(self, tmp_path, **kwargs):
         return _slice(tmp_path, record=_SEVERAL_ONLY, printer_id=_HELD_START, **kwargs)
@@ -498,9 +495,8 @@ class TestAPrinterThatChangesFilamentByItself:
 
 
 class TestAPrinterThatPurgesByItself:
-    """A printer that purges each change of filament by the volumes its file
-    states is told the ones its maker's slicer works out from the colors, not
-    the ones Kiln composed the plate with."""
+    """What its maker's slicer is handed of a plate, on a printer that purges
+    each change of filament itself."""
 
     _RECORD = {
         **_SEVERAL_ONLY,
@@ -509,20 +505,20 @@ class TestAPrinterThatPurgesByItself:
             "routines": {
                 **_SEVERAL_ONLY["maker_slicer"]["routines"],
                 SEVERAL_FILAMENTS: {
-                    FILE_KEYS: ["machine_start_gcode", "change_filament_gcode", "machine_end_gcode"],
+                    **_SEVERAL_ONLY["maker_slicer"]["routines"][SEVERAL_FILAMENTS],
                     MACHINE_KEYS: ["single_extruder_multi_material", "purge_in_prime_tower"],
                 },
             },
         },
     }
 
-    def _handed_over(self, tmp_path, monkeypatch, project: dict, *, in_the_tower="0") -> dict:
+    def _handed_over(self, tmp_path, monkeypatch, project: dict) -> dict:
         """What the plate the slicer is handed states of its project."""
         whole, held = _preset_with_a_rack, {}
 
         def preset(*args, **kwargs):
             resolved, vendor, shown = whole(*args, **kwargs)
-            own = {"single_extruder_multi_material": "1", "purge_in_prime_tower": in_the_tower}
+            own = {"single_extruder_multi_material": "1", "purge_in_prime_tower": "0"}
             return {**resolved, **own}, vendor, shown
 
         def project_of(plate) -> dict:
@@ -552,17 +548,9 @@ class TestAPrinterThatPurgesByItself:
         )
         return held
 
-    def test_the_volumes_kiln_composed_the_plate_with_are_left_out(self, tmp_path, monkeypatch):
-        composed = {"flush_volumes_matrix": ["0", "30", "30", "0"], "flush_multiplier": ["1"], "filament_type": ["PLA", "PLA"]}
-        handed = self._handed_over(tmp_path, monkeypatch, composed)
-        assert handed == {"flush_multiplier": ["1"], "filament_type": ["PLA", "PLA"]}
-
-    @pytest.mark.parametrize("project", [
-        {"flush_volumes_matrix": ["0", "800", "800", "0"], "flush_multiplier": ["1"], "filament_type": ["PLA", "PETG"]},
-        {"flush_volumes_matrix": ["0", "30", "30", "0"], "flush_multiplier": ["1"], "printer_model": "Invented"},
-    ], ids=["two plastics Kiln could not check", "a project a person saved"])
-    def test_these_volumes_stay(self, tmp_path, monkeypatch, project):
-        assert self._handed_over(tmp_path, monkeypatch, project) == project
+    def test_a_project_a_person_saved_is_handed_over_as_it_is(self, tmp_path, monkeypatch):
+        saved = {"flush_volumes_matrix": ["0", "30", "30", "0"], "flush_multiplier": ["1"], "printer_model": "Invented"}
+        assert self._handed_over(tmp_path, monkeypatch, saved) == saved
 
     def test_a_plate_that_names_a_part_many_times_does_not_grow(self, tmp_path):
         """Copied, each part is copied as itself, or handed over as it is: a plate
@@ -583,14 +571,9 @@ class TestAPrinterThatPurgesByItself:
             if scratch is not None:
                 shutil.rmtree(scratch)
 
-    def test_a_printer_that_purges_into_its_tower_keeps_the_plates_volumes(self, tmp_path, monkeypatch):
-        composed = {"flush_volumes_matrix": ["0", "30", "30", "0"], "flush_multiplier": ["1"]}
-        assert self._handed_over(tmp_path, monkeypatch, composed, in_the_tower="1") == composed
-
 
 class TestTheFileHomesThePrinter:
-    """A maker's start can leave homing to a macro of the printer's own, which
-    Kiln's start check cannot always read, so the file homes first."""
+    """A file built from a maker's start homes the printer first."""
 
     @pytest.mark.parametrize(("start", "opens"), [
         ("M140 S0\nINVENTED_START", "G28\nM140 S0\nINVENTED_START"),

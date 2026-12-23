@@ -76,14 +76,14 @@ class ToolBox:
     first_bit: int
     #: The slots, counted from 0, that Kiln starts a print from.
     prints_from: frozenset[int]
-    #: Whether it moves a slot's filament into an empty tool by itself.
+    #: Whether a start may name a slot whose tool is empty.
     feeds_tools: bool = False
-    #: Whether a start holds a slot's tool to the kind the file was sliced for.
+    #: Whether the kind of a slot's tool is checked before a start.
     checks_tool_kind: bool = False
 
     @property
     def most_colors(self) -> int:
-        """The most colors in one print: the slots a start can name."""
+        """The most colors this unit prints in one job."""
         return len(self.prints_from)
 
     @property
@@ -106,7 +106,7 @@ TOOL_BOXES: dict[str, ToolBox] = {
         ),
     )
 }
-#: The color a slot of such a unit reports until somebody picks one on the printer.
+#: The color read as "not picked" on such a unit.
 UNPICKED_COLOR = "474747"
 #: What a tool is made for, in the word a sliced file names it by: ordinary
 #: 1.75 mm filament, and 2.85 mm filament, which no slot holds.

@@ -29,7 +29,7 @@ from tests._tool_slot_prints import plate
 from tests.test_bambu_one_color_start_by_slot import _adapter, _own_state  # noqa: F401 -- fixture
 
 ORANGE, WHITE, BLACK, BLUE = doors.ORANGE, doors.WHITE, doors.BLACK, doors.BLUE
-#: What a unit's ``info`` word says when it feeds the right nozzle, the left one, and either.
+#: Example filament units for the tests below.
 FEEDS_RIGHT, FEEDS_LEFT, FEEDS_BOTH = "1003", "1103", "10002E03"
 SERIAL = "31B00A000000001"
 
