@@ -8678,7 +8678,7 @@ def _no_printer_refusal() -> dict[str, Any]:
     """A printer door's answer when no printer is set up: one sentence for
     the person, the setup conversation for the agent, and the code the
     print monitor panels read to show setup rather than "printer offline".
-    A tool the person asked to print with (:data:`kiln.no_printer.PRINT_TOOLS`)
+    A tool the person asked to print with (:func:`kiln.no_printer.asked_to_print`)
     also says a print service can make the part and mail it."""
     hint = _NO_PRINTER_AGENT_HINT
     with contextlib.suppress(Exception):
@@ -8687,7 +8687,7 @@ def _no_printer_refusal() -> dict[str, Any]:
         if is_hosted_multitenant():
             hint = _NO_PRINTER_HOSTED_HINT
     message = NO_PRINTER_MESSAGE
-    if _tool_context.current_tool_name() in _no_printer.PRINT_TOOLS:
+    if _no_printer.asked_to_print(_tool_context.current_tool_name()):
         message = _no_printer.ASKED_TO_PRINT
         hint = f"{_no_printer.MAIL_IT_HINT}\n{hint}"
     return {

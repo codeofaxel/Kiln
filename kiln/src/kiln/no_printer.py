@@ -2,10 +2,10 @@
 
 Every printer door says :data:`NO_PRINTER_MESSAGE`.  A door the person asked
 to PRINT with says more: nothing was sent to print, and a print service can
-make the part and mail it.  Those doors are the tools in :data:`PRINT_TOOLS`
-and the terminal's own print commands (``kiln.cli.main._adapter_to_print``).
-Every other door keeps the short sentence, because nobody asked it for a
-print.
+make the part and mail it.  Those doors are the tools :func:`asked_to_print`
+names and the terminal's own print commands
+(``kiln.cli.main._adapter_to_print``).  Every other door keeps the short
+sentence, because nobody asked it for a print.
 """
 
 from __future__ import annotations
@@ -59,3 +59,12 @@ PRINT_TOOLS = frozenset(
         "submit_job",
     }
 )
+
+#: The check an agent runs before every print.  It starts nothing, but with no
+#: printer set up it is where "print this" gets its answer.
+CHECKS_BEFORE_A_PRINT = frozenset({"preflight_check"})
+
+
+def asked_to_print(tool: str | None) -> bool:
+    """Whether a person whose agent is running *tool* asked for a print."""
+    return tool in PRINT_TOOLS or tool in CHECKS_BEFORE_A_PRINT

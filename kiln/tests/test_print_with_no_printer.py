@@ -178,6 +178,11 @@ class TestInChat:
         assert mail == MAIL_STEP
         assert "register_printer" in setup
 
+    def test_the_check_before_a_print_says_it_too(self):
+        reply = _call("preflight_check")
+        assert reply["error"] == {"code": "NO_PRINTER_CONFIGURED", "message": IN_CHAT, "retryable": False}
+        assert reply["agent_hint"].startswith(MAIL_STEP + "\n")
+
     @pytest.mark.parametrize("install", ["signed out", "signed in", "offline"])
     def test_every_install_says_it_and_asks_nobody(self, install, monkeypatch, tmp_path):
         import httpx
@@ -198,7 +203,7 @@ class TestInChat:
 
     def test_only_a_tool_asked_to_print_offers_to_mail_it(self, model):
         for other, args in {
-            "printer_status": {}, "printer_files": {}, "printer_snapshot": {}, "preflight_check": {},
+            "printer_status": {}, "printer_files": {}, "printer_snapshot": {},
             "pause_print": {}, "set_temperature": {"tool_temp": 200}, "ams_status": {}, "upload_file": {"file_path": model},
         }.items():
             reply = _call(other, **args)
