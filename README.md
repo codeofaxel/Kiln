@@ -1,6 +1,16 @@
 <!-- mcp-name: io.github.codeofaxel/kiln -->
 <p align="center">
-  <img src="docs/assets/kiln-banner-1280x640.svg" alt="Kiln" width="640">
+  <img src="docs/assets/kiln-in-directories.svg" alt="Kiln is in ChatGPT's plugin directory and Claude's connector directory. The open-source MCP server for 3D printing." width="100%">
+</p>
+
+<p align="center">
+  <a href="https://chatgpt.com/plugins/plugin_asdk_app_6aea99f97ff081918c2b8350f4c0e2cf"><img src="docs/assets/add-to-chatgpt.svg" alt="Add Kiln to ChatGPT" height="62"></a>
+  <a href="https://claude.ai/directory/connectors/kiln"><img src="docs/assets/add-to-claude.svg" alt="Add Kiln to Claude" height="62"></a>
+</p>
+
+<p align="center">
+  Design, check and price parts right in the chat, with nothing to install.<br>
+  To print on your own printer, also <a href="#quick-start">install Kiln</a> on the computer next to it.
 </p>
 
 <p align="center">
@@ -56,7 +66,7 @@ It installs Kiln, connects it to the AI apps on your computer, and offers to add
 
 [ChatGPT](https://kiln3d.com/chatgpt?utm_source=github&utm_medium=readme) · [Claude](https://kiln3d.com/claude?utm_source=github&utm_medium=readme) · [Gemini](https://kiln3d.com/gemini?utm_source=github&utm_medium=readme) · [GitHub Copilot](https://kiln3d.com/copilot?utm_source=github&utm_medium=readme) · [Grok](https://kiln3d.com/grok?utm_source=github&utm_medium=readme) · [Qwen](https://kiln3d.com/qwen?utm_source=github&utm_medium=readme) · [Codex](https://kiln3d.com/codex?utm_source=github&utm_medium=readme) · [Cursor](https://kiln3d.com/cursor?utm_source=github&utm_medium=readme) · [Kimi Code](https://kiln3d.com/kimi?utm_source=github&utm_medium=readme) · [OpenCode](https://kiln3d.com/opencode?utm_source=github&utm_medium=readme) · [Devin Desktop](https://kiln3d.com/devin?utm_source=github&utm_medium=readme) · [Amp](https://kiln3d.com/amp?utm_source=github&utm_medium=readme) · [Claude Duet](https://kiln3d.com/claude-duet?utm_source=github&utm_medium=readme) · [Dots](https://kiln3d.com/dots?utm_source=github&utm_medium=readme) · [Hermes Agent](https://kiln3d.com/hermes?utm_source=github&utm_medium=readme) · [OpenClaw](https://kiln3d.com/openclaw?utm_source=github&utm_medium=readme)
 
-ChatGPT, Claude, Gemini, Grok, Cursor, Amp, Claude Duet, Dots and Hermes Agent can use Kiln online with nothing installed. Each app's page has the address and the steps, and says what was seen working there. To print on your own printer, install Kiln on the computer next to it.
+ChatGPT, Claude, Gemini, Grok, Cursor, Amp, Claude Duet, Dots and Hermes Agent can use Kiln online with nothing installed. Kiln is in [ChatGPT's plugin directory](https://chatgpt.com/plugins/plugin_asdk_app_6aea99f97ff081918c2b8350f4c0e2cf) and [Claude's connector directory](https://claude.ai/directory/connectors/kiln). Each app's page has the address and the steps, and says what was seen working there. To print on your own printer, install Kiln on the computer next to it.
 
 <details>
 <summary><strong>Other ways to install</strong></summary>
@@ -84,7 +94,7 @@ Windows, WSL 2 and Linux step by step: [kiln3d.com/install](https://kiln3d.com/i
 - **Checks it first.** Overhangs, thin walls, bed fit, and a plastic your printer can't melt are caught before any filament is used.
 - **Prints by name.** Ask for a saved design, a file in Downloads, or a past print. Kiln never guesses between two.
 - **Follows a print to the end.** Your AI reports as it goes, and calls a print finished only when Kiln saw it finish.
-- **Helps when something breaks.** Error codes in plain words, and the maker's own repair guides in the chat, with the exact screw marked and a screw count so none are left over.
+- **Helps when something breaks.** Error codes in plain words, and the maker's own repair guides in the chat. Many have the exact screw or part marked, and a screw count so none are left over.
 - **Adds words, logos and photos** to a part, with a color for each word.
 - **Picks a stopped print back up** at the exact layer it reached. (Pro)
 - **Has it made for you.** No printer? Kiln gets a price from Craftcloud's network of print shops and follows the order to your door.
