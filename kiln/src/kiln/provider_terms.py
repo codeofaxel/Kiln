@@ -62,7 +62,7 @@ CRAFTCLOUD_TAX_ELSEWHERE = "The checkout shows any tax for your country before y
 #: What a buyer should know before ordering through Craftcloud, said at
 #: quote time so nobody has to go looking.
 CRAFTCLOUD_ORDER_TERMS: tuple[str, ...] = (
-    "Nothing is made until you pay on Craftcloud's checkout. The order "
+    "Nothing is printed until you pay on Craftcloud's checkout. The order "
     "becomes binding when you confirm the purchase there.",
     "A custom print can't be canceled for a change of mind. A change after "
     "ordering is refunded minus a handling fee of up to 7%.",
