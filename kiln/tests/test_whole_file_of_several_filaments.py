@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import warnings
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -537,6 +539,25 @@ class TestAPrinterThatPurgesByItself:
     ], ids=["two plastics Kiln could not check", "a project a person saved"])
     def test_these_volumes_stay(self, tmp_path, monkeypatch, project):
         assert self._handed_over(tmp_path, monkeypatch, project) == project
+
+    def test_a_plate_that_names_a_part_many_times_is_copied_part_by_part(self, tmp_path):
+        """Each part is copied as itself: a plate naming a large one many
+        times over does not grow into that many copies of it."""
+        from kiln.project_plates import for_a_printer_that_purges
+
+        plate, name = tmp_path / "plate.3mf", "Metadata/extra.bin"
+        with warnings.catch_warnings(), zipfile.ZipFile(plate, "w", zipfile.ZIP_DEFLATED) as zf:
+            warnings.simplefilter("ignore")
+            zf.writestr("Metadata/project_settings.config", json.dumps({"flush_volumes_matrix": ["0", "30", "30", "0"]}))
+            for body in [b"a"] * 20 + [b"b" * 100_000]:
+                zf.writestr(name, body)
+        copy, scratch = for_a_printer_that_purges(str(plate))
+        try:
+            assert copy != str(plate)
+            with zipfile.ZipFile(copy) as zf:
+                assert [i.file_size for i in zf.infolist() if i.filename == name] == [1] * 20 + [100_000]
+        finally:
+            shutil.rmtree(scratch)
 
     def test_a_printer_that_purges_into_its_tower_keeps_the_plates_volumes(self, tmp_path, monkeypatch):
         composed = {"flush_volumes_matrix": ["0", "30", "30", "0"], "flush_multiplier": ["1"]}

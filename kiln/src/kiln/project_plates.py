@@ -549,7 +549,8 @@ def for_a_printer_that_purges(path: str) -> tuple[str, str | None]:
             with zipfile.ZipFile(copy, "w", zipfile.ZIP_DEFLATED) as zout:
                 for info in zf.infolist():
                     if info.filename != _PROJECT:
-                        zout.writestr(info, zf.read(info.filename))
+                        with zf.open(info) as src, zout.open(_entry(info), "w", force_zip64=True) as dst:
+                            shutil.copyfileobj(src, dst, _COPY_PIECE_BYTES)
                 zout.writestr(_PROJECT, json.dumps(stated, indent=2))
         return copy, scratch
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, UntrustedArchiveError):
