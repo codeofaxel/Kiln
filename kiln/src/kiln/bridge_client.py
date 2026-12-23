@@ -291,7 +291,7 @@ def handle_relay_request(
             if tool == "slice_and_print":
                 args.update(owner_words(authority))
                 if consent is not None:
-                    take_bed_answer(authority, args.get("printer_name"))
+                    take_bed_answer(consent, authority, args.get("printer_name"))
         ran = True
         result = show_code(args) if tool == SHOW_CODE else call_tool(tool, args)
         # The answer leaves this computer here, whichever tool gave it.
@@ -550,14 +550,26 @@ def _printer_named(printer_name: Any) -> Any:
     return _server._resolve_adapter(str(printer_name) if printer_name else None)
 
 
-def bed_question(printer_name: Any) -> dict[str, Any] | None:
+def _at_rest(adapter: Any) -> bool:
+    """Whether *adapter*'s printer says, now, that no job is running on it.  A
+    printer at work, or one that does not say, is asked nothing about its bed
+    and has no answer about it taken: what is on the bed may be that job."""
+    from kiln.printers.base import PrinterStatus
+
+    return adapter.get_state().state in (PrinterStatus.IDLE, PrinterStatus.ERROR)
+
+
+def bed_to_ask_about(printer_name: Any) -> dict[str, Any] | None:
     """The question about the bed of *printer_name* for a person away from
     this computer (:func:`kiln.plate_state.question_for_away`), or ``None``
-    when there is nothing to ask.  Never raises."""
+    when there is nothing to ask: no part on record, or a printer not at rest
+    (:func:`_at_rest`).  Never raises."""
     try:
         from kiln.plate_state import question_for_away
 
-        return question_for_away(_printer_named(printer_name))
+        adapter = _printer_named(printer_name)
+        asked = question_for_away(adapter)
+        return asked if asked and _at_rest(adapter) else None
     except Exception:  # noqa: BLE001 -- nothing to ask; the start gate still holds the print
         logger.debug("bridge: the bed was not read", exc_info=True)
         return None
@@ -565,22 +577,19 @@ def bed_question(printer_name: Any) -> dict[str, Any] | None:
 
 #: The refusals of a print that a part on record causes.
 _BED_REFUSALS = frozenset({"PLACEMENT_PLATE_OCCUPIED", "PLATE_OCCUPIED_START_NOT_YET"})
-#: The printer states in which the part on the bed is the job running there.
-_AT_WORK = frozenset({"printing", "paused", "busy", "cancelling"})
 
 
 def with_bed_question(tool: str, args: Mapping[str, Any], answer: Any) -> Any:
     """*answer*, with the question about the bed beside it
-    (:data:`BED_QUESTION`) when a part is on record there: a status read of
-    one printer that is not at work, and a print refused because of that part.
-    Anything else comes back as it was."""
+    (:data:`BED_QUESTION`, from :func:`bed_to_ask_about`) when there is one: a
+    status read of one printer, and a print refused because of the part on its
+    bed.  Anything else comes back as it was."""
     if not isinstance(answer, dict) or BED_QUESTION in answer:
         return answer
     if tool == "printer_status":
-        printer = answer.get("printer") if isinstance(answer.get("printer"), dict) else {}
-        if not answer.get("printer_name") or str(printer.get("state") or "").lower() in _AT_WORK:
+        about = answer.get("printer_name")
+        if not about:
             return answer
-        about = answer["printer_name"]
     elif tool == "slice_and_print":
         error = answer.get("error") if isinstance(answer.get("error"), dict) else {}
         if error.get("code") not in _BED_REFUSALS:
@@ -588,30 +597,35 @@ def with_bed_question(tool: str, args: Mapping[str, Any], answer: Any) -> Any:
         about = args.get("printer_name")
     else:
         return answer
-    asked = bed_question(about)
+    asked = bed_to_ask_about(about)
     return {**answer, BED_QUESTION: asked} if asked else answer
 
 
-def take_bed_answer(block: Any, printer_name: Any) -> bool:
-    """Record the person's answer that the bed is empty, when the relayed
-    print's authority block carries one (:data:`BED_IS_CLEAR`).
+def take_bed_answer(consent: Any, block: Mapping[str, Any], printer_name: Any) -> bool:
+    """Record the person's answer that the bed is empty, when the authority
+    *block* that *consent* was read from carries one (:data:`BED_IS_CLEAR`).
 
-    Only on a person's approval of this one print: Kiln's servers put it there
-    for a yes to a question that said to approve only if the bed is empty.  It
-    is the person's answer whoever then starts the print.  A window or a
-    delegation carries none, and an answer about a record that has changed
-    since is not taken; the print is then refused as before.  Never raises."""
-    if not isinstance(block, dict) or str(block.get("kind") or "") != "approval":
-        return False
+    Only on a person's approval of this one print, while that approval still
+    stands: Kiln's servers put the answer there for a yes to a question that
+    said to approve only if the bed is empty.  It is the person's answer
+    whoever then starts the print.  A window or a delegation carries none.  An
+    answer about a record that has changed since, or about a printer not at
+    rest (:func:`_at_rest`), is not taken; the print is then refused as before.
+    Never raises."""
+    from kiln.print_consent import SOURCE_HOSTED_APPROVAL
+
     ref = block.get(BED_IS_CLEAR)
-    if not isinstance(ref, str) or not ref:
+    if not isinstance(ref, str) or not ref or consent.source != SOURCE_HOSTED_APPROVAL:
+        return False
+    if consent.expires_at is None or time.time() >= consent.expires_at:
         return False
     try:
         from kiln import server as _server
         from kiln.plate_state import take_answer_from_away
 
-        taken = take_answer_from_away(
-            _printer_named(printer_name), ref,
+        adapter = _printer_named(printer_name)
+        taken = _at_rest(adapter) and take_answer_from_away(
+            adapter, ref,
             note="the person approved this print on a question that said to approve only if the bed is empty",
         )
         if taken:
@@ -1945,7 +1959,7 @@ class AskCard:
     #: printability verdict's check as ids and figures
     #: (:func:`kiln.printability.check_reasons`), never its sentence.
     facts: Mapping[str, Any] | None = None
-    #: The question about the bed (:func:`bed_question`), for a print that
+    #: The question about the bed (:func:`bed_to_ask_about`), for a print that
     #: starts on an empty one.  The account's server words it.
     bed: Mapping[str, Any] | None = None
 

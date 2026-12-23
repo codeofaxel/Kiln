@@ -3,14 +3,16 @@
 A print sent from the web or an AI app meets the record of what is on the
 bed.  The computer says there is something to ask, the person answers on
 their approval of that print, and the answer counts for the record they were
-asked about and no other.  A window, a delegation, an argument or an answer
-about an earlier record changes nothing: the print is refused as before.
+asked about and no other.  A window, a delegation, an argument, a yes that has
+run out, a printer at work or an answer about an earlier record changes
+nothing: the print is refused as before.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +21,7 @@ from kiln import bridge_client, plate_state
 from kiln.bridge_client import BED_IS_CLEAR, BED_QUESTION, BRIDGE_REFUSED_CODE, AskCard, handle_relay_request, with_bed_question
 from kiln.outbound_guard import scrub_relayed
 from kiln.plugins import slicer_tools
+from kiln.printers.base import PrinterStatus
 
 SERIAL = "01P00A000000001"
 PART = "gear_ornament_v2.3mf"
@@ -27,7 +30,14 @@ PART = "gear_ornament_v2.3mf"
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
     monkeypatch.setenv("KILN_HOME", str(tmp_path / "kiln-home"))
-    found = SimpleNamespace(name="bambu", serial=SERIAL, _printer_model="bambu_p1s")
+    found = SimpleNamespace(name="bambu", serial=SERIAL, _printer_model="bambu_p1s", now=PrinterStatus.IDLE)
+
+    def get_state():
+        if isinstance(found.now, Exception):
+            raise found.now
+        return SimpleNamespace(state=found.now)
+
+    found.get_state = get_state
     monkeypatch.setattr("kiln.server._resolve_adapter", lambda name=None: found)
     return found
 
@@ -58,7 +68,8 @@ def _last_print_on_record(machine) -> dict:
 def _approval(make: str, **more) -> dict:
     with open(make, "rb") as fh:
         sha = hashlib.sha256(fh.read()).hexdigest()
-    return {"kind": "approval", "id": "apv_1", "grantor": "account:1", "said_go_by": "agent:claude.ai/x#1", "file_sha256": sha, **more}
+    return {"kind": "approval", "id": "apv_1", "grantor": "account:1", "said_go_by": "agent:claude.ai/x#1",
+            "file_sha256": sha, "until": time.time() + 600, **more}
 
 
 def _relay_a_print(make: str, authority: dict | None, **args) -> tuple[dict, list]:
@@ -81,14 +92,22 @@ def _relay_a_print(make: str, authority: dict | None, **args) -> tuple[dict, lis
     return answer, reached
 
 
-def _idle_status(**more) -> dict:
-    return {"success": True, "printer_name": "garage", "printer": {"state": "idle"}, **more}
+def _status_read() -> dict:
+    return {"success": True, "printer_name": "garage"}
+
+
+#: What a printer may say when what is on its bed may be a job in progress,
+#: or when it says nothing at all.
+NOT_AT_REST = [
+    PrinterStatus.PRINTING, PrinterStatus.PAUSED, PrinterStatus.BUSY, PrinterStatus.CANCELLING,
+    PrinterStatus.OFFLINE, PrinterStatus.STALE, PrinterStatus.UNKNOWN, RuntimeError("no answer"),
+]
 
 
 class TestTheComputerSaysThereIsSomethingToAsk:
     def test_a_status_read_carries_the_question(self, machine):
         asked = _last_print_on_record(machine)
-        said = with_bed_question("printer_status", {"printer_name": "garage"}, _idle_status())
+        said = with_bed_question("printer_status", {"printer_name": "garage"}, _status_read())
         assert said[BED_QUESTION]["ref"] == asked["ref"]
         assert isinstance(said[BED_QUESTION]["age_s"], int)
 
@@ -101,14 +120,23 @@ class TestTheComputerSaysThereIsSomethingToAsk:
         assert scrub_relayed({BED_QUESTION: asked}) == {BED_QUESTION: asked}
 
     def test_nothing_is_asked_about_an_empty_or_unknown_bed(self, machine):
-        assert BED_QUESTION not in with_bed_question("printer_status", {}, _idle_status())
+        assert BED_QUESTION not in with_bed_question("printer_status", {}, _status_read())
         plate_state.mark_clear(machine, plate_state.SAID_DIRECTLY)
-        assert BED_QUESTION not in with_bed_question("printer_status", {}, _idle_status())
+        assert BED_QUESTION not in with_bed_question("printer_status", {}, _status_read())
 
-    @pytest.mark.parametrize("state", ["printing", "paused", "busy", "cancelling"])
-    def test_nothing_is_asked_while_the_part_on_it_is_the_running_job(self, machine, state):
+    @pytest.mark.parametrize("now", NOT_AT_REST, ids=str)
+    def test_nothing_is_asked_by_any_door_unless_the_printer_says_it_is_at_rest(self, machine, now):
         _last_print_on_record(machine)
-        assert BED_QUESTION not in with_bed_question("printer_status", {}, _idle_status(printer={"state": state}))
+        machine.now = now
+        refused = {"success": False, "error": {"code": "PLACEMENT_PLATE_OCCUPIED", "message": "a part is there"}}
+        assert BED_QUESTION not in with_bed_question("printer_status", {}, _status_read())
+        assert with_bed_question("slice_and_print", {"printer_name": "garage"}, refused) == refused
+        assert bridge_client.bed_to_ask_about("garage") is None
+
+    def test_a_printer_showing_its_last_print_failed_is_at_rest(self, machine):
+        asked = _last_print_on_record(machine)
+        machine.now = PrinterStatus.ERROR
+        assert bridge_client.bed_to_ask_about("garage")["ref"] == asked["ref"]
 
     def test_a_print_refused_for_the_part_on_the_bed_carries_the_question(self, machine, make):
         asked = _last_print_on_record(machine)
@@ -127,7 +155,7 @@ class TestTheComputerSaysThereIsSomethingToAsk:
         asked = _last_print_on_record(machine)
         monkeypatch.setattr(server, "ensure_runtime_config", lambda: None)
         monkeypatch.setattr(server, "register_configured_printers", lambda: None)
-        monkeypatch.setattr(server, "run_relayed", lambda name, call: _idle_status())
+        monkeypatch.setattr(server, "run_relayed", lambda name, call: _status_read())
         said = bridge_client._default_tool_caller()("printer_status", {"printer_name": "garage"})
         assert said[BED_QUESTION]["ref"] == asked["ref"]
 
@@ -172,6 +200,19 @@ class TestNothingElseDoes:
     def test_not_an_answer_that_names_no_question(self, machine, make, ref):
         _last_print_on_record(machine)
         self._still_refused(machine, make, _approval(make, **{BED_IS_CLEAR: ref}))
+
+    @pytest.mark.parametrize("now", NOT_AT_REST, ids=str)
+    def test_not_while_a_job_may_be_running_there(self, machine, make, now):
+        """A job started at the printer itself leaves Kiln's record as it was,
+        so the printer is asked before the answer is taken."""
+        asked = _last_print_on_record(machine)
+        machine.now = now
+        self._still_refused(machine, make, _approval(make, **{BED_IS_CLEAR: asked["ref"]}))
+
+    @pytest.mark.parametrize("until", [0, None, "soon"])
+    def test_not_a_yes_that_has_run_out_or_names_no_end(self, machine, make, until):
+        asked = _last_print_on_record(machine)
+        self._still_refused(machine, make, _approval(make, until=until, **{BED_IS_CLEAR: asked["ref"]}))
 
     def test_not_a_window_or_a_delegation(self, machine, make):
         asked = _last_print_on_record(machine)
