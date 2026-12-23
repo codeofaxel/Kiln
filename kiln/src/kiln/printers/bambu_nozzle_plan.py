@@ -1,8 +1,8 @@
-"""Which nozzle a sliced file prints from, on a Bambu model with one nozzle fixed on the left and a rack of
-hotends for the right.
+"""Which nozzle a sliced file prints from, on a Bambu model with a nozzle on its left and one on its right.
 
-A start from the right side says which hotend each filament prints from.  The printer picks them: its answer
-(:func:`question`) is used only when it fits the file and the nozzles it reports (:func:`nozzles_answered`).
+Where the right side is a rack of hotends, a start from it says which hotend each filament prints from.  The
+printer picks them: its answer (:func:`question`) is used only when it fits the file and the nozzles it reports
+(:func:`nozzles_answered`).
 """
 
 from __future__ import annotations
@@ -21,14 +21,16 @@ from kiln.plain_words import listed
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "HOTEND_CODE", "LEFT", "MODELS", "RIGHT", "SIDE_NAMES", "Hotend", "PrintedFilament", "RackStart",
-    "filaments_of_file", "fitted_hotends", "held", "missing_nozzle", "nozzles_answered", "nozzles_said",
+    "FIXED_PAIR", "HOTEND_CODE", "LEFT", "MODELS", "RIGHT", "SIDE_NAMES", "Hotend", "PrintedFilament", "RackStart",
+    "filaments_of_file", "fitted_hotends", "held", "missing_nozzle", "named_by_unit", "nozzles_answered", "nozzles_said",
     "other_nozzle", "question", "settled_start", "side_fed", "sides_by_filament", "sides_of_file", "sizes_of_file",
     "slot_pairs", "start_hold",
 ]
 
 #: The models that keep a rack of hotends for their right side.
 MODELS = frozenset({"bambu_h2c"})
+#: The models with one nozzle fixed on each side.
+FIXED_PAIR = frozenset({"bambu_h2d", "bambu_h2d_pro", "bambu_x2d"})
 #: The sides, as a sliced file numbers them.
 LEFT, RIGHT = 1, 2
 _SIDES = frozenset({LEFT, RIGHT})
@@ -53,8 +55,8 @@ _ORDER = "Metadata/filament_sequence.json"
 #: Lines read from the top of a plate, enough for the slicer's settings and the start routine after them.
 _HEAD_LINES = 4000
 _MAP_LINE = re.compile(r";\s*filament_map\s*=\s*([\d,\s]+)$")
-#: The start routine's line for the nozzle it gets ready first, by the printer's own number for it.
-_FIRST_NOZZLE = re.compile(r"G151\s+P([01])\b")
+#: The start routine's lines for the nozzle it gets ready first, by the printer's own number for it.
+_FIRST_NOZZLE = re.compile(r"G151\s+P([01])\b|M104\s+S\d+\s+T([01])\s*;\s*rise temp in advance")
 
 
 def sides_of_file(path: str, plate: int) -> frozenset[int]:
@@ -74,7 +76,7 @@ def sides_of_file(path: str, plate: int) -> frozenset[int]:
             said |= {sides[i] if i < len(sides) else 0 for i in used}
         elif not nozzles and len(_filaments_printed_with(path, plate)) != 1:
             return frozenset()
-        first = next((m.group(1) for line in head if (m := _FIRST_NOZZLE.match(line))), None)
+        first = next((m.group(1) or m.group(2) for line in head if (m := _FIRST_NOZZLE.match(line))), None)
         if first is not None:
             said.add(LEFT if first == "1" else RIGHT)
         return frozenset(said) if said <= _SIDES else frozenset()
@@ -85,18 +87,37 @@ def sides_of_file(path: str, plate: int) -> frozenset[int]:
 
 def sides_by_filament(path: str, plate: int) -> dict[int, int]:
     """The side each filament plate *plate* of the sliced file at *path*
-    prints with is printed from, by its number in the file from 0.  Empty
-    where the file doesn't say every one's (:func:`sides_of_file`)."""
+    prints with is printed from, by its number in the file from 0: that of
+    the nozzle the plate's record gives it, or the one the file lists for it.
+    Empty where that is not said of every one, or doesn't add up to the sides
+    the file prints from (:func:`sides_of_file`)."""
     from kiln.printers.print_gate import _filaments_printed_with
 
     sides = sides_of_file(path, plate)
     printed = _filaments_printed_with(path, plate) if sides else set()
     if len(sides) == 1:
         return dict.fromkeys(sorted(printed), next(iter(sides)))
-    each = _stated(path, plate)[1] if printed else []
-    if any(number >= len(each) or each[number] not in _SIDES for number in printed):
+    if not printed:
         return {}
-    return {number: each[number] for number in sorted(printed)}
+    rows, listed, _head = _stated(path, plate)
+    each = _sides_by_nozzle(path, plate, rows) or dict(enumerate(listed))
+    found = {number: each.get(number, 0) for number in sorted(printed)}
+    return found if set(found.values()) == sides else {}
+
+
+def _sides_by_nozzle(path: str, plate: int, nozzles: list[dict[str, str]]) -> dict[int, int]:
+    """The side of the nozzle the plate's record gives each filament, ``0`` for one it gives nozzles on both.
+    Empty where the record gives one of them no nozzle of *nozzles*."""
+    of = {row.get("id"): _numbers(row.get("extruder_id")) for row in nozzles}
+    found: dict[int, int] = {}
+    for row in _record_rows(path, plate, "filament") if of else []:
+        given = [of.get(group.strip()) for group in str(row.get("group_id") or "").split(",")]
+        number = _numbers(row.get("id"))
+        if not number or not all(given):
+            return {}
+        sides = {side[0] for side in given if side}
+        found[number[0] - 1] = sides.pop() if len(sides) == 1 else 0
+    return found
 
 
 def _stated(path: str, plate: int) -> tuple[list[dict[str, str]], list[int], list[str]]:
@@ -426,6 +447,21 @@ def slot_pairs(mapping: Sequence[int], reading: Any) -> list[dict[str, int]] | N
     loaded = {found.tray_id: found.pair for found in reading_slots(reading) if found.loaded and found.tray_id is not None}
     pairs = [{"ams_id": NO_TRAY, "slot_id": NO_TRAY} if tray == -1 else loaded.get(tray) for tray in mapping]
     return [pair for pair in pairs if pair is not None] if None not in pairs else None
+
+
+def named_by_unit(path: str, plate: int, mapping: Sequence[int], reading: Any) -> dict[str, Any]:
+    """What a start from the slots *mapping* also says, on a model with one
+    nozzle fixed on each side, when plate *plate* of the file at *path* prints
+    from the right one: each slot as its unit and slot, and whether the
+    printer checks how its two nozzles line up.  Empty for a print from the
+    left nozzle alone, and where the file or the printer doesn't say a side."""
+    from kiln.spool_sides import nozzles_fed
+
+    sides = sides_of_file(path, plate)
+    pairs = slot_pairs(mapping, reading) if RIGHT in sides and nozzles_fed(mapping, reading) else None
+    if not pairs:
+        return {}
+    return {"ams_mapping2": pairs, "nozzle_offset_cali": _CHECK_WHEN_DUE if len(sides) == 2 else _NO_CHECK}
 
 
 def _and(places: Sequence[str]) -> str:

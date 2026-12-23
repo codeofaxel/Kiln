@@ -212,6 +212,23 @@ class TestThePresetWriter:
         for name in names:
             assert (before / name).read_bytes() == (after / name).read_bytes(), name
 
+    def test_one_filament_on_one_of_two_nozzles_is_drawn_as_wide_as_that_nozzle_lays(self):
+        wide = settings_to_orca_presets({**_SETTINGS, "nozzle_diameter": "0.6"}, nozzles=_NOZZLES).process
+        assert wide["outer_wall_line_width"] == wide["sparse_infill_line_width"] == "0.63"
+        assert "outer_wall_line_width" not in settings_to_orca_presets({**_SETTINGS, "nozzle_diameter": "0.6"}).process
+
+    def test_a_speed_the_print_asks_for_is_kept_under_what_a_nozzle_may_run_at(self):
+        nozzles = {"sliced_as": 2, "preset_extras": {"process": {
+            "outer_wall_speed": ["200", "50"], "sparse_infill_speed": ["300", "200"], "example_names": ["one", "two"],
+        }}}
+        asked = {**_SETTINGS, "external_perimeter_speed": "30", "infill_speed": "250"}
+        process = settings_to_orca_presets(asked, nozzles=nozzles).process
+        assert process["outer_wall_speed"] == ["30", "30"]
+        assert process["sparse_infill_speed"] == ["250", "200"]
+        assert process["example_names"] == ["one", "two"]
+        # A print that asks for none runs at what is served.
+        assert settings_to_orca_presets(_SETTINGS, nozzles=nozzles).process["outer_wall_speed"] == ["200", "50"]
+
     def test_one_position_leaves_the_extras_out(self):
         presets = settings_to_orca_presets(_SETTINGS, nozzles={**_NOZZLES, "sliced_as": 1})
         assert "example_machine_key" not in presets.machine
@@ -847,6 +864,52 @@ class TestTheBedForMoreThanOneNozzle:
             self._slice(tmp_path, plate, slicer=_orca())
 
 
+class TestAPrintFromOneOfTwoNozzlesStandsWhereThatNozzleReaches:
+    """The second nozzle reaches from x 30 to x 260, the first from 0 to 230."""
+
+    def _handed(self, tmp_path, model, nozzle_of_each):
+        """Where the model stands in the file the slicer is handed, and what the slice says."""
+        from kiln.printers.bed_fit import compute_mesh_bbox
+
+        seen: dict = {}
+        stated = ",".join(str(n) for n in nozzle_of_each)
+        inner = _slicer_that_writes(f"; filament_map = {stated}\n", seen)
+
+        def run(cmd, **kwargs):
+            seen["box"] = compute_mesh_bbox(cmd[-1])
+            return inner(cmd, **kwargs)
+
+        with (
+            patch("kiln.slicer.find_slicer", return_value=_studio()),
+            patch("kiln.maker_slicer._find", return_value=None),
+            patch("kiln.slicer._run_slicer_with_startup_retry", run),
+        ):
+            result = slice_file(
+                model, output_dir=str(tmp_path / "out"), profile=_profile(tmp_path, _WIDE), filament_map=nozzle_of_each,
+            )
+        return (round(seen["box"]["x_min"], 2), round(seen["box"]["x_max"], 2)), result.message
+
+    def test_a_loose_part_is_laid_in_the_middle_of_it(self, tmp_path):
+        loose = _cube(tmp_path / "part.stl", -10.0)
+        where, said = self._handed(tmp_path, loose, [2])
+        assert where == (135.0, 155.0) and said.startswith("Sliced part.stl -> part.gcode")
+        assert self._handed(tmp_path, loose, [1])[0] == (105.0, 125.0)
+
+    def test_a_plate_moves_no_further_than_it_has_to_and_the_slice_says_so(self, tmp_path):
+        where, said = self._handed(tmp_path, _plate_at(tmp_path, 5.0), [2])
+        assert where == (35.0, 55.0)
+        assert "Moved the print 30 mm to the right, to where the nozzle it prints from reaches." in said
+        where, said = self._handed(tmp_path, _plate_at(tmp_path, 100.0), [2])
+        assert where == (100.0, 120.0) and "Moved" not in said
+
+    def test_a_plate_from_both_nozzles_stays_where_it_was_put(self, tmp_path):
+        assert self._handed(tmp_path, _plate_at(tmp_path, 5.0, 200.0), [1, 2])[0] == (5.0, 220.0)
+
+    def test_what_does_not_fit_there_is_left_for_the_slicer_to_refuse(self, tmp_path):
+        where, said = self._handed(tmp_path, _plate_at(tmp_path, 1.0, 235.0), [2, 2])
+        assert where == (1.0, 255.0) and "Moved" not in said
+
+
 class TestASlicedFileIsHeldToTheBedItWasSlicedFor:
     @pytest.fixture
     def invented_bed(self, monkeypatch):
@@ -854,7 +917,7 @@ class TestASlicedFileIsHeldToTheBedItWasSlicedFor:
 
         own = bed_fit.PrinterBed((200.0, 200.0, 180.0), "invented_two", bed_fit.BED_FROM_CATALOG)
         monkeypatch.setattr(bed_fit, "printer_bed", lambda printer_id: own if printer_id else None)
-        monkeypatch.setattr(slicer_profiles, "printer_nozzles", lambda printer_id: _WIDE)
+        monkeypatch.setattr(slicer_profiles, "printer_nozzles", lambda printer_id, **_: _WIDE)
         return bed_fit
 
     @pytest.mark.parametrize(
@@ -893,7 +956,7 @@ class TestAPlateIsComposedOnTheBedItPrintsOn:
 
         own = bed_fit.PrinterBed((200.0, 200.0, 180.0), "invented_two", bed_fit.BED_FROM_CATALOG)
         monkeypatch.setattr(bed_fit, "printer_bed", lambda printer_id: own if printer_id else None)
-        monkeypatch.setattr(slicer_profiles, "printer_nozzles", lambda printer_id: _WIDE)
+        monkeypatch.setattr(slicer_profiles, "printer_nozzles", lambda printer_id, **_: _WIDE)
         monkeypatch.setattr(maker_slicer, "_find", lambda _slicer_id: _studio())
 
     def _placed_x(self, tmp_path, parts):

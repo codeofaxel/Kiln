@@ -179,10 +179,7 @@ def test_a_unit_that_feeds_both_or_does_not_say_is_no_reason_to_refuse(tmp_path,
     assert _start(adapter, plate(tmp_path / "one.gcode.3mf", [WHITE], sides=[LEFT]), [0]).success
 
 
-@pytest.mark.parametrize("model, serial", [
-    ("bambu_h2d", "09400A000000001"), ("bambu_h2d_pro", "23900A000000001"), ("bambu_x2d", "20P00A000000001"),
-    ("bambu_x1c", "00M00A000000001"),
-])
+@pytest.mark.parametrize("model, serial", [("bambu_x1c", "00M00A000000001")])
 def test_every_other_printer_starts_as_before(tmp_path, model, serial):
     adapter = _h2c(ON_THE_RIGHT, ON_THE_LEFT, model=model, serial=serial)
     assert not any("feeds_nozzle" in unit for unit in adapter.get_ams_status()["units"])
@@ -355,4 +352,4 @@ def test_a_model_kiln_will_slice_comes_out_of_the_left_nozzle(tmp_path):
     assert decision["ams_mapping"] in ([4], [5]), decision
     several = [Filament("FFFFFF", "PLA"), Filament("161616", "PLA")]
     reading = adapter.get_ams_status()
-    assert spool_sides.spools_for(None, None, reading, sliced=False, filaments=len(several)).far == []
+    assert spool_sides.spools_for(None, None, reading, sliced=False, wants=several).far == []

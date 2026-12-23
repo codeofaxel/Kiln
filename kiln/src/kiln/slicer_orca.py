@@ -808,6 +808,33 @@ def _for_nozzle_positions(machine: dict[str, Any], positions: int) -> None:
             machine[key] = value * positions
 
 
+#: A nozzle's pull-back, by machine setting, and the filament setting that
+#: takes the place of each.
+_PULL_BACK: tuple[str, ...] = ("retraction_length", "retraction_speed", "deretraction_speed")
+
+#: A setting of a filament a caller may state under another slicer's names.
+_ALSO_STATED_AS: dict[str, tuple[str, ...]] = {
+    "chamber_temperatures": ("chamber_temperature", "chamber_minimal_temperature"),
+}
+
+
+def _pull_back_stated(stated: Collection[str]) -> set[str]:
+    """The settings of :data:`_PULL_BACK`, and the filament's own of each,
+    that the caller chose (*stated*), as this family spells them."""
+    names = (*_PULL_BACK, *(f"filament_{key}" for key in _PULL_BACK))
+    return {name for name in names if name in stated or (prusa_key_for(name) or name) in stated}
+
+
+def _at_most(value: Any, asked: Any) -> Any:
+    """A served setting of one number per nozzle, *value*, with each number no higher than the one this
+    slice states, *asked*.  Anything else is *value* as it is."""
+    most = _positive(asked) if isinstance(asked, str) else None
+    numbers = [_positive(one) for one in value] if isinstance(value, list) else []
+    if most is None or not numbers or None in numbers:
+        return value
+    return [one if number <= most else asked for one, number in zip(value, numbers, strict=True)]
+
+
 #: The machine setting Kiln writes its own per-layer step into: its
 #: ``layer_gcode``, as this family spells it.
 _PER_LAYER = _MACHINE_GCODE["layer_gcode"]
@@ -1101,8 +1128,8 @@ def settings_to_orca_presets(
     if first_width is not None:
         process["initial_layer_line_width"] = f"{first_width:g}"
 
-    if multicolor:
-        # Explicit line widths, derived from the nozzle.
+    if multicolor or nozzle_positions(nozzles) >= 2:
+        # Each line as wide as the nozzle lays it.
         try:
             nozzle = float(settings.get("nozzle_diameter", "0.4"))
         except (TypeError, ValueError):
@@ -1113,7 +1140,7 @@ def settings_to_orca_presets(
         # Prime tower: enabled only together with a placement.  A caller
         # that states no placement gets no tower, and every color still
         # prints, purged into the object.
-        if wipe_tower_xy is not None:
+        if multicolor and wipe_tower_xy is not None:
             process["enable_prime_tower"] = "1"
             process["prime_tower_width"] = f"{wipe_tower_width_mm or PRIME_TOWER_WIDTH_MM:g}"
             process["prime_volume"] = f"{PRIME_VOLUME_MM3:g}"
@@ -1165,13 +1192,15 @@ def settings_to_orca_presets(
     # The settings the maker's routines read about the filament, wherever the
     # settings above state none of their own.
     from_maker: set[str] = set()
-    if maker_plate_values and slot_makers:
+    ours = set(filament)
+    if (maker_plate_values or nozzle_positions(nozzles) >= 2) and slot_makers:
         for key, value in (getattr(slot_makers[0], "facts", None) or {}).items():
             if key in filament:
                 continue
-            if key in settings:
+            own = next((str(settings[name]) for name in (key, *_ALSO_STATED_AS.get(key, ())) if name in settings), None)
+            if own is not None:
                 # The slice's own, in the shape the maker's preset keeps it.
-                filament[key] = _as_list(str(settings[key])) if isinstance(value, list) else str(settings[key])
+                filament[key] = _as_list(own) if isinstance(value, list) else own
             else:
                 filament[key] = value
                 from_maker.add(key)
@@ -1202,18 +1231,26 @@ def settings_to_orca_presets(
     # After everything above, so a served extra is the last word on its key.
     positions = nozzle_positions(nozzles)
     served_filament: set[str] = set()
+    served_machine: set[str] = set()
     if positions >= 2:
         extras = _preset_extras(nozzles)
         _for_nozzle_positions(machine, positions)
+        if "process" in extras:
+            extras["process"] = {key: _at_most(value, process.get(key)) for key, value in extras["process"].items()}
+        # A pull-back the caller stated is theirs at every nozzle.
+        theirs = _pull_back_stated(stated)
         for preset in _EXTRAS_PRESETS:
-            bodies[preset].update(extras.get(preset, {}))
-        served_filament = set(extras.get("filament", {}))
+            bodies[preset].update({key: value for key, value in extras.get(preset, {}).items() if key not in theirs})
+        served_filament, served_machine = (set(extras.get(preset, {})) - theirs for preset in ("filament", "machine"))
     machine.update(_routines(routines, machine))
     # The maker's own settings of the printer, for a file its slicer writes
-    # whole; a setting the caller states by that name is the caller's.
+    # whole or one for more than one nozzle; a setting the caller states by
+    # that name is the caller's, and a served one stands.
     if machine_facts:
         refuse_unsafe_settings(dict.fromkeys(machine_facts, ""))
-        machine.update({key: value for key, value in machine_facts.items() if key not in settings})
+        machine.update({
+            key: value for key, value in machine_facts.items() if key not in settings and key not in served_machine
+        })
     if process_facts:
         refuse_unsafe_settings(dict.fromkeys(process_facts, ""))
         process.update({key: value for key, value in process_facts.items() if key not in settings})
@@ -1238,7 +1275,15 @@ def settings_to_orca_presets(
             for_slot = plate_temperatures(settings, maker, maker_values=maker_plate_values, stated=stated)
             slot.update({k: v for k, v in for_slot.items() if k not in served_filament})
             theirs = getattr(maker, "facts", None) or {}
-            slot.update({k: v for k, v in theirs.items() if k in from_maker})
+            if positions >= 2:
+                # Each filament's own maker's facts, never another's.
+                slot = {k: v for k, v in slot.items() if k not in from_maker or k in served_filament}
+                kept = ours | served_filament | set(settings) | {
+                    key for key, names in _ALSO_STATED_AS.items() if not settings.keys().isdisjoint(names)
+                }
+                slot.update({k: v for k, v in theirs.items() if k not in kept})
+            else:
+                slot.update({k: v for k, v in theirs.items() if k in from_maker})
         slot["name"] = f"{name}_filament_{i}"
         slot["filament_colour"] = [str(color)]  # spelling-ok: slicer key
         slot["filament_is_support"] = ["0"]

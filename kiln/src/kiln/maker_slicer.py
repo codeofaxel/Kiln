@@ -513,6 +513,21 @@ SEVERAL_FILAMENTS = "several_filaments"
 PROCESS_KEYS = "process_keys"
 PROCESS_PRESET = "process_preset"
 
+#: The record's key for the settings a slice for more than one nozzle is
+#: handed as the maker states them: lists under the record's own names
+#: (:data:`FILAMENT_KEYS`, :data:`MACHINE_KEYS`).
+SEVERAL_NOZZLES = "several_nozzles"
+
+#: The filament setting that says which nozzles the maker lets a filament be
+#: printed from: 1 for the first, 2 for the second, added up.
+PRINTED_FROM = "filament_printable"
+
+#: The record's names for the settings that list what a maker's preset keeps
+#: a value for each of: one in a filament's, one or more side by side in a
+#: printer's.  The served extras state the same settings for this printer.
+FILAMENT_VARIANTS = "filament_variants"
+MACHINE_VARIANTS = "machine_variants"
+
 _SETTING_NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
@@ -596,6 +611,133 @@ def whole_file_machine_facts(
     except Exception:  # noqa: BLE001 -- facts that cannot be read are facts not handed over
         logger.debug("maker's printer settings for the whole file not read", exc_info=True)
         return {}
+
+
+def _several_nozzles_asked(nozzles: Any, slicer_id: str | None) -> dict[str, Any]:
+    """What the record *nozzles* names for a slice for more than one nozzle
+    that the slicer *slicer_id* makes (:data:`SEVERAL_NOZZLES`), with where
+    that slicer keeps the printer's settings.  Empty for any other slicer,
+    or a record that names nothing."""
+    raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
+    routines = raw.get("routines") if isinstance(raw, Mapping) else None
+    named = routines.get(SEVERAL_NOZZLES) if isinstance(routines, Mapping) else None
+    if slicer_id is None or not isinstance(named, Mapping) or raw.get("name") != slicer_id:
+        return {}
+    kept_at = {key: routines.get(key) for key in ("vendor", "preset", "min_profile_version")}
+    names = (FILAMENT_KEYS, MACHINE_KEYS, FILAMENT_VARIANTS, MACHINE_VARIANTS)
+    lists = {name: [key for key in named[name] if isinstance(key, str)] for name in names
+             if isinstance(named.get(name), (list, tuple))}
+    # With no word of what its values are kept for, none can be placed.
+    if not (lists.get(FILAMENT_VARIANTS) and lists.get(MACHINE_VARIANTS)):
+        return {}
+    return {**kept_at, **lists}
+
+
+def several_nozzle_filament_keys(nozzles: Any, slicer_id: str) -> tuple[str, ...]:
+    """The filament settings to read of the maker's preset for a slice for
+    more than one nozzle of the printer whose record is *nozzles*, made by
+    the slicer *slicer_id* (:func:`at_nozzles` places them); none when the
+    record names none.  Never raises."""
+    asked = _several_nozzles_asked(nozzles, slicer_id)
+    return (*asked[FILAMENT_KEYS], *asked[FILAMENT_VARIANTS]) if asked.get(FILAMENT_KEYS) else ()
+
+
+def several_nozzle_machine_facts(nozzles: Any, slicer: Any, *, profile: str | None = None) -> dict[str, Any]:
+    """The settings of the printer the record *nozzles* names for a slice for
+    more than one nozzle the slicer *slicer* makes, each as that slicer's own
+    settings for the printer state it, one kept per hotend variant as the
+    values at the record's nozzles.  Empty when the record names none or they
+    cannot be read.  Never raises."""
+    try:
+        slicer_id = next((sid for sid in _KNOWN if is_slicer(sid, slicer)), None)
+        asked = _several_nozzles_asked(nozzles, slicer_id)
+        if not asked.get(MACHINE_KEYS):
+            return {}
+        kept_for = asked[MACHINE_VARIANTS]
+        asked[MACHINE_KEYS] = [*asked[MACHINE_KEYS], *kept_for]
+        facts = _machine_facts(slicer.path, asked, slicer_id, _nozzle_size(profile))
+        return _placed(facts, kept_for, nozzles, "machine")
+    except Exception:  # noqa: BLE001 -- facts that cannot be read are facts not handed over
+        logger.debug("maker's printer settings for several nozzles not read", exc_info=True)
+        return {}
+
+
+def at_nozzles(facts: Mapping[str, Any], nozzles: Any) -> dict[str, Any]:
+    """A filament's *facts* (:attr:`MakerFilament.facts`) for a slice with the
+    nozzle record *nozzles*: a setting its maker keeps per hotend variant as
+    the values of the variants at the record's nozzles, in their order.  One
+    with no value for a nozzle's variant is left out."""
+    slicer_id = (nozzles.get("maker_slicer") or {}).get("name") if isinstance(nozzles, Mapping) else None
+    kept_for = _several_nozzles_asked(nozzles, slicer_id).get(FILAMENT_VARIANTS)
+    return _placed(facts, kept_for, nozzles, "filament") if kept_for else {}
+
+
+def _placed(facts: Mapping[str, Any], kept_for: Sequence[str], nozzles: Any, preset: str) -> dict[str, Any]:
+    """*facts* with each setting kept per variant cut to the values for the
+    record *nozzles*' own: the settings *kept_for* say which is which, in the
+    maker's facts and in the record's served extras for *preset*, and are not
+    facts themselves."""
+    extras = nozzles.get("preset_extras") if isinstance(nozzles, Mapping) else None
+    served = extras.get(preset) if isinstance(extras, Mapping) else None
+    theirs, ours = (
+        list(zip(*lists, strict=False)) if all(isinstance(one, list) for one in lists) else None
+        for lists in ([(where or {}).get(key) for key in kept_for] for where in (facts, served))
+    )
+    return _per_variant({key: value for key, value in facts.items() if key not in kept_for}, theirs, ours)
+
+
+def _per_variant(settings: Mapping[str, Any], theirs: Any, ours: Any) -> dict[str, Any]:
+    """*settings* with each list as long as *theirs*, the variants a maker
+    keeps a value for, cut to its values for *ours*, the variants asked for.
+    A list with no value for one of them is left out."""
+    if not isinstance(theirs, list) or len(theirs) < 2:
+        return dict(settings)
+    at = [theirs.index(one) if one in theirs else None for one in ours or ()]
+    out: dict[str, Any] = {}
+    for key, value in settings.items():
+        if not isinstance(value, list) or len(value) != len(theirs):
+            out[key] = value
+        elif at and None not in at:
+            out[key] = [value[index] for index in at]
+    return out
+
+
+def sides_that_print(
+    filament: str | None, printer: str | None, *, nozzle: Any = None, slicer: Any = None,
+) -> tuple[str, ...]:
+    """The nozzles of *printer* (Kiln's id for it, or its name) that its maker
+    lets *filament* be printed from: ``"left"``, ``"right"`` or both.
+    *filament* is a type (``TPU``) or a product's name (``Bambu TPU 95A HF``),
+    whose own settings are read where the maker keeps some.
+
+    Read from the settings the maker's slicer on this computer holds
+    (:func:`maker_filament`), so it is empty when they do not say, for a
+    printer with one nozzle, and with no such slicer here.  Never raises."""
+    try:
+        from kiln.printers.bambu_nozzle_plan import SIDE_NAMES
+        from kiln.slicer_filament import slicer_type_name
+        from kiln.slicer_profiles import roster_display_name
+
+        named = " ".join(str(filament or "").split())
+        name = roster_display_name(str(printer or "")) or printer
+        maker = maker_filament(slicer_type_name(named) or named, name, nozzle=nozzle, slicer=slicer,
+                               keys=(PRINTED_FROM,), product=named)
+        if maker is None or maker.nozzles != len(SIDE_NAMES):
+            return ()
+        return tuple(SIDE_NAMES[one] for one in nozzles_allowed(maker, maker.nozzles))
+    except Exception:  # noqa: BLE001 -- sides that cannot be read are sides not known
+        logger.debug("the nozzles a filament may be printed from were not read", exc_info=True)
+        return ()
+
+
+def nozzles_allowed(maker: MakerFilament | None, positions: int) -> tuple[int, ...]:
+    """Which of *positions* nozzles, numbered from 1, the maker lets its
+    filament *maker* be printed from (:data:`PRINTED_FROM` among its facts);
+    empty when that is not known."""
+    stated = _number((maker.facts if maker is not None else {}).get(PRINTED_FROM))
+    if stated is None or stated != int(stated):
+        return ()
+    return tuple(one for one in range(1, positions + 1) if int(stated) >> (one - 1) & 1)
 
 
 def _machine_facts(slicer_path: str, asked: Mapping[str, Any], slicer_id: str, nozzle_size: str) -> dict[str, Any]:
@@ -1239,8 +1381,9 @@ class MakerFilament:
     ``required_nozzle_hrc`` is the nozzle hardness the preset asks for and
     ``default_plate`` the plate the maker's slicer picks for the printer,
     each ``None`` when not stated.  ``facts`` holds the settings asked for by
-    name, as the preset states them.  ``slicer``, ``vendor``, ``preset`` and
-    ``version`` say where it was read.
+    name, as the preset states them, and ``nozzles`` how many nozzles the
+    maker's settings for the printer state.  ``slicer``, ``vendor``,
+    ``preset`` and ``version`` say where it was read.
     """
 
     slicer: str
@@ -1252,6 +1395,7 @@ class MakerFilament:
     required_nozzle_hrc: float | None = None
     default_plate: str | None = None
     facts: Mapping[str, Any] = field(default_factory=dict)
+    nozzles: int = 1
 
     def supports(self, plate: str) -> bool:
         """Whether the maker lets this filament be printed on *plate*:
@@ -1388,6 +1532,14 @@ def _resolve_in(bundles: list[_Presets], kind: str, name: str) -> dict[str, Any]
     return _resolved(_Bundle(version=(), preset=preset), name)
 
 
+def _nozzles_on(bundle: _Presets, printers: set[str]) -> int:
+    """How many nozzles *bundle*'s printer presets *printers* state."""
+    with contextlib.suppress(KeyError, OSError, ValueError):
+        sizes = _resolve_in([bundle], "machines", min(printers)).get("nozzle_diameter")
+        return len(sizes) if isinstance(sizes, list) and sizes else 1
+    return 1
+
+
 def _printer_presets(bundle: _Presets, model: str, nozzle: str | None) -> tuple[set[str], str | None]:
     """The names of *bundle*'s printer presets for the printer model *model*
     (for nozzle size *nozzle* when one is known and the maker has presets for
@@ -1440,17 +1592,21 @@ def _filaments_by_type(bundle: _Presets, shared: _Presets | None) -> dict[str, l
 
 def _filament_facts(
     slicer_id: str, bundle: _Presets, shared: _Presets | None, printers: set[str], filament_type: str,
-    keys: Sequence[str] = (),
+    keys: Sequence[str] = (), product: str | None = None,
 ) -> MakerFilament | None:
     """*bundle*'s preset for *filament_type* on one of the printer presets
-    *printers*: its maker's generic preset for the type first, then the
-    maker's own named for the type alone (``Snapmaker PLA @U1``), then any
-    named for the type alone, then the others, by name."""
+    *printers*: the one of *product*'s own name first when it has it, then its
+    maker's generic preset for the type, then the maker's own named for the
+    type alone (``Snapmaker PLA @U1``), then any named for the type alone,
+    then the others, by name."""
     wanted = filament_type.strip().casefold()
     maker = bundle.vendor.casefold()
+    asked = str(product or "").strip().casefold()
 
     def rank(name: str) -> tuple[int, str]:
         plain = name.split("@", 1)[0].strip().casefold()
+        if asked and asked != wanted and (plain == asked or plain.endswith(f" {asked}")):
+            return -1, name
         if "generic" in plain:
             return 0, name
         if plain == f"{maker} {wanted}":
@@ -1488,7 +1644,7 @@ def _model_names(printer_name: str) -> list[str]:
 
 def maker_filament(
     filament_type: str, printer_name: str | None, *, nozzle: str | float | None = None, slicer: Any = None,
-    keys: Sequence[str] = (),
+    keys: Sequence[str] = (), product: str | None = None,
 ) -> MakerFilament | None:
     """The maker's own facts about *filament_type* on the printer called
     *printer_name*, read from the settings the maker's slicer installed on
@@ -1498,8 +1654,10 @@ def maker_filament(
     *slicer*, the installed slicer a slice is made with, is read first when
     it is one of those; *nozzle* picks the maker's presets for that nozzle
     size when it has them; *keys* names further settings of the preset to
-    read (:attr:`MakerFilament.facts`).  ``None`` when no installed slicer
-    holds this printer and filament.  Never raises.
+    read (:attr:`MakerFilament.facts`); *product* is the filament's own name
+    when it is known, whose preset is read where the maker keeps one.
+    ``None`` when no installed slicer holds this printer and filament.
+    Never raises.
     """
     if not filament_type or not printer_name:
         return None
@@ -1521,9 +1679,9 @@ def maker_filament(
                     printers, default = _printer_presets(bundle, model, size)
                     if not printers:
                         continue
-                    facts = _filament_facts(slicer_id, bundle, shared, printers, filament_type, keys)
+                    facts = _filament_facts(slicer_id, bundle, shared, printers, filament_type, keys, product)
                     if facts is not None:
-                        return replace(facts, default_plate=default)
+                        return replace(facts, default_plate=default, nozzles=_nozzles_on(bundle, printers))
     except Exception:  # noqa: BLE001 -- facts that cannot be read are facts not known
         logger.debug("maker's filament settings not read", exc_info=True)
     return None

@@ -289,7 +289,9 @@ def test_a_file_that_is_not_an_archive_says_nothing(tmp_path):
     ("bambu_x1c", "00M00A000000001"),
 ])
 def test_a_printer_without_a_rack_starts_as_before(tmp_path, model, serial):
-    adapter = _adapter(copy.deepcopy(REPORT), model=model, serial=serial)
+    said = copy.deepcopy(REPORT)
+    said["ams"]["ams"][0]["info"] = "10002E03"  # it feeds both nozzles
+    adapter = _adapter(said, model=model, serial=serial)
     path = plate(tmp_path / NAME, [RED, BLACK], sides=[RIGHT, LEFT])
     assert _start(adapter, path, use_ams=True, ams_mapping=[0, 1]).success
     assert len(starts(adapter)) == 1

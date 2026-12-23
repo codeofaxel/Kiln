@@ -6039,6 +6039,7 @@ def slice(
                 material=plan.get("declared_material"),
                 loaded_material=plan.get("loaded_material"),
                 loaded_determined_by=plan.get("loaded_determined_by") or "observed",
+                trays=[] if use_ams is False else parsed_ams_mapping or None,
             )
 
         say_project_plate(result, taken_plate)

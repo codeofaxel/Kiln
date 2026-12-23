@@ -3230,6 +3230,7 @@ def _spools_for_the_start(
     where *wanted* stand in the file's own list, which a call's trays are
     named in."""
     from kiln.ams_routing import Feed, Filament, loaded_trays, same_plastic, tray_for, tray_to_name, trays_that_feed
+    from kiln.print_plate import is_sliced
 
     use, mapping = _asked_feeds(arguments)
     if mapping is not None and plate is not None and wanted:
@@ -3242,7 +3243,6 @@ def _spools_for_the_start(
         if len(wanted) < 2 and not callable(getattr(adapter, "get_cfs_status", None)):
             return unknown
         from kiln.multi_material import multi_material_status
-        from kiln.print_plate import is_sliced
         from kiln.slot_order import drawn_for, drawn_from
 
         status, number = multi_material_status(adapter), (arguments or {}).get("plate_number")
@@ -3264,8 +3264,9 @@ def _spools_for_the_start(
     material = (arguments or {}).get("material")
     material = material if isinstance(material, str) and material.strip() else None
     sides = spool_sides.spools_for(
-        local, (arguments or {}).get("plate_number"), reading, sliced=plate is not None and plate.listed > 0,
-        filaments=len(wanted),
+        local, (arguments or {}).get("plate_number"), reading, sliced=bool(local) and is_sliced(local),
+        wants=_wants(wanted, material or _file_plastic(local)), at=plate.at if plate is not None else (),
+        either=bool(local) and spool_sides.slices_for_either(adapter),
     )
     if mapping is None:
         trays, wanted = sides.near, sides.sided(wanted, plate.at if plate is not None else ())
@@ -3306,6 +3307,16 @@ def _spools_for_the_start(
     return trays_that_feed(wanted, trays, mapping=mapping, material=material, held_to_color=held_to_color)
 
 
+def _wants(wanted: Any, material: str | None) -> list[Any]:
+    """The filaments a print asks for: *wanted*, a single one in *material* where it names no plastic."""
+    from kiln.ams_routing import Filament
+
+    if len(wanted or []) >= 2:
+        return list(wanted)
+    want = wanted[0] if wanted else Filament(hex6=None)
+    return [want if want.material else dataclasses.replace(want, material=material or None)]
+
+
 def spool_wait_said(file_name: str, printer_name: str | None) -> tuple[str, str]:
     """``(code, sentence)``: why a job just queued will wait for a spool it
     can print from, read from the printer now; ``("", "")`` when it will not,
@@ -3326,7 +3337,9 @@ def spool_wait_said(file_name: str, printer_name: str | None) -> tuple[str, str]
         if not material:
             return "", ""
         want = Filament(hex6=None, material=material)
-        sides = spool_sides.spools_for(local, None, adapter.get_ams_status())
+        sides = spool_sides.spools_for(
+            local, None, adapter.get_ams_status(), either=spool_sides.slices_for_either(adapter),
+        )
         if sides.far and not sides.near:
             miss = sides.nothing_near(want)
             return miss.code, miss.message
@@ -11887,14 +11900,14 @@ def _slots_that_hold(tool_name: str, file_value: str, arguments: dict[str, Any])
         plate, material = arguments.get("plate_number"), arguments.get("material")
         named = {k: arguments[k] for k in ("printer_name", "printer_id", "material") if arguments.get(k)}
         model = tool_name in _SLICES_A_MODEL
+        asked = slicer_choice.asked_for(arguments.get("slicer"), arguments.get("slicer_path"))
         held = _tool_slots_first(
             _resolve_adapter(arguments.get("printer_name")), _local_copy_of(file_value),
             material=material if isinstance(material, str) else None, sliced=not model,
             use_ams=use, ams_mapping=mapping, plate_number=plate if isinstance(plate, int) else None,
-            queued=tool_name == "submit_job",
+            queued=tool_name == "submit_job", slicer_path=asked,
         )
         if held is not None and model:
-            asked = slicer_choice.asked_for(arguments.get("slicer"), arguments.get("slicer_path"))
             held["call"] = {"tool": "run_reslice_and_print", "arguments": {
                 "model_path": file_value, **named, **_slicer_again("run_reslice_and_print", asked)}}
         return held
@@ -11918,14 +11931,16 @@ def _tool_slots_first(
     adapter: Any, file_path: str | None, *, material: str | None = None, plate_number: int | None = None,
     sliced: bool = True,
     use_ams: str | bool | None = "auto", ams_mapping: list[int] | None = None, queued: bool = False,
+    slicer_path: str | None = None,
 ) -> dict[str, Any] | None:
     """What holds a print of *file_path*, asked before the file is sent: the
     spools (:func:`_spools_first`), then, for a print whose start says which
     nozzle on the printer's rack to use, the printer's own answer about it
-    (``rack_start_refusal``).  ``None`` when nothing holds it."""
+    (``rack_start_refusal``).  ``None`` when nothing holds it.  *slicer_path*
+    is the slicer named for a model that is not *sliced* yet."""
     held = _spools_first(
         adapter, file_path, material=material, plate_number=plate_number, sliced=sliced, use_ams=use_ams,
-        ams_mapping=ams_mapping, queued=queued,
+        ams_mapping=ams_mapping, queued=queued, slicer_path=slicer_path,
     )
     judge = getattr(adapter, "rack_start_refusal", None)
     if held is not None or not (sliced and file_path and callable(judge)):
@@ -11945,7 +11960,7 @@ def _held_for_its_nozzle(held: dict[str, Any]) -> dict[str, Any]:
 
 def _spools_first(
     adapter: Any, file_path: str | None, *, material: str | None, plate_number: int | None, sliced: bool,
-    use_ams: str | bool | None, ams_mapping: list[int] | None, queued: bool,
+    use_ams: str | bool | None, ams_mapping: list[int] | None, queued: bool, slicer_path: str | None = None,
 ) -> dict[str, Any] | None:
     """The spool decision for the sliced file at *file_path* (or, with
     *sliced* false, the model it will be sliced from), asked before the file is sent, on a printer whose slots each feed a tool of their own,
@@ -11968,6 +11983,13 @@ def _spools_first(
             "auto", ams_mapping, adapter, material=material, file_path=file_path, plate_number=plate_number,
             sliced=sliced,
         )
+        if not (sliced or decision.get("blocked")):
+            _nozzles, unready = spool_sides.nozzles_to_slice_for(
+                ams_mapping or decision.get("ams_mapping"), reading, spool_sides.nozzle_record(adapter),
+                slicer_path=slicer_path,
+            )
+            if unready is not None:
+                return _spool_miss_decision(unready)
     except Exception:  # noqa: BLE001 -- the start step judges the print again before anything prints
         logger.debug("filament slots not judged before sending", exc_info=True)
         return None
@@ -12196,12 +12218,15 @@ def _resolve_spools(
             plate_number=plate_number, in_order=sliced or named_here,
         )
     # A slot that feeds the nozzle this print does not come out of cannot be printed from.
-    sides = spool_sides.spools_for(file_path, plate_number, ams_info, sliced=sliced, filaments=len(wanted or []))
+    sides = spool_sides.spools_for(
+        file_path, plate_number, ams_info, sliced=sliced, wants=_wants(wanted, material),
+        at=plate.at if plate is not None else (), either=spool_sides.slices_for_either(adapter),
+    )
     if ams_mapping is not None:
         whole = plate is not None and len(plate.at) == len(ams_mapping)
         other = spool_sides.mapping_refusal(
             os.path.basename(str(file_path or "")), file_path, plate_number,
-            plate.for_the_file(ams_mapping) if whole else ams_mapping, ams_info, material=material,
+            plate.for_the_file(ams_mapping) if whole else ams_mapping, ams_info, material=material, either=sides.either,
         )
         if other is not None:
             return _spool_miss_decision(other)

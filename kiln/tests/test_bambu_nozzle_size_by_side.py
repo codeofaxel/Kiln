@@ -1,4 +1,5 @@
-"""An H2C prints from two nozzles, one on each side.
+"""A printer that prints from two nozzles, one on each side, or a rack of them
+on its right.
 
 Covered: a print is judged against the nozzle on the side it prints from, at
 the gate every start passes and in the pre-flight; the size Kiln slices for
@@ -185,9 +186,98 @@ def test_kiln_slices_for_the_nozzle_its_files_print_from(monkeypatch):
     assert (answer.diameter_mm, answer.source) == (0.4, "printer_setting")
 
 
-@pytest.mark.parametrize("model, serial", [
-    ("bambu_h2d", "09400A000000001"), ("bambu_x2d", "20P00A000000001"), ("bambu_x1c", "00M00A000000001"),
+# ---------------------------------------------------------------------------
+# One nozzle fixed on each side
+# ---------------------------------------------------------------------------
+
+PAIR = [("bambu_h2d", "09400A000000001"), ("bambu_h2d_pro", "23900A000000001"), ("bambu_x2d", "20P00A000000001")]
+
+
+def _pair(model: str, serial: str, left: float | None, right: float | None) -> Any:
+    """That printer, with the right nozzle the one in use."""
+    return _adapter(report(left=left, mounted=right, rack={}, box="10002E03"), model=model, serial=serial)
+
+
+@pytest.mark.parametrize("model, serial", PAIR)
+def test_a_print_is_judged_by_the_nozzle_it_prints_from_and_not_the_one_in_use(tmp_path, model, serial):
+    fits_left, fits_right = _pair(model, serial, 0.4, 0.6), _pair(model, serial, 0.6, 0.4)
+    assert fits_left.read_nozzle_setting().by_side == {LEFT: (0.4,), RIGHT: (0.6,)}
+    left = _file(tmp_path, [LEFT])
+    assert check_nozzle_size(fits_left, str(left), 1).status == "match" and _start(fits_left, left).success
+    refused = _start(fits_right, left)
+    assert not refused.success and starts(fits_right) == []
+    assert "prints from the left nozzle and was sliced for a 0.4 mm one" in refused.message
+    assert "its left nozzle is 0.6 mm" in refused.message
+    right = _file(tmp_path, [RIGHT])
+    assert check_nozzle_size(fits_right, str(right), 1).status == "match" and _start(fits_right, right).success
+
+
+@pytest.mark.parametrize("model, serial", PAIR)
+def test_a_print_the_right_nozzle_does_not_fit_is_not_started(tmp_path, model, serial):
+    adapter, path = _pair(model, serial, 0.4, 0.6), _file(tmp_path, [RIGHT])
+    result = _start(adapter, path)
+    assert not result.success and starts(adapter) == []
+    check = check_nozzle_size(adapter, str(path), 1)
+    assert check.refuses and (check.side, check.printer_mm, check.fitted_mm) == ("right", 0.6, (0.6,))
+    assert check.sentence(NAME) == (
+        f"{NAME} prints from the right nozzle and was sliced for a 0.4 mm one, and this printer's own setting says its "
+        "right nozzle is 0.6 mm. One of the two is wrong, and Kiln does not start a print while they disagree: plastic "
+        "laid out for one nozzle size comes out the wrong width through another. If the right nozzle is 0.6 mm, slice "
+        "the part again for 0.6 mm; if it is 0.4 mm, correct the nozzle setting on the printer."
+    )
+    assert check.ways_on() == [
+        "Slice the part again for a 0.6 mm nozzle, if that is the one fitted.",
+        "Correct the nozzle setting on the printer, if a 0.4 mm nozzle is the one fitted.",
+    ]
+
+
+@pytest.mark.parametrize("model, serial", PAIR)
+@pytest.mark.parametrize("left, right, status", [
+    (0.4, 0.4, "match"), (0.4, 0.6, "unchecked"), (0.6, 0.4, "unchecked"), (0.6, 0.6, "differs"), (0.6, 0.8, "differs"),
+    (0.6, None, "unchecked"), (0.4, None, "unchecked"),
 ])
+def test_a_file_that_names_no_side_is_refused_only_when_neither_nozzle_fits(tmp_path, model, serial, left, right, status):
+    path = plate(tmp_path / NAME, [RED])
+    assert sizes_of_file(str(path), 1) == {}
+    adapter = _pair(model, serial, left, right)
+    check = check_nozzle_size(adapter, str(path), 1)
+    assert (check.status, check.refuses) == (status, status == "differs"), check
+    assert _start(adapter, path).success is (status != "differs")
+
+
+@pytest.mark.parametrize("model, serial", PAIR)
+def test_a_right_nozzle_the_printer_gives_no_size_for_never_blocks(tmp_path, model, serial):
+    adapter, path = _pair(model, serial, 0.6, None), _file(tmp_path, [RIGHT])
+    check = check_nozzle_size(adapter, str(path), 1)
+    assert (check.status, check.why) == ("unchecked", "the printer reports no nozzle size for its right side")
+    assert _start(adapter, path).success
+
+
+@pytest.mark.parametrize("model, serial", PAIR)
+def test_kiln_slices_for_the_left_of_two_fixed_nozzles(monkeypatch, model, serial):
+    import kiln._pro_nozzle_bridge as bridge
+    import kiln.assumed_nozzle as assumed
+    from kiln import printer_nozzle_reading as reading
+
+    adapter = _pair(model, serial, 0.4, 0.6)
+    monkeypatch.setattr(assumed, "_setting_memo", {})
+    monkeypatch.setattr(bridge, "consult_recorded_nozzle", lambda _name: {"diameter_mm": None, "answered": True})
+    monkeypatch.setattr(reading, "resolve_machine", lambda _name: (adapter, model, "name"))
+    answer = assumed.assumed_nozzle(model)
+    assert (answer.diameter_mm, answer.source) == (0.4, "printer_setting")
+
+
+@pytest.mark.parametrize("model, serial", PAIR)
+def test_a_printer_that_lists_no_nozzle_by_side_is_judged_by_the_one_it_names(tmp_path, model, serial):
+    said = report(left=0.4, mounted=0.6, rack={}, box="10002E03")
+    del said["device"]
+    adapter = _adapter(said, model=model, serial=serial)
+    assert (adapter.read_nozzle_setting().diameter_mm, adapter.read_nozzle_setting().by_side) == (0.6, None)
+    check = check_nozzle_size(adapter, str(_file(tmp_path, [RIGHT])), 1)
+    assert (check.status, check.file_mm, check.printer_mm) == ("differs", 0.4, 0.6)
+
+
+@pytest.mark.parametrize("model, serial", [("bambu_x1c", "00M00A000000001")])
 def test_another_printer_is_judged_by_the_nozzle_it_names(tmp_path, model, serial):
     adapter = _adapter(copy.deepcopy(report(left=0.4, mounted=0.6)), model=model, serial=serial)
     path = _file(tmp_path, [LEFT])
