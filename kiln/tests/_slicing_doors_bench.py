@@ -148,7 +148,13 @@ STARTS_OR_QUEUES = frozenset({
 })
 
 
-def open_doors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, install: Callable[..., dict[str, str]]) -> SlicingDoors:
+def open_doors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, install: Callable[..., dict[str, str]], *,
+    slices_stood_in: bool = True, bench: type[SlicingDoors] = SlicingDoors, **printers: Any,
+) -> Any:
+    """The *bench*, with *printers* on it (one, named :data:`PRINTER`, when none
+    are given).  With *slices_stood_in* off, the slicing step is the real one
+    and starts the program at the slicer's path (``tests/_a_slicer_program.py``)."""
     from kiln import persistence, served_answer
     from kiln.generation.base import GenerationJob, GenerationResult, GenerationStatus
     from kiln.persistence import KilnDB
@@ -159,8 +165,9 @@ def open_doors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, install: Callabl
     # at one place in the shared one, where another test's would replace it.
     (tmp_path / "temp").mkdir()
     monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "temp"))
-    at = SlicingDoors(open_shop(monkeypatch, tmp_path), tmp_path, install)
-    monkeypatch.setattr(slicer, "_slice_file", at.slice)
+    at = bench(open_shop(monkeypatch, tmp_path, **printers), tmp_path, install)
+    if slices_stood_in:
+        monkeypatch.setattr(slicer, "_slice_file", at.slice)
     queue = PrintQueue()
     monkeypatch.setattr(server, "_get_queue", lambda: queue)
     db = KilnDB(str(tmp_path / "kiln.db"))

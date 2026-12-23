@@ -275,8 +275,7 @@ def test_a_yes_covers_the_same_print_from_another_slicer(at, door):
     at.shop.type_the_code()
     out = at.call(door, **shown, slicer="Bambu Studio")
     assert at.made[-1] == "Bambu Studio" and len(at.shop.codes) == 1, "one question for one print"
-    if door != "multi_copy_print":  # the start judges the plate of copies Kiln lays out, not the part
-        assert out.get("success") is True and len(at.shop.printer.started) == 1, out
+    assert out.get("success") is True and len(at.shop.printer.started) == 1, out
 
 
 def _offered(found: Any) -> list[dict[str, Any]]:

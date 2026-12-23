@@ -20,6 +20,7 @@ from kiln import kept_yes, print_signoff, server
 from kiln.plate_state import PlateJob, mark_occupied
 from kiln.printers.base import PrinterError, PrinterStatus, PrintResult
 from tests._approval_bench import FILE, PRINTER, Machine, gcode, open_shop, refusal_code, reset, tray
+from tests.test_the_persons_slicer import computer, person  # noqa: F401 -- fixtures
 
 ORANGE, WHITE = "FF6A13", "FFFFFF"
 STALE = PlateJob(file="jar_v2.gcode", footprint_mm=[90, 90, 160, 160], max_z_mm=42.0, printer_id="prusa_mk4")
@@ -571,25 +572,16 @@ class TestTheHostedServer:
 
 
 @pytest.fixture
-def model(shop, monkeypatch, tmp_path):
-    from kiln.monitor_twin import note_sliced
-    from kiln.slicer import SliceResult, SlicerInfo
+def model(shop, monkeypatch, tmp_path, computer):  # noqa: F811
+    """A part, on a computer whose slicer is a program that does not slice."""
+    from tests._a_slicer_program import put
     from tests.test_plate_placement_doors import _cube
 
-    def _slice(path, **kw):
-        out = tmp_path / f"{Path(path).stem}.gcode"
-        out.write_text(gcode())
-        note_sliced(path, str(out))
-        return SliceResult(success=True, output_path=str(out), slicer="bench", message="sliced")
-
-    monkeypatch.setattr("kiln.slicer.slice_file", _slice)
-    # A door that asks which slicer is installed finds the stand-in, on a
-    # computer with no slicer too.
-    monkeypatch.setattr(
-        "kiln.slicer.find_slicer",
-        lambda *a, **k: SlicerInfo(path="/bench/prusa-slicer", name="prusa-slicer", version="PrusaSlicer-2.8.1"),
-    )
-    monkeypatch.setattr("kiln.slicer_profiles.resolve_slicer_profile", lambda *a, **k: None)
+    # A temp folder of its own: a slice is kept there by the part's name, and
+    # another test slicing a part of that name would replace it.
+    (tmp_path / "temp").mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "temp"))
+    put(computer("PrusaSlicer")["PrusaSlicer"], gcode())
     return _cube(tmp_path / "bracket.stl", off=(100.0, 100.0, 0.0))
 
 
@@ -692,7 +684,9 @@ def test_every_door_a_person_is_asked_at_keeps_the_yes_a_refusal_did_not_use(sho
     said_yes: list[bool] = []
 
     def _refuses(**kw):
-        block = server._preview_gate_error(door, path, kw.get("preview_token"), printer_name=None)
+        block = server._preview_gate_error(
+            door, path, kw.get("preview_token"), printer_name=None, copies=server._copies_asked(door, args),
+        )
         said_yes.append(block is None)
         return block or server._error_dict("the printer is not ready", code="PREFLIGHT_FAILED")
 

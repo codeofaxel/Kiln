@@ -97,10 +97,12 @@ from kiln.mcp_compat import (
 from kiln.plain_words import listed as _listed
 from kiln.print_consent import (
     BED_ROW,
+    COPIES_ROW,
     NOT_ASKED_CODE_COOLDOWN,
     NOT_ASKED_CODE_SHOWN,
     NOT_ASKED_HOST_CANNOT,
     NOT_ASKED_PENDING_TAG,
+    ONE_COPY,
     SOURCE_ALWAYS,
     SOURCE_CI_BYPASS,
     SOURCE_CODE,
@@ -108,11 +110,14 @@ from kiln.print_consent import (
     SOURCE_ELICITED,
     SOURCE_HOSTED_APPROVAL,
     SOURCE_HOSTED_DELEGATION,
+    SOURCE_STANDING_OPT_IN,
     SOURCE_WINDOW,
+    Copies,
     PrintConsent,
     alerted_devices,
     asked_look_noted,
     consent_for,
+    copies_row,
     describe_file_for_approval,
     describe_print_request,
     held_before_asking,
@@ -3021,21 +3026,50 @@ def _asks_for_consent(tool_name: str) -> bool:
 #: The plate the call now being asked about prints, as the call names it.
 _this_calls_plate: ContextVar[Any] = ContextVar("kiln_this_calls_plate", default=None)
 
+#: How many copies of the part the call now being asked about prints.
+_this_calls_copies: ContextVar[Copies] = ContextVar("kiln_this_calls_copies", default=ONE_COPY)
+
+
+def _copies_asked(tool_name: str, arguments: dict[str, Any] | None) -> Copies:
+    """How many copies of the part a call to *tool_name* asks one plate to
+    hold, the fewest and the most.  :data:`ONE_COPY` for a call that names no
+    number: its question is about the part, and so is its yes."""
+    given = arguments or {}
+    try:
+        if tool_name in _RUN_TOOLS:
+            from kiln.job_splitter import _fill_record
+
+            found = _fill_record(str(given.get("plan_id") or "")) if given.get("submit") else None
+            wanted, fits = int(((found[1].get("fill") or {}) if found else {}).get("wanted") or 1), True
+        else:
+            wanted = int(given.get("copies") or 1) if _asks_for_consent(tool_name) else 1
+            fits = str(given.get("fill")).strip().lower() in ("true", "1", "yes", "on")
+    except Exception:  # noqa: BLE001 -- a number that cannot be read is refused by the tool itself
+        return ONE_COPY
+    return ((1 if fits else wanted), wanted) if wanted > 1 else ONE_COPY
+
 
 def _print_id_for_the_account(file_value: str) -> str:
     """What the account knows this print by: the file's sha256, or, for
-    another plate than the first of an archive that holds several, one made
-    from the file and the plate.  So an answer given about one plate is
-    never read as an answer about another.  ``""`` with no local copy."""
+    another plate than the first of an archive that holds several, or for
+    several copies, one made from the file and which plate or how many.  So
+    an answer given about one print is never read as an answer about
+    another.  ``""`` with no local copy."""
     import hashlib
 
     from kiln.print_plate import FIRST_PLATE, plate_that_prints
 
     sha = _sha256_if_local(file_value)
     plate = plate_that_prints(_local_copy_of(file_value), _this_calls_plate.get()) if sha else None
-    if plate in (None, FIRST_PLATE):
+    copies = _this_calls_copies.get()
+    which = [sha]
+    if plate not in (None, FIRST_PLATE):
+        which.append(f"plate:{plate}")
+    if copies != ONE_COPY:
+        which.append(f"copies:{copies[0]}-{copies[1]}")
+    if not sha or len(which) == 1:
         return sha
-    return hashlib.sha256(f"{sha}:plate:{plate}".encode()).hexdigest()
+    return hashlib.sha256(":".join(which).encode()).hexdigest()
 
 
 def _consent_subject(tool_name: str, arguments: dict[str, Any]) -> str | None:
@@ -3559,6 +3593,8 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
     _account_passed_over.set("")
     file_value = _consent_subject(tool_name, arguments)
     _this_calls_plate.set((arguments or {}).get("plate_number"))
+    copies = _copies_asked(tool_name, arguments)
+    _this_calls_copies.set(copies)
     if file_value is None or ctx is None:
         return None
     if await asyncio.to_thread(_slicer_not_here, tool_name, arguments):
@@ -3799,17 +3835,20 @@ async def _obtain_print_consent(tool_name: str, arguments: dict[str, Any], ctx: 
             "print anyway": about.get("print_anyway"),
             # A print Kiln has not proven on a printer: what it is.
             "experimental": about.get("experimental"),
+            # As many copies as fit now, and the rest after them.
+            row_label(COPIES_ROW): copies_row(copies),
         },
         window_printer=person_printer if offer_window else None,
         fleet_offered=offer_fleet,
         terminal_available=not _hosted_now(),
         slice_facts=facts,
+        copies=copies,
     )
     answer = await ask_user_to_confirm(ctx, message, offer_window=offer_window, offer_fleet=offer_fleet)
     if answer.accepted:
         token = consent_from_dialog_answer(
             tool_name, file_value, printer_name, answer, aimed=aimed, tool_slot_approval=facts.tool_slot_approval,
-            spool=facts.spool,
+            spool=facts.spool, copies=copies,
         )
         _their_yes_says_it_is_clear(aimed)
         _note_this_calls_yes(file_value, aimed, terms)
@@ -4031,12 +4070,15 @@ async def _ask_for_a_run(tool_name: str, arguments: dict[str, Any], ctx: Any):
             ),
         },
         terminal_available=not _hosted_now(),
+        copies=_this_calls_copies.get(),
     )
     answer = await ask_user_to_confirm(ctx, message, offer_window=False, offer_fleet=False)
     if answer.accepted:
         # No printer named: the yes covers the printers of this run, which
         # the go checks against the plan before anything is queued.
-        return consent_from_dialog_answer(tool_name, file_value, None, answer, aimed="")
+        return consent_from_dialog_answer(
+            tool_name, file_value, None, answer, aimed="", copies=_this_calls_copies.get(),
+        )
     _audit(tool_name, "consent_refused", details={"file": file_value, "action": answer.action})
     if answer.action in ("decline", "cancel"):
         raise RuntimeError(
@@ -4337,14 +4379,17 @@ async def _offer_screen_code(
 
     file_sha256 = _sha256_if_local(file_value)
     printer_label = _printer_label_for_a_person(aimed)
+    copies = _this_calls_copies.get()
+    filled = copies_row(copies)
     rows = {
+        **({COPIES_ROW: filled} if filled else {}),
         **print_rows_of(states), **({"part_on_the_plate": on_plate} if on_plate else {}),
         **({BED_ROW: bed} if bed else {}),
     }
     shown = screen_code.issue(
         tool=tool_name, file_name=file_value, file_sha256=file_sha256,
         printer_name=aimed, host=_host_label(ctx), printer_label=printer_label, rows=rows,
-        local_path=_local_copy_of(file_value) or "", slice_facts=facts, terms=terms,
+        local_path=_local_copy_of(file_value) or "", slice_facts=facts, terms=terms, copies=copies,
     )
     outcome = shown.get("outcome")
     if outcome == screen_code.SHOWN:
@@ -4674,6 +4719,7 @@ def _post_the_ask(
         ask = bridge_client.ask_the_account(
             file_sha256=file_sha256, file_name=file_value, printer_name=aimed,
             picture_path=picture, shown_door=door, card=card, local_path=local or "",
+            copies=_this_calls_copies.get(),
         )
     finally:
         if scratch:
@@ -4924,7 +4970,7 @@ async def _consent_from_account(
             identity=identity, window_id=answer.id if window else "",
             expires_at=answer.expires_at if window else None, file_sha256=_sha256_if_local(file_value),
             start_event_id=started if isinstance(started, str) else "",
-            approval_id="" if window else new_approval_id(),
+            approval_id="" if window else new_approval_id(), copies=_this_calls_copies.get(),
         )
     )
 
@@ -5209,7 +5255,7 @@ def _consent_from_code_answer(
             tool=tool_name, file_name=file_value, printer_name=printer_name, source=SOURCE_CODE, identity=identity,
             file_sha256=issued.file_sha256, approval_id="" if tool_name in _RUN_TOOLS else new_approval_id(),
             tool_slot_approval=(issued.terms or {}).get("tool_slot_approval"),
-            spool=(issued.terms or {}).get("spool"),
+            spool=(issued.terms or {}).get("spool"), copies=_this_calls_copies.get(),
         )
     )
 
@@ -5264,6 +5310,7 @@ def dialog_offers() -> tuple[bool, bool]:
 def consent_from_dialog_answer(
     tool_name: str, file_value: str, printer_name: str | None, answer: Any, *, aimed: str,
     tool_slot_approval: dict[str, Any] | None = None, spool: dict[str, Any] | None = None,
+    copies: Copies = ONE_COPY,
 ):
     """Record a person's accepted dialog answer for the call now being
     served: the yes to THIS print, and the standing window it asked for.
@@ -5276,7 +5323,9 @@ def consent_from_dialog_answer(
     :class:`~kiln.print_consent.DialogAnswer` that
     :func:`~kiln.print_consent.answer_from_content` built from the
     person's response; a caller that builds one by hand is building a
-    yes nobody gave.  Raises ``ValueError`` for anything but an accept.
+    yes nobody gave.  *copies* is how many of the part the question said
+    (:func:`~kiln.print_consent.describe_print_request`).  Raises
+    ``ValueError`` for anything but an accept.
     """
     if not getattr(answer, "accepted", False):
         raise ValueError("only an accepted dialog answer records a consent")
@@ -5314,6 +5363,7 @@ def consent_from_dialog_answer(
             file_sha256=tool_slot_approval["sha256"] if tool_slot_approval else _sha256_if_local(file_value),
             tool_slot_approval=tool_slot_approval,
             spool=spool,
+            copies=copies,
             # A run's one yes starts a print on each of its printers.
             approval_id="" if tool_name in _RUN_TOOLS else new_approval_id(),
         )
@@ -5804,6 +5854,11 @@ def _unseen_error(tool_name: str, file_name: str) -> dict:
     )
 
 
+#: A yes a person gave ahead of time, for a printer or an agent: it names no
+#: part and no number, and covers the print each call asks for.
+_GIVEN_AHEAD = frozenset({SOURCE_WINDOW, SOURCE_ALWAYS, SOURCE_STANDING_OPT_IN, SOURCE_HOSTED_DELEGATION})
+
+
 def _preview_gate_error(
     tool_name: str,
     file_name: str,
@@ -5812,6 +5867,7 @@ def _preview_gate_error(
     printer_name: str | None = None,
     is_resume: bool = False,
     plate_number: int | None = None,
+    copies: Copies = ONE_COPY,
 ) -> dict | None:
     """``None`` when this print may proceed; an error dict when it may not.
 
@@ -5846,6 +5902,9 @@ def _preview_gate_error(
     *plate_number* is the plate a door prints out of a file that holds
     several; a door that names none prints plate 1.  A preview of another
     plate does not cover it, and neither does the clearance given here.
+
+    *copies* is how many of the part a door prints (:func:`_copies_asked`).
+    A yes to one print covers the number its question said and no other.
     """
     from kiln import print_signoff
     from kiln.print_consent import GRADE_B, grade_of
@@ -5870,6 +5929,10 @@ def _preview_gate_error(
     if held := held_before_asking(aimed):
         print_signoff.clear()
         return held
+
+    # HOW MANY.  A yes to another number of copies is no yes to this print.
+    if granted is not None and granted.source not in _GIVEN_AHEAD and granted.copies != copies:
+        granted = None
 
     # A print from several tool slots starts only on a yes to its sliced
     # plate and spools: a yes that names none is no yes for it.
@@ -5979,7 +6042,7 @@ def _preview_gate_error(
         approval_id=getattr(granted, "approval_id", "") or "",
         tool_slot_approval=getattr(granted, "tool_slot_approval", None),
         spool=getattr(granted, "spool", None),
-        plate_number=plate_number,
+        plate_number=plate_number, copies=copies,
     )
     # The door the person saw the print through rides the audit line — a
     # PNG-only sign-off is distinguishable from a stage sign-off after
@@ -24233,7 +24296,10 @@ def multi_copy_print(
     slicer_path, err = _resolve_slicer(slicer, slicer_path)
     if err:
         return err
-    if block := _preview_gate_error("multi_copy_print", model_path, preview_token, printer_name=printer_name):
+    if block := _preview_gate_error(
+        "multi_copy_print", model_path, preview_token, printer_name=printer_name,
+        copies=_copies_asked("multi_copy_print", {"copies": copies, "fill": fill}),
+    ):
         return block
     from kiln import print_signoff
     from kiln.slicer import SlicerNotFoundError
@@ -24266,6 +24332,12 @@ def multi_copy_print(
         parsed_overrides, _arg_err = parse_json_object(overrides, "overrides")
         if _arg_err is not None:
             return _arg_err
+        # What every way of laying the copies out is asked with.
+        asked_for = {
+            "signoff": signoff,
+            **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
+            **({"keep_record": keep_record} if isinstance(keep_record, bool) else {}),
+        }
 
         if fill:
             # The plate gate lays the copies (as many as fit, beside anything
@@ -24279,9 +24351,7 @@ def multi_copy_print(
                 slicer_path=slicer_path,
                 copies=copies,
                 spacing_mm=spacing_mm,
-                signoff=signoff,
-                **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
-                **({"keep_record": keep_record} if isinstance(keep_record, bool) else {}),
+                **asked_for,
             )
             placed = None
             limited_by = None
@@ -24346,8 +24416,7 @@ def multi_copy_print(
                 overrides=parsed_overrides,
                 slicer_path=slicer_path,
                 extra_args=extra_args,
-                signoff=signoff,
-                **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
+                **asked_for,
             )
         else:
             # Fallback: STL mesh duplication
@@ -24383,8 +24452,7 @@ def multi_copy_print(
                 printer_id=printer_id,
                 overrides=parsed_overrides,
                 slicer_path=slicer_path,
-                signoff=signoff,
-                **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
+                **asked_for,
             )
 
         summary = _print_pipeline_reply(result)
@@ -28721,7 +28789,9 @@ def multi_color_copies(
     slicer_path, err = _resolve_slicer(slicer, slicer_path)
     if err:
         return err
-    if block := _preview_gate_error("multi_color_copies", model_path, preview_token):
+    if block := _preview_gate_error(
+        "multi_color_copies", model_path, preview_token, copies=_copies_asked("multi_color_copies", {"copies": copies}),
+    ):
         return block
     from kiln.named_plastic import KILN_ASSUMED, named, or_assumed, say_when_assumed
 

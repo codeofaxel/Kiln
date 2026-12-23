@@ -2540,10 +2540,10 @@ def _laid_out_copies(
     extra_args: list[str] | None,
     *,
     timeout: int,
-) -> tuple[str, list[str]] | None:
+) -> tuple[str, list[str], int] | None:
     """The copies a slice asks the slicer for, laid out first as a plate Kiln
-    can judge: ``(the plate, the other arguments)``, or ``None`` when the
-    slice asks for no copies.
+    can judge: ``(the plate, the other arguments, how many copies)``, or
+    ``None`` when the slice asks for no copies.
 
     The layout is exported first as a 3MF and judged by
     :func:`kiln.printers.bed_fit.plate_fit`, the judgment every door that
@@ -2590,7 +2590,7 @@ def _laid_out_copies(
             "laid out with their gap, some of them land off it. Kiln did not slice it, rather "
             f"than print fewer copies than were asked for. {PLATE_TOO_BIG_REMEDY}"
         )
-    return arranged, rest
+    return arranged, rest, copies
 
 
 def _check_3mf_on_bed(input_abs: str, profile: str | None) -> None:
@@ -4043,10 +4043,12 @@ def _slice_file(
             slicer, printed_only[0] if printed_only else input_abs, profile, extra_args, timeout=timeout,
         )
         if laid_out is not None:
+            from kiln.print_signoff import COPY_REPEATED, note_copy
             from kiln.slicer_layer import carry as _carry_layer
 
             _carry_layer(input_abs, laid_out[0])
-            input_abs, extra_args = laid_out
+            note_copy(input_abs, laid_out[0], how=COPY_REPEATED, held=laid_out[2])
+            input_abs, extra_args = laid_out[:2]
             ext = ".3mf"
             _check_3mf_on_bed(input_abs, profile)
 

@@ -1049,7 +1049,10 @@ class _RecoveryToolsPlugin:
             if submit:
                 if not plan_id:
                     return _srv._error_dict("To submit, pass the `plan_id` the plan gave you.", code="VALIDATION_ERROR")
-                if block := _srv._preview_gate_error("plan_multi_copy_split", file_path, preview_token):
+                if block := _srv._preview_gate_error(
+                    "plan_multi_copy_split", file_path, preview_token,
+                    copies=_srv._copies_asked("plan_multi_copy_split", {"plan_id": plan_id, "submit": True}),
+                ):
                     return block
                 from kiln.slicer import owner_asks
 

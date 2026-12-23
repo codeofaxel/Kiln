@@ -2200,7 +2200,7 @@ def _observe_in_background(api: str, bearer: str, nonce: str) -> None:
 
 def ask_the_account(
     *, file_sha256: str, file_name: str, printer_name: str, picture_path: str | None, shown_door: str,
-    card: AskCard | None = None, local_path: str = "",
+    card: AskCard | None = None, local_path: str = "", copies: tuple[int, int] = (1, 1),
 ) -> AccountAsk | None:
     """``POST /api/print-authority/pending``: ask the signed-in account
     about this print, once while an ask is live.
@@ -2211,7 +2211,8 @@ def ask_the_account(
     ``machine_fingerprint`` (this install's heartbeat device) and
     ``observe_nonce``; and, for the person's card, ``display_name`` (the
     file as a person names it, :func:`kiln.print_consent.display_name`, read
-    from *local_path*, this computer's copy of the file, when there is one),
+    from *local_path*, this computer's copy of the file, when there is one,
+    with *copies* of it said first, :data:`kiln.print_consent.Copies`),
     ``asked_from`` (:func:`asked_from`) and whichever of *card*'s fields
     hold a value (:meth:`AskCard.fields`) — a field with nothing honest to
     say is left out.  Reads ``pending.id``, ``pending.expires_at`` and
@@ -2246,7 +2247,7 @@ def ask_the_account(
     import hashlib
     import secrets
 
-    from kiln.print_consent import display_name
+    from kiln.print_consent import ONE_COPY, display_name, several_of
 
     picture = picture_for_ask(picture_path)
     nonce = secrets.token_urlsafe(18)
@@ -2261,9 +2262,9 @@ def ask_the_account(
         "observe_nonce": nonce,
     }
     extra: dict[str, Any] = {}
-    shown = _fits(
-        _card_text(display_name(str(local_path or file_name or ""), file_sha256=str(file_sha256))), _CARD_TEXT_MAX,
-    )
+    # An ask for several copies goes by a name of its own, not the file's hash.
+    named = display_name(str(local_path or file_name or ""), file_sha256=str(file_sha256) if copies == ONE_COPY else "")
+    shown = _fits(_card_text(several_of(named, copies)), _CARD_TEXT_MAX)
     if shown:
         extra["display_name"] = shown
     where = asked_from()

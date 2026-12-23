@@ -1046,6 +1046,7 @@ def cli_gate(
     json_mode: bool,
     material: str | None = None,
     spools: dict[str, Any] | None = None,
+    copies: tuple[int, int] = (1, 1),
 ) -> dict[str, Any] | None:
     """The CLI's door to the one preview gate — the same verdict the MCP
     doors get, worded for a terminal, exiting on a no.
@@ -1058,7 +1059,8 @@ def cli_gate(
     second, and a shell with nobody at it gets the refusal, unless a
     standing window a person opened covers this printer.  *spools* are the
     feed and the trays the command names (``use_ams``, ``ams_mapping``,
-    ``plate_number``), so the question says the color that prints.
+    ``plate_number``), so the question says the color that prints.  *copies*
+    is how many of the part the command prints, so it says that too.
     """
     from kiln.cli.config import configured_printer_name
     from kiln.print_signoff import CODE_NOT_CONFIRMED
@@ -1068,6 +1070,7 @@ def cli_gate(
     printer_name = configured_printer_name(printer_name) or printer_name
     block = _preview_gate_error(
         tool, file_path, preview_token, printer_name=printer_name, plate_number=(spools or {}).get("plate_number"),
+        copies=copies,
     )
     if block is None:
         return _standing_window_after_gate(json_mode)
@@ -1090,7 +1093,7 @@ def cli_gate(
 
         if confirm_print_at_terminal(
             tool=tool, file_path=file_path, printer_name=printer_name, json_mode=json_mode,
-            preview_token=preview_token, material=material, spools=spools,
+            preview_token=preview_token, material=material, spools=spools, copies=copies,
         ):
             return None
     message = message.replace(
@@ -5895,6 +5898,7 @@ def slice(
     if taken_plate is not None:
         input_file = taken_plate.path
     if print_after:
+        in_colors = ams_mapping is not None and len([n for n in ams_mapping.split(",") if n.strip()]) == copies
         # Gated on the model the person can preview, before the slicer
         # runs; the clearance covers the slice made from it by lineage.
         window = cli_gate(
@@ -5904,6 +5908,8 @@ def slice(
                 "use_ams": True if ams_mapping is not None else use_ams,
                 "ams_mapping": f"[{ams_mapping.strip().strip(',')}]" if ams_mapping else None,
             },
+            # Copies in a color each are sliced as the part itself, not a plate of it.
+            copies=(1, 1) if copies < 2 or in_colors else (1 if fill else copies, copies),
         )
     else:
         window = None

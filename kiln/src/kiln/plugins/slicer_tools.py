@@ -1319,6 +1319,11 @@ def _fill_plate_placement(
             return input_path, _srv._error_dict(
                 f"Kiln couldn't lay the copies out ({_plain_words.said(exc)}), so nothing was sliced.", code="PLACEMENT_UNPLACEABLE",
             ), {"plate": status}
+        from kiln.print_signoff import COPY_REPEATED, note_copy
+
+        # Copies of the part and nothing else on the plate.  Beside a part
+        # still on it (above) they are a plate the person has not seen.
+        note_copy(input_path, merged, how=COPY_REPEATED, held=len(corners))
         return merged, None, {"plate": status, "fill": _fill_info(len(corners), "engine")}
     bed_w, bed_d = (bed[0], bed[1]) if bed else (_FILL_DEFAULT_BED_MM, _FILL_DEFAULT_BED_MM)
     capacity = grid_capacity(input_path, spacing_mm=spacing_mm, bed_width_mm=bed_w, bed_depth_mm=bed_d)
