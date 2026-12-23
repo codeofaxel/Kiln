@@ -34,14 +34,17 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
+from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln.cli_command import shell_line
 from kiln.redaction import redact_machine_text
+from kiln.startup_failure import kiln_home
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +145,7 @@ def installer_argvs(
     """
     find_spec = find_spec or importlib.util.find_spec
     which = which or shutil.which
+    target = Path(target).absolute()
     wanted = [requirement] if isinstance(requirement, str) else list(requirement)
     argvs: list[list[str]] = []
     try:
@@ -193,7 +197,9 @@ def add_line(requirement: str, kind: str | None = None) -> str:
     return f'pip install "{requirement}"'
 
 
-_brought_back: set[str] = set()
+_bring_back_lock = threading.Lock()
+#: What :func:`bring_back` came to in this process, by requirement.
+_brought_back: dict[str, bool] = {}
 
 
 def bring_back(
@@ -210,18 +216,17 @@ def bring_back(
     Nothing is downloaded: with no copy kept, uv refuses and nothing changes.
     Tried once per process, never for a copy another program manages.
     """
-    if requirement in _brought_back or managed_update_command() or (kind or install_kind()) != UV_TOOL:
+    if managed_update_command() or (kind or install_kind()) != UV_TOOL:
         return False
-    _brought_back.add(requirement)
-    uv = _uv(which or shutil.which)
-    if not uv:
-        return False
-    argv = [uv, "pip", "install", "--offline", "--python", sys.executable, requirement]
-    if not run_installer([argv], runner=runner, timeout=_BRING_BACK_TIMEOUT_S).ok:
-        return False
-    importlib.invalidate_caches()
-    logger.info("Kiln put %s back from uv's own copy", requirement)
-    return True
+    with _bring_back_lock:
+        if requirement not in _brought_back:
+            uv = _uv(which or shutil.which)
+            argvs = [[uv, "pip", "install", "--offline", "--python", sys.executable, requirement]] if uv else []
+            _brought_back[requirement] = run_installer(argvs, runner=runner, timeout=_BRING_BACK_TIMEOUT_S).ok
+            if _brought_back[requirement]:
+                importlib.invalidate_caches()
+                logger.info("Kiln put %s back from uv's own copy", requirement)
+        return _brought_back[requirement]
 
 
 #: How a Kiln can have been installed, as :func:`install_kind` names it.
@@ -463,6 +468,27 @@ def update_line(kind: str | None = None) -> str:
     return _UPDATE_LINES.get(kind, UPGRADE_COMMAND)
 
 
+def _own_folder() -> str:
+    """The folder Kiln keeps its own things in, else the one it is installed in."""
+    home = kiln_home()
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return sys.prefix
+    return os.path.abspath(home)
+
+
+def start(run: Callable[..., Any], argv: list[str], **options: Any) -> Any:
+    """Start the installer command *argv* with *run*.  Every one Kiln runs
+    starts here, in a folder of Kiln's own.
+
+    ``python -m pip`` imports from the folder it starts in, and ``uv pip``
+    takes its settings from there, the package index included.  That is never
+    the folder an AI app or a person happens to have open.
+    """
+    return run(argv, cwd=_own_folder(), **options)
+
+
 def run_installer(
     argvs: list[list[str]],
     *,
@@ -483,7 +509,7 @@ def run_installer(
     no_build: InstallRun | None = None
     for argv in argvs:
         try:
-            proc = runner(argv, capture_output=True, text=True, timeout=timeout)
+            proc = start(runner, argv, capture_output=True, text=True, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 -- reported, never raised
             last = InstallRun(ok=False, argv=argv, tail=_tail(str(exc)), offline=False, error=_plain_words.sentence(exc))
             continue

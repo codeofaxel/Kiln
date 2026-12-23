@@ -147,18 +147,21 @@ function Install-Kiln {
         Step "Installing Kiln $Version"
         # A copy that is here already is replaced only once everything is
         # downloaded.  Its optional parts of Kiln come along: the release being
-        # installed says which those are.
+        # installed says which those are, and nothing but kiln3d[name] is taken
+        # from what it says.  -I keeps Python from loading a file out of the
+        # folder this is run from.
         $toolDir = (& $uv tool dir).Trim()
         $old = Join-Path $toolDir $Pkg
         $with = @()
         $missed = @()
         if (Test-Path $old) {
-            & $uv tool run --isolated --python $KilnPython --from $Spec python -c pass | Out-Host
+            & $uv tool run --isolated --python $KilnPython --from $Spec python -I -c pass | Out-Host
             if ($LASTEXITCODE -ne 0) { throw "couldn't download Kiln $Version; the Kiln you have is unchanged" }
-            $parts = @(& $uv tool run --quiet --python $KilnPython --from $Spec python -m kiln.self_update --added $old | Where-Object { $_ })
+            $parts = @(& $uv tool run --quiet --python $KilnPython --from $Spec python -I -m kiln.self_update --added $old |
+                Where-Object { $_ -cmatch '^kiln3d\[[A-Za-z0-9._-]+\]\z' })
             foreach ($part in $parts) { $with += @("--with", $part) }
             if ($with.Count -gt 0) {
-                & $uv tool run --isolated --python $KilnPython @with --from $Spec python -c pass | Out-Host
+                & $uv tool run --isolated --python $KilnPython @with --from $Spec python -I -c pass | Out-Host
                 if ($LASTEXITCODE -ne 0) { $missed = $parts; $with = @() }
             }
         }
@@ -166,9 +169,10 @@ function Install-Kiln {
         if ($LASTEXITCODE -ne 0) { throw "couldn't install Kiln $Version" }
         if (-not (Test-Path $kiln)) { throw "Kiln installed, but $kiln is missing" }
         if ($missed.Count -gt 0) {
-            Warn "these optional parts of Kiln couldn't be downloaded, so they were left out; add each again with:"
+            Warn "optional parts of Kiln that this copy had couldn't be downloaded, so they were left out. To add them again:"
             $python = Join-Path $old "Scripts\python.exe"
-            foreach ($part in $missed) { Warn "  $uv pip install --python ""$python"" ""$part""" }
+            $again = ($missed | ForEach-Object { '"' + $_ + '"' }) -join " "
+            Warn ('{0} pip install --python "{1}" {2}' -f $uv, $python, $again)
         }
 
         Step "Connecting Kiln to your AI apps"

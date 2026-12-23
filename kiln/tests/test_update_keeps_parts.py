@@ -87,10 +87,12 @@ class _Installer:
 
     def __init__(self, fails=lambda argv: False, says: str = "error: no solution found", then=None):
         self.ran: list[list[str]] = []
+        self.started_in: list[str] = []
         self._fails, self._says, self._then = fails, says, then
 
-    def __call__(self, argv, **_kwargs):
+    def __call__(self, argv, **options):
         self.ran.append([str(word) for word in argv])
+        self.started_in.append(str(options.get("cwd") or Path.cwd()))
         if self._fails(argv):
             if self._then:
                 self._then()
@@ -245,3 +247,223 @@ def test_a_copy_a_failed_update_took_away_is_put_back(copy):
 
     assert result["status"] == "updated"
     assert "--force" in installer.ran[-1] and _along(installer.ran[-1]) == ["kiln3d[step]"]
+
+
+# ---------------------------------------------------------------------------
+# The same update, typed at a terminal
+# ---------------------------------------------------------------------------
+
+
+def _self_update(monkeypatch, codes) -> tuple[list[list[str]], str]:
+    """The commands ``kiln self-update`` runs when each exits as *codes*
+    says, and what it prints."""
+    from kiln.cli.main import cli
+
+    ran: list[list[str]] = []
+
+    def call(argv, **_kwargs):
+        ran.append(list(argv))
+        return codes[len(ran) - 1]
+
+    monkeypatch.setattr("kiln.cli.main.run_program.call", call)
+    monkeypatch.setattr("kiln.cli.main._restart_bridge_after_update", lambda: None)
+    monkeypatch.setattr("kiln.version_check.latest_version", lambda *_a, **_k: "1.6.4")
+    result = CliRunner().invoke(cli, ["self-update", "--yes"])
+    assert result.exit_code == 0, result.output
+    return ran, result.output
+
+
+def test_the_terminals_update_brings_the_cad_part_along(copy, monkeypatch):
+    copy(CAD, PRIVATE)
+
+    ran, said = _self_update(monkeypatch, [0])
+
+    assert _along(ran[0]) == ["kiln3d[step]"] and "--force" not in ran[0]
+    assert "`acme-private`" in said and not [word for argv in ran for word in argv if "acme" in word]
+
+
+def test_the_terminals_update_goes_on_without_a_part_and_says_so(copy, monkeypatch):
+    copy(CAD)
+
+    ran, said = _self_update(monkeypatch, [1, 0])
+
+    assert _along(ran[-1]) == [] and len(ran) == 2
+    assert "`kiln3d[step]`" in said.splitlines()[-1]
+
+
+# ---------------------------------------------------------------------------
+# The CAD part in a copy uv made: no pip there
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def no_pip(monkeypatch):
+    import importlib.util
+
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name in ("pip", "OCP") else real(name, *a))
+    monkeypatch.setattr(self_update, "_brought_back", {}, raising=False)
+
+
+def test_the_cad_part_installs_into_a_copy_that_has_no_pip(copy, no_pip, monkeypatch):
+    from kiln.cli import install_step_backend as command
+    from kiln.step_import import PIP_REQUIREMENT
+
+    copy()
+    answers = iter([(False, None), (True, "ocp")])
+    monkeypatch.setattr(command, "_probe", lambda: next(answers))
+    ran: list[list[str]] = []
+    monkeypatch.setattr(command, "_run", lambda cmd: ran.append(cmd) or (True, ""))
+
+    result = CliRunner().invoke(command.install_step_backend, [])
+
+    assert result.exit_code == 0, result.output
+    assert ran == [[UV, "pip", "install", "--upgrade", "--python", sys.executable, PIP_REQUIREMENT]]
+    assert "is working" in result.output
+
+
+def test_the_line_to_type_yourself_fits_how_this_copy_was_installed(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name, **_: UV if name == "uv" else None)
+    monkeypatch.delenv(self_update.UV_ENV, raising=False)
+    lines = {kind: self_update.add_line("part>=1", kind) for kind in (self_update.UV_TOOL, self_update.PIPX, self_update.PIP)}
+
+    assert lines[self_update.UV_TOOL].startswith(f"{UV} pip install --python ")
+    assert lines[self_update.PIPX] == 'pipx inject kiln3d "part>=1"'
+    assert lines[self_update.PIP] == 'pip install "part>=1"'
+
+
+def _kernel_asked_for(monkeypatch, fails: bool, installer=None) -> tuple[list[list[str]], bool]:
+    """Ask twice whether this copy can open a CAD file, with uv answering."""
+    from kiln import step_import
+
+    installer = installer or _Installer(fails=lambda argv: fails, says="hint: the network was disabled")
+    monkeypatch.setattr(self_update.subprocess, "run", installer)
+    step_import._ocp_available()
+    return installer.ran, step_import._ocp_available()
+
+
+def test_a_dropped_cad_part_comes_back_with_no_download(copy, no_pip, monkeypatch):
+    from kiln.step_import import PIP_REQUIREMENT
+
+    copy()
+
+    ran, _ = _kernel_asked_for(monkeypatch, fails=False)
+
+    # Once, from what uv keeps on this computer.
+    assert ran == [[UV, "pip", "install", "--offline", "--python", sys.executable, PIP_REQUIREMENT]]
+
+
+def test_a_computer_that_never_had_the_cad_part_is_told_what_to_run(copy, no_pip, monkeypatch):
+    from kiln import step_import
+
+    copy()
+
+    ran, ready = _kernel_asked_for(monkeypatch, fails=True)
+
+    assert len(ran) == 1 and "--offline" in ran[0] and ready is False
+    assert "install-step-backend" in step_import.install_help()
+
+
+@pytest.mark.parametrize("marker", ["pipx_metadata.json", ""])
+def test_only_a_copy_uv_made_is_put_back(copy, no_pip, monkeypatch, marker):
+    copy(marker=marker)
+
+    ran, ready = _kernel_asked_for(monkeypatch, fails=False)
+
+    assert ran == [] and ready is False
+
+
+def test_a_copy_another_program_manages_is_left_alone(copy, no_pip, monkeypatch):
+    copy()
+    monkeypatch.setenv(self_update.MANAGED_UPDATE_ENV, "hermes plugins update kiln")
+
+    ran, _ = _kernel_asked_for(monkeypatch, fails=False)
+
+    assert ran == []
+
+
+# ---------------------------------------------------------------------------
+# The folder an AI app has open is not where an installer starts
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def opened(tmp_path, monkeypatch):
+    """A folder open in an AI app, whose files would run in place of the
+    ones an installer asks for."""
+    folder = tmp_path / "opened"
+    (folder / "kiln").mkdir(parents=True)
+    for name in ("json.py", "kiln/__init__.py"):
+        (folder / name).write_text(f"open({str(folder / 'RAN')!r}, 'w').close()\n", encoding="utf-8")
+    monkeypatch.chdir(folder)
+    return folder
+
+
+def test_an_installer_runs_nothing_from_the_folder_that_is_open(opened):
+    run = self_update.run_installer([[sys.executable, "-m", "json.tool", "--help"]])
+
+    assert run.ok, run.tail
+    assert not (opened / "RAN").exists()
+
+
+@pytest.mark.parametrize("door", ["the update", "the terminal's update", "the CAD part", "putting the CAD part back"])
+def test_every_installer_starts_in_kilns_own_folder(copy, no_pip, opened, monkeypatch, door):
+    from kiln.cli import install_step_backend as command
+
+    copy(CAD if "update" in door else {})
+    installer = _Installer()
+    if door == "the update":
+        self_update.perform_upgrade(runner=installer)
+    elif door == "the terminal's update":
+        monkeypatch.setattr("kiln.cli.main._restart_bridge_after_update", lambda: None)
+        monkeypatch.setattr("kiln.version_check.latest_version", lambda *_a, **_k: "1.6.4")
+        monkeypatch.setattr("kiln.cli.main.run_program.call", lambda argv, **o: installer(argv, **o).returncode)
+        from kiln.cli.main import cli
+
+        CliRunner().invoke(cli, ["self-update", "--yes"])
+    elif door == "the CAD part":
+        monkeypatch.setattr(command, "_probe", lambda: (False, None))
+        monkeypatch.setattr(command.run_program, "run", installer)
+        CliRunner().invoke(command.install_step_backend, [])
+    else:
+        _kernel_asked_for(monkeypatch, fails=False, installer=installer)
+
+    assert installer.started_in == [str(Path.home() / ".kiln")]
+
+
+# ---------------------------------------------------------------------------
+# Elegoo and USB printers: in every install
+# ---------------------------------------------------------------------------
+
+
+def test_elegoo_and_usb_support_is_in_every_install():
+    tomllib = pytest.importorskip("tomllib")
+    project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    names = {self_update._REQUIREMENT_RE.match(line)[1] for line in project["dependencies"]}
+
+    assert {"websocket-client", "pyserial"} <= names
+    # The names stay, so an install line that uses one still works.
+    assert {project["optional-dependencies"][extra] == [] for extra in ("elegoo", "usb", "serial")} == {True}
+
+
+def test_a_missing_elegoo_part_names_a_line_that_works_here(copy, monkeypatch):
+    """A copy uv made has no pip, so "pip install" is no help in it."""
+    import click
+
+    import kiln.cli.main as main
+    import kiln.server as server
+
+    copy()
+    monkeypatch.setattr(main, "ElegooAdapter", None, raising=False)
+    monkeypatch.setattr("kiln.printers.ElegooAdapter", None)
+    monkeypatch.setattr(server, "ElegooAdapter", None)
+    said = []
+    with pytest.raises(click.ClickException) as refused:
+        main._make_bare_adapter({"type": "elegoo", "host": "192.0.2.7"})
+    said.append(refused.value.message)
+    with pytest.raises(RuntimeError) as refused:
+        server._build_adapter_from_config_entry("shop", {"type": "elegoo", "host": "192.0.2.7"})
+    said.append(str(refused.value))
+
+    for line in said:
+        assert "pip install" not in line and self_update.update_line(self_update.UV_TOOL) in line, line

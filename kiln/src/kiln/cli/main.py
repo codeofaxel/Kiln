@@ -2304,7 +2304,15 @@ def self_update(yes: bool, dry_run: bool) -> None:
         click.echo(f"Installed: {current}    (couldn't reach PyPI to check the latest)")
 
     from kiln.cli_command import shell_line
-    from kiln.self_update import added_here, install_kind, left_behind, put_back_argv, update_argvs, update_line
+    from kiln.self_update import (
+        added_here,
+        install_kind,
+        left_behind,
+        put_back_argv,
+        start,
+        update_argvs,
+        update_line,
+    )
 
     kind = install_kind()
     added = added_here(kind)
@@ -2320,15 +2328,15 @@ def self_update(yes: bool, dry_run: bool) -> None:
     if not yes and not click.confirm(f"Run '{printable}'?", default=True):
         click.echo("Cancelled.")
         return
-    code = run_program.call(cmd)
+    code = start(run_program.call, cmd)
     if code != 0 and added.parts:
         cmd = argvs[-1]
         click.echo(f"That didn't work. Trying: {shell_line(cmd)}")
-        code = run_program.call(cmd)
+        code = start(run_program.call, cmd)
     again = None if code == 0 else put_back_argv(argvs, kind)
     if again:
         cmd = again
-        code = run_program.call(cmd)
+        code = start(run_program.call, cmd)
     if code == 0:
         lost = left_behind(cmd, added)
         if lost:

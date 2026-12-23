@@ -153,9 +153,16 @@ kiln_run() {
 }
 
 # Downloads the release, and any parts named, into uv's own store.  Nothing
-# is installed.
+# is installed.  -I, here and below, keeps Python from loading a file out of
+# the folder this is run from.
 fetch() {
-    "$UV" tool run --isolated --python "$KILN_PYTHON" "$@" --from "$SPEC" python -c pass
+    "$UV" tool run --isolated --python "$KILN_PYTHON" "$@" --from "$SPEC" python -I -c pass
+}
+
+# One of Kiln's own optional parts, kiln3d[name], and nothing else.
+is_part() {
+    case "$1" in "${PKG}["*"]") name="${1#"${PKG}["}" ;; *) return 1 ;; esac
+    case "${name%"]"}" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
 }
 
 install() {
@@ -194,25 +201,25 @@ install() {
     missed=""
     if [ -d "$OLD" ]; then
         fetch || die "couldn't download Kiln $VERSION; the Kiln you have is unchanged"
-        parts="$("$UV" tool run --quiet --python "$KILN_PYTHON" --from "$SPEC" \
-            python -m kiln.self_update --added "$OLD" || true)"
+        said="$("$UV" tool run --quiet --python "$KILN_PYTHON" --from "$SPEC" \
+            python -I -m kiln.self_update --added "$OLD" || true)"
         while IFS= read -r part; do
-            if [ -n "$part" ]; then set -- "$@" --with "$part"; fi
+            if is_part "$part"; then set -- "$@" --with "$part"; fi
         done <<EOF
-$parts
+$said
 EOF
         if [ $# -gt 0 ] && ! fetch "$@"; then
-            missed="$parts"
+            for part in "$@"; do
+                if is_part "$part"; then missed="$missed \"$part\""; fi
+            done
             set --
         fi
     fi
     "$UV" tool install --force --python "$KILN_PYTHON" "$@" "$SPEC" || die "couldn't install Kiln $VERSION"
     [ -x "$KILN" ] || die "Kiln installed, but $KILN is missing"
     if [ -n "$missed" ]; then
-        warn "these optional parts of Kiln couldn't be downloaded, so they were left out; add each again with:"
-        printf '%s\n' "$missed" | while IFS= read -r part; do
-            warn "  $UV pip install --python \"$OLD/bin/python\" \"$part\""
-        done
+        warn "optional parts of Kiln that this copy had couldn't be downloaded, so they were left out. To add them again:"
+        warn "$UV pip install --python \"$OLD/bin/python\"$missed"
     fi
 
     step "Connecting Kiln to your AI apps"

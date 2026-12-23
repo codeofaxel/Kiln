@@ -31,7 +31,7 @@ import click
 from kiln import run_program
 from kiln.cli_command import shell_line
 from kiln.redaction import redact_machine_text
-from kiln.self_update import add_argvs, add_line
+from kiln.self_update import add_argvs, add_line, start
 
 _DOCS_URL = "https://kiln3d.com/docs/step"
 
@@ -64,7 +64,7 @@ def _probe() -> tuple[bool, str | None]:
 def _run(cmd: list[str]) -> tuple[bool, str]:
     """Run an install command; return ``(ok, combined_output)``.  Never raises."""
     try:
-        res = run_program.run(cmd, capture_output=True, text=True, timeout=1800)
+        res = start(run_program.run, cmd, capture_output=True, text=True, timeout=1800)
     except FileNotFoundError:
         return False, f"{cmd[0]}: not found"
     except subprocess.TimeoutExpired:
