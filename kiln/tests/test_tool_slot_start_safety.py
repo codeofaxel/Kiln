@@ -364,9 +364,8 @@ _ORDINARY_AMS = {
     ("bambu_p3c", "33100A000000001", False),
 ])
 def test_a_two_color_start_from_an_ordinary_ams_is_judged_by_model(tmp_path, monkeypatch, model, serial, starts_it, resume):
-    """An H2C with an ordinary AMS starts and resumes a two-color print from its
-    left nozzle with the trays it was given, as other models do; a P3C still
-    needs its own checks."""
+    """A two-color print on an H2C with an ordinary AMS starts and resumes with
+    the trays it was given."""
     from tests.test_bambu_one_color_start_by_slot import _adapter as _plain
 
     monkeypatch.setenv("KILN_HOME", str(tmp_path / "kiln-home"))

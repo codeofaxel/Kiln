@@ -506,7 +506,7 @@ class TestAPrinterThatPurgesByItself:
                 **_SEVERAL_ONLY["maker_slicer"]["routines"],
                 SEVERAL_FILAMENTS: {
                     **_SEVERAL_ONLY["maker_slicer"]["routines"][SEVERAL_FILAMENTS],
-                    MACHINE_KEYS: ["single_extruder_multi_material", "purge_in_prime_tower"],
+                    MACHINE_KEYS: ["invented_setting"],
                 },
             },
         },
@@ -518,8 +518,7 @@ class TestAPrinterThatPurgesByItself:
 
         def preset(*args, **kwargs):
             resolved, vendor, shown = whole(*args, **kwargs)
-            own = {"single_extruder_multi_material": "1", "purge_in_prime_tower": "0"}
-            return {**resolved, **own}, vendor, shown
+            return {**resolved, "invented_setting": "1"}, vendor, shown
 
         def project_of(plate) -> dict:
             with zipfile.ZipFile(plate) as zf:
@@ -542,6 +541,7 @@ class TestAPrinterThatPurgesByItself:
 
         monkeypatch.setattr(f"{__name__}._preset_with_a_rack", preset)
         monkeypatch.setattr(f"{__name__}._studio_that_writes", reads_the_plate)
+        monkeypatch.setattr("kiln.slicer._purges_by_itself", lambda *_a, **_k: True)
         _slice(
             tmp_path, found_first=_studio(), installed=_studio(), seen={}, record=self._RECORD,
             printer_id=_HELD_START, noted=stated,

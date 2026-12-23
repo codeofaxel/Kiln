@@ -43,7 +43,7 @@ def _own_clock() -> Any:
 
 
 def test_no_look_at_the_first_layer_over_a_bare_plate(monkeypatch) -> None:
-    """The percent climbs to 10 through a long start routine, at layer 0 of 20."""
+    """A print still in its start routine, with no plastic on the plate yet."""
     p = _Print(monkeypatch)
     for percent in range(1, 11):
         assert p.reads(percent, 0, minutes=1, of=20) == [], f"a look at {percent}% with nothing on the plate"

@@ -30,8 +30,8 @@ APPS = {
     "prusaslicer": "PrusaSlicer", "orcaslicer": "OrcaSlicer", "bambustudio": "BambuStudio",
     "crealityprint": "CrealityPrint",
 }
-SAYS = "This print leaves out the raft it was asked for; PrusaSlicer, also on this computer, would keep it: say to slice it with PrusaSlicer."
-FOR_GOOD = "To have this printer's own time-lapse step on every print, say to make Bambu Studio your default slicer."
+SAYS = "PrusaSlicer, also on this computer, would suit this job better: say to slice it with PrusaSlicer."
+FOR_GOOD = "Say to make Bambu Studio your default slicer for this printer."
 
 
 @pytest.fixture(autouse=True)

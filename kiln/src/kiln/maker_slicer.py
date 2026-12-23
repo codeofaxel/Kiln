@@ -424,7 +424,7 @@ def _one_nozzle_routines(
             size = _nozzle_size(profile)
             routines, bundle, bundle_version = _maker_routines(current.path, asked, slicer_id, size, which)
             if which == "layer_keys" and asked.get(FILE_KEYS) is None:
-                # A routine that reads a setting the slicer does not state is not carried.
+                # Only the maker's routines this slice can carry are kept.
                 named = {key for key in asked.get(MACHINE_KEYS) or () if isinstance(key, str)}
                 if not named <= set(_machine_facts(current.path, asked, slicer_id, size)):
                     raise _Unready(

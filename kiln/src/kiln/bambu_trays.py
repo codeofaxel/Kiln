@@ -57,11 +57,8 @@ KIND_UNKNOWN = "unknown"
 
 @dataclass(frozen=True)
 class ToolBox:
-    """A filament unit whose slots each feed a tool of their own.
-
-    Its slots are numbered in a way of its own, so a tray id or a slot number
-    says which slot it is only together with the reading it came from.
-    """
+    """A filament unit whose slots each feed a tool of their own; its slots
+    are named together with the reading they came from."""
 
     kind: str
     #: The maker's name for it.

@@ -1313,10 +1313,8 @@ def fitted_record(nozzles: Any, positions: Any) -> dict[str, Any] | None:
 
 
 def _names_layer_routines(record: Mapping[str, Any]) -> bool:
-    """Whether the nozzle record *record* names routines of its maker's
-    slicer for a print for one nozzle (``maker_slicer.routines.layer_keys``,
-    or the list :data:`kiln.maker_slicer.FILE_KEYS` names, for every print or
-    only for one of several filaments)."""
+    """Whether the nozzle record *record* names any routines of its maker's
+    slicer for a print for one nozzle."""
     from kiln.maker_slicer import FILE_KEYS, OWN_FILE_KEYS, SEVERAL_FILAMENTS
 
     maker = record.get("maker_slicer")

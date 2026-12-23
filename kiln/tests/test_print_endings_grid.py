@@ -38,7 +38,7 @@ from kiln.printers.base import outcome_printer_name
 from kiln.registry import PrinterRegistry
 
 EVT = "evt_0123456789abcdef"
-#: A fault code whose reading names the kind of failure, and one a start routine raises.
+#: Two fault codes: one whose reading names the kind of failure, and one whose reading names none.
 NAMED_FAULT = 0x0F000001
 START_ROUTINE_FAULT = 0x03004000
 
