@@ -37,12 +37,9 @@ from tests.test_plate_placement_doors import _cube
 from tests.test_the_persons_slicer import computer, person  # noqa: F401 -- fixtures
 
 #: About this one job: said each time.
-RAFT = (
-    "This print leaves out the raft it was asked for; PrusaSlicer, also on this computer, would keep it: say to slice "
-    "it with PrusaSlicer."
-)
+RAFT = "PrusaSlicer, also on this computer, would suit this job better: say to slice it with PrusaSlicer."
 #: About every print on this printer: said once.
-FOR_GOOD = "To have this printer's own time-lapse step on every print, say to make Bambu Studio your default slicer."
+FOR_GOOD = "Say to make Bambu Studio your default slicer for this printer."
 
 #: Tools whose reply has no message to end, each with what it answers instead.
 #: There the sentence is in ``slicer_advice``, at the reply's top.
@@ -215,12 +212,12 @@ def _clock(tmp_path: Path) -> str:
 
 
 def test_a_design_of_several_parts_says_the_first_part_that_has_one(at, approved, tmp_path):  # noqa: F811
-    answers = iter([None, "raft", "seam"])
-    at.suggest = lambda job: (said := next(answers)) and _suggests("prusaslicer", f"PrusaSlicer keeps the {said}.")(job)
+    answers = iter([None, "first", "second"])
+    at.suggest = lambda job: (said := next(answers)) and _suggests("prusaslicer", f"PrusaSlicer suits the {said} part.")(job)
     out = at.shop.call("rebuild_design", recipe_path=_clock(tmp_path), slicer="Orca")
     assert len(at.compared) == 3, out
-    assert out["slicer_advice"]["says"] == "PrusaSlicer keeps the raft."
-    assert out["message"].endswith("PrusaSlicer keeps the raft.") and "seam" not in out["message"]
+    assert out["slicer_advice"]["says"] == "PrusaSlicer suits the first part."
+    assert out["message"].endswith("PrusaSlicer suits the first part.") and "second" not in out["message"]
 
 
 @pytest.mark.parametrize("about", ["job", "printer"])

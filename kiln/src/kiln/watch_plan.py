@@ -69,9 +69,7 @@ STOP_PHRASE = "stop watching"
 REPORT_EVERY_S = 600
 REPORT_EVERY_PERCENT = 10
 
-#: The first two looks are each of a layer.  Their seconds count from the
-#: first plastic: how far into the first layer its look comes, and when each
-#: comes on a printer that names no layer.
+#: The early looks Kiln takes at a print, as the served watch plan names them.
 FIRST_LAYER_AT_S = 60
 EARLY_LAYERS_AT_S = 600
 _FIRST_LOOKS: tuple[dict[str, Any], ...] = (
