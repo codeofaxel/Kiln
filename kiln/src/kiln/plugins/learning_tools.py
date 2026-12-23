@@ -222,12 +222,12 @@ def _material_from_printer(printer_name: str | None) -> str | None:
         feeding_id, _source = _report_feeding(ams)
         if _is_external_spool(feeding_id):
             return None
-        active = _feeding_tray(feeding_id)
+        active = _feeding_tray(feeding_id, ams)
         if active is None and str(ams.get("feeding_source") or "") != "extruder":
             # No feeding tray reported: the tray the unit names as the one
             # that ran the print, when it is loaded.
             for field in ("active_tray", "tray_pre", "tray_tar"):
-                candidate = _feeding_tray(ams.get(field))
+                candidate = _feeding_tray(ams.get(field), ams)
                 if candidate is not None and _find_tray(loaded, *candidate) is not None:
                     active = candidate
                     break

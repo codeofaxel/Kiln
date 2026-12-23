@@ -27,10 +27,10 @@ import paho.mqtt.client as mqtt
 
 from kiln import plain_words as _plain_words
 from kiln.bambu_trays import EXTERNAL_SPOOL_TRAY as _EXTERNAL_SPOOL_TRAY
-from kiln.bambu_trays import KIND_AMS_3P as _KIND_AMS_3P
 from kiln.bambu_trays import KIND_UNKNOWN as _KIND_UNKNOWN
 from kiln.bambu_trays import NO_TRAY as _NO_TRAY
-from kiln.bambu_trays import PROVEN_AMS_3P_SLOTS as _PROVEN_AMS_3P_SLOTS
+from kiln.bambu_trays import TOOL_BOXES as _TOOL_BOXES
+from kiln.bambu_trays import ToolBox as _ToolBox
 from kiln.bambu_trays import TrayRef as _TrayRef
 from kiln.bambu_trays import describe_tray_id as _describe_tray_id
 from kiln.bambu_trays import feeding_record as _feeding_record
@@ -40,6 +40,7 @@ from kiln.bambu_trays import read_tray_id as _read_tray_id
 from kiln.bambu_trays import reading_slots as _reading_slots
 from kiln.bambu_trays import slot_name as _slot_name
 from kiln.bambu_trays import slot_tray_id as _slot_tray_id
+from kiln.bambu_trays import tool_kind as _tool_kind
 from kiln.bambu_trays import tray_name as _bambu_tray_name
 from kiln.bambu_trays import unit_kind as _unit_kind
 from kiln.bambu_trays import unit_label as _unit_label
@@ -64,7 +65,13 @@ from kiln.printers.bambu_pauses import (
     pause_named_by,
     stopped_by_a_fault,
 )
-from kiln.printers.bambu_tool_slots import tool_fault, tool_fault_reading
+from kiln.printers.bambu_tool_slots import (
+    SLOTS_DIFFER_CODE,
+    SLOTS_LEFT,
+    SlotsAsked,
+    tool_fault,
+    tool_fault_reading,
+)
 from kiln.printers.base import (
     BUSY_STATES,
     CANCELED_AND_UNREAD_NOTE,
@@ -1465,6 +1472,16 @@ def _unit_kinds(status: dict[str, Any]) -> dict[int, str]:
     return kinds
 
 
+def _said_empty(status: dict[str, Any], box: _ToolBox, slot: int | None) -> bool:
+    """Whether the report's own list of filled slots says *slot* of *box* holds nothing."""
+    ams = status.get("ams")
+    try:
+        filled = int(str(ams["tray_exist_bits"]), 16) if isinstance(ams, dict) else None
+    except (KeyError, ValueError):
+        return False
+    return filled is not None and slot is not None and not filled >> (box.first_bit + slot) & 1
+
+
 def _rack_hotends(status: dict[str, Any]) -> list[dict[str, Any]] | None:
     """The hotends of a printer that keeps them on a tool rack, or ``None`` on any other printer."""
     device = status.get("device")
@@ -1514,9 +1531,9 @@ def _feeding_ref(status: dict[str, Any]) -> tuple[_TrayRef | None, str]:
                 return ref, "extruder"
     ams = status.get("ams")
     if isinstance(ams, dict) and ams.get("tray_now") is not None:
-        return _read_tray_id(ams.get("tray_now")), "tray_now"
+        return _read_tray_id(ams.get("tray_now"), kinds=_unit_kinds(status)), "tray_now"
     if status.get("tray_now") is not None:
-        return _read_tray_id(status.get("tray_now")), "tray_now"
+        return _read_tray_id(status.get("tray_now"), kinds=_unit_kinds(status)), "tray_now"
     return None, ""
 
 
@@ -2151,6 +2168,8 @@ class BambuAdapter(PrinterAdapter):
         self._gcode_state_time: float = 0.0
         self._stop_sent_at: float = 0.0
         self._tool_slot_start_sent_at: float = 0.0
+        #: The slots the running print's start named, on a printer that says which ones it took.
+        self._slots_asked: SlotsAsked | None = None
         self._cadence = TelemetryCadence()
         self._last_forced_refresh: float = 0.0
         self._connected = False
@@ -2822,6 +2841,7 @@ class BambuAdapter(PrinterAdapter):
         new_tray_now: str | None = None
         push_gap_seconds: float | None = None
         full_status_answered = False
+        slots_differ = ""
         if isinstance(print_data, dict):
             cmd = str(print_data.get("command", "")).lower()
             if cmd == "push_status":
@@ -2877,6 +2897,7 @@ class BambuAdapter(PrinterAdapter):
                     new_gcode_state = str(
                         self._last_status.get("gcode_state", "")
                     ).lower().strip()
+                    slots_differ = self._read_slots_taken_locked(print_data, new_gcode_state)
                     new_tray_now = _tray_now_of(self._last_status)
                     job_id_for_hook = (
                         self._last_status.get("subtask_name")
@@ -2893,6 +2914,8 @@ class BambuAdapter(PrinterAdapter):
                         print_error_for_hook, self._last_status.get("hms")
                     )
             # _state_lock has been released here (outside the `with`)
+            if slots_differ:
+                self._notice_slots(slots_differ)
             if full_status_answered:
                 with contextlib.suppress(Exception):
                     self._hand_status_to_daily_report()
@@ -3021,6 +3044,53 @@ class BambuAdapter(PrinterAdapter):
                 and not canceled_only
             ):
                 self._notice_fault(print_error_for_hook, lifecycle_name)
+
+    def _reports_job_locked(self, file_name: str, since: float) -> bool:
+        """Whether a report since *since* names the job *file_name* was started as."""
+        names = {file_name, os.path.splitext(file_name)[0]}
+        return any(
+            self._field_seen_at.get(key, 0) >= since
+            and os.path.basename(str(self._last_status.get(key) or "")) in names
+            for key in ("subtask_name", "gcode_file")
+        )
+
+    def _read_slots_taken_locked(self, report: dict[str, Any], state: str) -> str:
+        """Hold the slots the printer says it took against the ones the running print's start named;
+        the sentence for other slots, the first time the printer names them."""
+        asked = self._slots_asked
+        if asked is None:
+            return ""
+        its_own = self._reports_job_locked(asked.file_name, asked.sent_at)
+        if not its_own or state not in _PRINT_ACTIVE_STATES:
+            # The job and state before a start can stand a moment after it; once this one ran, another ends it.
+            if asked.ran and (not its_own or state != "pause"):
+                self._slots_asked = None
+            return ""
+        asked.ran = True
+        if state == "running" and (_int_or_none(self._last_status.get("layer_num")) or 0) >= 1:
+            asked.past_start = True
+        if "mapping" not in report or not asked.read(report["mapping"], _unit_kinds(self._last_status)):
+            return ""
+        return asked.said
+
+    def _notice_slots(self, said: str) -> None:
+        """Announce, once, that the printer took other slots than its start named."""
+        logger.warning("Printer %s: %s", outcome_printer_name(self), said)
+
+        def _publish() -> None:
+            try:
+                import kiln.server as _srv
+                from kiln.events import Event, EventType
+
+                where = outcome_printer_name(self)
+                _srv._get_event_bus().publish(Event(
+                    type=EventType.MATERIAL_MISMATCH, source=f"printer:{where}",
+                    data={"printer_name": where, "reading": said, "remedy": SLOTS_LEFT, "noticed_by": "connection"},
+                ))
+            except Exception:  # noqa: BLE001 -- never break the push path
+                logger.debug("slot notice not published", exc_info=True)
+
+        threading.Thread(target=_publish, name="kiln-slot-notice", daemon=True).start()
 
     _STOP_SETTLE_SECONDS: float = 15.0
 
@@ -3697,6 +3767,9 @@ class BambuAdapter(PrinterAdapter):
         if notices:
             told = {n["code"] for n in notices}
             faults = [f for f in faults or () if f.get("code") not in told] or None
+        asked = self._slots_asked
+        if asked is not None and asked.said:
+            notices = [*(notices or ()), {"kind": "filament_slots", "text": f"{asked.said} {SLOTS_LEFT}"}]
         cancel_code: int | None = None
         unread = names_a_cancel(print_error_int) and health_unread(status.get("hms"))
         # A list Kiln cannot read holds a start, and never stops a print that is running.
@@ -4545,7 +4618,6 @@ class BambuAdapter(PrinterAdapter):
         expected_job: str | None = None,
     ) -> tuple[str, int | None]:
         """Poll MQTT cache until the printer reports the start."""
-        job_names = {expected_job, os.path.splitext(expected_job)[0]} if expected_job else set()
         deadline = time.monotonic() + timeout
         last_error: int | None = None
         # A cancel code read before the wait is not taken as an answer to this start.
@@ -4563,12 +4635,7 @@ class BambuAdapter(PrinterAdapter):
                 raw_err = None if stale else self._last_status.get("print_error")
                 if expected_job:
                     state_at = self._gcode_state_time
-                    job_answered = any(
-                        self._field_seen_at.get(key, 0) >= (sent_at or 0)
-                        and os.path.basename(str(self._last_status.get(key) or "")) in job_names
-                        for key in ("subtask_name", "gcode_file")
-                    )
-                    if state_at < (sent_at or 0) or not job_answered:
+                    if state_at < (sent_at or 0) or not self._reports_job_locked(expected_job, sent_at or 0):
                         state, raw_err = "", None
             if held is not None and _int_or_none(raw_err) == held and state not in _PRINT_ACTIVE_STATES:
                 time.sleep(poll_interval)
@@ -4592,6 +4659,27 @@ class BambuAdapter(PrinterAdapter):
             if showing == held and state in ("failed", "idle", "finish"):
                 return "not_confirmed", None
         return "timeout", last_error
+
+    #: How long a start waits for the printer to run its job and say which slots it took.
+    _SLOTS_TAKEN_WAIT_S: float = 8.0
+
+    def _wait_for_slots_taken(
+        self, asked: SlotsAsked, state: str, error: int | None, *, until_running: bool,
+    ) -> tuple[str, int | None]:
+        """Wait, after an accepted start that named slots, until the printer has said which it took (and, with
+        *until_running*, runs the job); the job's state then, and the printer's error when it ended the job."""
+        deadline = time.monotonic() + self._SLOTS_TAKEN_WAIT_S
+        while time.monotonic() < deadline:
+            with self._state_lock:
+                now = str(self._last_status.get("gcode_state") or "").lower()
+                raw = _int_or_none(self._last_status.get("print_error"))
+            if now == "failed":
+                return now, raw or error
+            state = now if now in _PRINT_ACTIVE_STATES else state
+            if asked.agrees is not None and (state == "running" or not until_running):
+                break
+            time.sleep(0.25)
+        return state, error
 
     @staticmethod
     def _compute_file_md5(file_path: str) -> str:
@@ -4878,11 +4966,16 @@ class BambuAdapter(PrinterAdapter):
             return f"ftp://{_BAMBU_FTP_URL_DIR}/{basename}"
         return f"file:///sdcard/model/{basename}"
 
+    def _own_tool_box(self) -> _ToolBox | None:
+        """The unit whose slots each feed a tool of their own, on a printer Kiln starts prints in several
+        filaments on; ``None`` on any other."""
+        from kiln.several_filaments import box_of
+
+        return box_of(model_of_serial(self._serial) or self._printer_model)
+
     def _starts_several_filaments(self) -> bool:
         """Whether Kiln starts prints in several filaments on this printer's own tool slots."""
-        from kiln.several_filaments import MODELS
-
-        return (model_of_serial(self._serial) or self._printer_model) in MODELS
+        return self._own_tool_box() is not None
 
     def _requires_tool_slot_approval(self, file_name: str, plate: int, kwargs: dict[str, Any]) -> bool:
         return self._prints_several_filaments(file_name, plate, kwargs) is not False
@@ -4941,32 +5034,40 @@ class BambuAdapter(PrinterAdapter):
         ages = [self._field_age_locked(key) for key in ("ams_slots", "rack_tools")]
         if any(age is None or age > budget for age in ages):
             return {}, "the printer has not supplied a fresh report of its filament slots and tools"
+        box = self._own_tool_box()
+        if box is None:
+            return {}, "the printer did not report a complete list of its filament slots"
         units = _raw_units(self._last_status)
         if len(units) > 1:
-            return {}, ANOTHER_UNIT
+            return {}, ANOTHER_UNIT[box.kind]
+        incomplete = f"the printer did not report a complete list of its {box.label} slots"
         if not units or not isinstance(units[0], dict):
-            return {}, "the printer did not report a complete list of its AMS 3P slots"
+            return {}, incomplete
         unit = units[0]
         trays = unit.get("tray")
-        if _unit_kind(unit.get("id"), unit.get("info")) != _KIND_AMS_3P or not isinstance(trays, list):
-            return {}, "the printer did not report a complete list of its AMS 3P slots"
+        if _unit_kind(unit.get("id"), unit.get("info")) != box.kind or not isinstance(trays, list):
+            return {}, incomplete
         ids = [_int_or_none(tray.get("id")) for tray in trays if isinstance(tray, dict)]
         if (
             len(ids) != len(trays)
             or None in ids
             or len(set(ids)) != len(ids)
-            or not _PROVEN_AMS_3P_SLOTS.issubset(ids)
+            or not box.prints_from.issubset(ids)
             or not _rack_hotends(self._last_status)
-            or any("tray_type" not in tray or "tray_color" not in tray for tray in trays)
+            or any(
+                ("tray_type" not in tray or "tray_color" not in tray)
+                and not _said_empty(self._last_status, box, slot)
+                for slot, tray in zip(ids, trays, strict=True)
+            )
         ):
-            return {}, "the printer did not report a complete list of its AMS 3P slots and tools"
+            return {}, f"{incomplete} and tools"
         return self._read_ams_status(self._last_status), ""
 
     @staticmethod
     def _tool_slots_report_refusal(name: str, why: str, *, remedy: str = "", code: str = "") -> CodedPrintResult:
         from kiln.several_filaments import ANOTHER_UNIT, ANOTHER_UNIT_REMEDY, SLOT_CODE
 
-        remedy = remedy or (ANOTHER_UNIT_REMEDY if why == ANOTHER_UNIT else (
+        remedy = remedy or (ANOTHER_UNIT_REMEDY if why in ANOTHER_UNIT.values() else (
             "Check the loaded spools on the printer, ask Kiln for the printer's status, then ask to start it again."
         ))
         return CodedPrintResult(
@@ -5000,10 +5101,12 @@ class BambuAdapter(PrinterAdapter):
             )
         with self._state_lock:
             units = _raw_units(self._last_status)
-        if len(units) > 1:
-            return self._tool_slots_report_refusal(name, ANOTHER_UNIT, code=NOT_YET_CODE)
+        box = self._own_tool_box()
+        if len(units) > 1 and box is not None:
+            return self._tool_slots_report_refusal(name, ANOTHER_UNIT[box.kind], code=NOT_YET_CODE)
+        known = {box.kind} if box is not None else set(_TOOL_BOXES)
         if any(
-            not isinstance(unit, dict) or _unit_kind(_int_or_none(unit.get("id")), unit.get("info")) != _KIND_AMS_3P
+            not isinstance(unit, dict) or _unit_kind(_int_or_none(unit.get("id")), unit.get("info")) not in known
             for unit in units
         ):
             return self._tool_slots_report_refusal(
@@ -5043,6 +5146,22 @@ class BambuAdapter(PrinterAdapter):
             return None
         why, remedy = held
         return cls._tool_slots_report_refusal(name, why, code=PRINTER_HOLD_CODE, remedy=remedy)
+
+    @staticmethod
+    def _one_tool_refusal(
+        name: str, chosen: Any, box: _ToolBox, local_path: Any, plate_number: int,
+    ) -> CodedPrintResult | None:
+        """Why a print in one filament does not start from the slot *chosen*, by the tool that slot feeds."""
+        from kiln.several_filaments import SLOT_CODE, other_filament, tools_of_file, wrong_tool
+
+        tools = tools_of_file(local_path, plate_number) if isinstance(local_path, str) else {}
+        why = wrong_tool(chosen, box, next(iter(tools.values()), None)) or other_filament(chosen)
+        if not why:
+            return None
+        return CodedPrintResult(
+            success=False, refused_before_send=True, code=SLOT_CODE,
+            message=f"Kiln did not start {name}: {why} Then start it again. Nothing was sent to the printer.",
+        )
 
     def _slots_for_several(
         self, name: str, local_path: Any, plate_number: int, mapping: Any, use_ams: Any, reading: dict[str, Any],
@@ -5134,13 +5253,14 @@ class BambuAdapter(PrinterAdapter):
                 return self._approval_refusal(name, "the loaded filament slots changed after approval"), 0
             command["md5"] = md5.hexdigest()
             sent_at = time.monotonic()
-            previous = self._tool_slot_start_sent_at
+            previous = self._tool_slot_start_sent_at, self._slots_asked
             self._tool_slot_start_sent_at = sent_at
+            self._slots_asked = SlotsAsked(name, sent_at, command["ams_mapping2"], decision.names)
             try:
                 self._publish_command({"print": command}, client=client)
             except Exception as exc:  # the publish may have written to the socket
                 if getattr(exc, "nothing_sent", False):
-                    self._tool_slot_start_sent_at = previous
+                    self._tool_slot_start_sent_at, self._slots_asked = previous
                     raise
                 return self._unconfirmed_tool_slot_start(name), sent_at
         return None, sent_at
@@ -5430,10 +5550,22 @@ class BambuAdapter(PrinterAdapter):
                             ),
                             refused_before_send=True,
                         )
+                    box = next((_TOOL_BOXES[kind] for kind in kinds.values() if kind in _TOOL_BOXES), None)
+                    if box is not None and self._own_tool_box() not in (None, box):
+                        return PrintResult(
+                            success=False,
+                            message=(
+                                f"Kiln did not start {basename}: this printer reports an {box.label}, a filament unit "
+                                "Kiln has not printed from on this model, so it did not start the print on a guess. "
+                                "Start it from the printer's own screen, where you choose the slot."
+                            ),
+                            refused_before_send=True,
+                        )
                     unproven = next(
                         (
                             pair for pair in pairs
-                            if kinds.get(pair["ams_id"]) == _KIND_AMS_3P and pair["slot_id"] not in _PROVEN_AMS_3P_SLOTS
+                            if box is not None and kinds.get(pair["ams_id"]) == box.kind
+                            and pair["slot_id"] not in box.prints_from
                         ),
                         None,
                     )
@@ -5442,9 +5574,9 @@ class BambuAdapter(PrinterAdapter):
                             success=False,
                             message=(
                                 f"Kiln did not start {basename}: it would print from slot {unproven['slot_id'] + 1} "
-                                "of the AMS 3P, and Kiln has only proven slots 1 to 5 on this unit so far, so it did "
-                                "not start the print on a guess. Move the spool to one of those slots and start "
-                                "again, or start it from the printer's own screen, where you choose the slot."
+                                f"of the {box.label}, and Kiln has only proven slots {box.numbers} on this unit so "
+                                "far, so it did not start the print on a guess. Move the spool to one of those slots "
+                                "and start again, or start it from the printer's own screen, where you choose the slot."
                             ),
                             refused_before_send=True,
                         )
@@ -5454,11 +5586,16 @@ class BambuAdapter(PrinterAdapter):
                         chosen = next(
                             (found for found in _reading_slots(reading) if fed and found.tray_id == fed[0]), None
                         )
-                        if own_tools is None and chosen is not None and chosen.tray.get("loaded_in_tool") is False:
-                            warnings.append(
-                                f"The tool that slot {chosen.name} feeds does not report filament in it yet; "
-                                "the printer may ask for the filament to be pushed in before it prints."
-                            )
+                        if own_tools is None and chosen is not None and box is not None:
+                            refused = self._one_tool_refusal(basename, chosen, box, local_path, plate_num)
+                            if refused is not None:
+                                return refused
+                            if chosen.tray.get("loaded_in_tool") is False:
+                                warnings.append(
+                                    f"The tool that slot {chosen.name} feeds does not report filament in it yet; "
+                                    + ("the printer feeds it in before it prints." if box.feeds_tools else
+                                       "the printer may ask for the filament to be pushed in before it prints.")
+                                )
 
             if use_ams and local_path and os.path.isfile(local_path):
                 meta = self._read_3mf_plate_meta(local_path, plate_num)
@@ -5482,7 +5619,9 @@ class BambuAdapter(PrinterAdapter):
             if own_tools is not None:
                 from kiln.several_filaments import start_up_words
 
-                several_said = f"Printing {', '.join(own_tools.spools)}. {start_up_words(len(own_tools.spools))}"
+                several_said = (
+                    f"Printing {', '.join(own_tools.spools)}. {start_up_words(len(own_tools.spools), self, box)}"
+                )
             if local_path and os.path.isfile(local_path):
                 filament_issues = self._validate_3mf_filament_ids(local_path, plate_num)
                 if filament_issues:
@@ -5550,6 +5689,12 @@ class BambuAdapter(PrinterAdapter):
                     return refused
                 already_active = False
             else:
+                from kiln.several_filaments import spools_named
+
+                with self._state_lock:
+                    self._slots_asked = SlotsAsked(
+                        basename, time.monotonic(), own_units["ams_mapping2"], spools_named(ams_mapping, reading),
+                    ) if own_units and not already_active else None
                 self._publish_command({"print": command})
         else:
             # Raw G-code file
@@ -5588,6 +5733,7 @@ class BambuAdapter(PrinterAdapter):
                     path = f"/sdcard/{basename}"
                 else:
                     path = f"/sdcard/model/{basename}"
+            self._slots_asked = None
             self._publish_command(
                 {
                     "print": {
@@ -5598,10 +5744,12 @@ class BambuAdapter(PrinterAdapter):
                 }
             )
 
+        asked = self._slots_asked
         # Build optional warning suffix from pre-print checks.
         warn_suffix = ""
         if warnings:
             warn_suffix = " WARNING: " + "; ".join(warnings)
+        only_warnings = warn_suffix
         if several_said:
             warn_suffix = f" {several_said}{warn_suffix}"
 
@@ -5615,6 +5763,10 @@ class BambuAdapter(PrinterAdapter):
                 if several_said:
                     return self._unconfirmed_tool_slot_start(basename)
                 raise
+            if result_state in _PRINT_ACTIVE_STATES and asked is not None:
+                result_state, error_code = self._wait_for_slots_taken(
+                    asked, result_state, error_code, until_running=bool(several_said),
+                )
             if result_state == "failed":
                 self._restore_nozzle_detection_now("the print never started")
                 return PrintResult(
@@ -5623,6 +5775,18 @@ class BambuAdapter(PrinterAdapter):
                 )
             if several_said and result_state in ("timeout", "not_confirmed"):
                 return self._unconfirmed_tool_slot_start(basename)
+            if result_state in _PRINT_ACTIVE_STATES and asked is not None:
+                if asked.said:
+                    return CodedPrintResult(
+                        success=True, code=SLOTS_DIFFER_CODE,
+                        message=f"{asked.said} {basename} is starting and has not printed anything yet. "
+                                f"{SLOTS_LEFT}{only_warnings}",
+                    )
+                if several_said:
+                    warn_suffix = (
+                        " The printer confirms it took the slots Kiln asked for." if asked.agrees else
+                        " The printer hasn't said yet which slots it took; Kiln keeps comparing until the first layer."
+                    ) + warn_suffix
             if result_state == "not_confirmed":
                 from kiln.print_signoff import note_start_step_ended
 
@@ -6409,12 +6573,19 @@ class BambuAdapter(PrinterAdapter):
                         tray_id = _slot_tray_id(int(unit_id), int(slot_id), kind)
                         if tray_id is not None:
                             entry["tray_id"] = tray_id
-                        if kind == _KIND_AMS_3P:
+                        if kind in _TOOL_BOXES:
                             # The tool this slot feeds.
                             hotend = hotends.get(int(slot_id))
                             entry["tool_fitted"] = hotend is not None
                             if hotend is not None:
                                 entry["loaded_in_tool"] = _hotend_holds_filament(hotend)
+                                if entry["loaded_in_tool"] and _TOOL_BOXES[kind].feeds_tools:
+                                    fed = _read_extruder_slot(hotend.get("snow"), kinds={int(unit_id): kind})
+                                    if fed is None or (fed.unit, fed.slot) != (int(unit_id), int(slot_id)):
+                                        entry["tool_holds_another"] = True
+                                made_for = _tool_kind(hotend.get("type"))
+                                if made_for is not None:
+                                    entry["tool_kind"] = made_for
                                 size = _hotend_nozzle_mm(hotend)
                                 if size is not None:
                                     entry["tool_nozzle_mm"] = size
@@ -6659,20 +6830,11 @@ class BambuAdapter(PrinterAdapter):
 
     def _ams_tray(self, slot: int) -> dict[str, Any] | None:
         """The tray dict ``get_ams_status`` reports for the printer's tray id *slot*."""
-        ref = _read_tray_id(slot)
-        if ref is None or not ref.loaded_tray:
-            return None
         try:
-            status = self.get_ams_status()
+            reading = self.get_ams_status()
         except PrinterError:
             return None
-        for unit in status.get("units", []):
-            if int(unit.get("unit_id", 0)) != ref.unit:
-                continue
-            for tray in unit.get("trays", []):
-                if int(tray.get("slot", -1)) == ref.slot:
-                    return tray
-        return None
+        return next((found.tray for found in _reading_slots(reading) if found.tray_id == slot), None)
 
     def _filament_material_window(
         self, material: str | None, slot: int | None
@@ -6694,7 +6856,8 @@ class BambuAdapter(PrinterAdapter):
                     return (
                         float(lo),
                         float(hi),
-                        f"the AMS {_describe_tray_id(tray_slot)} report ({tray.get('tray_type') or 'unknown type'})",
+                        f"the AMS {_describe_tray_id(tray_slot, reading=self.get_ams_status())} report "
+                        f"({tray.get('tray_type') or 'unknown type'})",
                     )
                 if not material and tray.get("tray_type"):
                     material = str(tray["tray_type"])

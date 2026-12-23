@@ -26,11 +26,11 @@ _logger = logging.getLogger(__name__)
 #: reading is resolved to ``(unit, slot)`` before it is matched.
 
 
-def _feeding_tray(value: Any) -> tuple[int, int] | None:
-    """``(unit, slot)`` when *value* names a tray on a unit; ``None`` otherwise."""
+def _feeding_tray(value: Any, reading: dict[str, Any]) -> tuple[int, int] | None:
+    """``(unit, slot)`` when *value* names a tray on a unit of *reading*'s printer; ``None`` otherwise."""
     from kiln.bambu_trays import read_tray_id
 
-    ref = read_tray_id(value)
+    ref = read_tray_id(value, reading=reading)
     if ref is None or not ref.loaded_tray:
         return None
     return (ref.unit, ref.slot)
@@ -189,7 +189,7 @@ class _MaterialToolsPlugin:
                     code="INTERNAL_ERROR",
                 )
 
-            from kiln.bambu_trays import describe_tray_id, tray_id, tray_name
+            from kiln.bambu_trays import describe_tray_id, reading_slots
 
             tray_now: str = str(ams.get("tray_now", "255")).strip()
             all_trays = _iter_ams_trays(ams)
@@ -209,13 +209,13 @@ class _MaterialToolsPlugin:
             if isinstance(fed.get("unit"), int) and isinstance(fed.get("slot"), int):
                 active: tuple[int, int] | None = (fed["unit"], fed["slot"])
             else:
-                active = _feeding_tray(feeding_id)
+                active = _feeding_tray(feeding_id, ams)
             # The legacy fields (tray_now, tray_pre, tray_tar) are trusted
             # only when the report's own feeding field did not speak.
             block_spoke = str(ams.get("feeding_source") or "") == "extruder"
             if active is None and not block_spoke:
                 for field in ("active_tray", "tray_pre", "tray_tar"):
-                    candidate = _feeding_tray(ams.get(field))
+                    candidate = _feeding_tray(ams.get(field), ams)
                     if candidate is None:
                         continue
                     if _find_tray(loaded_trays, *candidate) is not None:
@@ -237,14 +237,9 @@ class _MaterialToolsPlugin:
                 ]
                 # The printer's own ids, and Studio's names for them, so a
                 # caller can pass one straight to start_print's ams_mapping.
-                loaded_slots: list[int] = []
-                loaded_slot_names: list[str] = []
-                for unit_id, tray in loaded_trays:
-                    try:
-                        loaded_slots.append(tray_id(unit_id, int(tray.get("slot", 0))))
-                        loaded_slot_names.append(tray_name(unit_id, int(tray.get("slot", 0))))
-                    except (TypeError, ValueError):
-                        continue
+                named = [found for found in reading_slots(ams) if found.loaded and found.tray_id is not None]
+                loaded_slots = [found.tray_id for found in named]
+                loaded_slot_names = [found.name for found in named]
                 material = materials[0] if len(materials) == 1 else "unknown"
                 result: dict[str, Any] = {
                     "success": True,
@@ -286,8 +281,8 @@ class _MaterialToolsPlugin:
             if fed.get("unit") == unit_index and fed.get("slot") == tray_index and fed.get("name"):
                 slot_index, slot_name = fed.get("tray_id"), str(fed["name"])
             else:
-                slot_index = tray_id(unit_index, tray_index)
-                slot_name = tray_name(unit_index, tray_index)
+                here = next((f for f in reading_slots(ams) if (f.unit, f.slot) == active), None)
+                slot_index, slot_name = (here.tray_id, here.name) if here is not None else (feeding_id, "")
             tray_data = _find_tray(all_trays, unit_index, tray_index)
 
             if tray_data is None:

@@ -178,7 +178,7 @@ class TestTheStart:
         assert starts(adapter)[0]["ams_mapping"] == [136, 132]
         assert "white prints in the red PLA of slot 5" in _message(result)
 
-    @pytest.mark.parametrize("model, serial", [("bambu_h3c", "32X00A000000001"), (None, "32X00A000000001")])
+    @pytest.mark.parametrize("model, serial", [("bambu_h2c", "31B00A000000001"), (None, "31B00A000000001")])
     def test_another_model_is_held_as_before(self, port, tmp_path, model, serial) -> None:
         adapter = _adapter(report(), model=model, serial=serial)
         result = _start(plate(tmp_path / "other.gcode.3mf", [WHITE, BLACK]), adapter, ams_mapping=[133, 134])
@@ -590,7 +590,8 @@ class TestAYesGivenInThisCall:
 
 
 def test_the_record_of_what_starts_is_one_place() -> None:
-    assert {"bambu_p3c"} == several_filaments.MODELS and several_filaments.MOST_COLORS == 5
+    most = {model: several_filaments.box_of(model).most_colors for model in several_filaments.MODELS}
+    assert most == {"bambu_p3c": 5, "bambu_h3c": 8}
 
 
 # ---------------------------------------------------------------------------

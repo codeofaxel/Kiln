@@ -59,8 +59,10 @@ def test_a_plate_whose_spools_were_not_known_is_asked_about_again():
 def test_one_wording_for_a_second_filament_unit():
     from kiln.printers.bambu import BambuAdapter
 
-    said = BambuAdapter._tool_slots_report_refusal("two.3mf", ANOTHER_UNIT).message
-    assert ANOTHER_UNIT in said and said.endswith(ANOTHER_UNIT_REMEDY)
+    assert set(ANOTHER_UNIT) == {"ams_3p", "ams_3h"}
+    for why in ANOTHER_UNIT.values():
+        said = BambuAdapter._tool_slots_report_refusal("two.3mf", why).message
+        assert why in said and said.endswith(ANOTHER_UNIT_REMEDY)
 
 
 def test_plain_pictures_are_not_asked_about_as_a_look(terminal, tmp_path, monkeypatch):

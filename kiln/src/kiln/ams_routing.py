@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from kiln.bambu_trays import KIND_AMS_3P, PROVEN_AMS_3P_SLOTS, UNPICKED_COLOR
+from kiln.bambu_trays import TOOL_BOXES, UNPICKED_COLOR
 from kiln.bambu_trays import TRAYS_PER_UNIT as _TRAYS_PER_UNIT
 from kiln.bambu_trays import reading_slots as _reading_slots
 from kiln.bambu_trays import tray_id as _bambu_tray_id
@@ -47,6 +47,8 @@ __all__ = [
 
 MATCH_DELTA_E = 28.0
 
+#: A color not read, except on a unit whose slots each feed a tool of their own
+#: (:data:`kiln.bambu_trays.TOOL_BOXES`): there solid black is a black spool.
 _UNREAD_SENTINEL = "000000"
 
 _RE_COLOR_LINE = re.compile(r";\s*filament_colou?r\s*=\s*(.+)", re.IGNORECASE)
@@ -281,8 +283,10 @@ class Tray:
     name: str | None = None
     #: The id a start names the tray by, where the reading gave one.
     start_id: int | None = None
-    #: A slot that feeds one tool of its own (:data:`kiln.bambu_trays.KIND_AMS_3P`).
+    #: A slot that feeds one tool of its own (:data:`kiln.bambu_trays.TOOL_BOXES`).
     own_tool: bool = False
+    #: Such a slot, and one Kiln starts a print from.
+    prints_from: bool = False
     #: Whether the slot's color says nothing about the spool in it.
     unlabeled: bool = False
 
@@ -318,8 +322,9 @@ def loaded_trays(ams_info: dict[str, Any] | None) -> list[Tray]:
         material = str(tray.get("tray_type", "") or "").strip()
         if not material or found.tray_id is None:
             continue
+        box = TOOL_BOXES.get(found.kind or "")
         hex6 = normalize_hex(tray.get("tray_color"))
-        if hex6 == _UNREAD_SENTINEL:
+        if hex6 == _UNREAD_SENTINEL and (box is None or not str(tray["tray_color"]).strip().upper().endswith("FF")):
             hex6 = None
         remain: int | None
         try:
@@ -330,8 +335,8 @@ def loaded_trays(ams_info: dict[str, Any] | None) -> list[Tray]:
             Tray(
                 slot=found.slot, material=material.upper(), hex6=hex6, remain=remain, unit=found.unit,
                 name=found.name, start_id=found.tray_id if found.kind is not None else None,
-                own_tool=found.kind == KIND_AMS_3P,
-                unlabeled=found.kind == KIND_AMS_3P and hex6 == UNPICKED_COLOR,
+                own_tool=box is not None, prints_from=box is not None and found.slot in box.prints_from,
+                unlabeled=box is not None and hex6 == UNPICKED_COLOR,
             )
         )
     out.sort(key=lambda t: (t.unit, t.slot))
@@ -594,7 +599,7 @@ def _plan_own_tools(wanted: list[Filament], trays: list[Tray], tolerance: float)
     """The slot of each filament a print uses, where every slot feeds one
     tool: never one slot twice, never a guess between two."""
     plan = AmsPlan(mapping=None)
-    usable = [t for t in trays if t.slot in PROVEN_AMS_3P_SLOTS]
+    usable = [t for t in trays if t.prints_from]
     picked: dict[int, tuple[Tray, float | None]] = {}
     asks: dict[int, SlotAsk] = {}
     for i, f in enumerate(wanted):

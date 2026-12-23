@@ -11998,7 +11998,6 @@ def _resolve_spools(
     # The material the caller named decides the tray: the loaded spool of
     # that plastic with the most left.  The caller's own ams_mapping stands.
     from kiln.ams_routing import same_plastic
-    from kiln.bambu_trays import describe_tray_id
 
     chosen = trays[0]
     if ams_mapping:
@@ -12041,8 +12040,9 @@ def _resolve_spools(
         )
 
     logger.info(
-        "AMS auto-detect: routing to %s (%s) — %d loaded slot(s) available.",
-        describe_tray_id(chosen.tray_id),
+        "AMS auto-detect: routing to tray %s (%s, %s) — %d loaded slot(s) available.",
+        chosen.tray_id,
+        chosen.where,
         chosen.material,
         len(trays),
     )
@@ -28561,7 +28561,7 @@ def multi_color_copies(
                 missing = sorted(s for s in resolved_slots if s not in loaded)
                 if missing:
                     return _error_dict(
-                        f"No filament is loaded in {', '.join(describe_tray_id(m) for m in missing)}. "
+                        f"No filament is loaded in {', '.join(describe_tray_id(m, reading=ams_check) for m in missing)}. "
                         f"Loaded: {', '.join(loaded[t] for t in sorted(loaded))} "
                         f"(tray ids {_listed(sorted(loaded), last='and')}). Pick loaded trays or load "
                         f"filament first.",

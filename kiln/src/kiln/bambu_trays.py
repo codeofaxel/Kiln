@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -9,13 +10,17 @@ __all__ = [
     "AMS_HT_UNIT_IDS",
     "CHAINED_UNIT_IDS",
     "EXTERNAL_SPOOL_TRAY",
+    "KIND_AMS_3H",
     "KIND_AMS_3P",
-    "PROVEN_AMS_3P_SLOTS",
     "UNPICKED_COLOR",
     "KIND_UNKNOWN",
     "NO_TRAY",
+    "TOOL_BOXES",
+    "TOOL_STANDARD",
+    "TOOL_THICK",
     "TRAYS_PER_UNIT",
     "ReadingSlot",
+    "ToolBox",
     "TrayRef",
     "describe_tray_id",
     "feeding_record",
@@ -24,7 +29,10 @@ __all__ = [
     "read_tray_id",
     "reading_slots",
     "slot_name",
+    "slot_numbers",
     "slot_tray_id",
+    "tool_box",
+    "tool_kind",
     "tray_id",
     "tray_name",
     "unit_kind",
@@ -43,13 +51,72 @@ AMS_HT_UNIT_IDS = range(128, 136)
 #: The kind a reading gives a unit the id rule does not name.  A chained
 #: unit and an AMS HT carry no kind: their ids say what they are.
 KIND_AMS_3P = "ams_3p"
+KIND_AMS_3H = "ams_3h"
 KIND_UNKNOWN = "unknown"
-#: Bits 0-3 of a unit's ``info`` word in the printer's report, for an AMS 3P.
-_AMS_3P_INFO_TYPE = 7
-#: The AMS 3P slots, counted from 0, that a start names by tray id.
-PROVEN_AMS_3P_SLOTS: frozenset[int] = frozenset(range(5))
-#: The color an AMS 3P slot reports until somebody picks one on the printer.
+
+
+@dataclass(frozen=True)
+class ToolBox:
+    """A filament unit whose slots each feed a tool of their own.
+
+    Its slots are numbered in a way of its own, so a tray id or a slot number
+    says which slot it is only together with the reading it came from.
+    """
+
+    kind: str
+    #: The maker's name for it.
+    label: str
+    #: Bits 0-3 of the unit's ``info`` word in the printer's report.
+    info_type: int
+    #: How many slots it has.
+    slots: int
+    #: The id a start names its first slot by; the others follow in order.
+    first_tray: int
+    #: The bit of its first slot in the report's ``tray_exist_bits``.
+    first_bit: int
+    #: The slots, counted from 0, that Kiln starts a print from.
+    prints_from: frozenset[int]
+    #: Whether it moves a slot's filament into an empty tool by itself.
+    feeds_tools: bool = False
+    #: Whether a start holds a slot's tool to the kind the file was sliced for.
+    checks_tool_kind: bool = False
+
+    @property
+    def most_colors(self) -> int:
+        """The most colors in one print: the slots a start can name."""
+        return len(self.prints_from)
+
+    @property
+    def numbers(self) -> str:
+        """Those slots as a person numbers them: ``1 to 5``, ``1 to 7 and 9``."""
+        return slot_numbers(self.prints_from)
+
+
+#: Every such unit, by kind.
+TOOL_BOXES: dict[str, ToolBox] = {
+    box.kind: box
+    for box in (
+        ToolBox(
+            KIND_AMS_3P, "AMS 3P", info_type=7, slots=7, first_tray=132, first_bit=37,
+            prints_from=frozenset(range(5)),
+        ),
+        ToolBox(
+            KIND_AMS_3H, "AMS 3H", info_type=6, slots=9, first_tray=28, first_bit=28,
+            prints_from=frozenset(range(9)) - {7}, feeds_tools=True, checks_tool_kind=True,
+        ),
+    )
+}
+#: The color a slot of such a unit reports until somebody picks one on the printer.
 UNPICKED_COLOR = "474747"
+#: What a tool is made for, in the word a sliced file names it by: ordinary
+#: 1.75 mm filament, and 2.85 mm filament, which no slot holds.
+TOOL_STANDARD = "Standard"
+TOOL_THICK = "TPU285"
+#: The same by the second letter of the type code the printer reports.
+_TOOL_KINDS = {
+    **dict.fromkeys("SAX", TOOL_STANDARD), **dict.fromkeys("HE", "High Flow"), "U": "TPU High Flow",
+    "B": "E3D High Flow", "T": TOOL_THICK,
+}
 #: ``ams_mapping2`` for a filament no tray feeds.
 _NO_PAIR = {"ams_id": NO_TRAY, "slot_id": NO_TRAY}
 
@@ -83,13 +150,23 @@ def _info_type(info: Any) -> int | None:
 def unit_kind(unit: Any, info: Any = None) -> str | None:
     """What a unit the id rule does not name is, from its report ``info`` word.
 
-    ``None`` for a chained unit or an AMS HT.  Any other id is an AMS 3P when
-    its ``info`` says so, and :data:`KIND_UNKNOWN` otherwise.
+    ``None`` for a chained unit or an AMS HT.  Any other id is one of
+    :data:`TOOL_BOXES` when its ``info`` says so, and :data:`KIND_UNKNOWN`
+    otherwise.
     """
     unit = _as_int(unit)
     if unit is None or unit in CHAINED_UNIT_IDS or unit in AMS_HT_UNIT_IDS:
         return None
-    return KIND_AMS_3P if _info_type(info) == _AMS_3P_INFO_TYPE else KIND_UNKNOWN
+    said = _info_type(info)
+    return next((box.kind for box in TOOL_BOXES.values() if box.info_type == said), KIND_UNKNOWN)
+
+
+def tool_kind(code: Any) -> str | None:
+    """What a tool is made for, from the type code the printer reports for it
+    (``HS01`` is :data:`TOOL_STANDARD`), in the word a sliced file uses;
+    ``None`` for a tool that is no hotend or a code not known."""
+    said = str(code or "").strip().upper()
+    return _TOOL_KINDS.get(said[1]) if len(said) >= 4 and said[0] == "H" else None
 
 
 def slot_tray_id(unit: int, slot: int, kind: str | None = None) -> int | None:
@@ -97,26 +174,35 @@ def slot_tray_id(unit: int, slot: int, kind: str | None = None) -> int | None:
     unit, slot = int(unit), int(slot)
     if kind is None:
         return tray_id(unit, slot)
-    if kind == KIND_AMS_3P and slot >= 0:
-        return unit * TRAYS_PER_UNIT + slot
-    return None
+    box = TOOL_BOXES.get(kind)
+    return box.first_tray + slot if box is not None and 0 <= slot < box.slots else None
 
 
 def slot_name(unit: int, slot: int, kind: str | None = None) -> str:
-    """The name a person reads for a slot: ``B2``, ``HT-A``, ``1`` on an AMS 3P."""
+    """The name a person reads for a slot: ``B2``, ``HT-A``, ``1`` on one of :data:`TOOL_BOXES`."""
     unit, slot = int(unit), int(slot)
     if kind is None:
         return tray_name(unit, slot)
-    if kind == KIND_AMS_3P:
-        return str(slot + 1)
-    return f"{slot + 1} of unit {unit}"
+    return str(slot + 1) if kind in TOOL_BOXES else f"{slot + 1} of unit {unit}"
+
+
+def slot_numbers(slots: Iterable[int]) -> str:
+    """Slots counted from 0 as a person numbers them: ``1 to 5``, ``1 to 7 and 9``."""
+    runs: list[list[int]] = []
+    for number in sorted(slot + 1 for slot in slots):
+        if runs and number == runs[-1][-1] + 1:
+            runs[-1].append(number)
+        else:
+            runs.append([number])
+    said = [str(run[0]) if len(run) == 1 else f"{run[0]} to {run[-1]}" for run in runs]
+    return " and ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1 else said)
 
 
 def unit_label(unit: int, kind: str | None = None) -> str:
     """The name of a unit: ``A``, ``HT-A``, ``AMS 3P``; empty for a unit of unknown kind."""
     if kind is None:
         return unit_name(unit)
-    return "AMS 3P" if kind == KIND_AMS_3P else ""
+    return TOOL_BOXES[kind].label if kind in TOOL_BOXES else ""
 
 
 @dataclass(frozen=True)
@@ -171,11 +257,12 @@ def _as_int(value: Any) -> int | None:
     return value if isinstance(value, int) else None
 
 
-def read_tray_id(value: Any, *, reading: Any = None) -> TrayRef | None:
+def read_tray_id(value: Any, *, reading: Any = None, kinds: dict[int, str] | None = None) -> TrayRef | None:
     """Resolve a ``tray_now`` / ``target`` / ``ams_mapping`` value; ``None`` when it is not one.
 
-    Given the printer's ``get_ams_status`` *reading*, a slot the reading lists
-    under that id is the answer, whatever the id rule would make of the number.
+    Given the printer's ``get_ams_status`` *reading*, a slot the reading lists under that id is the answer,
+    whatever the id rule would make of the number.  *kinds* says the same of a raw report: the kind of each
+    unit it lists that the id rule does not name (:func:`unit_kind`).
     """
     value = _as_int(value)
     if value is None:
@@ -186,6 +273,13 @@ def read_tray_id(value: Any, *, reading: Any = None) -> TrayRef | None:
         if found.tray_id == value:
             return found.ref
     if _names_other_units(reading):
+        return None
+    for unit, kind in (kinds or {}).items():
+        box = TOOL_BOXES.get(kind)
+        if box is not None and 0 <= value - box.first_tray < box.slots:
+            slot = value - box.first_tray
+            return TrayRef(value, unit, slot, slot_name(unit, slot, kind))
+    if kinds:
         return None
     if value in AMS_HT_UNIT_IDS:
         return TrayRef(value, value, 0)
@@ -326,6 +420,11 @@ def reading_slots(reading: Any) -> list[ReadingSlot]:
             except ValueError:
                 continue
     return out
+
+
+def tool_box(reading: Any) -> ToolBox | None:
+    """The unit of :data:`TOOL_BOXES` a ``get_ams_status`` reading lists, or ``None``."""
+    return next((TOOL_BOXES[found.kind] for found in reading_slots(reading) if found.kind in TOOL_BOXES), None)
 
 
 def _names_other_units(reading: Any) -> bool:

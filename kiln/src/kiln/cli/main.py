@@ -10818,11 +10818,11 @@ def setup(skip_discovery: bool, discovery_timeout: float) -> None:
                     )
                     tray_now = str(ams_data.get("tray_now", "255"))
                     if tray_now == "255":
-                        from kiln.bambu_trays import describe_tray_id
+                        from kiln.bambu_trays import describe_tray_id, read_tray_id
 
                         selected = ams_data.get("tray_pre") or ams_data.get("tray_tar")
-                        if selected not in (None, "", "255"):
-                            click.echo(f"  Selected AMS: {describe_tray_id(selected)}")
+                        if selected not in (None, "", "255") and read_tray_id(selected, reading=ams_data) is not None:
+                            click.echo(f"  Selected AMS: {describe_tray_id(selected, reading=ams_data)}")
                         else:
                             click.echo("  Active AMS tray not reported yet; start_print auto-routing will use loaded trays.")
                 else:
@@ -14878,7 +14878,14 @@ def ams(ctx: click.Context, json_mode: bool) -> None:
             if not ams_units:
                 click.echo("No AMS units detected.")
             else:
-                from kiln.bambu_trays import KIND_AMS_3P, UNPICKED_COLOR, describe_tray_id, tray_name, unit_name
+                from kiln.bambu_trays import (
+                    TOOL_BOXES,
+                    UNPICKED_COLOR,
+                    describe_tray_id,
+                    read_tray_id,
+                    tray_name,
+                    unit_name,
+                )
                 from kiln.bambu_trays import tray_id as _tray_id
 
                 untracked = False
@@ -14887,7 +14894,7 @@ def ams(ctx: click.Context, json_mode: bool) -> None:
                     try:
                         unit_id = int(raw_unit)
                         # A unit whose slots each feed a tool of their own goes by its own name.
-                        own_name = unit.get("name") if unit.get("kind") == KIND_AMS_3P else None
+                        own_name = unit.get("name") if unit.get("kind") in TOOL_BOXES else None
                         click.echo(f"{own_name}:" if own_name else f"AMS {unit_name(unit_id)}:")
                     except (TypeError, ValueError):
                         unit_id = None
@@ -14900,14 +14907,14 @@ def ams(ctx: click.Context, json_mode: bool) -> None:
                         try:
                             kind = unit.get("kind")
                             slot = (
-                                f"{tray['name']} (tray {tray['tray_id']})" if kind == KIND_AMS_3P and tray.get("tray_id")
+                                f"{tray['name']} (tray {tray['tray_id']})" if kind in TOOL_BOXES and tray.get("tray_id")
                                 else f"{tray_name(unit_id, int(raw_slot))} (tray {_tray_id(unit_id, int(raw_slot))})"
                             )
                         except (TypeError, ValueError):
                             slot = str(raw_slot)
                         raw_color = tray.get("tray_color", tray.get("color", ""))
                         color = f"#{raw_color[:6]}" if isinstance(raw_color, str) and len(raw_color) >= 6 else (raw_color or "unknown")
-                        if unit.get("kind") == KIND_AMS_3P and str(raw_color)[:6].upper() == UNPICKED_COLOR:
+                        if unit.get("kind") in TOOL_BOXES and str(raw_color)[:6].upper() == UNPICKED_COLOR:
                             color = "no color picked on the printer yet"
                         material = tray.get("tray_type", tray.get("type", "unknown")) or "unknown"
                         # `remaining_known` (set by the adapter) is False when
@@ -14934,13 +14941,13 @@ def ams(ctx: click.Context, json_mode: bool) -> None:
             feeding = result.get("feeding") if "feeding" in result else None
             tray_now = result.get("tray_now")
             if isinstance(feeding, dict):
-                click.echo(f"Active: {describe_tray_id(feeding.get('tray_id'))}")
+                click.echo(f"Active: {describe_tray_id(feeding.get('tray_id'), reading=result)}")
             elif "feeding" not in result and tray_now and tray_now != "255":
-                click.echo(f"Active: {describe_tray_id(tray_now)}")
+                click.echo(f"Active: {describe_tray_id(tray_now, reading=result)}")
             elif ams_units:
                 selected = result.get("tray_pre") or result.get("tray_tar")
-                if selected not in (None, "", "255"):
-                    click.echo(f"Selected: {describe_tray_id(selected)}")
+                if selected not in (None, "", "255") and read_tray_id(selected, reading=result) is not None:
+                    click.echo(f"Selected: {describe_tray_id(selected, reading=result)}")
                 else:
                     click.echo("Active tray not reported; AMS trays are loaded.")
     except click.ClickException:

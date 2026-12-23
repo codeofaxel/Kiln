@@ -78,8 +78,9 @@ def gcode(
     return "\n".join([*lines, "M104 S0", "M140 S0", ""])
 
 
-def plate(path: Path, colors: list[str], **shape: Any) -> Path:
-    """A sliced plate archive the upload door accepts."""
+def plate(path: Path, colors: list[str], *, tools: list[str] | None = None, **shape: Any) -> Path:
+    """A sliced plate archive the upload door accepts; *tools* is the kind of
+    tool its record names for each filament, none unless given."""
     from PIL import Image
 
     def png(w: int, h: int) -> bytes:
@@ -97,6 +98,15 @@ def plate(path: Path, colors: list[str], **shape: Any) -> Path:
         for slot, (w, h) in bambu_3mf._BAMBU_THUMBNAIL_SPECS.items():
             zf.writestr(slot, png(w, h))
         zf.writestr("Metadata/plate_no_light_1.png", png(512, 512))
+        if tools:
+            rows = "".join(
+                f'<filament id="{i + 1}" type="PLA" color="#{color}" used_g="2.00" volume_type="{tool}"/>'
+                for i, (color, tool) in enumerate(zip(colors, tools, strict=True))
+            )
+            zf.writestr("Metadata/slice_info.config", (
+                f'<?xml version="1.0" encoding="UTF-8"?><config><plate><metadata key="index" value="1"/>'
+                f'<metadata key="weight" value="{2.0 * len(colors):.2f}"/>{rows}</plate></config>'
+            ))
     assert bambu_3mf.bambu_archive_problems(path) == []
     return path
 
@@ -105,3 +115,49 @@ def starts(adapter: Any) -> list[dict[str, Any]]:
     """Every start the printer was sent."""
     sent = [json.loads(c.args[1]).get("print", {}) for c in adapter._mqtt_client.publish.call_args_list]
     return [copy.deepcopy(p) for p in sent if p.get("command") in ("project_file", "gcode_file")]
+
+
+#: Each slot's color in a printer's own report of nine slots, eight of them loaded.
+NINE_SLOT_COLORS = ("CA2525", "FFFFFF", "8C8C8C", "000000", "1976F9", "5C0242", "CA9625", None, "60F52A")
+
+
+def nine_slot_report(**slots: Any) -> dict[str, Any]:
+    """The report of a printer with an AMS 3H, as one gives it: a slot with
+    nothing in it names no plastic and no color, and slot 8 feeds the tool for
+    2.85 mm filament.  Changes go by number as in :func:`report`;
+    ``s4=None`` empties a slot and its tool."""
+    trays = [
+        {"id": str(i), "state": 160, "print_status": 0} if color is None else
+        {"id": str(i), "state": 27, "print_status": 1, "tray_type": "PLA", "tray_info_idx": "GFL99",
+         "tray_color": color + "FF", "tray_diameter": "1.75", "remain": -1, "remain_g": -1, "tray_weight": "1000"}
+        for i, color in enumerate(NINE_SLOT_COLORS)
+    ]
+    tools = [
+        {"id": 16 + i, "addr_id": i, "diameter": 0.4, "type": "HT01" if i == 7 else "HS01", "stat": 160 if color else 1,
+         "color_m": f"{color}FF" if color else "00000000", "fila_id": "GFL99" if color else "",
+         "snow": 32 << 8 | i if color else 63488}
+        for i, color in enumerate(NINE_SLOT_COLORS)
+    ]
+    filled = 0x17F << 28
+    for key, change in slots.items():
+        slot = int(key[1:]) - 1
+        if key[0] == "s" and change is None:
+            trays[slot] = {"id": str(slot), "state": 160, "print_status": 0}
+            tools[slot].update(color_m="00000000", fila_id="", snow=65023, stat=1)
+            filled &= ~(1 << 28 + slot)
+        elif key[0] == "s":
+            trays[slot].update(change)
+            filled |= 1 << 28 + slot
+        else:
+            tools[slot].update(change)
+    return {
+        "ams": {
+            "ams": [{"id": "32", "info": "240002006", "tray": trays}], "ams_exist_bits": "2000",
+            "tray_exist_bits": f"{filled:x}", "tray_now": "255", "tray_pre": "255", "tray_tar": "255",
+        },
+        "device": {"nozzle": {"info": tools}},
+        "gcode_state": "IDLE",
+        "nozzle_diameter": "0.4",
+        "print_error": 0,
+        "sdcard": False,
+    }

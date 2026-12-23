@@ -106,7 +106,8 @@ class PrintStartVerdict:
     watch: dict[str, Any] | None = None
     #: The stable code of a ``failed`` start: the adapter's own when it named
     #: one, else :data:`CODE_NOT_SENT` or :data:`CODE_PRINTER_DID_NOT_START`.
-    #: Empty for a start that was not refused.
+    #: On a start that was not refused, the adapter's own when it named one:
+    #: the job went out and its message opens with something to decide now.
     code: str = ""
     #: One line on the spool a print in one filament is sent from, and whether
     #: it is the file's color; ``None`` where Kiln named no slot.
@@ -149,6 +150,8 @@ class PrintStartVerdict:
         }
         if self.error is not None:
             out["error"] = self.error
+        elif self.code:
+            out["code"] = self.code
         # A field beside the message, never a paragraph inside it: an agent
         # can show the list as a list, and a printer these lines do not
         # describe carries no field at all rather than an empty one.
@@ -400,6 +403,7 @@ def resolve_print_start(
             # attached to a refusal below: no start, nothing to watch.
             what_you_will_see=_what_you_will_see(adapter) if vendor_start_block else None,
             watch=_watch_plan(adapter, file_name, print_file),
+            code=adapter_code,
             spool=spool if isinstance(spool := getattr(result, "spool_said", None), str) else None,
         )
 

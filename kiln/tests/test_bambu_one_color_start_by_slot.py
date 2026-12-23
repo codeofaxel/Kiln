@@ -133,6 +133,7 @@ def _adapter(report: dict[str, Any], *, serial: str = SERIAL, model: str | None 
     adapter._mqtt_client = mock.MagicMock()
     adapter._mqtt_client.publish.return_value = mock.MagicMock(rc=mqtt.MQTT_ERR_SUCCESS)
     adapter._confirm_window_s = 0.0
+    adapter._SLOTS_TAKEN_WAIT_S = 0.0
     adapter._fw_modules_requested = True
     adapter._last_status = copy.deepcopy(report)
     adapter._last_state_time = float("inf")
@@ -225,7 +226,7 @@ class TestWhatTheUnitHolds:
 
     def test_a_unit_of_a_kind_kiln_does_not_know_is_listed_and_named_as_that(self) -> None:
         report = copy.deepcopy(_LOADED)
-        report["ams"]["ams"][0]["info"] = "140001006"
+        report["ams"]["ams"][0]["info"] = "140001008"
         reading = _rack(report).get_ams_status()
         [unit] = reading["units"]
         assert unit["kind"] == "unknown" and "name" not in unit
@@ -307,7 +308,7 @@ class TestRefusalsSayWhy:
 
     def test_filament_in_a_unit_of_unknown_kind_is_not_started_on_a_guess(self, port, plate: Path) -> None:
         report = copy.deepcopy(_LOADED)
-        report["ams"]["ams"][0]["info"] = "140001006"
+        report["ams"]["ams"][0]["info"] = "140001008"
         adapter = _rack(report)
         assert adapter.upload_file(str(plate)).success
         result = adapter.start_print(NAME, local_file_path=str(plate))
@@ -459,7 +460,7 @@ class TestOnlyTheProvenSlotIsNamed:
         assert _starts(adapter) == []
 
     def test_the_proven_slots_are_held_in_one_place(self) -> None:
-        assert frozenset(range(5)) == bambu_trays.PROVEN_AMS_3P_SLOTS
+        assert bambu_trays.TOOL_BOXES[bambu_trays.KIND_AMS_3P].prints_from == frozenset(range(5))
 
 
 class TestRefusalsSayWhatWorks:
@@ -475,7 +476,7 @@ class TestRefusalsSayWhatWorks:
 
     def _unknown_kind(self) -> BambuAdapter:
         report = copy.deepcopy(_LOADED)
-        report["ams"]["ams"][0]["info"] = "140001006"
+        report["ams"]["ams"][0]["info"] = "140001008"
         return _rack(report)
 
     def test_on_a_unit_of_unknown_kind_no_door_is_offered_that_is_shut(self, port, plate: Path, tmp_path: Path) -> None:
@@ -498,7 +499,7 @@ class TestRefusalsSayWhatWorks:
 def test_a_units_info_word_reads_the_same_as_a_number_or_as_text() -> None:
     assert bambu_trays.unit_kind(33, "140001007") == bambu_trays.KIND_AMS_3P
     assert bambu_trays.unit_kind(33, 140001007) == bambu_trays.KIND_AMS_3P
-    assert bambu_trays.unit_kind(33, 140001006) == bambu_trays.KIND_UNKNOWN
+    assert bambu_trays.unit_kind(33, 140001008) == bambu_trays.KIND_UNKNOWN
 
 
 # ---------------------------------------------------------------------------

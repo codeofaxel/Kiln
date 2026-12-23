@@ -10,12 +10,11 @@ from kiln import plain_words as _plain_words
 from kiln.ams_routing import UNREAD_MATERIAL, Tray, loaded_trays, normalize_hex
 from kiln.bambu_trays import (
     EXTERNAL_SPOOL_TRAY,
-    KIND_AMS_3P,
     NO_TRAY,
+    TOOL_BOXES,
     TRAYS_PER_UNIT,
     read_tray_id,
     reading_slots,
-    unit_label,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,8 +60,8 @@ CHANGER_LABELS: dict[str, str] = {
 }
 
 
-#: The name of a unit whose slots each feed a tool of their own.
-_AMS_3P = unit_label(0, KIND_AMS_3P)
+#: The names of the units whose slots each feed a tool of their own.
+_TOOL_BOX_NAMES = frozenset(box.label for box in TOOL_BOXES.values())
 
 
 def changer_label(changer: str | None) -> str:
@@ -94,7 +93,7 @@ class MultiMaterialStatus:
 
     @property
     def label(self) -> str:
-        return f"Bambu {_AMS_3P}" if self.unit_name == _AMS_3P else changer_label(self.kind)
+        return f"Bambu {self.unit_name}" if self.unit_name in _TOOL_BOX_NAMES else changer_label(self.kind)
 
     def describe(self) -> str:
         """One sentence a door can put in front of a user."""
@@ -113,7 +112,7 @@ class MultiMaterialStatus:
                 f"Kiln sees a {heads}tool changer ({loaded}{in_use}). The tool numbers in a "
                 "file pick the heads; Kiln does not change heads itself."
             )
-        where = f" '{self.unit_name}'" if self.unit_name and self.unit_name != _AMS_3P else ""
+        where = f" '{self.unit_name}'" if self.unit_name and self.unit_name not in _TOOL_BOX_NAMES else ""
         count = f"{self.num_slots}-slot " if self.num_slots else ""
         loaded = (
             f"{len(self.slots)} loaded"
@@ -329,10 +328,11 @@ def from_bambu_ams(ams_info: dict[str, Any] | None, *, printer_model: str | None
             "the MQTT cache may still be repopulating."
         )
     feeding, external_spool = _bambu_feeding(info)
-    named = {found.kind for found in reading_slots(info)}
+    kinds = {found.kind for found in reading_slots(info)}
+    box = TOOL_BOXES.get(next(iter(kinds)) or "") if len(kinds) == 1 else None
     return MultiMaterialStatus(
         kind=kind,
-        unit_name=_AMS_3P if named == {KIND_AMS_3P} else None,
+        unit_name=box.label if box is not None else None,
         driven_by_kiln=True,
         source="bambu:get_ams_status",
         slots=slots,

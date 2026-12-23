@@ -677,10 +677,16 @@ def describe_fault_remedy(fix: str | None = None, *, doing: Any = None, reading:
 
 
 def describe_notices(notices: Any) -> str:
-    """The printer's notices on one line, each with its code and what Kiln
-    reads in it, or ``""`` when it has none."""
+    """The printer's notices on one line, each with its code, where it has
+    one, and what Kiln reads in it, or ``""`` when it has none."""
     entries = [n for n in notices if isinstance(n, dict)] if isinstance(notices, list) else []
-    return "; ".join(describe_screen_faults([{**n, "screen_text": n.get("text")} for n in entries]))
+    lines: list[str] = []
+    for n in entries:
+        if not n.get("code") and isinstance(n.get("text"), str):
+            lines.append(n["text"])
+        else:
+            lines.extend(describe_screen_faults([{**n, "screen_text": n.get("text")}]))
+    return "; ".join(lines)
 
 
 def describe_screen_faults(faults: Any) -> list[str]:

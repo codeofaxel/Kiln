@@ -1,16 +1,87 @@
-"""The codes of a Bambu printer whose filament slots each feed a tool of their own.
+"""What a Bambu printer whose filament slots each feed a tool of their own says of its slots and tools.
 
-A slot that ran out is a pause: the print waits for filament and goes on.  A
-tool the printer could not pick up, put back or push plastic through is a
-fault, said with the tool it is about and what to do at the printer.
+A slot that ran out is a pause: the print waits for filament and goes on.  A tool the printer could not
+pick up, put back or push plastic through is a fault, said with the tool and what to do at the printer.
+The slots the printer took are held against the ones its start named (:class:`SlotsAsked`).
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
-__all__ = ["load_ask_of", "load_ask_said", "runout_of", "tool_fault", "tool_fault_reading"]
+from kiln.bambu_trays import NO_TRAY, read_extruder_slot, slot_name
+from kiln.plain_words import listed
+
+__all__ = [
+    "SLOTS_DIFFER_CODE", "SLOTS_LEFT", "SlotsAsked", "load_ask_of", "load_ask_said", "runout_of", "tool_fault",
+    "tool_fault_reading",
+]
+
+#: A print whose printer took other slots than its start named.
+SLOTS_DIFFER_CODE = "COLOR_SLOTS_DIFFER"
+#: What Kiln did about that, and what the person can.
+SLOTS_LEFT = (
+    "Kiln left the print running. Tell Kiln to cancel it, or let it go on if those spools are right for it."
+)
+
+
+@dataclass
+class SlotsAsked:
+    """The slots one start named, held against the ones the printer says it took.
+
+    The printer's report carries its own list for the job it runs, one entry
+    per filament of the file.  It is held against the start only until the
+    first layer: from then on the printer may move a filament itself.
+    """
+
+    #: The file the start named, without its folder.
+    file_name: str
+    #: When the start was sent, on the monotonic clock.
+    sent_at: float
+    #: The ``ams_mapping2`` the start carried.
+    pairs: list[dict[str, int]]
+    #: What each filament is to a person, by its place in the file: ``white PLA``.
+    names: dict[int, str]
+    #: ``None`` until the printer's list has been read, then whether it names the slots asked for.
+    agrees: bool | None = None
+    #: The sentence for a list that names others.
+    said: str = ""
+    #: The printer has reported this job as its own.
+    ran: bool = False
+    #: The print has laid its first layer.
+    past_start: bool = False
+
+    def read(self, mapping: Any, kinds: dict[int, str]) -> bool:
+        """Hold *mapping*, the printer's list, against the start; ``True`` when it names another slot and nobody
+        was told yet.  A list that says nothing of a filament this print uses decides nothing.  *kinds* is the
+        kind of each unit the same report lists (:func:`kiln.bambu_trays.unit_kind`)."""
+        if self.past_start or not isinstance(mapping, list):
+            return False
+        others: list[str] = []
+        for i, pair in enumerate(self.pairs):
+            unit, slot = pair["ams_id"], pair["slot_id"]
+            if unit == NO_TRAY:
+                continue
+            took = mapping[i] if i < len(mapping) else None
+            if not isinstance(took, int) or isinstance(took, bool) or took & 0xFF == 0xFF:
+                return False
+            if took != unit << 8 | slot:
+                ref = read_extruder_slot(took, kinds=kinds)
+                where = f"slot {ref.name}" if ref is not None and ref.slot is not None else "another feed"
+                others.append(
+                    f"{where} in place of slot {slot_name(unit, slot, kinds.get(unit))} for the "
+                    f"{self.names.get(i) or f'filament {i + 1}'}"
+                )
+        told = self.said
+        self.agrees = not others
+        self.said = (
+            f"The printer took {'another filament slot' if len(others) == 1 else 'other filament slots'} than Kiln "
+            f"asked for: {listed(others, last='and', quoted=False)}."
+        ) if others else ""
+        return bool(self.said) and self.said != told
+
 
 #: The screen code of such a unit: the slot, counted from 0, then what happened.
 _SCREEN = re.compile(r"2A0([0-8])([0-9A-F]{4})")
