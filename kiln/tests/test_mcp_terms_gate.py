@@ -149,7 +149,7 @@ def _lapsed_sign_in(monkeypatch, tmp_path, **extra):
     """A token file holding the server's refusal: an account, no way to renew it."""
     import json
 
-    (tmp_path / ".kiln").mkdir()
+    (tmp_path / ".kiln").mkdir(exist_ok=True)
     (tmp_path / ".kiln" / "auth_tokens.json").write_text(json.dumps({
         "email": "maker@example.com",
         "tier": "pro",

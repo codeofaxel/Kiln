@@ -159,7 +159,7 @@ def _write_token_file(tmp_path, monkeypatch, **fields):
     data = {"access_token": "x" * 40, "refresh_token": "r", "email": "adam@kiln3d.com",
             "tier": "enterprise", "has_entitlement": True}
     data.update(fields)
-    (tmp_path / ".kiln").mkdir()
+    (tmp_path / ".kiln").mkdir(exist_ok=True)
     (tmp_path / ".kiln" / "auth_tokens.json").write_text(json.dumps(data), encoding="utf-8")
 
 

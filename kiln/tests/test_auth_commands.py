@@ -571,7 +571,7 @@ def test_a_completed_signin_clears_the_lapsed_verdict(auth_home, monkeypatch):
     from kiln.cli.auth_commands import register_auth_cli
     from kiln.terms import lapsed_account_signin
 
-    (auth_home / ".kiln").mkdir()
+    (auth_home / ".kiln").mkdir(exist_ok=True)
     (auth_home / ".kiln" / "auth_tokens.json").write_text(json.dumps({
         "email": "maker@example.com",
         "access_token": "expired.jwt.token",

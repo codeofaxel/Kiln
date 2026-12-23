@@ -75,7 +75,7 @@ def bare_process(tmp_path, monkeypatch):
     from kiln import server as ksrv
 
     home = tmp_path / "home"
-    (home / ".kiln").mkdir(parents=True)
+    (home / ".kiln").mkdir(parents=True, exist_ok=True)
     (home / ".kiln" / "config.yaml").write_text(CONFIG_YAML, encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
     for var in ("KILN_PRINTER_HOST", "KILN_PRINTER_TYPE", "KILN_PRINTER_SERIAL",

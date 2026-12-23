@@ -250,7 +250,7 @@ def test_signed_in_is_read_from_a_real_sign_in_file(monkeypatch, tmp_path):
     monkeypatch.undo()
     monkeypatch.setenv("KILN_AUTH_HOME", str(tmp_path))
     assert api_device._signed_in_here() is False
-    (tmp_path / ".kiln").mkdir()
+    (tmp_path / ".kiln").mkdir(exist_ok=True)
     (tmp_path / ".kiln" / "auth_tokens.json").write_text(json.dumps({"access_token": "a.b.c", "refresh_token": "r"}))
     assert api_device._signed_in_here() is True
 

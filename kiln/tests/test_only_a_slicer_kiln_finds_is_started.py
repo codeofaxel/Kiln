@@ -57,7 +57,7 @@ def slicers(monkeypatch, tmp_path) -> dict[str, str]:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("KILN_SLICER_PATH", raising=False)
     monkeypatch.setattr(config, "get_config_path", lambda: tmp_path / "home" / ".kiln" / "config.yaml")
-    config.get_config_path().parent.mkdir(parents=True)
+    config.get_config_path().parent.mkdir(parents=True, exist_ok=True)
     config.get_config_path().write_text(SETTINGS)
     monkeypatch.setattr(sl.shutil, "which", lambda _name, **_kw: None)
     monkeypatch.setattr(sl, "_on", lambda _platform: False)

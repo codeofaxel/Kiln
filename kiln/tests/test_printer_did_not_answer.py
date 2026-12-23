@@ -140,7 +140,7 @@ _Printer.__abstractmethods__ = frozenset()
 def printer(monkeypatch, tmp_path):
     """One printer, set up as the active one under :data:`_NAME`."""
     home = tmp_path / "home"
-    (home / ".kiln").mkdir(parents=True)
+    (home / ".kiln").mkdir(parents=True, exist_ok=True)
     (home / ".kiln" / "config.yaml").write_text(
         f"active_printer: {_NAME}\nprinters:\n  {_NAME}:\n    type: octoprint\n    host: http://192.0.2.5\n"
     )

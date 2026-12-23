@@ -2293,7 +2293,7 @@ class TestWhoseAlwaysAllowItIs:
         # A plain install: the names gates import are the account's plan.
         monkeypatch.setitem(sys.modules, "kiln.licensing", account_plan)
         monkeypatch.setenv("KILN_AUTH_HOME", str(tmp_path / "auth"))
-        (tmp_path / "auth" / ".kiln").mkdir(parents=True)
+        (tmp_path / "auth" / ".kiln").mkdir(parents=True, exist_ok=True)
 
         def write(**tokens):
             # A real sign-in stamps when the account last said its plan.

@@ -44,7 +44,7 @@ def _lapsed_sign_in(monkeypatch, tmp_path, **extra):
     import json
 
     home = tmp_path / "lapsed_home"
-    (home / ".kiln").mkdir(parents=True)
+    (home / ".kiln").mkdir(parents=True, exist_ok=True)
     (home / ".kiln" / "auth_tokens.json").write_text(json.dumps({
         "email": "maker@example.com",
         "tier": "pro",
@@ -152,7 +152,7 @@ def test_a_session_that_can_still_renew_is_not_the_lapsed_path(monkeypatch, tmp_
 
     monkeypatch.delenv("KILN_ACCEPT_TERMS", raising=False)
     home = tmp_path / "renewable_home"
-    (home / ".kiln").mkdir(parents=True)
+    (home / ".kiln").mkdir(parents=True, exist_ok=True)
     (home / ".kiln" / "auth_tokens.json").write_text(json.dumps({
         "email": "maker@example.com",
         "access_token": "some.jwt.token",

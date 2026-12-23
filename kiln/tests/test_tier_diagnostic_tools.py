@@ -126,7 +126,7 @@ def test_plain_install_reports_the_signed_in_accounts_plan(monkeypatch, tmp_path
     def b64(obj) -> str:
         return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
 
-    (tmp_path / ".kiln").mkdir()
+    (tmp_path / ".kiln").mkdir(exist_ok=True)
     (tmp_path / ".kiln" / "auth_tokens.json").write_text(json.dumps({
         "access_token": f"{b64({'alg': 'none'})}.{b64({'exp': int(time.time()) + 86400})}.s",
         "refresh_token": "r",

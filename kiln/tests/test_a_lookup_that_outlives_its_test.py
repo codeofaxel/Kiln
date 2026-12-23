@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 import urllib.request
 
 import pytest
@@ -23,3 +25,13 @@ def test_with_its_tests_stub_undone_it_still_asks_nobody(monkeypatch):
         assert bambu_hms_text._fetch_table("331") is None
         assert version_check._fetch_latest_from_pypi() is None
     assert asked == []
+
+
+def test_a_short_job_is_finished_before_the_next_test_starts():
+    from .conftest import _finish_short_jobs
+
+    done: list[str] = []
+    job = threading.Thread(target=lambda: (time.sleep(0.2), done.append("done")), name="kiln-update-check", daemon=True)
+    job.start()
+    _finish_short_jobs()
+    assert done == ["done"] and not job.is_alive()

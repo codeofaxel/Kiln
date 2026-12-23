@@ -18,6 +18,8 @@ import os
 import site
 import sys
 import tempfile
+import threading
+from time import monotonic as _real_monotonic  # a test may put its own clock in ``time``
 
 # ---------------------------------------------------------------------------
 # Pin the user site before HOME moves.  MUST stay above the HOME move.
@@ -837,9 +839,30 @@ def pytest_runtest_setup(item):
             _SERVER_SETTINGS[name] = getattr(srv, name)
 
 
+#: Threads of Kiln's that do one short job and end.
+_SHORT_JOBS = (
+    "kiln-bambu-hms-text", "kiln-engagement-peer-check", "kiln-fault-notice", "kiln-flow-report",
+    "kiln-made-from", "kiln-outcome-reconcile", "kiln-print-lineage", "kiln-print-links",
+    "kiln-required-check", "kiln-sliced-routines", "kiln-update-check",
+)
+
+
+def _finish_short_jobs(at_most: float = 2.0) -> None:
+    """Wait for the short jobs this test started, *at_most* seconds in all.
+
+    One still running when the next test starts does its work there: it makes
+    its folder in that test's home, or files what it read in that test's
+    records.
+    """
+    until = _real_monotonic() + at_most
+    for thread in threading.enumerate():
+        if thread.name.startswith(_SHORT_JOBS):
+            thread.join(timeout=max(0.0, until - _real_monotonic()))
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_teardown(item, nextitem):
-    """No test may inherit the printer an earlier test saved.
+    """No test may inherit the printer an earlier test saved, or its workers.
 
     ``kiln.server._reload_env_config`` writes what it reads into the module,
     where nothing puts it back: a test that saves a printer and reloads leaves
@@ -847,6 +870,7 @@ def pytest_runtest_teardown(item, nextitem):
     answered by it instead of by its own.  Put back after every fixture of the
     test is undone, so a patched setting is restored first.
     """
+    _finish_short_jobs()
     yield
     srv = sys.modules.get("kiln.server")
     if srv is not None:

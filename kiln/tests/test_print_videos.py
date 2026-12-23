@@ -137,7 +137,7 @@ def _layers(*layers, total=9):
 def home(tmp_path, monkeypatch):
     """A home of its own, Kiln's records inside it, the hooks switched on."""
     home = tmp_path / "home"
-    (home / ".kiln").mkdir(parents=True)
+    (home / ".kiln").mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("KILN_HOME", str(home / ".kiln"))

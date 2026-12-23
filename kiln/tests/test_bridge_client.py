@@ -697,7 +697,7 @@ class TestALapsedSignInStillNamesItsAccount:
         monkeypatch.setenv("KILN_AUTH_HOME", str(tmp_path))
         monkeypatch.setenv("HOME", str(tmp_path))  # no config.yaml license either
         if tokens is not None:
-            (tmp_path / ".kiln").mkdir()
+            (tmp_path / ".kiln").mkdir(exist_ok=True)
             (tmp_path / ".kiln" / "auth_tokens.json").write_text(json.dumps(tokens))
         client = bc.BridgeClient.__new__(bc.BridgeClient)
         client._pinned_license = None

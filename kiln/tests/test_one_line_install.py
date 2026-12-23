@@ -1288,7 +1288,7 @@ def test_script_offers_the_switch_last_from_the_terminal(tmp_path: Path) -> None
     env = _stubs(tmp_path)
     h = Path(env["HOME"])
     settings, _ = _cursor_online(h)
-    (h / ".kiln").mkdir()
+    (h / ".kiln").mkdir(exist_ok=True)
     (h / ".kiln" / "auth_tokens.json").write_text('{"access_token": "t"}', encoding="utf-8")
     script = tmp_path / "install.sh"
     shutil.copy(INSTALL_SH, script)

@@ -314,7 +314,7 @@ class TestASandboxedProcess:
 
     def test_a_child_of_a_moved_run_sends_nothing(self, tmp_path: Path) -> None:
         moved = tmp_path / "tmp" / "kiln-sandbox-home-parent"
-        (moved / ".kiln").mkdir(parents=True)
+        (moved / ".kiln").mkdir(parents=True, exist_ok=True)
         said = _beat_in_a_child(tmp_path, HOME=str(moved), **{guard.MOVED_ENV: str(moved)})
         assert said["home"] == str(moved)
         assert said["wire"] == []

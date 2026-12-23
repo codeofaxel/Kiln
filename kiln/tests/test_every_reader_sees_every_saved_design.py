@@ -45,7 +45,7 @@ def home(tmp_path, monkeypatch):
     import kiln.history_vault as hv
     import kiln.persistence as persistence
 
-    (tmp_path / ".kiln").mkdir()
+    (tmp_path / ".kiln").mkdir(exist_ok=True)
     monkeypatch.setattr(persistence, "_db", None, raising=False)
     monkeypatch.setattr(hv, "_kiln_home", lambda: tmp_path / ".kiln")
     monkeypatch.setattr(dv, "_DEFAULT_DB_PATH", str(tmp_path / ".kiln" / "design_versions.db"))

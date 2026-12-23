@@ -286,7 +286,7 @@ class TestAccountScopedAcceptance:
         """A token file holding a session the install would renew: an identity."""
         import json
 
-        (tmp_path / ".kiln").mkdir()
+        (tmp_path / ".kiln").mkdir(exist_ok=True)
         (tmp_path / ".kiln" / "auth_tokens.json").write_text(json.dumps({
             "email": "maker@example.com",
             "access_token": "some.jwt.token",
@@ -427,7 +427,7 @@ class TestAccountScopedAcceptance:
 
         from kiln.terms import lapsed_account_signin
 
-        (tmp_path / ".kiln").mkdir()
+        (tmp_path / ".kiln").mkdir(exist_ok=True)
         (tmp_path / ".kiln" / "auth_tokens.json").write_text(json.dumps({
             "email": "maker@example.com",
             "access_token": "expired.jwt.token",
@@ -447,7 +447,7 @@ class TestAccountScopedAcceptance:
 
         from kiln.terms import lapsed_account_signin
 
-        (tmp_path / ".kiln").mkdir()
+        (tmp_path / ".kiln").mkdir(exist_ok=True)
         (tmp_path / ".kiln" / "auth_tokens.json").write_text(json.dumps({
             "email": "maker@example.com",
             "access_token": "some.jwt.token",
