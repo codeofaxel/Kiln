@@ -1,6 +1,16 @@
 <!-- mcp-name: io.github.codeofaxel/kiln -->
 <p align="center">
-  <img src="docs/assets/kiln-banner-1280x640.svg" alt="Kiln" width="640">
+  <img src="docs/assets/kiln-in-directories.svg" alt="Kiln is in ChatGPT's plugin directory and Claude's connector directory. The open-source MCP server for 3D printing." width="100%">
+</p>
+
+<p align="center">
+  <a href="https://chatgpt.com/plugins/plugin_asdk_app_6aea99f97ff081918c2b8350f4c0e2cf"><img src="docs/assets/add-to-chatgpt.svg" alt="Add Kiln to ChatGPT" height="62"></a>
+  <a href="https://claude.ai/directory/connectors/kiln"><img src="docs/assets/add-to-claude.svg" alt="Add Kiln to Claude" height="62"></a>
+</p>
+
+<p align="center">
+  Design, check and price parts right in the chat, with nothing to install.<br>
+  To print on your own printer, also <a href="#quick-start">install Kiln</a> on the computer next to it.
 </p>
 
 <p align="center">
