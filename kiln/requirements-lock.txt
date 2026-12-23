@@ -42,6 +42,7 @@ pluggy==1.7.0
 pycparser==3.12
 pydantic==2.14.4
 pydantic_core==2.50.5
+pyserial==3.5
 pytest-cov==7.1.0
 pytest-mock==3.17.0
 pytest-xdist==3.8.0
@@ -62,5 +63,6 @@ typing-inspection==0.4.5
 typing_extensions==4.16.0
 urllib3==2.8.0
 uvicorn==0.56.0
+websocket-client==1.9.2
 websockets==17.4
 zeroconf==0.154.0
