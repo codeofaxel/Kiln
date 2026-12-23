@@ -829,10 +829,7 @@ def _nozzle_size_verdict(
         "code": NOZZLE_SIZE_MISMATCH,
         "reason": reason,
         "nozzle_size": check.to_dict(),
-        "suggestions": [
-            f"Slice the part again for a {check.printer_mm:g} mm nozzle, if that is the one fitted.",
-            f"Correct the nozzle setting on the printer, if a {check.file_mm:g} mm nozzle is the one fitted.",
-        ],
+        "suggestions": check.ways_on(),
         "override_hint": (
             "If you know the file suits the nozzle that is fitted, the single-use human "
             "override, force_print_oversize, covers this block too: a human calls it for "

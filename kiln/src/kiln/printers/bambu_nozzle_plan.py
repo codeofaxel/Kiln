@@ -10,17 +10,28 @@ from __future__ import annotations
 import logging
 import os
 import re
+from dataclasses import dataclass
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["HOTEND_CODE", "LEFT", "MODELS", "RIGHT", "sides_of_file", "start_hold"]
+__all__ = [
+    "HOTEND_CODE", "LEFT", "MODELS", "RIGHT", "SIDE_NAMES", "Hotend", "fitted_hotends", "sides_of_file",
+    "sizes_of_file", "start_hold",
+]
 
 #: The models that keep a rack of hotends for their right side.
 MODELS = frozenset({"bambu_h2c"})
 #: The sides, as a sliced file numbers them.
 LEFT, RIGHT = 1, 2
 _SIDES = frozenset({LEFT, RIGHT})
+#: What a person is told each side is called.
+SIDE_NAMES = {LEFT: "left", RIGHT: "right"}
+#: How the printer's report numbers its nozzles: the one mounted on the right, the one fixed on the left, and
+#: the first place of the rack.
+_MOUNTED, _FIXED, _FIRST_PLACE = 0, 1, 16
+#: The bits of a nozzle's ``stat`` that say its reading or the nozzle itself is in doubt.
+_STAT_IN_DOUBT = 0b111
 #: A start that has to say which hotend on the rack to use, and doesn't.
 HOTEND_CODE = "RACK_HOTEND_NOT_CHOSEN"
 
@@ -41,7 +52,8 @@ def sides_of_file(path: str, plate: int) -> frozenset[int]:
 
     try:
         sliced = str(path).lower().endswith(".3mf")
-        nozzles, sides = _plate_record(path, plate) if sliced else (frozenset(), [])
+        settings, rows = _plate_record(path, plate) if sliced else ({}, [])
+        nozzles, sides = {int(row.get("extruder_id") or 0) for row in rows}, _numbers(settings.get("filament_maps"))
         head = [line.strip() for line in _gcode_head(path, _HEAD_LINES, plate if sliced else None) or []]
         if not set(sides) & _SIDES:
             sides = next((_numbers(m.group(1)) for line in head if (m := _MAP_LINE.match(line))), [])
@@ -60,8 +72,33 @@ def sides_of_file(path: str, plate: int) -> frozenset[int]:
         return frozenset()
 
 
-def _plate_record(path: str, plate: int) -> tuple[frozenset[int], list[int]]:
-    """``(the sides of the nozzles the plate lists, each filament's side)`` from a sliced 3MF's own record."""
+def sizes_of_file(path: str, plate: int) -> dict[int, set[float]]:
+    """The nozzle sizes plate *plate* of the sliced file at *path* was sliced
+    for, by side (:func:`sides_of_file`).  Empty where it doesn't say a side
+    it prints from or a size, or says two different things about one."""
+    from kiln.file_metadata import printed_gcode_lines
+    from kiln.gcode import slicer_nozzle_diameters
+
+    sides = sides_of_file(path, plate)
+    try:
+        rows = _plate_record(path, plate)[1] if str(path).lower().endswith(".3mf") else []
+        stated = slicer_nozzle_diameters("\n".join(printed_gcode_lines(path, plate) or []))
+        sizes: dict[int, set[float]] = {}
+        for side in sides:
+            listed = {round(float(row["nozzle_diameter"]), 3) for row in rows if row.get("extruder_id") == str(side)}
+            # One entry in the settings is for every side, else there is one for each, left first.
+            slicer = {round(each[side - 1] if len(each) > 1 else each[0], 3) for each in stated}
+            if (listed and slicer and listed != slicer) or (not listed and len(slicer) != 1):
+                return {}
+            sizes[side] = listed or slicer
+        return sizes
+    except Exception:  # noqa: BLE001 -- a file that cannot be read says nothing
+        logger.debug("nozzle sizes of %s not read", path, exc_info=True)
+        return {}
+
+
+def _plate_record(path: str, plate: int) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """``(what the plate says of itself, the nozzles it lists)`` from a sliced 3MF's own record."""
     import xml.etree.ElementTree as ET
 
     from kiln.cost_estimator import _slice_info_plate
@@ -69,18 +106,50 @@ def _plate_record(path: str, plate: int) -> tuple[frozenset[int], list[int]]:
 
     with UntrustedZipFile(path) as zf:
         if "Metadata/slice_info.config" not in zf.namelist():
-            return frozenset(), []
+            return {}, []
         raw = zf.read("Metadata/slice_info.config")
     # A slicer declares no document type; a record that does is not read.
     record = None if b"<!" in raw.replace(b"<!--", b"") else _slice_info_plate(ET.fromstring(raw), plate)
     if record is None:
-        return frozenset(), []
-    listed = next((m.get("value") for m in record.findall("metadata") if m.get("key") == "filament_maps"), "")
-    return frozenset(int(row.get("extruder_id") or 0) for row in record.findall("nozzle")), _numbers(listed or "")
+        return {}, []
+    said = {str(m.get("key")): str(m.get("value") or "") for m in record.findall("metadata")}
+    return said, [dict(row.attrib) for row in record.findall("nozzle")]
 
 
-def _numbers(text: str) -> list[int]:
-    return [int(part) for part in re.findall(r"\d+", text)]
+def _numbers(text: str | None) -> list[int]:
+    return [int(part) for part in re.findall(r"\d+", text or "")]
+
+
+@dataclass(frozen=True)
+class Hotend:
+    """A nozzle the printer reports as fitted, with nothing wrong with it."""
+
+    side: int
+    size_mm: float
+    #: The printer's own code for what it is.
+    code: str
+
+
+def fitted_hotends(status: dict[str, Any]) -> list[Hotend]:
+    """The nozzles a printer's *status* lists: the fixed one on the left, and
+    the one mounted and those on the rack for the right.  One that is out, or
+    that the printer reports a fault, no size or a doubtful reading for, is
+    left out."""
+    device = status.get("device")
+    nozzle = device.get("nozzle") if isinstance(device, dict) else None
+    listed = nozzle.get("info") if isinstance(nozzle, dict) else None
+    found: list[Hotend] = []
+    for entry in listed if isinstance(listed, list) else []:
+        try:
+            number, size = int(entry["id"]), round(float(entry["diameter"]), 3)
+            out = "exist" in nozzle and not int(nozzle["exist"]) >> number & 1
+            doubtful = int(entry.get("stat") or 0) & _STAT_IN_DOUBT
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        side = LEFT if number == _FIXED else RIGHT if number == _MOUNTED or number >= _FIRST_PLACE else None
+        if side is not None and size > 0 and not out and not doubtful:
+            found.append(Hotend(side, size, str(entry.get("type") or "")))
+    return found
 
 
 def start_hold(file_name: str, path: Any, plate: int) -> dict[str, str] | None:

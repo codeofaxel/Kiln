@@ -3862,17 +3862,27 @@ class BambuAdapter(PrinterAdapter):
         )
 
     def read_nozzle_setting(self) -> NozzleSetting | None:
-        """The nozzle this printer was told it has, from its own status report."""
+        """The nozzle this printer was told it has, from its own status report: with a rack of hotends for the
+        right, the one fixed on the left, beside the sizes on each side."""
         state = self.get_state()
-        material = str(state.nozzle_type or "").strip() or None
+        word, size, by_side = state.nozzle_type, state.nozzle_diameter, None
+        if self.keeps_a_hotend_rack():
+            from kiln.printers.bambu_nozzle_plan import LEFT, SIDE_NAMES, fitted_hotends
+
+            with self._state_lock:
+                fitted = fitted_hotends(self._last_status)
+            word, size = next(((h.code, h.size_mm) for h in fitted if h.side == LEFT), (None, None))
+            by_side = {side: tuple(sorted({h.size_mm for h in fitted if h.side == side})) for side in SIDE_NAMES}
+        material = str(word or "").strip() or None
         diameter: float | None = None
         try:
-            diameter = float(state.nozzle_diameter) if state.nozzle_diameter not in (None, "") else None
+            diameter = float(size) if size not in (None, "") else None
         except (TypeError, ValueError):
             diameter = None
         if material is None and diameter is None:
             return None
         return NozzleSetting(
+            by_side=by_side,
             material=material,
             diameter_mm=diameter,
             source="bambu_mqtt_report",
@@ -4969,10 +4979,15 @@ class BambuAdapter(PrinterAdapter):
 
     def rack_side_hold(self, file_name: str, path: Any, plate: int) -> dict[str, str] | None:
         """The refusal for a start that has to say which hotend on this printer's rack to use; ``None`` for any other."""
-        from kiln.printers.bambu_nozzle_plan import MODELS, start_hold
+        from kiln.printers.bambu_nozzle_plan import start_hold
 
-        model = model_of_serial(self._serial) or self._printer_model
-        return start_hold(file_name, path, plate) if model in MODELS else None
+        return start_hold(file_name, path, plate) if self.keeps_a_hotend_rack() else None
+
+    def keeps_a_hotend_rack(self) -> bool:
+        """Whether this model has one nozzle fixed on the left and a rack of hotends for the right."""
+        from kiln.printers.bambu_nozzle_plan import MODELS
+
+        return (model_of_serial(self._serial) or self._printer_model) in MODELS
 
     def _own_tool_box(self) -> _ToolBox | None:
         """The unit whose slots each feed a tool of their own, on a printer Kiln starts prints in several

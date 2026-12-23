@@ -51,6 +51,8 @@ UNGATED_METHODS: dict[str, str] = {
     "homed_axes_field": "a field name, not a reading",
     "purge_station": "where the model purges, from the catalog",
     "firmware_resume_lines": "the lines a firmware resume would send, worked out here; no machine is asked",
+    "keeps_a_hotend_rack": "a fact about the model",
+    "rack_side_hold": "whether this model can be started on a file on this computer; no machine is asked",
     # Kiln's own plumbing: connections, credentials, local settings and files.
     "connect": "Kiln's own connection",
     "disconnect": "Kiln's own connection",

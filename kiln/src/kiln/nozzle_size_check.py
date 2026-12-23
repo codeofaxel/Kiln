@@ -73,6 +73,13 @@ class NozzleSizeCheck:
             f"{self.printer_mm:g} mm; if a {self.file_mm:g} mm one is, correct the nozzle setting on the printer."
         )
 
+    def ways_on(self) -> list[str]:
+        """What a person can do about sizes that differ."""
+        return [
+            f"Slice the part again for a {self.printer_mm:g} mm nozzle, if that is the one fitted.",
+            f"Correct the nozzle setting on the printer, if a {self.file_mm:g} mm nozzle is the one fitted.",
+        ]
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
@@ -81,6 +88,58 @@ class NozzleSizeCheck:
             "held_by": self.held_by,
             "why": self.why,
         }
+
+
+@dataclass(frozen=True)
+class SideNozzleCheck(NozzleSizeCheck):
+    """The comparison on a printer with one nozzle fixed on the left and a
+    rack of them for the right: what the file asks of each side it prints
+    from against what that side has.
+
+    :param side: The side that differs, ``"left"`` or ``"right"``.
+    :param fitted_mm: Every size that side has.
+    :param asked: ``(side, size)`` for each nozzle size the file prints with.
+    """
+
+    side: str | None = None
+    fitted_mm: tuple[float, ...] = ()
+    asked: tuple[tuple[str, float], ...] = ()
+
+    def sentence(self, file_name: str = "") -> str:
+        name = file_name or "This file"
+        if self.status == "match":
+            has = " and ".join(f"{size:g} mm on the {side}" for side, size in self.asked)
+            return f"{name} was sliced for nozzles the printer says it has: {has}."
+        if self.status != "differs":
+            return super().sentence(file_name)
+        wrong = "plastic laid out for one nozzle size comes out the wrong width through another."
+        if self.side == "left":
+            return (
+                f"{name} prints from the left nozzle and was sliced for a {self.file_mm:g} mm one, and this "
+                f"printer's own setting says its left nozzle is {self.printer_mm:g} mm. One of the two is wrong, and "
+                f"Kiln does not start a print while they disagree: {wrong} If the left nozzle is "
+                f"{self.printer_mm:g} mm, slice the part again for {self.printer_mm:g} mm; if it is "
+                f"{self.file_mm:g} mm, correct the nozzle setting on the printer."
+            )
+        return (
+            f"{name} prints from the right side and was sliced for a {self.file_mm:g} mm nozzle, and this printer "
+            f"says it has none of that size there, only {self._has()}. Kiln does not start it: {wrong} Put a "
+            f"{self.file_mm:g} mm nozzle on the rack, or slice the part again for a size the printer has."
+        )
+
+    def ways_on(self) -> list[str]:
+        if self.side == "left":
+            return super().ways_on()
+        return [
+            f"Put a {self.file_mm:g} mm nozzle on the rack.",
+            f"Slice the part again for a nozzle size the right side has: {self._has()}.",
+        ]
+
+    def _has(self) -> str:
+        return " and ".join(f"{size:g} mm" for size in self.fitted_mm)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**super().to_dict(), "side": self.side, "fitted_mm": list(self.fitted_mm)}
 
 
 def _sizes_in(lines: list[str] | None) -> set[float]:
@@ -133,8 +192,9 @@ def check_nozzle_size(adapter: Any, job_path: str, plate_number: int | None = No
     deadline, or the printer's last report is older than its own freshness
     budget.  Never raises.
     """
-    from kiln.printers.base import NozzleSetting
-
+    rack = getattr(adapter, "keeps_a_hotend_rack", None)
+    if callable(rack) and rack() is True:
+        return _check_each_side(adapter, job_path, plate_number)
     try:
         plates = _plate_sizes(job_path, plate_number)
     except Exception:  # noqa: BLE001 -- a file that cannot be read states nothing
@@ -149,28 +209,87 @@ def check_nozzle_size(adapter: Any, job_path: str, plate_number: int | None = No
         )
     file_mm = singles[0]
 
+    setting, why = _own_setting(adapter)
+    if setting is None:
+        return NozzleSizeCheck("unchecked", file_mm=file_mm, why=why)
+    printer_mm = float(setting.diameter_mm)
+    differing = next((size for size in singles if abs(printer_mm - size) >= _SAME_SIZE_MM), None)
+    if differing is None:
+        return NozzleSizeCheck("match", file_mm=file_mm, printer_mm=printer_mm, held_by=setting.held_by)
+    return NozzleSizeCheck("differs", file_mm=differing, printer_mm=printer_mm, held_by=setting.held_by)
+
+
+def _own_setting(adapter: Any) -> tuple[Any, str | None]:
+    """``(the printer's own nozzle setting, None)``, or ``(None, why)`` when
+    it can't be read, names no size, or is too old to rely on."""
+    from kiln.printers.base import NozzleSetting
+
     try:
         from kiln.printer_nozzle_reading import read_setting
 
         setting = read_setting(adapter)
     except Exception:  # noqa: BLE001 -- a read that fails is a read that did not happen
         logger.debug("nozzle size: printer read failed", exc_info=True)
-        return NozzleSizeCheck("unchecked", file_mm=file_mm, why="the printer could not be asked for its nozzle setting")
+        return None, "the printer could not be asked for its nozzle setting"
     if not isinstance(setting, NozzleSetting) or setting.diameter_mm is None:
-        return NozzleSizeCheck("unchecked", file_mm=file_mm, why="this printer reports no nozzle size")
+        return None, "this printer reports no nozzle size"
     if (
         setting.age_seconds is not None
         and setting.stale_after_seconds is not None
         and setting.age_seconds > setting.stale_after_seconds
     ):
-        return NozzleSizeCheck(
-            "unchecked", file_mm=file_mm, why="the printer's last report is too old to rely on",
+        return None, "the printer's last report is too old to rely on"
+    return setting, None
+
+
+def _check_each_side(adapter: Any, job_path: str, plate_number: int | None) -> SideNozzleCheck:
+    """:func:`check_nozzle_size` on a printer with a rack of nozzles: every
+    side each plate that may print lays plastic from, against that side."""
+    from kiln.file_metadata import plate_of_print
+    from kiln.printers.bambu_nozzle_plan import SIDE_NAMES, sizes_of_file
+
+    named = plate_number is not None and plate_of_print(job_path, plate_number) is not None
+    plates = [plate_number] if named else _plate_numbers(job_path)
+    asked = [sizes_of_file(job_path, plate) for plate in plates]
+    if not asked or not all(asked):
+        return SideNozzleCheck(
+            "unchecked", why="the file doesn't say which side of the printer it prints from and for what nozzle size",
         )
-    printer_mm = float(setting.diameter_mm)
-    differing = next((size for size in singles if abs(printer_mm - size) >= _SAME_SIZE_MM), None)
-    if differing is None:
-        return NozzleSizeCheck("match", file_mm=file_mm, printer_mm=printer_mm, held_by=setting.held_by)
-    return NozzleSizeCheck("differs", file_mm=differing, printer_mm=printer_mm, held_by=setting.held_by)
+    setting, why = _own_setting(adapter)
+    if setting is None:
+        return SideNozzleCheck("unchecked", why=why)
+    pairs = sorted({(side, size) for sizes in asked for side, each in sizes.items() for size in each})
+    one = pairs[0][1] if len({size for _side, size in pairs}) == 1 else None
+    for side, size in pairs:
+        fitted = (setting.by_side or {}).get(side) or ()
+        if not fitted:
+            return SideNozzleCheck(
+                "unchecked", file_mm=one, why=f"the printer reports no nozzle size for its {SIDE_NAMES[side]} side",
+            )
+        if all(abs(has - size) >= _SAME_SIZE_MM for has in fitted):
+            return SideNozzleCheck(
+                "differs", file_mm=size, printer_mm=fitted[0] if len(fitted) == 1 else None, held_by=setting.held_by,
+                side=SIDE_NAMES[side], fitted_mm=fitted,
+            )
+    return SideNozzleCheck(
+        "match", file_mm=one, printer_mm=one, held_by=setting.held_by,
+        asked=tuple((SIDE_NAMES[side], size) for side, size in pairs),
+    )
+
+
+def _plate_numbers(job_path: str) -> list[int]:
+    """The plates of the sliced file at *job_path*; empty when it can't be read."""
+    from kiln.gcode_metadata import plate_gcode_members
+    from kiln.untrusted_zip import UntrustedZipFile
+
+    if not str(job_path).lower().endswith(".3mf"):
+        return [1]
+    try:
+        with UntrustedZipFile(job_path) as zf:
+            return [number for number, _member in plate_gcode_members(zf)]
+    except Exception:  # noqa: BLE001 -- a file that cannot be read has no plate
+        logger.debug("nozzle size: plates not read", exc_info=True)
+        return []
 
 
 #: The code a start nobody asked for carries when its file was sliced for
@@ -251,6 +370,7 @@ __all__ = [
     "MISMATCH_CODE",
     "RECORDED_DIFFERS_CODE",
     "NozzleSizeCheck",
+    "SideNozzleCheck",
     "check_nozzle_size",
     "file_nozzle_mm",
     "nozzle_of_job",

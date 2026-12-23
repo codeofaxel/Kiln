@@ -888,6 +888,8 @@ class NozzleSetting:
     stale_after_seconds: float | None = None
     firmware_version: str | None = None
     held_by: str = "machine"
+    #: The sizes fitted on each side, by the side's number in a sliced file, on a printer with a rack of nozzles.
+    by_side: dict[int, tuple[float, ...]] | None = None
 
     def is_empty(self) -> bool:
         return self.material is None and self.diameter_mm is None
