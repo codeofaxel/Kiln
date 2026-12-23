@@ -68,7 +68,6 @@ _MODEL_START_GCODE_FILES: dict[tuple[str, str], str] = {
     ("bambu_h2d_pro", "0.4"): "bambu_h2d_pro_start_gcode.gcode",
     ("bambu_h2c", "0.4"): "bambu_h2c_start_gcode.gcode",
     ("bambu_x2d", "0.4"): "bambu_x2d_start_gcode.gcode",
-    ("bambu_h3c", "0.4"): "bambu_h3c_start_gcode.gcode",
 }
 
 # End G-code, one file per model we ship a template for
@@ -96,8 +95,6 @@ _MODEL_END_GCODE_FILES: dict[str, str] = {
     "bambu_h2d_pro": "bambu_h2d_pro_end_gcode.gcode",
     "bambu_x2d": "bambu_x2d_end_gcode.gcode",
     "bambu_h2c": "bambu_h2c_end_gcode.gcode",
-    # The H3C's template reads its retraction from _MODEL_END_VALUES.
-    "bambu_h3c": "bambu_h3c_end_gcode.gcode",
 }
 
 # : Values an end template reads besides the part's height, per model
@@ -110,11 +107,6 @@ _MODEL_END_VALUES: dict[str, dict[str, Any]] = {
         "long_retraction_when_ec": False,
         "retraction_distance_when_ec": 0,
         "flush_volumetric_speeds": [12.0],
-    },
-    # The H3C's end opens with one retraction and asks how long
-    "bambu_h3c": {
-        "retraction_length": [0.4],
-        "current_extruder": 0,
     },
 }
 
@@ -378,7 +370,7 @@ def start_sequence_motion(
 
 #: Printers whose start and end are written by their maker's slicer, on the
 #: person's computer, with the slice: Kiln holds none for them.
-OWN_START_FROM_MAKER_SLICER: frozenset[str] = frozenset({"bambu_p3c"})
+OWN_START_FROM_MAKER_SLICER: frozenset[str] = frozenset({"bambu_h3c", "bambu_p3c"})
 
 
 def holds_own_sequences(printer_model: str | None) -> bool | None:
@@ -403,7 +395,28 @@ def _no_own_sequence(model: str) -> NoOwnSequenceError:
     return NoOwnSequenceError(
         f"Kiln has not packaged this print, because it has no start routine of this printer's own "
         f"(`{model}`) and it never starts one printer on another's. Nothing was sent to the printer. "
-        "Slice the part again with Bambu Studio installed and up to date, and Kiln sends the file "
+        f"{_what_brings_its_own(model)}"
+    )
+
+
+def _what_brings_its_own(model: str) -> str:
+    """What gets a print for *model* its maker's own start, in sentences:
+    this printer's record first, when Kiln has none and could not get it."""
+    from kiln import _pro_catalog_bridge as records
+    from kiln.served_answer import LOCAL_FAULT_CODE, clause, free_account_note
+
+    miss = records.last_miss(model)
+    if miss is None or miss.code == LOCAL_FAULT_CODE or records.kept_record(model) is not None:
+        return (
+            "Slice the part again with Bambu Studio installed and up to date, and Kiln sends the file "
+            "Bambu Studio makes, which carries the printer's own start."
+        )
+    why = clause(
+        miss, feature="servers", cannot="get this printer's record",
+        then=f"slice the part again{free_account_note(miss)}",
+    )
+    return (
+        f"{why}. With that record, and Bambu Studio installed and up to date, Kiln sends the file "
         "Bambu Studio makes, which carries the printer's own start."
     )
 
@@ -471,11 +484,12 @@ def _select_start_gcode(
 
 
 def flush_station_for(printer_model: str | None) -> tuple[float | None, float | None] | None:
-    """Where this model's AMS block takes the head to flush."""
+    """Where this model's AMS block takes the head to flush; ``None`` for a
+    model Kiln knows and has no such place on record for."""
     model = _normalize_model(printer_model)
     if model in _MODEL_FLUSH_STATION:
         return _MODEL_FLUSH_STATION[model]
-    if any(known == model for known, _nozzle in _MODEL_START_GCODE_FILES):
+    if model in OWN_START_FROM_MAKER_SLICER or any(known == model for known, _nozzle in _MODEL_START_GCODE_FILES):
         return None
     return _MODEL_FLUSH_STATION["bambu_a1"]
 

@@ -1,21 +1,33 @@
 """The Bambu Lab H3C is cataloged, on every roster and by every identifier.
 
 The H3C is a nine-tool changer.  Kiln reaches it through the existing Bambu
-connection and sends and tracks single-material jobs; it does not route work
-across the tools, so it must never read as a changer Kiln drives.
+connection, and its maker's slicer writes its print files whole.  The printer
+changes its own tools, so a tool changer never reads as one Kiln drives.
 """
 from __future__ import annotations
 
 import json
+import zipfile
 from pathlib import Path
 
 import pytest
 
+from kiln import _pro_catalog_bridge as records
 from kiln.cli.printer_model_prompt import suggest_bambu_model
 from kiln.motion_facts import motion_facts_for
 from kiln.multi_material import KILN_DRIVEN_CHANGERS
 from kiln.printer_profile_ids import map_printer_hint_to_profile_id
+from kiln.printers import print_gate
 from kiln.printers.bambu import _BAMBU_MODEL_FAMILIES
+from kiln.printers.bambu_3mf import (
+    KILN_COLOR_CHANGE_NOTE,
+    OWN_START_FROM_MAKER_SLICER,
+    NoOwnSequenceError,
+    build_bambu_3mf,
+    flush_station_for,
+    holds_own_sequences,
+)
+from kiln.served_answer import Miss
 
 DATA = Path(__file__).resolve().parents[1] / "src" / "kiln" / "data"
 
@@ -77,46 +89,88 @@ def test_kiln_does_not_drive_the_tool_changer():
     assert "tool_changer" not in KILN_DRIVEN_CHANGERS
 
 
-class TestTheH3csOwnSequences:
-    """The H3C starts and ends on its own maker's sequences, never a sibling's."""
+class TestTheMakersSlicerWritesItsStartAndEnd:
+    """Kiln holds no start or end of the H3C's own: its maker's slicer writes
+    both into the file with the slice, and no sibling's is used in their place."""
 
-    def test_it_has_its_own_warm_up_and_end(self):
-        from kiln.printers.bambu_3mf import _select_end_gcode, _select_start_gcode
+    def test_kiln_holds_none_of_its_own(self):
+        assert holds_own_sequences("bambu_h3c") is False
+        assert "bambu_h3c" in OWN_START_FROM_MAKER_SLICER
 
-        assert _select_start_gcode("bambu_h3c", 0.4)[1] == "bambu_h3c"
-        assert _select_end_gcode("bambu_h3c")[1] == "bambu_h3c"
+    def test_a_package_of_kilns_own_is_refused(self, tmp_path):
+        out = tmp_path / "o.3mf"
+        with pytest.raises(NoOwnSequenceError) as refused:
+            build_bambu_3mf(";LAYER_CHANGE\n;Z:0.2\nG1 Z0.2\nG1 X10 Y10 E1\n", str(out), printer_model="bambu_h3c")
+        assert refused.value.code == "NO_OWN_START_SEQUENCE"
+        assert not out.exists()
 
-    @pytest.mark.parametrize(("height", "fixture"), [(20.0, "z20"), (200.0, "z200")])
-    def test_its_end_expands_to_the_makers_own_block(self, height, fixture):
-        """At 20 mm the lift fits under the top; at 200 mm it does not, and the
-        template's second branch holds the bed at the top instead."""
-        from pathlib import Path
 
-        from kiln.printers.bambu_3mf import _end_template_variables, _expand_end_template, _select_end_gcode
+@pytest.mark.parametrize("printer_id", sorted(OWN_START_FROM_MAKER_SLICER))
+class TestTheRefusalSaysWhatToDoFirst:
+    """A print Kiln cannot package is refused with the step that gets one:
+    this printer's record when Kiln has none, its maker's slicer otherwise."""
 
-        template, _ = _select_end_gcode("bambu_h3c")
-        body = template[template.index(";===== H3C endgcode"):]
-        expanded = _expand_end_template(body, _end_template_variables(height, "bambu_h3c"))
-        truth = (Path(__file__).parent / "data" / f"bambu_h3c_end_bambustudio_{fixture}.gcode").read_text()
-        assert expanded.rstrip("\n").split("\n") == truth.rstrip("\n").split("\n")
+    @pytest.fixture(autouse=True)
+    def _no_record_here(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(records, "available", lambda: False)
+        monkeypatch.setattr(records, "KEEP_DIR", tmp_path / "kept")
 
-    def test_its_end_values_never_move_the_head(self):
-        import re
+    @staticmethod
+    def _refusal(printer_id: str, out: Path) -> str:
+        with pytest.raises(NoOwnSequenceError) as refused:
+            build_bambu_3mf(";LAYER_CHANGE\n;Z:0.2\nG1 Z0.2\nG1 X10 Y10 E1\n", str(out), printer_model=printer_id)
+        assert not out.exists()
+        return str(refused.value)
 
-        from kiln.printers.bambu_3mf import _MODEL_END_VALUES, _select_end_gcode
+    @pytest.mark.parametrize(
+        ("cause", "first"),
+        [
+            ("signed_out", "sign in and slice the part again (a free account is enough)."),
+            ("offline", "reconnect to the internet and slice the part again."),
+            ("unanswered", "wait a minute and slice the part again."),
+        ],
+    )
+    def test_a_record_kiln_could_not_get_comes_first(self, printer_id, cause, first, tmp_path, monkeypatch):
+        monkeypatch.setattr(records, "_served", lambda _key: (None, Miss(cause)))
+        assert records.printer_record(printer_id) is None
+        said = self._refusal(printer_id, tmp_path / "o.3mf")
+        assert "Kiln can't get this printer's record right now" in said and first in said
+        assert said.index(first) < said.index("Bambu Studio installed and up to date")
 
-        template, _ = _select_end_gcode("bambu_h3c")
-        motion = [line for line in template.split("\n") if re.match(r"^\s*G[0-3] [XYZ]", line)]
-        for name in _MODEL_END_VALUES["bambu_h3c"]:
-            assert not any(name in line for line in motion), name
+    def test_a_record_kept_here_is_not_called_missing(self, printer_id, tmp_path, monkeypatch):
+        records._keep(printer_id, {"printer_id": printer_id, **{block: {} for block in records.REQUIRED_BLOCKS}})
+        monkeypatch.setitem(records._last_miss, printer_id, Miss("offline"))
+        said = self._refusal(printer_id, tmp_path / "o.3mf")
+        assert "record" not in said and "Slice the part again with Bambu Studio installed and up to date" in said
 
-    def test_a_multi_color_file_is_refused(self):
-        """No purge point is on record for the H3C, so Kiln writes it no
-        color change; the first-tool end values hold only while that is so."""
-        from kiln.printers.bambu_3mf import _MODEL_END_VALUES, flush_station_for
 
-        assert flush_station_for("bambu_h3c") is None
-        assert _MODEL_END_VALUES["bambu_h3c"]["current_extruder"] == 0
+class _Declared:
+    """A printer set up as one model."""
+
+    def __init__(self, model: str) -> None:
+        self._model = model
+
+    def declared_printer_model(self) -> str:
+        return self._model
+
+
+@pytest.mark.parametrize("printer_id", sorted(OWN_START_FROM_MAKER_SLICER))
+class TestNoOtherPrintersColorChange:
+    """A printer whose maker's slicer writes its files has no waste chute on
+    record: its head is never sent to another printer's."""
+
+    def test_no_chute_is_on_record_for_it(self, printer_id):
+        assert flush_station_for(printer_id) is None
+
+    def test_a_file_that_purges_at_another_printers_chute_is_refused(self, printer_id, tmp_path):
+        path = tmp_path / "two.gcode.3mf"
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr(
+                "Metadata/plate_1.gcode", f"G28\nM620 S1A {KILN_COLOR_CHANGE_NOTE} 1\nG1 X-48.2 F3000\nM621 S1A\n",
+            )
+        refused = print_gate._chute_verdict(_Declared(printer_id), str(path), path.name)
+        assert refused is not None and refused["code"] == print_gate.CHUTE_MISMATCH_CODE
+        assert print_gate._chute_verdict(_Declared("bambu_a1"), str(path), path.name) is None
 
 
 class TestAnElsifChain:
