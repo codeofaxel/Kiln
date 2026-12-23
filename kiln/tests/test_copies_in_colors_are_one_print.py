@@ -58,6 +58,8 @@ def test_two_copies_in_two_colors_are_one_print(tmp_path, _cube, slicer):
         slicer_path=_INSTALLED[slicer], output_dir=str(tmp_path / "out"),
     )
     assert result.success, result.message
+    assert (result.slicer_choice["name"], result.slicer_choice["why"]) == (slicer, "named")
+    assert f"with {slicer}, as asked" in result.message
     text = Path(result.output_path).read_text(encoding="utf-8", errors="replace")
     assert _count(text, r"^M84\b") <= 1, "the motors are released more than once"
     assert _count(text, r"^M104 S0\b") <= 1, "the heater is switched off more than once"

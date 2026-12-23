@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from kiln import plain_words as _plain_words
-from kiln import print_keeping
+from kiln import print_keeping, slicer_choice
 from kiln.print_start_verdict import resolve_print_start
 from kiln.tool_annotations import destructive
 from kiln.tool_args import parse_json_object
@@ -58,6 +58,7 @@ class _SmartPrintToolsPlugin:
             mixed_nozzle_experiment: bool = False,
             filament_map: list[int] | None = None,
             keep_record: bool | None = None,
+            slicer: str | None = None,
         ) -> dict:
             """Diagnose the last print failure and re-slice + print with fixes.
 
@@ -115,6 +116,8 @@ class _SmartPrintToolsPlugin:
                     to merge on top of the diagnosis recommendations
                     (e.g. ``'{"brim_width": "8"}'``).  Your values win on
                     conflict.
+                slicer: The slicer the person named for this one, by name
+                    (``"Bambu Studio"``).  Left out, their default.
                 skip_diagnosis: If True, skip the failure diagnosis step and
                     re-slice using only ``custom_overrides``.
                 skip_validation: If True, bypass the pre-print mesh
@@ -140,6 +143,9 @@ class _SmartPrintToolsPlugin:
             """
             import kiln.server as _srv
             if err := _srv._check_auth("print"):
+                return err
+            slicer, err = _srv._resolve_slicer(slicer)
+            if err:
                 return err
 
             from kiln.printability import (
@@ -332,7 +338,7 @@ class _SmartPrintToolsPlugin:
                 slice_result, slice_err, sinfo = _placed_slice(
                     model_path, effective_printer_id=effective_pid, printer_name=printer_name,
                     placement=placement, profile_path=effective_profile, adapter=adapter,
-                    material=material, loaded_material=material_detected,
+                    slicer_path=slicer, material=material, loaded_material=material_detected,
                     **owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
                 )
             except SlicerNotFoundError as exc:
@@ -511,6 +517,7 @@ class _SmartPrintToolsPlugin:
                 "print": verdict.to_dict(),
                 "message": message,
             }
+            slicer_choice.on_reply(result, getattr(slice_result, "slicer_choice", None))
             if verdict.error is not None:
                 result["error"] = verdict.error
             # Top-level beside the message, as start_print carries it.

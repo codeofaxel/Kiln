@@ -920,7 +920,14 @@ def _slicer_note() -> None:
         find_slicer()
     except SlicerNotFoundError:
         from kiln.slicer import install_advice
+        from kiln.slicer_choice import default_gone
 
+        if gone := default_gone():
+            click.echo(click.style(
+                f"  One more thing: {gone} is your default slicer, and it isn't on this computer any more.", fg="yellow",
+            ))
+            click.echo("  Nothing can be sliced here until it is back, or you set another as your default.")
+            return
         click.echo(click.style("  One more thing — printing needs a slicer.", fg="yellow"))
         click.echo(f"  {install_advice()}")
         click.echo("  Once one is installed you're done — nothing to re-run.")

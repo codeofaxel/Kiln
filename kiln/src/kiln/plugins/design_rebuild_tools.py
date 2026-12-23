@@ -37,7 +37,7 @@ class _DesignRebuildPlugin:
         def rebuild_design(
             recipe_path: str, goal_id: str = "", soft_nozzle_confirmed: bool = False,
             filament_map: list[int] | None = None, mixed_nozzle_experiment: bool = False,
-            speed_by_height: list[dict[str, Any]] | str | None = None,
+            speed_by_height: list[dict[str, Any]] | str | None = None, slicer: str | None = None,
         ) -> dict:
             """Re-execute the full build pipeline from a saved design recipe.
 
@@ -100,12 +100,17 @@ class _DesignRebuildPlugin:
                 nozzle: the nozzle (1 for the first) each filament prints
                 from, one number per filament in filament order.  Leave
                 unset to let the slicer choose.
+            :param slicer: The slicer the person named for this one, by name (``"Bambu Studio"``).
+                Left out, their default.
             :returns: Dict with the print artifact, the mode used, and
                 per-part or per-parameter results.
             """
             import kiln.server as _srv
             if err := _srv._check_auth("generate"):
                 return err
+            slicer, gone = _srv._resolve_slicer(slicer)
+            if gone:
+                return gone
 
             from kiln.design_rebuild import (
                 apply_brief_to_recipe,
@@ -118,6 +123,8 @@ class _DesignRebuildPlugin:
             asks = owner_asks(
                 soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
             )
+            if slicer:
+                asks["slicer_path"] = slicer
             result = rebuild_design_from_recipe(recipe_path, asks=asks)
             # A parameter change can lift a feature off its host; the
             # re-derived mesh gets the compile door's own check.

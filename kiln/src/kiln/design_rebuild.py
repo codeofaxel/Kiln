@@ -31,6 +31,7 @@ import os
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln import slicer_choice
 from kiln.quoted_text import fence
 from kiln.slicer_estimate import estimate_sentence, keep_estimate
 
@@ -138,6 +139,7 @@ def part_stl_path(part: Any, design_dir: str) -> str:
 
 def slice_stl(
     stl_path: str, profile: str | None, *, placement: Any = "auto", asks: dict[str, Any] | None = None,
+    told: dict[str, Any] | None = None,
 ) -> str:
     """Slice one STL through the real slicing engine; return the gcode path.
 
@@ -148,7 +150,11 @@ def slice_stl(
     not move that layout without being told where.
 
     *asks* is the owner's word to print anyway and the filament-to-nozzle
-    map (:func:`kiln.slicer.owner_asks`), handed to the slice as given.
+    map (:func:`kiln.slicer.owner_asks`), and the slicer the person named
+    (``slicer_path``), handed to the slice as given.  *told*, when given, is
+    filled with the slice's ``slicer_choice`` for the reply; over several
+    slices it keeps the one the person most needs to read, a slicer that
+    stood in for their default.
 
     :raises RuntimeError: When the plate gate refuses (its sentence is the
         message), or the slicer fails or emits nothing — callers convert
@@ -166,7 +172,25 @@ def slice_stl(
         raise RuntimeError(
             getattr(result, "message", "") or "slicer produced no output"
         )
+    choice = getattr(result, "slicer_choice", None)
+    if told is not None and isinstance(choice, dict) and (
+        "slicer_choice" not in told or choice.get("why") == slicer_choice.STOOD_IN
+    ):
+        told["slicer_choice"] = choice
     return result.output_path
+
+
+def _not_sliced(lead: str, exc: BaseException) -> dict[str, Any]:
+    """The reply for a model that was not sliced: *lead* and why, with the
+    failure's own code when it names one."""
+    from kiln.failure_kind import named_code
+
+    return {
+        "status": "error",
+        "error": _plain_words.one_full_stop(f"{lead}: {_plain_words.said(exc)}."),
+        "code": named_code(exc) or "SLICE_ERROR",
+        **_plain_words.detail_field(exc),
+    }
 
 
 def merge_part_gcodes(recipe: Any, design_dir: str) -> str:
@@ -372,15 +396,11 @@ def _rebuild_parametric(recipe: Any, design_dir: str, asks: dict[str, Any] | Non
             **_plain_words.detail_field(exc),
         }
 
+    told: dict[str, Any] = {}
     try:
-        gcode_path = slice_stl(compiled_stl, None, asks=asks)
+        gcode_path = slice_stl(compiled_stl, None, asks=asks, told=told)
     except Exception as exc:
-        return {
-            "status": "error",
-            "error": f"Kiln couldn't slice the rebuilt model: {_plain_words.said(exc)}.",
-            "code": "SLICE_ERROR",
-            **_plain_words.detail_field(exc),
-        }
+        return _not_sliced("Kiln couldn't slice the rebuilt model", exc)
 
     artifact = wrap_or_gcode(gcode_path, recipe, stl_path=compiled_stl)
 
@@ -400,7 +420,7 @@ def _rebuild_parametric(recipe: Any, design_dir: str, asks: dict[str, Any] | Non
     except Exception as exc:
         _logger.warning("Failed to save updated recipe: %s", exc)
 
-    return {
+    return slicer_choice.on_reply({
         **_print_time(recipe),
         "status": "success",
         "mode": "parametric",
@@ -414,7 +434,7 @@ def _rebuild_parametric(recipe: Any, design_dir: str, asks: dict[str, Any] | Non
         "parameters_skipped": skipped,
         "compiled_stl": recipe.stl_path,
         **artifact,
-    }
+    }, told.get("slicer_choice"))
 
 
 def _rebuild_mesh(
@@ -430,6 +450,7 @@ def _rebuild_mesh(
     """
     from kiln.design_recipe import save_recipe
 
+    told: dict[str, Any] = {}
     part_results: list[dict[str, Any]] = []
     if recipe.parts:
         for part in recipe.parts:
@@ -441,14 +462,9 @@ def _rebuild_mesh(
                     "code": "FILE_NOT_FOUND",
                 }
             try:
-                part.gcode_path = slice_stl(stl_path, part.slicer_profile, asks=asks)
+                part.gcode_path = slice_stl(stl_path, part.slicer_profile, asks=asks, told=told)
             except Exception as exc:
-                return {
-                    "status": "error",
-                    "error": f"Kiln couldn't slice {fence(part.name)}: {_plain_words.said(exc)}.",
-                    "code": "SLICE_ERROR",
-                    **_plain_words.detail_field(exc),
-                }
+                return _not_sliced(f"Kiln couldn't slice {fence(part.name)}", exc)
             part_results.append({
                 "part": part.name,
                 "color": part.color,
@@ -488,14 +504,9 @@ def _rebuild_mesh(
                 "code": "REBUILD_EMPTY",
             }
         try:
-            merged_gcode = slice_stl(stl_path, None, asks=asks)
+            merged_gcode = slice_stl(stl_path, None, asks=asks, told=told)
         except Exception as exc:
-            return {
-                "status": "error",
-                "error": f"Kiln couldn't slice the model: {_plain_words.said(exc)}.",
-                "code": "SLICE_ERROR",
-                **_plain_words.detail_field(exc),
-            }
+            return _not_sliced("Kiln couldn't slice the model", exc)
 
     # A single mesh (a lone part, or the primary STL) can also become the
     # printer-screen thumbnail; a multi-part merge has no one mesh to show.
@@ -537,7 +548,7 @@ def _rebuild_mesh(
             "build; re-derive the base model with `update_scad_parameter` + "
             "`compile_scad`, then re-split."
         )
-    return result
+    return slicer_choice.on_reply(result, told.get("slicer_choice"))
 
 
 def apply_brief_to_recipe(recipe_path: str, brief_id: str) -> None:
@@ -585,8 +596,9 @@ def rebuild_design_from_recipe(recipe_path: str, *, asks: dict[str, Any] | None 
     re-slices its recorded meshes.  The result names which mode ran.
 
     :param recipe_path: The design directory, or the recipe file itself.
-    :param asks: The owner's word to print anyway and the filament-to-nozzle
-        map, handed to every slice (:func:`slice_stl`).
+    :param asks: The owner's word to print anyway, the filament-to-nozzle
+        map and the slicer they named, handed to every slice
+        (:func:`slice_stl`).
     :returns: Dict with the print artifact, the mode used, and per-part or
         per-parameter detail.
     """

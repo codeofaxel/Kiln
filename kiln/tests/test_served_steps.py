@@ -246,6 +246,8 @@ class TestThroughTheStub:
         hat, gcode = self._files(tmp_path)
         answer = tool(feature=hat, gcode_path=gcode, current_layer=40)
 
+        # The servers' own answer, and which slicer on this computer made the step.
+        assert answer.pop("slicer_choice")["slicer"] == "prusaslicer"
         assert answer == {"status": "ok", "first_modified_layer": 41}
         assert arrived == [None]  # the step's model is not saved as the call's output
         assert len(calls) == 2 and len(slicer) == 1
