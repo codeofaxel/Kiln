@@ -67,7 +67,10 @@ _SECRET_OR_PLACE = re.compile(
     r"^(?:api_?key|apikey|access_?code|lan_?code|access_?token|refresh_?token|auth_?token|"
     r"api_?token|token|secret|client_?secret|password|passwd|authorization|bearer|cookie|"
     r"credentials?|private_?key|host|hostname|ip|ip_?address|address|url|uri|endpoint|"
-    r"base_?url|api_?url|printer_?url|webhook_?url|email)$",
+    r"base_?url|api_?url|printer_?url|webhook_?url|email|"
+    # A slicer's own settings for reaching a printer: its address, user name,
+    # password and key.
+    r"print_?host(?:_\w+)?)$",
     re.IGNORECASE,
 )
 #: Keys whose value says WHICH machine: kept as a one-way code.

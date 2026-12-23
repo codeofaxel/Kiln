@@ -542,6 +542,12 @@ class SliceResult:
     #: it (:func:`kiln._pro_ironing_bridge.note_ironing`).  ``None`` for a
     #: slice that does not iron.
     ironing: dict[str, Any] | None = None
+    #: For a slice made with the slicer the person chose when another one on
+    #: this computer suits the job better: which, and the sentence that says
+    #: what they would get, also in :attr:`message`; or why Kiln could not
+    #: say (:func:`kiln._pro_slicer_advice_bridge.note_slicer`).  ``None``
+    #: when there is nothing to say.
+    slicer_advice: dict[str, Any] | None = None
     #: For a slice of several filaments: per slot, the color the slicer was
     #: handed and where it came from (``file``, ``loaded`` or
     #: ``not_stated``, :func:`kiln.multicolor_3mf.slot_colors`).  ``None``
@@ -612,6 +618,8 @@ class SliceResult:
             d["multicolor_flattened"] = self.multicolor_flattened
         if self.ironing is not None:
             d["ironing"] = self.ironing
+        if self.slicer_advice is not None:
+            d["slicer_advice"] = self.slicer_advice
         if self.slot_colors is not None:
             d["slot_colors"] = self.slot_colors
         if self.color_swaps is not None:
@@ -3166,6 +3174,9 @@ def slice_file(input_path: str, **kwargs: Any) -> SliceResult:
 
             note_ironing(result)
             _note_handling(result, kwargs)
+            from kiln._pro_slicer_advice_bridge import note_slicer
+
+            note_slicer(result, input_path, kwargs.get("profile"))
             from kiln.made_with import print_of_sentence
 
             print_of = print_of_sentence(_print_of.get())

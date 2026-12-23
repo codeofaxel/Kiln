@@ -65,6 +65,16 @@ class TestTheRule:
         assert out["serial"].startswith("id:") and out["reading"]["fingerprint"].startswith("id:")
         assert "host" not in out and "access_code" not in out and "url" not in out and "api_key" not in out
 
+    def test_a_slicers_own_settings_for_reaching_a_printer_are_dropped(self):
+        held = {
+            "print_host": "voron-in-the-garage", "printhost_apikey": "s3cr3t-access", "printhost_user": "jane",
+            "printhost_password": "tok_live_9f8e7d", "print_host_webui": "voron-in-the-garage",
+            "fuzzy_skin": "external", "printer_model": "MK4", "host_type_seen": 2,
+        }
+        assert guard.scrub({"settings": held})["settings"] == {
+            "fuzzy_skin": "external", "printer_model": "MK4", "host_type_seen": 2,
+        }
+
     def test_a_machine_keeps_one_code_and_another_machine_another(self):
         a = guard.machine_code("01P00A000000001")
         assert a == guard.machine_code("01p00a000000001 ") and a != guard.machine_code("01P00A000000002")
