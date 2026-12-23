@@ -771,7 +771,7 @@ def will_name_its_filament(
 
         if slicer_path is not None:
             # One Kiln does not find on this computer raises, and is not started.
-            slicer_path = slicer_choice.look_up(str(slicer_path), may_start=slicer_choice.FOUND).path
+            slicer_path = slicer_choice.look_up(str(slicer_path)).path
         printer = map_printer_hint_to_profile_id(printer) or printer
         profile = resolve_slicer_profile(printer, printer_name=printer_name)
         record, current = nozzle_record_of(profile), find_slicer(slicer_path)
