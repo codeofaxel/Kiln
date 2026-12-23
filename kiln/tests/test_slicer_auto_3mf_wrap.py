@@ -284,15 +284,17 @@ class TestStartGcodeSubstitutionIsAudible:
     """
 
     def test_a_model_without_its_own_start_gets_no_wrap(self, tmp_path) -> None:
-        """A named printer Kiln holds no start for is not wrapped in another's, and the reply says why."""
+        """A named printer Kiln holds no start for is not wrapped in another's: the slicing tool refuses, and says why."""
+        from kiln.printers.bambu_3mf import NoOwnSequenceError
+
         gcode = _write_dummy_gcode(tmp_path)
 
-        threemf, warning = _auto_wrap_bambu_3mf(
-            str(gcode), effective_printer_id="bambu_never_heard_of_it", stl_path=None,
-        )
+        with pytest.raises(NoOwnSequenceError) as refused:
+            _auto_wrap_bambu_3mf(str(gcode), effective_printer_id="bambu_never_heard_of_it", stl_path=None)
 
-        assert threemf is None
-        assert warning and "never starts one printer on another" in warning and "Bambu Studio" in warning
+        said = str(refused.value)
+        assert "never starts one printer on another" in said and "Bambu Studio" in said
+        assert [p.name for p in tmp_path.iterdir()] == [Path(str(gcode)).name]
 
     def test_a_captured_model_stays_silent(self, tmp_path) -> None:
         """No warning when the file really is flavored for the machine."""

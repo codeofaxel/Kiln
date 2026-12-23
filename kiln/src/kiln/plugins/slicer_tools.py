@@ -2580,6 +2580,11 @@ def _still_past_the_bed(edge: dict[str, Any], *, resliced: bool) -> dict:
     return resp
 
 
+def _is_bambu(printer_id: str | None) -> bool:
+    """Whether *printer_id* names a Bambu Lab printer, which starts no bare G-code."""
+    return bool(printer_id) and printer_id.startswith("bambu")
+
+
 def _auto_wrap_bambu_3mf(
     gcode_path: str,
     effective_printer_id: str | None,
@@ -2605,8 +2610,13 @@ def _auto_wrap_bambu_3mf(
     A slice made for more than one nozzle (*several_nozzles*, or a file
     that says so) is never wrapped here: the print package the slicer made
     with it is returned, or ``(None, why it cannot go to the printer)``.
+
+    :raises kiln.printers.bambu_3mf.NoOwnSequenceError: Kiln holds no start of
+        this printer's own, so the slice has no file it could print.
     """
-    is_bambu = bool(effective_printer_id) and effective_printer_id.startswith("bambu")
+    from kiln.printers.bambu_3mf import NoOwnSequenceError
+
+    is_bambu = _is_bambu(effective_printer_id)
     if not (is_bambu or several_nozzles):
         return (None, None)
     try:
@@ -2745,6 +2755,8 @@ def _auto_wrap_bambu_3mf(
         # or nozzle's warm-up, and a bed levelled somewhere this print is not.
         notes = [getattr(wrap, "start_gcode_warning", None), getattr(wrap, "levelling_warning", None)]
         return (threemf_path, " ".join(n for n in notes if n) or None)
+    except NoOwnSequenceError:
+        raise
     except Exception as exc:  # noqa: BLE001
         _logger.warning("Bambu auto-wrap failed: %s — leaving as raw gcode", exc)
         return (None, f"Bambu auto-wrap failed: {_plain_words.said(exc)}")
@@ -2812,7 +2824,17 @@ def _steer_to_complete_gcode(
     Best-effort by contract: a picture that cannot be drawn costs the
     picture, never the slice.  The upload door still refuses a file that
     leaves here incomplete.
+
+    A Bambu's G-code is here only when its archive could not be made: no
+    file is recommended, and the reply says there is none to print.
     """
+    if _is_bambu(effective_printer_id):
+        response["raw_gcode_note"] = "This printer can't start this G-code. Do not upload it."
+        response["message"] = (
+            f"{response.get('message', 'Sliced')} Kiln could not make the print file this printer starts from, "
+            "so there is nothing to upload yet; `warnings` says why."
+        ).strip()
+        return
     try:
         from kiln.print_lineage import changed_here
         from kiln.printers.gcode_complete import complete_gcode_for_printer

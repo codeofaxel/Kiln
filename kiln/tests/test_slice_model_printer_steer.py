@@ -221,3 +221,43 @@ def test_a_slice_that_moved_nothing_carries_the_yes(tmp_path, monkeypatch):
     assert err is None and effective == str(stl)
     assert info["approval_carries"] is True
     assert "approval_note" not in info
+
+
+# ---------------------------------------------------------------------------
+# A Bambu starts no bare G-code: with no print file made, none is recommended.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("door", ["slice_model", "reslice_with_overrides"])
+@pytest.mark.parametrize("printer_id", ["bambu_h3c", "bambu_p3c"])
+def test_a_printer_with_no_start_of_its_own_is_refused_not_handed_raw_gcode(tmp_path, monkeypatch, door, printer_id):
+    """Kiln holds no start of these two, so a slice another slicer made is no print."""
+    from kiln import server, slicer
+    from tests.test_plate_placement_doors import _cube
+
+    def sliced(input_path, *, output_dir=None, output_name=None, **_):
+        out = tmp_path / "part.gcode"
+        out.write_text(";LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\nG1 X10 Y10 Z0.2 F3000\nG1 X20 E1\n", encoding="utf-8")
+        return slicer.SliceResult(success=True, output_path=str(out), slicer="prusaslicer", message="Sliced part.stl")
+
+    monkeypatch.setattr(slicer, "_slice_file", sliced)
+    server._ensure_internal_tool_plugins_registered()
+    more = {"overrides": '{"brim_width": "5"}'} if door == "reslice_with_overrides" else {}
+    said = server.mcp._tool_manager._tools[door].fn(
+        input_path=_cube(tmp_path / "part.stl", off=(100.0, 100.0, 0.0)), printer_id=printer_id, **more,
+    )
+    assert said["success"] is False and said["error"]["code"] == "NO_OWN_START_SEQUENCE", said
+    assert "no start routine of this printer's own" in said["error"]["message"]
+    assert "recommended_upload_path" not in said
+
+
+def test_a_bambu_whose_print_file_could_not_be_made_is_not_sent_the_raw_gcode(tmp_path):
+    from kiln.plugins.slicer_tools import _steer_to_complete_gcode
+
+    gcode = tmp_path / "part.gcode"
+    gcode.write_text("G1 X10 Y10\n", encoding="utf-8")
+    resp = {"success": True, "message": "Sliced part.stl -> part.gcode", "output_path": str(gcode)}
+    _steer_to_complete_gcode(resp, str(gcode), "bambu_a1", None)
+    assert "recommended_upload_path" not in resp and "recommended_upload_reason" not in resp
+    assert "nothing to upload yet" in resp["message"] and "Do not upload it" in resp["raw_gcode_note"]
+    assert gcode.read_text(encoding="utf-8") == "G1 X10 Y10\n"
