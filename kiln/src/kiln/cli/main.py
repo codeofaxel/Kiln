@@ -429,6 +429,44 @@ def _said_at_the_terminal(exc: Exception) -> str:
     )
 
 
+#: ``--slicer``, the same on every command that slices.
+_slicer_option = click.option(
+    "--slicer", default=None, metavar="NAME",
+    help=(
+        "The slicer for this one: PrusaSlicer, OrcaSlicer, 'Bambu Studio', 'Creality Print', or the path of its "
+        "program. Left out, your default (see kiln slicer), else Kiln picks."
+    ),
+)
+
+
+def _slicer_or_exit(asked: str | None, *, json_mode: bool) -> None:
+    """Exit, before anything else happens, when the slicer named for a slice
+    or the person's default is not on this computer, or is a program someone
+    else could change (:func:`kiln.slicer_choice.missing`)."""
+    from kiln import slicer_choice
+
+    if (gone := slicer_choice.missing(asked, may_start=slicer_choice.TYPED)) is not None:
+        click.echo(format_error(gone, code="SLICER_NOT_FOUND", json_mode=json_mode))
+        sys.exit(1)
+
+
+def _slicer_check() -> dict[str, Any]:
+    """The checkup's line on the slicer: which one Kiln slices with, its
+    version and whose choice it is, or why there is none."""
+    from kiln import slicer_choice
+    from kiln.slicer import SlicerNotFoundError, find_slicer
+
+    try:
+        choice = slicer_choice.why(None, find_slicer())
+    except SlicerNotFoundError as exc:
+        # Nothing was being sliced here, so a default that is gone is said without it.
+        said = str(exc) if slicer_choice.default() is None else slicer_choice.state()["message"]
+        return {"name": "slicer", "ok": False, "detail": said}
+    # A default that moved, or one Kiln could not read, is worth a look.
+    beside = {"warn": True, "detail": f"{choice.status}. {choice.note}"} if choice.note else {"detail": choice.status}
+    return {"name": "slicer", "ok": True, **beside}
+
+
 def _tray_colors_for(adapter: Any, trays: list[int]) -> list[str]:
     """The color each printer tray id in *trays* holds, as the printer
     reports it, else plain gray (:data:`kiln.slicer.UNSTATED_COLOR`).
@@ -5659,7 +5697,7 @@ def _echo_ironing_notes(result: Any) -> None:
 @click.option(
     "--printer-id", default=None, help="Printer model ID for bundled profile auto-selection (e.g. prusa_mini)."
 )
-@click.option("--slicer", default=None, help="Explicit path to slicer binary.")
+@_slicer_option
 @click.option(
     "--material",
     "-m",
@@ -5798,8 +5836,8 @@ def slice(
 ) -> None:
     """Slice a 3D model (STL/3MF/STEP/OBJ/GLB) to G-code.
 
-    Uses PrusaSlicer or OrcaSlicer CLI.  The slicer binary is auto-detected
-    on PATH or can be specified with --slicer.
+    Slices with your default slicer (see kiln slicer), or the one --slicer
+    names: PrusaSlicer, OrcaSlicer, Bambu Studio or Creality Print.
 
     \b
     A GLB or glTF with several material colors prints in them, one filament
@@ -5834,6 +5872,7 @@ def slice(
         raise click.UsageError(
             "--plate does not combine with --print-after: slice the plate, then print the file that slice names"
         )
+    _slicer_or_exit(slicer, json_mode=json_mode)
     # An OBJ that carries material colors is sliced as one shape: say so,
     # beside the output rather than in it.  A glTF is sliced in its colors,
     # and the slice's own message says so.
@@ -6239,6 +6278,64 @@ def slice(
         sys.exit(1)
     except Exception as exc:
         click.echo(format_error(str(exc), json_mode=json_mode))
+        sys.exit(1)
+
+
+@cli.command("slicer")
+@click.argument("name", nargs=-1)
+@click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
+def slicer_cmd(name: tuple[str, ...], json_mode: bool) -> None:
+    """See which slicer Kiln uses, or set your default.
+
+    With no NAME, says which slicer Kiln slices with and why, and lists every
+    slicer on this computer.  With one, Kiln slices with it from then on
+    unless you name another, and "none" goes back to Kiln picking.  For a
+    slicer kept where Kiln doesn't look, give the path of its program.
+
+    \b
+    Examples:
+        kiln slicer
+        kiln slicer "Bambu Studio"
+        kiln slicer ~/apps/orca-slicer
+        kiln slicer none
+
+    To use one for a single slice: kiln slice part.stl --slicer OrcaSlicer
+    """
+    from kiln import slicer_choice
+    from kiln.slicer import INPUT_EXTENSIONS, SlicerNotFoundError
+
+    asked = " ".join(name).strip()
+    if os.path.splitext(asked)[1].lower() in INPUT_EXTENSIONS:
+        raise click.UsageError(f"{asked} is a model. To slice it, run: kiln slice {shlex.quote(asked)}")
+    if asked:
+        try:
+            said = slicer_choice.set_default(asked, may_start=slicer_choice.TYPED)["said"]
+        except (SlicerNotFoundError, ValueError) as exc:
+            code = "SLICER_NOT_FOUND" if isinstance(exc, SlicerNotFoundError) else "NOT_SAVED"
+            click.echo(format_error(str(exc), code=code, json_mode=json_mode))
+            sys.exit(1)
+        now = {**slicer_choice.state(), "message": said}
+        click.echo(format_response("success", data=now, json_mode=True) if json_mode else said)
+        return
+    now = slicer_choice.state()
+    here = now["installed"]
+    if json_mode:
+        error = None if now["path"] else {"code": "SLICER_NOT_FOUND", "message": now["message"]}
+        data = now if error is None else {"default": now["default"], "installed": here}
+        click.echo(format_response("error" if error else "success", data=data, error=error, json_mode=True))
+    else:
+        click.echo(now["message"])
+        if here:
+            rows = [(f"{one['name']} {one['version']}".rstrip(), one["path"]) for one in here]
+            width = max(len(label) for label, _path in rows)
+            click.echo("\nOn this computer:")
+            for label, path in rows:
+                click.echo(f"  {label.ljust(width)}  {path}")
+            click.echo("\nTo set your default:  kiln slicer NAME   (none goes back to Kiln picking)")
+            click.echo("For one slice:        kiln slice FILE --slicer NAME")
+        else:
+            click.echo("\nOne kept somewhere else?  kiln slicer PATH   (the path of its program)")
+    if not now["path"]:
         sys.exit(1)
 
 
@@ -11308,25 +11405,10 @@ def _quickstart_verify() -> list[dict[str, Any]]:
 
     # Slicer available
     try:
-        from kiln.slicer import find_slicer
-
-        info = find_slicer()
-        label = info.name
-        if info.version:
-            label += f" {info.version}"
-        checks.append({"name": "slicer", "ok": True, "detail": label})
+        checks.append(_slicer_check())
     except Exception as exc:
         logger.debug("Slicer discovery failed: %s", exc)
-        checks.append(
-            {
-                "name": "slicer",
-                "ok": False,
-                "detail": (
-                    "not found (install prusa-slicer, orcaslicer or "
-                    "bambustudio, or set KILN_SLICER_PATH)"
-                ),
-            }
-        )
+        checks.append({"name": "slicer", "ok": False, "detail": "Kiln couldn't look for a slicer on this computer"})
 
     # Database opens (not merely writable — see _database_check)
     checks.append(_database_check())
@@ -11901,6 +11983,7 @@ def generate_download(
 @click.option("--style", "-s", default=None, help="Style hint.")
 @click.option("--image", "-i", default=None, hidden=True)
 @click.option("--printer-id", default=None, help="Printer model ID for slicer profile.")
+@_slicer_option
 @click.option(
     "--material",
     "-m",
@@ -11964,6 +12047,7 @@ def generate_and_print_cmd(
     style: str | None,
     image: str | None,
     printer_id: str | None,
+    slicer: str | None,
     material: str | None,
     support_mode: str,
     timeout: int,
@@ -11997,6 +12081,7 @@ def generate_and_print_cmd(
     from kiln.slicer import SlicerError, SlicerNotFoundError
 
     _refuse_unsupported_generation(provider, image, json_mode=json_mode)
+    _slicer_or_exit(slicer, json_mode=json_mode)
 
     try:
         # --- Step 1: Generate ---
@@ -12079,6 +12164,7 @@ def generate_and_print_cmd(
         slice_result, _placement_info = _cli_placed_slice(
             ctx, model_path, plan=plan, placement=placement, json_mode=json_mode,
             **owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
+            slicer_path=slicer,
             extra_args=plan["extra_args"] or None,
             material=plan.get("declared_material"),
             loaded_material=plan.get("loaded_material"),
@@ -12206,7 +12292,10 @@ def generate_and_print_cmd(
     except GenerationError as exc:
         click.echo(format_error(str(exc), code=exc.code or "GENERATION_ERROR", json_mode=json_mode))
         sys.exit(1)
-    except (SlicerNotFoundError, SlicerError) as exc:
+    except SlicerNotFoundError as exc:
+        click.echo(format_error(str(exc), code="SLICER_NOT_FOUND", json_mode=json_mode))
+        sys.exit(1)
+    except SlicerError as exc:
         click.echo(format_error(_said_at_the_terminal(exc), code="SLICER_ERROR", json_mode=json_mode))
         sys.exit(1)
     except PrinterError as exc:
@@ -13306,26 +13395,7 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
 
     # 3. Slicer available
     try:
-        from kiln.slicer import SlicerNotFoundError, find_slicer
-
-        info = find_slicer()
-        label = info.name
-        if info.version:
-            label += f" {info.version}"
-        checks.append({"name": "slicer", "ok": True, "detail": label})
-    except SlicerNotFoundError:
-        checks.append(
-            {
-                "name": "slicer",
-                "ok": False,
-                "detail": (
-                    "not found (install prusa-slicer, orcaslicer or "
-                    "bambustudio, or set KILN_SLICER_PATH)"
-                ),
-            }
-        )
-    except OSError as exc:
-        checks.append({"name": "slicer", "ok": False, "detail": str(exc)})
+        checks.append(_slicer_check())
     except Exception as exc:
         checks.append({"name": "slicer", "ok": False, "detail": str(exc)})
 
@@ -15116,6 +15186,7 @@ def health(ctx: click.Context, json_mode: bool) -> None:
         try:
             from kiln.slicer import find_slicer
 
+            checks["slicer_said"] = _slicer_check()["detail"]
             slicer_info = find_slicer()
             checks["slicer_available"] = True
             checks["slicer_name"] = slicer_info.name
@@ -15185,12 +15256,8 @@ def health(ctx: click.Context, json_mode: bool) -> None:
             else:
                 click.echo(f"  [{mark_fail}] Printer: offline ({checks.get('printer_error', 'unknown')})")
             # Slicer
-            if checks.get("slicer_available"):
-                sname = checks.get("slicer_name", "unknown")
-                sver = checks.get("slicer_version") or "unknown"
-                click.echo(f"  [{mark_ok}] Slicer: {sname} ({sver})")
-            else:
-                click.echo(f"  [{mark_fail}] Slicer: not found")
+            mark = mark_ok if checks.get("slicer_available") else mark_fail
+            click.echo(f"  [{mark}] Slicer: {checks.get('slicer_said') or 'not found'}")
             # Kiln version
             click.echo(f"  [*] Kiln: v{checks.get('kiln_version', 'unknown')}")
             # Self-heal results, if any.  One line per rewrite.

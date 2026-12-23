@@ -3920,29 +3920,68 @@ class _SlicerToolsPlugin:
         # find_slicer
         # ------------------------------------------------------------------
 
-        @mcp.tool(annotations=read_only("Find a slicer"), name="find_slicer")
-        def find_slicer_tool() -> dict:
-            """Check if a slicer (PrusaSlicer/OrcaSlicer) is available on the system.
+        @mcp.tool(annotations=creates("See or set the slicer Kiln uses"), name="find_slicer")
+        def find_slicer_tool(set_default: str | None = None) -> dict:
+            """Which slicer Kiln uses, the slicers on this computer, and the person's default slicer.
 
-            Returns the slicer path, name, and version if found.
+            Call it when they ask "which slicer are you using?", and with
+            *set_default* when they say "use OrcaSlicer from now on", "make
+            Bambu Studio my default slicer" or "always slice with PrusaSlicer".
+            Kiln slices with PrusaSlicer, OrcaSlicer, Bambu Studio and Creality
+            Print.
+
+            A slicer asked for once ("slice this one with Orca") is not a
+            default: name it on the tool that slices, as its ``slicer``.
+
+            Args:
+                set_default: The slicer to use from now on, by name ("Bambu
+                    Studio").  "none" goes back to Kiln picking one.  Left
+                    out, nothing changes.
+
+            Tell the person ``message``.  With it: the slicer Kiln uses when
+            none is named (``path``, ``name``, ``version``, and ``why``:
+            "default" or "picked"), their ``default`` (empty when they have
+            none), and every slicer here (``installed``).  A slicer that isn't
+            on this computer is refused, with the ones that are, and the
+            default stays as it was.  When a print can't be made with the
+            default, Kiln uses one that can, and that slice's reply says so.
             """
-            try:
-                from kiln.slicer import SlicerNotFoundError
-                from kiln.slicer import find_slicer as _find_slicer
+            from kiln import slicer_choice
+            from kiln.runtime_env import is_hosted_multitenant
+            from kiln.slicer import SlicerNotFoundError
 
-                info = _find_slicer()
-                return {
-                    "success": True,
-                    **info.to_dict(),
-                }
+            asked = str(set_default or "").strip()
+            if asked:
+                if err := _srv._check_auth("config"):
+                    return err
+                if is_hosted_multitenant():
+                    return _srv._error_dict(
+                        "A default slicer is kept by the Kiln on your own computer, so it can't be set here. "
+                        "Nothing was changed.",
+                        code="LOCAL_ONLY",
+                    )
+            try:
+                said = slicer_choice.set_default(asked)["said"] if asked else None
+                now = slicer_choice.state()
             except SlicerNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Kiln couldn't find the slicer: {_plain_words.said(exc)}",
-                    code="SLICER_NOT_FOUND",
+                    _plain_words.sentence(exc), code="SLICER_NOT_FOUND",
+                    extra={"agent_hint": slicer_choice.kept_elsewhere()},
                 )
+            except ValueError as exc:
+                return _srv._error_dict(_plain_words.sentence(exc), code="NOT_SAVED")
             except Exception as exc:
                 _logger.exception("Unexpected error in find_slicer_tool")
                 return _srv._error_dict(f"Kiln couldn't look for a slicer: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
+            if said is None and now["path"] is None:
+                return _srv._error_dict(
+                    now["message"], code="SLICER_NOT_FOUND",
+                    extra={
+                        "default": now["default"], "installed": now["installed"],
+                        "agent_hint": slicer_choice.kept_elsewhere(),
+                    },
+                )
+            return {"success": True, **now, **({"message": said} if said else {})}
 
         # ------------------------------------------------------------------
         # slice_and_print

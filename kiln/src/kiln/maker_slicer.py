@@ -37,6 +37,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from kiln.slicer_choice import ask_again_with, said_name
 from kiln.untrusted_zip import open_untrusted_zip
 
 logger = logging.getLogger(__name__)
@@ -221,15 +222,6 @@ def changes_filament_by_itself(nozzles: Any) -> bool:
     return isinstance(routines, Mapping) and isinstance(routines.get(SEVERAL_FILAMENTS), Mapping)
 
 
-def said_name(info: Any) -> str:
-    """The installed slicer *info* as people call it: a slicer Kiln knows
-    by its name, any other by its program's file name."""
-    for slicer_id, known in _KNOWN.items():
-        if is_slicer(slicer_id, info):
-            return known.said
-    return os.path.basename(getattr(info, "path", "") or "") or "the slicer in use"
-
-
 def _find(slicer_id: str) -> Any | None:
     """The installed slicer called *slicer_id*, from the places
     :func:`kiln.slicer.find_slicer` looks; ``None`` quietly.  Its version is
@@ -261,7 +253,10 @@ def _miss(slicer_id: str, why: str, *, need: str | None = None, have: str | None
 
     known = _KNOWN[slicer_id]
     get_it = f"install {known.to_get}" if known.version else "install or update it"
-    remedy = fix or f"{get_it} from {known.download}, or set KILN_SLICER_PATH to its binary, and slice again"
+    remedy = fix or (
+        f"{get_it} from {known.download} and slice again (kept somewhere else, name its program in "
+        "`KILN_SLICER_PATH`)"
+    )
     said = (
         f"This print is for more than one nozzle, and {why}, so nothing was sliced. "
         f"Kiln slices this printer for more than one nozzle with {known.said}: {remedy}."
@@ -375,14 +370,14 @@ def slicer_for_several_nozzles(
     named = named_slicer(nozzles)
     slicer_id = named["name"]
     said = _KNOWN[slicer_id].said
-    in_hand = os.path.basename(getattr(current, "path", "") or "") or "the slicer in use"
+    in_hand = said_name(current)
     info = current if is_slicer(slicer_id, current) else _find(slicer_id)
     if info is None:
         raise _miss(slicer_id, f"{in_hand} cannot slice that through Kiln and {said} is not installed", need=INSTALL)
     if info is not current and chosen:
         raise _miss(
             slicer_id, f"{in_hand} was named for it",
-            fix=f"{said} is installed, so leave the slicer unnamed, or name {said}, and slice again",
+            fix=f"it is on this computer, so ask for this slice again with {said}",
         )
     shown, old = _version_miss(slicer_id, info, named["min_version"])
     if old is not None:
@@ -771,16 +766,12 @@ def will_name_its_filament(
     try:
         from kiln import slicer_choice
         from kiln.printer_profile_ids import map_printer_hint_to_profile_id
-        from kiln.slicer import find_slicer, installed_slicer_paths
+        from kiln.slicer import find_slicer
         from kiln.slicer_profiles import nozzle_record_of, resolve_slicer_profile
 
         if slicer_path is not None:
-            named, here = slicer_choice.read(slicer_path), {os.path.realpath(path): path for path in installed_slicer_paths()}
-            slicer_path = here.get(os.path.realpath(os.path.expanduser(slicer_path))) or next(
-                (info.path for info in slicer_choice.installed() if named and slicer_choice.which(info) == named), None,
-            )
-            if slicer_path is None:
-                return None
+            # One Kiln does not find on this computer raises, and is not started.
+            slicer_path = slicer_choice.look_up(str(slicer_path), may_start=slicer_choice.FOUND).path
         printer = map_printer_hint_to_profile_id(printer) or printer
         profile = resolve_slicer_profile(printer, printer_name=printer_name)
         record, current = nozzle_record_of(profile), find_slicer(slicer_path)
@@ -853,7 +844,7 @@ def slicer_for_several_filaments(
         raise _several_filaments_refusal(
             f"{said_name(current)} was named for this print, and {said} is the slicer that writes this "
             "printer's print file in more than one color",
-            fix=f"{said} is installed, so leave the slicer unnamed, or name {said}, and slice again",
+            fix=ask_again_with(info),
         )
     if info is None:
         miss: Miss = Miss(slicer=slicer_id, need=INSTALL)

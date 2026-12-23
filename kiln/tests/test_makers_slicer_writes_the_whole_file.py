@@ -5,9 +5,9 @@ slice is the file that is sent.
 With the maker's slicer in use the file opens and ends with the printer's own
 routines, read from that slicer's settings, and its package is kept beside
 the slice.  With another slicer found first, an unnamed slicer gives way to
-the maker's when it is installed.  With the maker's slicer absent the slice
-is made and no print file is: packing it would start the printer on another
-machine's sequence, which Kiln refuses.
+the maker's when it is installed, and one the person named is refused.  With
+the maker's slicer absent the slice is made and no print file is: packing it
+would start the printer on another machine's sequence, which Kiln refuses.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from kiln.maker_slicer import (
     FILAMENT_KEYS,
     FILE_KEYS,
     MACHINE_KEYS,
+    NEEDS_MAKER_SLICER,
     OWN_FILE_KEYS,
     MakerFilament,
     maker_slicer_for_own_start,
@@ -36,7 +37,7 @@ from kiln.printers.bambu_3mf import (
     multi_nozzle_print_package,
     print_package_path_for,
 )
-from kiln.slicer import slice_file
+from kiln.slicer import NozzleMapError, slice_file
 from kiln.slicer_orca import plate_temperatures, settings_to_orca_presets
 
 from .test_maker_slicer import _SETTINGS, _plate, _preset_bundle, _prusa, _studio
@@ -123,7 +124,13 @@ class TestTheMakersSlicerWritesTheWholeFile:
 
     def test_a_named_slicer_is_never_swapped(self, tmp_path):
         seen: dict = {}
-        result = _slice(tmp_path, found_first=_prusa(), installed=_studio(), seen=seen, slicer_path="/fake/PrusaSlicer")
+        with pytest.raises(NozzleMapError, match="ask for this slice again with Bambu Studio") as refused:
+            _slice(tmp_path, found_first=_prusa(), installed=_studio(), seen=seen, slicer_path="/fake/PrusaSlicer")
+        assert refused.value.code == NEEDS_MAKER_SLICER and "ran" not in seen
+
+    def test_a_named_slicer_still_slices_when_the_makers_is_absent(self, tmp_path):
+        seen: dict = {}
+        result = _slice(tmp_path, found_first=_prusa(), installed=None, seen=seen, slicer_path="/fake/PrusaSlicer")
         assert seen["ran"] == "/fake/PrusaSlicer"
         assert not os.path.isfile(print_package_path_for(result.output_path))
 
@@ -217,6 +224,7 @@ class TestAPrinterWhoseOwnStartIsNamedApart:
         monkeypatch.setattr("kiln.slicer_profiles.resolve_slicer_profile", profile)
         monkeypatch.setattr("kiln.slicer.find_slicer", lambda path=None: found_first)
         monkeypatch.setattr("kiln.slicer.installed_slicer_paths", lambda: ["/fake/PrusaSlicer", "/fake/BambuStudio"])
+        monkeypatch.setattr("kiln.slicer._runs", lambda path: str(path).startswith("/fake/"))
         monkeypatch.setattr(maker_slicer, "_find", lambda name: installed)
         monkeypatch.setattr(maker_slicer, "_vendor_files", lambda *_a, **_k: [_preset_bundle(tmp_path / "app")])
         monkeypatch.setattr(maker_slicer, "_maker_printer_preset", preset)
@@ -267,12 +275,22 @@ class TestAPrinterWhoseOwnStartIsNamedApart:
     def test_a_slicer_named_in_plain_words_is_the_one_foreseen(self, tmp_path, monkeypatch, said):
         seen: list = []
         monkeypatch.setattr("kiln.slicer.installed_slicer_paths", lambda: ["/fake/PrusaSlicer", "/fake/BambuStudio"])
+        monkeypatch.setattr("kiln.slicer._runs", lambda path: str(path).startswith("/fake/"))
         monkeypatch.setattr("kiln.slicer.find_slicer", lambda path=None: seen.append(path) or _studio())
         monkeypatch.setattr("kiln.slicer_profiles.resolve_slicer_profile", lambda *_a, **_k: _profile(tmp_path, printer_id=self._MACHINE))
         assert maker_slicer.will_name_its_filament(self._MACHINE, said) is False
         assert seen == ["/fake/BambuStudio"]
         seen.clear()
         assert maker_slicer.will_name_its_filament(self._MACHINE, "OrcaSlicer") is None and seen == []
+
+    @pytest.mark.parametrize(("arguments", "named"), [
+        ({"slicer": "Bambu Studio"}, "Bambu Studio"), ({"slicer_path": "/fake/PrusaSlicer"}, "/fake/PrusaSlicer"),
+        ({"slicer": "orca", "slicer_path": "/fake/PrusaSlicer"}, "orca"), ({"slicer": "auto"}, None), ({}, None), (None, None),
+    ])
+    def test_the_slicer_a_call_names(self, arguments, named):
+        from kiln import server
+
+        assert server._named_slicer(arguments) == named
 
     def test_a_print_nothing_is_known_of_is_not_foreseen(self, monkeypatch):
         def unknown(*_args, **_kwargs):

@@ -389,7 +389,7 @@ class TestSliceMulticolorCopies:
         with pytest.raises(ValueError, match="count must be >= 2"):
             slice_multicolor_copies("/tmp/model.stl", 1)
 
-    def _sliced(self, tmp_path, gcode: str, count: int = 2):
+    def _sliced(self, tmp_path, gcode: str, count: int = 2, slicer: str = "orcaslicer"):
         calls = []
 
         def one_plate(input_path, **kwargs):
@@ -398,7 +398,7 @@ class TestSliceMulticolorCopies:
             out_path = os.path.join(kwargs["output_dir"], "plate.gcode")
             with open(out_path, "w") as f:
                 f.write(gcode)
-            return SliceResult(success=True, output_path=out_path, slicer="orcaslicer", message="OK")
+            return SliceResult(success=True, output_path=out_path, slicer=slicer, message="OK")
 
         with patch("kiln.slicer.slice_file", side_effect=one_plate):
             result = slice_multicolor_copies(
@@ -421,7 +421,7 @@ class TestSliceMulticolorCopies:
     def test_a_plate_that_came_back_in_one_filament_is_refused_in_plain_words(self, tmp_path):
         one_color = "\n".join(line for line in ONE_PRINT.splitlines() if line not in ("T0", "T1"))
         with pytest.raises(SlicerError) as refused:
-            self._sliced(tmp_path, one_color)
+            self._sliced(tmp_path, one_color, slicer="prusaslicer")
         said = str(refused.value)
         assert "prints every copy in one filament, so it is not handed over" in said
         assert "OrcaSlicer and Bambu Studio give each copy its own filament" in said

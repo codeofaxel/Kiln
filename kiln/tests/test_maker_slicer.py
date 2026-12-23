@@ -290,7 +290,7 @@ class TestWhichSlicerMakesTheSlice:
         with pytest.raises(NozzleMapError) as refused:
             self._choose(tmp_path, _orca(), chosen=True, found=_prusa())
         assert not isinstance(refused.value, OneNozzleInstead)
-        assert "PrusaSlicer is installed" in str(refused.value)
+        assert "it is on this computer, so ask for this slice again with PrusaSlicer" in str(refused.value)
 
     @pytest.mark.parametrize("version", ["2.5.0", "2.5", "2.10.0", "3.0"])
     def test_a_slicer_at_or_above_the_floor_is_accepted(self, tmp_path, version):
@@ -643,7 +643,9 @@ class TestTheSlice:
         monkeypatch.setattr(maker_slicer_notes, "_hosted", lambda: True)
         result = self._slice(tmp_path, _slicer_swapping({}, 25), slicer=_prusa("2.4.0"))
         assert result.one_nozzle == {"filament_swaps": 25}
-        assert "PrusaSlicer" not in result.message and not notes.exists()
+        # The slicer that made the file is named, and none to install or update.
+        assert result.message.count("PrusaSlicer") == 1 and not notes.exists()
+        assert not any(word in result.message.lower() for word in ("install", "update", "newer"))
 
     def test_a_map_that_moves_a_filament_is_refused(self, tmp_path):
         with pytest.raises(NozzleMapError) as refused:

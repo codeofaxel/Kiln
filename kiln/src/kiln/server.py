@@ -3400,8 +3400,10 @@ def _with_no_slot_named(
 
 def _named_slicer(arguments: dict[str, Any] | None) -> str | None:
     """The slicer a call names, or ``None`` when it leaves that to Kiln."""
-    named = (arguments or {}).get("slicer_path")
-    return named if isinstance(named, str) and named.strip() else None
+    from kiln.slicer_choice import asked_for, names_none
+
+    named = asked_for((arguments or {}).get("slicer"), (arguments or {}).get("slicer_path"))
+    return None if names_none(named) else named
 
 
 def _plastic_of_the_call(arguments: dict[str, Any] | None, wanted: list[Any]) -> str | None:

@@ -270,10 +270,11 @@ class TestProjectFiles:
             return sl.SliceResult(success=True, output_path=out_file, slicer=slicer.name, message="Sliced proj.3mf")
 
         monkeypatch.setattr(sl, "_slice_with_orca", fake_orca)
+        monkeypatch.setattr(sl, "find_slicer", lambda _named=None: sl.SlicerInfo(path=creality, name="crealityprint"))
         from kiln.slicer_profiles import resolve_slicer_profile
 
         result = sl.slice_file(project, output_dir=str(tmp_path / "out"), profile=resolve_slicer_profile("k1"),
-                               slicer_path=creality, material="PLA")
+                               material="PLA")
         assert handed == [orca]
         assert "a project file: sliced with OrcaSlicer" in result.message
 

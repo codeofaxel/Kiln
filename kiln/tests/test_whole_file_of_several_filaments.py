@@ -293,7 +293,7 @@ class TestRefusedBeforeAnythingIsSliced:
 
     def test_another_slicer_was_named(self, tmp_path):
         said, _ = self._refused(tmp_path, found_first=_prusa(), installed=_studio(), slicer_path="/fake/PrusaSlicer")
-        assert "PrusaSlicer was named" in said and "leave the slicer unnamed, or name Bambu Studio" in said
+        assert "PrusaSlicer was named" in said and "ask for this slice again with Bambu Studio" in said
 
     def test_the_makers_slicer_does_not_state_the_printers_routines(self, tmp_path):
         seen: dict = {}

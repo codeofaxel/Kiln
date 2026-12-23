@@ -116,7 +116,7 @@ A machine gets its Kiln plan from the Kiln account it is signed in to: run `kiln
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `KILN_SLICER_PATH` | No | auto-detect | Path to PrusaSlicer/OrcaSlicer binary |
+| `KILN_SLICER_PATH` | No | auto-detect | The slicer to use when none is named and no default is set, by name (`OrcaSlicer`) or by the path of its program |
 
 ### Plugins
 
