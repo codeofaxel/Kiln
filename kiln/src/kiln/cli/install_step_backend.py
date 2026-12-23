@@ -7,7 +7,7 @@ neither is something we can install for somebody: FreeCAD is a GUI package
 behind a platform-specific package manager, and Gmsh is mesh-only.
 
 The OCCT kernel is.  ``cadquery-ocp-novtk`` ships a wheel for every Python
-and platform Kiln supports, so a plain pip install works everywhere — no
+and platform Kiln supports, so a plain package install works everywhere — no
 package manager, no GUI installer, no admin password.  That is the whole
 reason this command can exist.
 
@@ -16,7 +16,8 @@ dependency.
 
 It installs into the interpreter running Kiln (``sys.executable``), not
 whatever ``pip`` happens to be first on PATH, so a pipx/uv/venv install gets
-the backend in the environment that will actually look for it.  Like
+the backend in the environment that will actually look for it.  An
+environment uv made has no pip, so uv installs into it.  Like
 ``install-openscad``, it never pretends to succeed: after the attempt it
 re-probes the live backend and tells the truth.
 """
@@ -28,6 +29,8 @@ import sys
 import click
 
 from kiln import run_program
+from kiln.cli_command import shell_line
+from kiln.self_update import add_argvs, add_line
 
 _DOCS_URL = "https://kiln3d.com/docs/step"
 
@@ -70,10 +73,10 @@ def _run(cmd: list[str]) -> tuple[bool, str]:
     return res.returncode == 0, ((res.stdout or "") + (res.stderr or "")).strip()
 
 
-def _manual(cmd: list[str]) -> None:
+def _manual(line: str) -> None:
     click.echo("")
     click.echo(click.style("  Do this one step yourself:", bold=True))
-    click.echo(f"    {' '.join(cmd)}")
+    click.echo(f"    {line}")
     click.echo("    Then run:  kiln install-step-backend  (to confirm)")
     click.echo(f"    Details:   {_DOCS_URL}")
 
@@ -111,8 +114,13 @@ def install_step_backend(force: bool) -> None:
 
     # The range Kiln's kernel code has been run against, not the newest
     # kernel there is: the next major renames calls.
-    cmd = [sys.executable, "-m", "pip", "install", "--upgrade", PIP_REQUIREMENT]
-    click.echo(f"  $ {' '.join(cmd)}")
+    argvs = add_argvs(PIP_REQUIREMENT)
+    if not argvs:
+        click.echo(click.style("  This computer has nothing Kiln can install it with (pip or uv).", fg="yellow"))
+        _manual(add_line(PIP_REQUIREMENT))
+        return
+    cmd = argvs[0]
+    click.echo(f"  $ {shell_line(cmd)}")
     ok, note = _run(cmd)
 
     # PEP 668: a distro-managed Python refuses the install.  Adding
@@ -128,7 +136,7 @@ def install_step_backend(force: bool) -> None:
         )
         click.echo("  Safest: install Kiln in a virtualenv, or with pipx/uv.")
         click.echo("  Or, if you're sure, re-run pip with:")
-        _manual(cmd + ["--break-system-packages"])
+        _manual(shell_line([*cmd, "--break-system-packages"]))
         return
 
     # Re-probe honestly — pip exiting 0 is not proof the backend imports.
@@ -143,20 +151,20 @@ def install_step_backend(force: bool) -> None:
     if ok and not available:
         click.echo(
             click.style(
-                f"  pip installed {PIP_BACKEND}, but Kiln still can't load a STEP\n"
+                f"  The install of {PIP_BACKEND} finished, but Kiln still can't load a STEP\n"
                 "  backend. That usually means Kiln is running from a different\n"
                 "  Python than the one just installed into.",
                 fg="yellow",
             )
         )
         click.echo(f"  Kiln's interpreter:  {sys.executable}")
-        _manual(cmd)
+        _manual(shell_line(cmd))
         return
 
     click.echo(click.style("  Automatic install didn't complete.", fg="yellow"))
     if note:
         click.echo("  " + note.splitlines()[-1][:200])
-    _manual(cmd)
+    _manual(shell_line(cmd))
 
 
 def register_install_step_backend_cli(cli_group: click.Group) -> None:

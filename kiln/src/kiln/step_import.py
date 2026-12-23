@@ -40,6 +40,7 @@ from typing import Any
 from kiln import plain_words as _plain_words
 from kiln import run_program
 from kiln.cli_command import kiln_command
+from kiln.self_update import add_line, bring_back
 
 logger = logging.getLogger(__name__)
 
@@ -94,8 +95,9 @@ INSTALL_COMMAND = kiln_command("install-step-backend")
 #: package directly rather than the ``kiln3d[step]`` extra: the extra only
 #: exists in a release that ships it, so telling a user on any earlier
 #: version to install it hands them an instruction that fails.  This one is
-#: true on every version, including the one they already have.
-PIP_INSTALL_COMMAND = f'pip install "{PIP_REQUIREMENT}"'
+#: true on every version, including the one they already have, and names the
+#: installer that fits how this copy was installed.
+PIP_INSTALL_COMMAND = add_line(PIP_REQUIREMENT)
 
 _LOCAL_INSTALL_HELP = (
     "No STEP import backend found on this machine.\n"
@@ -1034,8 +1036,12 @@ def _ocp_available() -> bool:
     ``cadquery-ocp``, and full ``cadquery`` transitively), and a user who
     already has any of them should just work.  See :data:`PIP_BACKEND` for
     which one Kiln installs.
+
+    When it is missing from a copy that an update can have dropped it from,
+    Kiln first puts back the one uv still keeps on this computer
+    (:func:`kiln.self_update.bring_back`; never a download).
     """
-    return _module_installed("OCP")
+    return _module_installed("OCP") or (bring_back(PIP_REQUIREMENT) and _module_installed("OCP"))
 
 
 def check_step_support() -> dict[str, Any]:

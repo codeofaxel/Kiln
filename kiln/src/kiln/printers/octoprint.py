@@ -406,10 +406,7 @@ class OctoPrintSockJSMonitor:
     def start(self) -> None:
         """Start the background listener thread."""
         if not _WS_AVAILABLE:
-            logger.warning(
-                "websocket-client not installed -- push monitoring unavailable. "
-                "Install with: pip install websocket-client"
-            )
+            logger.warning("websocket-client is missing from this copy of Kiln -- push monitoring unavailable")
             return
 
         if self._thread is not None and self._thread.is_alive():

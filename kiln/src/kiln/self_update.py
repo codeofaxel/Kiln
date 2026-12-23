@@ -26,7 +26,10 @@ Three things it gets right:
 from __future__ import annotations
 
 import contextlib
+import importlib
 import importlib.util
+import json
+import logging
 import os
 import re
 import shutil
@@ -34,9 +37,13 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from importlib import metadata
 from pathlib import Path
 
 from kiln import plain_words as _plain_words
+from kiln.cli_command import shell_line
+
+logger = logging.getLogger(__name__)
 
 PACKAGE_NAME = "kiln3d"
 UPGRADE_COMMAND = f"pip install --upgrade {PACKAGE_NAME}"
@@ -48,6 +55,7 @@ RESTART_NOTE = (
 )
 
 _DEFAULT_TIMEOUT_S = 300
+_BRING_BACK_TIMEOUT_S = 60
 
 # Set by a program that installs Kiln and keeps it up to date itself (a plugin
 # manager pinning one release, an OS package).  Its value is the command that
@@ -154,6 +162,68 @@ def installer_argvs(
     return argvs
 
 
+def add_argvs(
+    requirement: str,
+    *,
+    find_spec: Callable[[str], object] | None = None,
+    which: Callable[[str], str | None] | None = None,
+) -> list[list[str]]:
+    """The commands that add *requirement* to the environment Kiln runs from,
+    best first: its own pip, else uv, which made an environment that has
+    none.  Empty when this computer has neither."""
+    find_spec = find_spec or importlib.util.find_spec
+    try:
+        has_pip = find_spec("pip") is not None
+    except Exception:  # noqa: BLE001 -- a broken finder means "no pip here"
+        has_pip = False
+    if has_pip:
+        return [[sys.executable, "-m", "pip", "install", "--upgrade", requirement]]
+    uv = _uv(which or shutil.which)
+    return [[uv, "pip", "install", "--upgrade", "--python", sys.executable, requirement]] if uv else []
+
+
+def add_line(requirement: str, kind: str | None = None) -> str:
+    """The one line that adds *requirement* to this copy of Kiln by hand, for
+    the way it was installed."""
+    kind = kind or install_kind()
+    if kind == UV_TOOL:
+        return f'{shell_line([_uv(shutil.which) or "uv", "pip", "install", "--python", sys.executable])} "{requirement}"'
+    if kind == PIPX:
+        return f'pipx inject {PACKAGE_NAME} "{requirement}"'
+    return f'pip install "{requirement}"'
+
+
+_brought_back: set[str] = set()
+
+
+def bring_back(
+    requirement: str,
+    *,
+    kind: str | None = None,
+    runner: Callable[..., subprocess.CompletedProcess] | None = None,
+    which: Callable[[str], str | None] | None = None,
+) -> bool:
+    """Put *requirement* back into a uv copy of Kiln from what uv already
+    keeps on this computer, and say whether that worked.
+
+    For a package that was in this copy and that an update to it dropped.
+    Nothing is downloaded: with no copy kept, uv refuses and nothing changes.
+    Tried once per process, never for a copy another program manages.
+    """
+    if requirement in _brought_back or managed_update_command() or (kind or install_kind()) != UV_TOOL:
+        return False
+    _brought_back.add(requirement)
+    uv = _uv(which or shutil.which)
+    if not uv:
+        return False
+    argv = [uv, "pip", "install", "--offline", "--python", sys.executable, requirement]
+    if not run_installer([argv], runner=runner, timeout=_BRING_BACK_TIMEOUT_S).ok:
+        return False
+    importlib.invalidate_caches()
+    logger.info("Kiln put %s back from uv's own copy", requirement)
+    return True
+
+
 #: How a Kiln can have been installed, as :func:`install_kind` names it.
 UV_TOOL = "uv_tool"
 PIPX = "pipx"
@@ -183,15 +253,143 @@ def _uv(which: Callable[[str], str | None]) -> str | None:
     return str(local) if local.is_file() else None
 
 
+# A requirement's package name, and the extras it asks that package for.
+_REQUIREMENT_RE = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[([^\]]*)\])?")
+_EXTRA_RE = re.compile(r"""\bextra\s*==\s*["']([^"']+)["']""")
+
+
+def _key(name: str) -> str:
+    """A package name as package indexes compare it."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _packages_in(prefix: str | os.PathLike[str]) -> dict[str, metadata.Distribution]:
+    """The packages installed in the environment at *prefix*, by :func:`_key`."""
+    root = Path(prefix)
+    folders = [root / "Lib" / "site-packages", *sorted(root.glob("lib/python*/site-packages"))]
+    found: dict[str, metadata.Distribution] = {}
+    for dist in metadata.distributions(path=[str(folder) for folder in folders if folder.is_dir()]):
+        name = dist.metadata["Name"]
+        if name:
+            found.setdefault(_key(name), dist)
+    return found
+
+
+def _asks_for(dist: metadata.Distribution, extras: frozenset[str]) -> Iterator[tuple[str, frozenset[str]]]:
+    """The packages *dist* needs with *extras* asked of it, each with the
+    extras it asks of them.  Every platform's needs count."""
+    for line in dist.requires or ():
+        wanted, _, marker = line.partition(";")
+        only_for = {_key(name) for name in _EXTRA_RE.findall(marker)}
+        named = _REQUIREMENT_RE.match(wanted)
+        if named and (not only_for or only_for & extras):
+            asked = (named[2] or "").split(",")
+            yield _key(named[1]), frozenset(_key(name) for name in asked if name.strip())
+
+
+def _brings(packages: dict[str, metadata.Distribution], name: str, *extras: str) -> set[str]:
+    """*name* and every installed package that comes along with it."""
+    seen: set[tuple[str, frozenset[str]]] = set()
+    todo = [(name, frozenset(_key(extra) for extra in extras))]
+    while todo:
+        item = todo.pop()
+        if item in seen or item[0] not in packages:
+            continue
+        seen.add(item)
+        todo.extend(_asks_for(packages[item[0]], item[1]))
+    return {package for package, _ in seen}
+
+
+def _as_it_is(dist: metadata.Distribution) -> str:
+    """The requirement that installs *dist* again: from the address it came
+    from, else at its version."""
+    name = dist.metadata["Name"]
+    try:
+        origin = json.loads(dist.read_text("direct_url.json") or "{}")
+    except ValueError:
+        origin = {}
+    url = origin.get("url")
+    if not url:
+        return f"{name}=={dist.version}"
+    source = origin.get("vcs_info") or {}
+    return f"{name} @ {source['vcs']}+{url}@{source['commit_id']}" if source else f"{name} @ {url}"
+
+
+def added_parts(prefix: str | os.PathLike[str] | None = None) -> list[str]:
+    """What was added to the Kiln at *prefix* (default: the one running here)
+    beyond what Kiln itself installs: the requirements that add it again.
+
+    Read from the packages that are there, so the way a part was added does
+    not matter.  One of Kiln's own optional parts is named as that
+    (``kiln3d[step]``), and the release being installed says which version of it
+    fits; these come first.  Any other package is named as it is.  A package
+    that only came along with another is left to that one.
+    """
+    packages = _packages_in(prefix or sys.prefix)
+    kiln = packages.get(PACKAGE_NAME)
+    if kiln is None:
+        return []
+    included = _brings(packages, PACKAGE_NAME)
+    added = set(packages) - included
+    parts: list[str] = []
+    for extra in kiln.metadata.get_all("Provides-Extra") or ():
+        needs = {name for name, _ in _asks_for(kiln, frozenset({_key(extra)}))} - included
+        if needs and needs <= added:
+            parts.append(f"{PACKAGE_NAME}[{extra}]")
+            added -= _brings(packages, PACKAGE_NAME, extra)
+    # The package that brings the most first: what it brings needs no line.
+    for name in sorted(added, key=lambda name: (-len(_brings(packages, name)), name)):
+        if name in added:
+            parts.append(_as_it_is(packages[name]))
+            added -= _brings(packages, name)
+    return parts
+
+
+def parts_to_keep(kind: str) -> list[str]:
+    """:func:`added_parts` of the Kiln running here when its update, for this
+    *kind* of install, would otherwise drop them.  Never raises: packages that
+    cannot be read never stop an update."""
+    if kind != UV_TOOL:
+        return []
+    try:
+        return added_parts()
+    except Exception:  # noqa: BLE001 -- logged; the update goes ahead without them
+        logger.warning("what was added to this Kiln could not be read", exc_info=True)
+        return []
+
+
+def _own(part: str) -> bool:
+    return part.startswith(f"{PACKAGE_NAME}[")
+
+
+def left_behind(argv: Sequence[str], parts: Sequence[str]) -> str:
+    """One line for the person when the update that worked, *argv*, went ahead
+    without some of *parts*: which, and the command that adds them again.
+    Empty when everything came along."""
+    lost = [part for part in parts if part not in argv]
+    if not lost:
+        return ""
+    again = shell_line([argv[0], "pip", "install", "--python", sys.executable, *lost])
+    names = ", ".join(f"`{part}`" for part in lost)
+    return f"The update could not bring along what you had added to Kiln: {names}. To add it again, run `{again}`."
+
+
 def update_argvs(
     *,
     kind: str | None = None,
     find_spec: Callable[[str], object] | None = None,
     which: Callable[[str], str | None] | None = None,
+    parts: Sequence[str] = (),
 ) -> list[list[str]]:
     """The commands that update the Kiln running here in place, best first,
     for the way it was installed (:func:`install_kind`).  Empty when this
-    computer has nothing that can."""
+    computer has nothing that can.
+
+    *parts* is what was added to this copy (:func:`added_parts`).  uv makes
+    Kiln's environment match the command exactly, so a uv copy names them
+    all, then Kiln's own alone, then none: a part that can no longer be
+    installed never holds an update back.  pip and pipx leave them in place.
+    """
     find_spec = find_spec or importlib.util.find_spec
     which = which or shutil.which
     kind = kind or install_kind()
@@ -199,11 +397,19 @@ def update_argvs(
     if kind == UV_TOOL:
         # The installer pins the release it installed, so a plain upgrade
         # would keep it; installing the package again, upgraded, does not.
+        # Without --force the environment is changed only once everything is
+        # downloaded, so a dropped connection leaves this Kiln as it was.
         if not uv:
             return []
         python = f"{sys.version_info[0]}.{sys.version_info[1]}"
-        return [[uv, "tool", "install", "--force", "--upgrade", "--python", python, PACKAGE_NAME]]
-    argvs: list[list[str]] = []
+        argvs = []
+        for carried in (list(parts), [part for part in parts if _own(part)], []):
+            along = [word for part in carried for word in ("--with", part)]
+            argv = [uv, "tool", "install", "--upgrade", "--python", python, *along, PACKAGE_NAME]
+            if argv not in argvs:
+                argvs.append(argv)
+        return argvs
+    argvs = []
     if kind == PIPX:
         pipx = which("pipx")
         if pipx:
@@ -217,6 +423,23 @@ def update_argvs(
     elif uv:
         argvs.append([uv, "pip", "install", "--upgrade", "--python", sys.executable, PACKAGE_NAME])
     return argvs
+
+
+def put_back_argv(argvs: Sequence[list[str]], kind: str) -> list[str] | None:
+    """The command that installs Kiln again when a failed update of a uv copy
+    took it away, else ``None``.  uv does that when another program called
+    ``kiln`` stands where it puts Kiln's."""
+    if kind != UV_TOOL or not argvs or install_kind() == UV_TOOL:
+        return None
+    first = argvs[0]
+    return [*first[:3], "--force", *first[3:]]
+
+
+def missing_part(what: str, package: str) -> str:
+    """What to say when *package*, which every install of Kiln has, cannot be
+    loaded: this copy is incomplete, and the line that completes it."""
+    line = managed_update_command() or update_line()
+    return f"{what} needs `{package}`, a part of Kiln that this copy is missing. To put it back, run `{line}`."
 
 
 #: What a person types to update, for each way Kiln can be installed.
@@ -296,8 +519,6 @@ _INSTALLED_RE = re.compile(
 def current_version() -> str:
     """The version running right now (best-effort)."""
     try:
-        from importlib import metadata
-
         return metadata.version(PACKAGE_NAME)
     except Exception:  # noqa: BLE001
         try:
@@ -379,7 +600,8 @@ def perform_upgrade(
             }
         kind = install_kind()
         line = update_line(kind)
-        argvs = update_argvs(kind=kind)
+        parts = parts_to_keep(kind)
+        argvs = update_argvs(kind=kind, parts=parts)
         if not argvs:
             return {
                 "ok": False,
@@ -390,6 +612,9 @@ def perform_upgrade(
                 "message": f"This computer has nothing Kiln can update itself with. Update it with: {line}",
             }
         run = run_installer(argvs, runner=runner, timeout=timeout)
+        again = None if run.ok else put_back_argv(argvs, kind)
+        if again:
+            run = run_installer([again], runner=runner, timeout=timeout)
         if run.error:
             return {
                 "ok": False,
@@ -429,6 +654,8 @@ def perform_upgrade(
         if installed is not None and installed == before:
             # An installer that reinstalls names the version it put back.
             installed = None
+        lost = left_behind(run.argv or [], parts)
+        also = f" {lost}" if lost else ""
         if installed is None:
             # The installer ran clean and changed nothing → already current.
             return {
@@ -436,7 +663,8 @@ def perform_upgrade(
                 "status": "already_latest",
                 "current": before,
                 "restart_required": False,
-                "message": f"You're already on the latest Kiln ({before}). Nothing to do.",
+                "left_behind": lost,
+                "message": f"You're already on the latest Kiln ({before}). Nothing to do.{also}",
             }
         return {
             "ok": True,
@@ -444,7 +672,8 @@ def perform_upgrade(
             "current": before,
             "installed": installed,
             "restart_required": True,
-            "message": f"Updated Kiln {before} → {installed}. {RESTART_NOTE}{_bridge_clause()}",
+            "left_behind": lost,
+            "message": f"Updated Kiln {before} → {installed}. {RESTART_NOTE}{_bridge_clause()}{also}",
         }
 
 

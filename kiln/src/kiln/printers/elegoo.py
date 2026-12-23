@@ -391,10 +391,9 @@ class ElegooAdapter(PrinterAdapter):
         try:
             import websocket
         except ImportError as exc:
-            raise PrinterError(
-                "Elegoo SDCP support requires the websocket-client package.  "
-                "Install it with: pip install 'kiln3d[elegoo]' or pip install websocket-client",
-            ) from exc
+            from kiln.self_update import missing_part
+
+            raise PrinterError(missing_part("Elegoo support", "websocket-client")) from exc
 
         with self._ws_lock:
             # Tear down stale connection.

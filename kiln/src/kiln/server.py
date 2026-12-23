@@ -1999,10 +1999,9 @@ def _get_adapter() -> PrinterAdapter:
         )
     elif printer_type == "elegoo":
         if ElegooAdapter is None:
-            raise RuntimeError(
-                "Elegoo SDCP support requires websocket-client.  "
-                "Install it with: pip install 'kiln3d[elegoo]' or pip install websocket-client"
-            )
+            from kiln.self_update import missing_part
+
+            raise RuntimeError(missing_part("Elegoo support", "websocket-client"))
         mainboard_id = os.environ.get("KILN_PRINTER_MAINBOARD_ID", "")
         _adapter = ElegooAdapter(host=host, mainboard_id=mainboard_id)
     elif printer_type == "prusalink":
@@ -2810,9 +2809,9 @@ def _build_adapter_from_config_entry(name: str, entry: dict[str, Any]) -> Printe
         )
     elif printer_type == "elegoo":
         if ElegooAdapter is None:
-            raise RuntimeError(
-                f"Config entry {name!r} is type 'elegoo' but websocket-client is not installed."
-            )
+            from kiln.self_update import missing_part
+
+            raise RuntimeError(f"{name}: {missing_part('Elegoo support', 'websocket-client')}")
         mainboard_id = str(entry.get("mainboard_id") or os.environ.get("KILN_PRINTER_MAINBOARD_ID", ""))
         adapter = ElegooAdapter(host=host, mainboard_id=mainboard_id)
     elif printer_type == "prusalink":
@@ -17337,10 +17336,9 @@ def register_printer(
             )
         elif printer_type == "elegoo":
             if ElegooAdapter is None:
-                return _error_dict(
-                    "Elegoo SDCP support requires websocket-client.  Install it with: pip install websocket-client",
-                    code="MISSING_DEPENDENCY",
-                )
+                from kiln.self_update import missing_part
+
+                return _error_dict(missing_part("Elegoo support", "websocket-client"), code="MISSING_DEPENDENCY")
             adapter = ElegooAdapter(
                 host=host,
                 mainboard_id=serial or "",
