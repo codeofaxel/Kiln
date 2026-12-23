@@ -12176,7 +12176,10 @@ def _resolve_slicer(slicer: Any, slicer_path: Any = None) -> tuple[str | None, d
         refused = slicer_choice.missing(asked)
     except SlicerNotFoundError as exc:
         refused = _plain_words.sentence(exc)
-    return (None, _error_dict(refused, code=slicer_choice.NOT_HERE)) if refused else (asked, None)
+    if refused:
+        hint = {"agent_hint": slicer_choice.kept_elsewhere()}
+        return None, _error_dict(refused, code=slicer_choice.NOT_HERE, extra=hint)
+    return asked, None
 
 
 def _slicer_again(tool: str, asked: str | None) -> dict[str, str]:

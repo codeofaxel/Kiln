@@ -122,7 +122,7 @@ class TestByPlace:
         computer("PrusaSlicer")
         app = tmp_path / "home" / "Applications" / "Creality Print.app"
         program = _mac_app(app, "CrealityPrint")
-        choice = slicer_choice.choose(typed.format(app=app, program=program), may_start=slicer_choice.TYPED)
+        choice = slicer_choice.choose(slicer_choice.typed(typed.format(app=app, program=program)))
         assert choice.info.path == program and slicer_choice.said_name(choice.info) == "Creality Print"
 
     def test_windows_prusaslicer_is_driven_through_the_program_that_answers(self, computer, tmp_path):
@@ -135,17 +135,19 @@ class TestByPlace:
         computer("PrusaSlicer")
         program = _program(tmp_path / "work" / "OrcaSlicer")
         monkeypatch.chdir(tmp_path / "work")
-        slicer_choice.set_default("./OrcaSlicer", may_start=slicer_choice.TYPED)
+        slicer_choice.set_default(slicer_choice.typed("./OrcaSlicer"))
         monkeypatch.chdir(tmp_path)
         assert os.path.realpath(find_slicer().path) == os.path.realpath(program)
 
     def test_nobody_points_the_shared_server_at_a_program(self, computer, tmp_path, monkeypatch):
         computer("PrusaSlicer")
-        theirs = _program(tmp_path / "uploads" / "program")
-        assert find_slicer(theirs).path == theirs, "on their own computer it is theirs to start"
+        theirs = _program(tmp_path / "uploads" / "OrcaSlicer")
+        asks = (theirs, slicer_choice.typed(theirs), slicer_choice.asked_for(None, theirs))
+        assert [find_slicer(asked).path for asked in asks] == [theirs] * 3, "on their own computer it is theirs to start"
         monkeypatch.setattr("kiln.runtime_env.is_hosted_multitenant", lambda: True)
-        with pytest.raises(SlicerNotFoundError):
-            find_slicer(theirs)
+        for asked in asks:
+            with pytest.raises(SlicerNotFoundError, match="^Kiln slices with a slicer it finds on this computer"):
+                find_slicer(asked)
 
 
 class TestTheDefault:
@@ -173,7 +175,7 @@ class TestTheDefault:
     def test_a_default_set_by_its_place_is_found_again_where_it_moved_to(self, computer, tmp_path):
         computer("PrusaSlicer")
         first = _program(tmp_path / "Applications" / "OrcaSlicer_V2.3.0.AppImage")
-        slicer_choice.set_default(first, may_start=slicer_choice.TYPED)
+        slicer_choice.set_default(slicer_choice.typed(first))
         os.remove(first)
         second = _program(tmp_path / "Applications" / "OrcaSlicer_V2.3.2.AppImage")
         computer("PrusaSlicer", versions={second: None})
@@ -185,7 +187,7 @@ class TestTheDefault:
     def test_a_default_set_by_its_place_and_gone_is_refused_by_name(self, computer, tmp_path):
         computer("PrusaSlicer")
         program = _program(tmp_path / "elsewhere" / "OrcaSlicer")
-        slicer_choice.set_default(program, may_start=slicer_choice.TYPED)
+        slicer_choice.set_default(slicer_choice.typed(program))
         os.remove(program)
         with pytest.raises(SlicerNotFoundError, match="^OrcaSlicer is your default slicer, and it isn't on this"):
             find_slicer()

@@ -9,8 +9,10 @@ cannot do.
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +32,7 @@ from . import test_whole_file_of_several_filaments as several_filaments
 from .test_maker_slicer import _preset_bundle
 from .test_slicer import ONE_PRINT
 from .test_slicer_creality import _UNREADABLE_PARTS, _model_xml, _tetra, _write_3mf
+from .test_slicer_orca_multicolor import _ORCA, _installed
 
 VERSIONS = {
     "PrusaSlicer": "PrusaSlicer-2.9.4 based on Slic3r", "OrcaSlicer": "OrcaSlicer-2.3.2",
@@ -263,3 +266,90 @@ class TestCopiesInTheirOwnColors:
     def test_the_reply_says_which_slicer_made_them(self, copies):
         slicer_choice.set_default("OrcaSlicer")
         assert "OrcaSlicer, your default" in copies(None).message
+
+
+class TestAProjectANewerSlicerSaved:
+    """OrcaSlicer stops at a project a newer slicer saved, and at settings in
+    it whose values it does not take.  It is handed the project so it opens."""
+
+    #: What a project states: its presets and machine, one setting OrcaSlicer takes, and two it does not, saved by a
+    #: newer slicer for the slicer to work out.
+    SAVED = {
+        "printer_settings_id": "a printer", "print_settings_id": "a process", "filament_settings_id": ["one", "two"],
+        "nozzle_diameter": ["0.4"], "printable_height": "250", "seam_position": "random",
+        "wall_filament": "0", "tree_support_wall_count": "-1",
+    }
+
+    @pytest.fixture
+    def project(self, tmp_path) -> str:
+        """Two parts, a filament each, as a newer Bambu Studio saves them."""
+        path = tmp_path / "two parts.3mf"
+        with zipfile.ZipFile(several_nozzles._plate(tmp_path)) as plate, zipfile.ZipFile(path, "w") as out:
+            for name in plate.namelist():
+                held = plate.read(name)
+                out.writestr(name, held.replace(b">Kiln</metadata>", b">BambuStudio-99.00.00.00</metadata>"))
+            out.writestr("Metadata/project_settings.config", json.dumps(self.SAVED))
+        return str(path)
+
+    @staticmethod
+    def _slice(project: str, tmp_path: Path) -> SliceResult:
+        return slice_file(project, output_dir=str(tmp_path / "out"), profile=resolve_slicer_profile("ender3"))
+
+    @pytest.fixture
+    def handed(self, computer, monkeypatch) -> list[dict[str, bytes]]:
+        """What each run of an OrcaSlicer that answers as the real one does was handed: the files in the project."""
+        computer.has("PrusaSlicer", "OrcaSlicer")
+        seen: list[dict[str, bytes]] = []
+        writes = computer._run
+
+        def run(cmd, **more):
+            with zipfile.ZipFile(cmd[-1]) as zf:
+                seen.append({name: zf.read(name) for name in zf.namelist()})
+            refused = {"wall_filament": "0 not in range [1,340]", "tree_support_wall_count": "-1 not in range [0,2]"}
+            left = [f"{key}: {why}" for key, why in refused.items()
+                    if key in json.loads(seen[-1]["Metadata/project_settings.config"])]
+            if "--allow-newer-file" not in cmd:
+                said = "[error]   Version Check: File Version 99.0.0.0 not supported by current cli version 2.3.2\n"
+                return SimpleNamespace(returncode=232, stdout=f"{said}run found error, exit\n", stderr="")
+            if left:
+                said = "\n".join(["Param values in 3mf/config error: ", *left, ""])
+                return SimpleNamespace(returncode=238, stdout="run found error, exit\n", stderr=said)
+            return writes(cmd, **more)
+
+        monkeypatch.setattr(sl, "_run_slicer_with_startup_retry", run)
+        return seen
+
+    def test_the_default_makes_it_and_only_what_it_does_not_take_is_left_out(self, handed, computer, project, tmp_path):
+        before = Path(project).read_bytes()
+        slicer_choice.set_default("OrcaSlicer")
+        result = self._slice(project, tmp_path)
+        assert computer.ran == ["OrcaSlicer"] and result.slicer_choice["why"] == slicer_choice.DEFAULT
+        first, last = handed[0], handed[-1]
+        saved, taken = (json.loads(each.pop("Metadata/project_settings.config")) for each in (first, last))
+        assert set(saved) - set(taken) == {"wall_filament", "tree_support_wall_count"}
+        assert taken == {key: saved[key] for key in taken}
+        assert last == first, "the parts and the pictures go as they were"
+        assert Path(project).read_bytes() == before, "the person's file is theirs"
+
+    def test_another_reason_to_stop_is_told_as_it_was(self, handed, computer, project, tmp_path, monkeypatch):
+        runs: list[str] = []
+
+        def stops(cmd, **_more):
+            runs.append(cmd[-1])
+            said = "Param values in 3mf/config error: \nlayer_height: 9 not in range [0,1]\n"
+            return SimpleNamespace(returncode=238, stdout="", stderr=said)
+
+        monkeypatch.setattr(sl, "_run_slicer_with_startup_retry", stops)
+        slicer_choice.set_default("OrcaSlicer")
+        with pytest.raises(SlicerError, match="layer_height: 9 not in range"):
+            self._slice(project, tmp_path)
+        assert len(runs) == 1, "the project does not state it, so there is nothing to leave out"
+
+    @pytest.mark.skipif(not _installed(_ORCA), reason="OrcaSlicer not installed")
+    def test_the_real_orcaslicer_makes_it(self, monkeypatch, project, tmp_path):
+        monkeypatch.setattr(slicer_choice, "default", lambda: "orcaslicer")
+        result = self._slice(project, tmp_path)
+        text = Path(result.output_path).read_text(errors="replace")
+        assert "generated by OrcaSlicer" in text[:400]
+        assert {"T0", "T1"} <= set(text.split("\n")), "each part in its own filament"
+        assert "; seam_position = random" in text, "what the project says and OrcaSlicer takes still counts"

@@ -37,6 +37,7 @@ import os
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -650,17 +651,58 @@ def _on(platform: str) -> bool:
     return sys.platform.startswith(platform)
 
 
-def _installed_safely(path: str) -> bool:
-    """Whether *path* belongs to this person or the computer's administrator
-    and nobody else can change it: Kiln starts what it finds, so a file
-    another account could rewrite is passed over."""
+#: The groups whose members administer the computer, by name.
+_ADMINISTRATORS = frozenset({"root", "wheel", "admin"})
+
+
+def _closed_group(gid: int) -> bool:
+    """Whether the group *gid* is the computer's administrators, or holds
+    nobody but this person, as Linux makes one for each account."""
+    import grp
+    import pwd
+
     try:
-        st = os.stat(path)
-    except OSError:
+        group, person = grp.getgrgid(gid), pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
         return False
+    return group.gr_name in _ADMINISTRATORS or (group.gr_name == person and set(group.gr_mem) <= {person})
+
+
+def others_can_change(program: str) -> str | None:
+    """What another account on this computer can change of the file *program*
+    (its real path): the file, or a folder on the way to it, where the file
+    could be swapped for another.  ``None`` when only this person and the
+    computer's administrators can.
+
+    A folder its group may write to is an ordinary one (``/Applications``,
+    Homebrew's), and in one everybody writes to nobody can swap what is not
+    theirs while it is sticky (``/tmp``)."""
     if not hasattr(os, "getuid"):
-        return True  # Windows does not say in a file's mode who else may change it
-    return st.st_uid in {0, os.getuid()} and not st.st_mode & 0o022
+        # A person typed that path at their own terminal, and Windows doesn't say it in a file's mode.
+        return None if os.path.exists(program) else program
+    path = program
+    while True:
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return path
+        if path == program:
+            shared = st.st_mode & 0o002 or (st.st_mode & 0o020 and not _closed_group(st.st_gid))
+        else:
+            shared = st.st_mode & 0o002 and not st.st_mode & stat.S_ISVTX
+        if shared or st.st_uid not in {0, os.getuid()}:
+            return path
+        folder = os.path.dirname(path)
+        if folder == path:
+            return None
+        path = folder
+
+
+def _installed_safely(path: str) -> bool:
+    """Whether nobody but this person and the computer's administrators can
+    change the program at *path*: Kiln starts what it finds, so one another
+    account could rewrite or swap is passed over."""
+    return others_can_change(os.path.realpath(path)) is None
 
 
 def _flatpak_slicers() -> list[str]:
@@ -781,16 +823,16 @@ def find_slicer(slicer_path: str | None = None) -> SlicerInfo:
 
     Args:
         slicer_path: The slicer the person named, by its plain name
-            (``"Bambu Studio"``) or the path of its program, whichever
-            program that is: a door that takes one from a chat has asked
-            :func:`kiln.slicer_choice.missing` first.  With none, their
-            default, else the first of :func:`installed_slicer_paths`.
+            (``"Bambu Studio"``) or the path of its program, when it is one
+            Kiln starts (:func:`kiln.slicer_choice.look_up`).  With none,
+            their default, else the first of :func:`installed_slicer_paths`.
 
     Raises:
         SlicerNotFoundError: The slicer named, or the person's default, is
-            not on this computer, or no slicer is.
+            not on this computer or is a program Kiln does not start, or no
+            slicer is.  Nothing was started.
     """
-    return slicer_choice.choose(slicer_path, may_start=slicer_choice.ANY).info
+    return slicer_choice.choose(slicer_choice.asked_for(None, slicer_path)).info
 
 
 def slicer_cli_family(info: SlicerInfo) -> str:
@@ -1080,6 +1122,11 @@ _ORCA_REFUSAL_WORDS = (
 _ORCA_REFUSAL_STATUSES = {
     152: REFUSED_OFF_THE_BED, 154: REFUSED_OFF_THE_BED, 155: REFUSED_PATHS_COLLIDE, 190: REFUSED_NOZZLE_REACH,
 }
+#: A project the slicer does not open as it is: one a newer slicer saved, or
+#: one with values it does not take, each setting named on a line of its own.
+_NEWER_PROJECT = re.compile(r"Version Check: File Version \S+ not supported", re.IGNORECASE)
+_VALUES_NOT_TAKEN = re.compile(r"Param values in 3mf/config error:[^\n]*\n(?P<named>(?:[a-z0-9_]+: [^\n]*(?:\n|$))+)")
+_ALLOW_NEWER_PROJECT = "--allow-newer-file"
 #: The two objects the slicer names in a path conflict.
 _PATH_CONFLICT_OBJECTS = re.compile(r"path conflicts? found between (.+?) and (.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 
@@ -1096,6 +1143,24 @@ def _orca_said(result: subprocess.CompletedProcess, work_dir: str) -> str:
         pass
     parts = (reason, (result.stdout or "").strip(), (result.stderr or "").strip())
     return "\n".join(part for part in parts if part)
+
+
+def _project_it_opens(cmd: list[str], said: str, work_dir: str) -> list[str] | None:
+    """*cmd*, which stopped on the project it ends with, handing the slicer
+    that project so it opens it: one saved by a newer slicer allowed, and the
+    settings whose values it *said* it does not take left out, so it uses its
+    own for those.  ``None`` when the project is not why it stopped."""
+    if _NEWER_PROJECT.search(said) and _ALLOW_NEWER_PROJECT not in cmd:
+        return [*cmd[:-1], _ALLOW_NEWER_PROJECT, cmd[-1]]
+    if (refused := _VALUES_NOT_TAKEN.search(said)) is not None:
+        from kiln.project_plates import without_settings
+
+        names = {line.partition(":")[0] for line in refused.group("named").splitlines()}
+        handle, taken = tempfile.mkstemp(prefix="kiln_project_", suffix=".3mf", dir=work_dir)
+        os.close(handle)
+        if without_settings(cmd[-1], taken, names):
+            return [*cmd[:-1], taken]
+    return None
 
 
 def _orca_refusal(slicer_name: str, returncode: int, said: str) -> SlicerRefusal | None:
@@ -2875,14 +2940,25 @@ def _slice_with_orca(
                 with contextlib.suppress(OSError):
                     stale.unlink()
 
-        result = _run_slicer_with_startup_retry(
-            cmd,
-            timeout=timeout,
-            retryable_returncodes=_ORCA_STARTUP_CRASH_RETURNCODES,
-            remove_partial_output=_drop_partial_gcode,
-            output_is_complete=_latest_gcode_complete,
-            cwd=work_dir,
-        )
+        def _run(handed: list[str]) -> subprocess.CompletedProcess:
+            return _run_slicer_with_startup_retry(
+                handed,
+                timeout=timeout,
+                retryable_returncodes=_ORCA_STARTUP_CRASH_RETURNCODES,
+                remove_partial_output=_drop_partial_gcode,
+                output_is_complete=_latest_gcode_complete,
+                cwd=work_dir,
+            )
+
+        result = _run(cmd)
+        while result.returncode > 0 and cmd[-1].lower().endswith(".3mf"):
+            opened = _project_it_opens(cmd, _orca_said(result, work_dir), work_dir)
+            if opened is None:
+                break
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(work_dir, "result.json"))
+            cmd = opened
+            result = _run(cmd)
 
         produced = sorted(Path(work_dir).glob("*.gcode"), key=lambda p: p.stat().st_mtime)
 

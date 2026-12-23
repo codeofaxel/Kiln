@@ -441,15 +441,18 @@ _slicer_option = click.option(
 )
 
 
-def _slicer_or_exit(asked: str | None, *, json_mode: bool) -> None:
-    """Exit, before anything else happens, when the slicer named for a slice
-    or the person's default is not on this computer, or is a program someone
-    else could change (:func:`kiln.slicer_choice.missing`)."""
+def _slicer_or_exit(asked: str | None, *, json_mode: bool) -> str | None:
+    """The slicer typed for a slice, ``None`` for none.  Exits, before
+    anything else happens, when it or the person's default is not on this
+    computer, or is a program someone else could change
+    (:func:`kiln.slicer_choice.missing`)."""
     from kiln import slicer_choice
 
-    if (gone := slicer_choice.missing(asked, may_start=slicer_choice.TYPED)) is not None:
+    asked = slicer_choice.typed(asked) if asked else None
+    if (gone := slicer_choice.missing(asked)) is not None:
         click.echo(format_error(gone, code="SLICER_NOT_FOUND", json_mode=json_mode))
         sys.exit(1)
+    return asked
 
 
 def _slicer_check() -> dict[str, Any]:
@@ -5871,7 +5874,7 @@ def slice(
         raise click.UsageError(
             "--plate does not combine with --print-after: slice the plate, then print the file that slice names"
         )
-    _slicer_or_exit(slicer, json_mode=json_mode)
+    slicer = _slicer_or_exit(slicer, json_mode=json_mode)
     # An OBJ that carries material colors is sliced as one shape: say so,
     # beside the output rather than in it.  A glTF is sliced in its colors,
     # and the slice's own message says so.
@@ -6308,7 +6311,7 @@ def slicer_cmd(name: tuple[str, ...], json_mode: bool) -> None:
         raise click.UsageError(f"{asked} is a model. To slice it, run: kiln slice {shlex.quote(asked)}")
     if asked:
         try:
-            said = slicer_choice.set_default(asked, may_start=slicer_choice.TYPED)["said"]
+            said = slicer_choice.set_default(slicer_choice.typed(asked))["said"]
         except (SlicerNotFoundError, ValueError) as exc:
             code = "SLICER_NOT_FOUND" if isinstance(exc, SlicerNotFoundError) else "NOT_SAVED"
             click.echo(format_error(str(exc), code=code, json_mode=json_mode))
@@ -12093,7 +12096,7 @@ def generate_and_print_cmd(
     from kiln.slicer import SlicerError, SlicerNotFoundError
 
     _refuse_unsupported_generation(provider, image, json_mode=json_mode)
-    _slicer_or_exit(slicer, json_mode=json_mode)
+    slicer = _slicer_or_exit(slicer, json_mode=json_mode)
 
     try:
         # --- Step 1: Generate ---
