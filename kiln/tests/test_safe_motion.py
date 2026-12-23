@@ -605,7 +605,7 @@ def _two_parts_and(feature: str | None, *, top: float = 42.0, labelled: bool = T
 
 
 class TestWhatTheSlicerBuildsBesideTheParts:
-    """A prime tower stands on the plate as tall as the parts, under no object's label."""
+    """A plate with two parts and a prime tower beside them."""
 
     @pytest.mark.parametrize("feature", ["; FEATURE: Prime tower", ";TYPE:Prime tower", ";TYPE:Wipe tower"])
     def test_a_prime_tower_is_in_the_way(self, tmp_path: Path, feature: str):

@@ -34,8 +34,7 @@ LEFT, RIGHT = 1, 2
 _SIDES = frozenset({LEFT, RIGHT})
 #: What a person is told each side is called.
 SIDE_NAMES = {LEFT: "left", RIGHT: "right"}
-#: How the printer's report numbers its nozzles: the one mounted on the right, the one fixed on the left, and
-#: the first place of the rack.
+#: The numbers the printer's report gives its nozzles.
 _MOUNTED, _FIXED, _FIRST_PLACE = 0, 1, 16
 #: The places of the rack, by those numbers.
 _PLACES = range(_FIRST_PLACE, _FIRST_PLACE + 6)
@@ -137,7 +136,7 @@ def sizes_of_file(path: str, plate: int) -> dict[int, set[float]]:
         sizes: dict[int, set[float]] = {}
         for side in sides:
             listed = {round(float(row["nozzle_diameter"]), 3) for row in rows if row.get("extruder_id") == str(side)}
-            # One entry in the settings is for every side, else there is one for each, left first.
+            # The setting for the side asked for.
             slicer = {round(each[side - 1] if len(each) > 1 else each[0], 3) for each in stated}
             if (listed and slicer and listed != slicer) or (not listed and len(slicer) != 1):
                 return {}
@@ -261,8 +260,7 @@ class Hotend:
 
 
 def fitted_hotends(status: dict[str, Any]) -> list[Hotend]:
-    """The nozzles a printer's *status* lists: the one mounted on the right,
-    the one fixed on the left, then those on the rack.  One that is out, or
+    """The nozzles a printer's *status* lists as fitted.  One that is out, or
     that the printer reports a fault, no size or a doubtful reading for, is
     left out."""
     device = status.get("device")
@@ -280,7 +278,7 @@ def fitted_hotends(status: dict[str, Any]) -> list[Hotend]:
         if side is not None and size > 0 and not out and not doubtful:
             place = number if number == _FIXED or number in _PLACES else None
             found[number] = Hotend(side, size, str(entry.get("type") or ""), place, entry)
-    # The mounted one goes by the place it came from, which stands empty on the rack.
+    # The mounted one is named by its place on the rack.
     home = nozzle.get("tar_id") if isinstance(nozzle, dict) else None
     if _MOUNTED in found and type(home) is int and home in _PLACES and home not in found:
         found[_MOUNTED] = replace(found[_MOUNTED], place=home)

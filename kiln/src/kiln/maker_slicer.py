@@ -54,9 +54,9 @@ class _Known:
     or version banner carries, where it is downloaded, its Homebrew cask,
     when it has one, and how it keeps its makers' settings: the kind of file
     (``ini`` or ``json``) and the folder of the person's own settings it
-    keeps newer copies in (``(application, folder)``).  ``version`` is the
-    one to install when its newest keeps those settings where Kiln cannot
-    read them, and ``download`` is then that version's page."""
+    keeps newer copies in (``(application, folder)``).  ``version``, when
+    set, is the one Kiln asks the person to install, and ``download`` is
+    then that version's page."""
 
     said: str
     marks: tuple[str, ...]

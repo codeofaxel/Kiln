@@ -23,6 +23,7 @@ from kiln import server, spool_sides
 from kiln.ams_routing import Filament
 from kiln.printers import print_gate
 from kiln.printers.bambu_nozzle_plan import LEFT, RIGHT, side_fed, sides_by_filament
+from kiln.quoted_text import fence
 from kiln.spool_sides import OTHER_NOZZLE_CODE
 from tests import test_the_approved_spool_is_the_one_sent as doors
 from tests._tool_slot_prints import plate
@@ -154,8 +155,8 @@ def test_the_start_step_refuses_a_slot_on_the_other_side(tmp_path):
     assert (result.success, result.refused_before_send, result.code) == (False, True, OTHER_NOZZLE_CODE)
     assert _sent(adapter) == []
     assert result.message == (
-        "Kiln did not start one.gcode.3mf: it prints from the left nozzle, and slot A1 feeds the right one. Nothing was "
-        "sent to the printer. Name slot B1 or slot B2, then start it again."
+        f"Kiln did not start {fence('one.gcode.3mf')}: it prints from the left nozzle, and slot A1 feeds the right one. "
+        "Nothing was sent to the printer. Name slot B1 or slot B2, then start it again."
     )
     assert _start(adapter, path, [5]).success and _sent(adapter) == [[5]]
 
@@ -317,6 +318,15 @@ def test_where_a_spool_goes_is_said_by_the_name_of_its_unit(tmp_path, others, wh
     # A slot named for it all the same is refused with the same way out.
     named = _start(adapter, path, [0]).message
     assert ("Put the spool in" in named, "No AMS on this printer feeds the left nozzle. Connect one" in named) == (bool(others), not others)
+    # ... and the spool to load is still named by the plastic the file asks for.
+    [load] = _decided(adapter, path, ams_mapping=[0])["options"]
+    assert (load["action"], load["material"], load["feeds_nozzle"]) == ("load_spool", "PLA", "left")
+
+
+def test_the_spool_to_load_is_named_by_the_material_of_the_filament_it_is_for(tmp_path):
+    path = plate(tmp_path / "two.gcode.3mf", [WHITE, ORANGE], types=["PLA", "PETG"], sides=[RIGHT, LEFT])
+    [load] = _decided(_h2c(ON_THE_RIGHT), path, ams_mapping=[0, 2])["options"]
+    assert (load["action"], load["material"], load["feeds_nozzle"]) == ("load_spool", "PETG", "left")
 
 
 def test_a_print_from_both_nozzles_says_which_one_nothing_feeds(tmp_path):

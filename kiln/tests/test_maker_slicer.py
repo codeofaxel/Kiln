@@ -848,7 +848,7 @@ class TestASliceForOneNozzleCarriesThePrintersOwnRoutines:
 
     @pytest.mark.parametrize("stated", [True, False])
     def test_they_come_with_the_setting_they_read_or_not_at_all(self, tmp_path, notes, stated):
-        """A routine that touches a corner of the bed only while no part stands there needs to be told the corner."""
+        """A maker's routine comes with every setting it reads, or stays out."""
         zone = {"invented_zone": ["1x1", "2x1", "2x2"]} if stated else {}
         whole = maker_slicer._maker_printer_preset
 

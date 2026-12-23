@@ -12201,7 +12201,7 @@ def _resolve_spools(
         whole = plate is not None and len(plate.at) == len(ams_mapping)
         other = spool_sides.mapping_refusal(
             os.path.basename(str(file_path or "")), file_path, plate_number,
-            plate.for_the_file(ams_mapping) if whole else ams_mapping, ams_info,
+            plate.for_the_file(ams_mapping) if whole else ams_mapping, ams_info, material=material,
         )
         if other is not None:
             return _spool_miss_decision(other)

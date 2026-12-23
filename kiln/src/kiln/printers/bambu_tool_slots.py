@@ -61,7 +61,7 @@ class SlotsAsked:
     #: On a printer with a rack of hotends, the places a print from its right side alone was started with, and
     #: none for one that uses both sides; ``None`` on any other printer.
     nozzles: frozenset[int] | None = None
-    #: The layer such a printer reported before the start: it is not read as this job's.
+    #: The layer last reported when the start was sent; until the report moves off it, this job is at layer 0.
     layer_before: int = 0
     #: The printer counts this job's own layers.
     own_layers: bool = False

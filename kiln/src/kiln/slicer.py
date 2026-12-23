@@ -2464,8 +2464,8 @@ def _wipe_tower_placement(
     slice goes without a tower rather than with one off the plate.
 
     *purged_elsewhere* says the printer's own change of filament purges away
-    from the plate.  *square* says the tower is placed for the size Bambu
-    Studio builds it (:data:`_SQUARE_TOWER_MM3`).
+    from the plate.  *square* says the tower is placed as a square
+    (:data:`_SQUARE_TOWER_MM3`).
     """
     from kiln.project_plates import saved_purge_mm3
 
