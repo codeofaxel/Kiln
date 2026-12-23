@@ -275,13 +275,16 @@ class TestEveryDoorGoesThroughThePayloadBuilder:
 
         src_root = pathlib.Path(__file__).parent.parent / "src" / "kiln"
         allowed = {"mesh_payload.py", "local_stage.py"}
-        # One named exception, scoped to the function: a print already
+        # Two named exceptions, each scoped to its function.  A print already
         # standing on the plate is drawn INSIDE a stage payload's occupancy
         # block, set down where its own G-code printed it.  Standing it on
         # the plate or centering it would move it off the spot it occupies.
         # It is not a payload, so it takes the raw geometry -- here and
         # nowhere else in the module.
-        sanctioned = {("stage_plate.py", "_build_occupant")}
+        # The part a sliced file prints is the second: geometry laid inside
+        # that file's own payload, beside the lines it was drawn from and
+        # standing where they stand.
+        sanctioned = {("stage_plate.py", "_build_occupant"), ("printed_solid.py", "attach_to_payload")}
         offenders = []
         for path in src_root.rglob("*.py"):
             if path.name in allowed:

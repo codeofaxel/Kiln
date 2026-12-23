@@ -88,8 +88,6 @@ def _plan_fill(
             "Copies are laid out from the part's mesh: give the STL, 3MF or OBJ, not a sliced file.",
             code="VALIDATION_ERROR",
         )
-    if not material or not str(material).strip():
-        return _srv._error_dict("material is required: the plan only uses printers that can run it.", code="VALIDATION_ERROR")
     registry = _srv._get_registry()
     names = registry.list_names()
     if not names:
@@ -100,6 +98,12 @@ def _plan_fill(
             pending[job.printer_name] = pending.get(job.printer_name, 0) + 1
     adapters = {name: registry.get(name) for name in names}
     version = version_of_print_file(file_path)
+    # Which filament: the one named, else what this version was saved as,
+    # else PLA (kiln.recorded_version).  The reply says which.
+    from kiln import recorded_version as _recorded
+
+    made_of = _recorded.settle_material(material, _recorded.of_version(version_id=version), fallback="pla")
+    material = made_of.material
     # No file type to match: each printer's plate is sliced for that printer
     # when its turn comes.
     candidates = collect_routing_candidates(
@@ -139,6 +143,7 @@ def _plan_fill(
         if plan.get("now") or plan.get("later") else "Nothing can be queued as the plates stand."
     )
     return {
+        **({_recorded.REPLY_KEY: made_of.block()} if made_of.sentence else {}),
         "success": True,
         "plan_id": plan_id,
         "plan": plan,
@@ -575,6 +580,55 @@ def _fill_progress_sentence(run: dict) -> str:
     return f"{good} of {run.get('wanted')} copies printed: " + ", ".join(parts) + tail + "."
 
 
+def _missing_model_file(file_path: str | None) -> str:
+    """The sentence for a model file that is not on this computer, or ``""``
+    when *file_path* is a file that is there."""
+    import os
+
+    if file_path and os.path.isfile(file_path):
+        return ""
+    if not file_path:
+        return "No model file was named, so nothing was checked. Give the full path to the model file."
+    return (
+        f"Kiln couldn't find a file at `{file_path}`, so nothing was checked. "
+        "Give the full path to the model file."
+    )
+
+
+def _shape_feedback(
+    file_path: str, original_prompt: str, material: str, printer_id: str,
+) -> tuple[list[Any], str, str]:
+    """What the structural analysis says of the model at *file_path*:
+    ``(feedback, units_question, not_checked)``.
+
+    ``not_checked`` is a sentence when no shape could be read from the file;
+    the feedback is then empty, so nothing is said about a shape nobody read.
+    """
+    import os
+
+    not_checked = (
+        f"Kiln couldn't read a shape from `{os.path.basename(file_path)}`, so its shape was not checked. "
+        "Only the measurements you gave were judged. Give a mesh file Kiln can read, such as an STL, to have the shape checked."
+    )
+    try:
+        from kiln.design_reasoning import analyze_structural_risks, assess_load_bearing
+        from kiln.generation_feedback import structural_risks_to_feedback
+
+        risks = analyze_structural_risks(file_path, material=material or "", printer=printer_id or "")
+        load = assess_load_bearing(file_path)
+    except (ValueError, ImportError):
+        return [], "", not_checked
+    if load.units_question:
+        return (
+            structural_risks_to_feedback(risks, original_prompt=original_prompt, load_analysis=load),
+            load.units_question,
+            "",
+        )
+    if load.primary_load_axis == "unknown" and load.weak_axis == "unknown":
+        return [], "", not_checked
+    return structural_risks_to_feedback(risks, original_prompt=original_prompt, load_analysis=load), "", ""
+
+
 class _RecoveryToolsPlugin:
     """Failure recovery, job splitting, generation feedback, and AI-driven recovery tools.
 
@@ -840,7 +894,7 @@ class _RecoveryToolsPlugin:
         def plan_multi_copy_split(
             file_path: str,
             copies: int,
-            material: str = "pla",
+            material: str = "",
             plan_id: str | None = None,
             submit: bool = False,
             preview_token: str | None = None,
@@ -883,7 +937,8 @@ class _RecoveryToolsPlugin:
             Args:
                 file_path: The part, as a mesh (STL, 3MF or OBJ).
                 copies: How many copies in all.
-                material: The filament (default ``"pla"``).
+                material: The filament.  Left empty, the filament the
+                    part was last saved as is used, else ``"pla"``.
                 plan_id: The plan to queue, from the first call.
                 submit: Queue the plan named by ``plan_id``.
                 preview_token: The person's yes for the part, when submitting.
@@ -1059,6 +1114,8 @@ class _RecoveryToolsPlugin:
             has_bridges: bool = False,
             has_floating_parts: bool = False,
             non_manifold: bool = False,
+            material: str = "",
+            printer_id: str = "",
         ) -> dict:
             """Analyze a generated model and get feedback for improvement.
 
@@ -1066,7 +1123,8 @@ class _RecoveryToolsPlugin:
             generation prompt to fix identified issues.
 
             Args:
-                file_path: Path to the generated model file.
+                file_path: Path to the generated model file.  A file that
+                    is not there is refused with ``FILE_NOT_FOUND``.
                 original_prompt: The original generation prompt.
                 failure_mode: Optional failure mode if the model was printed
                     and failed (e.g. ``"adhesion"``, ``"spaghetti"``).
@@ -1075,12 +1133,18 @@ class _RecoveryToolsPlugin:
                 has_bridges: Whether the model has bridge features.
                 has_floating_parts: Whether the model has disconnected parts.
                 non_manifold: Whether the mesh is non-manifold.
+                material: The filament it will print in, when known, for
+                    whether it stays put on the plate.
+                printer_id: The printer it will print on, when known, for
+                    the same.
             """
             import kiln.server as _srv
             from kiln.generation_feedback import analyze_for_feedback
 
             if err := _srv._check_auth("read"):
                 return err
+            if missing := _missing_model_file(file_path):
+                return _srv._error_dict(missing, code="FILE_NOT_FOUND")
             try:
                 printability_report: dict[str, Any] = {}
                 if max_overhang_angle is not None:
@@ -1101,38 +1165,25 @@ class _RecoveryToolsPlugin:
                     printability_report=printability_report if printability_report else None,
                 )
 
-                # Structural analysis — identify geometry that will
-                # snap, crack, or topple and feed it back as constraints.
-                # A file whose size puts its units in question has none
-                # judged, and the reply opens with that question instead
-                # of calling the model clean.
-                units_question = ""
-                try:
-                    from kiln.design_reasoning import analyze_structural_risks as _analyze_risks
-                    from kiln.design_reasoning import assess_load_bearing as _assess_load
-                    from kiln.generation_feedback import structural_risks_to_feedback
+                # Structural analysis: geometry that will snap, crack or
+                # topple comes back as constraints.  A file whose size
+                # puts its units in question has none judged, and the
+                # reply opens with that question; a file no shape could
+                # be read from is said to be unchecked.
+                shape_fb, units_question, not_checked = _shape_feedback(
+                    file_path, original_prompt, material, printer_id,
+                )
+                feedback.extend(shape_fb)
 
-                    risks = _analyze_risks(file_path)
-                    load = _assess_load(file_path)
-                    units_question = load.units_question
-                    structural_fb = structural_risks_to_feedback(
-                        risks,
-                        original_prompt=original_prompt,
-                        load_analysis=load,
-                    )
-                    feedback.extend(structural_fb)
-                except (ValueError, ImportError):
-                    pass  # File not STL or design_reasoning unavailable.
-
-                found = f"Found {len(feedback)} feedback items." if feedback else "No issues detected."
+                if feedback:
+                    found = f"Found {len(feedback)} feedback items."
+                else:
+                    found = "" if units_question or not_checked else "No issues detected."
                 return {
                     "success": True,
                     "feedback": [f.to_dict() for f in feedback],
                     "feedback_count": len(feedback),
-                    "message": (
-                        f"{units_question}  {found}" if units_question and feedback
-                        else units_question or found
-                    ),
+                    "message": "  ".join(part for part in (units_question, not_checked, found) if part),
                 }
             except Exception as exc:
                 _logger.exception("Unexpected error in analyze_generation_feedback")
@@ -1151,6 +1202,8 @@ class _RecoveryToolsPlugin:
             iteration: int = 1,
             file_path: str | None = None,
             enforce_sanity: bool = True,
+            material: str = "",
+            printer_id: str = "",
         ) -> dict:
             """Generate an improved prompt from feedback.
 
@@ -1179,12 +1232,17 @@ class _RecoveryToolsPlugin:
                 file_path: Optional path to the STL file for structural
                     analysis.  When provided, the tool also analyzes
                     structural risks and folds them into the improved
-                    prompt.
+                    prompt.  A file that is not there is refused with
+                    ``FILE_NOT_FOUND``.
                 enforce_sanity: When True (default), refuse the
                     response if the prompt sanity gate fails.  Pass
                     False to receive a contradictory prompt anyway —
                     useful when the agent intends to repair it before
                     sending to the generator.
+                material: The filament it will print in, when known, for
+                    whether it stays put on the plate.
+                printer_id: The printer it will print on, when known, for
+                    the same.
             """
             import kiln.server as _srv
             from kiln.generation_feedback import (
@@ -1194,6 +1252,8 @@ class _RecoveryToolsPlugin:
 
             if err := _srv._check_auth("read"):
                 return err
+            if file_path and (missing := _missing_model_file(file_path)):
+                return _srv._error_dict(missing, code="FILE_NOT_FOUND")
             try:
                 printability_report: dict[str, Any] = {}
                 if max_overhang_angle is not None:
@@ -1212,26 +1272,14 @@ class _RecoveryToolsPlugin:
 
                 # Structural feedback from mesh geometry: none for a file
                 # whose size puts its units in question, which the reply
-                # says first.
-                units_question = ""
+                # says first, and none for a file no shape could be read
+                # from, which the reply says was not checked.
+                units_question = not_checked = ""
                 if file_path:
-                    try:
-                        from kiln.design_reasoning import analyze_structural_risks as _sr_risks
-                        from kiln.design_reasoning import assess_load_bearing as _sr_load
-                        from kiln.generation_feedback import structural_risks_to_feedback
-
-                        risks = _sr_risks(file_path)
-                        load = _sr_load(file_path)
-                        units_question = load.units_question
-                        feedback.extend(
-                            structural_risks_to_feedback(
-                                risks,
-                                original_prompt=original_prompt,
-                                load_analysis=load,
-                            )
-                        )
-                    except (ValueError, ImportError):
-                        pass
+                    shape_fb, units_question, not_checked = _shape_feedback(
+                        file_path, original_prompt, material, printer_id,
+                    )
+                    feedback.extend(shape_fb)
 
                 improved = generate_improved_prompt(
                     original_prompt,
@@ -1264,10 +1312,13 @@ class _RecoveryToolsPlugin:
                 return {
                     "success": True,
                     "improved_prompt": improved.to_dict(),
-                    "message": (
-                        (f"{units_question}  " if units_question else "")
-                        + f"Improved prompt with {len(improved.constraints_added)} constraints "
-                        f"(iteration {iteration})."
+                    "message": "  ".join(
+                        part for part in (
+                            units_question,
+                            not_checked,
+                            f"Improved prompt with {len(improved.constraints_added)} constraints "
+                            f"(iteration {iteration}).",
+                        ) if part
                     ),
                 }
             except Exception as exc:

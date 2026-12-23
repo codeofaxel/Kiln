@@ -68,16 +68,16 @@ _PRINTER = "bambu_p3c"
 _BODY = "G28\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\nG1 X1 Y1 E1\n"
 
 
-def _profile(tmp_path: Path, *, printer_id: str = _PRINTER) -> str:
-    merged = dict(_SETTINGS)
+def _profile(tmp_path: Path, *, printer_id: str = _PRINTER, stated: dict[str, str] | None = None) -> str:
+    merged = {**_SETTINGS, **(stated or {})}
     slicer_profiles._apply_profile_invariants(merged)
-    body = slicer_profiles._settings_to_ini(merged, "Invented", printer_id=printer_id, stated=[])
+    body = slicer_profiles._settings_to_ini(merged, "Invented", printer_id=printer_id, stated=list(stated or ()))
     ini = tmp_path / f"{printer_id}.ini"
     ini.write_text(slicer_profiles._with_nozzles(body, slicer_profiles.fitted_record(_RECORD, None)))
     return str(ini)
 
 
-def _slice(tmp_path, *, found_first, installed, seen, printer_id: str = _PRINTER, **kwargs):
+def _slice(tmp_path, *, found_first, installed, seen, printer_id: str = _PRINTER, stated=None, **kwargs):
     def run(cmd, **more):
         seen["ran"] = cmd[0]
         fake = _studio_that_writes("", seen, body=_BODY) if "--load-settings" in cmd else _prusa_that_writes(seen)
@@ -93,7 +93,7 @@ def _slice(tmp_path, *, found_first, installed, seen, printer_id: str = _PRINTER
     ):
         return slice_file(
             _plate(tmp_path, 1), output_dir=str(tmp_path / "out"),
-            profile=_profile(tmp_path, printer_id=printer_id), **kwargs,
+            profile=_profile(tmp_path, printer_id=printer_id, stated=stated), **kwargs,
         )
 
 
@@ -197,6 +197,29 @@ class TestItsPlatesAreTheMakersToo:
         filament = seen["filaments"][0]
         assert (filament["cool_plate_temp"], filament["cool_plate_temp_initial_layer"]) == (["35"], ["38"])
         assert filament["textured_plate_temp"] == ["55"]
+
+    @pytest.mark.parametrize("key", ["bed_temperature", "first_layer_bed_temperature"])
+    def test_a_bed_temperature_the_person_states_is_theirs_on_every_plate_allowed(self, key):
+        out = plate_temperatures(self._KILNS, _MAKERS, maker_values=True, stated=[key])
+        for plate in ("cool_plate", "hot_plate", "textured_plate"):
+            assert (out[f"{plate}_temp"], out[f"{plate}_temp_initial_layer"]) == (["60"], ["65"])
+        assert (out["eng_plate_temp"], out["eng_plate_temp_initial_layer"]) == (["0"], ["0"])
+
+    def test_any_other_setting_they_state_leaves_the_plates_the_makers(self):
+        out = plate_temperatures(self._KILNS, _MAKERS, maker_values=True, stated=["temperature", "layer_height"])
+        assert (out["cool_plate_temp"], out["textured_plate_temp"]) == (["35"], ["55"])
+
+    def test_the_whole_file_slice_keeps_the_bed_temperature_the_person_states(self, tmp_path):
+        seen: dict = {}
+        asked = {"bed_temperature": "70", "first_layer_bed_temperature": "72"}
+        with patch("kiln.maker_slicer.maker_filament", return_value=_MAKERS):
+            _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen, stated=asked)
+        filament = seen["filaments"][0]
+        assert (filament["textured_plate_temp"], filament["textured_plate_temp_initial_layer"]) == (["70"], ["72"])
+        assert (filament["cool_plate_temp"], filament["hot_plate_temp"]) == (["70"], ["70"])
+        assert filament["eng_plate_temp"] == ["0"]
+        # The rest of the filament is still the maker's.
+        assert filament["filament_id"] == "INV01"
 
     def test_which_slices_those_are(self):
         assert maker_writes_whole_file(_RECORD, "bambu_studio") is True

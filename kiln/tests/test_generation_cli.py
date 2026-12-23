@@ -442,7 +442,8 @@ class TestGenerateAndPrint:
 
         monkeypatch.delenv("KILN_SKIP_PREVIEW_GATE", raising=False)
         monkeypatch.setattr(print_gate, "_person_is_present", lambda: person_present)
-        monkeypatch.setattr(print_gate, "render_for_terminal", lambda path: ([], None))
+        monkeypatch.setattr(print_gate, "show_at_terminal", lambda *_a, **_k: print_gate.Shown())
+        monkeypatch.setattr(print_gate, "_opened", lambda _target: True)  # the preview opened
         monkeypatch.setattr(print_gate, "_audit", lambda *a: None)
         with patch("kiln.generation.OpenSCADProvider") as MockProvider, \
              patch("kiln.generation.validate_mesh") as mock_validate, \

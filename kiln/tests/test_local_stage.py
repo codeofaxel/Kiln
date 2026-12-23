@@ -357,6 +357,25 @@ class TestTheStageDocumentComesFromTheCache:
         assert payload["kind"] == "kiln.mesh.v1"
         assert fn(artifact_token="no-such-token")["success"] is False
 
+    def test_the_payload_carries_the_color_the_part_is_shown_in(self, tmp_path):
+        """A made part whose make named a color reaches the panel with that
+        color as ``tint``; a part with no color note reaches it without."""
+        from kiln import declared_color
+
+        mcp = _fastmcp()
+        local_stage.install(mcp)
+        fn = mcp._tool_manager._tools["kiln_viewer_payload"].fn
+
+        shown = _real_cube(tmp_path / "shown.stl")
+        declared_color.record(shown, declared_color.ShownColor(shown="orange", hex6="#ff8000"))
+        payload = fn(artifact_token=local_stage._mint(shown))[local_stage.VIEWER_STRUCTURED_CONTENT_KEY]
+        assert payload["tint"] == "#ff8000"
+        assert "vertex_colors" not in payload
+
+        plain = _real_cube(tmp_path / "plain.stl")
+        payload = fn(artifact_token=local_stage._mint(plain))[local_stage.VIEWER_STRUCTURED_CONTENT_KEY]
+        assert "tint" not in payload
+
     def test_a_cold_cache_refuses_rather_than_serving_an_empty_stage(self):
         import anyio
 
@@ -1359,6 +1378,10 @@ class TestNoDeadHandles:
         sc = result.structuredContent
         assert sc["shown"]["door"] == "none"
         assert "no mesh" in sc["shown"]["reason"]
+        # The panel reads this block: one line and a request to close, never
+        # an empty stage behind an Open button that draws nothing.
+        assert sc["stage"]["panel"] == "compact", sc.get("stage")
+        assert sc["stage"]["line"]
 
     def test_a_stage_named_file_the_stage_cannot_draw_stages_nothing_else(self, tmp_path):
         """A STEP slice: the slicer was handed a .step and the wrap is a real

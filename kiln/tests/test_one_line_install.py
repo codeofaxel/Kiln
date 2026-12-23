@@ -121,9 +121,15 @@ def _seed(h: Path) -> dict[str, Path]:
 
 
 def _snapshot(root: Path) -> dict[str, str]:
-    """Every file and folder under ``root``, with file contents hashed."""
+    """Every file and folder under ``root``, with file contents hashed.
+
+    Left out: the update check's own file, and ``.kiln`` when it holds only
+    that.  A check an earlier test began can end during this one."""
     out: dict[str, str] = {}
+    late = root / ".kiln" / "update_check.json"
     for p in sorted(root.rglob("*")):
+        if p == late or (p == late.parent and list(p.iterdir()) == [late]):
+            continue
         rel = str(p.relative_to(root))
         out[rel] = "dir" if p.is_dir() else hashlib.sha256(p.read_bytes()).hexdigest()
     return out

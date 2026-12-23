@@ -130,6 +130,7 @@ def test_every_lite_key_still_exists_on_printer_state():
             remedy="power-cycle the printer",
         ).to_dict()
     )
+    emitted |= set(PrinterState(connected=True, state=PrinterStatus.IDLE, cancel_code=0x0300_400C).to_dict())
     known = {f.name for f in dataclasses.fields(PrinterState)} | emitted
     for key in server._LITE_PRINTER_KEYS:
         assert key in known, f"lite key {key!r} is not a PrinterState readout"

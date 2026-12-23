@@ -43,6 +43,8 @@ from kiln.print_signoff import grant_from_record
 from kiln.print_start_verdict import resolve_print_start
 from kiln.printers.base import PrinterEngagementError
 from kiln.quoted_text import fence
+from kiln.several_filaments import APPROVAL_CODE
+from kiln.spool_pick import CHANGED_CODE
 
 if TYPE_CHECKING:
     from kiln.plugins.validation_pipeline_tools import PrintGate
@@ -124,7 +126,27 @@ class PipelineResult:
             if staged:
                 d["stage_mesh_path"] = staged
                 break
+        # What the slice did about supports that changes what prints opens
+        # the reply, once.
+        for step in self.steps:
+            supports = (step.data or {}).get("supports")
+            first = supports.get("said_first") if isinstance(supports, dict) else None
+            if first:
+                if first not in d["message"]:
+                    d["message"] = f"{first} {d['message']}".strip()
+                break
+        # Which filament the print used, and how Kiln knew, at the top of the
+        # reply where every slicing door says it (kiln.recorded_version).
+        for step in self.steps:
+            used = (step.data or {}).get("material_used")
+            if used:
+                d["material_used"] = used
+                break
         return d
+
+
+#: Start refusals whose own sentence is the whole answer: it says what was made, where it is, and how to start it.
+_SAID_WHOLE_CODES = frozenset({APPROVAL_CODE, CHANGED_CODE})
 
 
 def _start_print_step_message(verdict: Any, remote_name: str) -> str:
@@ -138,6 +160,8 @@ def _start_print_step_message(verdict: Any, remote_name: str) -> str:
         return f"Print started: {fence(remote_name)}"
     if verdict.ok:
         return f"Print command accepted, not yet confirmed running: {fence(remote_name)}"
+    if verdict.code in _SAID_WHOLE_CODES:
+        return verdict.message
     return f"Printer did not start {fence(remote_name)}. {verdict.message}"
 
 
@@ -287,9 +311,10 @@ class PipelineExecution:
 
             if not step_result.success and step_def.fatal:
                 self.state = PipelineState.FAILED
+                said_whole = (step_result.data or {}).get("code") in _SAID_WHOLE_CODES
                 return self._build_result(
                     success=False,
-                    message=f"The pipeline stopped at {step_def.name}: {step_result.message}",
+                    message=step_result.message if said_whole else f"The pipeline stopped at {step_def.name}: {step_result.message}",
                 )
 
             # Check auto-pause after completing this step
@@ -375,10 +400,12 @@ def _resolve_pipeline_adapter(printer_name: str | None) -> Any:
 
 
 def _run_stability_check(model_path: str, ctx: dict[str, Any]) -> PipelineStep:
-    """Check model stability and warn if orientation is risky.
+    """Ask whether the model stays put on the plate, and say what came back.
 
-    This is informational only — it sets ``ctx["stability_warning"]`` but
-    never fails the pipeline.
+    Never fails the pipeline.  ``ctx["stability_warning"]`` is the sentence
+    to show: the warning for a model at risk, or that the model was not
+    checked and why.  It is ``None`` only for a model that was checked and
+    stays put, and for a file that is not a model.
     """
     step_start = time.time()
 
@@ -395,39 +422,39 @@ def _run_stability_check(model_path: str, ctx: dict[str, Any]) -> PipelineStep:
     try:
         from kiln.auto_orient import check_stability
 
-        result = check_stability(model_path)
-        ctx["stability_warning"] = None
-        if not result.stable:
-            warning = (
-                f"\u26a0 Stability risk ({result.risk_level}): "
-                f"{result.recommendation}"
-            )
-            ctx["stability_warning"] = warning
-            logger.warning(
-                "Stability check: %s (ratio=%.1f)",
-                result.risk_level,
-                result.height_to_base_ratio,
-            )
-        return PipelineStep(
-            name="stability_check",
-            success=True,
-            message=ctx["stability_warning"] or "Model orientation looks stable",
-            data={
-                "stable": result.stable,
-                "risk_level": result.risk_level,
-                "height_to_base_ratio": result.height_to_base_ratio,
-            },
-            duration_seconds=time.time() - step_start,
+        result = check_stability(
+            model_path,
+            material=str(ctx.get("material") or ""),
+            printer=str(ctx.get("printer_name") or ctx.get("printer_id") or ""),
+            brief=True,
         )
     except Exception as exc:
-        logger.debug("Stability check skipped: %s", exc, exc_info=True)
-        ctx["stability_warning"] = None
+        logger.debug("Stability check did not run: %s", exc, exc_info=True)
+        ctx["stability_warning"] = _STABILITY_NOT_CHECKED
         return PipelineStep(
             name="stability_check",
             success=True,
-            message="Stability check skipped (analysis unavailable)",
+            message=_STABILITY_NOT_CHECKED,
+            data={"checked": False, "stable": None, "level": ""},
             duration_seconds=time.time() - step_start,
         )
+    ctx["stability_warning"] = None if result.stable else result.recommendation
+    if result.checked and not result.stable:
+        logger.warning("Stability check: %s", result.level)
+    return PipelineStep(
+        name="stability_check",
+        success=True,
+        message=result.recommendation,
+        data={"checked": result.checked, "stable": result.stable, "level": result.level},
+        duration_seconds=time.time() - step_start,
+    )
+
+
+#: Said when the check itself could not run on this file.
+_STABILITY_NOT_CHECKED = (
+    "Kiln did not check whether this model stays put on the plate while it prints. "
+    "That is not a pass: look at how tall it is for what it stands on before you start."
+)
 
 
 def _loaded_material(adapter: Any, material: str | None) -> str | None:
@@ -457,9 +484,12 @@ def _slice_step_data(result: Any) -> dict[str, Any]:
     weighed with, the nozzle it was sliced for, whether it carries supports,
     the colors a multicolor file asked for that the slice prints in fewer
     filaments (its sentence is in the step's message too), the spool swaps
-    the print stops for or the plan offered, and where each filament's
-    color came from."""
+    the print stops for or the plan offered, where each filament's color
+    came from, and Kiln's notes on a slice that irons."""
     data: dict[str, Any] = {"output_path": result.output_path, "slicer": result.slicer}
+    ironing = getattr(result, "ironing", None)
+    if ironing is not None:
+        data["ironing"] = ironing
     staged = getattr(result, "stage_mesh_path", None)
     if staged:
         data["stage_mesh_path"] = staged
@@ -487,6 +517,9 @@ def _slice_step_data(result: Any) -> dict[str, Any]:
     sources = getattr(result, "slot_colors", None)
     if isinstance(sources, list):
         data["slot_colors"] = sources
+    tower = getattr(result, "prime_tower", None)
+    if isinstance(tower, dict):
+        data["prime_tower"] = tower
     return data
 
 
@@ -560,6 +593,23 @@ def _spool_step(
     )
 
 
+def _held_by_its_slots(
+    adapter: Any, sliced_path: str, step_start: float, *, model_path: str, printer_name: str | None,
+    material: str | None, use_ams: bool | None, ams_mapping: list[int] | None, identity: dict[str, str] | None = None,
+) -> PipelineStep | None:
+    """The start step of a print its loaded slots cannot feed, answered
+    before the file is sent (:func:`kiln.server._tool_slots_first`); ``None``
+    when nothing holds it."""
+    from kiln.server import _tool_slots_first
+
+    held = _tool_slots_first(adapter, sliced_path, material=material, use_ams=use_ams, ams_mapping=ams_mapping)
+    if held is None:
+        return None
+    return _spool_step(
+        held, step_start, model_path=model_path, printer_name=printer_name, material=material, identity=identity,
+    )
+
+
 def _start_refused_step(
     adapter: Any, step_start: float, *, file_name: str | None = None, local_path: str | None = None,
 ) -> PipelineStep | None:
@@ -584,6 +634,7 @@ def _slice_step(
     step_start: float,
     copies: int | None = None,
     spacing_mm: float = 10.0,
+    identity: dict[str, str] | None = None,
     **slice_kwargs: Any,
 ) -> tuple[PipelineStep, str | None]:
     """The slice step every pipeline shares, on the same step every slice
@@ -593,12 +644,24 @@ def _slice_step(
     *copies* and *spacing_mm* go to the plate gate (two or more fill the
     plate; the step's data then carries ``copies``), never the slicer.
 
+    The filament is settled the way every slicing door settles it
+    (:func:`kiln.recorded_version.settle_material`): the one named, else the
+    spool the printer reports loaded, else what the kept version the model
+    is (*identity*, else the model's own bytes) was saved with; the step's
+    data says which under ``material_used``.
+
     Returns ``(step, gcode_path)``; a refused step carries no G-code and,
     being fatal, stops the pipeline.  Raises whatever the slicer raises,
     for the caller's own failed-step wording.
     """
+    from kiln import recorded_version as _recorded
     from kiln.plugins.slicer_tools import _attach_placement, _placed_slice
 
+    ids = identity or {}
+    kept = _recorded.of_print(design_id=ids.get("design_id"), version_id=ids.get("version_id"), file_path=model_path)
+    made_of = _recorded.settle_material(slice_kwargs.get("material"), kept, loaded=slice_kwargs.get("loaded_material"))
+    if made_of.source == _recorded.FROM_RECORD:
+        slice_kwargs["material"] = made_of.material
     result, err, info = _placed_slice(
         model_path, effective_printer_id=effective_pid, printer_name=printer_name,
         placement=placement, profile_path=profile, adapter=adapter,
@@ -608,6 +671,7 @@ def _slice_step(
         return _refused_step("slice", err, step_start), None
     data = _slice_step_data(result)
     _attach_placement(data, info["placement"])
+    _recorded.say(data, made_of)
     # The quiet start's plan and the lift floor ride the step for the
     # upload step to wrap with; every pipeline copies them into its ctx.
     data["quiet_start"] = info.get("quiet_start")
@@ -963,6 +1027,11 @@ def quick_print(
                 adapter = _resolve_pipeline_adapter(printer_name)
                 ctx["adapter"] = adapter
                 upload_path, wrapped = _prepare(adapter)
+            if held := _held_by_its_slots(
+                adapter, upload_path, step_start, model_path=model_path, printer_name=printer_name,
+                material=material, use_ams=use_ams, ams_mapping=ams_mapping,
+            ):
+                return held
             upload_result = adapter.upload_file(upload_path)
             remote_name = getattr(upload_result, "file_name", None) or os.path.basename(upload_path)
             ctx["remote_name"] = remote_name
@@ -1035,7 +1104,7 @@ def quick_print(
             # import cycle (R1).  Non-Bambu adapters return use_ams=False
             # and we leave the kwarg ABSENT so the Bambu adapter's own
             # single-filament auto-route safety net still governs (R3).
-            from kiln.server import _resolve_use_ams
+            from kiln.server import _from_the_approved_spool, _resolve_use_ams
 
             start_kwargs: dict[str, Any] = {}
             if ctx.get("local_3mf_path"):
@@ -1049,6 +1118,10 @@ def quick_print(
                 # each extruder is routed to the tray of that color.
                 file_path=ctx.get("gcode_path"),
             )
+            if ams_mapping is None:
+                ams_decision = _from_the_approved_spool(
+                    ams_decision, adapter, ctx.get("gcode_path"), None, ctx.get("signoff"),
+                )
             ams_warnings = list(ams_decision.get("warnings") or [])
             if ams_decision.get("blocked"):
                 return _spool_step(
@@ -1093,6 +1166,8 @@ def quick_print(
                 "print_start": verdict.state,
                 "print": verdict.to_dict(),
             }
+            if code := (verdict.code or str(getattr(print_result, "code", "") or "")):
+                step_data["code"] = code
             # Beside the AMS selection, at the step's top level, so the
             # one-shot doors can hoist it the same way: what the machine
             # is about to do is as much part of "it started" as which
@@ -1185,8 +1260,11 @@ def reslice_and_print(
     swap_spools: bool = False,
     identity: dict[str, str] | None = None,
     in_place_of: str | None = None,
+    started_by: str = "pipeline",
 ) -> PipelineResult:
     """Reslice a model with parameter overrides, then upload and print.
+
+    ``started_by`` is the name the start is cleared under.
 
     ``identity`` (``version_id`` / ``design_id`` / ``branch_id``) names the
     kept design the model is, so the print's record lands on that version's
@@ -1363,6 +1441,7 @@ def reslice_and_print(
                 step_start=step_start,
                 copies=copies,
                 spacing_mm=spacing_mm,
+                identity=ctx["identity"],
                 slicer_path=slicer_path,
                 extra_args=extra_args,
                 material=material,
@@ -1437,6 +1516,11 @@ def reslice_and_print(
                 ctx["adapter"] = adapter
                 upload_path, wrapped_3mf = _prepare(adapter)
 
+            if held := _held_by_its_slots(
+                adapter, upload_path, step_start, model_path=model_path, printer_name=printer_name,
+                material=material, use_ams=use_ams, ams_mapping=ams_mapping, identity=ctx.get("identity"),
+            ):
+                return held
             upload_result = adapter.upload_file(upload_path)
             remote_name = getattr(upload_result, "file_name", None) or os.path.basename(upload_path)
             ctx["remote_name"] = remote_name
@@ -1559,11 +1643,14 @@ def reslice_and_print(
                 # the colors the file wants and matches them to the trays.
                 # When it cannot read them, the deferral stands.  Lazy import
                 # avoids the server<->pipelines cycle (R1).
-                from kiln.server import _resolve_use_ams
+                from kiln.server import _from_the_approved_spool, _resolve_use_ams
 
-                ams_decision = _resolve_use_ams(
-                    "auto", None, adapter, material=material,
-                    file_path=local_3mf or ctx.get("gcode_path"),
+                ams_decision = _from_the_approved_spool(
+                    _resolve_use_ams(
+                        "auto", None, adapter, material=material,
+                        file_path=local_3mf or ctx.get("gcode_path"),
+                    ),
+                    adapter, local_3mf or ctx.get("gcode_path"), None, ctx.get("signoff"),
                 )
                 ams_warnings = list(ams_decision.get("warnings") or [])
                 if ams_decision.get("blocked"):
@@ -1584,7 +1671,7 @@ def reslice_and_print(
             # the file actually being started, because a pause before this
             # step resumes in a later call whose context has nothing.
             grant_from_record(
-                ctx.get("signoff"), tool="pipeline", file_name=remote_name, printer_name=printer_name,
+                ctx.get("signoff"), tool=started_by, file_name=remote_name, printer_name=printer_name,
             )
             if isinstance(ctx.get("keep_record"), bool):
                 start_kwargs["keep_record"] = ctx["keep_record"]
@@ -1609,9 +1696,10 @@ def reslice_and_print(
                 "print_start": verdict.state,
                 "print": verdict.to_dict(),
             }
-            if getattr(print_result, "code", ""):
-                # The start gate's code (a refusal before anything was sent).
-                step_data["code"] = str(print_result.code)
+            if code := (verdict.code or str(getattr(print_result, "code", "") or "")):
+                # The start's code: the gate's, before anything was sent, or
+                # the one a start the printer did not take carries.
+                step_data["code"] = code
             # Beside the AMS selection, at the step's top level, so the
             # one-shot doors can hoist it the same way: what the machine
             # is about to do is as much part of "it started" as which
@@ -2060,8 +2148,12 @@ def benchmark(
                 PipelineStep(
                     name="stats",
                     success=True,
-                    message=f"Printer stats: {stats.get('total_prints', 0)} prints, "
-                    f"{stats.get('success_rate', 0):.0%} success rate",
+                    message=(
+                        f"Printer stats: {stats.get('total_prints', 0)} prints, "
+                        f"{stats.get('success_rate', 0):.0%} success rate"
+                        if stats.get("settled_prints", stats.get("total_prints", 0))
+                        else f"Printer stats: {stats.get('total_prints', 0)} prints, none with a known ending yet"
+                    ),
                     data=stats,
                     duration_seconds=time.time() - step_start,
                 )

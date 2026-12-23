@@ -6,8 +6,9 @@ already-parsed object, or nothing.  Such a parameter is annotated
 :func:`parse_json_object` / :func:`parse_json_array`.
 
 **The chokepoint half.**  The dispatch wrapper in ``kiln.server`` calls
-:func:`coerce_tool_arguments` for two safe shapes (an explicit ``null`` for
-a field that is not Optional, a bare string for a ``list[str]`` field) and
+:func:`coerce_tool_arguments` for three safe shapes (an explicit ``null`` for
+a field that is not Optional, a bare string for a ``list[str]`` field, a
+whole number for a text field) and
 :func:`invalid_arguments_envelope` for whatever is left, so a mis-shaped
 call is a counted failure with the accepted parameters named, not a raise.
 """
@@ -123,10 +124,16 @@ def _accepts_str(annotation: Any) -> bool:
     return any(m is str for m in _union_members(annotation))
 
 
+def _text_only(annotation: Any) -> bool:
+    """Whether the field takes text and no kind of number."""
+    members = _union_members(annotation)
+    return any(m is str for m in members) and not any(m in (int, float, bool, Any) for m in members)
+
+
 def coerce_tool_arguments(
     arg_model: Any, arguments: dict[str, Any] | None
 ) -> dict[str, Any]:
-    """Coerce the two safe shapes an agent sends every day.
+    """Coerce the three safe shapes an agent sends every day.
 
     * ``null`` for a field that does not accept ``None`` → the key is dropped
       so the declared default applies (``printer_id: str = ""`` given
@@ -135,6 +142,9 @@ def coerce_tool_arguments(
       string → wrapped as a one-element list (``filament_types="PLA"`` for
       ``filament_types: list[str]``).  A string that parses as a JSON array
       is left alone: the SDK's own pre-parse handles it.
+    * a whole number for a field that takes text and no number → its digits
+      as text (an all-digit access code or serial sent as ``12345678``).  A
+      yes/no or a fraction is left for pydantic to refuse.
 
     Anything else is returned untouched for pydantic to judge.  Never
     raises; an unreadable model means no coercion, not a broken call.
@@ -165,6 +175,9 @@ def coerce_tool_arguments(
             if stripped.startswith("[") and stripped.endswith("]"):
                 continue  # JSON array text: the SDK pre-parse owns it
             out[key] = [value]
+            continue
+        if isinstance(value, int) and not isinstance(value, bool) and _text_only(annotation):
+            out[key] = str(value)
     return out
 
 

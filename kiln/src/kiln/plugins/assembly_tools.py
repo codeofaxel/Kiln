@@ -421,7 +421,10 @@ class _AssemblyToolsPlugin:
             file too, so the stage plays every part together; the reply's
             ``mechanism`` says whether it plays (``playable``), the sentence
             to tell the person (``says``) and how many places parts meet
-            (``clashes``).  Which
+            (``clashes``).  When motion that played beside this file
+            before this make no longer does, the reply's
+            ``motion_taken_back`` lists why, one sentence each; tell the
+            person.  Which
             triangles are each part, and which parts come off the printer
             as one piece, are kept too; the reply's ``assembly`` says how
             many pieces there are, why parts were kept together and, under

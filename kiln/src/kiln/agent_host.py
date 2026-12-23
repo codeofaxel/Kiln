@@ -19,17 +19,24 @@ is shown.
 
 What leaves the machine: the host NAME and VERSION, whether it declared
 Apps and elicitation, the model hint or ``unknown``, and the chat app an
-agent reported, as its word from the closed list.  Never the session id,
-the project directory, the working tree, a chat or user name, or anything
-else the environment happens to carry.  Same switch as the rest of the
-heartbeat (``KILN_TELEMETRY=false``).
+agent reported, as its word from the closed list.  Beside those, each
+request to Kiln's servers names the app as one word from the closed list
+:data:`APPS` (:func:`connected_app`: the connected host, or for a terminal
+command the app that ran it), so the account's own records can say
+which app asked; it is a label and nothing is decided by it.  Never the
+session id, the project directory, the working tree, a chat or user name, or anything
+else the environment happens to carry.  The heartbeat's facts follow its
+switch (``KILN_TELEMETRY=false``); the word on a request does not.
 """
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import re
+import time
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 _logger = logging.getLogger(__name__)
@@ -98,6 +105,8 @@ _CLAUDE_CODE_MODEL_OVERRIDE = "ANTHROPIC_MODEL"
 # capped so the longest key this module composes stays inside
 # ``KEY_BUDGET``, which its test pins.
 _TOKEN_KEEP = re.compile(r"[^a-z0-9._-]+")
+# The parts of a name token: runs of letters and digits.
+_NAME_PARTS = re.compile(r"[a-z0-9]+")
 _TOKEN_MAX = 40
 #: The longest key ``AgentHost.facts`` can produce; the dashboard's rule
 #: accepts exactly this many characters.
@@ -112,6 +121,10 @@ _recorded = False
 #: The label the host was recorded under, so a fact learned later in the
 #: process (the chat app) is filed beside the same host.
 _recorded_label = ""
+#: The connected app's word in :data:`APPS`, or ``""`` before a host
+#: has made a call (and in a process no app drives, such as a terminal
+#: command).
+_app = ""
 #: The chat app an agent reported in this process, or ``""``.
 _chat_app = ""
 #: The chat apps already counted in this process: one count each.
@@ -155,6 +168,11 @@ class AgentHost(NamedTuple):
         return facts
 
 
+#: What the connected host said of itself at the handshake, or ``None``
+#: before a host has made a call.  Read in this process only.
+_host: AgentHost | None = None
+
+
 def token(value: Any) -> str:
     """A name, version or model hint as a map-key token, or ``unknown``.
 
@@ -178,23 +196,86 @@ def _host_name(info: Any) -> str:
     return name
 
 
-#: How a person calls the app that is asking, read off the host's own name
-#: token (:func:`_host_name`, so the Cowork label is already gone).  A pair
-#: matches when its word appears anywhere in the token, and the first match
-#: wins, so ``cursor-vscode`` is Cursor before it is VS Code.  Anything else
-#: is ``""``, never a guess.
-_PERSON_NAMES: tuple[tuple[str, str], ...] = (
-    ("local-agent-mode", "Claude"),
-    ("claude", "Claude"),
-    ("codex", "Codex"),
-    ("cursor", "Cursor"),
-    ("windsurf", "Windsurf"),
-    ("openclaw", "OpenClaw"),
-    ("hermes", "Hermes Agent"),
-    ("gemini", "Gemini"),
-    ("visual-studio-code", "VS Code"),
-    ("vscode", "VS Code"),
+#: The word an app nobody listed is sent as.
+APP_OTHER = "other"
+
+#: Every app this knows, read off the host's own name token
+#: (:func:`_host_name`, so the Cowork label is already gone): the word in
+#: the token, the app's word in :data:`APPS`, and how a person calls it
+#: (``""`` where only the word is known).
+#: The first matching row wins, so ``cursor-vscode`` is Cursor before it is
+#: VS Code and ``claude-code`` is Claude Code before it is Claude.  For the
+#: app's word a row matches whole parts of the name (``precursor`` is not
+#: Cursor); for a person's name it matches anywhere in it.
+_KNOWN_APPS: tuple[tuple[str, str, str], ...] = (
+    ("local-agent-mode", "claude-cowork", "Claude"),
+    ("claude-cowork", "claude-cowork", "Claude"),
+    ("claude-code", "claude-code", "Claude"),
+    ("claude-ai", "claude-desktop", "Claude"),
+    ("claude-desktop", "claude-desktop", "Claude"),
+    ("claude", "claude", "Claude"),
+    ("chatgpt", "chatgpt", ""),
+    ("codex", "codex", "Codex"),
+    ("cursor", "cursor", "Cursor"),
+    ("windsurf", "windsurf", "Windsurf"),
+    ("openclaw", "openclaw", "OpenClaw"),
+    ("hermes", "hermes", "Hermes Agent"),
+    ("gemini", "gemini", "Gemini"),
+    ("grok", "grok", ""),
+    ("visual-studio-code", "vs-code", "VS Code"),
+    ("vscode", "vs-code", "VS Code"),
+    ("vs-code", "vs-code", ""),
 )
+
+#: The only words an app is ever named by on a request to Kiln's servers.
+#: A host outside :data:`_KNOWN_APPS` is :data:`APP_OTHER`, so no name of a
+#: host's own choosing rides out.
+APPS: tuple[str, ...] = (*dict.fromkeys(app for _word, app, _label in _KNOWN_APPS), APP_OTHER)
+
+#: How a person calls the app that is asking; anything else is ``""``,
+#: never a guess.
+_PERSON_NAMES: tuple[tuple[str, str], ...] = tuple(
+    (word, label) for word, _app, label in _KNOWN_APPS if label
+)
+
+
+#: An agent that runs ``kiln`` commands in a terminal can say which app it
+#: is here; the value is read as a host's name is (:func:`app_word`).
+APP_ENV = "KILN_AGENT_APP"
+
+#: What each app's own maker says it sets in the commands it runs, and the
+#: app's word.  Only a marker its maker documents is listed: an app with
+#: none says so itself through :data:`APP_ENV`.
+_SHELL_MARKERS: tuple[tuple[str, str], ...] = (
+    ("CLAUDECODE", "claude-code"),
+    ("GEMINI_CLI", "gemini"),
+    ("CODEX_THREAD_ID", "codex"),
+)
+#: Values that mean a marker or :data:`APP_ENV` is switched off, not set.
+_UNSET = frozenset({"", "0", "false", "no", "off"})
+#: What :data:`APP_ENV` says for a process that is no app's own work,
+#: whatever markers it inherited: a service Kiln itself starts says this.
+NO_APP = "none"
+#: How long a terminal command is taken to be the app's own work.  A
+#: command still running after this is serving whoever comes later (a
+#: watcher, a server), and names no app.
+_SHELL_WORD_S = 15 * 60.0
+#: The app named for the call being served (:func:`name_the_making_app`).
+_making_app: contextvars.ContextVar[str] = contextvars.ContextVar("kiln_making_app", default="")
+
+
+def app_word(name: Any) -> str:
+    """A host's name as its word in :data:`APPS`: the app's own word,
+    :data:`APP_OTHER` for a host this does not know, and ``""`` when there
+    is no name at all.  Never raises."""
+    try:
+        host = _host_name(SimpleNamespace(name=name))
+    except Exception:  # noqa: BLE001 -- a host that cannot be named is unnamed
+        return ""
+    if host == UNKNOWN:
+        return ""
+    parts = f"-{'-'.join(_NAME_PARTS.findall(host))}-"
+    return next((app for word, app, _label in _KNOWN_APPS if f"-{word}-" in parts), APP_OTHER)
 
 
 def host_name_for_a_person(info: Any) -> str:
@@ -278,12 +359,13 @@ def record_once(mcp: Any, ctx: Any = None) -> AgentHost | None:
     counts hosts that were used, not process starts
     (``surface_sessions["mcp"]``).
     """
-    global _recorded, _recorded_label  # noqa: PLW0603
+    global _recorded, _recorded_label, _app, _host  # noqa: PLW0603
     if _recorded:
         return None
     host = describe(mcp, ctx)
     if host is None:
         return None
+    _app, _host = app_word(host.name), host
     try:
         from kiln.daily_stats import record_agent_host
 
@@ -293,6 +375,95 @@ def record_once(mcp: Any, ctx: Any = None) -> AgentHost | None:
     except Exception as exc:  # noqa: BLE001
         _logger.debug("agent_host.record_once failed: %s", exc)
     return host
+
+
+def _set(env: Any, name: str) -> str:
+    value = str(env.get(name, "") or "").strip()
+    return "" if value.lower() in _UNSET else value
+
+
+def app_from_shell(env: Any = None) -> str:
+    """The app that ran this terminal command, as its word in
+    :data:`APPS`, or ``""`` when nothing says, or more than one app's
+    marker is present (an app run inside another: which one typed the
+    command cannot be told).  What the app said itself (:data:`APP_ENV`)
+    comes first (:data:`NO_APP` says no app at all), then its maker's
+    marker.  An app built on Claude Code's
+    kit carries its marker without being Claude Code, and is ``other``.
+    Never guessed from anything else, and never raises."""
+    env = os.environ if env is None else env
+    try:
+        said = _set(env, APP_ENV)
+        if said.lower() == NO_APP:
+            return ""
+        if said:
+            return app_word(said)
+        apps = {app for marker, app in _SHELL_MARKERS if _set(env, marker)}
+        if len(apps) != 1:
+            return ""
+        (app,) = apps
+        if app == _CLAUDE_CODE_CLIENT_NAME and token(env.get(_CLAUDE_CODE_ENTRYPOINT)).startswith("sdk"):
+            return APP_OTHER
+        return app
+    except Exception:  # noqa: BLE001 -- an app that cannot be named is unnamed
+        return ""
+
+
+def connected_host() -> AgentHost | None:
+    """What the app driving this process said of itself at the handshake
+    (its own name and version), or ``None`` when no app has made a call or
+    the server is shared by many accounts.  For choices made on this
+    computer; :func:`connected_app` is the word that may leave it."""
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        return None if is_hosted_multitenant() else _host
+    except Exception:  # noqa: BLE001 -- cannot tell names no host
+        return None
+
+
+def connected_app() -> str:
+    """The app driving this process, as its word in :data:`APPS`, or
+    ``""`` when nothing says.  A connected host is named by its handshake;
+    a terminal command is named by :func:`app_from_shell`, and only while
+    it is a command: not a service one started, and not one still running
+    long after (:data:`_SHELL_WORD_S`).  A server shared by many accounts
+    names none."""
+    try:
+        from kiln import surface
+        from kiln.runtime_env import is_hosted_multitenant
+
+        if is_hosted_multitenant():
+            return ""
+        word = _app
+        if (
+            not word and surface.get_surface() == "cli"
+            and time.monotonic() - surface.process_started <= _SHELL_WORD_S
+        ):
+            word = app_from_shell()
+    except Exception:  # noqa: BLE001 -- cannot tell names no app
+        return ""
+    return word if word in APPS else ""
+
+
+def name_the_making_app(word: Any) -> contextvars.Token:
+    """Say which app the call now being served is made for, where the app
+    is not this process's own host: a server answering many apps' calls
+    names each call's app for as long as that call runs.  A word off
+    :data:`APPS` names none.  Undo with :func:`forget_the_making_app`."""
+    word = str(word or "").strip().lower()
+    return _making_app.set(word if word in APPS else "")
+
+
+def forget_the_making_app(named: contextvars.Token) -> None:
+    _making_app.reset(named)
+
+
+def making_app() -> str:
+    """The app a version made right now is made with, as its word in
+    :data:`APPS`, or ``""``: the app named for the call being served, else
+    the app driving this process (:func:`connected_app`)."""
+    return _making_app.get() or connected_app()
 
 
 def chat_app_word(said: Any) -> str:
@@ -365,8 +536,9 @@ def person_is_in_a_chat_app() -> bool:
 def reset_recorded() -> None:
     """Forget that a host was recorded, and any chat app said.  Test
     isolation only."""
-    global _recorded, _recorded_label, _chat_app  # noqa: PLW0603
+    global _recorded, _recorded_label, _chat_app, _app  # noqa: PLW0603
     _recorded = False
     _recorded_label = ""
+    _app = ""
     _chat_app = ""
     _chat_apps_counted.clear()

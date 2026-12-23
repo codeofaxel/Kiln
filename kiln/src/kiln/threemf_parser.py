@@ -1054,6 +1054,26 @@ def _apply_3mf_transform(
     )
 
 
+def _in_plate_coordinates(
+    triangles: list[ColoredTriangle], m: _Transform3mf
+) -> list[ColoredTriangle]:
+    """*triangles* moved by *m*, each still facing outward."""
+    if m == _IDENTITY_3MF:
+        return triangles
+    mirrored = (
+        m[0] * (m[4] * m[8] - m[5] * m[7])
+        - m[1] * (m[3] * m[8] - m[5] * m[6])
+        + m[2] * (m[3] * m[7] - m[4] * m[6])
+    ) < 0
+    out: list[ColoredTriangle] = []
+    for t in triangles:
+        v0, v1, v2 = (_apply_3mf_transform(m, v) for v in (t.v0, t.v1, t.v2))
+        if mirrored:
+            v1, v2 = v2, v1
+        out.append(ColoredTriangle(v0=v0, v1=v1, v2=v2, color=t.color, paint_state=t.paint_state))
+    return out
+
+
 def _transform_columns(m: _Transform3mf, pts: Any) -> tuple[Any, Any, Any]:
     """:func:`_apply_3mf_transform` over an (n, 3) array, column by column.
 
@@ -1652,6 +1672,7 @@ def parse_colored_3mf(
     file_path: str,
     *,
     default_color: tuple[int, int, int] = _DEFAULT_COLOR,
+    placed: bool = False,
 ) -> ColoredMesh:
     """Parse a 3MF file and extract triangles with per-face colors.
 
@@ -1682,8 +1703,16 @@ def parse_colored_3mf(
     component transforms are not applied — and an object placed twice
     contributes one segment.
 
+    With *placed*, the plate as it prints instead: triangles in plate
+    coordinates, in millimeters, every build-item and component transform
+    applied; an object placed twice is there twice, one segment per
+    placement; and a part the project's settings call a modifier, a support
+    enforcer or blocker, or a negative part is left out.  This is what a
+    picture of the plate draws.
+
     :param file_path: Path to a ``.3mf`` ZIP file.
     :param default_color: RGB tuple used when a triangle has no color.
+    :param placed: Read the plate as it prints (see above).
     :returns: A :class:`ColoredMesh` with all triangles, color metadata,
         and per-object :class:`ObjectSegment` boundaries.
     :raises ValueError: If the archive has no model XML or the root model
@@ -1712,37 +1741,48 @@ def parse_colored_3mf(
                 f"Failed to parse 3MF model XML in '{file_path}': "
                 + "; ".join(errors)
             )
+        from kiln.multicolor_3mf import print_file_part_colors
 
-        for placed in archive.placements():
-            # An object placed twice is ONE object — one segment, in file
-            # coordinates.  Build transforms are the geometry reader's
-            # business; a consumer lining this soup up with trimesh's
-            # Scene applies the node transform itself.
-            if (placed.part, placed.object_id) in seen:
-                continue
-            seen.add((placed.part, placed.object_id))
+        filament_colors = print_file_part_colors(file_path).colors
 
-            lookup = lookups.get(placed.part)
+        to_mm = (archive.root_transform_mm() or _IDENTITY_3MF) if placed else _IDENTITY_3MF
+        for placement in archive.placements(root_transform=to_mm):
+            if placed:
+                if not archive.prints(placement):
+                    continue
+            else:
+                # An object placed twice is ONE object — one segment, in file
+                # coordinates; a consumer lining this soup up with trimesh's
+                # Scene applies the node transform itself.
+                if (placement.part, placement.object_id) in seen:
+                    continue
+                seen.add((placement.part, placement.object_id))
+
+            lookup = lookups.get(placement.part)
             if lookup is None:
-                part = archive.part(placed.part)
+                part = archive.part(placement.part)
                 resources_el = part.resources_el if part is not None else None
                 lookup = (
                     _build_color_lookup(resources_el)
                     if resources_el is not None else {}
                 )
-                lookups[placed.part] = lookup
+                lookups[placement.part] = lookup
 
             tris, states, splits = _collect_object_triangles(
-                placed.element,
-                archive.mesh(placed),
+                placement.element,
+                archive.mesh(placement),
                 lookup,
                 default_color=default_color,
-                fallback_color=_sidecar_color_for(placed, sidecar_colors),
+                fallback_color=(
+                    _sidecar_color_for(placement, sidecar_colors) or filament_colors.get(placement.key)
+                ),
             )
+            if placed:
+                tris = _in_plate_coordinates(tris, placement.transform)
             if tris:
                 segments.append(ObjectSegment(
-                    object_id=placed.object_id,
-                    name=placed.name,
+                    object_id=placement.object_id,
+                    name=placement.name,
                     start=len(all_triangles),
                     count=len(tris),
                 ))
@@ -1754,7 +1794,7 @@ def parse_colored_3mf(
     distinct_colors = {t.color for t in all_triangles}
     has_non_default = any(c != default_color for c in distinct_colors)
     colors_found = (
-        any(lookups.values()) or bool(sidecar_colors) or bool(states_seen)
+        any(lookups.values()) or bool(sidecar_colors) or bool(filament_colors) or bool(states_seen)
     ) and has_non_default
 
     return ColoredMesh(

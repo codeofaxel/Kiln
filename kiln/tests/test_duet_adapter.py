@@ -423,6 +423,83 @@ def test_get_state_rrf3_does_not_mistake_the_bed_for_the_tool() -> None:
     assert state.chamber_temp_actual == 40.0
 
 
+_HEAT_TWO_TOOLS = {
+    "heaters": [
+        {"current": 60.0, "active": 60.0, "standby": 0.0, "state": "active"},
+        {"current": 150.2, "active": 220.0, "standby": 150.0, "state": "standby"},
+        {"current": 219.7, "active": 220.0, "standby": 150.0, "state": "active"},
+    ],
+    "bedHeaters": [0],
+    "chamberHeaters": [-1],
+}
+_TWO_TOOLS = [{"number": 0, "heaters": [1]}, {"number": 1, "heaters": [2]}]
+
+
+def test_get_state_rrf3_reads_the_selected_tool_and_says_which() -> None:
+    fake = _rrf3(
+        rr_model=_model_router(
+            {"state.status": "processing", "heat": _HEAT_TWO_TOOLS, "state.currentTool": 1, "tools": _TWO_TOOLS}
+        )
+    )
+    state = fake.install(_adapter()).get_state()
+
+    assert (state.tool_temp_actual, state.tool_temp_target) == (219.7, 220.0)
+    assert state.active_tool == 1
+    assert state.bed_temp_actual == 60.0
+
+
+def test_get_state_rrf3_follows_the_selected_tool_back() -> None:
+    values = {"state.status": "processing", "heat": _HEAT_TWO_TOOLS, "state.currentTool": 0, "tools": _TWO_TOOLS}
+    state = _rrf3(rr_model=_model_router(values)).install(_adapter()).get_state()
+
+    assert (state.tool_temp_actual, state.active_tool) == (150.2, 0)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param({"state.currentTool": -1, "tools": _TWO_TOOLS}, id="no tool selected"),
+        pytest.param({"state.currentTool": 1}, id="the tools are not reported"),
+        pytest.param({"state.currentTool": 5, "tools": _TWO_TOOLS}, id="a tool the board does not list"),
+        pytest.param({"state.currentTool": 1, "tools": [{"number": 1, "heaters": [0]}]}, id="a tool on the bed heater"),
+        pytest.param({"state.currentTool": 1, "tools": [{"number": 1, "heaters": []}]}, id="a tool with no heater"),
+    ],
+)
+def test_get_state_rrf3_names_no_tool_it_cannot_read(extra: dict[str, Any]) -> None:
+    values = {"state.status": "processing", "heat": _HEAT_TWO_TOOLS, **extra}
+    state = _rrf3(rr_model=_model_router(values)).install(_adapter()).get_state()
+
+    assert (state.tool_temp_actual, state.tool_temp_target) == (150.2, 150.0)
+    assert state.active_tool is None
+
+
+@pytest.mark.parametrize(
+    ("heater_state", "target"),
+    [("active", 220.0), ("standby", 150.0), ("off", 0.0), (None, 220.0), ("tuning", 220.0)],
+)
+def test_get_state_rrf3_reads_the_setting_the_heater_is_held_at(heater_state: str | None, target: float) -> None:
+    tool = {"current": 151.0, "active": 220.0, "standby": 150.0}
+    bed = {"current": 30.0, "active": 60.0, "standby": 40.0}
+    if heater_state is not None:
+        tool["state"] = bed["state"] = heater_state
+    heat = {"heaters": [bed, tool], "bedHeaters": [0], "chamberHeaters": [-1]}
+    state = _rrf3(rr_model=_model_router({"state.status": "processing", "heat": heat})).install(_adapter()).get_state()
+
+    assert state.tool_temp_target == target
+    assert state.bed_temp_target == {220.0: 60.0, 150.0: 40.0, 0.0: 0.0}[target]
+    assert (state.tool_temp_actual, state.bed_temp_actual) == (151.0, 30.0)
+
+
+def test_get_state_rrf3_asks_a_one_tool_board_nothing_more() -> None:
+    fake = _rrf3(rr_model=_model_router({"state.status": "processing", "heat": _HEAT_TYPICAL}))
+    state = fake.install(_adapter()).get_state()
+    asked = [c.params.get("key") for c in fake.calls if c.path == "rr_model"]
+
+    assert state.active_tool is None
+    assert "state.currentTool" not in asked
+    assert "tools" not in asked
+
+
 def test_get_state_rrf2_parses_legacy_status_response() -> None:
     status = {
         "status": "P",
@@ -477,6 +554,43 @@ def test_get_job_rrf3_computes_completion_from_byte_offset() -> None:
     assert progress.print_time_left_seconds == 1800  # slicer estimate preferred
     assert progress.current_layer == 50
     assert progress.total_layers == 200
+
+
+
+def test_get_job_rrf3_reports_its_place_in_the_file_and_a_print_is_recorded(tmp_path, monkeypatch) -> None:
+    """A Duet reports how far into the file it has read; Kiln keeps the layer
+    that position is in, from the file Kiln sliced (kiln.print_progress)."""
+    from kiln import auto_record_hook, monitor_twin, print_progress
+    from kiln.printers.base import name_printer_for_outcomes
+
+    monkeypatch.setenv("KILN_HOME", str(tmp_path / "kiln_home"))
+    monkeypatch.setattr(monitor_twin, "_SLICES_FILE", tmp_path / "slices.json")
+    print_progress._WRITTEN.clear()
+    print_progress._LAST_SEEN.clear()
+    print_progress._NAMES.clear()
+    auto_record_hook._HOOK_STATE._prev_by_printer.clear()
+    text = "".join(
+        f";LAYER_CHANGE\n;Z:{0.2 * n:.1f}\nG1 Z{0.2 * n:.1f} F720\nG1 X{n} Y10 E1\n" for n in range(1, 4)
+    )
+    (tmp_path / "bracket.stl").write_text("solid t\nendsolid t\n")
+    (tmp_path / "bracket.gcode").write_text(text)
+    monitor_twin.note_sliced(str(tmp_path / "bracket.stl"), str(tmp_path / "bracket.gcode"))
+    job = {
+        "file": {"fileName": "0:/gcodes/bracket.gcode", "size": len(text), "numLayers": 3},
+        "filePosition": text.index("G1 Z0.4") + 1,
+        "layer": 2,
+    }
+    fake = _rrf3(rr_model=_model_router({"state.status": "processing", "job": job, "heat": {}}))
+    adapter = fake.install(_adapter())
+    name_printer_for_outcomes(adapter, "duet")
+
+    assert adapter.get_job().file_position == job["filePosition"]
+    adapter.get_state()
+    adapter.get_job()
+
+    point = print_progress.last(adapter)
+    assert (point.printer, point.layer, point.z_mm) == ("duet", 2, 0.4)
+    auto_record_hook._HOOK_STATE._prev_by_printer.clear()
 
 
 def test_get_job_rrf3_falls_back_through_time_estimates() -> None:

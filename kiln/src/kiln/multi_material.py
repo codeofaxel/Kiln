@@ -8,7 +8,15 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln.ams_routing import UNREAD_MATERIAL, Tray, loaded_trays, normalize_hex
-from kiln.bambu_trays import EXTERNAL_SPOOL_TRAY, NO_TRAY, TRAYS_PER_UNIT, read_tray_id
+from kiln.bambu_trays import (
+    EXTERNAL_SPOOL_TRAY,
+    KIND_AMS_3P,
+    NO_TRAY,
+    TRAYS_PER_UNIT,
+    read_tray_id,
+    reading_slots,
+    unit_label,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -18,11 +26,14 @@ KIND_AMS_LITE = "ams_lite"
 KIND_HAPPY_HARE = "happy_hare"
 KIND_AFC = "afc"
 KIND_CFS = "cfs"
+KIND_PRUSA_MMU = "prusa_mmu"
+KIND_QIDI_BOX = "qidi_box"
+KIND_TOOL_CHANGER = "tool_changer"
 KIND_NONE = "none"
 KIND_UNKNOWN = "unknown"
 KINDS: frozenset[str] = frozenset({
     KIND_AMS, KIND_AMS_LITE, KIND_HAPPY_HARE, KIND_AFC, KIND_CFS,
-    KIND_NONE, KIND_UNKNOWN,
+    KIND_PRUSA_MMU, KIND_QIDI_BOX, KIND_TOOL_CHANGER, KIND_NONE, KIND_UNKNOWN,
 })
 
 KILN_DRIVEN_CHANGERS: frozenset[str] = frozenset({"ams", "ams_lite"})
@@ -45,7 +56,13 @@ CHANGER_LABELS: dict[str, str] = {
     KIND_HAPPY_HARE: "Happy Hare MMU",
     KIND_AFC: "AFC MMU",
     KIND_CFS: "Creality CFS",
+    KIND_PRUSA_MMU: "Prusa MMU",
+    KIND_QIDI_BOX: "QIDI Box",
 }
+
+
+#: The name of a unit whose slots each feed a tool of their own.
+_AMS_3P = unit_label(0, KIND_AMS_3P)
 
 
 def changer_label(changer: str | None) -> str:
@@ -77,7 +94,7 @@ class MultiMaterialStatus:
 
     @property
     def label(self) -> str:
-        return changer_label(self.kind)
+        return f"Bambu {_AMS_3P}" if self.unit_name == _AMS_3P else changer_label(self.kind)
 
     def describe(self) -> str:
         """One sentence a door can put in front of a user."""
@@ -86,7 +103,17 @@ class MultiMaterialStatus:
             return f"Kiln could not read the printer's multi-material state{why}."
         if self.kind == KIND_NONE:
             return "No multi-material unit is reported on this printer."
-        where = f" '{self.unit_name}'" if self.unit_name else ""
+        if self.kind == KIND_TOOL_CHANGER:
+            heads = f"{self.num_slots}-head " if self.num_slots else ""
+            loaded = (
+                f"{len(self.slots)} with filament" if self.slots else "no head reporting its filament"
+            )
+            in_use = f"; the head for T{self.feeding[1]} is in use" if self.feeding is not None else ""
+            return (
+                f"Kiln sees a {heads}tool changer ({loaded}{in_use}). The tool numbers in a "
+                "file pick the heads; Kiln does not change heads itself."
+            )
+        where = f" '{self.unit_name}'" if self.unit_name and self.unit_name != _AMS_3P else ""
         count = f"{self.num_slots}-slot " if self.num_slots else ""
         loaded = (
             f"{len(self.slots)} loaded"
@@ -257,9 +284,12 @@ def _bambu_feeding(info: dict[str, Any]) -> tuple[tuple[int, int] | None, bool]:
         feeding = info.get("feeding")
         if not isinstance(feeding, dict):
             return None, False
-        ref = read_tray_id(feeding.get("tray_id"))
+        if feeding.get("tray_id") is None and feeding.get("unit") is not None and feeding.get("slot") is not None:
+            # A slot of a unit a start cannot name still says where the filament comes from.
+            return (int(feeding["unit"]), int(feeding["slot"])), False
+        ref = read_tray_id(feeding.get("tray_id"), reading=info)
     else:
-        ref = read_tray_id(info.get("tray_now"))
+        ref = read_tray_id(info.get("tray_now"), reading=info)
     if ref is None:
         return None, False
     if ref.external:
@@ -299,8 +329,10 @@ def from_bambu_ams(ams_info: dict[str, Any] | None, *, printer_model: str | None
             "the MQTT cache may still be repopulating."
         )
     feeding, external_spool = _bambu_feeding(info)
+    named = {found.kind for found in reading_slots(info)}
     return MultiMaterialStatus(
         kind=kind,
+        unit_name=_AMS_3P if named == {KIND_AMS_3P} else None,
         driven_by_kiln=True,
         source="bambu:get_ams_status",
         slots=slots,
@@ -399,6 +431,97 @@ def from_afc(afc: dict[str, Any]) -> MultiMaterialStatus:
             "AFC lane reading is parsed from the add-on's source and has not "
             "been verified against a live AFC unit."
         ],
+    )
+
+
+def from_prusa_info(info: Any) -> MultiMaterialStatus:
+    """A :class:`MultiMaterialStatus` from a Prusa printer's ``/api/v1/info``
+    answer: its own "MMU enabled" setting.  Which slots hold filament is not
+    reported there; an answer without the setting says nothing either way."""
+    if not isinstance(info, dict):
+        return unknown_status("prusalink:info_unreadable", "the printer's info was not read")
+    enabled = info.get("mmu")
+    if enabled is True:
+        return MultiMaterialStatus(
+            kind=KIND_PRUSA_MMU,
+            driven_by_kiln=False,
+            source="prusalink:info.mmu",
+            warnings=["The printer reports its MMU switched on; which slots hold filament is not reported."],
+        )
+    if enabled is False:
+        return none_status("prusalink:info.mmu")
+    return none_status("prusalink:no_multi_material_path")
+
+
+def from_qidi_box(object_names: list[str]) -> MultiMaterialStatus | None:
+    """A :class:`MultiMaterialStatus` for a QIDI Box, from the Klipper objects
+    its printer configures (one ``box_stepper`` per slot), or ``None`` when
+    the printer configures none."""
+    slots = [name for name in object_names if isinstance(name, str) and name.startswith("box_stepper ")]
+    if not slots:
+        return None
+    return MultiMaterialStatus(
+        kind=KIND_QIDI_BOX,
+        driven_by_kiln=False,
+        source="moonraker:box_stepper",
+        num_slots=len(slots),
+        warnings=["The printer is set up for a QIDI Box; which slots hold filament is not reported."],
+    )
+
+
+def toolhead_index(name: Any) -> int | None:
+    """Which head a Klipper extruder object is: ``extruder`` is 0, ``extruder3`` is 3;
+    ``None`` for any other name."""
+    if name == "extruder":
+        return 0
+    if isinstance(name, str) and name.startswith("extruder") and name[8:].isdigit():
+        return int(name[8:])
+    return None
+
+
+def _nth(values: Any, index: int) -> Any:
+    return values[index] if isinstance(values, list) and 0 <= index < len(values) else None
+
+
+def from_klipper_toolheads(
+    object_names: list[str],
+    active: Any,
+    heads_filament: dict[str, Any] | None = None,
+    *,
+    source: str = "moonraker:toolheads",
+) -> MultiMaterialStatus | None:
+    """A :class:`MultiMaterialStatus` for a Klipper printer with two or more heads, else ``None``.
+
+    *active* is the head in use; *heads_filament* holds per-head lists
+    ``filament_exist``, ``filament_type`` and ``filament_color_rgba``."""
+    heads = sorted({i for i in (toolhead_index(n) for n in object_names) if i is not None})
+    if len(heads) < 2:
+        return None
+    in_use = toolhead_index(active)
+    slots: list[Tray] = []
+    warnings: list[str] = []
+    if isinstance(heads_filament, dict):
+        for head in heads:
+            if _nth(heads_filament.get("filament_exist"), head) is not True:
+                continue
+            kind = _nth(heads_filament.get("filament_type"), head)
+            named = isinstance(kind, str) and kind.strip() and kind.strip().upper() != "NONE"
+            color = _nth(heads_filament.get("filament_color_rgba"), head) if named else None
+            slots.append(Tray(
+                slot=head,
+                material=kind.strip() if named else UNREAD_MATERIAL,
+                hex6=normalize_hex(color[:6]) if isinstance(color, str) else None,
+            ))
+    else:
+        warnings.append("The printer does not report which filament each head holds.")
+    return MultiMaterialStatus(
+        kind=KIND_TOOL_CHANGER,
+        driven_by_kiln=False,
+        source=source,
+        slots=tuple(slots),
+        num_slots=len(heads),
+        feeding=(0, in_use) if in_use is not None and in_use in heads else None,
+        warnings=warnings,
     )
 
 

@@ -7,14 +7,21 @@ Records print outcomes without relying on an agent to call
    ``PrinterAdapter.start_print``, writes the outcome row at print START
    with ``outcome='pending'``.
 2. :func:`fire_terminal_state_hook` resolves the pending row when a live
-   process sees the ending (``determined_by='observed'``).  It is
-   debounced against state flicker and idempotent per job.
+   process sees the ending.  An ending the printer named (a finish, a
+   failure, a cancel) or Kiln asked for is ``determined_by='observed'``;
+   a printer that merely goes idle names no ending, and is recorded as
+   ``unknown`` unless its own progress reading shows the job complete
+   (a success, ``determined_by='inferred'``).  Idempotent per job.
 3. :func:`reconcile_pending_outcomes`, called once per adapter
    connection, settles pending rows: a matching terminal state resolves
    to success/failed (``determined_by='inferred'``); a printer that is
    merely idle with the job gone resolves to ``unknown``, never to
    success.  Unknown rows are surfaced to the user to settle
    (``determined_by='user_reported'``).
+
+An ending is said only on evidence: the printer's own word, a fault code
+present at the end, a stop Kiln asked for, or a reading that shows the job
+complete.  With none of those the row says ``unknown``.
 
 Any adapter may call :func:`fire_terminal_state_hook` from its
 state-change path; :func:`cancel_print` in the public server also fires
@@ -31,8 +38,11 @@ printing / paused / busy    finish      success
 printing / paused / busy    completed   success
 printing / paused / busy    failed      failed
 printing / paused / busy    cancelled   cancelled
-printing / paused / busy    idle(*)     success, or cancelled
-                                         with a live intent (*)
+printing / paused / busy    idle(*)     cancelled with a live
+                                         intent; failed with a
+                                         fault code; success
+                                         (inferred) at 100%;
+                                         else unknown (*)
 anything                    anything    (no record, not a
                                          terminal-after-active
                                          transition)
@@ -45,9 +55,13 @@ Two vocabularies arrive here: a printer's raw firmware state, and
 (*) The bare ``idle`` row is used only when the printer names no
 ending.  There, an idle reads as a cancel only when Kiln registered the
 intent shortly before (:func:`register_cancel_intent`, from the
-``cancel_print`` tool); a cancel Kiln did not send is recorded as
-``success``.  An adapter that names the ending reports ``cancelled``
-outright.
+``cancel_print`` tool), or the job was already ``cancelling``.  A fault
+code present at the idle reads as ``failed``.  A progress reading at 100%
+reads as a success Kiln reasoned and did not see.  Anything else is
+``unknown``: a cancel pressed on the printer's own screen, a stop in the
+start routine and a finished print all look the same from here, and the
+person holding the part is asked.  An adapter that names the ending
+reports it outright.
 
 Upsert semantics
 ----------------
@@ -68,6 +82,8 @@ import re
 import threading
 import time
 from typing import Any
+
+from kiln.printers.bambu_pauses import names_a_cancel, pause_named_by
 
 _logger = logging.getLogger(__name__)
 
@@ -118,8 +134,28 @@ _FAILED_STATES: frozenset[str] = frozenset({"failed", "error"})
 _CANCELLED_STATES: frozenset[str] = frozenset({"cancelled"})
 
 # Neutral idle: finished, cancelled, or startup.  Used only for firmware
-# that names no ending; the cancel intent tells them apart.
+# that names no ending.
 _IDLE_STATES: frozenset[str] = frozenset({"idle"})
+
+# The printer's own start routine: heating, homing, leveling.  A job that
+# ends from one of these with no progress reading laid no plastic.
+_START_ROUTINE_STATES: frozenset[str] = frozenset({"prepare", "slicing", "init"})
+
+# Readings that say nothing about a job: the printer could not be reached
+# or read.  Nothing is settled on one of these.
+_NO_READING_STATES: frozenset[str] = frozenset(
+    {"offline", "unknown", "stale", "unauthorized", "connection_limit"}
+)
+
+#: The note on a row whose ending the printer did not name.
+_UNNAMED_ENDING_NOTE = (
+    "the printer stopped printing and did not say how the print ended; "
+    "ask the person, who has the part"
+)
+_CANCEL_BESIDE_A_FAULT_NOTE = (
+    "the printer said the print was canceled while it was showing a fault, so "
+    "whether a person or the fault ended it is not known; ask the person"
+)
 
 
 def _write_durable_cancel_intent(printer: str, at: float) -> None:
@@ -326,27 +362,25 @@ def cancel_intent_pending(printer_name: str) -> bool:
         return False
 
 
-def _failure_mode_from_code(print_error_code: int) -> str:
-    """Map a firmware HMS error code to a canonical failure_mode.
+#: Screen codes that say the filament ran out.
+_RAN_OUT_CODES: frozenset[int] = frozenset({0x03008004, 0x03008015})
+_FEEDING_UNITS: frozenset[int] = frozenset({0x07, 0x12, 0x18, 0x2A})
+_RAN_OUT_ENDINGS: frozenset[int] = frozenset({0x8011, 0x801A, 0xC030})
 
-    Unrecognised codes fall back to the generic "other"; the operator
-    can refine via a manual record_print_outcome call with a specific
+
+def _failure_mode_from_code(print_error_code: int) -> str:
+    """Map a firmware error code to a canonical failure_mode.
+
+    Only a code that says a mode outright gives one; every other code gives
+    "other".  The code itself is kept on the record, and the operator can
+    refine via a manual record_print_outcome call with a specific
     failure_mode.
     """
     code = int(print_error_code or 0)
-    if code == 0:
-        return "other"
-    # The higher bits name the code's family.
-    family = (code >> 24) & 0xFF
-    if family == 0x07:
+    if code in _RAN_OUT_CODES or (
+        (code >> 24) & 0xFF in _FEEDING_UNITS and code & 0xFFFF in _RAN_OUT_ENDINGS
+    ):
         return "filament_runout"
-    if family == 0x0C:
-        return "adhesion"
-    if family == 0x05:
-        return "mechanical"
-    # The extruder overload code reads as mechanical.
-    if f"{code:08X}".startswith("03000900"):
-        return "mechanical"
     return "other"
 
 
@@ -354,6 +388,8 @@ def _infer_outcome(
     new_state: str,
     print_error_code: int,
     printer_name: str,
+    *,
+    fault_beside: bool = False,
 ) -> tuple[str, str | None] | None:
     """Map a printer state + print_error_code to (outcome,
     failure_mode).  Returns ``None`` when the new state isn't a
@@ -362,9 +398,11 @@ def _infer_outcome(
     :param new_state: Lower-cased ``gcode_state`` after transition.
     :param print_error_code: Firmware-reported HMS code (0 = none).
     :param printer_name: For cancel-intent lookup.
+    :param fault_beside: Whether a fault was showing as the print ended.
     :returns: ``("success", None)``, ``("failed", <mode>)``,
-        ``("cancelled", None)``, or ``None`` if not a terminal
-        transition.
+        ``("cancelled", None)``, ``("unknown", None)`` for an idle that
+        names no ending or a cancel with a fault beside it, or ``None`` if
+        not a terminal transition.
     """
     state = new_state.lower().strip()
     # Every terminal transition spends the intent, including the ones that
@@ -375,6 +413,8 @@ def _infer_outcome(
         # the row through record_print_outcome.
         if _HOOK_STATE.consume_cancel_intent(printer_name):
             return ("cancelled", None)
+        if names_a_cancel(print_error_code):
+            return ("unknown" if fault_beside else "cancelled", None)
         return ("failed", _failure_mode_from_code(print_error_code))
     if state in _FINISH_STATES:
         _HOOK_STATE.consume_cancel_intent(printer_name)
@@ -385,11 +425,45 @@ def _infer_outcome(
         _HOOK_STATE.consume_cancel_intent(printer_name)
         return ("cancelled", None)
     if state in _IDLE_STATES:
-        # Ambiguous: a recent cancel intent reads as cancelled, else as a
-        # natural completion.
+        # The printer named no ending.  A stop Kiln asked for is a cancel;
+        # a fault code still showing is a failure; anything else is not
+        # known from the state alone.
         if _HOOK_STATE.consume_cancel_intent(printer_name):
             return ("cancelled", None)
-        return ("success", None)
+        if names_a_cancel(print_error_code):
+            return ("unknown" if fault_beside else "cancelled", None)
+        # A code that only names a pause (a door open) is no failure.
+        if int(print_error_code or 0) and pause_named_by(int(print_error_code)) is None:
+            return ("failed", _failure_mode_from_code(print_error_code))
+        return ("unknown", None)
+    return None
+
+
+def _reading_at_end(job: Any) -> tuple[float | None, int | None]:
+    """``(share complete 0..1, layer)`` from the printer's reading at the
+    ending, each ``None`` when it gave none."""
+    if job is None:
+        return None, None
+    try:
+        from kiln.print_evidence import progress_reading
+
+        return progress_reading(job)
+    except Exception:  # noqa: BLE001 -- a reading that cannot be read is no reading
+        return None, None
+
+
+def _reached_plastic(prev_state: str, outcome: str, job: Any) -> bool | None:
+    """Whether plastic was laid before this ending: ``True`` for a layer or
+    a share of the job done (or a job that finished), ``False`` for a stop
+    in the printer's start routine or at layer zero with nothing done,
+    ``None`` when the readings cannot say."""
+    share, layer = _reading_at_end(job)
+    if outcome == "success" or (layer is not None and layer >= 1) or (share is not None and share > 0):
+        return True
+    if prev_state in _START_ROUTINE_STATES:
+        return False
+    if layer == 0 and share == 0.0:
+        return False
     return None
 
 
@@ -397,6 +471,20 @@ def ending_is_a_finish(new_state: Any) -> bool:
     """Whether the printer itself said the job finished: a finish word, never
     a bare idle."""
     return str(getattr(new_state, "value", new_state) or "").lower().strip() in _FINISH_STATES
+
+
+def no_reading(state: Any) -> bool:
+    """Whether *state* is a reading that says nothing about a job: the
+    printer could not be reached or read."""
+    return str(getattr(state, "value", state) or "").lower().strip() in _NO_READING_STATES
+
+
+def job_on_printer(printer_name: str) -> bool:
+    """Whether the last state this process filed for *printer_name*
+    (:func:`observe_state`) shows a job on the printer: printing, paused, or
+    getting ready to print.  ``False`` when none was filed."""
+    filed = _HOOK_STATE.previous_state(printer_name)
+    return bool(filed) and str(filed).lower().strip() in _ACTIVE_STATES
 
 
 def is_terminal_transition(prev_state: str | None, new_state: str | None) -> bool:
@@ -426,12 +514,20 @@ def fire_terminal_state_hook(
     job_id: str,
     file_name: str | None = None,
     material_type: str | None = None,
+    job: Any = None,
+    fault_beside: bool = False,
 ) -> dict[str, Any] | None:
     """Fire the auto-record hook if ``(prev_state, new_state)`` is a
     terminal transition from an actively-printing state.
 
     Idempotent per (printer_name, job_id): the first call for a given
     pair records; subsequent calls return ``None`` (already recorded).
+
+    *job* is the printer's progress reading at the ending (a
+    :class:`kiln.printers.base.JobProgress`), when the caller has one.  It
+    is the only thing that turns an idle naming no ending into a success,
+    and it says whether any plastic was laid.  *fault_beside* is whether a
+    fault was showing as the print ended, which leaves a cancel unexplained.
 
     :returns: The structured record payload on first call, or None
         when the transition isn't a terminal-after-active edge or when
@@ -452,7 +548,7 @@ def fire_terminal_state_hook(
     if prev_lc not in _ACTIVE_STATES:
         return None
 
-    outcome_info = _infer_outcome(new_lc, print_error_code, printer_name)
+    outcome_info = _infer_outcome(new_lc, print_error_code, printer_name, fault_beside=fault_beside)
     if outcome_info is None:
         return None
 
@@ -461,11 +557,33 @@ def fire_terminal_state_hook(
         return None
 
     outcome, failure_mode = outcome_info
+    determined_by = "observed"
 
-    # A job that was CANCELLING and then settled was cancelled, with or
-    # without a registered intent.
-    if outcome == "success" and prev_lc == "cancelling":
-        outcome = "cancelled"
+    if outcome == "unknown":
+        if prev_lc == "cancelling":
+            # A job that was CANCELLING and then settled was cancelled, with
+            # or without a registered intent.
+            outcome = "cancelled"
+        elif new_lc in _IDLE_STATES and (_reading_at_end(job)[0] or 0.0) >= 1.0:
+            # The printer's own reading shows the whole job done: a success
+            # Kiln reasoned from that reading, not one the printer named.
+            outcome, determined_by = "success", "inferred"
+
+    from kiln.print_links import link_soon
+
+    reached = _reached_plastic(prev_lc, outcome, job)
+    reached_written = _note_reached_plastic(printer_name, file_name or job_id, reached)
+
+    if outcome == "unknown":
+        result = _record_unnamed_ending(
+            printer_name=printer_name, job_id=job_id, file_name=file_name,
+            material_type=material_type, prev_state=prev_lc,
+            print_error=print_error_code if names_a_cancel(print_error_code) else 0,
+        )
+        if result is not None and not reached_written:
+            _note_reached_plastic(printer_name, file_name or job_id, reached, settled=True)
+        link_soon()
+        return result
 
     # Lazy import to avoid an import cycle at module load.
     try:
@@ -481,8 +599,9 @@ def fire_terminal_state_hook(
         "outcome": outcome,
         "printer_name": printer_name,
         "auto_recorded": True,
-        # A live process watched this terminal transition happen.
-        "determined_by": "observed",
+        # ``observed``: a live process watched the printer name this ending.
+        # ``inferred``: reasoned from the reading at an idle that named none.
+        "determined_by": determined_by,
         "notes": (
             f"auto-recorded on terminal state transition "
             f"({prev_lc!r} → {new_lc!r}, print_error={print_error_code})"
@@ -506,6 +625,10 @@ def fire_terminal_state_hook(
         )
         return None
 
+    if not reached_written:
+        _note_reached_plastic(printer_name, file_name or job_id, reached, settled=True)
+    link_soon()
+
     _logger.info(
         "auto_record_hook: recorded outcome=%r for job_id=%r "
         "printer=%r (prev=%r→new=%r, hms=%s, failure_mode=%r)",
@@ -515,8 +638,79 @@ def fire_terminal_state_hook(
     return result if isinstance(result, dict) else {"raw": result}
 
 
+def note_plastic_for_settled(
+    printer_name: str, row: dict[str, Any], prev_state: str | None, job: Any,
+) -> None:
+    """Write whether plastic was laid onto *row*, a row an ending just
+    settled, from the state the printer left and its reading at the end.
+    Never raises."""
+    reached = _reached_plastic((prev_state or "").lower().strip(), str(row.get("outcome") or ""), job)
+    _note_reached_plastic(printer_name, row.get("job_id"), reached, settled=True)
+
+
+def _note_reached_plastic(
+    printer_name: str, job_label: str | None, reached: bool | None, *, settled: bool = False,
+) -> bool:
+    """Write *reached* onto the row this ending belongs to; ``True`` when a
+    row took it or there is nothing to write.  Never raises."""
+    if reached is None:
+        return True
+    try:
+        from kiln.persistence import get_db
+
+        return bool(get_db().record_reached_plastic(printer_name, job_label, reached, settled=settled))
+    except Exception as exc:  # noqa: BLE001 -- bookkeeping never affects a record
+        _logger.debug("reached-plastic not written for %r: %s", job_label, exc)
+        return False
+
+
+def _record_unnamed_ending(
+    *,
+    printer_name: str,
+    job_id: str,
+    file_name: str | None,
+    material_type: str | None,
+    prev_state: str,
+    print_error: int = 0,
+) -> dict[str, Any] | None:
+    """Record an ending the printer did not name as ``unknown``; a cancel
+    beside a fault (*print_error* names it) is one, and keeps its code.
+
+    Written straight to the store: ``unknown`` is not a word a caller of the
+    record tool may say.  The row keeps the time the printer was seen to
+    stop.  Never raises.
+    """
+    row: dict[str, Any] = {
+        "job_id": job_id,
+        "printer_name": printer_name,
+        "outcome": "unknown",
+        "agent_id": "auto",
+        "determined_by": "inferred",
+        "notes": _CANCEL_BESIDE_A_FAULT_NOTE if print_error else _UNNAMED_ENDING_NOTE,
+        "ended_at": time.time(),
+    }
+    if print_error:
+        row["print_error"] = print_error
+    if file_name is not None:
+        row["file_name"] = file_name
+    if material_type is not None:
+        row["material_type"] = material_type
+    try:
+        from kiln.persistence import get_db
+
+        get_db().save_print_outcome(row)
+    except Exception as exc:  # noqa: BLE001 -- a record never breaks a status read
+        _logger.debug("auto_record_hook: unnamed ending not recorded for %r: %s", job_id, exc)
+        return None
+    _logger.info(
+        "auto_record_hook: recorded outcome='unknown' for job_id=%r printer=%r (prev=%r, idle named no ending)",
+        job_id, printer_name, prev_state,
+    )
+    return {"success": True, "recorded": True, "job_id": job_id, "outcome": "unknown", "determined_by": "inferred"}
+
+
 def observe_state(
-    printer_name: str, current_state: str, *, read_at: float | None = None
+    printer_name: str, current_state: str, *, read_at: float | None = None, adapter: Any = None
 ) -> str | None:
     """Track the previous state for ``printer_name`` and return it.
 
@@ -534,6 +728,11 @@ def observe_state(
     door filing what it has just received leaves it out.  A reading older
     than the one the table holds changes nothing (no write, no clear, no
     announcement) and reports no previous state.
+
+    The record of where the print has got to (:mod:`kiln.print_progress`)
+    is told about an ending here: removed for a finish the printer named,
+    and marked as a stop Kiln saw for a printer that went dark or stopped
+    without one.  *adapter*, when the filing door has it, names the machine.
     """
     taken = time.monotonic() if read_at is None else read_at
     filed, prev = _HOOK_STATE.advance(printer_name, current_state, taken)
@@ -547,9 +746,57 @@ def observe_state(
     ):
         clear_cancel_intent(printer_name)
         _HOOK_STATE.forget_recorded(printer_name)
+    printer = adapter if adapter is not None else printer_name
     if is_terminal_transition(prev, current_state):
         _announce_print_ended(printer_name)
+        if ending_is_a_finish(current_state):
+            _forget_progress(printer)
+    if stopped_without_finishing(prev, current_state):
+        # When the reading was taken, on the wall clock the record keeps.
+        _progress_stop_seen(printer, time.time() - max(0.0, time.monotonic() - taken))
     return prev
+
+
+#: Readings that say the printer went dark: it cannot be reached, or its own
+#: readings stopped coming.
+_DARK_STATES: frozenset[str] = frozenset({"offline", "stale"})
+
+
+def stopped_without_finishing(prev_state: str | None, new_state: str | None) -> bool:
+    """Whether a printer that had a job on it went dark or stopped without a
+    finish it named: offline or silent, a fault, a cancel, or an idle that
+    names no ending."""
+    if not prev_state or not new_state:
+        return False
+    prev, new = prev_state.lower().strip(), new_state.lower().strip()
+    if prev not in _ACTIVE_STATES or new in _ACTIVE_STATES or new in _FINISH_STATES:
+        return False
+    return new in _DARK_STATES or new in _FAILED_STATES or new in _CANCELLED_STATES or new in _IDLE_STATES
+
+
+def _forget_progress(printer: Any) -> None:
+    """The printer said its print finished: where it had got to is no longer
+    kept (:mod:`kiln.print_progress`).  Only a finish the printer named does
+    this.  Never raises into a read."""
+    try:
+        from kiln.print_progress import clear
+
+        clear(printer)
+    except Exception:  # noqa: BLE001 -- bookkeeping never breaks a status read
+        _logger.debug("print progress not cleared for %r", printer, exc_info=True)
+
+
+def _progress_stop_seen(printer: Any, read_at: float) -> None:
+    """The printer went dark or stopped without a finish, seen in a reading
+    taken at *read_at* (wall clock): the record of where its print had got
+    to says Kiln saw it stop, when Kiln was watching right up to it.  Never
+    raises into a read."""
+    try:
+        from kiln.print_progress import stopped
+
+        stopped(printer, read_at=read_at)
+    except Exception:  # noqa: BLE001 -- bookkeeping never breaks a status read
+        _logger.debug("print progress stop not noted for %r", printer, exc_info=True)
 
 
 def _announce_print_ended(printer_name: str) -> None:
@@ -614,6 +861,8 @@ def open_pending_outcome(
         )
         if row_id is not None and identity and identity.get("lineage_id"):
             get_db().set_outcome_part(job_id, identity.get("lineage_id"), identity.get("part_source"))
+        if row_id is not None and identity and identity.get("start_event_id"):
+            get_db().set_outcome_start_event(job_id, identity["start_event_id"])
         if row_id is not None and identity and identity.get("version_id"):
             # What this print will owe the person once it comes out, asked
             # now so it is in hand the moment it finishes.
@@ -626,102 +875,109 @@ def open_pending_outcome(
         return None
 
 
-#: Files that ARE a model: their own bytes can name the kept version exactly.
-_MODEL_FILE_SUFFIXES = frozenset({".stl", ".3mf", ".obj", ".step", ".stp"})
+def _saved_version_of(file_name: str | None, part: dict[str, Any], *, by_name: bool = False) -> dict[str, Any]:
+    """The saved version *file_name* is a print of, by this computer's own
+    records; ``{}`` when they cannot say so for certain.
 
-
-def _identity_of_models(models: list[Any]) -> dict[str, Any]:
-    """The kept version whose model is exactly the bytes of one of *models*.
-
-    Each existing file is hashed and matched to the version whose kept model
-    is exactly those bytes (the design history,
-    :class:`kiln.history_vault.HistoryVault`).  Never a file name.  Two
-    versions sharing one model name the design and no version; a model no
-    version keeps, or records that cannot be read, name nothing.
+    *part* is what the file is a print of (:func:`kiln.print_lineage.resolve`):
+    the record of its slice, which keeps the hash the model had when it was
+    sliced, or for a file nobody here sliced its own hash.  A record found by
+    the file's name alone names no version, unless *by_name* asks for the one
+    that name was last sliced from.  Which version holds those bytes,
+    and which version a moved or changed copy came from, is
+    :mod:`kiln.held_versions`' one answer, never a file name.  This is what
+    lets a reprint, a retry or a print started any other way land on the
+    version it really printed.
     """
-    try:
-        import hashlib
+    from kiln import held_versions
 
-        shas: list[str] = []
-        for model in models:
-            if isinstance(model, str) and os.path.isfile(model):
-                digest = hashlib.sha256()
-                with open(model, "rb") as fh:
-                    for chunk in iter(lambda: fh.read(1 << 20), b""):
-                        digest.update(chunk)
-                shas.append(digest.hexdigest())
-    except Exception:  # noqa: BLE001 -- identity never blocks a print
-        _logger.debug("version of the model not resolved", exc_info=True)
+    if part.get("matched_by") == "name" and not by_name:
         return {}
-    return _identity_of_mesh_shas(shas)
+    shas = [part[key] for key in ("model_sha256", "part_sha256") if part.get(key)]
+    if not shas and part.get("file_sha256"):
+        shas = [part["file_sha256"]]
+    paths = _models_in_ledger(file_name)
+    for sha in shas:
+        found = held_versions.traced([sha], paths=paths, settle=True)
+        if found:
+            return found
+    return {}
 
 
-def _identity_of_mesh_shas(shas: list[str]) -> dict[str, Any]:
-    """The kept version whose model's content hash is one of *shas*, by the
-    rule :func:`_identity_of_models` states."""
-    try:
-        from kiln.history_vault import HistoryVault, _kiln_home
-
-        if not shas or not (_kiln_home() / "history_vault.db").is_file():
-            return {}
-        vault = HistoryVault()
-        try:
-            found = {(r["version_id"], r["design_id"]) for sha in shas for r in vault.versions_with_mesh(sha)}
-        finally:
-            vault.close()
-    except Exception:  # noqa: BLE001 -- identity never blocks a print
-        _logger.debug("version of the model not resolved", exc_info=True)
-        return {}
-    if len(found) == 1:
-        version_id, design_id = next(iter(found))
-        return {"version_id": version_id, "design_id": design_id}
-    designs = {d for _v, d in found}
-    return {"design_id": designs.pop()} if len(designs) == 1 else {}
-
-
-def _version_of_sliced_model(file_name: str | None) -> dict[str, Any]:
-    """The kept version a printer-side file was sliced from, read off this
-    computer's own records; ``{}`` when they cannot say so for certain.
-
-    The chain is exact at every step: the slice ledger names the model the
-    G-code (or its wrap) was made from (:func:`kiln.monitor_twin.sliced_entry_for`,
-    written by this computer's slicer), and the model's bytes are matched to
-    the version whose kept model is exactly those bytes
-    (:func:`_identity_of_models`).  A file Kiln did not slice here names
-    nothing.  This is what lets a reprint, a retry or a print started any
-    other way land on the version it really printed.
-    """
+def _models_in_ledger(file_name: str | None) -> list[str]:
+    """The model files the slice ledger says *file_name* was sliced from
+    (:func:`kiln.monitor_twin.sliced_entry_for`), leaving out any written
+    since that slice."""
     if not file_name:
-        return {}
+        return []
+    from datetime import datetime
+
+    from kiln.monitor_twin import sliced_entry_for
+
+    entry = sliced_entry_for(file_name) or {}
     try:
-        from kiln.monitor_twin import sliced_entry_for
+        sliced_at = datetime.fromisoformat(str(entry.get("at"))).timestamp()
+    except ValueError:
+        return []
+    kept = []
+    for path in (entry.get("input"), entry.get("source")):
+        # A second of slack: some file systems keep whole seconds.
+        if isinstance(path, str) and os.path.isfile(path) and os.stat(path).st_mtime <= sliced_at + 1.0:
+            kept.append(path)
+    return kept
 
-        entry = sliced_entry_for(file_name)
-    except Exception:  # noqa: BLE001 -- identity never blocks a print
-        _logger.debug("slice ledger not read", exc_info=True)
-        return {}
-    if not entry:
-        return {}
-    return _identity_of_models([entry.get("input"), entry.get("source")])
 
-
-def version_of_print_file(file_path: str | None) -> str | None:
-    """The kept version *file_path* is a print of, or ``None``.
+def saved_version_of_print_file(file_path: str | None, *, by_name: bool = False) -> dict[str, Any]:
+    """The kept design, and version when it is certain, that *file_path* is a
+    print of: ``{"design_id", "version_id"}``, or ``{}``.
 
     The same identity the print's own row gets at its start
-    (:func:`print_identity_at_start`), asked BEFORE the print by a door that
-    chooses a machine for it: a sliced file through the slice ledger
-    (:func:`_version_of_sliced_model`), a model file through its own bytes.
-    Exactly one version or none: a design with two versions of one model
-    names no version.  Never raises.
+    (:func:`print_identity_at_start`), asked before or after the print.
+    *by_name* is for a question asked of a name on the printer before its
+    bytes are known, whose answer is never written down as what a print was.
+    Never raises.
     """
     if not isinstance(file_path, str) or not file_path.strip():
-        return None
-    found = _version_of_sliced_model(os.path.basename(file_path))
-    if not found.get("version_id") and os.path.splitext(file_path)[1].lower() in _MODEL_FILE_SUFFIXES:
-        found = _identity_of_models([file_path])
-    version_id = found.get("version_id")
+        return {}
+    try:
+        from kiln import held_versions, print_lineage
+
+        name = os.path.basename(file_path)
+        sha = held_versions.file_sha256(file_path) if os.path.isfile(file_path) else None
+        part = print_lineage.resolve(
+            name, local_paths=[file_path] if sha else [], keep_foreign=False, printed_sha256=sha,
+        )
+        return _saved_version_of(name, part, by_name=by_name)
+    except Exception:  # noqa: BLE001 -- identity never blocks a print
+        _logger.debug("version of %r not resolved", file_path, exc_info=True)
+        return {}
+
+
+def version_of_print_file(file_path: str | None, *, by_name: bool = False) -> str | None:
+    """The kept version *file_path* is a print of, or ``None``, for a door
+    that chooses a machine for it.  Exactly one version or none: a design with
+    two versions of one model names no version.  *by_name* as in
+    :func:`saved_version_of_print_file`.  Never raises."""
+    version_id = saved_version_of_print_file(file_path, by_name=by_name).get("version_id")
     return version_id if isinstance(version_id, str) and version_id else None
+
+
+def _printed_file(adapter: Any, file_name: str | None) -> tuple[str | None, str | None]:
+    """``(its sha256, a copy of it on this computer)`` for the file a start
+    that just went ahead prints, each ``None`` when Kiln does not know."""
+    from kiln import resume_provenance
+    from kiln.gcode_objects import commands_sha256
+    from kiln.printer_copy import kept_copy
+    from kiln.printers.print_gate import read_back_sha256
+
+    sent, held = resume_provenance.sent_on_record(adapter, file_name), read_back_sha256(file_name)
+    source = resume_provenance.sent_file(adapter, file_name) if sent else None
+    if held is None or held == sent:
+        return sent, source
+    copy = kept_copy(held, str(file_name))
+    if source and copy and commands_sha256(source) == commands_sha256(copy):
+        return sent, source
+    return held, copy
 
 
 def print_identity_at_start(
@@ -742,31 +998,31 @@ def print_identity_at_start(
         value = kwargs.get(key)
         if isinstance(value, str) and value.strip():
             out[key] = value.strip()
-    # Nothing named the version: the file this computer sliced says which
-    # kept version it is, exactly or not at all (_version_of_sliced_model).
-    if "version_id" not in out and "design_id" not in out:
-        out.update(_version_of_sliced_model(file_name))
     # Which part this file is a print of, by the one resolver
-    # (kiln.print_lineage): the slice's record, a file with no model behind
-    # it, or nothing.  Pinned to this start, so the ending is answered by
-    # the same record.
+    # (kiln.print_lineage) and the bytes that print, or, for a file Kiln made
+    # to carry on a print, that print's: the slice's record, a file with no
+    # model behind it, or nothing.  A name alone is nobody's part.  Pinned to
+    # this start, so the ending is answered by the same record.
     try:
-        from kiln import print_lineage
+        from kiln import approved_bytes, print_lineage, resume_provenance
         from kiln.printers.print_gate import _plate_number
 
+        printed, copy = _printed_file(adapter, file_name)
+        carries_on = resume_provenance.continuation_started(adapter, file_name)
         part = print_lineage.resolve(
-            file_name, local_paths=print_lineage.local_copies(file_name, kwargs),
-            plate_number=_plate_number(kwargs or {}),
+            file_name, plate_number=_plate_number(kwargs or {}), printed_sha256=carries_on[1] if carries_on else printed,
+            local_paths=[*([copy] if copy else []), *approved_bytes._local_files(str(file_name or ""), kwargs)],
         )
+        if part.get("matched_by") in ("start", "name"):
+            part = {}
         if part.get("lineage_id"):
             out["lineage_id"] = part["lineage_id"]
             out["part_source"] = part["part"]
-            print_lineage.note_print_started(file_name, part["lineage_id"])
-            # The slice ledger keeps the last few slices; the slice's own
-            # record keeps the model's bytes by their hash, so an older
-            # slice still lands on the version it printed.
-            if "version_id" not in out and "design_id" not in out and part.get("model_sha256"):
-                out.update(_identity_of_mesh_shas([part["model_sha256"]]))
+        print_lineage.note_print_started(file_name, part.get("lineage_id"))
+        # Nothing named the version: this computer's records say which saved
+        # version the file is, exactly or not at all.
+        if "version_id" not in out and "design_id" not in out:
+            out.update(_saved_version_of(file_name, part))
     except Exception:  # noqa: BLE001 -- identity never blocks a print
         _logger.debug("print lineage not resolved at start", exc_info=True)
     # The row's id on the person's account, when the door that started the
@@ -775,6 +1031,16 @@ def print_identity_at_start(
     sync_id = kwargs.get("account_sync_id")
     if isinstance(sync_id, str) and re.fullmatch(r"[0-9a-f]{32}", sync_id.strip()):
         out["account_sync_id"] = sync_id.strip()
+    # The record Kiln's servers made for this start, when the yes this call
+    # rests on carries one: the ending then names the start it ends.
+    try:
+        from kiln.print_consent import start_event_of_this_call
+
+        event_id = start_event_of_this_call()
+        if event_id:
+            out["start_event_id"] = event_id
+    except Exception:  # noqa: BLE001 -- identity never blocks a print
+        pass
     try:
         from kiln.registry import stable_machine_fingerprint
 
@@ -811,16 +1077,24 @@ def reconcile_pending_outcomes(
     print_error_code: int = 0,
     current_job_label: str | None = None,
     legacy_printer_name: str | None = None,
+    watched: bool = False,
+    fault_beside: bool = False,
 ) -> list[dict[str, Any]]:
     """Settle pending outcome rows with what a reconnected printer can say.
 
-    Runs once per adapter connection.  Each pending row resolves only as
-    far as the printer's current state says:
+    Runs once per adapter connection, and with *watched* true when a live
+    process sees a printer that names no job leave its print: an ending the
+    printer names is then ``determined_by='observed'``.  Each pending row
+    resolves only as far as the printer's current state says:
 
     - the printer still shows a TERMINAL state for the matching job →
-      ``success`` / ``failed`` (``determined_by='inferred'``);
+      ``success`` / ``failed`` (``determined_by='inferred'``), or
+      ``cancelled`` when its code says so and no fault was showing with it
+      (*fault_beside*);
     - the printer is actively printing → every pending row is left
       alone (the live terminal-state hook owns the ending);
+    - the printer could not be reached or read → every pending row is
+      left alone, for the next reading that can say something;
     - anything else (idle, job gone, a different job's remains) →
       ``unknown``, never success.  An unknown row is excluded from
       success-rate and proven-settings math and surfaced to the user to
@@ -834,7 +1108,7 @@ def reconcile_pending_outcomes(
     :returns: The rows that were resolved (possibly empty).
     """
     state = (gcode_state or "").lower().strip()
-    if not printer_name or state in _ACTIVE_STATES:
+    if not printer_name or state in _ACTIVE_STATES or state in _NO_READING_STATES:
         return []
 
     try:
@@ -858,6 +1132,7 @@ def reconcile_pending_outcomes(
         return []
 
     label_token = _file_stem_token(current_job_label)
+    how = "seen as it ended" if watched else "resolved on reconnect"
     resolved: list[dict[str, Any]] = []
     rows = [(r, False) for r in pending] + [(r, True) for r in legacy]
     for row, is_legacy in rows:
@@ -877,25 +1152,25 @@ def reconcile_pending_outcomes(
         if state in _FINISH_STATES and (matches or lone_unlabelled):
             outcome = "success"
             row_error = print_error_code
-            note = (
-                "resolved on reconnect: printer still reported this job "
-                "finished cleanly"
+            note = f"{how}: printer reported this job finished cleanly"
+        elif state in _FAILED_STATES and (matches or lone_unlabelled) and names_a_cancel(print_error_code):
+            outcome = "unknown" if fault_beside else "cancelled"
+            row_error = print_error_code
+            note = f"{how}: " + (
+                _CANCEL_BESIDE_A_FAULT_NOTE if fault_beside else "printer reported this job as canceled"
             )
         elif state in _FAILED_STATES and (matches or lone_unlabelled):
             outcome = "failed"
             failure_mode = _failure_mode_from_code(print_error_code)
             row_error = print_error_code
             note = (
-                "resolved on reconnect: printer still reported this job "
+                f"{how}: printer reported this job "
                 f"in a failed state (print_error={print_error_code})"
             )
         elif state in _CANCELLED_STATES and (matches or lone_unlabelled):
             outcome = "cancelled"
             row_error = print_error_code
-            note = (
-                "resolved on reconnect: printer still reported this job "
-                "as ended without completing"
-            )
+            note = f"{how}: printer reported this job as ended without completing"
         else:
             outcome = "unknown"
             note = (
@@ -910,13 +1185,17 @@ def reconcile_pending_outcomes(
                 "printer_name": printer_name,
                 "outcome": outcome,
                 "agent_id": "auto",
-                "determined_by": "inferred",
+                "determined_by": "observed" if watched and outcome != "unknown" else "inferred",
                 "notes": note,
             }
             if failure_mode:
                 update["failure_mode"] = failure_mode
             if row_error:
                 update["print_error"] = row_error
+            if watched:
+                # Seen to stop now; a row settled on a later reconnect keeps
+                # no ending time for a word the printer did not name.
+                update["ended_at"] = time.time()
             db.save_print_outcome(update)
             resolved.append({**row, "outcome": outcome, "notes": note})
             # Share a success or failure resolution with the community
@@ -957,7 +1236,9 @@ __all__ = [
     "cancel_intent_pending",
     "fire_terminal_state_hook",
     "clear_cancel_intent",
+    "no_reading",
     "note_cancel_requested",
+    "note_plastic_for_settled",
     "observe_state",
     "open_pending_outcome",
     "reconcile_pending_outcomes",

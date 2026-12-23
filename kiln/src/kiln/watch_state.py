@@ -113,8 +113,9 @@ def _watcher_words() -> dict[str, dict[str, Any]]:
             "started_by": "start_printer_health_monitoring",
             "checks": {
                 "thermal_drift": (
-                    f"the hotend or bed drifting more than {health.temp_drift_threshold:.0f} °C "
-                    f"from its target ({health.temp_drift_threshold * 2:.0f} °C is critical)"
+                    f"the hotend or bed moving more than {health.temp_drift_threshold:.0f} °C away from "
+                    f"its setting after reaching it ({health.temp_drift_threshold * 2:.0f} °C is critical), "
+                    "or not warming up or cooling down when it should, or heating up while switched off"
                 ),
                 "progress_stall": f"no progress for {health.stall_timeout} s",
                 "filament_sensor": "the printer's own filament sensor, when it reports one",
@@ -275,6 +276,66 @@ def watched_printer_faults() -> list[dict[str, Any]]:
     return faults
 
 
+def _ride(inner: Any, key: str, payload: Any, note: str) -> None:
+    """Put *payload* on a tool result under *key*, and *note* as a text block.
+    A result that already carries the key is left alone."""
+    from kiln.local_stage import _result_as_dict
+    from kiln.mcp_compat import result_structured_content, set_result_structured_content
+
+    sc = result_structured_content(inner)
+    if not isinstance(sc, dict):
+        # Seed from the tool's own output, so the structured result carries
+        # it with the payload beside it.
+        sc = _result_as_dict(inner) or {}
+    else:
+        sc = dict(sc)
+    if key in sc:
+        return
+    if sc:
+        sc[key] = payload
+        set_result_structured_content(inner, sc)
+    content = getattr(inner, "content", None)
+    if note and isinstance(content, list):
+        try:
+            from mcp.types import TextContent
+
+            content.append(TextContent(type="text", text=note))
+        except Exception:  # noqa: BLE001 — the structured key still carries it
+            logger.debug("banner text block not appended", exc_info=True)
+
+
+#: The key a late print report rides under (:func:`_attach_late_report`).
+RESULT_LATE_REPORT_KEY = "print_report_due"
+
+
+def _attach_late_report(inner: Any, ctx: Any, name: str | None) -> None:
+    """Say on this tool result that the person is owed a print report, when
+    the agent stopped waiting on a running print and none has been shown for
+    longer than the rule allows (:func:`kiln.report_clock.overdue`): an agent
+    doing other work with Kiln is told on the call it is making.  The live
+    panel's own polls are read by no agent and never use the line up.  Never
+    raises.
+    """
+    try:
+        from kiln.mcp_compat import result_is_error
+        from kiln.runtime_env import is_hosted_multitenant
+
+        if (name or "").startswith("kiln_monitor") or result_is_error(inner) or is_hosted_multitenant():
+            return
+        from kiln.report_clock import overdue
+        from kiln.watch_plan import LOCAL_WAIT_TOOL, MONITOR_TOOL, STOP_PHRASE, call_of
+
+        for printer in overdue():
+            said = (
+                f"The person is owed a report on the print that is on{f' {printer}' if printer else ''}: call "
+                f"{call_of(MONITOR_TOOL, printer)} now and show them the whole report, then go back to "
+                f"{call_of(LOCAL_WAIT_TOOL, printer)}. If they said \"{STOP_PHRASE}\", leave it."
+            )
+            _ride(inner, RESULT_LATE_REPORT_KEY, said, said)
+    except Exception:  # noqa: BLE001 — a reminder must never break a tool result
+        logger.debug("late report line not attached", exc_info=True)
+
+
 def _attach_fault_banner(inner: Any, ctx: Any, name: str | None) -> None:
     """Put the standing fault on this tool result, whatever the tool was.
 
@@ -290,11 +351,7 @@ def _attach_fault_banner(inner: Any, ctx: Any, name: str | None) -> None:
     raises -- a banner must never break the result it rides on.
     """
     try:
-        from kiln.mcp_compat import (
-            result_is_error,
-            result_structured_content,
-            set_result_structured_content,
-        )
+        from kiln.mcp_compat import result_is_error
 
         if result_is_error(inner):
             return
@@ -308,31 +365,8 @@ def _attach_fault_banner(inner: Any, ctx: Any, name: str | None) -> None:
         faults = watched_printer_faults()
         if not faults:
             return
-        from kiln.local_stage import _result_as_dict
-
-        sc = result_structured_content(inner)
-        if not isinstance(sc, dict):
-            # Seed from the tool's own output: a host that prefers
-            # structuredContent shows THIS and nothing else, so seeding
-            # with only the banner would hide the result it rides on.
-            sc = _result_as_dict(inner) or {}
-        else:
-            sc = dict(sc)
-        if RESULT_FAULT_KEY in sc:
-            return
-        payload: Any = faults[0] if len(faults) == 1 else faults
-        if sc:
-            sc[RESULT_FAULT_KEY] = payload
-            set_result_structured_content(inner, sc)
         note = "\n".join(str(f.get("note") or "") for f in faults).strip()
-        content = getattr(inner, "content", None)
-        if note and isinstance(content, list):
-            try:
-                from mcp.types import TextContent
-
-                content.append(TextContent(type="text", text=note))
-            except Exception:  # noqa: BLE001 — the structured key still carries it
-                logger.debug("fault banner text block not appended", exc_info=True)
+        _ride(inner, RESULT_FAULT_KEY, faults[0] if len(faults) == 1 else faults, note)
     except Exception:  # noqa: BLE001 — a banner must never break a tool result
         logger.debug("printer fault banner not attached", exc_info=True)
 
@@ -342,7 +376,7 @@ def install_fault_banner(mcp: Any) -> bool:
     try:
         from kiln.mcp_compat import wrap_call_tool_result
 
-        return bool(wrap_call_tool_result(mcp, _attach_fault_banner))
+        return bool(wrap_call_tool_result(mcp, _attach_fault_banner)) and bool(wrap_call_tool_result(mcp, _attach_late_report))
     except Exception:  # noqa: BLE001 — optional surface, never fatal
         logger.debug("printer fault banner hook not installed", exc_info=True)
         return False
@@ -376,10 +410,10 @@ def _first_layer_state(printer_name: str) -> dict[str, Any]:
 
 
 def _health_state(printer_name: str) -> dict[str, Any]:
-    from kiln.print_health_monitor import MonitorStatus, get_print_health_monitor
+    from kiln.print_health_monitor import get_print_health_monitor
 
     monitor = get_print_health_monitor()
-    sessions = monitor.list_sessions(printer_name=printer_name, status=MonitorStatus.MONITORING)
+    sessions = monitor.list_sessions(printer_name=printer_name, watching=True)
     if not sessions:
         return {"active": False}
     policy = sessions[-1].policy
@@ -415,6 +449,53 @@ def _watch_state(printer_name: str) -> dict[str, Any]:
         ) or None,
         "stall_seconds": min(int(getattr(w, "_stall_timeout", 0) or 0) for w in live) or None,
     }
+
+
+def still_watching(printer_name: str, *, adapter: Any = None, besides: Any = None) -> list[str]:
+    """What in this process is watching *printer_name* right now, in words,
+    leaving out the background watch *besides*.
+
+    A printer goes by more than one name (its own, and ``default``), so every
+    name this one answers to is read, and any watchdog holding *adapter*.
+    Only what is seen running is named; a reader that fails names nothing.
+    """
+    from kiln import server as _srv
+
+    names = {printer_name}
+    try:
+        names.add(_srv._resolve_effective_printer_name(printer_name))
+        with _srv._print_watchdogs_lock:
+            names.update(
+                name for name, dog in _srv._print_watchdogs.items()
+                if adapter is not None and getattr(dog, "_adapter", None) is adapter
+            )
+    except Exception:  # noqa: BLE001 — the name as given still gets an answer
+        logger.debug("names for %r not resolved", printer_name, exc_info=True)
+
+    def _another_watch() -> bool:
+        return any(
+            watcher is not besides
+            and getattr(watcher, "_printer_name", None) in names
+            and getattr(watcher, "_result", None) is None
+            and getattr(watcher, "_thread", None) is not None
+            and watcher._thread.is_alive()
+            for watcher in list(getattr(_srv, "_watchers", {}).values())
+        )
+
+    readers = (
+        ("its print watchdog", lambda: any(_watchdog_state(n).get("running") for n in names)),
+        ("a health session", lambda: any(_health_state(n).get("active") for n in names)),
+        ("another background watch", _another_watch),
+        ("its first-layer check", lambda: any(_first_layer_state(n).get("active") for n in names)),
+    )
+    seen = []
+    for words, read in readers:
+        try:
+            if read():
+                seen.append(words)
+        except Exception:  # noqa: BLE001 — what cannot be read is not claimed
+            logger.debug("watch reader failed for %r", printer_name, exc_info=True)
+    return seen
 
 
 def printers_watched_here() -> list[str]:
@@ -480,6 +561,83 @@ def _vision_state() -> dict[str, Any]:
     return {"armed": armed}
 
 
+def _names_of(name: str, adapter: Any) -> list[str]:
+    """Every name this process holds *adapter*'s printer under, *name* first.
+
+    A printer goes by more than one name (its saved name, and ``default``
+    while it is the active one), and a watch is filed under the name the call
+    that started it used, which may be a mention of the printer as a person
+    typed it.
+    """
+    names = [name]
+    if adapter is None:
+        return names
+    from kiln import server as _srv
+
+    try:
+        registry = _srv._get_registry()
+        held = [other for other, one in registry.list_all().items() if one is adapter]
+        with _srv._print_watchdogs_lock:
+            held += [
+                other for other, dog in _srv._print_watchdogs.items()
+                if getattr(dog, "_adapter", None) is adapter
+            ]
+    except Exception:  # noqa: BLE001 — the name as given still gets an answer
+        logger.debug("names for %r not resolved", name, exc_info=True)
+        return names
+    names.extend(other for other in dict.fromkeys(held) if other not in names)
+    # A watch filed under a mention of this printer is a watch on it.
+    for typed in _names_watches_are_filed_under():
+        if typed in names:
+            continue
+        try:
+            if registry.resolve_name(typed) in names:
+                names.append(typed)
+        except Exception:  # noqa: BLE001 — a name that reaches no printer is not this one's
+            continue
+    return names
+
+
+def _names_watches_are_filed_under() -> list[str]:
+    """Every name a background watch, a first-layer check or a health
+    session in this process is filed under."""
+    from kiln import server as _srv
+
+    filed: list[Any] = []
+    for store in ("_watchers", "_first_layer_monitors"):
+        filed += [getattr(item, "_printer_name", None) for item in list(getattr(_srv, store, {}).values())]
+    try:
+        from kiln.print_health_monitor import get_print_health_monitor
+
+        filed += [session.printer_name for session in get_print_health_monitor().list_sessions()]
+    except Exception:  # noqa: BLE001 — sessions that cannot be listed add no name
+        logger.debug("health sessions not listed", exc_info=True)
+    return list(dict.fromkeys(n for n in filed if isinstance(n, str) and n))
+
+
+def _across(read: Any, names: list[str], *on: str) -> dict[str, Any]:
+    """*read*'s block for the printer that goes by *names*.
+
+    The block of the first name with something on (each key of *on* in
+    turn), its ``count`` the total over the names; the first name's block
+    when nothing is on under any of them.
+    """
+    blocks = [read(names[0])]
+    for name in names[1:]:
+        try:
+            blocks.append(read(name))
+        except Exception:  # noqa: BLE001 — one name's failure costs that name only
+            logger.debug("watch reader failed for %r", name, exc_info=True)
+    for key in on:
+        found = [block for block in blocks if block.get(key)]
+        if found:
+            block = dict(found[0])
+            if "count" in block:
+                block["count"] = sum(int(b.get("count") or 0) for b in found)
+            return block
+    return blocks[0]
+
+
 def kiln_watch_state(
     printer_name: str | None, *, adapter: Any = None, state_word: str | None = None
 ) -> dict[str, Any]:
@@ -505,6 +663,7 @@ def kiln_watch_state(
     except Exception:  # noqa: BLE001 — an unresolvable name still gets a state, keyed as given
         name = printer_name or ""
 
+    names = _names_of(name, adapter)
     state: dict[str, Any] = {
         "kind": WATCH_STATE_KIND,
         "printer_name": name,
@@ -513,10 +672,14 @@ def kiln_watch_state(
     readers = (
         ("connection", lambda: _connection_state(adapter), {"live": False}),
         ("camera", lambda: _camera_state(adapter), {"readable": False, "source": None}),
-        ("watchdog", lambda: _watchdog_state(name), {"attached": False, "running": False}),
-        ("health", lambda: _health_state(name), {"active": False}),
-        ("watch", lambda: _watch_state(name), {"active": False, "count": 0}),
-        ("first_layer", lambda: _first_layer_state(name), {"active": False, "count": 0}),
+        (
+            "watchdog",
+            lambda: _across(_watchdog_state, names, "running", "attached"),
+            {"attached": False, "running": False},
+        ),
+        ("health", lambda: _across(_health_state, names, "active"), {"active": False}),
+        ("watch", lambda: _across(_watch_state, names, "active"), {"active": False, "count": 0}),
+        ("first_layer", lambda: _across(_first_layer_state, names, "active"), {"active": False, "count": 0}),
         ("vision", _vision_state, {"armed": False}),
         ("watchers", _watcher_words, {}),
     )

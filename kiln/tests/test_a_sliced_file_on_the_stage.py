@@ -215,6 +215,49 @@ class TestABinarySlicedFile:
         assert refusal is None, refusal
 
 
+class TestAPrintArchiveWithNoModelOfItsOwn:
+    """A ``.gcode.3mf`` whose model is only a placeholder, with no mesh on
+    record here, is drawn from the G-code inside it, and approved the same
+    way a G-code file is."""
+
+    def test_its_plates_lines_are_drawn_and_signed_off(self, tmp_path):
+        archive = _placeholder_archive(tmp_path)
+        body, sc = _shown(archive)
+        assert body.get("success") is True, body
+        assert body["stage_mesh_path"] == archive
+        assert "drawn from the G-code inside it" in body["shows"]
+        payload = _panel_fetches(sc)
+        assert payload["kind"] == preview_evidence.TOOLPATH_PAYLOAD_KIND
+        text = gzip.decompress(base64.b64decode(payload["gcode_gz_base64"])).decode()
+        printed = [line for line in _LAYERS.splitlines() if line.startswith("G1 ") and " E" in line]
+        assert printed and all(line in text.splitlines() for line in printed)
+        assert _panel_says_drawn(sc, 2) == {"success": True}
+        refusal, _ = preview_evidence.judge(archive, "stage", host_renders=True, panel_proven=True)
+        assert refusal is None, refusal
+
+    def test_an_archive_of_two_plates_and_no_model_draws_the_plate_that_prints(self, tmp_path, monkeypatch):
+        """Two plates and no model: a start that names no plate prints plate
+        1, so plate 1 is drawn from its printed lines, and a named plate is
+        that plate; neither is said to lay down no plastic."""
+        import zipfile
+
+        two = tmp_path / "two.gcode.3mf"
+        with zipfile.ZipFile(two, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+            zf.writestr("Metadata/plate_1.gcode", _LAYERS)
+            zf.writestr("Metadata/plate_2.gcode", _LAYERS)
+        monkeypatch.setattr(preview_evidence, "stage_draws_sliced_files", lambda: True)
+        for named, plate in ((None, 1), (2, 2)):
+            staged, why = preview_evidence.stage_file_for(str(two), named)
+            assert staged is not None and staged.endswith(f"two_plate{plate}.gcode"), (staged, why)
+            assert why.startswith(f"plate {plate} of the 2 plates") and "lays down no plastic" not in why, why
+
+    def test_a_stage_that_cannot_draw_lines_still_refuses_it_in_words(self, tmp_path):
+        archive = _placeholder_archive(tmp_path)
+        staged, why = preview_evidence.stage_file_for(archive)
+        assert staged is None and "placeholder" in why
+
+
 class TestAnAppWithNoPanel:
     """Where no panel is drawn, a sliced file has the browser link and no
     still picture.  The result never points at a door that cannot open, and
@@ -231,7 +274,7 @@ class TestAnAppWithNoPanel:
         assert "pose" not in sc, "a sliced file stands the way its slicer placed it"
         reason = sc["shown"]["reason"]
         assert "visualize_model" not in reason
-        assert "sliced file has no still picture" in reason
+        assert "still pictures where this computer can photograph the stage" in reason
 
     def test_the_gate_says_once_what_works(self, found):
         self._shown_with_no_panel(found)

@@ -78,6 +78,24 @@ def test_readme_printer_block_is_not_stale():
     )
 
 
+def test_a_readme_sentence_that_states_the_count_is_kept_right(tmp_path):
+    """The README's opening line states how many printers Kiln is tuned for.
+    A stale number there is caught, and a run of the generator corrects it."""
+    payload, _ = gen.build_surface()
+    block, size = gen.render_readme_block(payload), gen.render_size(payload)
+    if gen.README.exists() and gen.RM_BEGIN in gen.README.read_text():
+        assert gen.sync_readme(block, gen.README, size=size, check=True), (
+            "a printer count in README.md is stale; run "
+            "`python3 scripts/generate_supported_printers.py`."
+        )
+
+    page = tmp_path / "README.md"
+    page.write_text(f"Kiln is tuned for 3 printers from 2 brands, and more.\n\n{block}\n")
+    assert gen.sync_readme(block, page, size=size, check=True) is False
+    gen.sync_readme(block, page, size=size, check=False)
+    assert page.read_text().startswith(f"Kiln is tuned for {size}, and more.")
+
+
 def test_pypi_readme_printer_block_is_not_stale():
     """kiln/README.md is the PyPI project page and gets the same guarantee.
 

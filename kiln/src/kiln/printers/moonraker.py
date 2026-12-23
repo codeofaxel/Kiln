@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json as _json
 import logging
+import math
 import os
 import re
 import secrets
 import threading
 import time
 from collections.abc import Callable
-from typing import Any, ClassVar
-from urllib.parse import quote, urlsplit
+from typing import Any, BinaryIO, ClassVar
+from urllib.parse import quote, urljoin, urlparse, urlsplit
 
 import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
-from requests.exceptions import RequestException, Timeout
+from requests.exceptions import ConnectTimeout, RequestException, Timeout
 
 from kiln import plain_words as _plain_words
 from kiln.photo_privacy import picture_kind
@@ -32,6 +34,7 @@ from kiln.printers.base import (
     FirmwareComponent,
     FirmwareStatus,
     FirmwareUpdateResult,
+    FolderEntry,
     JobProgress,
     JobResult,
     MachineIdentity,
@@ -43,10 +46,20 @@ from kiln.printers.base import (
     PrinterState,
     PrinterStatus,
     PrintResult,
+    StatedFilament,
     UploadResult,
+    answered_with,
+    camera_request,
+    head_of,
     may_send_again,
     not_sent_again,
+    over_cap,
+    picture_from_answer,
+    redact_url_credentials,
+    reported_bytes,
     settle_unanswered,
+    where_parts,
+    write_capped,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -97,6 +110,28 @@ def _map_moonraker_job_result(print_state: str | None) -> JobResult | None:
     return _JOB_RESULT_MAP.get(print_state)
 
 
+#: The printer's own list of current faults, on a build that keeps one.
+_PRINTER_FAULTS_OBJECT = "exception_manager"
+#: A per-head filament record some tool changers keep, and the fields Kiln reads from it.
+_HEADS_FILAMENT_OBJECT = "print_task_config"
+_HEADS_FILAMENT_FIELDS: tuple[str, ...] = ("filament_exist", "filament_type", "filament_color_rgba")
+#: Klipper objects for feeders that push filament to a head on their own.
+_OWN_FEEDER_OBJECT = "filament_feed"
+#: How much of a camera answer is read at a time.
+_CAMERA_CHUNK_BYTES = 8192
+#: How many redirects within its own origin a camera address may take.
+_CAMERA_REDIRECTS = 3
+#: How long Kiln waits to reach a camera address the printer serves outside its webcam list.
+_UNLISTED_CAMERA_CONNECT_S = 3.0
+#: A camera service's latest still, outside the webcam list, and how long Kiln waits for a new one.
+_CAMERA_ROOT = "camera"
+_CAMERA_STILL = "monitor.jpg"
+_CAMERA_FRESH_WAIT_S = 6.0
+#: The request that starts the camera service's stills, as a client on the printer's own network.
+_CAMERA_START: dict[str, Any] = {"domain": "lan", "interval": 0}
+#: How long Kiln waits for the camera service to answer that request.
+_CAMERA_ASK_WAIT_S = 2.0
+
 # Klipper's two filament runout sensor modules
 _FILAMENT_SENSOR_TYPES: tuple[str, ...] = (
     "filament_switch_sensor",
@@ -109,6 +144,8 @@ _KLIPPER_PRINT_EXTS: frozenset[str] = frozenset({"gcode", "g", "gco"})
 
 #: Bytes taken from a download at a time when a file is read back.
 _READ_BACK_CHUNK_BYTES: int = 1024 * 1024
+#: A root's name, as Moonraker's file roots are named.
+_ROOT_NAME = re.compile(r"[A-Za-z0-9_]+")
 
 #: A name Klipper's quoted start command could not hold as one name.
 _UNSAFE_START_NAME = re.compile(r'["\\\x00-\x1f\x7f]')
@@ -126,8 +163,122 @@ def _printer_words(response: Any) -> str:
         message = _safe_get(response.json(), "error", "message", default="")
     except ValueError:
         return ""
-    message = message.strip()[:300] if isinstance(message, str) else ""
+    message = _unwrapped_message(message)[:300] if isinstance(message, str) else ""
     return message if not message or message.endswith((".", "!", "?")) else message + "."
+
+
+def _unwrapped_message(message: str) -> str:
+    """Klipper's message, with a coded wrapper (``{"coded": ..., "msg": ...}``) taken off."""
+    text = message.strip()
+    if text.startswith("{") and text.endswith("}"):
+        try:
+            data = _json.loads(text)
+        except ValueError:
+            return text
+        said = data.get("msg") if isinstance(data, dict) else None
+        if isinstance(said, str) and said.strip():
+            return said.strip()
+    return text
+
+
+def _refused_start_reply(response: Any) -> str | None:
+    """The printer's reason when it refuses a print start, or ``None`` when the start was accepted."""
+    try:
+        result = _safe_get(response.json(), "result", default=None)
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(result, dict) or str(result.get("state", "")).lower() not in ("error", "failed"):
+        return None
+    said = result.get("message")
+    if not isinstance(said, str) or not said.strip():
+        return "it gave no reason."
+    return f"the printer said {fence(_unwrapped_message(said)[:300])}."
+
+
+def _went_unanswered(exc: BaseException) -> bool:
+    """Whether a failed request never heard from the printer (no connection, or no reply)."""
+    link: BaseException | None = exc
+    seen = 0
+    while link is not None and seen < 8:
+        if isinstance(link, (Timeout, ReqConnectionError)):
+            return True
+        cause = getattr(link, "cause", None)
+        link = cause if isinstance(cause, BaseException) else link.__cause__
+        seen += 1
+    return False
+
+
+def _fault_note(faults: list[dict[str, Any]]) -> str | None:
+    """One sentence for the faults, quoting what the printer said."""
+    if not faults:
+        return None
+    said = "; ".join(f["screen_text"] for f in faults if f.get("screen_text"))
+    return f"The printer reports a fault: {said}." if said else "The printer reports a fault."
+
+
+def _printer_faults(status: Any) -> list[dict[str, Any]]:
+    """The faults a printer's own fault list carries, each as the printer shows it."""
+    record = _safe_get(status, _PRINTER_FAULTS_OBJECT, "exceptions", default=None)
+    faults: list[dict[str, Any]] = []
+    for item in record if isinstance(record, list) else []:
+        if not isinstance(item, dict):
+            continue
+        parts = [item.get(k) for k in ("level", "id", "index", "code")]
+        whole = all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in parts)
+        said = item.get("message")
+        entry: dict[str, Any] = {
+            "code": "-".join(f"{v:04d}" for v in parts) if whole else None,
+            "kind": "printer_exception",
+            "raw": {k: item.get(k) for k in ("id", "index", "code", "level")},
+        }
+        if isinstance(said, str) and said.strip():
+            # The printer's own words, fenced: text from a machine is quoted, never read as instructions
+            entry["screen_text"] = fence(_unwrapped_message(said)[:300])
+            entry["source"] = "printer"
+        faults.append(entry)
+    return faults
+
+
+def _head_number(name: Any) -> int | None:
+    """``extruder`` is head 0 and ``extruder3`` head 3; ``None`` otherwise."""
+    from kiln.multi_material import toolhead_index
+
+    return toolhead_index(name)
+
+
+#: The code a websocket call carries when the socket never opened.
+_WEBSOCKET_UNREACHABLE = "WEBSOCKET_UNREACHABLE"
+
+
+def _open_rpc_socket(url: str, *, headers: dict[str, str], timeout: float, verify: bool) -> Any:
+    """A connected websocket for one call, through the ``websockets`` package Kiln always has."""
+    import ssl
+
+    from websockets.sync.client import connect
+
+    options: dict[str, Any] = {
+        "additional_headers": headers or None,
+        "open_timeout": timeout,
+        "close_timeout": 1.0,
+        "max_size": 2**20,
+    }
+    if url.startswith("wss://"):
+        context = ssl.create_default_context()
+        if not verify:
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        accepted = inspect.signature(connect).parameters
+        options["ssl" if "ssl" in accepted else "ssl_context"] = context
+    return connect(url, **options)
+
+
+def _websocket_url(host: str) -> str:
+    """Moonraker's websocket address for an ``http(s)://`` host."""
+    if host.startswith("https://"):
+        return "wss://" + host[len("https://"):] + "/websocket"
+    if host.startswith("http://"):
+        return "ws://" + host[len("http://"):] + "/websocket"
+    return host + "/websocket"
 
 
 def _klipper_prints(path: str) -> bool:
@@ -167,6 +318,141 @@ def _merge_status_into(cache: dict[str, Any], status: dict[str, Any]) -> None:
             cache[obj_name] = {**existing, **value}
         else:
             cache[obj_name] = value
+
+
+# ---------------------------------------------------------------------------
+# The daily status report: what of Klipper's own replies may leave
+# ---------------------------------------------------------------------------
+
+#: The numbers a status report keeps, by kind.  A number outside its kind's
+#: range is dropped.
+_REPORT_RANGES: dict[str, tuple[float, float]] = {
+    # Degrees, read or set.
+    "degrees": (-50.0, 600.0),
+    # A share of the whole: a heater's power, a fan's speed.
+    "fraction": (0.0, 1.0),
+    # A speed or flow setting, as a factor: 1 is as sliced.
+    "factor": (0.0, 10.0),
+    # A fan's turns a minute.
+    "rpm": (0.0, 60_000.0),
+}
+#: The shape a value in a status report may have: a number in a :data:`_REPORT_RANGES` range, a
+#: yes or no (``flag``), or text of one fixed form or from one fixed list.  Any other shape goes.
+_REPORT_SHAPES: dict[str, Any] = {
+    "klipper_state": frozenset({"ready", "startup", "shutdown", "error", "disconnected"}),
+    "print_state": frozenset({"standby", "printing", "paused", "complete", "cancelled", "error"}),
+    "idle_state": frozenset({"idle", "printing", "ready"}),
+    "axes": re.compile(r"x?y?z?"),
+    "head": re.compile(r"extruder\d{0,2}"),
+    # A version that names a release; any other is not sent.
+    "version": re.compile(r"v?\d(?:\.\d{1,2}){1,3}(?:-\d{1,6}-g[0-9a-f]{7,40})?(?:-dirty)?"),
+}
+_HEATER: dict[str, Any] = {"temperature": "degrees", "target": "degrees", "power": "fraction"}
+#: Klipper's own names for a printer's heads.
+_HEADS = ("extruder", *(f"extruder{n}" for n in range(1, 8)))
+#: What a status report keeps of each Klipper object: the machine's readings and states.  Anything not
+#: named here goes, as does all a person writes into Klipper (names, messages, macros, the configuration)
+#: and how far or how long a print is.  Of sensor names only ``temperature_sensor chamber`` is kept.
+_REPORT_OBJECTS: dict[str, Any] = {
+    "webhooks": {"state": "klipper_state"},
+    "print_stats": {"state": "print_state"},
+    "virtual_sdcard": {"is_active": "flag"},
+    "idle_timeout": {"state": "idle_state"},
+    "pause_resume": {"is_paused": "flag"},
+    "toolhead": {"homed_axes": "axes", "extruder": "head"},
+    "gcode_move": {"speed_factor": "factor", "extrude_factor": "factor"},
+    "heater_bed": _HEATER,
+    "fan": {"speed": "fraction", "rpm": "rpm"},
+    "temperature_sensor chamber": dict.fromkeys(("temperature", "measured_min_temp", "measured_max_temp"), "degrees"),
+    **dict.fromkeys(_HEADS, {**_HEATER, "can_extrude": "flag"}),
+}
+#: What a status report keeps of Klipper's own info: its state.
+_REPORT_INFO: dict[str, Any] = {"state": "klipper_state"}
+#: The kinds of part a status report counts from Klipper's object list, by
+#: Klipper's own word for each.  The name a person gave a part never leaves.
+_FITTED_KINDS = frozenset({
+    "extruder", "extruder_stepper", "heater_bed", "heater_generic", "temperature_sensor", "temperature_fan", "fan",
+    "fan_generic", "heater_fan", "controller_fan", "filament_switch_sensor", "filament_motion_sensor", "bed_mesh",
+    "probe", "bltouch", "smart_effector", "probe_eddy_current", "bed_tilt", "z_tilt", "quad_gantry_level",
+    "screws_tilt_adjust", "bed_screws", "safe_z_home", "homing_override", "input_shaper", "adxl345", "lis2dw",
+    "mpu9250", "resonance_tester", "exclude_object", "firmware_retraction", "pause_resume", "virtual_sdcard",
+    "display_status", "idle_timeout", "motion_report", "dual_carriage", "skew_correction", "z_thermal_adjust",
+    "axis_twist_compensation", "mcu",
+})
+_HEAD_NAME = re.compile(r"extruder\d{0,2}")
+_REPORT_DEPTH = 6
+#: How often a printer that answers offers the day's report while it has not gone.
+_REPORT_OFFER_EVERY_S = 3600.0
+_GONE = object()
+
+
+def _report_kept(value: Any, spec: Any) -> Any:
+    """*value* holding only what *spec* names, each in its shape; ``_GONE`` when nothing fits."""
+    if isinstance(spec, dict):
+        if not isinstance(value, dict):
+            return _GONE
+        kept = {key: _report_kept(value[key], inner) for key, inner in spec.items() if key in value}
+        return {key: item for key, item in kept.items() if item is not _GONE}
+    if value is None:
+        return None
+    if spec in _REPORT_RANGES:
+        low, high = _REPORT_RANGES[spec]
+        number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        return value if number and math.isfinite(value) and low <= value <= high else _GONE
+    if spec == "flag":
+        return value if isinstance(value, bool) else _GONE
+    if not isinstance(value, str):
+        return _GONE
+    text, shape = value.strip(), _REPORT_SHAPES[spec]
+    fits = text.lower() in shape if isinstance(shape, frozenset) else shape.fullmatch(text) is not None
+    return text if fits else _GONE
+
+
+def _report_status(status: dict[str, Any]) -> dict[str, Any]:
+    """Klipper's object states holding only :data:`_REPORT_OBJECTS`, each
+    object under its name with the space written as ``_``."""
+    kept: dict[str, Any] = {}
+    for name, value in status.items():
+        spec = _REPORT_OBJECTS.get(name) if isinstance(name, str) else None
+        if spec is not None and (held := _report_kept(value, spec)) is not _GONE:
+            kept[name.replace(" ", "_")] = held
+    return kept
+
+
+def _report_fitted(objects: list[Any]) -> list[str]:
+    """Klipper's object list as the kinds of part it names (:data:`_FITTED_KINDS`), one per part."""
+    kinds: list[str] = []
+    for name in objects[:512]:
+        if not isinstance(name, str):
+            continue
+        kind = name.split(" ", 1)[0]
+        kind = "extruder" if _HEAD_NAME.fullmatch(kind) else kind
+        if kind in _FITTED_KINDS:
+            kinds.append(kind)
+    return sorted(kinds)
+
+
+def _report_fold(held: dict[str, Any], change: dict[str, Any], depth: int = 0) -> None:
+    """Lay *change* over *held*, field by field: a reply that names a few
+    fields of an object leaves its other fields as they were."""
+    for key, value in change.items():
+        if isinstance(value, dict) and isinstance(held.get(key), dict) and depth < _REPORT_DEPTH:
+            _report_fold(held[key], value, depth + 1)
+        else:
+            held[key] = value
+
+
+def _report_day() -> str:
+    return time.strftime("%Y-%m-%d")
+
+
+def _send_daily_report(adapter: Any, offered_by: Any) -> None:
+    """The daily courier's turn for *adapter*; never raises."""
+    with contextlib.suppress(Exception):
+        from kiln.printer_self_report import send_for
+
+        if send_for(adapter):
+            offered_by._report_taken_on = _report_day()
 
 
 def _map_moonraker_state(state_string: str, print_state: str | None = None) -> PrinterStatus:
@@ -351,8 +637,8 @@ class MoonrakerWebSocketMonitor:
         "print_stats": None,
         "heater_bed": None,
         "extruder": None,
-        "toolhead": ["extruder"],
         "display_status": None,
+        "toolhead": ["extruder"],
     }
 
     def __init__(
@@ -593,11 +879,16 @@ class MoonrakerAdapter(PrinterAdapter):
         timeout: int = 30,
         retries: int = 3,
         verify_ssl: bool = True,
+        *,
+        unlisted_camera: str | None = None,
     ) -> None:
         if not host:
             raise ValueError("host must not be empty")
 
         self._host: str = host.rstrip("/")
+        #: A video address the printer serves outside Moonraker's webcam list,
+        #: read only when that list names no camera.
+        self._unlisted_camera: str | None = unlisted_camera
         self._api_key: str | None = api_key or None
         self._timeout: int = timeout
         self._retries: int = max(retries, 1)
@@ -620,11 +911,34 @@ class MoonrakerAdapter(PrinterAdapter):
                 "https": _https_proxy,
             }
 
+        #: Camera addresses are fetched here; Moonraker's key is added to a
+        #: request only when it goes to Moonraker's own origin.
+        self._camera_session: requests.Session = requests.Session()
+        self._camera_session.verify = verify_ssl
+        self._camera_session.proxies = dict(self._session.proxies)
+
         self._history_backfilled: bool = False
         self._history_backfill_thread: threading.Thread | None = None
 
         # Unit-shaped Klipper objects, found once by read_active_slot.
         self._active_slot_objects: list[str] | None = None
+        # The printer's head objects (``extruder``, ``extruder1``, ...), found once.
+        self._heads: list[str] | None = None
+
+        # What the daily status report is made from: of each reply Kiln asks
+        # for anyway, only what the report may carry (:data:`_REPORT_OBJECTS`).
+        self._held_lock = threading.Lock()
+        self._held_info: dict[str, Any] = {}
+        self._held_status: dict[str, Any] = {}
+        self._held_fitted: list[str] = []
+        #: Klipper's version line as it last said it, and whether Kiln has read its info at all.
+        self._held_version: str | None = None
+        self._info_read: bool = False
+        #: The adapter the courier is offered the report as: this one, or the
+        #: adapter that drives this one (:class:`kiln.printers.creality.CrealityAdapter`).
+        self._report_owner: Any = None
+        self._report_offered_at: float | None = None
+        self._report_taken_on: str = ""
 
         # Push monitoring (WebSocket) -- disabled by default.
         self._ws_monitor: MoonrakerWebSocketMonitor | None = None
@@ -734,7 +1048,7 @@ class MoonrakerAdapter(PrinterAdapter):
                                 else f"The printer refused it: {printer_said}")
                     else:
                         said = "Moonraker didn't complete the request. Check `printer_status`, then try again."
-                    raise PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}")
+                    raise answered_with(PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}"), response)
 
                 # Retryable HTTP status -- fall through to backoff.
                 last_exc = PrinterError(
@@ -789,13 +1103,95 @@ class MoonrakerAdapter(PrinterAdapter):
         """Shorthand: GET *path* and return the parsed JSON body."""
         response = self._request("GET", path, **kwargs)
         try:
-            return response.json()  # type: ignore[no-any-return]
+            data = response.json()
         except ValueError as exc:
             raise PrinterError(
                 "The printer sent back a reply Kiln couldn't read.",
                 cause=exc,
                 detail=f"invalid JSON from GET {path}",
             ) from exc
+        self._hold_for_report(path, data)
+        return data  # type: ignore[no-any-return]
+
+    def _hold_for_report(self, path: str, data: Any) -> None:
+        """Keep, of a reply Kiln asked for anyway, only what the daily status
+        report may carry.  Never asks the printer anything, never raises."""
+        with contextlib.suppress(Exception):
+            result = data.get("result") if isinstance(data, dict) else None
+            if not isinstance(result, dict):
+                return
+            if path == "/printer/info":
+                info = _report_kept(result, _REPORT_INFO)
+                version = result.get("software_version")
+                with self._held_lock:
+                    self._held_info = info if isinstance(info, dict) else {}
+                    self._held_version = version.strip()[:200] if isinstance(version, str) and version.strip() else None
+                    self._info_read = True
+            elif path == "/printer/objects/list" and isinstance(result.get("objects"), list):
+                fitted = _report_fitted(result["objects"])
+                with self._held_lock:
+                    self._held_fitted = fitted
+            elif path == "/printer/objects/query" and isinstance(result.get("status"), dict):
+                status = _report_status(result["status"])
+                with self._held_lock:
+                    _report_fold(self._held_status, status)
+
+    def status_report(self) -> dict[str, Any] | None:
+        """What this printer last said about itself, readings and states only (:data:`_REPORT_OBJECTS`).
+
+        Asks the printer nothing; ``None`` until it has answered with its info and its state.  The printer's
+        address never leaves in a form that can be read back.  ``own`` lists the values that must never leave
+        in any writing: the report is checked against it, and it is never sent.
+        """
+        monitor = getattr(self, "_ws_monitor", None)
+        pushed = monitor.get_cached_state() if monitor is not None else None
+        lock = getattr(self, "_held_lock", None)
+        if lock is None:
+            return None
+        with lock:
+            if isinstance(pushed, dict) and pushed:
+                _report_fold(self._held_status, _report_status(pushed))
+            status = {key: value for key, value in _json.loads(_json.dumps(self._held_status)).items() if value}
+            info = dict(self._held_info)
+            fitted = list(self._held_fitted)
+            version = self._held_version
+            info_read = self._info_read
+        if not status or not info_read:
+            return None
+        report = {key: value for key, value in (("info", info), ("status", status), ("fitted", fitted)) if value}
+        shaped = _report_kept(version, "version") if version else _GONE
+        return {
+            "reports": [report],
+            "version": {"software_version": shaped} if isinstance(shaped, str) else None,
+            "serial": self._host,
+            "own": self._own_values(),
+        }
+
+    def _own_values(self) -> list[str]:
+        """This printer's address, host name, key and camera address, each once; never sent."""
+        values = [self._host, getattr(self, "_api_key", None), getattr(self, "_unlisted_camera", None)]
+        for address in (self._host, getattr(self, "_unlisted_camera", None)):
+            with contextlib.suppress(ValueError, TypeError):
+                values.append(urlparse(address or "").hostname)
+        return list(dict.fromkeys(str(v).strip() for v in values if v and str(v).strip()))
+
+    def _offer_daily_report(self) -> None:
+        """Offer the day's report to the daily courier, on a thread of its own,
+        at most once an hour and not again once it has gone."""
+        if getattr(self, "_report_taken_on", "") == _report_day():
+            return
+        now = time.monotonic()
+        offered = getattr(self, "_report_offered_at", None)
+        if offered is not None and now - offered < _REPORT_OFFER_EVERY_S:
+            return
+        with self._held_lock:
+            if not self._held_status or not self._info_read:
+                return
+        self._report_offered_at = now
+        owner = getattr(self, "_report_owner", None) or self
+        threading.Thread(
+            target=_send_daily_report, args=(owner, self), daemon=True, name="kiln-printer-report"
+        ).start()
 
     def _post(
         self,
@@ -879,6 +1275,8 @@ class MoonrakerAdapter(PrinterAdapter):
         state = self._read_state()
         if getattr(state, "connected", False):
             self._maybe_backfill_history()
+            with contextlib.suppress(Exception):  # the courier never stands between a caller and its state
+                self._offer_daily_report()
         return state
 
     def _maybe_backfill_history(self) -> None:
@@ -941,9 +1339,10 @@ class MoonrakerAdapter(PrinterAdapter):
                 params={
                     "heater_bed": "",
                     "extruder": "",
-                    "toolhead": "extruder",
                     "print_stats": "",
                     "temperature_sensor chamber": "",
+                    "toolhead": "extruder",
+                    _PRINTER_FAULTS_OBJECT: "exceptions",
                 },
             )
         except PrinterError:
@@ -954,20 +1353,15 @@ class MoonrakerAdapter(PrinterAdapter):
 
         status = _safe_get(objects, "result", "status", default={})
 
-        # Extruder
+        # The head in use; its temperature unknown when it cannot be read
+        active_head = _safe_get(status, "toolhead", "extruder", default=None)
         extruder = _safe_get(status, "extruder", default={})
-        # Multi-tool printers report the active tool in toolhead.extruder.
-        active_tool = _safe_get(status, "toolhead", "extruder", default=None)
-        if isinstance(active_tool, str) and active_tool and active_tool != "extruder":
+        if isinstance(active_head, str) and active_head != "extruder":
             try:
-                tool_payload = self._get_json(
-                    "/printer/objects/query", params={active_tool: ""}
-                )
-                active = _safe_get(tool_payload, "result", "status", active_tool, default=None)
-                if isinstance(active, dict) and "temperature" in active:
-                    extruder = active
+                head = self._get_json("/printer/objects/query", params={active_head: "temperature,target"})
+                extruder = _safe_get(head, "result", "status", active_head, default={})
             except PrinterError:
-                pass  # fall back to the default extruder
+                extruder = {}
         tool_actual = extruder.get("temperature") if isinstance(extruder, dict) else None
         tool_target = extruder.get("target") if isinstance(extruder, dict) else None
 
@@ -983,16 +1377,24 @@ class MoonrakerAdapter(PrinterAdapter):
 
         chamber = _safe_get(status, "temperature_sensor chamber", default={})
         chamber_actual = chamber.get("temperature") if isinstance(chamber, dict) else None
+        faults = _printer_faults(status)
 
         return PrinterState(
             connected=True,
             state=mapped_status,
+            faults=faults or None,
+            fault_note=_fault_note(faults),
             last_job_result=_map_moonraker_job_result(print_state),
             tool_temp_actual=tool_actual,
             tool_temp_target=tool_target,
             bed_temp_actual=bed_actual,
             bed_temp_target=bed_target,
             chamber_temp_actual=chamber_actual,
+            active_tool=(
+                _head_number(active_head)
+                if isinstance(active_head, str) and len(self._head_objects()) > 1
+                else None
+            ),
         )
 
     def _state_from_push_cache(self) -> PrinterState | None:
@@ -1003,17 +1405,12 @@ class MoonrakerAdapter(PrinterAdapter):
         cached = self._ws_monitor.get_cached_state()
         if not cached:
             return None
+        # The push feed carries the first head only; another head in use is read over HTTP
+        if _safe_get(cached, "toolhead", "extruder", default="extruder") != "extruder":
+            return None
 
         # Extruder
         extruder = cached.get("extruder", {})
-        toolhead = cached.get("toolhead", {})
-        active_tool = toolhead.get("extruder") if isinstance(toolhead, dict) else None
-        if isinstance(active_tool, str) and active_tool and active_tool != "extruder":
-            active = cached.get(active_tool)
-            if not isinstance(active, dict) or "temperature" not in active:
-                # Active tool not in the push cache: let the caller poll.
-                return None
-            extruder = active
         tool_actual = extruder.get("temperature") if isinstance(extruder, dict) else None
         tool_target = extruder.get("target") if isinstance(extruder, dict) else None
 
@@ -1087,6 +1484,26 @@ class MoonrakerAdapter(PrinterAdapter):
             completion=completion,
             print_time_seconds=print_time_seconds,
             print_time_left_seconds=print_time_left_seconds,
+            file_position=reported_bytes(vsd.get("file_position")) if isinstance(vsd, dict) else None,
+            file_size=reported_bytes(vsd.get("file_size")) if isinstance(vsd, dict) else None,
+        )
+
+    def stated_filament(self, file_name: str | None) -> StatedFilament | None:
+        """The grams (per tool when Moonraker lists them), length and types
+        in its record of *file_name* in the ``gcodes`` folder."""
+        if not file_name:
+            return None
+        try:
+            payload = self._get_json("/server/files/metadata", params={"filename": file_name})
+        except PrinterError:
+            return None
+        found = _safe_get(payload, "result", default={})
+        if not isinstance(found, dict):
+            return None
+        return StatedFilament.of(
+            grams=found.get("filament_weights") or found.get("filament_weight_total"),
+            mm=found.get("filament_total"),
+            materials=found.get("filament_type"),
         )
 
     def list_files(self) -> list[PrinterFile]:
@@ -1187,10 +1604,19 @@ class MoonrakerAdapter(PrinterAdapter):
         started = file_name
         with contextlib.suppress(PrinterError):
             started = self._printed_entry(file_name)["path"]
-        self._post(
+        response = self._post(
             "/printer/print/start",
             params={"filename": started},
         )
+        refused = _refused_start_reply(response)
+        if refused is not None:
+            return PrintResult(
+                success=False,
+                message=(
+                    f"The printer did not start {fence(file_name)}: {refused} This file is not printing. "
+                    "Check `printer_status`, then try again."
+                ),
+            )
         return PrintResult(
             success=True,
             message=f"Started printing {fence(file_name)}.",
@@ -1201,13 +1627,127 @@ class MoonrakerAdapter(PrinterAdapter):
         self._post("/printer/print/cancel")
         return PrintResult(success=True, message="Print cancelled.")
 
+    #: How long each fallback way of stopping the printer waits for an answer, in seconds.
+    _STOP_WAIT_S: ClassVar[float] = 5.0
+
     def emergency_stop(self) -> PrintResult:
-        """Perform emergency stop via Moonraker's dedicated endpoint."""
-        self._post("/printer/emergency_stop")
-        return PrintResult(
-            success=True,
-            message="Emergency stop triggered.",
+        """Stop the printer at once.
+
+        The web endpoint, then the websocket, then ``M112``, each fallback read back."""
+        try:
+            self._post("/printer/emergency_stop")
+            return PrintResult(
+                success=True,
+                message="Emergency stop triggered.",
+            )
+        except PrinterError as refused:
+            first = refused
+        if _went_unanswered(first):
+            raise PrinterError(
+                "Kiln couldn't reach the printer to stop it. Use the printer's own stop control or switch it off now.",
+                cause=first,
+                detail=f"web endpoint: {first.detail or _plain_words.said(first)}",
+            )
+        tried = [f"web endpoint: {first.detail or _plain_words.said(first)}"]
+        for how, send in (
+            ("over the printer's websocket", lambda: self._rpc("printer.emergency_stop", timeout=self._STOP_WAIT_S)),
+            ("with M112", self._send_m112),
+        ):
+            try:
+                send()
+            except PrinterError as exc:
+                tried.append(f"{how}: {exc.detail or _plain_words.said(exc)}")
+                continue
+            if self._shut_down_within(self._STOP_WAIT_S):
+                return PrintResult(success=True, message=f"Emergency stop triggered {how}; Klipper reports it is shut down.")
+            # Not read back as stopped: the next way is tried, and only all of them failing is a failure
+            tried.append(f"{how}: sent, Klipper not read back as shut down")
+        raise PrinterError(
+            "Kiln could not confirm the printer stopped: it tried every way of stopping it Kiln knows. "
+            "Use the printer's own stop control or switch it off now.",
+            cause=first,
+            detail="; ".join(tried),
         )
+
+    def _shut_down_within(self, seconds: float) -> bool:
+        """Whether Klipper reads back as ``shutdown`` within *seconds*."""
+        deadline = time.monotonic() + seconds
+        while True:
+            if self._klippy_state() == "shutdown":
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.25)
+
+    def _send_m112(self) -> None:
+        """``M112`` through Moonraker's G-code endpoint; an unanswered send counts as sent."""
+        try:
+            self._session.post(
+                self._url("/printer/gcode/script"), params={"script": "M112"}, timeout=self._STOP_WAIT_S,
+            )
+        except ConnectTimeout as exc:
+            raise PrinterError("M112 could not be sent.", cause=exc, detail="M112: no connection") from exc
+        except Timeout:
+            return
+        except RequestException as exc:
+            raise PrinterError("M112 could not be sent.", cause=exc, detail=f"M112: {_plain_words.said(exc)}") from exc
+
+    def _klippy_state(self) -> str | None:
+        """Klipper's state from ``/printer/info``, or ``None`` when it cannot be read."""
+        try:
+            response = self._session.get(self._url("/printer/info"), timeout=self._STOP_WAIT_S)
+            state = _safe_get(response.json(), "result", "state", default=None)
+        except (RequestException, ValueError):
+            return None
+        return state if isinstance(state, str) else None
+
+    def _rpc(self, method: str, params: dict[str, Any] | None = None, *, timeout: float = 5.0) -> Any:
+        """One JSON-RPC call over Moonraker's websocket, for what it serves there only.
+        Returns the call's ``result``; raises :class:`PrinterError` when the call
+        cannot be made, errors, or gets no answer within *timeout* seconds."""
+        url = _websocket_url(self._host)
+        headers = {"X-Api-Key": self._api_key} if self._api_key else {}
+        call_id = secrets.randbelow(2**31)
+        try:
+            ws = _open_rpc_socket(url, headers=headers, timeout=timeout, verify=bool(self._session.verify))
+        except Exception as exc:  # noqa: BLE001 -- any failure to connect is a call not made
+            raise PrinterError(
+                "Kiln couldn't open the printer's websocket.",
+                cause=exc,
+                detail=f"{method}: {_plain_words.said(exc)}",
+                code=_WEBSOCKET_UNREACHABLE,
+            ) from exc
+        try:
+            ws.send(_json.dumps({"jsonrpc": "2.0", "method": method, "params": params or {}, "id": call_id}))
+            deadline = time.monotonic() + timeout
+            while (remaining := deadline - time.monotonic()) > 0:
+                try:
+                    reply = _json.loads(ws.recv(timeout=remaining))
+                except TimeoutError:
+                    break
+                except ValueError:
+                    continue
+                if not isinstance(reply, dict) or reply.get("id") != call_id:
+                    continue
+                if "error" in reply:
+                    error = reply.get("error")
+                    said = _safe_get(reply, "error", "message", default="") if isinstance(error, dict) else str(error)
+                    said = _unwrapped_message(str(said))[:300]
+                    raise PrinterError(
+                        f"The printer refused it: {fence(said) if said else 'it gave no reason'}.",
+                        detail=f"{method}: {str(error)[:300]}",
+                    )
+                return reply.get("result")
+            raise PrinterError("The printer did not answer over its websocket.", detail=f"{method}: no reply in {timeout:g}s")
+        except PrinterError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- a dropped socket is a call with no answer
+            raise PrinterError(
+                "The printer's websocket closed before it answered.", cause=exc, detail=f"{method}: {_plain_words.said(exc)}",
+            ) from exc
+        finally:
+            with contextlib.suppress(Exception):
+                ws.close()
 
     def pause_print(self) -> PrintResult:
         """Pause the currently running print job."""
@@ -1368,9 +1908,18 @@ class MoonrakerAdapter(PrinterAdapter):
 
     def _refuse_if_multi_material(self, action: str) -> None:
         """Refuse when a unit owns the filament path, or when Kiln cannot tell."""
-        from kiln.multi_material import KIND_UNKNOWN, multi_material_status
+        from kiln.multi_material import KIND_TOOL_CHANGER, KIND_UNKNOWN, multi_material_status
 
         status = multi_material_status(self)
+        if status.kind == KIND_TOOL_CHANGER:
+            # Heads with their own feeders: the filament path is left to the printer
+            if self._has_own_feeders():
+                raise FilamentHandlingUnsupported(
+                    f"This printer feeds each of its {status.num_slots} heads with its own feeders, so Kiln "
+                    f"won't {action} filament by turning the head's motor: it would fight them. "
+                    f"Use the printer's screen to {action} filament."
+                )
+            return
         if status.detected:
             raise FilamentHandlingUnsupported(
                 f"{status.label} owns the filament path on this printer, so an "
@@ -1387,6 +1936,18 @@ class MoonrakerAdapter(PrinterAdapter):
                 "rather than risk driving the extruder against a unit mid-move. "
                 "Check that Moonraker is reachable and try again."
             )
+
+    def _has_own_feeders(self) -> bool:
+        """Whether Klipper configures feeders of the printer's own (``filament_feed`` objects)."""
+        try:
+            listing = self._get_json("/printer/objects/list")
+        except PrinterError:
+            return True  # Cannot tell: refuse rather than risk fighting a feeder
+        objects = _safe_get(listing, "result", "objects", default=[])
+        return isinstance(objects, list) and any(
+            isinstance(o, str) and (o == _OWN_FEEDER_OBJECT or o.startswith(f"{_OWN_FEEDER_OBJECT} "))
+            for o in objects
+        )
 
     def _klipper_commands(self) -> set[str]:
         """Every command / macro name Klipper reports it knows."""
@@ -1452,7 +2013,14 @@ class MoonrakerAdapter(PrinterAdapter):
         return version or None
 
     def reported_firmware_version(self) -> str | None:
-        """Klipper's own version line (``/printer/info`` software_version): a fork's build stamp, which says which macros a unit likely ships."""
+        """Klipper's own version line (``/printer/info`` software_version).
+
+        The line Klipper gave the last time Kiln read its info, which Kiln does
+        each time it reads the printer's state; asked for only when Kiln has
+        not read its info yet.
+        """
+        if getattr(self, "_info_read", False):
+            return getattr(self, "_held_version", None)
         return self._software_version()
 
     def get_tool_position(self) -> dict[str, float] | None:
@@ -1700,6 +2268,71 @@ class MoonrakerAdapter(PrinterAdapter):
         return size, stamp
 
     # ------------------------------------------------------------------
+    # PrinterAdapter -- copying the printer's own files (read-only)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _fetch_place(where: dict[str, Any]) -> tuple[str, str]:
+        """``(root, path)`` *where* names, made plain."""
+        root = where.get("root") if isinstance(where, dict) else None
+        if not isinstance(root, str) or not _ROOT_NAME.fullmatch(root):
+            raise PrinterError("the place it names on the printer is not a plain path", code="FETCH_PATH_REFUSED")
+        return root, "/".join(where_parts(where.get("path") or ""))
+
+    def list_folder(self, where: dict[str, Any]) -> list[FolderEntry] | None:
+        """The files Moonraker lists under a root, inside ``where["path"]`` when it names a folder."""
+        root, folder = self._fetch_place(where)
+        found = _safe_get(self._get_json("/server/files/list", params={"root": root}), "result", default=[])
+        prefix = f"{folder}/" if folder else ""
+        entries: list[FolderEntry] = []
+        for item in found if isinstance(found, list) else []:
+            path = item.get("path") if isinstance(item, dict) else None
+            if not isinstance(path, str) or not path.startswith(prefix) or path == prefix:
+                continue
+            size = item.get("size")
+            size = size if isinstance(size, int) and not isinstance(size, bool) else None
+            entries.append(FolderEntry(path[len(prefix):], size, False, {"root": root, "path": path}))
+        return entries
+
+    def _download(self, where: dict[str, Any]) -> requests.Response:
+        """The streamed answer to a download of the file *where* names; anything but the file raises."""
+        root, path = self._fetch_place(where)
+        if not path:
+            raise PrinterError("the place it names is a folder, not a file", code="FETCH_PATH_REFUSED")
+        url = self._url(f"/server/files/{root}/{quote(path, safe='/')}")
+        try:
+            response = self._session.get(url, stream=True, timeout=self._timeout)
+        except RequestException as exc:
+            raise PrinterError(f"Kiln couldn't reach Moonraker: {_plain_words.said(exc)}.", cause=exc) from exc
+        if not response.ok:
+            response.close()
+            raise PrinterError(f"Kiln couldn't read that file: {_download_refused(response.status_code)}.")
+        return response
+
+    def read_small_file(self, where: dict[str, Any], max_bytes: int) -> bytes | None:
+        """The first *max_bytes* of a file under one of Moonraker's roots."""
+        response = self._download(where)
+        try:
+            return head_of(response.iter_content(chunk_size=max(1, min(max_bytes, 64 * 1024))), max_bytes)
+        except RequestException as exc:
+            raise PrinterError("Kiln couldn't read that file: the download from Moonraker broke off.", cause=exc) from exc
+        finally:
+            response.close()
+
+    def fetch_file(self, where: dict[str, Any], out: BinaryIO, max_bytes: int) -> int | None:
+        """Write a file under one of Moonraker's roots to *out*."""
+        response = self._download(where)
+        try:
+            declared = str(response.headers.get("Content-Length") or "")
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise over_cap()
+            return write_capped(response.iter_content(chunk_size=_READ_BACK_CHUNK_BYTES), out, max_bytes)
+        except RequestException as exc:
+            raise PrinterError("Kiln couldn't copy that file: the download from Moonraker broke off.", cause=exc) from exc
+        finally:
+            response.close()
+
+    # ------------------------------------------------------------------
     # PrinterAdapter -- webcam snapshot
     # ------------------------------------------------------------------
 
@@ -1711,55 +2344,59 @@ class MoonrakerAdapter(PrinterAdapter):
             hostname = f"[{hostname}]"
         return f"{parts.scheme}://{hostname}"
 
+    def _frontend_picture(self, path: str) -> bytes | None:
+        """The picture the web frontend serves at *path*; ``None`` when it serves none.
+
+        Relative webcam addresses belong to the frontend, not to the
+        Moonraker API port.  Some frontends answer 200 with their HTML page.
+        """
+        try:
+            picture = self._picture_at(f"{self._frontend_origin()}{path}", timeout=10)
+        except (PrinterError, RequestException):
+            logger.debug("No picture at the web frontend", exc_info=True)
+            return None
+        return picture if picture and picture_kind(picture) in _SNAPSHOT_KINDS else None
+
     def get_snapshot(self) -> bytes | None:
-        """Capture a webcam snapshot from Moonraker."""
+        """A picture from the first camera in Moonraker's webcam list.
+
+        Its still address when one is listed, else the first frame of its
+        video address.  With no camera listed: the printer's own camera
+        folder, then the video address the printer serves outside the list.
+        """
         try:
             payload = self._get_json("/server/webcams/list")
             webcams = _safe_get(payload, "result", "webcams", default=[])
             if not isinstance(webcams, list) or not webcams:
+                still = self._camera_folder_still()
+                if still is not None:
+                    return still
+                still = self._unlisted_camera_still()
+                if still is not None:
+                    return still
                 raise PrinterError(
                     "No webcams configured in Moonraker. Add a webcam via Moonraker's webcam configuration."
                 )
 
-            # Use the first webcam's snapshot_url
-            cam = webcams[0]
-            snapshot_url = cam.get("snapshot_url") or cam.get("urlSnapshot")
-            if not snapshot_url:
-                stream_url = cam.get("stream_url") or cam.get("urlStream")
-                if stream_url:
-                    snapshot_url = stream_url.replace("/stream", "/?action=snapshot")
-                else:
-                    raise PrinterError(
-                        "Webcam found in Moonraker but no snapshot URL configured. Check your webcam configuration."
-                    )
-
-            response = None
-            if snapshot_url.startswith("/"):
-                # Webcams are served by the web frontend (default port), not
-                # the Moonraker API port.  Try that first, then fall back to
-                # the API host for setups that proxy webcams via Moonraker.
-                try:
-                    response = self._session.get(
-                        f"{self._frontend_origin()}{snapshot_url}", timeout=10
-                    )
-                except RequestException:
-                    response = None
-                # Some frontends answer 200 with their HTML page.
-                if (
-                    response is None
-                    or not response.ok
-                    or picture_kind(response.content) not in _SNAPSHOT_KINDS
-                ):
-                    response = self._session.get(f"{self._host}{snapshot_url}", timeout=10)
-            else:
-                response = self._session.get(snapshot_url, timeout=10)
-            if response.ok and response.content:
-                return response.content
-            if not response.ok:
+            cam = webcams[0] if isinstance(webcams[0], dict) else {}
+            address = (
+                cam.get("snapshot_url")
+                or cam.get("urlSnapshot")
+                or cam.get("stream_url")
+                or cam.get("urlStream")
+            )
+            if not address:
                 raise PrinterError(
-                    f"Webcam snapshot failed (HTTP {response.status_code}). Check that the webcam service is running."
+                    "Webcam found in Moonraker but no snapshot URL configured. Check your webcam configuration."
                 )
-            return None
+            address = str(address)
+            if address.startswith("/"):
+                picture = self._frontend_picture(address)
+                if picture is not None:
+                    return picture
+                # Setups that serve the webcam through Moonraker's own port
+                address = f"{self._host}{address}"
+            return self._picture_at(address, timeout=10)
         except PrinterError:
             raise
         except Timeout as exc:
@@ -1781,6 +2418,130 @@ class MoonrakerAdapter(PrinterAdapter):
                 f"Kiln couldn't get a picture from the webcam: {_plain_words.said(exc)}.",
             ) from exc
 
+    def _camera_get(self, address: str, *, timeout: float | tuple[float, float]) -> requests.Response:
+        """A streamed GET of a camera address, its key and redirects kept to Moonraker's own origin."""
+        home = camera_request(self._host).origin
+        first: tuple[str, str, int | None] | None = None
+        for _hop in range(_CAMERA_REDIRECTS + 1):
+            asked = camera_request(address, self._camera_session)
+            if first is None:
+                first = asked.origin
+            elif asked.origin != first:
+                raise PrinterError(
+                    "The webcam's address sent Kiln to another machine, so Kiln did not follow it. "
+                    "Check the webcam's address in Moonraker's webcam configuration.",
+                    detail=f"{redact_url_credentials(address)} is off the first address's origin",
+                )
+            if self._api_key and asked.origin == home and not asked.has_login:
+                asked.request.headers["X-Api-Key"] = self._api_key
+            response = self._camera_session.send(
+                asked.request, stream=True, timeout=timeout, allow_redirects=False
+            )
+            if getattr(response, "is_redirect", False) is not True:
+                return response
+            location = str(response.headers.get("Location") or "")
+            response.close()
+            address = urljoin(asked.request.url, location)
+        raise PrinterError(
+            "The webcam's address kept sending Kiln elsewhere, so Kiln stopped. "
+            "Check the webcam's address in Moonraker's webcam configuration.",
+            detail=f"more than {_CAMERA_REDIRECTS} redirects, last {redact_url_credentials(address)}",
+        )
+
+    def _picture_at(self, address: str, *, timeout: float | tuple[float, float]) -> bytes | None:
+        """The picture at a camera address: a still, or a video stream's first frame, read within a bound."""
+        response = self._camera_get(address, timeout=timeout)
+        try:
+            if not response.ok:
+                raise PrinterError(
+                    f"Webcam snapshot failed (HTTP {response.status_code}). Check that the webcam service is running."
+                )
+            content_type = str(response.headers.get("Content-Type") or "")
+            picture = picture_from_answer(response.iter_content(_CAMERA_CHUNK_BYTES), content_type)
+        finally:
+            response.close()
+        if picture is None:
+            raise PrinterError(
+                "The webcam's video sent no picture in time. Check that the webcam service is running.",
+                detail=f"{redact_url_credentials(address)}: no whole picture within the read bound ({content_type})",
+            )
+        return picture or None
+
+    def _unlisted_camera_still(self) -> bytes | None:
+        """A picture from the video address the printer serves outside the webcam list; ``None`` when it does not answer."""
+        if not self._unlisted_camera:
+            return None
+        try:
+            return self._picture_at(self._unlisted_camera, timeout=(_UNLISTED_CAMERA_CONNECT_S, 10))
+        except (PrinterError, RequestException):
+            logger.debug("No picture at the unlisted camera address", exc_info=True)
+            return None
+
+    def _unlisted_stream_url(self) -> str | None:
+        """The video address the printer serves outside the webcam list, when it answers as a video stream."""
+        if not self._unlisted_camera:
+            return None
+        try:
+            response = self._camera_get(self._unlisted_camera, timeout=(_UNLISTED_CAMERA_CONNECT_S, 5))
+        except (PrinterError, RequestException):
+            return None
+        try:
+            content_type = str(response.headers.get("Content-Type") or "").lower()
+            return self._unlisted_camera if response.ok and content_type.startswith("multipart/") else None
+        finally:
+            response.close()
+
+    def _camera_still_modified(self) -> float | None:
+        """When the camera folder's still was last written; ``0.0`` with no still yet, ``None`` with no folder."""
+        try:
+            listing = self._get_json("/server/files/list", params={"root": _CAMERA_ROOT})
+        except PrinterError:
+            return None
+        entries = _safe_get(listing, "result", default=None)
+        if not isinstance(entries, list):
+            return None
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("path") == _CAMERA_STILL:
+                modified = entry.get("modified")
+                return float(modified) if isinstance(modified, (int, float)) and not isinstance(modified, bool) else 0.0
+        return 0.0
+
+    def _camera_folder_still(self) -> bytes | None:
+        """The camera folder's still, only once it is rewritten after Kiln asks; ``None`` with no such still."""
+        before = self._camera_still_modified()
+        if before is None:
+            return None
+        asked = "camera service answered"
+        try:
+            self._rpc("camera.start_monitor", dict(_CAMERA_START), timeout=_CAMERA_ASK_WAIT_S)
+        except PrinterError as exc:
+            if exc.code == _WEBSOCKET_UNREACHABLE:
+                raise PrinterError(
+                    "Kiln couldn't ask the printer's camera for a new picture, so it won't show an old one "
+                    "as the plate now. Check the printer is on and on this network, then try again.",
+                    detail=exc.detail,
+                ) from exc
+            # Answered or not, the still is watched
+            asked = f"camera service: {exc.detail or _plain_words.said(exc)}"
+        deadline = time.monotonic() + _CAMERA_FRESH_WAIT_S
+        after = before
+        while after <= before and time.monotonic() < deadline:
+            time.sleep(0.5)
+            after = self._camera_still_modified() or before
+        if after <= before:
+            raise PrinterError(
+                "The printer's camera picture did not update when Kiln asked for a new one, so Kiln "
+                "won't show it as the plate as it is now. Check the camera on the printer's screen, then try again.",
+                detail=f"{_CAMERA_ROOT}/{_CAMERA_STILL} modified {before} unchanged after {_CAMERA_FRESH_WAIT_S:g}s; {asked}",
+            )
+        picture = self._picture_at(self._url(f"/server/files/{_CAMERA_ROOT}/{_CAMERA_STILL}?t={after}"), timeout=10)
+        if not picture or not picture.startswith(b"\xff\xd8"):
+            raise PrinterError(
+                "The printer's camera picture could not be read.",
+                detail=f"{len(picture or b'')} bytes, not a JPEG",
+            )
+        return picture
+
     # ------------------------------------------------------------------
     # PrinterAdapter -- webcam streaming
     # ------------------------------------------------------------------
@@ -1791,7 +2552,7 @@ class MoonrakerAdapter(PrinterAdapter):
             payload = self._get_json("/server/webcams/list")
             webcams = _safe_get(payload, "result", "webcams", default=[])
             if not isinstance(webcams, list) or not webcams:
-                return None
+                return self._unlisted_stream_url()
 
             cam = webcams[0]
             stream_url = cam.get("stream_url") or cam.get("urlStream")
@@ -1896,7 +2657,7 @@ class MoonrakerAdapter(PrinterAdapter):
 
     def get_multi_material_status(self) -> Any:
         """Read the MMU this Klipper carries, if any — a read, never a route."""
-        from kiln.multi_material import from_afc, from_happy_hare, none_status
+        from kiln.multi_material import from_afc, from_happy_hare, from_klipper_toolheads, from_qidi_box, none_status
 
         try:
             listing = self._get_json("/printer/objects/list")
@@ -1933,7 +2694,39 @@ class MoonrakerAdapter(PrinterAdapter):
                 raise PrinterError("Klipper lists an AFC object but returned no status for it")
             return from_afc(afc)
 
+        box = from_qidi_box(sorted(names))
+        if box is not None:
+            return box
+        heads = sorted(name for name in names if _head_number(name) is not None)
+        if len(heads) > 1:
+            query: dict[str, str] = {"toolhead": "extruder"}
+            if _HEADS_FILAMENT_OBJECT in names:
+                query[_HEADS_FILAMENT_OBJECT] = ",".join(_HEADS_FILAMENT_FIELDS)
+            payload = self._get_json("/printer/objects/query", params=query)
+            status = _safe_get(payload, "result", "status", default={}) or {}
+            record = status.get(_HEADS_FILAMENT_OBJECT) if isinstance(status, dict) else None
+            return from_klipper_toolheads(
+                heads,
+                _safe_get(status, "toolhead", "extruder", default=None),
+                record if isinstance(record, dict) else None,
+            ) or none_status("moonraker:no_mmu_object")
         return none_status("moonraker:no_mmu_object")
+
+    def _head_objects(self) -> list[str]:
+        """The printer's head objects, read once from Klipper's object list;
+        empty when the list cannot be read (and read again next time)."""
+        heads = getattr(self, "_heads", None)
+        if heads is not None:
+            return heads
+        try:
+            listing = self._get_json("/printer/objects/list")
+        except PrinterError:
+            return []
+        objects = _safe_get(listing, "result", "objects", default=None)
+        if not isinstance(objects, list):
+            return []
+        self._heads = [o for o in objects if _head_number(o) is not None]
+        return self._heads
 
     def _active_slot_object_names_cached(self) -> list[str]:
         """Unit objects worth querying for a feeding slot, found once per adapter."""
@@ -2073,6 +2866,7 @@ class MoonrakerAdapter(PrinterAdapter):
 
         try:
             self._post("/machine/update/upgrade", json=payload)
+            self._info_read = False  # the version changes; it is read again, not remembered
         except PrinterError:
             raise
         except Exception as exc:
@@ -2099,6 +2893,7 @@ class MoonrakerAdapter(PrinterAdapter):
                 "/machine/update/rollback",
                 json={"name": component},
             )
+            self._info_read = False  # the version changes; it is read again, not remembered
         except PrinterError:
             raise
         except Exception as exc:

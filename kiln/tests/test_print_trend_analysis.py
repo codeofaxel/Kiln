@@ -404,3 +404,42 @@ class TestTrendReportSerialization:
         )
         d = report.to_dict()
         assert d["avg_duration_seconds"] is None
+
+
+class TestEndingsNobodyKnows:
+    """What the trend report says of prints whose ending the printer never named."""
+
+    @staticmethod
+    def _history(db: KilnDB, endings: list[str]) -> None:
+        now = time.time()
+        for i, status in enumerate(endings):
+            at = now - (len(endings) - i) * 7200
+            db.save_print_record(_print_record(
+                job_id=f"j{i}", status=status, started_at=at - 3600, completed_at=at, created_at=at))
+
+    def test_a_printer_that_stops_naming_endings_raises_no_failure_alert(self, db: KilnDB) -> None:
+        self._history(db, ["completed"] * 10 + ["unknown"] * 10)
+
+        report = analyze_printer_trends("ender3", db=db)
+
+        assert not [a for a in report.alerts if a.category in ("failure_rate", "health")]
+        assert report.failure_rate_trend == "stable"
+        stats = db.get_printer_stats("ender3")
+        assert (report.success_rate, report.total_prints, report.settled_prints) == (
+            stats["success_rate"], stats["total_prints"], stats["settled_prints"]) == (1.0, 20, 10)
+
+    def test_only_unnamed_endings_say_too_few_are_known(self, db: KilnDB) -> None:
+        self._history(db, ["unknown"] * 12)
+
+        report = analyze_printer_trends("ender3", db=db)
+
+        assert [a.category for a in report.alerts] == ["sample_size"]
+        assert "0 of the 12 prints" in report.alerts[0].message
+
+    def test_failures_among_unnamed_endings_still_raise_the_alert(self, db: KilnDB) -> None:
+        self._history(db, ["completed", "unknown"] * 6 + ["failed", "unknown"] * 6)
+
+        report = analyze_printer_trends("ender3", db=db)
+
+        assert report.failure_rate_trend == "worsening"
+        assert [a for a in report.alerts if a.category == "failure_rate"]

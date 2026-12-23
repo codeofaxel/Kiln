@@ -38,6 +38,15 @@ _HOSTED_REFUSAL = (
 )
 
 
+def library_root() -> str:
+    """Where this computer's design library is: ``KILN_DESIGNS_DIR`` when it
+    is set, as kiln-pro reads it too, else ``~/.kiln/designs``.  Two answers
+    to this would hide every design from whichever half reads the other's."""
+    import os
+
+    return os.path.expanduser(os.environ.get("KILN_DESIGNS_DIR") or _DESIGNS_ROOT)
+
+
 def _designs_root() -> str:
     """The design-library root — the one place this module resolves it.
 
@@ -61,13 +70,11 @@ def _designs_root() -> str:
     verbatim; nothing enforced that, and a refusal downgraded to an
     ordinary failure is the silence this resolver exists to remove.
     """
-    import os
-
     from kiln.runtime_env import is_hosted_multitenant
 
     if is_hosted_multitenant():
         raise HostedUnavailableError(_HOSTED_REFUSAL)
-    return os.path.expanduser(_DESIGNS_ROOT)
+    return library_root()
 
 
 def _design_dir(design_id: str) -> str:
@@ -196,6 +203,10 @@ def _file_version_here(
     except ImportError as missing:
         saving.close()
         _after_save_here(result, design_id, recipe if enrich is not None else None, missing)
+    # A part printed before it was saved: its print is one of this design's.
+    from kiln.print_links import link_soon
+
+    link_soon()
 
 
 def _register_on_branch(
@@ -248,16 +259,50 @@ def _register_on_branch(
     return registration
 
 
+def _shown(entry: dict[str, Any], design_id: str, kept: str | None = None) -> dict[str, Any]:
+    """*entry* under the name its design is shown by (*kept*, when it has one
+    and this version was kept without).  ``name_chosen`` is false for a name
+    no person gave."""
+    from kiln.design_names import own_name, shown_as
+
+    if "name" not in entry:
+        return entry
+    name = own_name(entry["name"], design_id) or kept
+    return {**entry, "name": name or shown_as(entry["name"], design_id), "name_chosen": name is not None}
+
+
+def _version_entry(held: Any) -> dict[str, Any]:
+    """A version as the version list and the version search show one."""
+    from datetime import datetime, timezone
+
+    return {
+        "version": held.number,
+        "version_id": held.version_id,
+        "created": held.recipe.get("created") or datetime.fromtimestamp(held.created_at, tz=timezone.utc).isoformat(),
+        "name": held.name,
+        "notes": held.recipe.get("notes") or "",
+    }
+
+
 def _load_versioned_recipe(design_dir: str, version: int) -> Any:
-    """Load a specific versioned recipe or raise ValueError if not found."""
+    """Load a specific versioned recipe or raise ValueError if not found.
+
+    A version its design keeps under another file name, or only in its
+    history, is loaded from there; its path is then that file's, or empty."""
     import os
 
-    from kiln.design_recipe import load_recipe
+    from kiln.design_recipe import DesignRecipe, load_recipe
+    from kiln.held_versions import versions_of
 
     path = _versioned_recipe_path(design_dir, version)
-    if not os.path.isfile(path):
+    if os.path.isfile(path):
+        return load_recipe(path), path
+    held = next((v for v in versions_of(os.path.basename(design_dir)) if v.number == version), None)
+    if held is None:
         raise ValueError(f"Version {version} not found in {design_dir}")
-    return load_recipe(path), path
+    if held.recipe_path is not None:
+        return load_recipe(str(held.recipe_path)), str(held.recipe_path)
+    return DesignRecipe.from_dict({**held.recipe, "name": held.name}), ""
 
 
 class _VersionToolsPlugin:
@@ -419,11 +464,12 @@ class _VersionToolsPlugin:
                     # pulled design, or one whose record outlived its
                     # folder, already holds numbers.  This version takes
                     # the next one, never 1 over a kept file.
-                    from kiln.version_numbers import numbers_in_store, reserve_version_number
+                    from kiln.version_numbers import numbers_on_record, reserve_version_number
 
                     recipe.version = reserve_version_number(
-                        design_directory, also=lambda: numbers_in_store(design_id)
+                        design_directory, also=lambda: numbers_on_record(design_id)
                     )
+                    # save_recipe gives it the name the design already has.
                     recipe.prompt = prompt or None
                     recipe.provenance = provenance or None
                     recipe.stl_path = stl_path or None
@@ -560,14 +606,22 @@ class _VersionToolsPlugin:
                 included.  Read ``scope`` before treating ``count`` as
                 the design's whole history.
             """
+            from kiln.design_names import kept_name
             from kiln.design_recipe import list_recipe_versions
+            from kiln.held_versions import versions_of
             from kiln.store_scope import DESIGN_VERSIONS, scoped_store_response
 
             try:
                 design_directory = _design_dir(design_id)
                 versions = list_recipe_versions(design_directory)
+                # And the ones no numbered recipe file here holds: saved with
+                # `kiln versions save`, or kept only in the design's history.
+                numbered = {v.get("version") for v in versions}
+                versions.extend(_version_entry(v) for v in versions_of(design_id) if v.number not in numbered)
+                versions.sort(key=lambda v: v["version"] if isinstance(v.get("version"), int) else 0)
                 # newest first, then apply limit
-                versions = list(reversed(versions))[:limit]
+                kept = kept_name(design_id)
+                versions = [_shown(v, design_id, kept) for v in list(reversed(versions))[:limit]]
                 return scoped_store_response(
                     {
                         "ok": True,
@@ -865,9 +919,9 @@ class _VersionToolsPlugin:
         def search_design_versions(query: str, limit: int = 10) -> dict:
             """Search design versions by prompt, notes, or design name.
 
-            Scans all design directories under ``~/.kiln/designs/`` for
-            versioned recipe files whose prompt, notes, or name fields
-            contain the query string (case-insensitive).
+            Reads every version kept on this computer, wherever it is kept,
+            and returns the ones whose prompt, notes, or name fields contain
+            the query string (case-insensitive).
 
             Args:
                 query: The search term (literal substring, not regex).
@@ -881,73 +935,27 @@ class _VersionToolsPlugin:
             """
             import os
 
-            from kiln.design_recipe import load_recipe
+            from kiln.held_versions import search
             from kiln.store_scope import DESIGN_VERSIONS, scoped_store_response
 
             try:
-                # Through the shared resolver, not expanduser again: this
-                # tool reads EVERY directory under the root, so on the
-                # shared hosted box it is the one door that hands a caller
-                # other customers' design names, prompts and notes.
-                root = _designs_root()
-                matches: list[dict[str, Any]] = []
-                q = query.lower()
-
-                if not os.path.isdir(root):
-                    # An empty local root is the most dangerous shape this
-                    # tool can return — a clean success and a zero.  It goes
-                    # through the same disclosure as a hit, so "nothing here"
-                    # can never be read as "nothing anywhere".
-                    return scoped_store_response(
-                        {"ok": True, "query": query, "count": 0, "versions": []},
-                        store=DESIGN_VERSIONS,
-                        items_key="versions",
-                        filters={"query": query, "limit": limit},
-                    )
-
-                for design_id in sorted(os.listdir(root)):
-                    design_directory = os.path.join(root, design_id)
-                    if not os.path.isdir(design_directory):
-                        continue
-                    for fname in os.listdir(design_directory):
-                        if not (fname.startswith(".kiln_recipe.v") and fname.endswith(".json")):
-                            continue
-                        path = os.path.join(design_directory, fname)
-                        try:
-                            recipe = load_recipe(path)
-                        except Exception:
-                            continue
-                        searchable = " ".join(
-                            filter(
-                                None,
-                                [
-                                    recipe.name or "",
-                                    recipe.prompt or "",
-                                    recipe.notes or "",
-                                ],
-                            )
-                        ).lower()
-                        if q in searchable:
-                            matches.append(
-                                {
-                                    "design_id": design_id,
-                                    "version": recipe.version,
-                                    "path": os.path.abspath(path),
-                                    "created": recipe.created,
-                                    "name": recipe.name,
-                                    "prompt": recipe.prompt,
-                                    "notes": recipe.notes,
-                                    "parameters": recipe.parameters,
-                                }
-                            )
-                        if len(matches) >= limit:
-                            break
-                    if len(matches) >= limit:
-                        break
-
-                # sort newest versions first (by created timestamp, desc)
-                matches.sort(key=lambda r: r.get("created", ""), reverse=True)
-                matches = matches[:limit]
+                # Through the shared resolver first: this tool reads EVERY
+                # design, so on the shared hosted box it is the one door that
+                # hands a caller other customers' design names, prompts and
+                # notes, and the resolver refuses there.  A search that finds
+                # nothing goes through the same disclosure as a hit, so
+                # "nothing here" can never be read as "nothing anywhere".
+                _designs_root()
+                matches: list[dict[str, Any]] = [
+                    {
+                        **_shown(_version_entry(held), held.design_id),
+                        "design_id": held.design_id,
+                        "prompt": held.recipe.get("prompt") or "",
+                        "parameters": held.recipe.get("parameters") or {},
+                        **({"path": os.path.abspath(held.recipe_path)} if held.recipe_path is not None else {}),
+                    }
+                    for held in search(query)[: max(limit, 0)]
+                ]
 
                 return scoped_store_response(
                     {

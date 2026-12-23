@@ -132,6 +132,24 @@ def numbers_in_store(design_id: str | None, db_path: str | None = None) -> set[i
     return {n for n in (_number(h) for h in held) if n is not None}
 
 
+def numbers_on_record(design_id: str | None) -> set[int]:
+    """Every number *design_id*'s versions hold on this computer outside the
+    folder a save is writing in: the version store's
+    (:func:`numbers_in_store`) and those of every other place a design is
+    kept (:mod:`kiln.held_versions`).  A design whose folder is gone keeps its
+    versions, and the next one is numbered past them, never over one."""
+    found = numbers_in_store(design_id)
+    if not design_id:
+        return found
+    try:
+        from kiln.held_versions import versions_of
+
+        found |= {n for n in (_number(held.number) for held in versions_of(design_id)) if n is not None}
+    except Exception:  # noqa: BLE001 -- a place that cannot be read gives no number we can know
+        pass
+    return found
+
+
 def library_design_id(
     folder: str | Path, library_of: Callable[[str], Any] | None = None
 ) -> str | None:

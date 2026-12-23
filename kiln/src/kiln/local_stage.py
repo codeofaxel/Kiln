@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln.drawable_mesh import DRAWABLE_MESH_SUFFIXES
 from kiln.mcp_compat import (
     capture_request_context,
     client_capabilities,
@@ -247,7 +248,7 @@ _tokens: dict[str, str] = {}
 _TOKENS_MAX = 512
 _lock = threading.Lock()
 
-_MESH_SUFFIXES = frozenset({".stl", ".3mf", ".obj"})
+_MESH_SUFFIXES = DRAWABLE_MESH_SUFFIXES
 
 #: The encoder's budget for a payload that rides a conversation.  A mesh
 #: past this gets the "too big" card plus the still image instead.
@@ -277,7 +278,25 @@ _awaiting_fetch: dict[str, tuple[str, float, float]] = {}
 #: The stage result just before this one: its token, the file it drew and
 #: what it drew (:func:`kiln.stage_link.stage_identity`), so the next result
 #: can say when the panel above already shows the same thing.
-_last_shown: tuple[str, str, str] | None = None
+_last_shown: tuple[str, str, str, float] | None = None
+
+#: How long "just above" lasts.  Past this the drawing above is no longer
+#: taken to be on the person's screen, and the same file is drawn again.
+_REPEAT_WINDOW_S = 120.0
+
+#: The key ``show_on_stage`` sets when the person could not see the panel.
+BROWSER_LINK_ASKED = "browser_link_asked"
+
+#: The key ``show_on_stage`` sets so a result with no panel and no link
+#: carries still pictures made on this computer.
+STILLS_WHEN_NO_DOOR = "stills_when_no_door"
+
+#: The key ``show_on_stage`` sets because it was called to show a file: its
+#: panel draws the part, whatever the panel above it holds.
+SHOW_ASKED = "show_asked"
+
+#: The angles of the still pictures that stand in for a missing door.
+_STAND_IN_ANGLES = ("isometric", "front", "top")
 
 #: Tokens whose panel has fetched (or whose geometry rode the result): the
 #: person has that drawing on screen.  A repeat is only called one when the
@@ -298,6 +317,32 @@ _fetches_stalled = False
 #: link is the stage.  Not kept across a restart; restart_server clears it
 #: before the exec.
 _panel_proven = False
+
+#: While the panel's fetches are not arriving, a result leaves the panel
+#: closed and shows the part another way.  The panel is tried again this
+#: many seconds after its last try, so a panel that works again is found.
+_PANEL_RETRY_S = 120.0
+
+#: When the panel was last sent a part to fetch (the stage's own clock).
+_last_panel_try = 0.0
+
+#: The one line the panel shows while it is left closed.
+PANEL_RESTING_STAGE: dict[str, str] = {
+    "panel": "compact",
+    "line": (
+        "The 3D view is not loading in this app right now. Ask your assistant "
+        "for the picture of this part or the link to it."
+    ),
+}
+
+#: What a result says first while the panel's fetches are not arriving.
+_NOT_LOADING = "The 3D view is not loading in this app right now"
+
+#: What an agent does when neither a link nor a picture could be given.
+STALLED_WAY_OUT = (
+    "Tell the person the part was made and could not be shown this time. To "
+    "show it, call show_on_stage(file_path, browser_link=True) for this file."
+)
 
 #: What every door says while the panel is not fetching — the make results
 #: and ``visualize_model`` carry this same sentence, so an agent reading
@@ -459,7 +504,9 @@ def resolve(token: str) -> str | None:
 
 def _expect_fetch(token: str, mesh_path: str) -> None:
     """A panel will open on this result and must come back for the mesh."""
+    global _last_panel_try
     with _lock:
+        _last_panel_try = _now()
         _awaiting_fetch[token] = (mesh_path, _now(), time.time())
 
 
@@ -470,7 +517,45 @@ def _fetch_arrived(token: str) -> None:
         _awaiting_fetch.pop(token, None)
         _fetches_stalled = False
         _panel_proven = True
+        gave_up = token in _gave_up
+    if not gave_up:
+        _drawn(token)
+
+
+#: Tokens whose panel said it showed no part (it gave up waiting, or the part
+#: would not draw).  From then on handing the part over is no look; the panel
+#: says when it has drawn it.
+_gave_up: dict[str, None] = {}
+#: Tokens whose part this process handed over, and whether being handed it is
+#: being shown it (:func:`_shown_by_handing_over`).
+_handed_over: dict[str, bool] = {}
+_PANEL_WORDS_MAX = 64
+
+
+def _panel_said(token: str, mesh: str, drawn: bool) -> dict:
+    """The panel's own word on whether the part for *token* is on screen.
+    ``False`` takes back the look the hand-over recorded; ``True`` after that
+    records it, believed only for a part this process handed over."""
+    from kiln import preview_evidence
+
+    if not drawn:
+        with _lock:
+            _gave_up.pop(token, None)
+            _gave_up[token] = None
+            while len(_gave_up) > _PANEL_WORDS_MAX:
+                _gave_up.pop(next(iter(_gave_up)))
+            _shown_tokens.pop(token, None)
+        preview_evidence.withdraw("stage", mesh, token=token)
+        return {"success": True}
+    with _lock:
+        believed = _handed_over.get(token, False)
+        if believed:
+            _gave_up.pop(token, None)
+    if not believed:
+        return {"success": False, "error": "Nothing was handed over for that token."}
+    preview_evidence.record("stage", mesh, via="panel_drawn", token=token)
     _drawn(token)
+    return {"success": True}
 
 
 def _drawn(token: str) -> None:
@@ -548,6 +633,9 @@ def panel_fetches_stalled() -> bool:
         if len(unfetched) < len(due):
             # A sibling served at least one of these: the panel is real.
             _panel_proven = True
+        elif unfetched:
+            # A panel whose fetches stopped must prove itself again.
+            _panel_proven = False
     if unfetched and not was:
         logger.warning(
             "inline stage: the panel's fetch for %s never arrived within %.0fs — "
@@ -558,6 +646,14 @@ def panel_fetches_stalled() -> bool:
             _FETCH_GRACE_S,
         )
     return _fetches_stalled
+
+
+def _panel_rests() -> bool:
+    """Whether a result leaves the panel closed: its fetches are not
+    arriving and its next try is not yet due.  Reads the stall
+    flag as it stands; the caller has already judged it."""
+    with _lock:
+        return _fetches_stalled and _now() - _last_panel_try < _PANEL_RETRY_S
 
 
 def panel_fetch_fallback_note() -> str | None:
@@ -704,8 +800,9 @@ def _result_as_dict(result: Any) -> dict | None:
 
 #: Said in place of the still-picture hint for a sliced file, which has none.
 _SLICED_NO_STILL = (
-    " A sliced file has no still picture: it is shown in an app that draws Kiln's 3D "
-    "stage or through the browser link, or give Kiln the model it came from."
+    " A sliced file is shown in an app that draws Kiln's 3D stage, through the browser "
+    "link, or in still pictures where this computer can photograph the stage; or give "
+    "Kiln the model it came from."
 )
 
 
@@ -834,10 +931,21 @@ def _payload_for_mesh(
     downloaded or generated file came from (:func:`kiln.arrival.stage_block`),
     so every door's stage says it, not just the result that opened it.
     """
-    from kiln.stage_link import _SLICED_SUFFIXES
+    from kiln.print_plate import plate_file, plate_that_prints
+    from kiln.stage_link import drawn_from_lines
 
-    if Path(mesh).suffix.lower() in _SLICED_SUFFIXES:
-        return _payload_for_sliced_file(mesh, plate_printer)
+    toolpath_moves = encode.pop("toolpath_moves", None)
+    if (plate := plate_that_prints(mesh)) is not None:
+        # An archive of several plates is shown as the plate a start prints.
+        mesh = plate_file(mesh, plate) or mesh
+    if drawn_from_lines(mesh):
+        if toolpath_moves:
+            from kiln.toolpath_thin import still_payload
+
+            return still_payload(mesh, plate_printer, max_moves=toolpath_moves)
+        from kiln.printed_solid import attach_to_payload as attach_solid
+
+        return attach_solid(_payload_for_sliced_file(mesh, plate_printer), mesh)
 
     from kiln import assembly_stage, joint_stage, mechanism_stage
     from kiln.arrival import stage_block
@@ -874,7 +982,30 @@ def _payload_for_mesh(
     arrival = stage_block(mesh)
     if arrival:
         payload["arrival"] = arrival
+    _attach_shown_color(payload, mesh)
     return payload
+
+
+def _attach_shown_color(payload: Any, mesh: str) -> None:
+    """Put the color the part is shown in on *payload* as ``tint``
+    (``#rrggbb``): the color the note beside the file names
+    (:mod:`kiln.declared_color`), the same one the make's reply states.
+
+    A file that brings colors of its own (``vertex_colors``) keeps them, and
+    a file with no note, or a note for other bytes, gets no ``tint``: the
+    stage then draws it in its neutral gray.  Never raises.
+    """
+    if not isinstance(payload, dict) or payload.get("vertex_colors"):
+        return
+    try:
+        from kiln.declared_color import read as read_color_note
+
+        color = read_color_note(mesh)
+    except Exception:  # noqa: BLE001 -- a color never costs the stage
+        logger.debug("shown color unavailable for %s", mesh, exc_info=True)
+        return
+    if color is not None:
+        payload["tint"] = color.hex6
 
 
 def _payload_for_sliced_file(path: str, plate_printer: str | None) -> dict:
@@ -915,7 +1046,7 @@ def _note_lines_handed(token: str | None, payload: Any) -> None:
 
     if not token or not isinstance(payload, dict):
         return
-    if payload.get("kind") != TOOLPATH_PAYLOAD_KIND or not payload.get("gcode_gz_base64"):
+    if payload.get("kind") != TOOLPATH_PAYLOAD_KIND or not (payload.get("gcode_gz_base64") or payload.get("solid")):
         return
     with _lock:
         _lines_handed.pop(token, None)
@@ -940,7 +1071,7 @@ def _sliced_file_drawn(token: str, path: str, layers: Any) -> dict:
     """The panel says it drew *layers* layers of the sliced file at *path*:
     the look the print gate reads for a sliced file.  Believed only for a
     token whose lines this process handed over."""
-    from kiln.stage_link import _SLICED_SUFFIXES
+    from kiln.stage_link import drawn_from_lines
 
     drew = isinstance(layers, int) and not isinstance(layers, bool) and layers > 0
     with _lock:
@@ -948,8 +1079,8 @@ def _sliced_file_drawn(token: str, path: str, layers: Any) -> dict:
     if (
         not drew
         or not handed
-        or Path(path).suffix.lower() not in _SLICED_SUFFIXES
         or not os.path.isfile(path)
+        or not drawn_from_lines(path)
     ):
         return {"success": False, "error": "Nothing was drawn for that token."}
     from kiln.preview_evidence import record as _record_evidence
@@ -1117,29 +1248,43 @@ def _register_payload_verb(mcp: Any) -> bool:
             meta={"ui": {"resourceUri": MESH_VIEWER_RESOURCE_URI,
                          "visibility": ["app"]}},
         )
-        def kiln_viewer_payload(artifact_token: str, drawn_layers: int | None = None) -> dict:
+        def kiln_viewer_payload(
+            artifact_token: str, drawn_layers: int | None = None, drawn: bool | None = None,
+        ) -> dict:
             """Internal support for Kiln's inline 3D viewer.
 
             Returns the viewer-grade mesh payload for a token the viewer was
             handed.  Called by the rendered panel itself; not useful to call
             directly.  With ``drawn_layers`` the panel is saying it has drawn
             that many layers of a sliced file, and nothing is returned.
+            With ``drawn`` it is saying whether the part is on screen: false
+            when it gave up or could not draw it, true once it has after all.
             """
             mesh = resolve(artifact_token)
             if not mesh:
                 return {"success": False, "error": "Unknown or expired viewer token."}
             if drawn_layers is not None:
                 return _sliced_file_drawn(artifact_token, mesh, drawn_layers)
+            if drawn is not None:
+                return _panel_said(artifact_token, mesh, bool(drawn))
             try:
                 payload = _payload_for_mesh(mesh)
             except Exception as exc:  # noqa: BLE001
                 return {"success": False, "error": f"Kiln couldn't read that model: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc)}
-            # The panel fetched this geometry: the strongest evidence the
-            # stage showed it.  Recorded by this door, for the print gate.
+            # The panel fetched this geometry: the stage is taken to have
+            # shown it unless the panel says otherwise (_panel_said).
+            # Recorded by this door, for the print gate.
             from kiln.preview_evidence import record as _record_evidence
 
-            if _shown_by_handing_over(payload):
-                _record_evidence("stage", mesh, via="panel_fetch")
+            shows = _shown_by_handing_over(payload)
+            with _lock:
+                _handed_over.pop(artifact_token, None)
+                _handed_over[artifact_token] = shows
+                while len(_handed_over) > _PANEL_WORDS_MAX:
+                    _handed_over.pop(next(iter(_handed_over)))
+                gave_up = artifact_token in _gave_up
+            if shows and not gave_up:
+                _record_evidence("stage", mesh, via="panel_fetch", token=artifact_token)
             _note_lines_handed(artifact_token, payload)
             # ...and proof that fetches reach this process at all, which
             # is what the link fallback waits on.  Beside the result, never
@@ -1267,6 +1412,48 @@ def _registry_knows(mcp: Any, name: str | None) -> bool:
 #: sit behind the link door's own 20-second ceiling on a large mesh.
 _LINK_BUDGET_S = 8.0
 
+#: How much longer a result waits for the link while the panel's fetches
+#: are not arriving: the link is then the only 3D view the person can get.
+#: Counted with the budget above from the start of the upload, and short
+#: enough that the still pictures that follow a miss fit the same call.
+_STALLED_LINK_EXTRA_S = 12.0
+
+
+def _link_on_its_way(mesh: str) -> bool:
+    """Whether the link door last answered that its upload is still running."""
+    from kiln.stage_link import last_refusal
+
+    return bool(mesh) and last_refusal(mesh) == "pending"
+
+
+async def _link_after_a_longer_wait(sc: dict, mesh: str) -> bool:
+    """Wait the extra time for an upload already running, and attach its
+    link to *sc* when it lands.  Returns ``True`` when nothing is pending."""
+    import asyncio
+
+    from kiln.stage_link import attach_stage_link, stage_link_for
+
+    try:
+        link = await asyncio.wait_for(
+            asyncio.to_thread(
+                stage_link_for, mesh, wait_s=_LINK_BUDGET_S + _STALLED_LINK_EXTRA_S,
+            ),
+            timeout=_STALLED_LINK_EXTRA_S + 1.0,
+        )
+    except asyncio.TimeoutError:
+        return False
+    except Exception:  # noqa: BLE001 -- a link is furniture, never a failed make
+        logger.debug("stage link not attached", exc_info=True)
+        return True
+    if not link:
+        return not _link_on_its_way(mesh)
+    scratch: dict[str, Any] = {}
+    await asyncio.to_thread(attach_stage_link, scratch, mesh)
+    for key in ("viewer_url", "viewer_expires_at", "viewer_hint"):
+        if key in scratch:
+            sc[key] = scratch[key]
+    return bool(sc.get("viewer_url"))
+
 
 async def _attach_link_within_budget(sc: dict, mesh: str) -> bool:
     """Attach the browser link to *sc* if the link door answers in time.
@@ -1316,7 +1503,9 @@ def _same_as_the_stage_above(token: str, mesh: str) -> dict[str, str] | None:
       file carries.
 
     Neither is claimed unless the panel above fetched: a panel that never
-    loaded left the person nothing to have seen.
+    loaded left the person nothing to have seen.  Nor once the result above
+    is older than :data:`_REPEAT_WINDOW_S`: a drawing far up the
+    conversation is not on screen.
     """
     global _last_shown
     if not mesh:
@@ -1330,11 +1519,16 @@ def _same_as_the_stage_above(token: str, mesh: str) -> dict[str, str] | None:
     here = os.path.abspath(mesh)
     with _lock:
         prev = _last_shown
-        _last_shown = (token, here, identity) if identity else None
-        drawn = prev is not None and prev[0] in _shown_tokens
+        now = _now()
+        _last_shown = (token, here, identity, now) if identity else None
+        drawn = (
+            prev is not None
+            and prev[0] in _shown_tokens
+            and now - prev[3] <= _REPEAT_WINDOW_S
+        )
     if not (identity and drawn and prev):
         return None
-    _, prev_path, prev_identity = prev
+    _, prev_path, prev_identity, _at = prev
     if identity == prev_identity:
         return {"relation": "same_file", "file": Path(prev_path).name}
     try:
@@ -1353,8 +1547,19 @@ def _same_as_the_stage_above(token: str, mesh: str) -> dict[str, str] | None:
     return None
 
 
+#: What an agent does when the person says the panel above shows nothing.
+#: Beside the note, never inside it: the note is the person's sentence.
+NOT_SEEN_WAY_OUT = (
+    "If the person says they cannot see it, believe them: call "
+    "show_on_stage(file_path, browser_link=True) and hand them the viewer_url it "
+    "returns. Do not issue a preview token for a part the person has not seen."
+)
+
+
 def _same_as_above_note(same: dict[str, str], mesh: str) -> str:
-    """The sentence a result carries when the panel above already shows it."""
+    """The sentence a result carries when the panel above already shows it.
+    It says what the panel above did, and nothing about the print gate: a
+    repeat is never a reason to skip a look."""
     name = Path(mesh).name
     if same["relation"] == "same_file":
         note = (
@@ -1368,22 +1573,13 @@ def _same_as_above_note(same: dict[str, str], mesh: str) -> str:
             f"from {same['file']}, the mesh {name} was sliced from, and its panel "
             f"fetched it; this panel draws the same slice from the model {name} carries"
         )
-    try:
-        from kiln.preview_evidence import DOOR_STAGE, evidence_for
-
-        if evidence_for(mesh).get(DOOR_STAGE):
-            note += (
-                f". The print gate already has the stage on record for {name}, so "
-                "issue_preview_token(door='stage') needs no second showing"
-            )
-    except Exception:  # noqa: BLE001 — the gate clause is extra, never required
-        logger.debug("gate evidence not read for the repeat note", exc_info=True)
     return note + "."
 
 
 def _shown(
     *, opens: bool, stalled: bool, proven: bool, linked: bool,
     link_pending: bool = False, mesh: str, signed_out: str | None = None,
+    asked: bool = False,
 ) -> dict[str, Any]:
     """Which door this result took, and why, in a sentence.
 
@@ -1401,7 +1597,7 @@ def _shown(
     from kiln.stage_link import last_refusal, refusal_sentence
 
     file = Path(mesh).name if mesh else ""
-    if opens and not stalled and proven:
+    if opens and not stalled and proven and not asked:
         return {
             "door": "panel", "file": file,
             "reason": (
@@ -1409,7 +1605,9 @@ def _shown(
                 "geometry from this server before"
             ),
         }
-    if opens and stalled:
+    if asked:
+        base = "the person could not see the inline panel"
+    elif opens and stalled:
         base = "the inline panel is not fetching geometry on this connection"
     elif opens:
         base = (
@@ -1421,10 +1619,12 @@ def _shown(
     sliced = bool(mesh) and Path(mesh).suffix.lower() in _sliced_suffixes()
     if linked:
         reason = (
-            PANEL_FETCH_FALLBACK_NOTE if opens and stalled else
+            PANEL_FETCH_FALLBACK_NOTE if opens and stalled and not asked else
             f"{base}, so the browser link is the stage: hand the user the viewer_url"
         )
         return {"door": "link", "file": file, "reason": reason}
+    if opens and stalled and not asked:
+        return _nothing_shown_while_stalled(mesh, link_pending)
     if link_pending:
         reason = (
             f"{base}, and the browser link is still uploading — it rides the "
@@ -1432,7 +1632,7 @@ def _shown(
         )
         return {"door": "none", "file": file, "reason": reason}
     refusal = last_refusal(mesh) if mesh else None
-    if opens:
+    if opens and not asked:
         # A host that draws the panel shows the part without any sign-in:
         # the token rides and the panel fetches.  Saying "the 3D view comes
         # with a free sign-in" here would be false beside the panel about to
@@ -1466,6 +1666,105 @@ def _shown(
     return {"door": "none", "file": file, "reason": reason}
 
 
+def _link_said(mesh: str, link_pending: bool) -> str:
+    """One sentence on the browser link for a result that carries none."""
+    from kiln.stage_link import last_refusal, refusal_sentence
+
+    if link_pending or _link_on_its_way(mesh):
+        return (
+            "A link that opens it in the browser is still on its way and comes "
+            "with the next result for this file."
+        )
+    cause = signed_out_cause(last_refusal(mesh)) if mesh else None
+    if cause == "expired":
+        return "A link that opens it in the browser needs a Kiln sign-in, and this install's sign-in has expired."
+    if cause:
+        return "A link that opens it in the browser comes with a free Kiln sign-in, and this install is signed out."
+    return f"No browser link could be given: {refusal_sentence(last_refusal(mesh) if mesh else None)}."
+
+
+def _nothing_shown_while_stalled(mesh: str, link_pending: bool) -> dict[str, Any]:
+    """The ``shown`` block for a result whose panel is not loading and that
+    carries no link and no picture: said plainly, with what to do next."""
+    file = Path(mesh).name if mesh else ""
+    return {
+        "door": "none",
+        "file": file,
+        "reason": (
+            f"{_NOT_LOADING}, and no picture of {file or 'this part'} could be made on this "
+            f"computer. {_link_said(mesh, link_pending)}"
+        ),
+        "next": STALLED_WAY_OUT,
+    }
+
+
+def _stills_in_place_of_a_door(
+    sc: dict, mesh: str, signed_out: str | None, *, not_loading: str | None = None,
+) -> None:
+    """Make still pictures of *mesh* on this computer and put them on *sc*
+    when no panel and no browser link can show it.
+
+    *not_loading* is the sentence on the browser link for a host whose
+    panel is not loading; given, the ``shown`` block says that instead.
+
+    Pictures in the stage's own look count as the look a print needs
+    (``issue_preview_token(door="png")``); the ``shown`` block says so, and
+    why the browser link was not given.  Pictures that cannot stand in for
+    the stage, or none at all, leave *sc* as it was.  Never raises.
+    """
+    try:
+        from kiln.model_visualizer import host_window_deadline, visualize_model
+        from kiln.preview_evidence import STAGE_RENDERERS
+        from kiln.stage_link import last_refusal, refusal_sentence
+
+        made = visualize_model(
+            mesh, angles=list(_STAND_IN_ANGLES), share_link=False, deadline=host_window_deadline(),
+        )
+        views = [v for v in made.get("views") or [] if v.get("path") and not v.get("error")]
+        if not made.get("success") or not views or made.get("renderer") not in STAGE_RENDERERS:
+            return
+        if signed_out == "expired":
+            why = "the 3D view in the browser needs a Kiln sign-in, and this install's sign-in has expired"
+        elif signed_out:
+            why = "the 3D view in the browser needs a Kiln sign-in, and this install is signed out"
+        else:
+            why = f"no browser link could be given: {refusal_sentence(last_refusal(mesh))}"
+        if not_loading:
+            reason = (
+                f"{_NOT_LOADING}, so these still pictures of {Path(mesh).name}, made on this "
+                f"computer, show it instead. {not_loading} Show the person "
+                "the pictures; once they have looked, issue the preview token for this same "
+                "file with door='png'."
+            )
+        else:
+            reason = (
+                f"{why[0].upper()}{why[1:]}, so these still pictures, made on this computer, "
+                "show it instead. Show the person the pictures; once they have looked, issue "
+                "the preview token for this same file with door='png'."
+            )
+        shown = {
+            "door": "still",
+            "file": Path(mesh).name,
+            "reason": reason,
+            "pictures": [str(v["path"]) for v in views],
+            "renderer": made["renderer"],
+        }
+        if signed_out:
+            shown["sign_in"] = dict(SIGN_IN_DOOR)
+        sc["shown"] = shown
+        sc["pictures"] = shown["pictures"]
+    except Exception:  # noqa: BLE001 -- the stage's answer stands without them
+        logger.debug("still pictures in place of a door not made", exc_info=True)
+
+
+#: What the panel shows for a result that names no mesh it can draw: one
+#: line, never a stage (the ``stage`` block the panel reads).
+NOTHING_TO_DRAW_STAGE: dict[str, str] = {
+    "panel": "compact",
+    "line": "Nothing to turn over here: this step made no file the 3D view can draw",
+}
+
+
 #: The in-chat sign-in, for an agent reading a ``shown`` block whose door is
 #: ``none`` for want of a sign-in: ``kiln_signin`` returns the link, and
 #: ``kiln_signin_poll`` finishes it.  Named here so the agent can offer a
@@ -1476,6 +1775,16 @@ SIGN_IN_DOOR: dict[str, str] = {
     "then": "kiln_signin_poll",
     "cost": "free",
 }
+
+
+def _stills_made_here() -> bool:
+    """Whether this server may make still pictures on its own computer."""
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        return not is_hosted_multitenant()
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def signed_out_cause(refusal: str | None) -> str | None:
@@ -1556,8 +1865,13 @@ def _install_result_hook(mcp: Any) -> bool:
     counters use runs with ``convert_result=True``, so the value there is
     already a list of content blocks.
 
-    The token always rides — it is a short string, and it is what the View
-    presents to fetch the mesh.  The geometry rides only when an operator
+    The token rides — it is a short string, and it is what the View
+    presents to fetch the mesh.  While the panel's fetches are not arriving
+    it is left off, the panel shows one line (``PANEL_RESTING_STAGE``), and
+    the result shows the part by the browser link or by still pictures; the
+    panel is tried again every ``_PANEL_RETRY_S`` and whenever the person
+    asks to be shown a file, and a fetch that arrives ends this.  The
+    geometry rides only when an operator
     has opted in with ``KILN_STAGE_INLINE_GEOMETRY=1`` AND both stage gates
     pass: the host renders MCP Apps (else nobody draws it), and the tool is
     stamped to open the stage (else the host draws nothing for this result
@@ -1618,14 +1932,21 @@ def _install_result_hook(mcp: Any) -> bool:
                             "this result names no mesh the stage can show (a "
                             "file the stage cannot draw, such as an archive or a "
                             "STEP the slicer took as-is, or a file that is gone), "
-                            "so the panel the host opens has nothing to draw"
+                            "so the panel asks the host to close it"
                         ),
                     }
+                    # The panel's own word for a result with nothing to
+                    # draw: it asks the host to close it, and a host that
+                    # keeps it shows this one line rather than an empty
+                    # stage behind an Open button.
+                    sc.setdefault("stage", dict(NOTHING_TO_DRAW_STAGE))
                     set_result_structured_content(inner, sc)
                     _mirror_into_text(inner, sc)
                 return
             artifact = dict(sc.get("artifact") or {})
             artifact["artifact_token"] = token
+            # This server takes the panel's word on what it drew (_panel_said).
+            artifact["panel_says_drawn"] = True
             sc["artifact"] = artifact
             renders = host_renders_apps(mcp, ctx)
             _log_signal_once(mcp, renders, ctx)
@@ -1636,11 +1957,28 @@ def _install_result_hook(mcp: Any) -> bool:
             # Judged first: a repeat of the drawing just above rides no
             # geometry and expects no fetch — the panel above holds it.
             same = _same_as_the_stage_above(token, mesh)
+            # The person could not see the panel: this is never a repeat of
+            # anything they saw, and the browser link rides whatever the
+            # panel has proven.
+            asked = bool(sc.pop(BROWSER_LINK_ASKED, False))
+            stills_wanted = bool(sc.pop(STILLS_WHEN_NO_DOOR, False))
+            # Called to show this file: never a repeat.  Only a result that
+            # names the same part while doing other work is one.
+            show_asked = bool(sc.pop(SHOW_ASKED, False))
+            if asked or show_asked:
+                same = None
+            # The panel is known not to be loading here: this result shows
+            # the part another way, and leaves the panel closed unless it is
+            # time to try it again, or the person asked to be shown the file.
+            stand_in = opens and stalled and not asked and bool(mesh)
+            rested = False
             # Opt-in FIRST: with inline geometry off — the default — there is
             # nothing to decide and no mesh to read off disk, so the ordinary
             # path never pays for an encode whose result it would discard.
             if same:
-                _drawn(token)
+                # A repeat draws nothing, so it never stands for the next one:
+                # the same part shown again draws for itself.
+                pass
             elif inline_geometry_enabled() and opens:
                 payload = _inline_payload(token)
                 if payload is not None:
@@ -1662,19 +2000,25 @@ def _install_result_hook(mcp: Any) -> bool:
 
                         attach_cad_facts(payload, facts)
                     sc[VIEWER_STRUCTURED_CONTENT_KEY] = payload
+            elif stand_in and not show_asked and _panel_rests():
+                rested = True
             elif opens and mesh:
                 # Lean: the panel must come back for this mesh.  Noted, so
                 # the NEXT result can tell whether it did.
                 _expect_fetch(token, mesh)
             proven = _panel_proven
             link_pending = False
-            if not opens or stalled or not proven:
+            if asked or not opens or stalled or not proven:
                 # The panel is not known to work for this host — none was
                 # declared, fetches stopped, or none has landed yet.  The
                 # link rides: the upload runs in a thread, bounded, and the
                 # note says why the link is the stage today.
                 link_pending = not await _attach_link_within_budget(sc, mesh)
-                if sc.get("viewer_url") and opens and stalled:
+                if stand_in and not sc.get("viewer_url") and (
+                    link_pending or _link_on_its_way(mesh)
+                ):
+                    link_pending = not await _link_after_a_longer_wait(sc, mesh)
+                if sc.get("viewer_url") and opens and stalled and not asked:
                     sc["stage_fallback"] = PANEL_FETCH_FALLBACK_NOTE
             from kiln.stage_link import last_refusal
 
@@ -1682,19 +2026,41 @@ def _install_result_hook(mcp: Any) -> bool:
             # view: on a panel host the panel draws the part, sign-in or not.
             signed_out = (
                 signed_out_cause(last_refusal(mesh))
-                if mesh and not opens and not sc.get("viewer_url") and not link_pending
+                if mesh and (asked or not opens) and not sc.get("viewer_url") and not link_pending
                 else None
             )
             sc["shown"] = _shown(
                 opens=opens, stalled=stalled, proven=proven,
                 linked=bool(sc.get("viewer_url")), link_pending=link_pending,
-                mesh=mesh, signed_out=signed_out,
+                mesh=mesh, signed_out=signed_out, asked=asked,
             )
+            if stills_wanted and mesh and (asked or not opens) and sc["shown"].get("door") == "none" and not link_pending:
+                import asyncio
+
+                await asyncio.to_thread(_stills_in_place_of_a_door, sc, mesh, signed_out)
+            elif stand_in and sc["shown"].get("door") == "none" and _stills_made_here():
+                import asyncio
+
+                await asyncio.to_thread(
+                    _stills_in_place_of_a_door, sc, mesh, None,
+                    not_loading=_link_said(mesh, link_pending),
+                )
+            if rested:
+                # No fetch is asked of a panel that is not loading: it shows
+                # one line, and the link or the pictures show the part.
+                artifact.pop("artifact_token", None)
+                artifact.pop("panel_says_drawn", None)
+                if artifact:
+                    sc["artifact"] = artifact
+                else:
+                    sc.pop("artifact", None)
+                sc["stage"] = dict(PANEL_RESTING_STAGE)
             if same:
                 # Said, never suppressed: the token still rides and this
                 # panel still draws — it is the host's panel to open.
                 sc["shown"]["repeat"] = same["relation"]
                 sc["shown"]["repeat_note"] = _same_as_above_note(same, mesh)
+                sc["shown"]["not_seen"] = NOT_SEEN_WAY_OUT
             if signed_out == "signed_out":
                 # A lapsed session is a returning owner, told to sign back
                 # in above; only an install that never signed in is offered.
@@ -1752,10 +2118,13 @@ def install(mcp: Any) -> dict[str, Any]:
 
 def _reset_for_tests() -> None:
     global _host_read_the_stage, _signal_logged, _fetches_stalled, _panel_proven
-    global _last_shown
+    global _last_shown, _last_panel_try
     _last_shown = None
+    _last_panel_try = 0.0
     _shown_tokens.clear()
     _lines_handed.clear()
+    _gave_up.clear()
+    _handed_over.clear()
     _tokens.clear()
     _awaiting_fetch.clear()
     _fetches_stalled = False

@@ -87,6 +87,37 @@ def _is_free_tier() -> bool:
 # ---------------------------------------------------------------------------
 
 
+def add_refusal(file_name: str, printer_name: str | None) -> dict[str, str] | None:
+    """Why *file_name* is not added to the queue for *printer_name*: the printer is marked needs
+    repair, or the file prints in several colors from its tool slots.  Asked before anyone is
+    asked to approve the print; ``None`` when neither holds it back."""
+    import kiln.server as _srv
+    from kiln import several_filaments
+    from kiln.machine_repairs import queue_refusal
+
+    if refused := queue_refusal(printer_name):
+        return refused
+    local = _srv._local_copy_of(file_name)
+    if not printer_name:
+        # The queue may hand the job to any printer, so Kiln cannot tell whose spools it would use.
+        held: list[str] = []
+        try:
+            registry = _srv._get_registry()
+            for name in registry.list_names():
+                if several_filaments.queue_refusal(registry.get(name), file_name, local):
+                    held.append(name)
+        except Exception:  # noqa: BLE001 -- the start step judges the printer the job reaches
+            return None
+        return several_filaments.unnamed_queue_refusal(file_name, held) if held else None
+    try:
+        target = _srv._resolve_adapter(printer_name)
+    except Exception:  # noqa: BLE001 -- the start step judges a printer it can reach
+        return None
+    if target is None:
+        return None
+    return several_filaments.queue_refusal(target, file_name, local)
+
+
 @print_keeping.call
 def submit_job(
     file_name: str,
@@ -144,16 +175,12 @@ def submit_job(
     Use ``job_status`` to check progress and ``queue_summary`` for an overview.
     """
     import kiln.server as _srv
+    from kiln.ams_routing import MATERIAL_NOT_LOADED_CODE
     from kiln.queue import IdempotencyConflict
 
     if err := _srv._check_auth("queue"):
         return err
-    # A printer the person marked needs repair is out of the queue: asked
-    # before any approval is asked for, so nobody approves a print that
-    # cannot be queued.
-    from kiln.machine_repairs import queue_refusal
-
-    if refused := queue_refusal(printer_name):
+    if refused := add_refusal(file_name, printer_name):
         return _srv._error_dict(refused["reason"], code=refused["code"])
     if block := _srv._preview_gate_error("submit_job", file_name, preview_token, printer_name=printer_name):
         return block
@@ -249,11 +276,14 @@ def submit_job(
                 source="mcp",
             )
         )
+        # A yes already given to one loaded spool starts on that spool.
+        waits = "" if (signoff or {}).get("spool") else _srv.spool_wait_said(file_name, printer_name)
         return {
             "success": True,
             "job_id": job.id,
             "submission": "queued",
-            "message": f"Job {job.id} submitted to queue.",
+            "message": f"Job {job.id} submitted to queue." + (f" It waits for now. {waits}" if waits else ""),
+            **({"waiting": {"kind": "start_rule", "code": MATERIAL_NOT_LOADED_CODE, "sentence": waits}} if waits else {}),
         }
     except IdempotencyConflict as exc:
         return _srv._error_dict(
@@ -336,11 +366,12 @@ def next_up_after_clear(printer_name: str | None) -> dict | None:
         from kiln.plate_state import START_NOT_YET_CODE
         from kiln.scheduler import _job_label, _verb
 
-        for job in _srv._get_queue().queued_for(printer_name):
+        names = {printer_name, *_srv._get_registry().aliases_of(printer_name)}
+        for job in _srv._get_queue().queued_for(printer_name, aliases=names):
             wait = (job.metadata or {}).get("waiting")
             if (
                 isinstance(wait, dict) and wait.get("kind") == "plate"
-                and wait.get("code") == START_NOT_YET_CODE and printer_name in (wait.get("printers") or [])
+                and wait.get("code") == START_NOT_YET_CODE and names & set(wait.get("printers") or [])
             ):
                 name = _job_label(job)
                 return {

@@ -111,7 +111,8 @@ def test_only_a_stop_with_no_cause_wants_a_reason():
 
 
 def test_every_named_stop_has_its_own_words_and_every_cause_a_person_names_has_an_answer():
-    from kiln import ending_question, failure_vocabulary as fv
+    from kiln import ending_question
+    from kiln import failure_vocabulary as fv
 
     for cause in fv.MACHINE_FAULTS | fv.OUTSIDE_CAUSES:
         assert fv.STOP_WORDS[cause] != fv.STOP_WORDS[""], cause
@@ -318,4 +319,4 @@ def test_the_cancel_engine_and_the_wait_tool_carry_the_question():
 
     assert "ending_question.attach(out, outcome_printer_name(adapter), cancelling=True)" in inspect.getsource(
         server._cancel_print_on)
-    assert "ending_question.attach(result)" in inspect.getsource(server.await_print_completion)
+    assert "ending_question.attach(result, printer_name)" in inspect.getsource(server._wait_for_the_print)

@@ -132,9 +132,13 @@ class MaterialCheck:
     suggestions: tuple[str, ...]
     alternative_printers: tuple[str, ...]
     unknown: str | None = None
+    #: Where ``loaded_grams`` came from, said for a person, when it is not Kiln's own record.
+    weight_from: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        said = {"weight_from": self.weight_from} if self.weight_from else {}
         return {
+            **said,
             "sufficient": self.sufficient,
             "loaded_grams": self.loaded_grams,
             "required_grams": self.required_grams,
@@ -741,6 +745,7 @@ def check_material_sufficiency(
     required_grams: float,
     material_type: str | None = None,
     other_machines: list[dict[str, Any]] | None = None,
+    printer_reported: tuple[float, str] | None = None,
 ) -> MaterialCheck:
     """Check if a printer has enough material for a print.
 
@@ -757,10 +762,16 @@ def check_material_sufficiency(
     :param other_machines: The printers holding enough of the material, as
         :func:`holding` lists them, when they come from elsewhere (Kiln's
         servers, across machines).  ``None`` reads this install's own rows.
+    :param printer_reported: ``(grams, where it came from in words)`` the
+        printer itself reports for the spool feeding it; read when Kiln
+        holds no weight of its own.
     """
     slot = next((m for m in db.list_materials(printer_name) if m.get("tool_index", 0) == 0), None)
     loaded_type: str | None = (slot.get("material_type") if slot else None) or material_type
     loaded_grams = weight_on_record(db, slot) if slot is not None else None
+    weight_from: str | None = None
+    if loaded_grams is None and printer_reported is not None:
+        loaded_grams, weight_from = float(printer_reported[0]), printer_reported[1]
 
     if loaded_grams is None:
         return MaterialCheck(
@@ -842,7 +853,49 @@ def check_material_sufficiency(
         material_type=loaded_type,
         suggestions=tuple(suggestions),
         alternative_printers=tuple(alt_printers),
+        weight_from=weight_from,
     )
+
+
+def printer_reported_grams(adapter: Any, material_type: str | None = None) -> tuple[float, str] | None:
+    """``(grams, where it came from in words)`` the printer reports for the one spool it would print from, or ``None``.
+
+    The spool feeding now, else the one loaded slot (of *material_type*
+    when given) that carries an amount.  ``None`` when the printer reports
+    no amount, or more than one slot could be meant.  Never raises.
+    """
+    read = getattr(adapter, "get_ams_status", None)
+    if not callable(read):
+        return None
+    try:
+        reading = read()
+    except Exception:  # noqa: BLE001 -- a printer that cannot say leaves the check as it was
+        return None
+    if not isinstance(reading, dict):
+        return None
+    feeding = reading.get("feeding") if isinstance(reading.get("feeding"), dict) else None
+    trays = [
+        tray
+        for unit in reading.get("units") or []
+        if isinstance(unit, dict)
+        for tray in unit.get("trays") or []
+        if isinstance(tray, dict) and tray.get("tray_type")
+    ]
+    if feeding is not None:
+        trays = [t for t in trays if t.get("tray_id") == feeding.get("tray_id")]
+    elif material_type:
+        from kiln.ams_routing import same_plastic
+
+        trays = [t for t in trays if same_plastic(material_type, t.get("tray_type"))]
+    counted = [t for t in trays if t.get("remaining_known") and t.get("remaining_grams") is not None]
+    if len(counted) != 1:
+        return None
+    tray = counted[0]
+    if tray.get("remaining_source") == "entered_at_printer":
+        said = "the amount you entered at the printer's screen; the spool has no tag to read"
+    else:
+        said = "the amount the printer read from the spool's tag"
+    return float(tray["remaining_grams"]), said
 
 
 # ---------------------------------------------------------------------------

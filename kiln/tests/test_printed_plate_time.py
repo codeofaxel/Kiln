@@ -99,10 +99,12 @@ def test_a_plate_stating_no_time_leaves_the_record_without_one(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_the_ask_says_no_time_for_a_file_of_several_plates(tmp_path):
+def test_the_ask_says_the_time_of_the_plate_that_prints(tmp_path):
     from kiln.server import _figures_for_ask
 
-    assert "print_time_s" not in _figures_for_ask(_project(tmp_path, {1: "1h 0m 0s", 2: "3h 0m 0s"}))
+    several = _project(tmp_path, {1: "1h 0m 0s", 2: "3h 0m 0s"})
+    assert _figures_for_ask(several)["print_time_s"] == 3600
+    assert _figures_for_ask(several, 2)["print_time_s"] == 3 * 3600
     assert _figures_for_ask(_project(tmp_path, {1: "1h 0m 0s"}, name="one.gcode.3mf"))["print_time_s"] == 3600
 
 

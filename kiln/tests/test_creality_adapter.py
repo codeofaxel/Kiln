@@ -325,3 +325,38 @@ class TestReadMachineIdentity:
         with patch.object(adapter._backend, "read_machine_identity", return_value=reported) as read:
             assert adapter.read_machine_identity() is reported
         read.assert_called_once_with()
+
+
+class TestEverythingMoonrakerCanDoReachesACrealityPrinter:
+    """A Creality printer is driven through Moonraker, so every printer
+    ability the Moonraker connection has, copying a printer's own files among
+    them, must pass through."""
+
+    def test_every_ability_moonraker_adds_the_creality_connection_passes_through(self) -> None:
+        from kiln.printers.base import PrinterAdapter
+        from kiln.printers.moonraker import MoonrakerAdapter
+
+        def own(cls: type) -> set[str]:
+            return {name for name in vars(cls) if not name.startswith("__")}
+
+        abilities = {name for name in own(MoonrakerAdapter) if hasattr(PrinterAdapter, name)}
+        creality = set().union(*(own(cls) for cls in CrealityAdapter.__mro__ if cls not in (PrinterAdapter, object)))
+        assert abilities - creality == set()
+
+    def test_a_creality_printers_files_are_copied_through_moonraker(self) -> None:
+        import io
+
+        with patch("kiln.printers.creality.requests.get") as mock_get:
+            mock_get.return_value = _ok_response({"result": {"klippy_state": "ready"}})
+            adapter = CrealityAdapter("k1-max.local", timeout=5, retries=1)
+        backend = MagicMock()
+        backend.list_folder.return_value = ["entry"]
+        backend.read_small_file.return_value = b"7"
+        backend.fetch_file.return_value = 3
+        adapter._backend = backend
+        out = io.BytesIO()
+
+        assert adapter.list_folder({"path": "logs"}) == ["entry"]
+        assert adapter.read_small_file({"path": "logs/a"}, 64) == b"7"
+        assert adapter.fetch_file({"path": "logs/a"}, out, 1024) == 3
+        backend.fetch_file.assert_called_once_with({"path": "logs/a"}, out, 1024)

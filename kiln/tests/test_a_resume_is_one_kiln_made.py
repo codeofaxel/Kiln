@@ -192,7 +192,7 @@ def test_start_print_treats_the_claim_as_a_new_print(machine, monkeypatch, tmp_p
     name = _foreign(machine, tmp_path, file_name)
     seen: dict = {}
 
-    def _gate(tool, file_name, token, *, printer_name=None, is_resume=False):
+    def _gate(tool, file_name, token, *, printer_name=None, is_resume=False, plate_number=None):
         seen["is_resume"] = is_resume
         return {"success": False, "error": "stopped here"}
 
@@ -245,7 +245,7 @@ def test_start_print_continues_a_resume_kiln_made(machine, monkeypatch, tmp_path
     name = _kiln_made(machine, tmp_path)
     seen: dict = {}
 
-    def _gate(tool, file_name, token, *, printer_name=None, is_resume=False):
+    def _gate(tool, file_name, token, *, printer_name=None, is_resume=False, plate_number=None):
         seen["is_resume"] = is_resume
         return {"success": False, "error": "stopped here"}
 

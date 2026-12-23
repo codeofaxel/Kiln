@@ -147,6 +147,10 @@ WRITES: dict[str, list[tuple[str, object]]] = {
         (f"a person says clear ({source})", lambda m, s=source: plate_state.mark_clear(m, s))
         for source in (*plate_state.PERSON_SOURCES, "bench")
     ],
+    "say_clear": [
+        ("an assistant's flag", lambda m: plate_state.say_clear(m, note="flag")),
+        ("their answer passed on", lambda m: plate_state.say_clear(m, words="yes", note="bench")),
+    ],
     "mark_from_camera": [
         (f"a look: {seen} by {judge}", lambda m, s=seen, j=judge: plate_state.mark_from_camera(m, seen=s, judged_by=j))
         for seen in plate_state.SEEN_VERDICTS
@@ -157,6 +161,9 @@ WRITES: dict[str, list[tuple[str, object]]] = {
     "remember_camera": [("a camera is remembered", lambda m: plate_state.remember_camera(m, "printer"))],
     "keep_catalog_word": [("a catalog word is kept", lambda m: plate_state.keep_catalog_word("kilntest", "fitted"))],
     "hand_over_frame": [("a frame is handed over", _frame_handed_over)],
+    "_remember_frame": [("the bed is looked at before the person is asked", plate_state.look_before_asking)],
+    "mark_person_says_not_clear": [("a person says it is not clear", plate_state.mark_person_says_not_clear)],
+    "mark_clear_passed_on": [("their word that it is clear is passed on", plate_state.mark_clear_passed_on)],
 }
 
 _ALL_WRITES = [(f"{writer}: {label}", call) for writer, rows in WRITES.items() for label, call in rows]

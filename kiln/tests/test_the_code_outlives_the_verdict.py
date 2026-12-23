@@ -27,7 +27,7 @@ import kiln.server  # noqa: F401  (registers the tool plugins)
 from kiln import auto_record_hook as hook
 from kiln.registry import PrinterRegistry
 
-_Z_HOMING_FAILED = 50348044  # 0x0300400C, as measured on the A1
+_Z_HOMING_FAILED = 50348032  # 0x03004000: Z axis homing failed
 
 
 @pytest.fixture(autouse=True)

@@ -97,6 +97,10 @@ _STILL_MAX_SET_PIXELS = int(
     float(os.environ.get("KILN_STAGE_STILL_MAX_MEGAPIXELS", "40") or 0) * 1_000_000
 )
 
+#: The set budget where nothing is saved by giving up sooner.
+_PATIENT_BUDGET_S = 60.0
+_TOOLPATH_KIND = "kiln.toolpath.v1"
+
 #: Virtual-time budget handed to the browser (not wall-clock waiting).
 _VIRTUAL_TIME_MS = 9_000
 
@@ -211,6 +215,20 @@ def _stage_document() -> str | None:
         stage_cache.warm()
         return None
     return doc
+
+
+#: What a stage document carries when it draws a sliced file's part in the
+#: one color it is shown in, and every pose of it from one launch.
+_LINES_PART_MARKER = "kiln.sliced.part.v1"
+
+
+def stage_paints_lines_in_one_color() -> bool:
+    """Whether the stage on this computer draws printed lines in the color
+    the part is shown in, rather than a color for each kind of line."""
+    try:
+        return _LINES_PART_MARKER in (_stage_document() or "")
+    except Exception:  # noqa: BLE001 -- no stage paints nothing
+        return False
 
 
 def _openscad_rotation_to_orbit(rx: float, rz: float) -> tuple[float, float]:
@@ -428,11 +446,7 @@ def _shoot_batch(
     # (when one is set), never the roomier per-view ceiling: a browser
     # hung past the budget must decline while the painter can still fit
     # inside the client's request window.
-    shot_timeout = (
-        min(_VIEW_TIMEOUT_S, _STILL_SET_BUDGET_S)
-        if _STILL_SET_BUDGET_S else _VIEW_TIMEOUT_S
-    )
-    shot_timeout = _clamp_to_deadline(shot_timeout, deadline)
+    shot_timeout = _clamp_to_deadline(_VIEW_TIMEOUT_S, deadline)
     if not _shoot(browser, harness_path, grid_png,
                   cols * shot_w, rows * shot_h, profile_dir,
                   timeout_s=shot_timeout):
@@ -472,6 +486,14 @@ def _shoot_batch(
         return None
 
 
+def _noted(views: list[dict], thinned: str | None) -> list[dict]:
+    """*views*, each saying it was drawn from thinned lines when it was."""
+    if thinned:
+        for view in views:
+            view["drawn"] = thinned
+    return views
+
+
 def _clamp_to_deadline(timeout_s: float, deadline: float | None) -> float:
     """*timeout_s*, or whatever is left before the caller's *deadline*."""
     if deadline is None:
@@ -489,6 +511,7 @@ def try_render_stage_views(
     height: int,
     color: str | None = None,
     deadline: float | None = None,
+    patient: bool = False,
 ) -> list[dict] | None:
     """Render every requested view as a stage photograph, or ``None``.
 
@@ -506,7 +529,8 @@ def try_render_stage_views(
     hands every backend the one it was given).  The nearer of it and the
     set budget counts; every shot's poll ceiling is clamped to what is
     left, and no shot starts unless the remaining angles are expected to
-    fit.
+    fit.  *patient* is a caller with nobody's request window to keep (a
+    person at a terminal): the set gets :data:`_PATIENT_BUDGET_S`.
     """
     call_deadline = deadline
     try:
@@ -551,16 +575,23 @@ def try_render_stage_views(
         from kiln.local_stage import _payload_for_mesh
 
         try:
+            from kiln.toolpath_thin import STILL_MOVES
+
             payload = _payload_for_mesh(
                 file_path,
                 max_triangles=_STILL_MAX_TRIANGLES,
                 max_bytes=_STILL_MAX_BYTES,
+                toolpath_moves=STILL_MOVES,
             )
         except Exception as exc:  # noqa: BLE001 — any unreadable source → OpenSCAD
             logger.debug("stage stills: no payload for %s: %s", file_path, exc)
             return None
         if not payload or payload.get("downgraded"):
             return None
+        from kiln.shown_color import apply as _in_shown_colors
+
+        _in_shown_colors(payload)
+        thinned = payload.get("toolpath_thinned")
 
         # Supersample exactly like the OpenSCAD path: shoot oversized,
         # Lanczos-downscale to the requested size (the shared knob in
@@ -582,9 +613,14 @@ def try_render_stage_views(
         # BEFORE each shot: overrunning it declines the whole set (the
         # all-or-nothing contract above), and the painter takes every
         # angle.  A budget of 0 disables the check.
-        own_deadline = (
-            time.monotonic() + _STILL_SET_BUDGET_S if _STILL_SET_BUDGET_S else None
-        )
+        own_budget = _STILL_SET_BUDGET_S
+        if own_budget and payload.get("kind") == _TOOLPATH_KIND:
+            # No other backend draws a sliced file's lines, so there is
+            # nothing to save time for: the caller's own deadline is the cap.
+            own_budget = max(own_budget, _PATIENT_BUDGET_S)
+        elif own_budget and patient:
+            own_budget = max(own_budget, _PATIENT_BUDGET_S)
+        own_deadline = time.monotonic() + own_budget if own_budget else None
         deadlines = [d for d in (own_deadline, call_deadline) if d is not None]
         deadline = min(deadlines) if deadlines else None
         tmp = Path(tempfile.mkdtemp(prefix="kiln_stage_still_"))
@@ -596,7 +632,11 @@ def try_render_stage_views(
             # the cached document carrying the pose-grid driver — an older
             # document gets the per-angle loop it has always understood.
             batch_cost: float | None = None
-            if len(selected) > 1 and _STILL_POSES_MARKER in document:
+            # An older document's grid draws only the first pose of a sliced
+            # file's lines: those are shot one pose per launch.
+            if len(selected) > 1 and _STILL_POSES_MARKER in document and (
+                payload.get("kind") != _TOOLPATH_KIND or _LINES_PART_MARKER in document
+            ):
                 if deadline is not None and time.monotonic() > deadline:
                     logger.debug(
                         "stage stills: deadline already spent — declining to the painter"
@@ -612,7 +652,7 @@ def try_render_stage_views(
                     deadline=deadline,
                 )
                 if batched is not None:
-                    return batched
+                    return _noted(batched, thinned)
                 batch_cost = time.monotonic() - batch_started
                 logger.debug(
                     "stage stills: batch shot declined after %.1fs — per-angle loop",
@@ -648,7 +688,9 @@ def try_render_stage_views(
                 harness_path.write_text(harness, encoding="utf-8")
                 png_path = os.path.join(output_dir, f"{stem}_{label}.png")
                 shot_started = time.monotonic()
-                if not _shoot(browser, harness_path, png_path, shot_w, shot_h, profile_dir,
+                shot_profile = profile_dir / label
+                shot_profile.mkdir(exist_ok=True)
+                if not _shoot(browser, harness_path, png_path, shot_w, shot_h, shot_profile,
                               timeout_s=_clamp_to_deadline(_VIEW_TIMEOUT_S, deadline)):
                     return None
                 shot_cost = time.monotonic() - shot_started
@@ -660,7 +702,7 @@ def try_render_stage_views(
                 views.append({"angle": label, "description": description, "path": png_path})
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        return views
+        return _noted(views, thinned)
     except Exception as exc:  # noqa: BLE001 — this backend must never break a preview
         logger.debug("stage stills: unexpected failure: %s", exc)
         return None

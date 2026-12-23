@@ -1,4 +1,9 @@
-"""The sentence a Bambu printer's own screen shows for a fault code."""
+"""The sentence a Bambu printer's own screen shows for a fault code.
+
+The list kept on disk is used however old it is.  Bambu's list is asked for
+only when the printer reports a code the list has no sentence for, at most
+once a day per printer line, counted on disk; a failed ask counts too.
+"""
 
 from __future__ import annotations
 
@@ -17,8 +22,7 @@ BAMBU_HMS_TEXT_SOURCE = "bambu_hms_service"
 
 _QUERY_URL = "https://e.bambulab.com/query.php?lang=en&d={device_type}"
 
-_CACHE_TTL_SECONDS = 24 * 3600
-_RETRY_AFTER_FAILURE_SECONDS = 60.0
+_ASK_EVERY_SECONDS = 24 * 3600
 _FETCH_TIMEOUT = 8.0
 
 _SECTIONS: tuple[str, ...] = ("device_error", "device_hms")
@@ -26,7 +30,12 @@ _SECTIONS: tuple[str, ...] = ("device_error", "device_hms")
 _lock = threading.Lock()
 _tables: dict[str, dict[str, Any]] = {}
 _in_flight: set[str] = set()
-_last_failure: dict[str, float] = {}
+_finished: dict[str, threading.Event] = {}
+_asked_at: dict[str, float] = {}
+
+
+def _now() -> float:
+    return time.time()
 
 
 def text_lookup_enabled() -> bool:
@@ -52,15 +61,19 @@ def _cache_dir() -> Path:
     return Path.home() / ".kiln" / "bambu_hms"
 
 
-def _cache_path(device_type: str) -> Path:
-    return _cache_dir() / f"hms_en_{device_type}.json"
+def _cache_path(device_type: str, folder: Path | None = None) -> Path:
+    return (folder or _cache_dir()) / f"hms_en_{device_type}.json"
 
 
-def _load_cache(device_type: str) -> dict[str, Any] | None:
+def _asked_path(device_type: str, folder: Path) -> Path:
+    return folder / f"hms_en_{device_type}.asked.json"
+
+
+def _load_cache(device_type: str, folder: Path | None = None) -> dict[str, Any] | None:
     try:
-        with _cache_path(device_type).open(encoding="utf-8") as f:
+        with _cache_path(device_type, folder).open(encoding="utf-8") as f:
             data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+    except (FileNotFoundError, ValueError, OSError, RuntimeError):
         return None
     if not isinstance(data, dict):
         return None
@@ -70,24 +83,34 @@ def _load_cache(device_type: str) -> dict[str, Any] | None:
     return data
 
 
-def _write_cache(device_type: str, table: dict[str, Any]) -> None:
+def _write_cache(path: Path, data: dict[str, Any]) -> None:
     try:
-        path = _cache_path(device_type)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.tmp")
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         with tmp.open("w", encoding="utf-8") as f:
-            json.dump(table, f)
+            json.dump(data, f)
         os.replace(tmp, path)
     except OSError as exc:
         _logger.debug("Bambu HMS text cache write failed: %s", exc)
 
 
-def _is_stale(table: dict[str, Any]) -> bool:
+def _read_asked_at(device_type: str, folder: Path) -> float | None:
     try:
-        fetched_at = float(table.get("fetched_at", 0))
-    except (TypeError, ValueError):
-        return True
-    return (time.time() - fetched_at) > _CACHE_TTL_SECONDS
+        with _asked_path(device_type, folder).open(encoding="utf-8") as f:
+            data = json.load(f)
+    except (FileNotFoundError, ValueError, OSError):
+        return None
+    value = data.get("asked_at") if isinstance(data, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _asked_today(asked_at: float | None) -> bool:
+    """Whether *asked_at* is within the last day; a time ahead of the clock is not."""
+    if asked_at is None:
+        return False
+    return 0 <= _now() - asked_at < _ASK_EVERY_SECONDS
 
 
 def _compact(payload: Any, device_type: str) -> dict[str, Any] | None:
@@ -144,46 +167,77 @@ def _fetch_table(device_type: str) -> dict[str, Any] | None:
     return _compact(payload, device_type)
 
 
-def _refresh_runner(device_type: str) -> None:
+def _refresh_runner(device_type: str, folder: Path) -> None:
+    """Ask once, unless this computer already asked today; note the ask first."""
     try:
-        table = _fetch_table(device_type)
+        on_disk = _read_asked_at(device_type, folder)
+        if on_disk is not None and _asked_today(on_disk):
+            # Another Kiln here asked today: use the list it kept
+            table = _load_cache(device_type, folder)
+            with _lock:
+                _asked_at[device_type] = on_disk
+                if table is not None:
+                    _tables[device_type] = table
+            return
+        now = _now()
         with _lock:
-            if table is not None:
-                _tables[device_type] = table
-                _last_failure.pop(device_type, None)
-            else:
-                _last_failure[device_type] = time.monotonic()
+            _asked_at[device_type] = now
+        _write_cache(_asked_path(device_type, folder), {"asked_at": now})
+        table = _fetch_table(device_type)
         if table is not None:
-            _write_cache(device_type, table)
+            with _lock:
+                _tables[device_type] = table
+            _write_cache(_cache_path(device_type, folder), table)
+    except Exception as exc:  # noqa: BLE001 -- a background ask never raises
+        _logger.debug("Bambu HMS text ask failed (non-fatal): %s", exc)
     finally:
         with _lock:
             _in_flight.discard(device_type)
+            done = _finished.pop(device_type, None)
+        if done is not None:
+            done.set()
 
 
-def kick_background_refresh(device_type: str) -> bool:
-    """Start one background fetch for *device_type* unless one is running."""
+def _ask_once_today(device_type: str) -> bool:
+    """Start one background ask for *device_type* unless today's is used."""
     if not device_type or not text_lookup_enabled():
         return False
     with _lock:
-        if device_type in _in_flight:
-            return False
-        table = _tables.get(device_type)
-        if table is not None and not _is_stale(table):
-            return False
-        failed_at = _last_failure.get(device_type)
-        if (
-            failed_at is not None
-            and (time.monotonic() - failed_at) < _RETRY_AFTER_FAILURE_SECONDS
-        ):
+        if device_type in _in_flight or _asked_today(_asked_at.get(device_type)):
             return False
         _in_flight.add(device_type)
-    threading.Thread(
-        target=_refresh_runner,
-        args=(device_type,),
-        name=f"kiln-bambu-hms-text-{device_type}",
-        daemon=True,
-    ).start()
+        _finished[device_type] = threading.Event()
+    try:
+        threading.Thread(
+            target=_refresh_runner,
+            args=(device_type, _cache_dir()),
+            name=f"kiln-bambu-hms-text-{device_type}",
+            daemon=True,
+        ).start()
+    except Exception as exc:  # noqa: BLE001 -- no thread means no ask, never a raise
+        with _lock:
+            _in_flight.discard(device_type)
+            done = _finished.pop(device_type, None)
+        if done is not None:
+            done.set()
+        _logger.debug("Bambu HMS text ask not started: %s", exc)
+        return False
     return True
+
+
+def ask_in_flight(device_type: str) -> bool:
+    """Whether an ask for *device_type*'s list is running now."""
+    with _lock:
+        return device_type in _in_flight
+
+
+def wait_for_ask(device_type: str, timeout: float | None = None) -> bool:
+    """Wait for a running ask, at most the ask's own limit; whether it ended."""
+    with _lock:
+        done = _finished.get(device_type)
+    if done is None:
+        return True
+    return done.wait(_FETCH_TIMEOUT if timeout is None else timeout)
 
 
 def _table_for(device_type: str) -> dict[str, Any] | None:
@@ -200,7 +254,11 @@ def _table_for(device_type: str) -> dict[str, Any] | None:
 def lookup_screen_text(
     code: str | None, *, device_type: str, kind: str
 ) -> tuple[str, str] | None:
-    """``(sentence, source)`` the vendor publishes for *code*, or ``None``."""
+    """``(sentence, source)`` the vendor publishes for *code*, or ``None``.
+
+    A code with no sentence on record asks in the background, at most once a
+    day; the answer shows on a later read.
+    """
     if not code or not device_type:
         return None
     section = {"print_error": "device_error", "hms": "device_hms"}.get(kind)
@@ -211,19 +269,20 @@ def lookup_screen_text(
     if len(hex_only) != want:
         return None
     table = _table_for(device_type)
-    if table is None or _is_stale(table):
-        kick_background_refresh(device_type)
-    if table is None:
-        return None
-    sentence = table.get(section, {}).get(hex_only)
+    sentence = table.get(section, {}).get(hex_only) if table is not None else None
     if not isinstance(sentence, str) or not sentence:
+        _ask_once_today(device_type)
         return None
     return sentence, BAMBU_HMS_TEXT_SOURCE
 
 
 def _reset_for_tests() -> None:
-    """Forget every table and in-flight marker."""
+    """Forget every table, in-flight marker and remembered ask."""
     with _lock:
         _tables.clear()
         _in_flight.clear()
-        _last_failure.clear()
+        _asked_at.clear()
+        waiting = list(_finished.values())
+        _finished.clear()
+    for done in waiting:
+        done.set()

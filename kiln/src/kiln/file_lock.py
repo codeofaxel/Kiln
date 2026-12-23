@@ -114,6 +114,65 @@ def exclusive_file_lock(fh: int | IO, *, timeout: float | None = None) -> Iterat
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
+#: What :func:`try_exclusive_file_lock` found.
+HELD = "held"
+BUSY = "busy"
+UNSUPPORTED = "unsupported"
+
+
+@contextlib.contextmanager
+def try_exclusive_file_lock(fh: int | IO) -> Iterator[str]:
+    """Take an exclusive advisory lock on the open file *fh* without waiting.
+
+    The block receives :data:`HELD` when this process holds the lock,
+    :data:`BUSY` when another holds it, and :data:`UNSUPPORTED` when no lock
+    can be taken here at all (a filesystem or platform without one).  For
+    work two Kiln processes must never do at the same moment and a second
+    one should not wait for: the second is told the first is at it.
+    """
+    fd = _descriptor(fh)
+    try:
+        import fcntl
+    except ImportError:
+        fcntl = None
+
+    if fcntl is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield BUSY
+            return
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EACCES):
+                yield BUSY
+                return
+            logger.debug("try_exclusive_file_lock: flock not taken on fd %s", fd, exc_info=True)
+            yield UNSUPPORTED
+            return
+        try:
+            yield HELD
+        finally:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        return
+
+    try:
+        import msvcrt
+    except ImportError:
+        yield UNSUPPORTED
+        return
+
+    if not _lock_windows(fd, msvcrt, 0.0):
+        yield BUSY
+        return
+    try:
+        yield HELD
+    finally:
+        with contextlib.suppress(OSError):
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+
 def _lock_windows(fd: int, msvcrt, timeout: float | None) -> bool:
     """Take the first byte of *fd* exclusively; ``False`` once *timeout* passes.
 

@@ -9,6 +9,16 @@ Kiln Pro); a mark is set flush into the face that sits on the bed, in
 its own color (``mode="inlay"``, on every plan, counted as a decoration);
 and words are carved in a font of the person's own, which their Kiln account
 keeps (Kiln Pro).
+A photo set flush is drawn there in plain colors (:func:`photo_to_set_flush`),
+and so is a photo asked for in colors cut in or raised (:func:`photo_in_colors`).
+A mark raised or cut in that has colors of its own gets its print file there
+(:func:`finish_in_colors`).
+A drawing (an SVG file) is read there too, on every plan: the call is
+sent whole (:func:`drawing_on_servers`), and a miss carves the drawing as
+this computer reads it.  So are words that would come out too small to
+read on their face (:func:`words_sized_here`), and words for a nozzle other
+than the 0.4 mm one this install's own letter size is set for
+(:func:`readable_height`), on every plan.
 When a call names no style, the servers pick one for the part
 (:func:`style_for`), on every plan, and say which colors the mark prints in
 for how the part will really be printed, from what the person's own printers
@@ -52,19 +62,28 @@ __all__ = [
     "WIRE_TOOL",
     "before_carve",
     "distinct_colors",
+    "drawing",
+    "drawing_at_size",
+    "drawing_on_servers",
     "finish_carve",
+    "finish_in_colors",
     "finish_inlay",
     "inlay_missed",
     "on_servers",
     "own_font_loan",
     "own_font_missed",
+    "photo_in_colors",
+    "photo_to_set_flush",
+    "placed",
     "plan_includes_recess",
     "printers_colors",
     "qr_missed",
     "qr_on_part",
+    "readable_height",
     "sketch_face",
     "style_for",
     "this_printers_two_color",
+    "words_sized_here",
 ]
 
 
@@ -88,6 +107,76 @@ def finish_carve(carved_path: str, recess: dict[str, Any]) -> dict[str, Any]:
     return finish(carved_path, recess)
 
 
+def photo_to_set_flush(**facts: Any) -> dict[str, Any] | None:
+    """The picture a photo is set flush as: ``content`` (a picture file in
+    plain colors) and ``done`` (what to say), or ``error`` in words;
+    ``None`` on an install where that part is not here."""
+    try:
+        from kiln_pro.decoration.one_door import photo_to_set_flush as draw
+    except ImportError:
+        return None
+    return draw(**_taken_by(draw, facts))
+
+
+def photo_in_colors(**facts: Any) -> dict[str, Any] | None:
+    """What a photo whose call names a color is cut in or raised as:
+    ``content`` (a picture file in plain colors) and ``done`` when the
+    words ask for colors, ``warnings`` when they do and it stays as it is,
+    and nothing when they do not; ``None`` on an install where that part is
+    not here (the caller then asks the servers, :func:`on_servers`)."""
+    try:
+        from kiln_pro.decoration.one_door import photo_in_colors as draw
+    except ImportError:
+        return None
+    return draw(**_taken_by(draw, facts))
+
+
+def placed(**facts: Any) -> dict[str, Any] | None:
+    """Where a mark nobody placed goes on its face and which way up, from
+    Kiln's servers: offsets and a size to carve at, a turn, what to say, or
+    ``error`` in words when it fits nowhere.  ``None`` when nothing changes,
+    and on an install where that part is not here."""
+    try:
+        from kiln_pro.decoration.one_door import placed as place
+    except ImportError:
+        return None
+    return place(**_taken_by(place, facts))
+
+
+def drawing(svg_path: str, work_dir: str, **sizes: Any) -> dict[str, Any]:
+    """The record of a drawing to carve: as Kiln's servers read it where
+    that part is here, else as this computer reads it."""
+    from kiln.image_to_surface import prepare_svg_for_emboss
+
+    info = prepare_svg_for_emboss(svg_path, work_dir, **sizes)
+    try:
+        from kiln_pro.decoration.one_door import drawing_read as read
+    except ImportError:
+        return info
+    return read(info, svg_path, **_taken_by(read, sizes))
+
+
+def drawing_at_size(content_info: dict[str, Any], width_mm: float, height_mm: float) -> dict[str, Any]:
+    """*content_info* for the box the drawing is carved into; unchanged
+    where the servers' reading is not here."""
+    try:
+        from kiln_pro.decoration.one_door import drawing_read_at_size as read
+    except ImportError:
+        return content_info
+    return read(content_info, width_mm, height_mm)
+
+
+def drawing_on_servers(arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, Any]:
+    """A call that carves a drawing, run on Kiln's servers: ``(answer,
+    None)``, or ``(None, miss)`` saying why not.  ``(None, None)`` where the
+    servers' reading is in this process, and the call runs here."""
+    try:
+        from kiln_pro.decoration.one_door import drawing_read  # noqa: F401
+    except ImportError:
+        return on_servers(arguments)
+    return None, None
+
+
 def qr_on_part(**asked: Any) -> dict[str, Any] | None:
     """The QR code for a part, or ``None`` on an install where the QR maker
     is not here (the caller then asks the servers, :func:`on_servers`)."""
@@ -104,6 +193,19 @@ def finish_inlay(**asked: Any) -> dict[str, Any] | None:
     (the caller asked the servers before carving, :func:`on_servers`)."""
     try:
         from kiln_pro.decoration.one_door import finish_inlay as finish
+    except ImportError:
+        return None
+    return finish(**_taken_by(finish, asked))
+
+
+def finish_in_colors(**asked: Any) -> dict[str, Any] | None:
+    """What a mark raised or cut in adds to its reply when it has colors of
+    its own: each key of the answer goes on the reply as it is (a print
+    file with a piece per color, and how to print it), and a key answered
+    with nothing comes off the reply.  ``None`` when there is nothing to
+    add, and on an install where that part is not here."""
+    try:
+        from kiln_pro.decoration.one_door import finish_in_colors as finish
     except ImportError:
         return None
     return finish(**_taken_by(finish, asked))
@@ -271,6 +373,30 @@ def own_font_loan(font_id: str, words: str) -> tuple[dict[str, Any] | None, Any]
     except ImportError:
         return None
     return loan_for_carve(font_id, words)
+
+
+def words_sized_here() -> bool:
+    """Whether words too small to read are sized to their face on this
+    install (Kiln's servers).  Elsewhere such a call is sent there whole
+    (:func:`on_servers`)."""
+    try:
+        from kiln_pro.decoration.one_door import placed as _here  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def readable_height(nozzle_mm: float) -> dict[str, Any] | None:
+    """The smallest letter that prints cleanly on a *nozzle_mm* nozzle, as
+    Kiln's servers hold it: ``min_height_mm`` and ``said`` (the sentence
+    naming the nozzle).  ``None`` on an install where that part is not here;
+    such an install knows the figure for a 0.4 mm nozzle only, and sends a
+    call for any other nozzle to the servers whole (:func:`on_servers`)."""
+    try:
+        from kiln_pro.decoration.readable_size import readable_floor
+    except ImportError:
+        return None
+    return readable_floor(None, nozzle_mm=nozzle_mm)
 
 
 def plan_includes_recess() -> bool:

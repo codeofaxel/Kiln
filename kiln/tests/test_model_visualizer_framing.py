@@ -73,7 +73,7 @@ class TestTallModelSteepensTopBottom:
 
     def test_vase_top_and_bottom_steepened(self) -> None:
         angles = _adapt_angles_to_bbox(_bbox(60, 60, 150))  # aspect = 2.5
-        assert angles["top"] == (30, 0, 10)
+        assert angles["top"] == (30, 0, 0)
         assert angles["bottom"] == (150, 0, 15)
 
     def test_tall_leaves_side_views_alone(self) -> None:

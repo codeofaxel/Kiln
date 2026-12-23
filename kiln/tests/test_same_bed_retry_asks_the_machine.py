@@ -347,7 +347,9 @@ def test_a_refusal_is_logged_with_the_evidence(retry_file, caplog):
     assert audit and "refused" in audit[-1] and "axes=x " in audit[-1] + " "
 
 
-def test_the_contract_does_not_rescue_a_material_the_hotend_cannot_reach(retry_file):
+def test_the_contract_does_not_rescue_a_material_the_hotend_cannot_reach(retry_file, material_records):
+    material_records("polycarbonate", print_temp_range_c=[333, 444])  # made up, above the hotend
+
     class _Ender(_RetryAdapter):
         printer_id = "kilntest_ptfe"  # a 260 C lined hotend (the session's synthetic rows)
 

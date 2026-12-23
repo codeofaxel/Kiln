@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import posixpath
+import re
 import select
 import socket
 import ssl
@@ -20,40 +21,69 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 
 import paho.mqtt.client as mqtt
 
 from kiln import plain_words as _plain_words
 from kiln.bambu_trays import EXTERNAL_SPOOL_TRAY as _EXTERNAL_SPOOL_TRAY
+from kiln.bambu_trays import KIND_AMS_3P as _KIND_AMS_3P
+from kiln.bambu_trays import KIND_UNKNOWN as _KIND_UNKNOWN
 from kiln.bambu_trays import NO_TRAY as _NO_TRAY
+from kiln.bambu_trays import PROVEN_AMS_3P_SLOTS as _PROVEN_AMS_3P_SLOTS
 from kiln.bambu_trays import TrayRef as _TrayRef
 from kiln.bambu_trays import describe_tray_id as _describe_tray_id
 from kiln.bambu_trays import feeding_record as _feeding_record
+from kiln.bambu_trays import mapping_pairs as _mapping_pairs
 from kiln.bambu_trays import read_extruder_slot as _read_extruder_slot
 from kiln.bambu_trays import read_tray_id as _read_tray_id
-from kiln.bambu_trays import tray_id as _bambu_tray_id
+from kiln.bambu_trays import reading_slots as _reading_slots
+from kiln.bambu_trays import slot_name as _slot_name
+from kiln.bambu_trays import slot_tray_id as _slot_tray_id
 from kiln.bambu_trays import tray_name as _bambu_tray_name
+from kiln.bambu_trays import unit_kind as _unit_kind
+from kiln.bambu_trays import unit_label as _unit_label
 from kiln.bambu_trays import unit_name as _bambu_unit_name
 from kiln.cli_command import kiln_command
 from kiln.plain_words import listed as _listed
-from kiln.printer_backends import need_where
+from kiln.print_start_verdict import CODE_START_NOT_CONFIRMED
+from kiln.printer_backends import as_typed, need_where
 from kiln.printer_intelligence import chamber_sensor_for_model
+from kiln.printers import bambu_own_video
 from kiln.printers.bambu_hms_text import (
+    ask_in_flight,
     device_type_from_serial,
-    kick_background_refresh,
     lookup_screen_text,
+    wait_for_ask,
 )
+from kiln.printers.bambu_pauses import (
+    health_unread,
+    names_a_cancel,
+    notice_said,
+    only_a_cancel,
+    pause_named_by,
+    stopped_by_a_fault,
+)
+from kiln.printers.bambu_tool_slots import tool_fault, tool_fault_reading
 from kiln.printers.base import (
+    BUSY_STATES,
+    CANCELED_AND_UNREAD_NOTE,
+    CODE_DID_NOT_ANSWER,
     DEFAULT_PURGE_LENGTH_MM,
     FILAMENT_FEED_RATE_MM_MIN,
+    FILAMENT_LOADING,
+    FILAMENT_UNLOADING,
     NOT_A_PICTURE,
     STALE_STATE_WARN_AGE,
     CameraHandshake,
     CameraStreamError,
+    CodedPrintResult,
+    FetchCapReached,
+    FilamentActivity,
     FilamentHandlingUnsupported,
     FilamentOpPlan,
     FilamentOpResult,
+    FolderEntry,
     HomeResult,
     HomingUnsupported,
     JobProgress,
@@ -75,13 +105,19 @@ from kiln.printers.base import (
     _record_progress_at_end,
     capture_rtsp_frame,
     describe_fault_remedy,
+    describe_pause,
     describe_unacknowledged_fault,
     diagnose_read_failure,
     diagnosed_state,
     format_error_code,
+    is_plate_path,
     is_resume_mode_3mf,
+    never_sent,
+    nothing_sent_yet,
     outcome_printer_name,
     outcome_printer_names,
+    over_cap,
+    where_parts,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.progress_motion import forget_job_start, job_elapsed_seconds
@@ -231,8 +267,7 @@ _KNOWN_PRINT_ERRORS: dict[int, str] = {
         "This happens when the printer is restarted — the access code becomes stale. "
         f"FIX: Find the access code {_ACCESS_CODE_WHERE}, turn LAN Only Mode "
         "OFF then ON, then toggle Developer Mode OFF and ON. "
-        "Copy the NEW access code and update your Kiln config "
-        "(kiln config set access_code <new_code>). "
+        "Copy the NEW access code and save it in Kiln. "
         "The old access code will NOT work even if it looks the same — "
         "you must regenerate it."
     ),
@@ -240,8 +275,6 @@ _KNOWN_PRINT_ERRORS: dict[int, str] = {
 
 _NOZZLE_CLUMP_ERROR_PREFIXES: tuple[str, ...] = (
     "03008014",   # Nozzle clumping detection by probing (A1 series)
-    "03001A00",   # Nozzle wrapped in filament / plate placement
-    "03001800",   # Nozzle clumping calibration failure
 )
 
 _NOZZLE_CLUMP_SCHEDULE = (
@@ -250,11 +283,13 @@ _NOZZLE_CLUMP_SCHEDULE = (
 )
 
 _NOZZLE_CLUMP_MESSAGE = (
-    "Nozzle clumping / blob detection paused the print (HMS 0300-xxxx). "
+    "Nozzle clumping detection paused the print (screen code 0300-8014). "
     "On the A1 / A1 mini the printer taps the nozzle just off the bed to feel "
-    "for a melted blob (" + _NOZZLE_CLUMP_SCHEDULE + ").  This is often a false "
-    "positive on thin or flat first-layer geometry (grips, cases, bezels) or an "
-    "unseated build plate.  FIX: clear any gunk on the nozzle tip and resume, or "
+    "for a melted blob (" + _NOZZLE_CLUMP_SCHEDULE + ").  It can mean plastic "
+    "built up around the nozzle or a build plate that is not seated, and the "
+    "check is not always right: it also goes off when the nozzle only touched "
+    "the plate or something on it.  FIX: clear any plastic off the nozzle tip, seat the "
+    "build plate, and start the print again, or "
     "retry with nozzle_clog_detect=False to skip the probe.  "
     "CLI: " + kiln_command("print <file> --no-nozzle-check") + ".  "
     "MCP: start_print(file, nozzle_clog_detect=False)."
@@ -351,25 +386,14 @@ def _is_nozzle_clump_error(error_code: int) -> bool:
     return any(hex_code.startswith(prefix) for prefix in _NOZZLE_CLUMP_ERROR_PREFIXES)
 
 
-_FLOW_ANOMALY_ERROR_PREFIXES: tuple[str, ...] = (
-    "03008003",   # Filament feeding abnormal (P1/X1) — extruder can't pull
-    "03008005",   # Filament broken at extruder
-    "03001900",
-    "05000B00",
-    "05000900",   # Extrusion failure (P1 series) — broad bucket
-    "03000900",   # Extruder motor overload / clog / filament stuck (P2S servo);
-                  # a closed-loop servo faults here where a stepper skips
-)
+# Screen codes that mean the extruder is not moving filament as it should.
+_FLOW_ANOMALY_ERROR_PREFIXES: tuple[str, ...] = ()
 
 # Severity mapping for flow-anomaly codes
-_FLOW_ANOMALY_SEVERITY: dict[str, str] = {
-    "03008003": "medium",
-    "03008005": "high",
-    "03001900": "medium",
-    "05000B00": "high",
-    "05000900": "low",
-    "03000900": "high",
-}
+_FLOW_ANOMALY_SEVERITY: dict[str, str] = {}
+
+# Of the flow-anomaly codes, the ones that mean the filament is jammed
+_FLOW_ANOMALY_JAM_PREFIXES: frozenset[str] = frozenset()
 
 
 def _classify_flow_anomaly(error_code: int) -> tuple[str, str] | None:
@@ -380,7 +404,7 @@ def _classify_flow_anomaly(error_code: int) -> tuple[str, str] | None:
     for prefix in _FLOW_ANOMALY_ERROR_PREFIXES:
         if hex_code.startswith(prefix):
             event_type = (
-                "filament_jam" if prefix in ("03008005", "05000B00", "03000900")
+                "filament_jam" if prefix in _FLOW_ANOMALY_JAM_PREFIXES
                 else "under_extrusion"
             )
             severity = _FLOW_ANOMALY_SEVERITY.get(prefix, "medium")
@@ -514,13 +538,14 @@ _BAMBU_HMS_FILAMENT_FAULTS: dict[str, tuple[str, str]] = {
     ),
 }
 
+#: What the health codes that share these first eight digits are about.
 _BAMBU_HMS_FAMILIES: dict[str, str] = {
-    "0700_7000": "a fault on the AMS filament load / unload path",
-    "0700_2000": "an AMS slot / filament fault",
-    "1200_2000": "an AMS lite slot / filament fault",
-    "1200_8000": "an AMS lite filament feed fault",
-    "0300_0900": "an extruder motor fault",
-    "0300_1A00": "a nozzle clumping / clog detection fault",
+    "0700_7000": "loading and unloading AMS filament",
+    "0700_2000": "an AMS slot and its filament",
+    "1200_2000": "an AMS lite slot and its filament",
+    "1200_8000": "the AMS lite feeding filament",
+    "0300_0900": "the extruder pushing filament",
+    "0300_1A00": "the nozzle and the sensors around it",
 }
 
 # print_error readings
@@ -547,24 +572,20 @@ _BAMBU_PRINT_ERROR_FAULTS: dict[str, str] = {
     "12008003": "The AMS could not pull the filament back out of the extruder",
     "12008014": "The AMS could not find where the filament is in the path",
     "12008016": "The extruder is not extruding normally",
-    "03008003": "Filament feeding is abnormal -- the extruder cannot pull filament",
-    "03008005": "The filament broke at the extruder",
-    "05000B00": "The AMS reports the filament stuck or jammed",
-    "03000900": "The extruder motor is overloaded -- a clog or stuck filament",
-    "05000900": "The printer reports an extrusion failure",
+    "03008003": (
+        "The printer's camera saw what looks like a failed print (loose "
+        "strands where the part should be) and paused the job; look at the "
+        "part before you resume"
+    ),
+    "03008005": "The cover on the front of the toolhead came off and the printer paused",
+    "0300404B": "The printer stopped the job because the front door or top cover was open",
+    "0300400C": "The print was canceled",
     # The nozzle-clumping family of fault codes
     "03008014": (
-        "The A1's nozzle-clumping probe tapped the nozzle and thinks it found "
-        "a blob; often a false positive on thin or flat first-layer shapes"
-    ),
-    "03001A00": "The nozzle looks wrapped or clogged with filament",
-    "03001800": (
-        "The nozzle-clumping probe could not calibrate its baseline, usually "
-        "residue on the tip or an obstructed probing spot"
-    ),
-    "03001900": (
-        "The filament may be tangled at the extruder feed -- Kiln could not "
-        "confirm this reading against a primary source, so treat it as a hint"
+        "The printer's nozzle check thinks plastic has built up around the "
+        "nozzle, or that the build plate is not seated, and paused; the check "
+        "is not always right, and it also goes off when the nozzle only "
+        "touched the plate or something on it"
     ),
     "0500C010": (
         "The printer's microSD card failed a read or write, so the file "
@@ -575,25 +596,28 @@ _BAMBU_PRINT_ERROR_FAULTS: dict[str, str] = {
 
 # Prefixes that name a module in BOTH namespaces
 _HMS_NAMESPACE_COLLISIONS: dict[str, str] = {
-    "03001A00": "HMS 0300-1A00 is nozzle-covered / nozzle-clogged detection",
-    "03001800": "HMS 0300-1800 is the extruder eddy current sensor",
-    "03000900": "HMS 0300-0900 is the extrusion motor",
-    "03001900": (
-        "HMS 0300-1900 is the A1 mini's Y-axis eddy current sensor -- "
-        "unrelated to filament, and the reading above disagrees with it"
-    ),
     "03004000": (
         "HMS 0300-4000 is serial-port / G-code data transmission between "
         "the toolhead and the mainboard -- unrelated to homing"
     ),
 }
 
-_BAMBU_PRINT_ERROR_FAMILIES: dict[str, str] = {
-    "1200": "an AMS lite filament load / unload fault",
-    "0700": "an AMS filament path fault",
-    "0300": "a toolhead / extruder fault",
-    "0500": "a main-board (0500-family) fault",
+#: What the codes that share these first four digits are about, as a group.
+#: A group never says what one code in it means.
+_BAMBU_PRINT_ERROR_GROUPS: dict[str, str] = {
+    "0300": "moving, heating, doors and covers, and pauses",
+    "0500": "files, storage, the network, cameras, build plates and what is attached to the printer",
+    "0700": "the AMS, the filament it feeds, and changing filament or hotends",
+    "1200": "the AMS lite and the filament it feeds",
 }
+
+
+def _group_line(subject: str) -> str:
+    """What is said for a code Kiln knows only by its group."""
+    return (
+        f"Kiln has no reading for this code. Codes that start the same way cover {subject}, so the "
+        "number alone doesn't say what happened; the printer's screen shows Bambu's own sentence for it."
+    )
 
 
 @dataclass(frozen=True)
@@ -613,13 +637,35 @@ class BambuFaultReading:
         return self.decoded is not None
 
 
-def read_bambu_fault(code: str, *, kind: str = "hms", wait: bool = True) -> BambuFaultReading:
-    """Read a Bambu fault code, once, for every door that shows it."""
+def _known_only_by_group(code: str, kind: str) -> bool:
+    """Is Kiln's own line for *code* no more than what kind of code it is?"""
+    if kind == "print_error":
+        digits = "".join(c for c in str(code).upper() if c in _HEX_DIGITS)
+        line = _BAMBU_PRINT_ERROR_FAULTS.get(digits[:8])
+        return line is None or _PRIVATE_READING_POINTER in line
+    return normalize_bambu_hms(code)[0] not in _BAMBU_HMS_FILAMENT_FAULTS
+
+
+def read_bambu_fault(
+    code: str, *, kind: str = "hms", wait: bool = True, device_type: str = ""
+) -> BambuFaultReading:
+    """Read a Bambu fault code, once, for every door that shows it.
+
+    First Kiln's reading of the exact code, then the sentence the printer's
+    own screen shows for it on *device_type*, and only then the code's group,
+    said as a group.  A code that names a pause is read as that pause.
+    """
     from kiln import _pro_fault_bridge
 
+    own = lookup_screen_text(code, device_type=device_type, kind=kind) if device_type else None
+    pause = pause_named_by(code)
+    if pause is not None:
+        return BambuFaultReading(reading=own[0] if own else pause.happened, remedy=pause.fix)
     decoded = _pro_fault_bridge.decode_fault(code, kind=kind, wait=wait)
     alert = _pro_fault_bridge.safety_alert(code, kind=kind, wait=wait)
     public_reading, url = describe_bambu_filament_fault_public(code, kind=kind)
+    if own is not None and _known_only_by_group(code, kind):
+        public_reading = own[0]
     if decoded is None:
         return BambuFaultReading(
             reading=public_reading, url=url, safety_alert=alert,
@@ -629,6 +675,44 @@ def read_bambu_fault(code: str, *, kind: str = "hms", wait: bool = True) -> Bamb
     fix = decoded.get("fix")
     remedy = fix.strip() if isinstance(fix, str) and fix.strip() else None
     return BambuFaultReading(reading=reading, remedy=remedy, url=url, decoded=decoded, safety_alert=alert)
+
+
+#: What a person is told of a start the printer has not yet confirmed.
+START_NOT_CONFIRMED = (
+    "Kiln sent the print to the printer, and the printer has not said it started. Look at the printer's screen. "
+    "If nothing is starting there, ask to print it again."
+)
+#: What a person is told to do when the printer turned a start down.
+_START_TURNED_DOWN_NEXT = "Look at the printer's screen, clear the message there, then start the print again."
+
+
+def _start_failure_sentence(error_code: int | None, *, device_type: str = "") -> str:
+    """What a person is told when the printer, told to start a print,
+    reported a failure instead: that the print was sent and not started,
+    the printer's error as its screen shows it with Kiln's reading of it,
+    and what to do next.  Never raises."""
+    lead = "Kiln sent the print to the printer, and the printer didn't start it"
+    if error_code is None:
+        return f"{lead}. {_START_TURNED_DOWN_NEXT}"
+    known = _KNOWN_PRINT_ERRORS.get(error_code)
+    if known:
+        return f"{lead}. {known}"
+    if _is_nozzle_clump_error(error_code):
+        return f"{lead}. {_NOZZLE_CLUMP_MESSAGE}"
+    shown = format_error_code(error_code) or str(error_code)
+    try:
+        fault = read_bambu_fault(shown, kind="print_error", wait=False, device_type=device_type)
+        reading = fault.reading.strip()
+        remedy = (fault.remedy or "").strip()
+    except Exception:  # noqa: BLE001 -- the code alone is still said
+        logger.debug("start failure reading unavailable", exc_info=True)
+        reading, remedy = "", ""
+    said = f"{lead}: it reported error {shown}."
+    if reading:
+        said += f" {reading if reading.endswith('.') else reading + '.'}"
+    if remedy:
+        said += f" {remedy if remedy.endswith('.') else remedy + '.'}"
+    return f"{said} {_START_TURNED_DOWN_NEXT}"
 
 
 def describe_bambu_filament_fault(
@@ -643,22 +727,23 @@ def describe_bambu_filament_fault_public(
     code: str, *, kind: str = "hms"
 ) -> tuple[str, str | None]:
     """``(reading, wiki URL or None)`` from public Kiln's own tables only."""
+    pause = pause_named_by(code)
+    if pause is not None:
+        return pause.happened, None
     if kind == "print_error":
         hex_only = "".join(c for c in str(code).upper() if c in "0123456789ABCDEF")
         prefix = hex_only[:8]
         reading = _BAMBU_PRINT_ERROR_FAULTS.get(prefix)
         if reading:
             return f"{reading}.", None
-        # These two say what the code MEANS and stop
-        family = _BAMBU_PRINT_ERROR_FAMILIES.get(prefix[:4])
-        if family:
-            return (
-                f"This is {family}, and Bambu publishes no page for it.",
-                None,
-            )
+        if about_a_tool := tool_fault_reading(prefix):
+            return about_a_tool, None
+        subject = _BAMBU_PRINT_ERROR_GROUPS.get(prefix[:4])
+        if subject:
+            return _group_line(subject), None
         return (
-            "Kiln has no reading for this code, and Bambu publishes none "
-            "either.",
+            "Kiln has no reading for this code; the printer's screen shows "
+            "Bambu's own sentence for it.",
             None,
         )
 
@@ -682,7 +767,8 @@ def describe_bambu_filament_fault_public(
     family = _BAMBU_HMS_FAMILIES.get(canonical[:9])
     if family:
         return (
-            f"The printer reported {shown}{where}, {family}.",
+            f"The printer reported {shown}{where}. Kiln has no reading for this "
+            f"exact code; codes that start the same way are about {family}.",
             _BAMBU_HMS_INDEX_URL,
         )
     return (
@@ -718,7 +804,7 @@ def compose_bambu_faults(
         found = lookup_screen_text(pretty, device_type=device_type, kind="print_error")
         if found is not None:
             entry["screen_text"], entry["source"] = found
-        _attach_reading(entry)
+        _attach_reading(entry, device_type=device_type)
         faults.append(entry)
         seen.add(pretty)
 
@@ -746,9 +832,41 @@ def compose_bambu_faults(
             found = lookup_screen_text(shown, device_type=device_type, kind="hms")
             if found is not None:
                 entry["screen_text"], entry["source"] = found
-            _attach_reading(entry)
+            _attach_reading(entry, device_type=device_type)
             faults.append(entry)
     return faults
+
+
+def _kiln_has_words_for(code: str, kind: str) -> bool:
+    """Whether Kiln has its own words for this one code: its reading of it,
+    a line for it in public Kiln's own table, or a safety warning.  A line
+    for the code's whole family, or none at all, is not words for the code."""
+    fault = read_bambu_fault(code, kind=kind)
+    if fault.decoded is not None or fault.safety_alert:
+        return True
+    if kind == "print_error":
+        hex_only = "".join(c for c in str(code).upper() if c in "0123456789ABCDEF")
+        return hex_only[:8] in _BAMBU_PRINT_ERROR_FAULTS
+    canonical, _unit, _slot = normalize_bambu_hms(code)
+    return bool(canonical) and canonical in _BAMBU_HMS_FILAMENT_FAULTS
+
+
+def _await_screen_text(faults: list[dict[str, Any]], *, device_type: str) -> None:
+    """Wait for a running ask, then add the screen's words to entries that lack them.
+
+    Only a notice that would otherwise carry no words for its code waits:
+    one whose codes Kiln has its own words for goes at once, and the next
+    status read carries the screen's words once they arrive."""
+    missing = [entry for entry in faults if "screen_text" not in entry]
+    if not missing or not device_type:
+        return
+    if all(_kiln_has_words_for(entry["code"], entry["kind"]) for entry in missing):
+        return
+    wait_for_ask(device_type)
+    for entry in missing:
+        found = lookup_screen_text(entry["code"], device_type=device_type, kind=entry["kind"])
+        if found is not None:
+            entry["screen_text"], entry["source"] = found
 
 
 def _note_standing_faults(printer: str, faults: list[dict[str, Any]] | None) -> None:
@@ -765,9 +883,9 @@ def _note_standing_faults(printer: str, faults: list[dict[str, Any]] | None) -> 
         logger.debug("standing fault codes not recorded", exc_info=True)
 
 
-def _attach_reading(entry: dict[str, Any]) -> None:
+def _attach_reading(entry: dict[str, Any], *, device_type: str = "") -> None:
     """Put Kiln's reading of *entry*'s code on the entry, in the entry's own namespace."""
-    fault = read_bambu_fault(entry["code"], kind=entry["kind"])
+    fault = read_bambu_fault(entry["code"], kind=entry["kind"], device_type=device_type)
     entry["reading"] = fault.reading
     if fault.remedy:
         entry["remedy"] = fault.remedy
@@ -798,6 +916,13 @@ _COMMAND_CONFIRM_WINDOW_S: float = 3.0
 
 _FAN_CONFIRM_WINDOW_S: float = 10.0
 
+#: How long after the printer answers a command its status report is given to show the change.
+_ANSWER_SETTLE_S: float = 6.0
+#: How many command answers are kept, newest last.
+_ANSWERS_KEPT = 32
+#: The sections of a message a command and its answer travel in.
+_COMMAND_SECTIONS: tuple[str, ...] = ("print", "system")
+
 
 @dataclass(frozen=True)
 class _SendStamp:
@@ -818,6 +943,9 @@ _ROOT_STORAGE = ""
 #: Families that keep jobs in the SD-card layout; on these a missing folder never makes the top folder storage.
 _SD_CARD_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p", "p1s", "x1c", "x1e"})
 
+#: Open-frame families: no chamber, so no chamber fan; the adapter drops that field for them.
+_NO_CHAMBER_FAN_FAMILIES: frozenset[str] = frozenset({"a1", "a1_mini", "a2l", "p1p"})
+
 #: The storage marker for a job Kiln put into the printer's internal storage through its file port.
 _INTERNAL_STORAGE = "internal"
 
@@ -834,6 +962,28 @@ _INTERNAL_JOBS_KEPT = 8
 _INTERNAL_STORAGE_UNTRIED = (
     "Sending a job into a printer's internal storage is new in Kiln and has not been tried on a real "
     "printer yet, so if this goes wrong the fault may be Kiln's own. Tell us what happened: "
+)
+
+_ONLY_KILNS_JOBS = (
+    "This printer keeps its files in its own internal storage, and Kiln can list only the jobs "
+    "Kiln sent there. The printer's own screen shows the rest."
+)
+
+#: The highest temperature taken from a report, in degrees C.
+_REPORTED_TEMP_CEILING_C = 500
+
+_TOOL_NOT_NAMED = (
+    "The printer's report does not say which nozzle is in use, so this is its overall nozzle figure."
+)
+
+_TOOL_NOT_GIVEN = (
+    "The printer's report gives no usable temperature for the nozzle in use, so this is its overall "
+    "nozzle figure."
+)
+
+_CHAMBER_UNCHECKED = (
+    "The printer sends this chamber temperature itself. Kiln could not look up whether this model "
+    "has a chamber sensor."
 )
 
 _BAMBU_MODEL_FAMILIES: dict[str, str] = {
@@ -914,6 +1064,161 @@ def _merge_push_status(cache: dict[str, Any], delta: dict[str, Any]) -> None:
             cache[key] = value
 
 
+#: The shape a text value in a status report may have; text of any other shape goes.
+_REPORT_SHAPES: dict[str, Any] = {
+    "reading": re.compile(r"[+-]?\d{1,10}(?:\.\d{1,6})?"),
+    "word": re.compile(r"[A-Za-z][A-Za-z_]{0,23}"),
+    "code": re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,15}"),
+    "flags": re.compile(r"(?:0[xX])?[0-9A-Fa-f]{1,16}"),
+    "version": re.compile(r"\d{1,3}(?:\.\d{1,3}){1,3}"),
+    "signal": re.compile(r"-?\d{1,3}(?:dBm)?"),
+    "resolution": re.compile(r"\d{3,4}p"),
+    "product": re.compile(r"[A-Za-z0-9][A-Za-z0-9 ()+._-]{0,39}"),
+    "stream": re.compile(r"rtsps?://\S{1,200}"),
+    "state": frozenset(_STATE_MAP),
+    "light": frozenset(_VALID_LED_NODES),
+    "light_mode": frozenset(_VALID_LED_MODES),
+    "message": frozenset({"push_status"}),
+}
+_TOOL_ROW: dict[str, Any] = {
+    **dict.fromkeys(
+        ("id", "addr_id", "diameter", "tm", "wear", "temp", "info", "stat", "state", "snow", "spre", "star",
+         "hnow", "hpre", "htar"),
+        "reading",
+    ),
+    "type": "code",
+}
+_PART: dict[str, Any] = {
+    "info": {"temp": "reading", "state": "reading"}, "temp": "reading", "state": "reading", "exist": "reading",
+    "stat": "reading",
+}
+_SLOT: dict[str, Any] = {"id": "reading"}
+#: The fields where each bit is one feature or state of the machine.
+_FLAG_FIELDS = ("fun", "fun2", "aux", "cfg", "stat", "home_flag")
+#: The fields of one fault row that hold its code, and the field that holds the print's own fault code.
+_FAULT_ROW_FIELDS = ("attr", "code")
+_FAULT_FIELD = "print_error"
+#: What a status report keeps: the machine's readings and states, field by field, each in its shape.
+_STATUS_READINGS: dict[str, Any] = {
+    **dict.fromkeys(
+        ("nozzle_temper", "nozzle_target_temper", "bed_temper", "bed_target_temper", "chamber_temper",
+         "cooling_fan_speed", "heatbreak_fan_speed", "big_fan1_speed", "big_fan2_speed", "spd_lvl", "spd_mag",
+         "stg_cur", "mc_print_stage", "mc_print_sub_stage", "mc_print_error_code", "ams_status", "sdcard",
+         "nozzle_diameter", "tray_now", "tray_pre", "tray_tar"),
+        "reading",
+    ),
+    **dict.fromkeys(_FLAG_FIELDS, "flags"),
+    "print_error": "fault",
+    "command": "message",
+    "gcode_state": "state",
+    "nozzle_type": "code",
+    "stg": ["reading"],
+    "mapping": ["reading"],
+    "hms": [{name: "fault" for name in _FAULT_ROW_FIELDS}],
+    "ipcam": {"rtsp_url": "stream", "resolution": "resolution"},
+    "upgrade_state": {"err_code": "reading", "cur_state_code": "reading"},
+    "ams": {"ams": [{"id": "reading", "tray": [_SLOT]}], "tray_now": "reading", "tray_pre": "reading",
+            "tray_tar": "reading"},
+    "vt_tray": _SLOT,
+    "vir_slot": [_SLOT],
+    "device": {
+        "extruder": {"state": "reading", "info": [_TOOL_ROW]},
+        "nozzle": {"exist": "reading", "state": "reading", "info": [_TOOL_ROW]},
+        **dict.fromkeys(("ctc", "bed", "fan", "airduct", "plate", "holder", "laser", "cam"), _PART),
+        "type": "reading",
+    },
+}
+#: What a status report keeps of each module in the version reply.
+_MODULE_READINGS: dict[str, Any] = {
+    "product_name": "product", "module_name": "code", "hw_ver": "code", "sw_ver": "version",
+    "id": "reading", "flag": "reading", "visible": "reading",
+}
+_GONE = object()
+#: How long the day's report waits for a printer to say its version, once asked.
+_VERSION_WAIT_S = 3.0
+
+
+def _fits(value: Any, shape: str) -> bool:
+    """Whether *value* may stand in a field of *shape*: a number, a yes or no, or text of that shape."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return True
+    if not isinstance(value, str):
+        return False
+    allowed = _REPORT_SHAPES[shape]
+    if isinstance(allowed, frozenset):
+        return value.strip().lower() in allowed
+    return allowed.fullmatch(value.strip()) is not None
+
+
+def _readings(value: Any, spec: Any) -> Any:
+    """*value* holding only what *spec* names, each in its shape; ``_GONE`` when nothing fits."""
+    if isinstance(spec, dict):
+        if not isinstance(value, dict):
+            return _GONE
+        kept = {key: _readings(value[key], inner) for key, inner in spec.items() if key in value}
+        return {key: item for key, item in kept.items() if item is not _GONE}
+    if isinstance(spec, list):
+        if not isinstance(value, list):
+            return _GONE
+        return [item for item in (_readings(row, spec[0]) for row in value) if item is not _GONE]
+    if spec == "flags":
+        bits = _flag_bits(value)
+        return _GONE if bits is None else _flags_set(bits)
+    if spec == "fault":
+        return _fault_halves(value)
+    return value if _fits(value, spec) else _GONE
+
+
+def _flag_bits(value: Any) -> int | None:
+    """A flag field's value as one whole number of at most 64 bits, or ``None`` when it is not one."""
+    if isinstance(value, str):
+        return int(value.strip(), 16) if _fits(value, "flags") else None
+    if not isinstance(value, int) or not -(2**31) <= value < 2**64:
+        return None
+    return value & 0xFFFFFFFF if value < 0 else value
+
+
+def _fault_halves(value: Any) -> Any:
+    """A fault code as its two halves, high then low, or ``_GONE``: a whole number of at most 32 bits, as a
+    number or as its digits.  A fault code is one of the maker's own list and says nothing of whose printer it is."""
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit() and len(value.strip()) <= 10:
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 2**32:
+        return _GONE
+    return [value >> 16, value & 0xFFFF]
+
+
+def _without_own_faults(status: dict[str, Any], own: Any) -> dict[str, Any]:
+    """*status* without a fault code that holds one of this computer's own values in any writing."""
+    kept = {k: v for k, v in status.items() if k != _FAULT_FIELD or not own.holds(v)}
+    rows = kept.get("hms")
+    if isinstance(rows, list):
+        kept["hms"] = [
+            row for row in rows
+            if not (isinstance(row, dict) and any(own.holds(row.get(name)) for name in _FAULT_ROW_FIELDS))
+        ]
+    return kept
+
+
+def _flags_set(bits: int) -> list[int]:
+    """Which of a flag field's 64 bits are set, lowest first."""
+    return [place for place in range(64) if bits >> place & 1]
+
+
+def _readings_only(status: dict[str, Any]) -> dict[str, Any]:
+    """*status* holding only the machine's readings and states (:data:`_STATUS_READINGS`)."""
+    kept = _readings(status, _STATUS_READINGS)
+    return kept if isinstance(kept, dict) else {}
+
+
+def _send_daily_report(adapter: Any) -> None:
+    """The daily courier's turn for *adapter*; never raises."""
+    with contextlib.suppress(Exception):
+        from kiln.printer_self_report import send_for
+
+        send_for(adapter)
+
+
 def _int_or_none(value: Any) -> int | None:
     try:
         return int(value)
@@ -921,10 +1226,281 @@ def _int_or_none(value: Any) -> int | None:
         return None
 
 
+def _took(result: Any) -> bool:
+    """Whether a command answer's result word says the printer took the command."""
+    return isinstance(result, str) and result.strip().lower() == "success"
+
+
+def _answers_command(answer: dict[str, Any], sent: dict[str, Any]) -> bool:
+    """Whether *answer* repeats nothing that differs from the command *sent*."""
+    return all(str(answer[key]) == str(value) for key, value in sent.items() if key in answer and key != "sequence_id")
+
+
+def _packed_reading(value: Any) -> tuple[int, int] | None:
+    """``(reading, setting)`` from a packed temperature word, or ``None`` when it holds no valid pair."""
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        return None
+    reading, setting = value & 0xFFFF, (value >> 16) & 0xFFFF
+    if reading > _REPORTED_TEMP_CEILING_C or setting > _REPORTED_TEMP_CEILING_C:
+        return None
+    return reading, setting
+
+
+def _ctc_chamber_temp(status: dict[str, Any]) -> int | None:
+    """The chamber reading in the report's chamber record, or ``None``."""
+    device = status.get("device")
+    ctc = device.get("ctc") if isinstance(device, dict) else None
+    info = ctc.get("info") if isinstance(ctc, dict) else None
+    packed = _packed_reading(info.get("temp")) if isinstance(info, dict) else None
+    return None if packed is None else packed[0] or None
+
+
+def _reported_chamber(status: dict[str, Any], sensor: bool | None) -> tuple[Any, str | None]:
+    """``(chamber temperature, note)`` for a report; both ``None`` on a model known to have no sensor."""
+    if sensor is True:
+        stated = status.get("chamber_temper")
+        return (stated if stated is not None else _ctc_chamber_temp(status)), None
+    if sensor is None and status.get("chamber_temper") is None:
+        reading = _ctc_chamber_temp(status)
+        if reading is not None:
+            return reading, _CHAMBER_UNCHECKED
+    return None, None
+
+
+def _tool_in_use_temps(status: dict[str, Any]) -> tuple[tuple[int, int] | None, str | None]:
+    """``((reading, setting) of the nozzle in use, note)`` on a printer with more than one extruder.
+
+    ``(None, None)`` on any other printer; ``None`` with a note when there is no reading for that nozzle.
+    """
+    device = status.get("device")
+    if not isinstance(device, dict):
+        return None, None
+    extruder = device.get("extruder")
+    if not isinstance(extruder, dict) or not isinstance(extruder.get("info"), list):
+        return None, None
+    info = [entry for entry in extruder["info"] if isinstance(entry, dict)]
+    state = _int_or_none(extruder.get("state"))
+    count = state & 0xF if state is not None else len(info)
+    if count <= 1:
+        return None, None
+    if state is None:
+        return None, _TOOL_NOT_NAMED
+    current = (state >> 4) & 0xF
+    chosen = next((e for e in info if _int_or_none(e.get("id")) == current), None)
+    if chosen is None:
+        return None, _TOOL_NOT_NAMED
+    packed = _packed_reading(chosen.get("temp"))
+    if packed is None or packed[0] == 0:
+        return None, _TOOL_NOT_GIVEN
+    return packed, None
+
+
+_CHANGING_TOOLS = "The printer is changing tools, so there is no tool in use to read a temperature from right now."
+_NO_TOOL_ON_THE_HEAD = "No tool is on the head right now, so there is no nozzle temperature to read."
+_HEAD_NOT_GIVEN = "The printer's report gives no temperature for the tool on its head."
+_WARMEST_PARKED_TOOL = "No tool is on the head. This is the warmest of the parked tools."
+
+#: The bit read for a change under way.
+_BUSY_CHANGING_BIT = 19
+
+
+@dataclass(frozen=True)
+class _ToolReading:
+    """What a printer with a tool rack says about the tool on its head."""
+
+    #: ``(reading, setting)`` of the tool shown.
+    temps: tuple[int, int] | None = None
+    #: The tool *temps* belong to, counted from 0.
+    number: int | None = None
+    note: str | None = None
+    changing: bool = False
+    #: ``(reading, setting)`` for the heater check, when there is one.
+    hottest: tuple[int, int] | None = None
+
+
+def _rack_place(value: Any) -> int | None:
+    """A tool's number from the rack place the printer names, or ``None``."""
+    place = _int_or_none(value)
+    return place - _RACKED_HOTEND_ID if place is not None and 0 <= place - _RACKED_HOTEND_ID < 0x10 else None
+
+
+def _tool_on_the_head(status: dict[str, Any], *, running: bool) -> _ToolReading | None:
+    """The tool on the head of a printer that picks its tools from a rack; ``None`` on every other printer.
+
+    *running* is whether a job has the machine.
+    """
+    device = status.get("device")
+    nozzle = device.get("nozzle") if isinstance(device, dict) else None
+    extruder = device.get("extruder") if isinstance(device, dict) else None
+    if not isinstance(nozzle, dict) or not isinstance(nozzle.get("info"), list) or not isinstance(extruder, dict):
+        return None
+    state = _int_or_none(extruder.get("state"))
+    if state is None or state & 0xF != 1:
+        return None
+    tools = [entry for entry in nozzle["info"] if isinstance(entry, dict)]
+    going, here = _rack_place(nozzle.get("src_id")), _rack_place(nozzle.get("tar_id"))
+    if going is None and here is None and all(_rack_place(tool.get("id")) is None for tool in tools):
+        return None
+
+    def number_of(tool: dict[str, Any]) -> int | None:
+        place = _rack_place(tool.get("id"))
+        return place if place is not None else here
+
+    readings = [(number_of(tool), _packed_reading(tool.get("temp"))) for tool in tools]
+    known = [(number, temps) for number, temps in readings if temps is not None and temps[0] > 0]
+    hottest = None if running else max((temps for _, temps in known), key=lambda t: (t[1], t[0]), default=None)
+    held = [tool for tool in tools if _int_or_none(tool.get("id")) == 0]
+    if going != here or (len(held) != 1 and here is not None):
+        return _ToolReading(note=_CHANGING_TOOLS, changing=True, hottest=hottest)
+    if len(held) == 1:
+        temps = _packed_reading(held[0].get("temp"))
+        if temps is not None and temps[0] == 0:
+            temps = None
+        return _ToolReading(
+            temps=temps, number=here, note=None if temps else _HEAD_NOT_GIVEN,
+            changing=running and bool(state >> _BUSY_CHANGING_BIT & 1), hottest=hottest,
+        )
+    if running or not known:
+        return _ToolReading(note=_NO_TOOL_ON_THE_HEAD, hottest=hottest)
+    number, temps = max(known, key=lambda tool: tool[1])
+    return _ToolReading(temps=temps, number=number, note=_WARMEST_PARKED_TOOL, hottest=hottest)
+
+
+def _says_canceled(status: dict[str, Any], error: int) -> bool:
+    """Whether a job the printer calls failed was in fact canceled."""
+    return error == 0 or (names_a_cancel(error) and not stopped_by_a_fault(status.get("hms")))
+
+
+def _reported_stage(status: dict[str, Any]) -> dict[str, Any] | None:
+    """The step the printer states it is on and the plan it sent, as its own numbers; ``None`` with no step stated."""
+    current = status.get("stg_cur")
+    if not isinstance(current, int) or isinstance(current, bool) or current < 0:
+        return None
+    stage: dict[str, Any] = {"number": current}
+    plan = status.get("stg")
+    if isinstance(plan, list):
+        numbers = [n for n in plan if isinstance(n, int) and not isinstance(n, bool)]
+        if numbers:
+            stage["plan"] = numbers
+    return stage
+
+
+def _zone_climate(unit: dict[str, Any]) -> dict[str, Any]:
+    """The humidity and temperature an AMS unit reports for its one zone, or ``{}``."""
+    zones = unit.get("zone_info")
+    if not isinstance(zones, list):
+        return {}
+    zones = [zone for zone in zones if isinstance(zone, dict)]
+    if len(zones) != 1:
+        return {}
+    return {key: zones[0][key] for key in ("humidity", "humidity_raw", "temp") if zones[0].get(key) is not None}
+
+
+#: Where an amount left on a spool came from: the spool's own tag, or the person at the printer's screen.
+REMAINING_FROM_TAG = "spool_tag"
+REMAINING_ENTERED = "entered_at_printer"
+
+
+def _amount_left(tray: dict[str, Any], remain: int | None, tag_uid: str) -> tuple[float | None, str | None]:
+    """``(grams left, where the figure came from)`` for one AMS slot; ``(None, None)`` with no usable figure.
+
+    The grams alone are ``None`` when only the source is known.
+    """
+    tagged = bool(tag_uid) and set(tag_uid) != {"0"}
+    grams = _int_or_none(tray.get("remain_g"))
+    grams = grams if grams is not None and grams >= 0 else None
+    if tagged:
+        source = REMAINING_FROM_TAG
+    elif grams is not None:
+        source = REMAINING_ENTERED
+    else:
+        return None, None
+    if grams is None:
+        weight = _int_or_none(tray.get("tray_weight"))
+        if remain is not None and remain >= 0 and weight is not None and weight > 0:
+            grams = round(remain * weight / 100)
+    return (float(grams) if grams is not None else None), source
+
+
+def _switches_off(wire: str) -> bool:
+    """Whether a heater command sets its heater to 0."""
+    return wire.split()[0] in ("M104", "M140") and wire.endswith(" S0")
+
+
+def _active_nozzle(status: dict[str, Any]) -> int | None:
+    """Which nozzle is active on a printer that reports more than one, counted from 0; ``None`` on any other."""
+    device = status.get("device")
+    extruder = device.get("extruder") if isinstance(device, dict) else None
+    state = _int_or_none(extruder.get("state")) if isinstance(extruder, dict) else None
+    if state is None:
+        return None
+    count, active = state & 0xF, (state >> 4) & 0xF
+    return active if count > 1 and active < count else None
+
+
+#: The lowest id of a hotend on a tool rack.
+_RACKED_HOTEND_ID = 0x10
+#: The ``nozzle_offset_cali`` value sent on a start.
+_NOZZLE_OFFSET_AUTO = 2
+
+
+def _raw_units(status: dict[str, Any]) -> list[Any]:
+    """The list of AMS units in a raw status."""
+    ams = status.get("ams")
+    if isinstance(ams, dict):
+        ams = ams.get("ams")
+    return ams if isinstance(ams, list) else []
+
+
+def _unit_kinds(status: dict[str, Any]) -> dict[int, str]:
+    """The kind of each unit a raw status lists that the id rule does not name."""
+    kinds: dict[int, str] = {}
+    for unit in _raw_units(status):
+        if not isinstance(unit, dict):
+            continue
+        unit_id = _int_or_none(unit.get("id"))
+        kind = _unit_kind(unit_id, unit.get("info")) if unit_id is not None else None
+        if kind is not None:
+            kinds[unit_id] = kind
+    return kinds
+
+
+def _rack_hotends(status: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """The hotends of a printer that keeps them on a tool rack, or ``None`` on any other printer."""
+    device = status.get("device")
+    nozzle = device.get("nozzle") if isinstance(device, dict) else None
+    info = nozzle.get("info") if isinstance(nozzle, dict) else None
+    if not isinstance(info, list):
+        return None
+    hotends = [entry for entry in info if isinstance(entry, dict)]
+    racked = any((_int_or_none(entry.get("id")) or 0) >= _RACKED_HOTEND_ID for entry in hotends)
+    return hotends if racked else None
+
+
+def _hotend_holds_filament(hotend: dict[str, Any]) -> bool:
+    """Whether a hotend's own record names a filament in it."""
+    color = str(hotend.get("color_m") or "").strip()
+    return bool(str(hotend.get("fila_id") or "").strip()) or bool(color.strip("0"))
+
+
+def _hotend_nozzle_mm(hotend: dict[str, Any]) -> float | None:
+    """The nozzle size a hotend's own record states."""
+    try:
+        size = float(hotend.get("diameter") or 0)
+    except (TypeError, ValueError):
+        return None
+    return round(size, 3) if 0 < size < 3 else None
+
+
 def _feeding_ref(status: dict[str, Any]) -> tuple[_TrayRef | None, str]:
     """``(what feeds the nozzle, which field said so)`` from a raw status."""
     device = status.get("device")
     extruder = device.get("extruder") if isinstance(device, dict) else None
+    hotends = _rack_hotends(status)
+    if hotends is not None and not any(
+        (_int_or_none(entry.get("id")) or 0) < _RACKED_HOTEND_ID for entry in hotends
+    ):
+        return _TrayRef(_NO_TRAY, None, None), "tool_rack"
     if isinstance(extruder, dict) and isinstance(extruder.get("info"), list):
         info = [entry for entry in extruder["info"] if isinstance(entry, dict)]
         current = 0
@@ -933,7 +1509,7 @@ def _feeding_ref(status: dict[str, Any]) -> tuple[_TrayRef | None, str]:
             current = (state >> 4) & 0xF
         chosen = next((e for e in info if _int_or_none(e.get("id")) == current), info[0] if info else None)
         if chosen is not None and chosen.get("snow") is not None:
-            ref = _read_extruder_slot(chosen.get("snow"))
+            ref = _read_extruder_slot(chosen.get("snow"), kinds=_unit_kinds(status))
             if ref is not None:
                 return ref, "extruder"
     ams = status.get("ams")
@@ -944,11 +1520,62 @@ def _feeding_ref(status: dict[str, Any]) -> tuple[_TrayRef | None, str]:
     return None, ""
 
 
+def _filament_activity(
+    status: dict[str, Any],
+    *,
+    evidence_age: float | None,
+    stale_after: float,
+) -> FilamentActivity | None:
+    """Filament being loaded or unloaded with no job running, or ``None``.
+
+    Reported only for an idle job, a nozzle heater with a setting, target
+    and current slots that disagree, and a feeder reading no older than
+    *stale_after*.  Nozzles reported through ``device.extruder`` are not read.
+    """
+    raw_state = str(status.get("gcode_state") or "").lower()
+    if _STATE_MAP.get(raw_state) is not PrinterStatus.IDLE:
+        return None
+    device = status.get("device")
+    if isinstance(device, dict) and isinstance(device.get("extruder"), dict):
+        return None
+    ams = status.get("ams")
+    if not isinstance(ams, dict):
+        return None
+    raw_target, raw_current = ams.get("tray_tar"), ams.get("tray_now")
+    target, current = _read_tray_id(raw_target), _read_tray_id(raw_current)
+    if target is None or current is None or target.tray_id == current.tray_id:
+        return None
+    heater = status.get("nozzle_target_temper")
+    if not isinstance(heater, (int, float)) or isinstance(heater, bool) or heater <= 0:
+        return None
+    if evidence_age is not None and evidence_age > stale_after:
+        return None
+    if target.none:
+        kind, slot = FILAMENT_UNLOADING, current.name or None
+    else:
+        kind, slot = FILAMENT_LOADING, target.name or None
+    evidence: dict[str, Any] = {
+        "tray_tar": str(raw_target),
+        "tray_now": str(raw_current),
+        "nozzle_target_c": heater,
+    }
+    actual = status.get("nozzle_temper")
+    if isinstance(actual, (int, float)) and not isinstance(actual, bool):
+        evidence["nozzle_c"] = actual
+    return FilamentActivity(
+        kind=kind,
+        slot=slot,
+        source="ams.tray_tar/tray_now",
+        evidence=evidence,
+        age_seconds=round(evidence_age, 1) if evidence_age is not None else None,
+    )
+
+
 def _tray_now_of(status: dict[str, Any]) -> str | None:
     """The tray feeding the nozzle as the cache holds it, as the printer's own tray id, or ``None`` when the AMS section has never said."""
     ref, source = _feeding_ref(status)
     if ref is not None:
-        return str(ref.tray_id)
+        return None if ref.tray_id is None else str(ref.tray_id)
     if source == "tray_now":
         ams = status.get("ams")
         value = ams.get("tray_now") if isinstance(ams, dict) and ams.get("tray_now") is not None else status.get("tray_now")
@@ -956,9 +1583,12 @@ def _tray_now_of(status: dict[str, Any]) -> str | None:
     return None
 
 
-def _raw_ams_trays(ams_data: Any) -> list[tuple[int, int, int, str, dict[str, Any]]]:
-    """``(unit, slot, tray_id, name, tray)`` for every tray in the raw ``ams`` array."""
-    out: list[tuple[int, int, int, str, dict[str, Any]]] = []
+def _raw_ams_trays(ams_data: Any) -> list[tuple[int, int, int | None, str, dict[str, Any]]]:
+    """``(unit, slot, tray_id, name, tray)`` for every tray in the raw ``ams`` array.
+
+    ``tray_id`` is ``None`` for a slot of a unit of unknown kind.
+    """
+    out: list[tuple[int, int, int | None, str, dict[str, Any]]] = []
     if not isinstance(ams_data, list):
         return out
     for position, unit in enumerate(ams_data):
@@ -971,12 +1601,13 @@ def _raw_ams_trays(ams_data: Any) -> list[tuple[int, int, int, str, dict[str, An
             unit_id = int(unit.get("id", position))
         except (TypeError, ValueError):
             continue
+        kind = _unit_kind(unit_id, unit.get("info"))
         for tray in raw_trays:
             if not isinstance(tray, dict):
                 continue
             try:
                 slot = int(tray.get("id", 0))
-                out.append((unit_id, slot, _bambu_tray_id(unit_id, slot), _bambu_tray_name(unit_id, slot), tray))
+                out.append((unit_id, slot, _slot_tray_id(unit_id, slot, kind), _slot_name(unit_id, slot, kind), tray))
             except (TypeError, ValueError):
                 continue
     return out
@@ -1240,6 +1871,10 @@ class BambuPort6000Source:
 # ---------------------------------------------------------------------------
 
 
+class _EnoughRead(Exception):
+    """Ends a read of the file server once it holds what was asked for."""
+
+
 class _ImplicitFTP_TLS(ftplib.FTP_TLS):
     """FTP_TLS subclass for implicit TLS (port 990)."""
 
@@ -1419,11 +2054,26 @@ def _declared_model_id(printer_model: str | None) -> str:
         return written
 
 
+#: A plate's G-code as a sliced project holds it.
+_PLATE_MEMBER = re.compile(r"plate_\d+\.gcode", re.IGNORECASE)
+
+
+def _job_file_name(status: dict[str, Any]) -> str | None:
+    """The file a report's job is printing, as the person knows it, or ``None``."""
+    file_name = status.get("gcode_file")
+    job_name = status.get("subtask_name")
+    if file_name and job_name and _PLATE_MEMBER.fullmatch(os.path.basename(str(file_name))):
+        return job_name
+    return file_name or job_name or None
+
+
 class BambuAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by Bambu Lab MQTT + FTPS."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "stopwatch"
     _MODEL_REPORT_HOLDS_MOVES: ClassVar[bool] = True
+    reports_filament_activity: ClassVar[bool] = True
+    can_record_its_own_video: ClassVar[bool] = True
 
     @property
     def camera_fitted_at_factory(self) -> bool | None:
@@ -1459,6 +2109,7 @@ class BambuAdapter(PrinterAdapter):
         tls_fingerprint: str | None = None,
         printer_model: str | None = None,
     ) -> None:
+        access_code, serial = as_typed(access_code) or "", as_typed(serial) or ""
         if not host:
             raise ValueError("host must not be empty")
         if not access_code:
@@ -1492,12 +2143,14 @@ class BambuAdapter(PrinterAdapter):
 
         self._state_lock = threading.Lock()
         self._last_status: dict[str, Any] = {}
+        self._full_status_asked = False  # a pushall not yet answered
         self._last_state_time: float = 0.0  # monotonic time of last accepted update
         # Monotonic time each status key was last CARRIED by an accepted push
         self._field_seen_at: dict[str, float] = {}
         self._confirm_window_s: float | None = None
         self._gcode_state_time: float = 0.0
         self._stop_sent_at: float = 0.0
+        self._tool_slot_start_sent_at: float = 0.0
         self._cadence = TelemetryCadence()
         self._last_forced_refresh: float = 0.0
         self._connected = False
@@ -1519,6 +2172,9 @@ class BambuAdapter(PrinterAdapter):
         self._last_storage_path: str | None = None
         # Jobs this adapter put into internal storage, oldest first: name -> (size, time sent).
         self._internal_jobs: dict[str, tuple[int, float]] = {}
+        # The printer's own answers to commands, by sequence id: (when, result, reason, answer).
+        self._command_answers: dict[str, tuple[float, str, str, dict[str, Any]]] = {}
+        self._sent = threading.local()
 
     @staticmethod
     def _host_key(host: str) -> str:
@@ -1666,6 +2322,52 @@ class BambuAdapter(PrinterAdapter):
             supported_extensions=(".3mf", ".gcode", ".gco"),
         )
 
+    def _hand_status_to_daily_report(self) -> None:
+        """Offer this printer's report to the daily courier, on a thread of its own."""
+        threading.Thread(target=_send_daily_report, args=(self,), daemon=True, name="kiln-printer-report").start()
+
+    def complete_status_report(self) -> None:
+        """Ask a connected printer for its version when none has been heard, and wait a moment for the answer.
+
+        For the daily courier, before it makes the day's report.  Never opens a
+        connection, never raises, and is never called on the reader's thread.
+        """
+        with contextlib.suppress(Exception):
+            with self._state_lock:
+                heard = bool(self._fw_modules)
+                client = self._mqtt_client
+            if heard or client is None or not client.is_connected():
+                return
+            self._fw_modules_requested = True
+            self._publish_command({"info": {"sequence_id": self._next_seq(), "command": "get_version"}}, client=client)
+            until = time.monotonic() + _VERSION_WAIT_S
+            while time.monotonic() < until:
+                with self._state_lock:
+                    if self._fw_modules:
+                        return
+                time.sleep(0.05)
+
+    def status_report(self) -> dict[str, Any] | None:
+        """The last status this printer sent and its version reply, holding only the machine's readings and states."""
+        with self._state_lock:
+            status = json.loads(json.dumps(self._last_status, default=str))
+            modules = json.loads(json.dumps(list(self._fw_modules), default=str))
+        if not status:
+            return None
+        # A flag field is a number however it is written, and so are this printer's own serial, access code
+        # and address: one that holds any of them, in any writing, goes before its bits are listed.
+        from kiln.printer_self_report import own_numbers
+
+        own = own_numbers((self._serial, self._access_code, self._host))
+        status = {k: v for k, v in status.items() if k not in _FLAG_FIELDS or not own.holds(v)}
+        status = _without_own_faults(status, own)
+        return {
+            "reports": [{"print": _readings_only(status)}],
+            "version": {"info": {"module": _readings(modules, [_MODULE_READINGS])}} if modules else None,
+            "serial": self._serial,
+            "own": [self._access_code, self._host],
+        }
+
     def _mqtt_reported_family(self) -> tuple[str | None, str]:
         """``(family, raw_product_name)`` from the cached ``get_version`` module list, skipping accessories."""
         with self._state_lock:
@@ -1812,7 +2514,13 @@ class BambuAdapter(PrinterAdapter):
         return state in _PRINT_ACTIVE_STATES
 
     def _ensure_mqtt(self) -> mqtt.Client:
-        """Ensure the MQTT client is connected, creating it if needed."""
+        """Ensure the MQTT client is connected, creating it if needed.  An
+        error from here sent the printer nothing (:func:`never_sent`)."""
+        with nothing_sent_yet():
+            return self._connect_mqtt()
+
+    def _connect_mqtt(self) -> mqtt.Client:
+        """The connected MQTT client, connecting first when there is none."""
         self._note_activity()
         if self._mqtt_client is not None and self._mqtt_connected.is_set():
             return self._mqtt_client
@@ -1827,7 +2535,8 @@ class BambuAdapter(PrinterAdapter):
                 raise PrinterError(
                     f"MQTT reconnection to {self._host} is in backoff cooldown "
                     f"(attempt #{self._backoff.attempt_count}, "
-                    f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)"
+                    f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)",
+                    code=CODE_DID_NOT_ANSWER,
                 )
 
             # Tear down stale client that lost its connection.
@@ -1878,7 +2587,8 @@ class BambuAdapter(PrinterAdapter):
                         "on and on this network, and that LAN Only Mode is "
                         f"on -- the switch is {_ACCESS_CODE_WHERE}.  A refused "
                         "login is reported separately, not as this."
-                        + self._untried_model_note()
+                        + self._untried_model_note(),
+                        code=CODE_DID_NOT_ANSWER,
                     )
 
                 # Certificate policy check (pin/explicit fingerprint) after TLS handshake.
@@ -1970,9 +2680,13 @@ class BambuAdapter(PrinterAdapter):
             return
 
         client.subscribe(self._topic_report, qos=0)
-        self._mqtt_connected.set()
         with self._state_lock:
+            if self._starts_several_filaments():
+                for key in ("ams_slots", "rack_tools"):
+                    self._field_seen_at.pop(key, None)
+                self._gcode_state_time = 0.0
             self._connected = True
+            self._mqtt_connected.set()
         self._start_idle_reaper()
 
         # Request a full status dump.
@@ -2040,6 +2754,41 @@ class BambuAdapter(PrinterAdapter):
         with self._state_lock:
             self._connected = False
 
+    def _note_command_answer(self, payload: Any) -> None:
+        """Keep the printer's own answer to a command (its result word, under the command's sequence id)."""
+        if not isinstance(payload, dict):
+            return
+        for section in _COMMAND_SECTIONS:
+            body = payload.get(section)
+            if not isinstance(body, dict) or str(body.get("command", "")).lower() == "push_status":
+                continue
+            result, number = body.get("result"), body.get("sequence_id")
+            if not isinstance(result, str) or number is None:
+                continue
+            with self._state_lock:
+                answers = self.__dict__.setdefault("_command_answers", {})
+                answers.pop(str(number), None)
+                answers[str(number)] = (time.monotonic(), result, str(body.get("reason") or ""), body)
+                while len(answers) > _ANSWERS_KEPT:
+                    answers.pop(next(iter(answers)))
+
+    def _sent_mark(self) -> Any:
+        """This thread's note of the last command it sent."""
+        return self.__dict__.setdefault("_sent", threading.local())
+
+    def _answer_since(self, number: str | None, sent_at: float) -> tuple[float, str, str] | None:
+        """The printer's answer to the command numbered *number*, when it came after *sent_at* and repeats nothing that differs from it."""
+        if number is None:
+            return None
+        with self._state_lock:
+            answer = self.__dict__.get("_command_answers", {}).get(number)
+        if answer is None or answer[0] < sent_at:
+            return None
+        sent = getattr(self._sent_mark(), "body", None)
+        if isinstance(sent, dict) and not _answers_command(answer[3], sent):
+            return None
+        return answer[:3]
+
     def _on_message(
         self,
         client: mqtt.Client,
@@ -2057,6 +2806,8 @@ class BambuAdapter(PrinterAdapter):
             with self._state_lock:
                 self._fw_modules = info_data["module"]
 
+        self._note_command_answer(payload)
+
         # Merge print status fields into our cache
         print_data = payload.get("print", {})
         prev_gcode_state: str | None = None
@@ -2064,10 +2815,13 @@ class BambuAdapter(PrinterAdapter):
         job_id_for_hook: Any = None
         file_name_for_hook: Any = None
         print_error_for_hook: int = 0
+        fault_beside = False
+        canceled_only = False
         prev_print_error: int = 0
         prev_tray_now: str | None = None
         new_tray_now: str | None = None
         push_gap_seconds: float | None = None
+        full_status_answered = False
         if isinstance(print_data, dict):
             cmd = str(print_data.get("command", "")).lower()
             if cmd == "push_status":
@@ -2106,10 +2860,19 @@ class BambuAdapter(PrinterAdapter):
                     self._last_state_time = time.monotonic()
                     for key in print_data:
                         self._field_seen_at[key] = self._last_state_time
+                    # When the slot and tool lists were last carried.
+                    ams = print_data.get("ams")
+                    if isinstance(ams, list) or (isinstance(ams, dict) and "ams" in ams):
+                        self._field_seen_at["ams_slots"] = self._last_state_time
+                    device = print_data.get("device")
+                    nozzle = device.get("nozzle") if isinstance(device, dict) else None
+                    if isinstance(nozzle, dict) and "info" in nozzle:
+                        self._field_seen_at["rack_tools"] = self._last_state_time
                     # Stamp the vintage of the one key that decides the reported state
                     if "gcode_state" in print_data:
                         self._gcode_state_time = self._last_state_time
                         self._cadence.record(self._last_state_time)
+                        full_status_answered, self._full_status_asked = self._full_status_asked, False
 
                     new_gcode_state = str(
                         self._last_status.get("gcode_state", "")
@@ -2121,15 +2884,18 @@ class BambuAdapter(PrinterAdapter):
                         or self._last_status.get("subtask_id")
                         or ""
                     )
-                    file_name_for_hook = (
-                        self._last_status.get("gcode_file")
-                        or self._last_status.get("subtask_name")
-                        or None
-                    )
+                    file_name_for_hook = _job_file_name(self._last_status)
                     print_error_for_hook = int(
                         self._last_status.get("print_error") or 0
                     )
+                    fault_beside = stopped_by_a_fault(self._last_status.get("hms"), prev_print_error)
+                    canceled_only = not fault_beside and only_a_cancel(
+                        print_error_for_hook, self._last_status.get("hms")
+                    )
             # _state_lock has been released here (outside the `with`)
+            if full_status_answered:
+                with contextlib.suppress(Exception):
+                    self._hand_status_to_daily_report()
             lifecycle_name = outcome_printer_name(self)
             if getattr(self, "_restore_nozzle_detection", None) and prev_gcode_state:
                 with self._state_lock:
@@ -2156,7 +2922,7 @@ class BambuAdapter(PrinterAdapter):
                         observe_state,
                     )
 
-                    observe_state(lifecycle_name, new_gcode_state)
+                    observe_state(lifecycle_name, new_gcode_state, adapter=self)
 
                     ended = is_terminal_transition(
                         prev_gcode_state, new_gcode_state
@@ -2164,12 +2930,15 @@ class BambuAdapter(PrinterAdapter):
                     if ended:
                         self._reconcile_cutter_print(str(file_name_for_hook or job_id_for_hook))
                     elapsed_seconds = (
-                        job_elapsed_seconds(self, file_name_for_hook)
+                        job_elapsed_seconds(
+                            self, job_id_for_hook if is_plate_path(file_name_for_hook) else file_name_for_hook
+                        )
                         if ended
                         else None
                     )
 
                     progress = None
+                    job_at_end = None
                     if ended:
                         with self._state_lock:
                             percent_at_end = self._last_status.get("mc_percent")
@@ -2184,6 +2953,7 @@ class BambuAdapter(PrinterAdapter):
                             "state_age_seconds": 0.0,
                             "observation_gap_seconds": push_gap_seconds,
                         }
+                        job_at_end = progress["job"]
                         if _record_progress_at_end(**progress):
                             progress = None
 
@@ -2194,6 +2964,8 @@ class BambuAdapter(PrinterAdapter):
                         printer_name=lifecycle_name,
                         job_id=str(job_id_for_hook),
                         file_name=str(file_name_for_hook) if file_name_for_hook else None,
+                        job=job_at_end,
+                        fault_beside=fault_beside,
                     )
                     if progress is not None:
                         _record_progress_at_end(**progress, settled=True)
@@ -2223,6 +2995,7 @@ class BambuAdapter(PrinterAdapter):
                         "printer_name": lifecycle_name,
                         "gcode_state": new_gcode_state,
                         "print_error_code": print_error_for_hook,
+                        "fault_beside": fault_beside,
                         "current_job_label": (
                             str(job_id_for_hook) if job_id_for_hook else None
                         ),
@@ -2245,6 +3018,7 @@ class BambuAdapter(PrinterAdapter):
                 print_error_for_hook
                 and print_error_for_hook != prev_print_error
                 and not self._own_stop_settling()
+                and not canceled_only
             ):
                 self._notice_fault(print_error_for_hook, lifecycle_name)
 
@@ -2283,14 +3057,19 @@ class BambuAdapter(PrinterAdapter):
         return (time.monotonic() - self._stop_sent_at) < self._STOP_SETTLE_SECONDS
 
     def _notice_fault(self, code: int, printer_name: str) -> None:
-        """Say, once, that this printer has raised a fault."""
+        """Say, once, that this printer has raised a fault, or paused for a reason its code names."""
         pretty = format_error_code(code)
-        fault = read_bambu_fault(pretty or str(code), kind="print_error", wait=False)
-        reading = fault.reading
-        logger.warning(
-            "Printer %s reported fault %s: %s",
-            printer_name or self.name, pretty or code, reading,
+        fault = read_bambu_fault(
+            pretty or str(code), kind="print_error", wait=False, device_type=device_type_from_serial(self._serial)
         )
+        reading = fault.reading
+        if pause_named_by(code) is not None:
+            logger.info("Printer %s paused (%s): %s", printer_name or self.name, pretty or code, reading)
+        else:
+            logger.warning(
+                "Printer %s reported fault %s: %s",
+                printer_name or self.name, pretty or code, reading,
+            )
         # Off the network thread, deliberately
         threading.Thread(
             target=self._publish_fault_event,
@@ -2307,13 +3086,16 @@ class BambuAdapter(PrinterAdapter):
         printer_name: str,
         remedy: str | None = None,
     ) -> None:
-        """Announce the fault on the event bus."""
+        """Announce the fault on the event bus; a code that names a pause is announced as a pause."""
         try:
             import kiln.server as _srv
             from kiln.events import Event, EventType
 
-            fresh = read_bambu_fault(pretty or str(code), kind="print_error")
-            if fresh.decoded is not None:
+            pause = pause_named_by(code)
+            fresh = read_bambu_fault(
+                pretty or str(code), kind="print_error", device_type=device_type_from_serial(self._serial)
+            )
+            if fresh.decoded is not None or pause is not None:
                 reading, remedy = fresh.reading, fresh.remedy
             data: dict[str, Any] = {
                 "printer_name": printer_name,
@@ -2324,10 +3106,13 @@ class BambuAdapter(PrinterAdapter):
             }
             if remedy:
                 data["remedy"] = remedy
+            if pause is not None:
+                data["pause_kind"] = pause.kind
+            device_type = device_type_from_serial(self._serial)
             faults = compose_bambu_faults(
-                {"print_error": int(code)},
-                device_type=device_type_from_serial(self._serial),
+                {"print_error": int(code)}, device_type=device_type
             )
+            _await_screen_text(faults, device_type=device_type)
             if faults:
                 data["faults"] = faults
                 if "screen_text" in faults[0]:
@@ -2335,7 +3120,7 @@ class BambuAdapter(PrinterAdapter):
                     data["source"] = faults[0]["source"]
             _srv._get_event_bus().publish(
                 Event(
-                    type=EventType.PRINTER_ERROR,
+                    type=EventType.PRINTER_ERROR if pause is None else EventType.PRINT_PAUSED,
                     data=data,
                     source=f"printer:{printer_name}",
                 )
@@ -2350,13 +3135,20 @@ class BambuAdapter(PrinterAdapter):
         client: mqtt.Client | None = None,
     ) -> None:
         """Publish an MQTT command to the printer."""
+        for body in payload.values():
+            if isinstance(body, dict) and body.get("sequence_id") is not None:
+                mark = self._sent_mark()
+                mark.number, mark.body = str(body["sequence_id"]), body
         c = client or self._ensure_mqtt()
         if client is None and (c is None or not c.is_connected()):
             self._mark_mqtt_dropped()
-            raise PrinterError(
+            raise never_sent(PrinterError(
                 f"Kiln isn't connected to the printer at {self._host}, so the command was not sent. "
                 "Check `printer_status` to reconnect, then try again."
-            )
+            ))
+        if payload.get("pushing", {}).get("command") == "pushall":
+            with self._state_lock:
+                self._full_status_asked = True
         try:
             info = c.publish(
                 self._topic_request,
@@ -2372,13 +3164,13 @@ class BambuAdapter(PrinterAdapter):
             ) from exc
         rc = getattr(info, "rc", mqtt.MQTT_ERR_SUCCESS)
         if rc != mqtt.MQTT_ERR_SUCCESS:
-            if rc == mqtt.MQTT_ERR_NO_CONN:
+            if rc == mqtt.MQTT_ERR_NO_CONN and client is None:
                 self._mark_mqtt_dropped()
-            raise PrinterError(
+            raise never_sent(PrinterError(
                 "The printer connection turned the command away, so it was not sent. "
                 "Check `printer_status` to reconnect, then try again.",
                 detail=f"MQTT publish refused: {mqtt.error_string(rc)} (rc={int(rc)})",
-            )
+            ))
 
     def _mark_mqtt_dropped(self) -> None:
         """Record that the MQTT session is gone so the next call reconnects."""
@@ -2393,6 +3185,8 @@ class BambuAdapter(PrinterAdapter):
     def _stamp_before_send(self, field_name: str | None = None) -> _SendStamp:
         """The instant a command is about to go out, with the link already up."""
         self._ensure_mqtt()
+        mark = self._sent_mark()
+        mark.number = mark.body = None
         prior: Any = None
         prior_seen = 0.0
         if field_name is not None:
@@ -2408,16 +3202,26 @@ class BambuAdapter(PrinterAdapter):
         *,
         sent_at: float,
         window_s: float | None = None,
+        settle: bool = False,
     ) -> tuple[bool, dict[str, Any]]:
-        """Wait for a status frame AFTER *sent_at* that carries *field_name* with a value *matches* accepts."""
+        """Wait for a status frame AFTER *sent_at* that carries *field_name* with a value *matches* accepts.
+
+        With *settle*, the printer's answer can extend the wait, within the timeout.
+        """
         want_window = _COMMAND_CONFIRM_WINDOW_S if window_s is None else window_s
         if self._confirm_window_s is not None:
             want_window = self._confirm_window_s  # an explicit override wins outright
         window = max(0.0, min(want_window, float(self._timeout)))
-        deadline = time.monotonic() + window
+        began = time.monotonic()
+        deadline = began + window
+        number = getattr(self._sent_mark(), "number", None)
+        answer: tuple[float, str, str] | None = None
         observed: Any = None
         seen_at = 0.0
         while True:
+            answer = self._answer_since(number, sent_at)
+            if settle and answer is not None and _took(answer[1]) and self._confirm_window_s is None:
+                deadline = max(deadline, min(answer[0] + _ANSWER_SETTLE_S, began + float(self._timeout)))
             with self._state_lock:
                 seen_at = self._field_seen_at.get(field_name, 0.0)
                 observed = self._last_status.get(field_name)
@@ -2440,8 +3244,13 @@ class BambuAdapter(PrinterAdapter):
 
         evidence: dict[str, Any] = {
             "field": field_name,
-            "window_seconds": window,
+            "window_seconds": round(max(window, time.monotonic() - began), 1) if answer else window,
         }
+        if answer is not None:
+            evidence["printer_answer"] = answer[1]
+            evidence["answer_latency_seconds"] = round(answer[0] - sent_at, 2)
+            if answer[2] and answer[2] != answer[1]:
+                evidence["printer_answer_reason"] = answer[2]
         if seen_at > sent_at:
             evidence["corroboration"] = "read_back_mismatch"
             evidence["observed"] = observed
@@ -2467,8 +3276,38 @@ class BambuAdapter(PrinterAdapter):
         window_s: float | None = None,
     ) -> CommandVerdict:
         """One verdict for a write whose effect the status report shows."""
+        prior_value, prior_seen = sent.prior, sent.prior_seen
+        try:
+            already = prior_seen > 0.0 and bool(matches(prior_value))
+        except (TypeError, ValueError):
+            already = False
+
+        def already_there(**evidence: Any) -> CommandVerdict:
+            return CommandVerdict.accepted_only(
+                f"{what}: sent over MQTT. The printer already reported "
+                f"{field_name}={prior_value!r} before the command, and it "
+                "reports this field when it CHANGES — so there was nothing "
+                "for it to report, and the command itself is unconfirmed. "
+                "The printer is in the requested state either way.",
+                **evidence,
+                already_at_requested_value=True,
+                reported_before_command=prior_value,
+            )
+
+        if already and self._reading_is_current():
+            with self._state_lock:
+                seen_at = self._field_seen_at.get(field_name, 0.0)
+                observed = self._last_status.get(field_name)
+            if seen_at > sent.at and observed == prior_value:
+                return CommandVerdict.confirmed_by(
+                    f"{what}: the printer's next report shows it took effect.",
+                    corroboration="read_back", field=field_name, observed=observed,
+                    confirm_latency_seconds=round(seen_at - sent.at, 2), sent=wire,
+                )
+            return already_there(field=field_name, window_seconds=0.0, corroboration="no_report_since_command", sent=wire)
         confirmed, evidence = self._await_readback(
-            field_name, matches, sent_at=sent.at, window_s=window_s
+            field_name, matches, sent_at=sent.at, window_s=window_s,
+            settle=prior_seen > 0.0 and not already and not _switches_off(wire),
         )
         evidence["sent"] = wire
         if confirmed:
@@ -2492,23 +3331,16 @@ class BambuAdapter(PrinterAdapter):
             str(evidence.get("corroboration")),
             f"the printer has not shown {field_name} at the requested value",
         )
-        prior_value, prior_seen = sent.prior, sent.prior_seen
-        if prior_seen > 0.0 and evidence["corroboration"] != "read_back_mismatch":
-            try:
-                already = bool(matches(prior_value))
-            except (TypeError, ValueError):
-                already = False
-            if already:
-                evidence["already_at_requested_value"] = True
-                evidence["reported_before_command"] = prior_value
-                return CommandVerdict.accepted_only(
-                    f"{what}: sent over MQTT. The printer already reported "
-                    f"{field_name}={prior_value!r} before the command, and it "
-                    "reports this field when it CHANGES — so there was nothing "
-                    "for it to report, and the command itself is unconfirmed. "
-                    "The printer is in the requested state either way.",
-                    **evidence,
-                )
+        if already and evidence["corroboration"] != "read_back_mismatch":
+            return already_there(**evidence)
+        if _took(evidence.get("printer_answer")) and evidence["corroboration"] != "read_back_mismatch":
+            evidence["corroboration"] = "printer_answered"
+            return CommandVerdict.accepted_only(
+                f"{what}: the printer answered that it took the command, and its status report has "
+                f"not shown the change yet (waited {evidence['window_seconds']:g}s). Read "
+                f"`printer_status` again in a moment and check {field_name}.",
+                **evidence,
+            )
         tail = ""
         if evidence.get("printer_faults"):
             tail = (
@@ -2523,6 +3355,13 @@ class BambuAdapter(PrinterAdapter):
             f"and check {field_name} before building on this.{tail}",
             **evidence,
         )
+
+    def _reading_is_current(self) -> bool:
+        """Whether the printer has reported within its freshness budget."""
+        with self._state_lock:
+            heard = self._last_state_time
+            budget = self._cadence.stale_after_seconds()
+        return bool(heard) and time.monotonic() - heard <= budget
 
     def _disable_nozzle_detection(self) -> None:
         """Disable nozzle clumping / blob detection via MQTT."""
@@ -2777,6 +3616,13 @@ class BambuAdapter(PrinterAdapter):
     # PrinterAdapter -- state queries
     # ------------------------------------------------------------------
 
+    def _field_age_locked(self, field_name: str) -> float | None:
+        """Seconds since a push last carried *field_name*, or ``None`` if none has."""
+        seen = self._field_seen_at.get(field_name)
+        if not seen:
+            return None
+        return max(0.0, time.monotonic() - seen)
+
     def _gcode_state_age_locked(self) -> float | None:
         """Seconds since a push last carried ``gcode_state``, or ``None``."""
         if not self._gcode_state_time:
@@ -2789,8 +3635,13 @@ class BambuAdapter(PrinterAdapter):
         *,
         age: float | None = None,
         stale_after: float | None = None,
+        feeder_age: float | None = None,
     ) -> PrinterState:
-        """Convert a cached status dict into a :class:`PrinterState`."""
+        """Convert a cached status dict into a :class:`PrinterState`.
+
+        *feeder_age* is the age of the newest ``ams`` section; it dates the
+        filament activity read from that section.
+        """
         gcode_state = status.get("gcode_state", "unknown")
         if not isinstance(gcode_state, str):
             gcode_state = "unknown"
@@ -2806,10 +3657,10 @@ class BambuAdapter(PrinterAdapter):
             if raw_error is not None:
                 with contextlib.suppress(TypeError, ValueError):
                     error_val = int(raw_error)
-                if error_val == 0:
+                if _says_canceled(status, error_val):
                     mapped = PrinterStatus.IDLE
             job_result = (
-                JobResult.CANCELLED if error_val == 0 else JobResult.FAILED
+                JobResult.CANCELLED if _says_canceled(status, error_val) else JobResult.FAILED
             )
 
         # Speed profile.
@@ -2834,12 +3685,30 @@ class BambuAdapter(PrinterAdapter):
         budget = stale_after if stale_after is not None else STALE_STATE_WARN_AGE
 
         device_type = device_type_from_serial(getattr(self, "_serial", ""))
-        kick_background_refresh(device_type)
         faults = compose_bambu_faults(status, device_type=device_type) or None
+        if faults:
+            bambu_own_video.explain_no_drive(faults, status)
+        notices = [
+            # A notice already explained for this printer says that, once.
+            {**{k: v for k, v in f.items() if k != "reading"}, "text": f["reading"]} if f.get("nothing_to_do")
+            else {**f, "text": f.get("screen_text") or said}
+            for f in faults or () if f.get("kind") == "hms" and (said := notice_said(f["code"])) is not None
+        ] or None
+        if notices:
+            told = {n["code"] for n in notices}
+            faults = [f for f in faults or () if f.get("code") not in told] or None
+        cancel_code: int | None = None
+        unread = names_a_cancel(print_error_int) and health_unread(status.get("hms"))
+        # A list Kiln cannot read holds a start, and never stops a print that is running.
+        carried_on = unread and mapped in BUSY_STATES and not stopped_by_a_fault(status.get("hms"))
+        if carried_on or only_a_cancel(print_error_int, status.get("hms")):
+            cancel_code, print_error_int = print_error_int, None
+            faults = [f for f in faults or () if f.get("kind") != "print_error"] or None
         _note_standing_faults(self.name, faults)
 
         fault_note: str | None = None
         fault_remedy: str | None = None
+        pause_kind: str | None = None
         if print_error_int:
             pretty = format_error_code(print_error_int)
             lead = next(
@@ -2847,32 +3716,56 @@ class BambuAdapter(PrinterAdapter):
             )
             if lead is None:
                 fault = read_bambu_fault(
-                    pretty or str(print_error_int), kind="print_error"
+                    pretty or str(print_error_int), kind="print_error", device_type=device_type
                 )
                 reading, remedy = fault.reading, fault.remedy
             else:
                 reading, remedy = lead["reading"], lead.get("remedy")
-            fault_note = describe_unacknowledged_fault(pretty, reading)
-            if remedy:
-                fault_remedy = describe_fault_remedy(remedy)
+            pause = pause_named_by(print_error_int)
+            if pause is not None and mapped in (PrinterStatus.PAUSED, PrinterStatus.PRINTING, PrinterStatus.BUSY):
+                pause_kind, fault_remedy = pause.kind, pause.next
+                fault_note = describe_pause(pretty, reading, paused=mapped is PrinterStatus.PAUSED)
+            else:
+                fault_note = describe_unacknowledged_fault(pretty, reading)
+                if unread:
+                    fault_note = CANCELED_AND_UNREAD_NOTE
+                if pause is None:
+                    fault_remedy = describe_fault_remedy(remedy, doing=mapped, reading=reading)
 
         chamber_sensor = chamber_sensor_for_model(self._chamber_lookup_model())
-        chamber_temper = status.get("chamber_temper") if chamber_sensor else None
+        chamber_temper, chamber_note = _reported_chamber(status, chamber_sensor)
+        top_actual, top_target = status.get("nozzle_temper"), status.get("nozzle_target_temper")
+        rack = _tool_on_the_head(status, running=mapped in BUSY_STATES)
+        if rack is not None:
+            active_tool, tool_note = rack.number, rack.note
+            tool_actual, tool_target = rack.temps or (None, None)
+            reported = rack.hottest or (None, None)
+        else:
+            active_tool = _active_nozzle(status)
+            in_use, tool_note = _tool_in_use_temps(status)
+            tool_actual, tool_target = in_use or (top_actual, top_target)
+            reported = (top_actual, top_target) if in_use else (None, None)
 
         return PrinterState(
             connected=True,
             state=mapped,
             state_stale_after_seconds=round(budget, 1),
             last_job_result=job_result,
-            tool_temp_actual=status.get("nozzle_temper"),
-            tool_temp_target=status.get("nozzle_target_temper"),
+            active_tool=active_tool,
+            changing_tool=True if rack is not None and rack.changing else None,
+            tool_temp_actual=tool_actual,
+            tool_temp_target=tool_target,
+            tool_temp_note=tool_note,
+            reported_nozzle_temp_actual=reported[0],
+            reported_nozzle_temp_target=reported[1],
             bed_temp_actual=status.get("bed_temper"),
             bed_temp_target=status.get("bed_target_temper"),
             chamber_temp_actual=chamber_temper,
             chamber_sensor=chamber_sensor,
+            chamber_note=chamber_note,
             cooling_fan_speed=status.get("cooling_fan_speed"),
             aux_fan_speed=status.get("big_fan1_speed"),
-            chamber_fan_speed=status.get("big_fan2_speed"),
+            chamber_fan_speed=None if self._has_no_chamber_fan() else status.get("big_fan2_speed"),
             heatbreak_fan_speed=status.get("heatbreak_fan_speed"),
             wifi_signal=status.get("wifi_signal"),
             nozzle_diameter=status.get("nozzle_diameter"),
@@ -2882,8 +3775,16 @@ class BambuAdapter(PrinterAdapter):
             print_error=print_error_int,
             fault_note=fault_note,
             fault_remedy=fault_remedy,
+            pause_kind=pause_kind,
+            cancel_code=cancel_code,
+            faults_unread=carried_on or None,
             faults=faults,
+            notices=notices,
             state_age_seconds=round(age, 1) if age is not None else None,
+            filament_activity=_filament_activity(
+                status, evidence_age=feeder_age, stale_after=budget
+            ),
+            reported_stage=_reported_stage(status),
         )
 
     def read_nozzle_setting(self) -> NozzleSetting | None:
@@ -2989,6 +3890,7 @@ class BambuAdapter(PrinterAdapter):
                         dict(self._last_status),
                         age=self._gcode_state_age_locked(),
                         stale_after=self._cadence.stale_after_seconds(),
+                        feeder_age=self._field_age_locked("ams"),
                     )
             logger.debug(
                 "In backoff cooldown with no recent cached state; diagnosing"
@@ -3003,8 +3905,9 @@ class BambuAdapter(PrinterAdapter):
         with self._state_lock:
             state_age = self._gcode_state_age_locked()
             stale_after = self._cadence.stale_after_seconds()
+            feeder_age = self._field_age_locked("ams")
         return self._build_state_from_cache(
-            status, age=state_age, stale_after=stale_after
+            status, age=state_age, stale_after=stale_after, feeder_age=feeder_age
         )
 
     def _unreachable(self, message: str) -> PrinterState:
@@ -3034,7 +3937,7 @@ class BambuAdapter(PrinterAdapter):
         except PrinterError:
             return JobProgress()
 
-        file_name = status.get("gcode_file") or status.get("subtask_name")
+        file_name = _job_file_name(status)
         mc_percent = status.get("mc_percent")
         mc_remaining = status.get("mc_remaining_time")  # minutes
 
@@ -3046,8 +3949,9 @@ class BambuAdapter(PrinterAdapter):
         if mc_remaining is not None:
             print_time_left_seconds = int(mc_remaining) * 60
 
+        # A start is stamped with the print's name, never the plate's path.
         print_time_seconds: int | None = job_elapsed_seconds(
-            self, file_name or None
+            self, (status.get("subtask_name") if is_plate_path(file_name) else file_name) or None
         )
 
         # Layer tracking.
@@ -3085,6 +3989,7 @@ class BambuAdapter(PrinterAdapter):
             job_id=native_job_id,
             ended_as=ended_as,
             active=running,
+            also_named=status.get("subtask_name") or None,
         )
 
     @staticmethod
@@ -3106,7 +4011,7 @@ class BambuAdapter(PrinterAdapter):
             return JobResult.FAILED
         try:
             return (
-                JobResult.CANCELLED if int(raw_error) == 0 else JobResult.FAILED
+                JobResult.CANCELLED if _says_canceled(status, int(raw_error)) else JobResult.FAILED
             )
         except (TypeError, ValueError):
             return JobResult.FAILED
@@ -3129,6 +4034,11 @@ class BambuAdapter(PrinterAdapter):
             return kept
         names = {f.name for f in kept}
         return kept + [f for f in served if f.name not in names]
+
+    def file_list_note(self) -> str | None:
+        if self._stick_state() == _STICK_NONE and self._prints_from_internal_storage():
+            return _ONLY_KILNS_JOBS
+        return None
 
     def _internal_job_files(self) -> list[PrinterFile]:
         """The jobs this adapter put into internal storage, as files."""
@@ -3326,6 +4236,21 @@ class BambuAdapter(PrinterAdapter):
         declared = self._printer_model.removeprefix("bambu_")
         return any(family in _SD_CARD_FAMILIES for family in (declared, serial_family, mqtt_family) if family)
 
+    def _has_no_chamber_fan(self) -> bool:
+        """Whether the declared model, the serial or the firmware names an open-frame family (:data:`_NO_CHAMBER_FAN_FAMILIES`).
+
+        Read without the state lock: the state is built while that lock is held.
+        """
+        try:
+            declared = str(getattr(self, "_printer_model", "") or "").removeprefix("bambu_")
+            named = {declared, _BAMBU_MODEL_FAMILIES.get(str(getattr(self, "_serial", "") or "")[:3].upper())}
+            for mod in tuple(getattr(self, "_fw_modules", None) or ()):
+                if isinstance(mod, dict) and not _is_accessory_module(mod.get("name", "")):
+                    named.add(_BAMBU_MODEL_FAMILIES.get(str(mod.get("product_name") or "").strip()))
+            return any(family in _NO_CHAMBER_FAN_FAMILIES for family in named if family)
+        except Exception:  # noqa: BLE001 -- a model nobody can name keeps its reading
+            return False
+
     def _stick_state(self) -> int | None:
         """The storage-stick state the printer last reported (:func:`storage_stick_state`)."""
         with self._state_lock:
@@ -3360,6 +4285,10 @@ class BambuAdapter(PrinterAdapter):
             if name in self._internal_jobs:
                 return True
         return self._stick_state() == _STICK_NONE and self._sends_jobs_to_internal_storage()
+
+    def keeps_job_inside(self, file_name: str) -> bool:
+        """Whether *file_name* is in internal storage, so the printer cannot hand it back."""
+        return self._kept_internally(file_name)
 
     def upload_file(self, file_path: str) -> UploadResult:
         """Upload a file to the printer via FTPS."""
@@ -3613,10 +4542,16 @@ class BambuAdapter(PrinterAdapter):
         timeout: float = 15.0,
         poll_interval: float = 1.0,
         sent_at: float | None = None,
+        expected_job: str | None = None,
     ) -> tuple[str, int | None]:
-        """Poll MQTT cache until printer enters a print-active state."""
+        """Poll MQTT cache until the printer reports the start."""
+        job_names = {expected_job, os.path.splitext(expected_job)[0]} if expected_job else set()
         deadline = time.monotonic() + timeout
         last_error: int | None = None
+        # A cancel code read before the wait is not taken as an answer to this start.
+        with self._state_lock:
+            held = _int_or_none(self._last_status.get("print_error"))
+        held = held if names_a_cancel(held) else None
         while time.monotonic() < deadline:
             with self._state_lock:
                 stale = (
@@ -3626,6 +4561,18 @@ class BambuAdapter(PrinterAdapter):
                     self._last_status.get("gcode_state", "")
                 ).lower()
                 raw_err = None if stale else self._last_status.get("print_error")
+                if expected_job:
+                    state_at = self._gcode_state_time
+                    job_answered = any(
+                        self._field_seen_at.get(key, 0) >= (sent_at or 0)
+                        and os.path.basename(str(self._last_status.get(key) or "")) in job_names
+                        for key in ("subtask_name", "gcode_file")
+                    )
+                    if state_at < (sent_at or 0) or not job_answered:
+                        state, raw_err = "", None
+            if held is not None and _int_or_none(raw_err) == held and state not in _PRINT_ACTIVE_STATES:
+                time.sleep(poll_interval)
+                continue
             if raw_err is not None:
                 with contextlib.suppress(TypeError, ValueError):
                     err_val = int(raw_err)
@@ -3638,6 +4585,12 @@ class BambuAdapter(PrinterAdapter):
             if last_error is not None and state in ("idle", "finish"):
                 return "failed", last_error
             time.sleep(poll_interval)
+        if held is not None:
+            with self._state_lock:
+                showing = _int_or_none(self._last_status.get("print_error"))
+                state = str(self._last_status.get("gcode_state", "")).lower()
+            if showing == held and state in ("failed", "idle", "finish"):
+                return "not_confirmed", None
         return "timeout", last_error
 
     @staticmethod
@@ -3664,20 +4617,10 @@ class BambuAdapter(PrinterAdapter):
 
             ams_info = self.get_ams_status()
             loaded_trays: dict[int, str] = {}
-            for unit_pos, unit in enumerate(ams_info.get("units", [])):
-                try:
-                    unit_id = int(unit.get("unit_id", unit_pos))
-                except (TypeError, ValueError):
-                    unit_id = unit_pos
-                for tray in unit.get("trays", []):
-                    tray_idx = tray.get("slot")
-                    tray_color = tray.get("tray_color", "")
-                    if tray_idx is not None and tray_color:
-                        try:
-                            key = _bambu_tray_id(unit_id, int(tray_idx))
-                        except (TypeError, ValueError):
-                            continue
-                        loaded_trays[key] = tray_color[:6].upper()
+            for found in _reading_slots(ams_info):
+                tray_color = found.tray.get("tray_color", "")
+                if found.tray_id is not None and tray_color:
+                    loaded_trays[found.tray_id] = tray_color[:6].upper()
 
             for i, slot in enumerate(ams_mapping):
                 if i >= len(expected_colors):
@@ -3687,7 +4630,7 @@ class BambuAdapter(PrinterAdapter):
                 if loaded_hex and expected_hex and expected_hex != loaded_hex:
                     msg = (
                         f"AMS color mismatch: plate {plate_number} filament {i} "
-                        f"expects #{expected_hex} but {_describe_tray_id(slot)} has "
+                        f"expects #{expected_hex} but {_describe_tray_id(slot, reading=ams_info)} has "
                         f"#{loaded_hex} loaded."
                     )
                     logger.warning("%s", msg)
@@ -3891,11 +4834,7 @@ class BambuAdapter(PrinterAdapter):
                 return issues
 
             ams_info = self.get_ams_status()
-            names: list[str] = []
-            for position, unit in enumerate(ams_info.get("units", [])):
-                for tray in unit.get("trays", []):
-                    with contextlib.suppress(TypeError, ValueError):
-                        names.append(_bambu_tray_name(int(unit.get("unit_id", position)), int(tray.get("slot", 0))))
+            names = [found.name for found in _reading_slots(ams_info)]
             total_slots = len(names)
 
             if total_slots == 0:
@@ -3939,6 +4878,341 @@ class BambuAdapter(PrinterAdapter):
             return f"ftp://{_BAMBU_FTP_URL_DIR}/{basename}"
         return f"file:///sdcard/model/{basename}"
 
+    def _starts_several_filaments(self) -> bool:
+        """Whether Kiln starts prints in several filaments on this printer's own tool slots."""
+        from kiln.several_filaments import MODELS
+
+        return (model_of_serial(self._serial) or self._printer_model) in MODELS
+
+    def _requires_tool_slot_approval(self, file_name: str, plate: int, kwargs: dict[str, Any]) -> bool:
+        return self._prints_several_filaments(file_name, plate, kwargs) is not False
+
+    def _prints_several_filaments(self, file_name: str, plate: int, kwargs: dict[str, Any]) -> bool | None:
+        """Whether this start prints from two or more of this printer's tool slots; ``None`` when
+        Kiln has no copy of the file on this computer or cannot read its plate."""
+        if not self._starts_several_filaments() or not file_name.lower().endswith(".3mf"):
+            return False
+        from kiln.printers.print_gate import _filaments_printed_with, _resolve_local_job
+
+        path = _resolve_local_job(file_name, kwargs)
+        mapping = kwargs.get("ams_mapping")
+        if isinstance(mapping, list) and sum(tray != -1 for tray in mapping) >= 2:
+            return True
+        if path is None:
+            return None
+        try:
+            if len(_filaments_printed_with(path, plate)) >= 2:
+                return True
+            count = self.filament_count_3mf(path, plate)
+        except Exception:
+            logger.debug("the print's filaments could not be counted", exc_info=True)
+            return None
+        if count is None or count < 1:
+            return None
+        return count >= 2
+
+    def tool_slot_approval(self, path: str, plate: int, mapping: list[int] | None) -> dict[str, Any] | None:
+        """The exact sliced plate and spool choices to show in the approval."""
+        from kiln.resume_provenance import file_sha256
+        from kiln.several_filaments import approval_slots
+
+        if not self._starts_several_filaments() or not path.lower().endswith(".3mf"):
+            return None
+        digest = file_sha256(path)
+        if not digest:
+            return None
+        with self._state_lock:
+            reading, why = self._fresh_tool_slots_locked()
+        if why:
+            return None
+        decision = self._slots_for_several(os.path.basename(path), path, plate, mapping, None, reading)
+        if decision.refused or not decision.mapping:
+            return None
+        slots = approval_slots(decision.mapping, reading)
+        if len(slots) < 2 or file_sha256(path) != digest:
+            return None
+        return {"sha256": digest, "plate": plate, "slots": slots}
+
+    def _fresh_tool_slots_locked(self) -> tuple[dict[str, Any], str]:
+        """Read the separately numbered slots and tools from the current report."""
+        from kiln.several_filaments import ANOTHER_UNIT
+
+        budget = min(self._cadence.stale_after_seconds(), STALE_STATE_WARN_AGE)
+        ages = [self._field_age_locked(key) for key in ("ams_slots", "rack_tools")]
+        if any(age is None or age > budget for age in ages):
+            return {}, "the printer has not supplied a fresh report of its filament slots and tools"
+        units = _raw_units(self._last_status)
+        if len(units) > 1:
+            return {}, ANOTHER_UNIT
+        if not units or not isinstance(units[0], dict):
+            return {}, "the printer did not report a complete list of its AMS 3P slots"
+        unit = units[0]
+        trays = unit.get("tray")
+        if _unit_kind(unit.get("id"), unit.get("info")) != _KIND_AMS_3P or not isinstance(trays, list):
+            return {}, "the printer did not report a complete list of its AMS 3P slots"
+        ids = [_int_or_none(tray.get("id")) for tray in trays if isinstance(tray, dict)]
+        if (
+            len(ids) != len(trays)
+            or None in ids
+            or len(set(ids)) != len(ids)
+            or not _PROVEN_AMS_3P_SLOTS.issubset(ids)
+            or not _rack_hotends(self._last_status)
+            or any("tray_type" not in tray or "tray_color" not in tray for tray in trays)
+        ):
+            return {}, "the printer did not report a complete list of its AMS 3P slots and tools"
+        return self._read_ams_status(self._last_status), ""
+
+    @staticmethod
+    def _tool_slots_report_refusal(name: str, why: str, *, remedy: str = "", code: str = "") -> CodedPrintResult:
+        from kiln.several_filaments import ANOTHER_UNIT, ANOTHER_UNIT_REMEDY, SLOT_CODE
+
+        remedy = remedy or (ANOTHER_UNIT_REMEDY if why == ANOTHER_UNIT else (
+            "Check the loaded spools on the printer, ask Kiln for the printer's status, then ask to start it again."
+        ))
+        return CodedPrintResult(
+            success=False, refused_before_send=True, code=code or SLOT_CODE,
+            message=f"Kiln did not start {name}: {why}. Nothing was sent to the printer. {remedy}",
+        )
+
+    @classmethod
+    def _approval_refusal(cls, name: str, why: str) -> CodedPrintResult:
+        from kiln.cli_command import kiln_command
+        from kiln.several_filaments import APPROVAL_CODE
+
+        return cls._tool_slots_report_refusal(name, why, code=APPROVAL_CODE, remedy=(
+            f"Ask Kiln to start this file, or run `{kiln_command('print', name)}` in a terminal: Kiln shows the "
+            "sliced plate and the spools it prints from and asks again."
+        ))
+
+    def _tool_slot_hold(self, file_name: str, plate: int, kwargs: dict[str, Any]) -> PrintResult | None:
+        """The refusal for this start in several filaments that does not depend on the approval: the
+        file, the printer's slots and tools, and the printer's own state.  ``None`` when none applies."""
+        from kiln.printers.print_gate import _resolve_local_job
+        from kiln.several_filaments import ANOTHER_UNIT, NOT_YET_CODE, job_of_file
+
+        name = os.path.basename(file_name)
+        local = _resolve_local_job(file_name, kwargs)
+        if local is None:
+            return self._tool_slots_report_refusal(
+                name, "Kiln has no copy of this file on this computer, so it cannot tell which filaments it "
+                "prints with or which slot feeds each", code=NOT_YET_CODE,
+                remedy="Send the file again through Kiln, or slice it again through Kiln, then start it.",
+            )
+        with self._state_lock:
+            units = _raw_units(self._last_status)
+        if len(units) > 1:
+            return self._tool_slots_report_refusal(name, ANOTHER_UNIT, code=NOT_YET_CODE)
+        if any(
+            not isinstance(unit, dict) or _unit_kind(_int_or_none(unit.get("id")), unit.get("info")) != _KIND_AMS_3P
+            for unit in units
+        ):
+            return self._tool_slots_report_refusal(
+                name, "it prints in more than one filament, and the printer reports a filament unit Kiln does not "
+                "know; with it attached, Kiln starts prints in one filament only for now", code=NOT_YET_CODE,
+                remedy="Start it from the printer's own screen, where you choose the slots.",
+            )
+        mapping, use_ams = kwargs.get("ams_mapping"), kwargs.get("use_ams")
+        if use_ams is not False and self.filament_count_3mf(local, plate) is None:
+            return self._tool_slots_report_refusal(
+                name, f"plate {plate}'s record could not be read, so Kiln cannot tell which filaments it uses or "
+                "which slot feeds each", code=NOT_YET_CODE,
+                remedy="Slice it again through Kiln and start the new file, or start it from the printer's own screen.",
+            )
+        if use_ams is False or job_of_file(local, plate) is None:
+            early = self._slots_for_several(name, local, plate, mapping, use_ams, {})
+            return CodedPrintResult(success=False, message=early.message, refused_before_send=True, code=early.code)
+        with self._state_lock:
+            reading, why = self._fresh_tool_slots_locked()
+            status = dict(self._last_status)
+        if why:
+            return self._tool_slots_report_refusal(name, why)
+        decision = self._slots_for_several(name, local, plate, mapping, use_ams, reading)
+        if decision.refused:
+            return CodedPrintResult(
+                success=False, message=decision.message, refused_before_send=True, code=decision.code,
+            )
+        return self._printer_hold_refusal(name, status)
+
+    @classmethod
+    def _printer_hold_refusal(cls, name: str, status: dict[str, Any]) -> CodedPrintResult | None:
+        """The printer's own state that keeps a start in several filaments from being sent."""
+        from kiln.several_filaments import PRINTER_HOLD_CODE
+
+        held = cls._tool_slot_start_hold(status)
+        if not held:
+            return None
+        why, remedy = held
+        return cls._tool_slots_report_refusal(name, why, code=PRINTER_HOLD_CODE, remedy=remedy)
+
+    def _slots_for_several(
+        self, name: str, local_path: Any, plate_number: int, mapping: Any, use_ams: Any, reading: dict[str, Any],
+    ) -> Any:
+        """Where each filament of the file prints from (:func:`kiln.several_filaments.decide`),
+        for the slots *mapping* names or, with none named, the ones its colors match.
+        A print whose file or slots cannot be read is refused."""
+        from kiln import several_filaments
+
+        if use_ams is False:
+            return several_filaments.Decision(code=several_filaments.NOT_YET_CODE, message=(
+                f"Kiln did not start {name}: it prints in several colors, and this start was told not to use the "
+                "printer's filament slots, which are the only feed its tools have. Start it again without that."
+            ))
+        job = several_filaments.job_of_file(local_path if isinstance(local_path, str) else None, plate_number)
+        if job is None:
+            return several_filaments.Decision(code=several_filaments.NOT_YET_CODE, message=(
+                f"Kiln did not start {name}: it prints in several colors, and Kiln could not read which ones from "
+                "a copy on this computer, so it can't tell which slot feeds each. Slice it again through Kiln, or "
+                "send the file again, then start it."
+            ))
+        return several_filaments.decide(
+            job, reading, mapping=mapping if isinstance(mapping, list) and mapping else None, name=name,
+        )
+
+    def _send_tool_slot_start(
+        self, name: str, local_path: str, plate: int, command: dict[str, Any],
+    ) -> tuple[PrintResult | None, float]:
+        """Check the approved bytes and the current machine before publishing once."""
+        from kiln.emergency_start import start_refusal as _stopped
+        from kiln.print_signoff import starting_tool_slot_approval
+        from kiln.resume_provenance import sent_sha256
+        from kiln.several_filaments import approval_slots, decide, job_of_file
+
+        approval = starting_tool_slot_approval()
+        if not approval:
+            return self._approval_refusal(name, "the approval for this file, plate and slots could not be read"), 0
+        if plate != approval.get("plate"):
+            return self._approval_refusal(name, "the plate number is not the one that was approved"), 0
+
+        job = job_of_file(local_path, plate)
+        sha, md5 = hashlib.sha256(), hashlib.md5()
+        try:
+            with open(local_path, "rb") as source:
+                for chunk in iter(lambda: source.read(65536), b""):
+                    sha.update(chunk)
+                    md5.update(chunk)
+        except OSError:
+            return self._approval_refusal(name, "the approved file could not be read on this computer"), 0
+        if job is None or sha.hexdigest() != approval.get("sha256") or sent_sha256(self, name) != sha.hexdigest():
+            return self._approval_refusal(name, "the file is not the one that was approved and sent to the printer"), 0
+        if stopped := _stopped(self):
+            return CodedPrintResult(
+                success=False, message=stopped["reason"], code=stopped["code"], refused_before_send=True,
+            ), 0
+
+        client = self._ensure_mqtt()
+        with self._state_lock:
+            reading, why = self._fresh_tool_slots_locked()
+            if why:
+                return self._tool_slots_report_refusal(name, why), 0
+            status = self._last_status
+            age = self._gcode_state_age_locked()
+            if (
+                not self._mqtt_connected.is_set() or client is not self._mqtt_client
+                or not client.is_connected() or age is None or age > STALE_STATE_WARN_AGE
+            ):
+                return self._tool_slots_report_refusal(
+                    name, "the printer has not reported its current state",
+                    remedy="Check that the printer is on and connected, then ask to start it again.",
+                ), 0
+            if self._gcode_state_time <= self._tool_slot_start_sent_at:
+                return self._tool_slots_report_refusal(
+                    name, "the previous start is unconfirmed",
+                    remedy="Look at the printer's screen: if it is preparing or printing, that start went through.",
+                ), 0
+            if held := self._printer_hold_refusal(name, status):
+                return held, 0
+            mapping = command["ams_mapping"]
+            decision = decide(job, reading, mapping=mapping, name=name)
+            if decision.refused:
+                return CodedPrintResult(
+                    success=False, message=decision.message, refused_before_send=True, code=decision.code,
+                ), 0
+            if (
+                approval_slots(mapping, reading) != approval.get("slots")
+                or _mapping_pairs(mapping, reading) != command["ams_mapping2"]
+            ):
+                return self._approval_refusal(name, "the loaded filament slots changed after approval"), 0
+            command["md5"] = md5.hexdigest()
+            sent_at = time.monotonic()
+            previous = self._tool_slot_start_sent_at
+            self._tool_slot_start_sent_at = sent_at
+            try:
+                self._publish_command({"print": command}, client=client)
+            except Exception as exc:  # the publish may have written to the socket
+                if getattr(exc, "nothing_sent", False):
+                    self._tool_slot_start_sent_at = previous
+                    raise
+                return self._unconfirmed_tool_slot_start(name), sent_at
+        return None, sent_at
+
+    @staticmethod
+    def _tool_slot_start_hold(status: dict[str, Any]) -> tuple[str, str] | None:
+        error = _int_or_none(status.get("print_error"))
+        pause = pause_named_by(error)
+        hms = status.get("hms")
+        if isinstance(hms, list):
+            for item in hms:
+                if not isinstance(item, dict):
+                    continue
+                attr, code = _int_or_none(item.get("attr")), _int_or_none(item.get("code"))
+                if attr is not None and code is not None:
+                    fault_pause = pause_named_by(f"{attr:08X}{code:08X}")
+                    if fault_pause is not None and fault_pause.kind == "door":
+                        pause = fault_pause
+        if (pause is not None and pause.kind == "door") or error == 0x0300404B:
+            return (
+                "the printer reports that its front door or top cover is open",
+                "Close the front door and the top cover, then ask to start it again.",
+            )
+        if error is None:
+            return (
+                "the printer's report does not say whether it has a fault",
+                "Look at the printer's screen; once it shows no error, ask to start it again.",
+            )
+        if stopped_by_a_fault(hms, error):
+            return (
+                f"the printer reports a fault that stops printing (error {format_error_code(error)})" if error else
+                "the printer reports a fault that stops printing",
+                "Read and clear the error on the printer's screen, then ask to start it again.",
+            )
+        if names_a_cancel(error) and not only_a_cancel(error, hms):
+            return (
+                "Kiln could not read the printer's list of faults",
+                "Look at the printer's screen; once it shows no error, ask to start it again.",
+            )
+        state = str(status.get("gcode_state", "")).lower()
+        if state in {"idle", "finish"} or (state == "failed" and (error == 0 or names_a_cancel(error))):
+            return None
+        if state == "failed":
+            return (
+                f"the printer's last print stopped with error {format_error_code(error)}, and the printer still shows it",
+                "Read and clear the error on the printer's screen, then ask to start it again.",
+            )
+        if state == "pause":
+            return (
+                "the printer has a paused print",
+                "Resume or stop that print on the printer's screen, then ask to start this one again.",
+            )
+        if state in {"running", "prepare", "slicing"}:
+            return (
+                "the printer is busy with another print",
+                "Wait until that print finishes or is stopped, then ask to start this one again.",
+            )
+        return (
+            "the printer's report does not say that it is ready for a new print",
+            "Look at the printer's screen; once it shows it is ready, ask to start it again.",
+        )
+
+    @staticmethod
+    def _unconfirmed_tool_slot_start(name: str) -> PrintResult:
+        from kiln.print_signoff import note_start_step_ended
+
+        note_start_step_ended(nothing_left=False, unanswered=True)
+        return CodedPrintResult(
+            success=True, code="TOOL_SLOT_START_UNCONFIRMED",
+            message=f"The start of {name} is unconfirmed. Check the printer's screen now. Do not resend the start.",
+        )
+
     def _start_print_impl(self, file_name: str, **kwargs: Any) -> PrintResult:
         """Begin printing a file on the Bambu printer."""
         basename = os.path.basename(file_name)
@@ -3949,6 +5223,8 @@ class BambuAdapter(PrinterAdapter):
             already_active = str(self._last_status.get("gcode_state", "")).lower() in _PRINT_ACTIVE_STATES
 
         warnings: list[str] = []
+        #: For a print in several filaments: where each color prints from, and what its start looks like.
+        several_said = ""
 
         if basename.lower().endswith(".3mf"):
             from kiln.printers.print_gate import printed_plate_number
@@ -3959,9 +5235,10 @@ class BambuAdapter(PrinterAdapter):
             ams_mapping = kwargs.get("ams_mapping")
             use_ams = kwargs.get("use_ams", False)
 
+            strict_start = self._requires_tool_slot_approval(basename, plate_num, kwargs)
             local_path = kwargs.get("local_file_path")
             file_md5 = ""
-            if local_path and os.path.isfile(local_path):
+            if not strict_start and local_path and os.path.isfile(local_path):
                 file_md5 = self._compute_file_md5(local_path)
 
             declared: int | None = None
@@ -3977,7 +5254,8 @@ class BambuAdapter(PrinterAdapter):
                         local_path, plate_num,
                     )
                     if auto_mapping is not None:
-                        if too_short:
+                        # A start from separate tool slots is mapped by its slots below.
+                        if too_short and not strict_start:
                             logger.warning(
                                 "Plate %d declares %d filaments but the "
                                 "supplied ams_mapping %s covers %d — using "
@@ -3996,18 +5274,34 @@ class BambuAdapter(PrinterAdapter):
                             )
                         ams_mapping = auto_mapping
                         use_ams = True
-                        logger.info(
-                            "Auto-detected multi-material in plate %d — "
-                            "setting use_ams=True, ams_mapping=%s",
-                            plate_num,
-                            ams_mapping,
-                        )
+                        if not strict_start:
+                            logger.info(
+                                "Auto-detected multi-material in plate %d — "
+                                "setting use_ams=True, ams_mapping=%s",
+                                plate_num,
+                                ams_mapping,
+                            )
 
             if (
                 ams_mapping is None
                 and "use_ams" not in kwargs
             ):
+                # Left to here by _spool_for_the_start: a resume, an approved
+                # tool-slot start, a yes stored before spools were kept, a
+                # file Kiln has no copy of.
                 loaded_trays = self._peek_loaded_ams_trays()
+                if loaded_trays and all(tray["tray_id"] is None for tray in loaded_trays):
+                    return PrintResult(
+                        success=False,
+                        message=(
+                            f"Kiln did not start {basename}: the filament loaded on this printer is in a "
+                            "filament unit of a kind Kiln does not know, so it cannot tell the printer which "
+                            "slot to print from, and it did not start the print on a guess. Start it from the "
+                            "printer's own screen, where you choose the slot."
+                        ),
+                        refused_before_send=True,
+                    )
+                loaded_trays = [tray for tray in loaded_trays or [] if tray["tray_id"] is not None] or loaded_trays
                 if loaded_trays:
                     slot_idx = int(loaded_trays[0]["tray_id"])
                     ams_mapping = [slot_idx]
@@ -4040,17 +5334,131 @@ class BambuAdapter(PrinterAdapter):
                 and not kwargs.get("resume_from_paused")
                 and not is_resume_mode_3mf(basename)
             ):
-                return PrintResult(
-                    success=False,
-                    message=(
-                        f"Kiln could not read which filaments {basename} uses (plate {plate_num}'s "
-                        "record could not be read), so it cannot tell which AMS tray should feed "
-                        "each one, and it did not start the print on a guess. Start it from the "
-                        "printer's own screen, where you choose the trays, or slice it again "
-                        "through Kiln and start the new file."
-                    ),
-                    refused_before_send=True,
+                if not (local_path and os.path.isfile(local_path)) and self._kept_internally(basename):
+                    # No fault in the file: Kiln has no copy of it to read.
+                    said = (
+                        f"Kiln has no copy of {fence(basename)} on this computer to read which filaments it uses: "
+                        "the file it was sent from was moved or changed since, or another program sent it, and "
+                        "this printer doesn't hand its files back. So Kiln can't tell which AMS tray should feed "
+                        "it, and nothing was started. Send it again with `upload_file` and start it, or start it "
+                        "from the printer's own screen, where you choose the trays."
+                    )
+                else:
+                    why = (
+                        f"plate {plate_num}'s record could not be read" if local_path and os.path.isfile(local_path)
+                        else "Kiln has no copy of it here, and the printer did not hand it back"
+                    )
+                    said = (
+                        f"Kiln could not read which filaments {basename} uses ({why}), so it cannot tell which AMS "
+                        "tray should feed each one, and it did not start the print on a guess. Start it from the "
+                        "printer's own screen, where you choose the trays, or slice it again through Kiln and "
+                        "start the new file."
+                    )
+                return PrintResult(success=False, message=said, refused_before_send=True)
+
+            # One color, from a slot named by its unit and slot as well.
+            own_units: dict[str, Any] = {}
+            #: The slots of a print in several filaments, where each slot feeds a tool of its own.
+            own_tools: Any = None
+            with self._state_lock:
+                kinds = _unit_kinds(self._last_status)
+                tool_rack = _rack_hotends(self._last_status) is not None
+            other_units = bool(kinds)
+            known_only = _KIND_UNKNOWN not in kinds.values()
+            separately_numbered = other_units or self._starts_several_filaments()
+            if separately_numbered:
+                fed = [entry for entry in ams_mapping if entry != -1]
+                continues = bool(kwargs.get("resume_from_paused")) or is_resume_mode_3mf(basename)
+                several = strict_start or (
+                    not continues and ((declared or 0) >= 2 or len(fed) >= 2)
                 )
+                if several and self._starts_several_filaments():
+                    with self._state_lock:
+                        reading, why = self._fresh_tool_slots_locked()
+                    if why:
+                        return self._tool_slots_report_refusal(basename, why)
+                    decision = self._slots_for_several(
+                        basename, local_path, plate_num, kwargs.get("ams_mapping"), kwargs.get("use_ams"), reading,
+                    )
+                    if decision.refused:
+                        return CodedPrintResult(
+                            success=False, message=decision.message, refused_before_send=True, code=decision.code,
+                        )
+                    if decision.mapping is None:
+                        return self._tool_slots_report_refusal(basename, "the slots for the plate could not be matched")
+                    ams_mapping, use_ams = decision.mapping, True
+                    fed = [entry for entry in ams_mapping if entry != -1]
+                    own_tools, warnings = decision, []
+                    several = False
+                if several:
+                    return PrintResult(
+                        success=False,
+                        message=(
+                            f"Kiln did not start {basename}: it prints in more than one filament, and on this "
+                            "printer Kiln starts prints in one filament only for now. Start it from the "
+                            "printer's own screen"
+                            + (", or print a one-filament version through Kiln." if known_only else ".")
+                        ),
+                        refused_before_send=True,
+                    )
+                if use_ams and (other_units or own_tools is not None):
+                    if own_tools is None:
+                        try:
+                            reading = self.get_ams_status()
+                        except PrinterError:
+                            reading = {}
+                    pairs = _mapping_pairs(ams_mapping, reading)
+                    if pairs is None:
+                        listed = [
+                            f"{found.tray_id} (slot {found.name})"
+                            for found in _reading_slots(reading)
+                            if found.loaded and found.tray_id is not None
+                        ]
+                        have = (
+                            f"The loaded slots it reports are tray {', tray '.join(listed)}; name one of those, "
+                            "or start it from the printer's own screen, where you choose the slot."
+                            if listed else
+                            "It reports no loaded slot Kiln can name, so start it from the printer's own screen, "
+                            "where you choose the slot."
+                        )
+                        return PrintResult(
+                            success=False,
+                            message=(
+                                f"Kiln did not start {basename}: the start names tray "
+                                f"{', '.join(str(entry) for entry in fed) or 'nothing'}, which is not a slot this "
+                                f"printer reports. {have}"
+                            ),
+                            refused_before_send=True,
+                        )
+                    unproven = next(
+                        (
+                            pair for pair in pairs
+                            if kinds.get(pair["ams_id"]) == _KIND_AMS_3P and pair["slot_id"] not in _PROVEN_AMS_3P_SLOTS
+                        ),
+                        None,
+                    )
+                    if unproven is not None:
+                        return PrintResult(
+                            success=False,
+                            message=(
+                                f"Kiln did not start {basename}: it would print from slot {unproven['slot_id'] + 1} "
+                                "of the AMS 3P, and Kiln has only proven slots 1 to 5 on this unit so far, so it did "
+                                "not start the print on a guess. Move the spool to one of those slots and start "
+                                "again, or start it from the printer's own screen, where you choose the slot."
+                            ),
+                            refused_before_send=True,
+                        )
+                    own_units["ams_mapping2"] = pairs
+                    if tool_rack or own_tools is not None:
+                        own_units["nozzle_offset_cali"] = _NOZZLE_OFFSET_AUTO
+                        chosen = next(
+                            (found for found in _reading_slots(reading) if fed and found.tray_id == fed[0]), None
+                        )
+                        if own_tools is None and chosen is not None and chosen.tray.get("loaded_in_tool") is False:
+                            warnings.append(
+                                f"The tool that slot {chosen.name} feeds does not report filament in it yet; "
+                                "the printer may ask for the filament to be pushed in before it prints."
+                            )
 
             if use_ams and local_path and os.path.isfile(local_path):
                 meta = self._read_3mf_plate_meta(local_path, plate_num)
@@ -4071,15 +5479,22 @@ class BambuAdapter(PrinterAdapter):
                             logger.warning("%s", msg)
                             warnings.append(msg)
 
+            if own_tools is not None:
+                from kiln.several_filaments import start_up_words
+
+                several_said = f"Printing {', '.join(own_tools.spools)}. {start_up_words(len(own_tools.spools))}"
             if local_path and os.path.isfile(local_path):
                 filament_issues = self._validate_3mf_filament_ids(local_path, plate_num)
                 if filament_issues:
                     return PrintResult(
                         success=False,
                         message=" ".join(filament_issues),
+                        refused_before_send=True,
                     )
 
-            if use_ams and local_path and os.path.isfile(local_path):
+            if own_tools is not None:
+                warnings.extend(own_tools.notes)
+            elif use_ams and local_path and os.path.isfile(local_path):
                 warnings.extend(
                     self._check_ams_color_mismatch(local_path, plate_num, ams_mapping)
                 )
@@ -4100,39 +5515,49 @@ class BambuAdapter(PrinterAdapter):
                 if note:
                     warnings.append(note)
 
-            self._publish_command(
-                {
-                    "print": {
-                        "sequence_id": self._next_seq(),
-                        "command": "project_file",
-                        "param": f"Metadata/plate_{plate_num}.gcode",
-                        "subtask_name": subtask_name,
-                        # A job in internal storage is named as well as addressed.
-                        "file": basename if job_url.startswith("brtc://") else "",
-                        "url": job_url,
-                        "md5": file_md5,
-                        "bed_type": str(kwargs.get("bed_type", "auto")),
-                        "timelapse": bool(kwargs.get("timelapse", False)),
-                        "bed_leveling": bool(kwargs.get("bed_leveling", True)),
-                        "flow_cali": bool(kwargs.get("flow_cali", False)),
-                        "vibration_cali": bool(kwargs.get("vibration_cali", False)),
-                        "layer_inspect": bool(kwargs.get("layer_inspect", False)),
-                        "use_ams": bool(use_ams),
-                        "ams_mapping": ams_mapping,
-                        "profile_id": "0",
-                        "project_id": "0",
-                        "subtask_id": "0",
-                        "task_id": "0",
-                    }
-                }
-            )
+            command = {
+                "sequence_id": self._next_seq(),
+                "command": "project_file",
+                "param": f"Metadata/plate_{plate_num}.gcode",
+                "subtask_name": subtask_name,
+                # A job in internal storage is named as well as addressed.
+                "file": basename if job_url.startswith("brtc://") else "",
+                "url": job_url,
+                "md5": file_md5,
+                "bed_type": str(kwargs.get("bed_type", "auto")),
+                "timelapse": bool(kwargs.get("timelapse", False)),
+                "bed_leveling": bool(kwargs.get("bed_leveling", True)),
+                "flow_cali": bool(kwargs.get("flow_cali", False)),
+                "vibration_cali": bool(kwargs.get("vibration_cali", False)),
+                "layer_inspect": bool(kwargs.get("layer_inspect", False)),
+                "use_ams": bool(use_ams),
+                "ams_mapping": ams_mapping,
+                **own_units,
+                "profile_id": "0",
+                "project_id": "0",
+                "subtask_id": "0",
+                "task_id": "0",
+            }
+            if own_tools is not None:
+                try:
+                    refused, command_sent_at = self._send_tool_slot_start(basename, local_path, plate_num, command)
+                except PrinterError:
+                    raise
+                except Exception:  # noqa: BLE001 -- a final file or safety check did not finish
+                    logger.debug("tool-slot start check failed", exc_info=True)
+                    return self._approval_refusal(basename, "the final approval or safety check could not finish")
+                if refused is not None:
+                    return refused
+                already_active = False
+            else:
+                self._publish_command({"print": command})
         else:
             # Raw G-code file
             if file_name.startswith("/"):
                 # This is a path on the printer's SD card — always POSIX-style
                 path = posixpath.normpath(file_name)
                 if not (path.startswith("/sdcard/") or path.startswith("/cache/")):
-                    raise PrinterError(f"File path must be under /sdcard/ or /cache/, got: {file_name!r}")
+                    raise never_sent(PrinterError(f"File path must be under /sdcard/ or /cache/, got: {file_name!r}"))
             else:
                 if self._last_storage_path == _INTERNAL_STORAGE or (
                     self._last_storage_path is None and self._sends_jobs_to_internal_storage()
@@ -4177,33 +5602,32 @@ class BambuAdapter(PrinterAdapter):
         warn_suffix = ""
         if warnings:
             warn_suffix = " WARNING: " + "; ".join(warnings)
+        if several_said:
+            warn_suffix = f" {several_said}{warn_suffix}"
 
         if not already_active:
-            result_state, error_code = self._wait_for_print_start(
-                sent_at=command_sent_at,
-            )
+            try:
+                result_state, error_code = self._wait_for_print_start(
+                    sent_at=command_sent_at,
+                    **({"expected_job": basename} if several_said else {}),
+                )
+            except Exception:
+                if several_said:
+                    return self._unconfirmed_tool_slot_start(basename)
+                raise
             if result_state == "failed":
                 self._restore_nozzle_detection_now("the print never started")
-                err_detail = ""
-                if error_code is not None:
-                    known = _KNOWN_PRINT_ERRORS.get(error_code)
-                    if known:
-                        err_detail = f" {known}"
-                    elif _is_nozzle_clump_error(error_code):
-                        err_detail = f" {_NOZZLE_CLUMP_MESSAGE}"
-                    else:
-                        err_detail = (
-                            f" Printer reported error code {error_code} "
-                            f"(hex {error_code:08X}). Check the Bambu Wiki "
-                            f"or printer LCD for details."
-                        )
                 return PrintResult(
                     success=False,
-                    message=(
-                        f"Print command sent for {basename} but printer "
-                        f"reported a failure.{err_detail}"
-                    ),
+                    message=_start_failure_sentence(error_code, device_type=device_type_from_serial(self._serial)),
                 )
+            if several_said and result_state in ("timeout", "not_confirmed"):
+                return self._unconfirmed_tool_slot_start(basename)
+            if result_state == "not_confirmed":
+                from kiln.print_signoff import note_start_step_ended
+
+                note_start_step_ended(nothing_left=False, unanswered=True)
+                return CodedPrintResult(success=False, code=CODE_START_NOT_CONFIRMED, message=START_NOT_CONFIRMED)
             if result_state == "timeout":
                 with self._state_lock:
                     current_state = str(self._last_status.get("gcode_state", "unknown")).lower()
@@ -4312,15 +5736,22 @@ class BambuAdapter(PrinterAdapter):
             return (
                 self._gcode_state_time,
                 self._last_status.get("gcode_state"),
-                (
-                    self._field_seen_at.get("nozzle_target_temper", 0.0),
-                    self._last_status.get("nozzle_target_temper"),
-                ),
+                self._nozzle_setting_locked(),
                 (
                     self._field_seen_at.get("bed_target_temper", 0.0),
                     self._last_status.get("bed_target_temper"),
                 ),
             )
+
+    def _nozzle_setting_locked(self) -> tuple[float, Any]:
+        """``(when last carried, nozzle setting)``; off only when every tool is off."""
+        top = self._last_status.get("nozzle_target_temper")
+        rack = _tool_on_the_head(self._last_status, running=False)
+        if rack is None:
+            return self._field_seen_at.get("nozzle_target_temper", 0.0), top
+        if rack.hottest is None:
+            return 0.0, None
+        return self._field_seen_at.get("rack_tools", 0.0), max(rack.hottest[1], _int_or_none(top) or 0)
 
     @staticmethod
     def _heater_cut_word(reading: tuple[float, Any], sent: float) -> str:
@@ -4422,7 +5853,13 @@ class BambuAdapter(PrinterAdapter):
         return PrintResult(success=True, message="Print paused.")
 
     def _resume_print_impl(self) -> PrintResult:
-        """Resume a previously paused print job."""
+        """Resume a previously paused print job.
+
+        Refused while the printer reports a tool it could not pick up or put back."""
+        with self._state_lock:
+            fault = _int_or_none(self._last_status.get("print_error"))
+        if (stuck := tool_fault(fault)) is not None and stuck[0] == "not_picked":
+            return PrintResult(success=False, message=f"Kiln did not resume the print. {tool_fault_reading(fault)}")
         self._send_print_command("resume")
         return PrintResult(success=True, message="Print resumed.")
 
@@ -4699,6 +6136,28 @@ class BambuAdapter(PrinterAdapter):
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
 
+    def _spool_for_the_start(self, file_name: str, kwargs: dict[str, Any]) -> Any:
+        """The slot a start in one filament is sent from: the one the person
+        said yes to, else the one picked for the file."""
+        from kiln.print_signoff import starting_spool, starting_tool_slot_approval
+        from kiln.registry import stable_machine_fingerprint
+        from kiln.spool_pick import for_the_start
+
+        if (
+            not file_name.lower().endswith(".3mf") or starting_tool_slot_approval() is not None
+            or kwargs.get("resume_from_paused") or is_resume_mode_3mf(file_name)
+        ):
+            return None
+        try:
+            status = self._get_cached_status()
+        except Exception:  # noqa: BLE001 -- a printer that does not say what is loaded
+            logger.debug("loaded spools not read before the start", exc_info=True)
+            status = {}
+        reading = self._read_ams_status(status) if status.get("ams") else None
+        return for_the_start(
+            file_name, kwargs, reading, approved=starting_spool(), machine=stable_machine_fingerprint(self) or "",
+        )
+
     def _peek_loaded_ams_trays(self) -> list[dict[str, Any]] | None:
         """Return loaded AMS trays from cached MQTT status."""
         try:
@@ -4777,6 +6236,12 @@ class BambuAdapter(PrinterAdapter):
         status = self._get_cached_status()
         ams_data = status.get("ams")
 
+        needs_slots = False
+        if self._starts_several_filaments():
+            with self._state_lock:
+                budget = min(self._cadence.stale_after_seconds(), STALE_STATE_WARN_AGE)
+                ages = [self._field_age_locked(key) for key in ("ams_slots", "rack_tools")]
+                needs_slots = any(age is None or age > budget for age in ages)
         if not ams_data:
             self._publish_command(
                 {"pushing": {"sequence_id": self._next_seq(), "command": "pushall"}}
@@ -4784,7 +6249,33 @@ class BambuAdapter(PrinterAdapter):
             time.sleep(min(2.0, self._timeout / 2))
             status = self._get_cached_status()
             ams_data = status.get("ams")
+        elif needs_slots:
+            # The cached slots stand when the printer cannot be asked for a new report.
+            with contextlib.suppress(PrinterError):
+                self._publish_command(
+                    {"pushing": {"sequence_id": self._next_seq(), "command": "pushall"}}
+                )
+                time.sleep(min(2.0, self._timeout / 2))
+                status = self._get_cached_status()
+                ams_data = status.get("ams")
 
+        if not self._fw_modules and not self._fw_modules_requested:
+            self._fw_modules_requested = True
+            with contextlib.suppress(Exception):
+                self._publish_command(
+                    {"info": {"sequence_id": self._next_seq(), "command": "get_version"}}
+                )
+                time.sleep(min(1.5, self._timeout / 2))
+        with self._state_lock:
+            feeder_age = self._field_age_locked("ams")
+            stale_after = self._cadence.stale_after_seconds()
+        return self._read_ams_status(status, feeder_age=feeder_age, stale_after=stale_after)
+
+    def _read_ams_status(
+        self, status: dict[str, Any], *, feeder_age: float | None = None, stale_after: float | None = None,
+    ) -> dict[str, Any]:
+        """Describe the slots in one status snapshot without contacting the printer."""
+        ams_data = status.get("ams")
         ams_wrapper: dict[str, Any] = {}
         if isinstance(ams_data, dict):
             ams_wrapper = ams_data
@@ -4820,19 +6311,17 @@ class BambuAdapter(PrinterAdapter):
         ref, source = _feeding_ref(status)
         result["feeding"] = _feeding_record(ref, source)
         result["feeding_source"] = source
+        activity = _filament_activity(
+            status, evidence_age=feeder_age, stale_after=stale_after
+        )
+        if activity is not None:
+            result["filament_activity"] = activity.to_dict()
 
         if not isinstance(ams_data, list):
             return result
 
         humidity_known = self._printer_model not in ("bambu_a1", "bambu_a1_mini")
 
-        if not self._fw_modules and not self._fw_modules_requested:
-            self._fw_modules_requested = True
-            with contextlib.suppress(Exception):
-                self._publish_command(
-                    {"info": {"sequence_id": self._next_seq(), "command": "get_version"}}
-                )
-                time.sleep(min(1.5, self._timeout / 2))
         module_by_unit: dict[int, str] = {}
         for mod in self._fw_modules or []:
             if not isinstance(mod, dict):
@@ -4841,17 +6330,27 @@ class BambuAdapter(PrinterAdapter):
             if _is_accessory_module(name):
                 module_by_unit[int(name.partition("/")[2])] = name
 
+        hotends = {
+            _int_or_none(entry.get("addr_id")): entry for entry in _rack_hotends(status) or []
+        }
         for unit in ams_data:
             if not isinstance(unit, dict):
                 continue
             unit_id = unit.get("id", 0)
-            humidity = unit.get("humidity")
+            kind = _unit_kind(unit_id, unit.get("info"))
+            zone = _zone_climate(unit)
+            humidity = unit.get("humidity", zone.get("humidity"))
             humidity_int: int | None = None
             if humidity is not None:
                 with contextlib.suppress(TypeError, ValueError):
                     humidity_int = int(humidity)
             humidity_raw_int: int | None = None
-            raw_h = unit.get("humidity_raw")
+            raw_h = unit.get("humidity_raw", zone.get("humidity_raw"))
+            temp_c: float | None = None
+            raw_temp = unit.get("temp", zone.get("temp"))
+            if raw_temp is not None:
+                with contextlib.suppress(TypeError, ValueError):
+                    temp_c = float(raw_temp) or None
             if raw_h is not None:
                 with contextlib.suppress(TypeError, ValueError):
                     humidity_raw_int = int(raw_h)
@@ -4890,21 +6389,35 @@ class BambuAdapter(PrinterAdapter):
                         with contextlib.suppress(TypeError, ValueError):
                             bed_t = int(raw_bed)
                     tag_uid = str(tray.get("tag_uid") or "").strip()
-                    remaining_known = bool(tag_uid) and set(tag_uid) != {"0"}
+                    remaining_grams, remaining_source = _amount_left(tray, remain_int, tag_uid)
+                    remaining_known = remaining_source is not None
                     entry: dict[str, Any] = {
                         "slot": slot_id,
                         "tray_type": tray.get("tray_type", ""),
                         "tray_color": tray.get("tray_color", ""),
                         "remain": remain_int,
                         "remaining_known": remaining_known,
+                        **({"remaining_grams": remaining_grams} if remaining_grams is not None else {}),
+                        **({"remaining_source": remaining_source} if remaining_source else {}),
                         "tag_uid": tag_uid,
                         "nozzle_temp_min": nozzle_min,
                         "nozzle_temp_max": nozzle_max,
                         "bed_temp": bed_t,
                     }
                     with contextlib.suppress(TypeError, ValueError):
-                        entry["tray_id"] = _bambu_tray_id(int(unit_id), int(slot_id))
-                        entry["name"] = _bambu_tray_name(int(unit_id), int(slot_id))
+                        entry["name"] = _slot_name(int(unit_id), int(slot_id), kind)
+                        tray_id = _slot_tray_id(int(unit_id), int(slot_id), kind)
+                        if tray_id is not None:
+                            entry["tray_id"] = tray_id
+                        if kind == _KIND_AMS_3P:
+                            # The tool this slot feeds.
+                            hotend = hotends.get(int(slot_id))
+                            entry["tool_fitted"] = hotend is not None
+                            if hotend is not None:
+                                entry["loaded_in_tool"] = _hotend_holds_filament(hotend)
+                                size = _hotend_nozzle_mm(hotend)
+                                if size is not None:
+                                    entry["tool_nozzle_mm"] = size
                     trays.append(entry)
 
             unit_out: dict[str, Any] = {
@@ -4914,9 +6427,15 @@ class BambuAdapter(PrinterAdapter):
                 "trays": trays,
             }
             with contextlib.suppress(TypeError, ValueError):
-                unit_out["name"] = _bambu_unit_name(int(unit_id))
+                label = _unit_label(int(unit_id), kind)
+                if label:
+                    unit_out["name"] = label
+            if kind is not None:
+                unit_out["kind"] = kind
             if humidity_raw_int is not None:
                 unit_out["humidity_raw"] = humidity_raw_int
+            if temp_c is not None:
+                unit_out["temp_c"] = temp_c
             if dry_time_int is not None:
                 unit_out["dry_time"] = dry_time_int
             if isinstance(dry_setting, dict):
@@ -5211,7 +6730,7 @@ class BambuAdapter(PrinterAdapter):
         """Report the fault the printer raised, in its own words."""
         ordered = sorted(codes, key=lambda pair: (pair[1] != "hms", pair[0]))
         code, kind = ordered[0]
-        fault = read_bambu_fault(code, kind=kind)
+        fault = read_bambu_fault(code, kind=kind, device_type=device_type_from_serial(self._serial))
         hint = fault.reading
         details: dict[str, Any] = {
             "all_new_faults": [
@@ -5224,11 +6743,17 @@ class BambuAdapter(PrinterAdapter):
         if fault.remedy:
             details["remedy"] = fault.remedy
             message = f"{message} {fault.remedy}"
-        found = lookup_screen_text(
-            code, device_type=device_type_from_serial(self._serial), kind=kind
-        )
+        device_type = device_type_from_serial(self._serial)
+        found = lookup_screen_text(code, device_type=device_type, kind=kind)
         if found is not None:
             details["screen_text"], details["source"] = found
+        elif ask_in_flight(device_type):
+            coming = (
+                f"Bambu's own words for {details['screen_code']} are being fetched "
+                "now; printer_status will show them in a few seconds."
+            )
+            details["screen_text_coming"] = coming
+            message = f"{message} {coming}"
         return FilamentOpResult(
             success=False,
             action=plan.action,
@@ -5355,6 +6880,13 @@ class BambuAdapter(PrinterAdapter):
     def _load_filament_impl(self, plan: FilamentOpPlan) -> FilamentOpResult:
         """Feed an AMS tray (or the external spool) to the nozzle."""
         ref = _read_tray_id(plan.slot) if plan.slot is not None else None
+        with self._state_lock:
+            other_units = bool(_unit_kinds(self._last_status))
+        if other_units and plan.slot is not None:
+            raise PrinterError(
+                "Kiln does not load filament on this printer yet: its filament unit is loaded from the "
+                "printer's own screen. Load the slot there, then use `ams_status` to see it."
+            )
         if plan.slot is None or (ref is not None and ref.external):
             target = self._BAMBU_EXTERNAL_SPOOL_TRAY
         elif ref is None or not ref.loaded_tray:
@@ -5679,6 +7211,15 @@ class BambuAdapter(PrinterAdapter):
             )
         return safe_path
 
+    def will_record(self, plate: str | None, kwargs: dict[str, Any]) -> bool:
+        """Whether this printer will record its own video of the sliced file
+        *plate* when the print starts."""
+        from kiln.printers.print_gate import printed_plate_number
+
+        with self._state_lock:
+            status = dict(self._last_status)
+        return bambu_own_video.has_room(status) and bambu_own_video.file_records(plate, printed_plate_number(kwargs))
+
     def read_print_file(self, file_name: str) -> bytes | None:
         """The printer's own copy of *file_name*, read back over FTPS; ``None`` for a job in internal storage."""
         if self._kept_internally(file_name):
@@ -5755,6 +7296,126 @@ class BambuAdapter(PrinterAdapter):
                 ftp.quit()
             except Exception as exc:
                 logger.debug("Failed to quit FTP session after reading a file's size: %s", exc)
+
+    # ------------------------------------------------------------------
+    # PrinterAdapter -- copying the printer's own files (read-only)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _fetch_path(where: dict[str, Any]) -> str:
+        """The file server path *where* names, made plain."""
+        return "/" + "/".join(where_parts(where.get("path") if isinstance(where, dict) else None))
+
+    @staticmethod
+    def _ftp_done(ftp: ftplib.FTP_TLS) -> None:
+        """End an FTPS session, closing it when the printer does not answer the goodbye."""
+        try:
+            ftp.quit()
+        except Exception:  # noqa: BLE001
+            with contextlib.suppress(Exception):
+                ftp.close()
+
+    @staticmethod
+    def _fetch_failed(what: str, exc: Exception) -> PrinterError:
+        """The failure for a read of the file server that did not come through."""
+        if isinstance(exc, ftplib.error_perm) and str(exc)[:3] == "550":
+            return PrinterError(f"Kiln couldn't {what}: the printer has nothing at that place.", cause=exc)
+        why = _plain_words.said(exc).strip().rstrip(".")
+        return PrinterError(f"Kiln couldn't {what}: {why}.", cause=exc)
+
+    def list_folder(self, where: dict[str, Any]) -> list[FolderEntry] | None:
+        """The entries of a folder on the file server, over MLSD, LIST or NLST."""
+        folder = self._fetch_path(where)
+        ftp = self._ftp_connect()
+        try:
+            return self._folder_entries(ftp, folder)
+        except Exception as exc:
+            raise self._fetch_failed("list that folder on the printer", exc) from exc
+        finally:
+            self._ftp_done(ftp)
+
+    @staticmethod
+    def _folder_entries(ftp: ftplib.FTP_TLS, folder: str) -> list[FolderEntry]:
+        """What *folder* holds: MLSD first, then LIST, then NLST."""
+
+        def entry(name: str, size: int | None, is_dir: bool) -> FolderEntry:
+            return FolderEntry(name, size, is_dir, {"path": posixpath.join(folder, name)})
+
+        try:
+            found = []
+            for name, facts in ftp.mlsd(folder):
+                kind = str(facts.get("type") or "").lower()
+                if name in (".", "..") or kind in ("cdir", "pdir"):
+                    continue
+                size = str(facts.get("size") or "")
+                found.append(entry(name, int(size) if size.isdigit() else None, kind == "dir"))
+            return found
+        except ftplib.error_perm as exc:
+            if str(exc)[:3] not in ("500", "502"):
+                raise
+        lines: list[str] = []
+        try:
+            ftp.retrlines(f"LIST {folder}", lines.append)
+        except ftplib.error_perm:
+            names = [posixpath.basename(n.rstrip("/")) for n in ftp.nlst(folder)]
+            return [entry(n, None, False) for n in names if n not in ("", ".", "..")]
+        found = []
+        for line in lines:
+            parts = line.split(None, 8)
+            if len(parts) < 9 or parts[8] in (".", ".."):
+                continue
+            found.append(entry(parts[8], int(parts[4]) if parts[4].isdigit() else None, line.startswith("d")))
+        return found
+
+    def read_small_file(self, where: dict[str, Any], max_bytes: int) -> bytes | None:
+        """The first *max_bytes* of a file on the file server, over RETR."""
+        path = self._fetch_path(where)
+        taken = bytearray()
+
+        def take(chunk: bytes) -> None:
+            taken.extend(chunk[: max(0, max_bytes - len(taken))])
+            if len(taken) >= max_bytes:
+                raise _EnoughRead
+
+        ftp = self._ftp_connect()
+        try:
+            ftp.retrbinary(f"RETR {path}", take)
+        except _EnoughRead:
+            pass
+        except Exception as exc:
+            raise self._fetch_failed("read that file on the printer", exc) from exc
+        finally:
+            self._ftp_done(ftp)
+        return bytes(taken)
+
+    def fetch_file(self, where: dict[str, Any], out: BinaryIO, max_bytes: int) -> int | None:
+        """Write a file on the file server to *out*, over SIZE and RETR."""
+        path = self._fetch_path(where)
+        written = 0
+
+        def write(chunk: bytes) -> None:
+            nonlocal written
+            written += len(chunk)
+            if written > max_bytes:
+                raise over_cap()
+            out.write(chunk)
+
+        ftp = self._ftp_connect()
+        try:
+            known: int | None = None
+            with contextlib.suppress(Exception):
+                ftp.voidcmd("TYPE I")
+                known = ftp.size(path)
+            if isinstance(known, int) and known > max_bytes:
+                raise over_cap()
+            ftp.retrbinary(f"RETR {path}", write)
+        except FetchCapReached:
+            raise
+        except Exception as exc:
+            raise self._fetch_failed("copy that file from the printer", exc) from exc
+        finally:
+            self._ftp_done(ftp)
+        return written
 
     def delete_file(self, file_path: str) -> bool:
         """Delete a file from the printer's storage via FTPS."""

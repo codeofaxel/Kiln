@@ -223,6 +223,17 @@ def _resolve(printer_name: str) -> Any:
     return default if family and family == printer_name.lower() else None
 
 
+def _keep_filming(printer_name: str, adapter: Any) -> None:
+    """Carry on, in this process, the pictures of a print video
+    (:func:`kiln.print_videos.take_over`).  Never raises."""
+    try:
+        from kiln.print_videos import take_over
+
+        take_over(printer_name, adapter)
+    except Exception:  # noqa: BLE001 -- a video never affects the watch
+        logger.debug("ending watch: print video not carried on", exc_info=True)
+
+
 def _stamp_start_from_row(adapter: Any, row: dict[str, Any]) -> None:
     """Give the stopwatch the row's wall-clock start, so the ending banks hours."""
     try:
@@ -266,6 +277,7 @@ def watch(
     adapter = resolve(printer_name)
     if adapter is None:
         return "no_adapter"
+    _keep_filming(printer_name, adapter)
     stamped = False
     backoff = UNREACHABLE_BACKOFF_S[0]
     not_printing_since: float | None = None

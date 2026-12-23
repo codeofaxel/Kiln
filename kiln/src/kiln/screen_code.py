@@ -44,6 +44,7 @@ refused without counting, and the banner shown again.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -90,6 +91,10 @@ LIMITS_TOOL = "add_safety_profile"
 #: says (:func:`kiln.printer_setup.set_printer_model`).  Each banner names
 #: its own question; a code shown for one never answers another.
 MODEL_TOOL = "set_printer_model"
+#: The door that shows a code for the person's own look at a stopped print
+#: (:mod:`kiln.look_first`).  The code alone is the answer: with any other
+#: word after it, it is not one.
+STOP_TOOL = "firmware_resume_print"
 
 #: The doors that show a code for a yes Kiln's servers wait for: the tool,
 #: and what typing the code does, as the banner says it.
@@ -150,6 +155,24 @@ class Issued:
     #: For a print: what the print itself is, as every door says it
     #: (:func:`kiln.print_consent.what_the_print_is`), by row name.
     rows: dict[str, str] = field(default_factory=dict)
+    #: For a print: what the person calls the part
+    #: (:func:`kiln.print_consent.display_name`, read while the whole path
+    #: was in hand), so the banner never shows a file name a program made up.
+    named: str = ""
+    #: For a print: a filament it needs that no loaded slot holds
+    #: (:func:`kiln.print_consent.missing_words`), said first, and what it
+    #: takes and prints in, without the slots unless the yes is to its
+    #: plate and spools (:func:`kiln.print_consent.slice_facts_words`), said
+    #: after its rows.
+    missing: str = ""
+    facts: str = ""
+    #: For a print: what the person is told about it, as data
+    #: (:data:`kiln.kept_yes.Terms`).  The answer covers a start of that
+    #: print and no other.
+    terms: dict[str, Any] = field(default_factory=dict)
+    #: For a print: the code says yes to this print alone, so the banner
+    #: offers no "for a while".
+    this_print_only: bool = False
 
     def live(self, now: float | None = None) -> bool:
         return (now if now is not None else time.time()) < self.expires_at
@@ -182,9 +205,13 @@ def _reset_for_tests() -> None:
     a test that forgets to install one would otherwise put a real banner
     on the developer's screen."""
     global _last_kiln_status  # noqa: PLW0603
+    from kiln import kept_yes
+
+    kept_yes._reset_for_tests()
     with _lock:
         _live.clear()
         _answered.clear()
+        _handed.clear()
         _cooldown_until.clear()
         _issued_times.clear()
     _last_kiln_status = None
@@ -249,20 +276,36 @@ def banner_text(issued: Issued) -> tuple[str, str, str]:
             _one_line(issued.subject),
             "Only if that is true: type the code in your chat to record that you say so.",
         )
+    if issued.tool == STOP_TOOL:
+        return (
+            f"Kiln code {issued.code}",
+            _one_line(issued.subject),
+            f"Look at it first. Only if yes, type the code in your chat. {_one_line(issued.detail)}".strip(),
+        )
     # What the print itself is comes first, in the words the approval
     # dialog and the terminal use, so it is read before the code is typed.
-    from kiln.print_consent import row_label
+    from kiln.print_consent import BED_ROW, row_label
 
-    about = " ".join(
-        f"{row_label(name)}: {_one_line(said)}" for name, said in issued.rows.items() if _one_line(said)
-    )
+    rows = {name: f"{row_label(name)}: {_one_line(said)}" for name, said in issued.rows.items() if _one_line(said)}
+    # What is left for them to check about the bed comes after the print.
+    bed = rows.pop(BED_ROW, "")
+    about = " ".join(rows.values())
     return (
         f"Kiln print code {issued.code}",
-        f"{display_name(issued.file_name)} on {printer}",
-        (f"{about} " if about else "")
-        + "Type the code in your chat to print it. "
-        "Add 2h or today to keep printing without asking.",
+        f"{_sentence_start(issued.named or display_name(issued.file_name))} on {printer}",
+        "".join(f"{said} " for said in (issued.missing, about, issued.facts, bed) if said)
+        + "Type the code in your chat to print it."
+        # A print approved for its plate and spools is asked about every time.
+        + ("" if issued.this_print_only or (issued.terms or {}).get("tool_slot_approval") else " Add 2h or today to keep printing without asking."),
     )
+
+
+def _sentence_start(text: str) -> str:
+    """A file's own name is shown as it is written; only Kiln's plain words
+    for a part with no name start the line with a capital."""
+    from kiln.print_consent import is_kiln_label
+
+    return text[:1].upper() + text[1:] if is_kiln_label(text) else text
 
 
 def _one_line(text: str) -> str:
@@ -566,6 +609,13 @@ def _show(issued: Issued) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _still_said(issued: Issued, terms: Mapping[str, Any]) -> bool:
+    """Whether the words on a live code's banner still say what would print."""
+    from kiln.kept_yes import same_print
+
+    return same_print(issued.terms, dict(terms))
+
+
 def _new_code() -> str:
     taken = {i.code for i in _live.values()}
     for _ in range(50):
@@ -585,7 +635,8 @@ def _prune(now: float) -> None:
 def issue(
     *, tool: str, file_name: str, file_sha256: str, printer_name: str | None, host: str = "",
     printer_label: str = "", subject: str = "", ticket: str = "", detail: str = "", whole: bool = False,
-    rows: Mapping[str, str] | None = None,
+    rows: Mapping[str, str] | None = None, local_path: str = "", slice_facts: Any = None,
+    terms: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Show a code for this print, or say why not.  The result NEVER
     carries the code.  Outcomes: ``shown`` (``again`` when it was already
@@ -597,10 +648,17 @@ def issue(
     banner never change under a live code: the caller names a changed
     question differently (*file_name*), which is a new code.  *rows* is
     what a print itself is (:func:`kiln.print_consent.what_the_print_is`),
-    said on its banner."""
+    said on its banner.  *local_path* is this computer's copy of the file,
+    which the part is named from; *slice_facts* what the print takes and
+    prints in (:class:`kiln.print_consent.SliceFacts`).  *terms* are the
+    same facts as data (:data:`kiln.kept_yes.Terms`): a live code whose words
+    no longer say what would print is replaced by a new one, never shown
+    again."""
     if not screen_available():
         return {"outcome": UNAVAILABLE, "reason": "no_screen"}
     if tool in ACTION_TOOLS and not subject_fits(subject, detail, whole=whole):
+        return {"outcome": UNAVAILABLE, "reason": "question_too_long"}
+    if tool == STOP_TOOL and not subject_fits(subject):
         return {"outcome": UNAVAILABLE, "reason": "question_too_long"}
     now = time.time()
     key = _key(file_name, printer_name)
@@ -610,10 +668,16 @@ def issue(
         until = _cooldown_until.get(pkey, 0.0)
         if until > now:
             return {"outcome": COOLDOWN, "seconds_left": int(until - now) + 1}
+        if tool == STOP_TOOL and key in _live and _live[key].file_sha256 != file_sha256:
+            # The question changed under a live code: the person is shown the new one.
+            del _live[key]
         current = _live.get(key)
         if current is not None and current.tool != tool:
             # One key, two doors: the code shown for the other is not this one's.
             return {"outcome": UNAVAILABLE, "reason": "another_code_live"}
+        if current is not None and terms is not None and not _still_said(current, terms):
+            del _live[key]
+            current = None
         if current is not None:
             if ticket:
                 current.ticket = ticket
@@ -629,13 +693,27 @@ def issue(
             _cooldown_until[pkey] = now + COOLDOWN_S
             _issued_times[pkey] = times
             return {"outcome": COOLDOWN, "seconds_left": int(COOLDOWN_S)}
+        named = missing = facts = ""
+        if _door(tool) == "print":
+            with contextlib.suppress(Exception):
+                from kiln.print_consent import display_name, missing_words, slice_facts_words
+
+                named = display_name(local_path or file_name, file_sha256=file_sha256)
+                missing = missing_words(slice_facts)
+                # A print from several tool slots is approved for its plate and spools: both are said.
+                bound = getattr(slice_facts, "tool_slot_approval", None)
+                facts = slice_facts_words(slice_facts, slots=bool(bound))
+                if bound:
+                    facts = f"Plate {bound.get('plate')}. {facts}".strip()
         issued = Issued(
+            named=named,
             code=_new_code(), tool=tool, file_name=os.path.basename(file_name) or file_name,
             file_sha256=file_sha256 or "", printer_name=str(printer_name or ""), host=host,
             issued_at=now, issued_mono=time.monotonic(), expires_at=now + CODE_TTL_S, shown_at=now,
             printer_label=str(printer_label or ""), subject=str(subject or ""), ticket=str(ticket or ""),
             detail=str(detail or ""),
             rows={str(k): str(v) for k, v in (rows or {}).items() if isinstance(v, str) and v.strip()},
+            missing=missing, facts=facts, terms=dict(terms or {}),
         )
         if not _show(issued):
             return {"outcome": UNAVAILABLE, "reason": "banner_failed"}
@@ -644,6 +722,89 @@ def issue(
         _issued_times[pkey] = times
     logger.info("screen code shown for %s on %s (%s)", issued.file_name, issued.printer_name or "default", tool)
     return {"outcome": SHOWN, "again": False, "reshown": False, "expires_in": int(CODE_TTL_S)}
+
+
+#: ``{ask: shown_at}`` for codes this computer was handed to show.
+_handed: dict[str, float] = {}
+
+#: The longest side a handed code's part may give, in millimeters.
+_HANDED_SIZE_MAX_MM = 100_000.0
+
+
+def size_words(size_mm: Any) -> str | None:
+    """A part's three lengths in millimeters as a banner says them
+    (``"60 x 40 x 8.5 mm"``), or ``None`` for anything that is not three
+    finite lengths, none below zero and at least one above it."""
+    import math
+
+    if not isinstance(size_mm, (list, tuple)) or len(size_mm) != 3:
+        return None
+    lengths: list[float] = []
+    for value in size_mm:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        length = float(value)
+        if not math.isfinite(length) or length < 0 or length > _HANDED_SIZE_MAX_MM:
+            return None
+        lengths.append(length)
+    if max(lengths) <= 0:
+        return None
+    said = [f"{v:.1f}".rstrip("0").rstrip(".") if v < 10 else f"{v:.0f}" for v in lengths]
+    return " x ".join(said) + " mm"
+
+
+def show_handed_code(
+    *, code: str, ask: str, size_mm: Any, printer_name: str, printer_label: str = "", host: str = "",
+) -> dict[str, Any]:
+    """Show a code this computer was handed, for a print waiting on the
+    person's account.  The code is not this computer's: it is checked where
+    it was made, nothing here answers it, and it is not kept once shown.
+    The banner is a print's own (:func:`banner_text`), naming the part by
+    its size (*size_mm*, three lengths in millimeters, worded here by
+    :func:`size_words`) and the printer; with no size, no code is shown.
+    The code says yes to that one print.
+    Outcomes: ``shown``, ``cooldown`` (``seconds_left``), ``unavailable``
+    (``reason``).  A printer is shown codes no more often than its own are
+    (:data:`MAX_ISSUES_PER_HOUR`), and one ask's code again at most every
+    :data:`RESHOW_EVERY_S`."""
+    if not screen_available():
+        return {"outcome": UNAVAILABLE, "reason": "no_screen"}
+    if not re.fullmatch(rf"\d{{{CODE_DIGITS}}}", str(code or "")) or not str(ask or "").strip():
+        return {"outcome": UNAVAILABLE, "reason": "not_a_code"}
+    size = size_words(size_mm)
+    if size is None:
+        return {"outcome": UNAVAILABLE, "reason": "no_size"}
+    now = time.time()
+    pkey = _printer_key(printer_name)
+    with _lock:
+        _prune(now)
+        for key in [k for k, at in _handed.items() if now - at >= CODE_TTL_S]:
+            del _handed[key]
+        until = _cooldown_until.get(pkey, 0.0)
+        if until > now:
+            return {"outcome": COOLDOWN, "seconds_left": int(until - now) + 1}
+        last = _handed.get(ask)
+        if last is not None and now - last < RESHOW_EVERY_S:
+            return {"outcome": SHOWN, "again": True, "reshown": False}
+        times = [t for t in _issued_times.get(pkey, []) if now - t < 3600.0]
+        if last is None and len(times) >= MAX_ISSUES_PER_HOUR:
+            _cooldown_until[pkey] = now + COOLDOWN_S
+            _issued_times[pkey] = times
+            return {"outcome": COOLDOWN, "seconds_left": int(COOLDOWN_S)}
+        issued = Issued(
+            named=f"Your {size} part", this_print_only=True, code=str(code), tool="slice_and_print", file_name=f"ask-{ask}",
+            file_sha256="", printer_name=str(printer_name or ""), host=host,
+            issued_at=now, issued_mono=time.monotonic(), expires_at=now + CODE_TTL_S, shown_at=now,
+            printer_label=str(printer_label or ""),
+        )
+        if not _show(issued):
+            return {"outcome": UNAVAILABLE, "reason": "banner_failed"}
+        if last is None:
+            times.append(now)
+            _issued_times[pkey] = times
+        _handed[ask] = now
+    logger.info("handed code shown on %s for a print waiting on the account", printer_name or "default")
+    return {"outcome": SHOWN, "again": last is not None, "reshown": last is not None}
 
 
 # ---------------------------------------------------------------------------
@@ -710,9 +871,9 @@ def answer(words: str, *, host: str = "") -> dict[str, Any]:
         )
         if not parsed_answer.accepted:
             return {"outcome": NOT_A_CODE, "detail": parsed_answer.detail}
-        if issued.tool in ACTION_TOOLS and (choice != "this_print" or typed):
-            # An order or a publish is one yes; there is no "for a while".
-            return {"outcome": NOT_A_CODE, "one_yes": True}
+        if (issued.tool in ACTION_TOOLS or issued.tool == STOP_TOOL) and (choice != "this_print" or typed):
+            # An order, a publish or a look is one yes; there is no "for a while".
+            return {"outcome": NOT_A_CODE, "one_yes": True, "tool": issued.tool}
         del _live[key]
         record = Answered(
             issued=issued, words=str(words).strip(), answered_at=now,
@@ -726,17 +887,24 @@ def answer(words: str, *, host: str = "") -> dict[str, Any]:
 def _door(tool: str | None) -> str:
     """Which door a code belongs to: the limits door, one action's, or a
     print's (every tool that starts one is the same door)."""
+    if tool == STOP_TOOL:
+        return tool
     return tool if tool in (LIMITS_TOOL, MODEL_TOOL) or tool in ACTION_TOOLS else "print"
 
 
-def take_answer(file_name: str, printer_name: str | None, *, tool: str | None = None) -> Answered | None:
+def take_answer(
+    file_name: str, printer_name: str | None, *, tool: str | None = None,
+    covers: Callable[[Issued], bool] | None = None,
+) -> Answered | None:
     """The unspent answer for this print on this printer, spent now.
 
     A code is answered for the door that showed it: with *tool* unset
     only a print's answer is handed over, with ``tool=LIMITS_TOOL`` only a
     limits answer, and with an action's tool (:data:`ACTION_TOOLS`) only
     that action's -- an answer for another door is left where it is, never
-    spent, so a code typed for one thing cannot approve another.
+    spent, so a code typed for one thing cannot approve another.  *covers*
+    says whether what the person was shown is what this start would print;
+    an answer to other words is left where it is too.
     """
     now = time.time()
     with _lock:
@@ -747,11 +915,21 @@ def take_answer(file_name: str, printer_name: str | None, *, tool: str | None = 
             return None
         if _door(record.issued.tool) != _door(tool):
             return None
-        return _answered.pop(key)
+    if covers is not None and not covers(record.issued):
+        return None
+    with _lock:
+        return _answered.pop(key) if _answered.get(key) is record else None
 
 
 def status() -> dict[str, Any]:
-    """What is live, without the codes — for doctor and status lines."""
+    """What is live, without the codes — for doctor and status lines.
+    ``answered_waiting`` is every typed yes still good for a start: one no
+    start has asked for yet, and one kept because the start that took it
+    sent the printer nothing (:mod:`kiln.kept_yes`)."""
+    from kiln import kept_yes
+    from kiln.print_consent import SOURCE_CODE
+
+    kept = [k for k in kept_yes.waiting() if k["source"] == SOURCE_CODE]
     now = time.time()
     with _lock:
         _prune(now)
@@ -764,7 +942,7 @@ def status() -> dict[str, Any]:
             "answered_waiting": [
                 {"file": a.issued.file_name, "printer": a.issued.printer_name, "choice": a.choice}
                 for a in _answered.values()
-            ],
+            ] + [{"file": k["file"], "printer": k["printer"], "choice": "this_print"} for k in kept],
             "cooldown": {p: int(t - now) for p, t in _cooldown_until.items() if t > now},
         }
 

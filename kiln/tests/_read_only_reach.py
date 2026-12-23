@@ -81,6 +81,11 @@ _ADAPTER_READ_NAMES = frozenset({
     # packing a file on this computer.
     "connect", "discover", "enable_push_monitoring", "disable_push_monitoring",
     "active_filament_color", "filament_count_3mf", "wrap_gcode_as_3mf",
+    # Looks up the name a file Kiln already sent is kept under; asks the
+    # printer nothing.
+    "name_on_printer",
+    # Asks the printer what its own file record says a print takes of filament.
+    "stated_filament",
 })
 
 #: A call on one of these receivers with one of these methods writes a store.
@@ -845,16 +850,12 @@ DECIDED: dict[str, str] = {
         "made from, and ends that new file with one comment line naming the "
         "record; no command in it changes and nothing is sent."
     ),
-    "kiln.print_lineage.note_soft_nozzle: store write _save": (
+    "kiln.print_lineage._note_on_slice: store write _save": (
         "adds, to that same record of a file Kiln just sliced on this computer, "
-        "the owner's word to print an abrasive filament through a nozzle that "
-        "is not wear-resistant; the file is not touched and nothing is sent."
-    ),
-    "kiln.print_lineage._note_on_record: store write _save": (
-        "adds, to that same record of a file Kiln just sliced on this computer, "
-        "which slicer made a slice for more than one nozzle, or that a print "
-        "for several nozzles was sliced for one; the file is not touched and "
-        "nothing is sent."
+        "the file as it stands once Kiln wrote a note, its preview or a stop "
+        "into it, which slicer made it, that several colors were sliced as one, "
+        "or the owner's word to print an abrasive filament through a nozzle "
+        "that is not wear-resistant; the file is not touched and nothing is sent."
     ),
     "kiln.maker_slicer_notes._note: store write _save": (
         "Kiln's own note, on this computer, that a printer's slice went to one "
@@ -867,7 +868,9 @@ DECIDED: dict[str, str] = {
         "question does not ask the network twice."
     ),
     "kiln.printers.bambu_hms_text._refresh_runner: store write _write_cache": (
-        "a cache of the printer maker's published fault-code wording."
+        "a cache of the printer maker's published fault-code wording, and a "
+        "note of when Kiln last asked for it, so a restart does not ask again "
+        "the same day."
     ),
     "kiln.version_check._refresh_runner: store write _write_cache": (
         "a cache of the newest Kiln version on PyPI."
@@ -876,4 +879,64 @@ DECIDED: dict[str, str] = {
         "a cache of the 3D stage page Kiln's servers publish, so pictures still "
         "draw offline."
     ),
+    # The daily printer status report: one background duty of Kiln's own, run
+    # whenever a printer is read, decided at the one function that sends it.
+    # A write anywhere else in its module is still a finding.
+    "kiln.printer_self_report.send_for: printer command status_report": (
+        "gathers, from what the printer already told Kiln, the daily status "
+        "report the privacy page describes: sent only while the person is "
+        "signed in with sharing on, at most once a day per printer, and "
+        "stopped by `kiln sharing off`.  This step asks the printer nothing "
+        "and changes nothing on it."
+    ),
+    "kiln.printer_self_report.send_for: store write _write_record": (
+        "Kiln's own small note, on this computer, of that daily report: which "
+        "printers' reports went today, how often it was tried, and whether "
+        "Kiln's servers asked it to wait or stop.  It is what keeps the report "
+        "to once a day; nothing the person made or set changes."
+    ),
+    "kiln.toolpath_thin.for_a_still: store write _write": (
+        "writes a shorter copy of a sliced file's lines to a temporary file so "
+        "a picture can be drawn from it, removed once it is read; the person's "
+        "file is never written."
+    ),
+    "kiln.auto_record_hook.saved_version_of_print_file: store write _save": (
+        "asks which saved version a file is a print of with keep_foreign off, "
+        "so the branch that would keep a record of an unknown file is never "
+        "taken (pinned in test_read_only_tools_change_nothing.py)."
+    ),
 }
+
+
+@dataclass(frozen=True)
+class Gap:
+    """A write some read-only tools really make, to be moved off the read."""
+
+    tools: frozenset[str]  # only these; another tool reaching it is a finding
+    by: str                # ISO day; past it the check fails
+    why: str
+
+
+#: Known gaps, keyed like :data:`DECIDED`.  Not a decision that the write is
+#: fine: each is said on every run and fails once its day has passed.
+KNOWN_GAPS: dict[str, Gap] = {
+    "kiln.print_signoff.note_copy: store write _write": Gap(
+        tools=frozenset({"estimate_print_time", "slice_and_estimate", "preflight_check"}),
+        by="2026-12-28",
+        why="a read-only tool records which file a copy came from; to be moved off the read path",
+    ),
+    "kiln.held_versions._settle: SQL write INSERT": Gap(
+        tools=frozenset({"route_print_job"}),
+        by="2026-12-28",
+        why=(
+            "a read-only tool records a saved version in its design's history, which gives the "
+            "version its id; to be moved off the read path"
+        ),
+    ),
+}
+
+
+def gap_of(hit: Reach, gaps: dict[str, Gap] | None = None) -> str | None:
+    """The key of the known gap that covers *hit* for its own tool, or ``None``."""
+    gaps = KNOWN_GAPS if gaps is None else gaps
+    return decided_by(hit, {key: gap.why for key, gap in gaps.items() if hit.tool in gap.tools})

@@ -51,11 +51,11 @@ def test_fires_success_on_printing_to_finish(mock_record):
 
 
 def test_fires_failed_with_hms_inferred_mode(mock_record):
-    # HMS family 0x07 → filament_runout
+    # 0700-8011: the AMS filament ran out.
     result = hook.fire_terminal_state_hook(
         prev_state="running",
         new_state="failed",
-        print_error_code=0x07_00_02_00,
+        print_error_code=0x0700_8011,
         printer_name="bambu-a1",
         job_id="job-456",
     )
@@ -79,24 +79,8 @@ def test_fires_failed_with_unknown_hms_falls_back_to_other(mock_record):
     assert kwargs["failure_mode"] == "other"
 
 
-def test_fires_failed_servo_overload_maps_to_mechanical(mock_record):
-    # HMS 0300-0900 (P2S servo extruder overload / clog) -> mechanical, not
-    # the generic "other" bucket.  Narrow: a different 0300 code stays "other".
-    result = hook.fire_terminal_state_hook(
-        prev_state="running",
-        new_state="failed",
-        print_error_code=0x03_00_09_00,
-        printer_name="bambu-p2s",
-        job_id="job-p2s",
-    )
-    assert result is not None
-    kwargs = mock_record.call_args.kwargs
-    assert kwargs["outcome"] == "failed"
-    assert kwargs["failure_mode"] == "mechanical"
-
-
 def test_fires_failed_other_0300_code_stays_other(mock_record):
-    # A non-servo 0300-family code is NOT swept into "mechanical".
+    # A toolhead (0300) code is not swept into "mechanical".
     result = hook.fire_terminal_state_hook(
         prev_state="running",
         new_state="failed",
@@ -122,18 +106,54 @@ def test_fires_cancelled_when_cancel_intent_registered(mock_record):
     assert kwargs["outcome"] == "cancelled"
 
 
-def test_idle_without_cancel_intent_records_success(mock_record):
-    """A printing→idle transition with no cancel intent is recorded as a success."""
+def test_idle_without_cancel_intent_is_unknown_never_success(mock_record, tmp_path, monkeypatch):
+    """A printing→idle transition names no ending: with no cancel intent, no
+    fault and no reading that shows the job done, it is recorded as unknown."""
+    import kiln.persistence as persistence
+
+    monkeypatch.setenv("KILN_DB_PATH", str(tmp_path / "kiln.db"))
+    monkeypatch.setattr(persistence, "_db", None)
     result = hook.fire_terminal_state_hook(
         prev_state="running",
         new_state="idle",
         print_error_code=0,
         printer_name="bambu-a1",
-        job_id="job-natural-finish",
+        job_id="job-bare-idle",
     )
-    assert result is not None
+    assert result is not None and result["outcome"] == "unknown"
+    assert mock_record.call_count == 0
+    row = persistence.get_db().get_print_outcome("job-bare-idle")
+    assert (row["outcome"], row["determined_by"]) == ("unknown", "inferred")
+    persistence._db = None
+
+
+def test_idle_with_the_job_at_all_of_it_is_a_reasoned_success(mock_record):
+    """An idle that names no ending, with the printer's reading at 100%, is a
+    success Kiln reasoned: recorded as inferred, not observed."""
+    from kiln.printers.base import JobProgress
+
+    hook.fire_terminal_state_hook(
+        prev_state="running",
+        new_state="idle",
+        print_error_code=0,
+        printer_name="bambu-a1",
+        job_id="job-read-as-done",
+        job=JobProgress(completion=100.0),
+    )
     kwargs = mock_record.call_args.kwargs
-    assert kwargs["outcome"] == "success"
+    assert (kwargs["outcome"], kwargs["determined_by"]) == ("success", "inferred")
+
+
+def test_idle_with_a_fault_showing_is_a_failure(mock_record):
+    hook.fire_terminal_state_hook(
+        prev_state="running",
+        new_state="idle",
+        print_error_code=0x07008011,
+        printer_name="bambu-a1",
+        job_id="job-fault-at-idle",
+    )
+    kwargs = mock_record.call_args.kwargs
+    assert (kwargs["outcome"], kwargs["failure_mode"]) == ("failed", "filament_runout")
 
 
 def test_no_fire_when_prev_not_active(mock_record):
@@ -184,8 +204,8 @@ def test_idempotent_per_job(mock_record):
 
 def test_cancel_intent_is_single_consumer(mock_record):
     """First terminal-idle transition after register_cancel_intent
-    claims the intent; subsequent idle transitions on the same printer
-    are treated as natural finish until a new intent is registered."""
+    claims the intent; a later idle on the same printer is not a cancel
+    (it names no ending, so it is unknown) until a new intent is registered."""
     hook.register_cancel_intent("bambu-a1")
     hook.fire_terminal_state_hook(
         prev_state="running",
@@ -194,7 +214,7 @@ def test_cancel_intent_is_single_consumer(mock_record):
         printer_name="bambu-a1",
         job_id="job-a",
     )
-    hook.fire_terminal_state_hook(
+    later = hook.fire_terminal_state_hook(
         prev_state="running",
         new_state="idle",
         print_error_code=0,
@@ -202,7 +222,8 @@ def test_cancel_intent_is_single_consumer(mock_record):
         job_id="job-b",
     )
     outcomes = [c.kwargs["outcome"] for c in mock_record.call_args_list]
-    assert outcomes == ["cancelled", "success"]
+    assert outcomes == ["cancelled"]
+    assert later is None or later["outcome"] == "unknown"
 
 
 def test_observe_state_tracks_previous():
@@ -215,29 +236,28 @@ def test_observe_state_tracks_previous():
     assert hook.observe_state("bambu-x1c", "running") is None
 
 
-def test_hms_family_0xc_is_adhesion(mock_record):
-    # Bambu HMS codes are 32-bit; 0x0C000100 is family 0x0C (adhesion)
-    hook.fire_terminal_state_hook(
-        prev_state="running",
-        new_state="failed",
-        print_error_code=0x0C_00_01_00,
-        printer_name="bambu-a1",
-        job_id="hms-0c",
-    )
-    kwargs = mock_record.call_args.kwargs
-    assert kwargs["failure_mode"] == "adhesion"
+@pytest.mark.parametrize("code", [0x0300_8004, 0x0300_8015, 0x0700_8011, 0x07FF_801A, 0x07FF_C030, 0x1200_8011])
+def test_a_code_that_says_the_filament_ran_out_is_a_runout(code):
+    assert hook._failure_mode_from_code(code) == "filament_runout"
 
 
-def test_hms_family_0x5_is_mechanical(mock_record):
+@pytest.mark.parametrize(
+    "code",
+    [
+        0x0700_8003,  # the filament would not come back out of the extruder
+        0x0700_8030,  # a hotend check failed
+        0x0500_4001,  # no connection to the maker's cloud
+        0x0C00_8017,  # something left on the plate
+        0x0C00_4026,  # the camera gave no picture
+    ],
+)
+def test_sharing_first_digits_with_a_cause_is_not_a_cause(mock_record, code):
     hook.fire_terminal_state_hook(
-        prev_state="running",
-        new_state="failed",
-        print_error_code=0x05_04_00_00,
-        printer_name="bambu-a1",
-        job_id="hms-05",
+        prev_state="running", new_state="failed", print_error_code=code,
+        printer_name="bambu-a1", job_id=f"job-{code:08x}",
     )
     kwargs = mock_record.call_args.kwargs
-    assert kwargs["failure_mode"] == "mechanical"
+    assert (kwargs["failure_mode"], kwargs["print_error"]) == ("other", code)
 
 
 def test_expired_cancel_intent_does_not_leak_past_ttl():

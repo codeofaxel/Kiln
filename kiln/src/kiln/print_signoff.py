@@ -21,6 +21,12 @@ Two halves:
   refuses to start a file no clearance covers.  Adapters built bare (unit
   tests, embedding hosts that never registered) are untouched.
 
+A person's yes and the preview it was given on start ONE print.  Both are
+used at the moment a printer is told to start (:func:`begin_send`), never
+earlier: a start refused before that leaves them good for the next start of
+the same print (:mod:`kiln.kept_yes`), and a start whose fate nobody knows
+keeps them used.
+
 "Covers" is by name or by lineage: the gate sees the model the person
 previewed, the printer sees the slice made from it, and the slice ledger
 in :mod:`kiln.monitor_twin` is what joins the two.  A clearance for
@@ -38,7 +44,9 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import threading
 import time
+import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -49,12 +57,15 @@ from kiln.print_consent import (
     SOURCE_ALWAYS,
     SOURCE_CI_BYPASS,
     SOURCE_CODE,
+    SOURCE_DERIVED,
     SOURCE_ELICITED,
     SOURCE_HOSTED_APPROVAL,
     SOURCE_PREVIEW_TOKEN,
     SOURCE_STANDING_OPT_IN,
     SOURCE_TERMINAL,
+    SOURCE_WINDOW,
 )
+from kiln.spool_pick import GIVEN_BEFORE
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +101,9 @@ __all__ = [
     "adapter_verdict",
     "PERSON_NOW_SOURCES",
     "a_person_asked_now",
+    "new_approval_id",
+    "approval_spent",
+    "begin_send",
 ]
 
 #: A job cleared when it entered the queue; the scheduler dispatches on that.
@@ -106,7 +120,8 @@ SOURCE_RESUME = "resume"
 #: plate derived from another yes, a delegation, the CI bypass) starts a
 #: print nobody is asked about at that moment, and so does any yes a door
 #: stored and granted again later (:func:`grant_from_record`).  A source not
-#: named here counts as nobody asking.
+#: named here counts as nobody asking (:func:`a_person_asked_now` says when
+#: a derived plate is the asked-for print itself).
 PERSON_NOW_SOURCES = frozenset({
     SOURCE_ELICITED,
     SOURCE_TERMINAL,
@@ -117,6 +132,8 @@ PERSON_NOW_SOURCES = frozenset({
 
 CODE_NOT_CONFIRMED = "PREVIEW_NOT_CONFIRMED"
 CODE_TOKEN_INVALID = "PREVIEW_TOKEN_INVALID"
+#: The yes behind a start has already started a print.
+CODE_APPROVAL_USED = "APPROVAL_ALREADY_USED"
 
 #: The attribute a registry or the CLI sets on an adapter it hands out.
 _REQUIRED_ATTR = "_kiln_signoff_required"
@@ -273,6 +290,16 @@ class Clearance:
     #: True for a yes a door stored and granted again for a later start
     #: (:func:`grant_from_record`): given before this start, not for it.
     from_record: bool = False
+    #: The one yes this start rests on (:func:`new_approval_id`), or ``""``
+    #: for a yes that may start more than one print (a window, a run).
+    approval_id: str = ""
+    tool_slot_approval: dict[str, Any] | None = None
+    #: The spool the person was told a print in one filament is sent from
+    #: (:func:`kiln.spool_pick.picked`), or ``None`` when they were told none.
+    spool: dict[str, Any] | None = None
+    #: The plate the start was cleared for, when its door named one; a start
+    #: of the same file for another plate is not covered.
+    plate_number: int | None = None
 
     def covers_printer(self, printer_name: str | None) -> bool:
         return _scope_covers(self.scope, self.printer_name, printer_name)
@@ -294,12 +321,28 @@ def _scope_covers(scope: Any, aimed: str | None, printer_name: str | None) -> bo
     """The one rule for "does this clearance reach that printer": the
     fleet reaches every printer, a list reaches the ones it names, and no
     scope reaches the printer the clearance was aimed at (or any, when it
-    was aimed at none)."""
+    was aimed at none).  A printer registered under two names is one
+    printer: a yes for either name reaches it."""
     if scope == SCOPE_FLEET:
         return True
     if isinstance(scope, (tuple, list)) and scope:
-        return _norm(printer_name) in {_norm(s) for s in scope}
-    return not (aimed and printer_name and _norm(printer_name) != _norm(aimed))
+        return any(_same_printer(printer_name, s) for s in scope)
+    return not (aimed and printer_name and not _same_printer(printer_name, aimed))
+
+
+def _same_printer(one: str | None, other: str | None) -> bool:
+    """Whether two printer names are one name, or two registered names of
+    one machine.  A name that is not registered matches only itself."""
+    if _norm(one) == _norm(other):
+        return True
+    if not one or not other:
+        return False
+    try:
+        from kiln.registry import get_printer_registry
+
+        return other in get_printer_registry().aliases_of(one)
+    except Exception:  # noqa: BLE001 -- unproven: two names, two printers
+        return False
 
 
 def _scope_from_record(value: Any) -> tuple[str, ...] | str | None:
@@ -386,6 +429,10 @@ def note_copy(part_path: str, copy_path: str, *, how: str) -> None:
         entry = (copy, part, _file_hash(part), _file_hash(copy), how)
         kept = tuple(e for e in _copies.get() if e[0] != copy)
         _copies.set((*kept, entry)[-64:])
+        # Kept past this call too, so a copy sliced later is still traced.
+        from kiln import made_from
+
+        made_from.note(part, copy, how=how, same=how in _SAME_PART)
     except Exception:  # noqa: BLE001 -- bookkeeping never blocks a copy
         logger.debug("copy not recorded", exc_info=True)
 
@@ -464,15 +511,23 @@ def grant(
     yes_sha256: str = "",
     preview_sha256: str = "",
     from_record: bool = False,
+    approval_id: str = "",
+    tool_slot_approval: dict[str, Any] | None = None,
+    spool: dict[str, Any] | None = None,
+    plate_number: int | None = None,
 ) -> Clearance:
     """Record that this call may start *file_name* on *printer_name*."""
     clearance = Clearance(
         tool=tool, file_name=str(file_name or ""), printer_name=printer_name, source=source, door=door,
         scope=scope, window_id=window_id or "", identity=identity or "",
         yes_sha256=str(yes_sha256 or ""), preview_sha256=str(preview_sha256 or ""),
-        from_record=bool(from_record),
+        from_record=bool(from_record), approval_id=str(approval_id or ""), tool_slot_approval=tool_slot_approval,
+        spool=spool if isinstance(spool, dict) and spool else None,
+        plate_number=plate_number,
     )
     _current.set(clearance)
+    if source in PERSON_NOW_SOURCES and not from_record:
+        _mark("asked")
     return clearance
 
 
@@ -482,17 +537,191 @@ def current() -> Clearance | None:
 
 def a_person_asked_now(clearance: Clearance | None) -> bool:
     """Whether *clearance* is a person's yes for this print, given in the
-    call that starts it: a source in :data:`PERSON_NOW_SOURCES`, not granted
-    again from a stored record."""
-    return (
-        clearance is not None
-        and clearance.source in PERSON_NOW_SOURCES
-        and not clearance.from_record
-    )
+    call that starts it: a source in :data:`PERSON_NOW_SOURCES`, or a plate
+    this same call built from the part it got such a yes for, and in either
+    case not granted again from a stored record."""
+    if clearance is None or clearance.from_record:
+        return False
+    if clearance.source in PERSON_NOW_SOURCES:
+        return True
+    return clearance.source == SOURCE_DERIVED and bool((_start_marks.get() or {}).get("asked"))
 
 
 def clear() -> None:
     _current.set(None)
+
+
+#: What the call now being served did about starting a print: whether the
+#: start step was reached, whether it refused before sending anything,
+#: how many start commands went to a printer, and whether the call's yes was
+#: left behind for a later start (a queued job).  One dict the tool wrapper
+#: puts in place before the tool runs, so a mark made anywhere under the call
+#: (another thread included) is read back where the call ends.
+_start_marks: ContextVar[dict[str, Any] | None] = ContextVar("kiln_start_marks", default=None)
+
+#: The preview tokens this call holds (:meth:`kiln.preview_gate.PreviewGate.hold`):
+#: used or let go when the call ends.
+_held_tokens: ContextVar[list[str] | None] = ContextVar("kiln_held_preview_tokens", default=None)
+
+
+def watch_for_a_start() -> Any:
+    """Begin a call: nothing is known about a start yet.  Returns what
+    :func:`stop_watching` takes when the call ends."""
+    return _start_marks.set({}), _held_tokens.set([])
+
+
+def stop_watching(token: Any, *, unused: bool = False) -> None:
+    """End the call :func:`watch_for_a_start` began.  The preview tokens it
+    holds are let go when *unused* says it is known to have started nothing,
+    and used otherwise.  Never raises."""
+    with contextlib.suppress(Exception):
+        from kiln.preview_gate import get_preview_gate
+
+        gate = get_preview_gate()
+        for held in _held_tokens.get() or ():
+            (gate.release if unused else gate.spend)(held)
+    ended = _start_marks.get() or {}
+    marks, tokens = token
+    # Ended in another context: nothing to put back.
+    with contextlib.suppress(Exception):
+        _held_tokens.reset(tokens)
+    with contextlib.suppress(Exception):
+        _start_marks.reset(marks)
+    # A call made inside another call: what it did, the outer call did.
+    outer = _start_marks.get()
+    if outer is not None and outer is not ended:
+        if ended.get("sent") or (ended.get("entered") and not ended.get("refused")):
+            outer["sent"] = int(outer.get("sent") or 0) + 1
+        if ended.get("stored"):
+            outer["stored"] = 1
+
+
+def _this_call() -> str:
+    """A name for the call now being served; ``""`` when none is watched."""
+    marks = _start_marks.get()
+    return "" if marks is None else str(marks.setdefault("call", f"call_{uuid.uuid4().hex}"))
+
+
+def _mark(name: str) -> None:
+    marks = _start_marks.get()
+    if marks is not None:
+        marks[name] = 1
+
+
+def note_start_step_entered() -> None:
+    """The start step every adapter shares has been reached."""
+    _starting.set(None)
+    _this_send.set(None)
+    _mark("entered")
+
+
+def note_refused_before_send() -> None:
+    """The start step answered that it refused and sent the printer nothing."""
+    _mark("refused")
+
+
+def note_start_step_ended(*, nothing_left: bool, unanswered: bool = False) -> None:
+    """The start step is over.  One that never got to telling the printer to
+    start refused before sending.  One that did, and is known to have started
+    nothing (*nothing_left*: the command never left this computer, or the
+    printer turned it down), takes back what :func:`begin_send` marked and
+    used for it.  *unanswered* is one that told the printer to start and
+    never learned what became of it."""
+    used = _this_send.get()
+    if used is None:
+        note_refused_before_send()
+        return
+    if not nothing_left:
+        if unanswered:
+            _mark("unanswered")
+        return
+    _this_send.set(None)
+    marks = _start_marks.get()
+    if marks is not None:
+        marks["sent"] = max(0, int(marks.get("sent") or 0) - 1)
+        marks["refused"] = 1
+    if used:
+        with _spend_lock:
+            _spent_approvals.discard(used)
+
+
+def start_went_unanswered() -> bool:
+    """Whether a start under this call told a printer to start and never
+    learned whether it did.  The print may be running, so nothing sends it
+    again without asking a person."""
+    return bool((_start_marks.get() or {}).get("unanswered"))
+
+
+def note_left_for_later() -> None:
+    """This call left a print behind that starts later (a queued job): the
+    yes went with it."""
+    _mark("stored")
+
+
+def nothing_was_started() -> bool:
+    """Whether this call is KNOWN to have started nothing and to have left
+    no yes behind for a later start: no start command went out, nothing was
+    queued, and the start step, if it was reached at all, said it refused
+    before sending.  Anything unknown (a call nobody is watching, a start
+    step that ended some other way) is ``False``."""
+    marks = _start_marks.get()
+    if marks is None or marks.get("sent") or marks.get("stored"):
+        return False
+    return bool(marks.get("refused")) or not marks.get("entered")
+
+
+# ---------------------------------------------------------------------------
+# One yes, one print
+# ---------------------------------------------------------------------------
+
+_spend_lock = threading.Lock()
+#: The yeses that have started a print, by id, for as long as Kiln runs.
+_spent_approvals: set[str] = set()
+
+#: The clearance the start step now running consumed (:func:`take`).
+_starting: ContextVar[Clearance | None] = ContextVar("kiln_starting_clearance", default=None)
+#: The yes the start step now running used (``""`` for one with no name of
+#: its own), once it has told the printer to start; ``None`` until then.
+_this_send: ContextVar[str | None] = ContextVar("kiln_this_send", default=None)
+
+
+def new_approval_id() -> str:
+    """A name for one person's yes to one print."""
+    return f"yes_{uuid.uuid4().hex}"
+
+
+def approval_spent(approval_id: str | None) -> bool:
+    """Whether the yes *approval_id* names has started a print."""
+    if not approval_id:
+        return False
+    with _spend_lock:
+        return approval_id in _spent_approvals
+
+
+def begin_send() -> dict[str, str] | None:
+    """Use the yes this start rests on, right before the printer is told to
+    start.  ``None`` to go ahead; else the refusal, when that yes has already
+    started a print.  Of two starts on one yes, whichever asks first goes."""
+    clearance = _starting.get()
+    approval_id = clearance.approval_id if clearance is not None else ""
+    if approval_id:
+        with _spend_lock:
+            already = approval_id in _spent_approvals
+            _spent_approvals.add(approval_id)
+        if already:
+            name = os.path.basename(str(clearance.file_name or "")) or "this file"
+            return {
+                "reason": (
+                    f"{name} was not started: the yes for it has already started a print, and one yes starts one "
+                    "print. Nothing was sent to the printer. Start it again to ask the person for this one."
+                ),
+                "code": CODE_APPROVAL_USED,
+            }
+    _this_send.set(approval_id)
+    marks = _start_marks.get()
+    if marks is not None:
+        marks["sent"] = int(marks.get("sent") or 0) + 1
+    return None
 
 
 def take(file_name: str, printer_name: str | None) -> Clearance | None:
@@ -501,13 +730,20 @@ def take(file_name: str, printer_name: str | None) -> Clearance | None:
     if clearance is None or not clearance.covers(file_name=file_name, printer_name=printer_name):
         return None
     _current.set(None)
+    _starting.set(clearance)
     return clearance
 
 
 def record_for(clearance: Clearance | None) -> dict[str, Any] | None:
-    """A clearance as data, for a job record or a paused pipeline to carry."""
+    """A clearance as data, for a job record or a paused pipeline to carry.
+
+    A yes with a name of its own (``approval_id``) rides along under that
+    name, so whichever start comes first uses it and no other can.  Any
+    other yes lives on in the record alone: this call has used it."""
     if clearance is None:
         return None
+    if not clearance.approval_id:
+        _mark("stored")
     return {
         "tool": clearance.tool,
         "file_name": clearance.file_name,
@@ -520,7 +756,23 @@ def record_for(clearance: Clearance | None) -> dict[str, Any] | None:
         "identity": clearance.identity,
         "yes_sha256": clearance.yes_sha256,
         "preview_sha256": clearance.preview_sha256,
+        "spool": clearance.spool,
+        **({"tool_slot_approval": clearance.tool_slot_approval} if clearance.tool_slot_approval else {}),
+        **({"approval_id": clearance.approval_id} if clearance.approval_id else {}),
+        **({"plate_number": clearance.plate_number} if clearance.plate_number else {}),
+        **({"given_in": call} if not clearance.from_record and (call := _this_call()) else {}),
     }
+
+
+def handed_to_the_queue(record: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*record* as a queued job carries it.  The job holds the yes from here
+    on, for its own start and the queue's own tries of it, so the name that
+    ties the yes to a single start is left off and the call that queued the
+    job has used it."""
+    note_left_for_later()
+    if not isinstance(record, dict):
+        return record
+    return {k: v for k, v in record.items() if k not in ("approval_id", "given_in")}
 
 
 def covered_printers(record: dict[str, Any] | None) -> list[str] | None:
@@ -656,7 +908,9 @@ def grant_from_record(
     """Re-grant a clearance a door stored earlier — a queued job, a paused
     pipeline — for the start that door is about to make now.  The record
     was written by a gate that passed; it is trusted for what it says and
-    aimed at the file actually being started."""
+    aimed at the file actually being started.  A yes given in the call that is
+    still running (a door that slices and starts in one go) is that call's own;
+    one stored for a later call is not a person asking now."""
     if not isinstance(record, dict):
         return None
     # A stored yes is asked again at every re-grant, whichever door stored
@@ -673,6 +927,7 @@ def grant_from_record(
         _not_regranted.set((_norm(file_name), refusal))
         return None
     _not_regranted.set(None)
+    spool = record.get("spool", GIVEN_BEFORE)
     return grant(
         tool, file_name, printer_name,
         source=str(record.get("source") or SOURCE_QUEUED),
@@ -682,7 +937,12 @@ def grant_from_record(
         identity=str(record.get("identity") or ""),
         yes_sha256=str(record.get("yes_sha256") or ""),
         preview_sha256=str(record.get("preview_sha256") or ""),
-        from_record=True,
+        from_record=not record.get("given_in") or record.get("given_in") != _this_call(),
+        approval_id=str(record.get("approval_id") or ""),
+        tool_slot_approval=record.get("tool_slot_approval"),
+        # A spool the record no longer holds readably is still one they were told of.
+        spool=spool if spool is None or isinstance(spool, dict) else {"unread": True},
+        plate_number=record.get("plate_number") if isinstance(record.get("plate_number"), int) else None,
     )
 
 
@@ -726,9 +986,9 @@ def not_confirmed_message(tool: str) -> str:
     return (
         f"{tool} refuses to proceed without a preview confirmation. Show the user the "
         "print first — the inline 3D stage if this host draws one (show_on_stage(file_path) "
-        "opens it on the file), else a viewer link (on a host that draws no panel, "
-        "show_on_stage's result carries a viewer_url while this machine is signed in), "
-        "else the PNG renders — then call issue_preview_token(file_path, door=<stage|url|png>) and "
+        "opens it on the file); if it draws none, a viewer link (show_on_stage's result "
+        "carries a viewer_url while this machine is signed in) or the still pictures "
+        "(visualize_model) — then call issue_preview_token(file_path, door=<stage|url|png>) and "
         "pass the token as preview_token=<token>. To bypass (advanced / CI only), set "
         "KILN_SKIP_PREVIEW_GATE=1."
     )
@@ -770,6 +1030,17 @@ def token_rejected_message(reason: str | None) -> str:
     """What a start is told when its preview token does not fit the print."""
     from kiln.preview_gate import reason_in_words
 
+    if reason == "token_in_use":
+        return (
+            f"Kiln can't start this print yet: {reason_in_words(reason)}. Wait for that start to answer; if it did "
+            "not start the print, the same token still works."
+        )
+    if reason == "token_plate_mismatch":
+        return (
+            f"Kiln can't start this print yet: {reason_in_words(reason)}. Show the plate that will print "
+            "(`show_on_stage` with the `plate_number` this start names), then issue its token with "
+            "`issue_preview_token` and the same `plate_number`."
+        )
     return (
         f"Kiln can't start this print yet: {reason_in_words(reason)}. Show the print again, "
         "then issue a fresh token with `issue_preview_token`."
@@ -784,8 +1055,11 @@ def token_verdict(
     printer_name: str | None = None,
     printer_id: str | None = None,
     is_resume: bool = False,
+    strict: bool = False,
+    plate_number: int | None = None,
 ) -> Verdict:
     """Decide a start on its preview token, and grant the clearance on a yes.
+    *plate_number* is the plate it prints, of a file that holds several.
 
     The order is the one ``_preview_gate_error`` has always had: the CI
     bypass, then a resume continuation, then the token.  This is the SAW
@@ -801,16 +1075,39 @@ def token_verdict(
     try:
         from kiln.preview_gate import get_preview_gate
 
-        ok, reason, token = get_preview_gate().validate_detail(
-            preview_token, file_name, printer_id=printer_id or None,
-        )
+        # Held, not used: the call that ends knowing it started nothing lets
+        # it go (:func:`stop_watching`).  A call nobody watches uses it here.
+        held = _held_tokens.get()
+        gate = get_preview_gate()
+        if held is not None and preview_token in held:
+            ok, reason, token = gate.validate_detail(
+                preview_token, file_name, printer_id=printer_id or None, consume=False, held=True,
+                plate_number=plate_number,
+            )
+        elif held is not None:
+            ok, reason, token = gate.hold(
+                preview_token, file_name, printer_id=printer_id or None, plate_number=plate_number,
+            )
+            if ok:
+                held.append(preview_token)
+        else:
+            ok, reason, token = gate.validate_detail(
+                preview_token, file_name, printer_id=printer_id or None, plate_number=plate_number,
+            )
         if not ok:
             return Verdict(ok=False, code=CODE_TOKEN_INVALID, message=token_rejected_message(reason))
         door = getattr(token, "door", "") or ""
         shown = getattr(token, "file_hash", "") or ""
+        if strict and not shown:
+            return Verdict(ok=False, code=CODE_TOKEN_INVALID, message=token_rejected_message(None))
     except Exception as exc:  # noqa: BLE001 — a broken gate must not brick printing
         logger.warning("Preview gate validation failed: %s", exc)
-    grant(tool, file_name, printer_name, source=SOURCE_PREVIEW_TOKEN, door=door, preview_sha256=shown)
+        if strict:
+            return Verdict(ok=False, code=CODE_TOKEN_INVALID, message=token_rejected_message(None))
+    grant(
+        tool, file_name, printer_name, source=SOURCE_PREVIEW_TOKEN, door=door, preview_sha256=shown,
+        plate_number=plate_number,
+    )
     return Verdict(
         ok=True, source=SOURCE_PREVIEW_TOKEN, door=door, audit="preview_gate_satisfied", file_hash=shown,
     )
@@ -821,8 +1118,116 @@ def token_verdict(
 # ---------------------------------------------------------------------------
 
 
+def _another_plate(cleared: Clearance, file_name: str, kwargs: dict[str, Any] | None) -> dict[str, str] | None:
+    """The refusal for a start of one plate of a file cleared for another, or
+    ``None``.  A door that named no plate cleared the one a start prints when
+    it names none."""
+    from kiln.print_plate import FIRST_PLATE
+
+    prints = (kwargs or {}).get("plate_number") or FIRST_PLATE
+    shown = cleared.plate_number or FIRST_PLATE
+    if prints == shown or _norm(cleared.file_name) != _norm(file_name):
+        return None
+    name = os.path.basename(str(file_name or "")) or "this file"
+    return {
+        "reason": (
+            f"{name} was not started: plate {shown} is the one that was shown and approved, and this start prints "
+            f"plate {prints}. Nothing was sent to the printer. Show plate {prints} and ask again."
+        ),
+        "code": CODE_NOT_CONFIRMED,
+    }
+
+
+def tool_slot_refusal(
+    file_name: str, cleared: Clearance | None = None, *, judged: bool = False, local_path: str | None = None,
+) -> dict[str, str]:
+    """Why a print from several tool slots was not started on the approval Kiln holds (*cleared*).
+    *judged* is ``False`` when the check itself could not finish; *local_path* is this computer's
+    copy of the file being started, when the start names one."""
+    from kiln.several_filaments import APPROVAL_CODE
+
+    name = os.path.basename(str(file_name or "")) or "this file"
+    code = CODE_NOT_CONFIRMED
+    ask = (
+        f"Ask Kiln to start this file, or run `{kiln_command('print', name)}` in a terminal: Kiln shows the sliced "
+        "plate and the spools it prints from, and asks."
+    )
+    if not judged:
+        why = "Kiln could not finish checking the approval for this file, plate and spools"
+    elif cleared is None:
+        why = "nobody has approved this sliced plate and the spools it prints from"
+    elif not cleared.tool_slot_approval:
+        why = {
+            SOURCE_WINDOW: "a standing permission for this printer does not cover a print in several colors",
+            SOURCE_ALWAYS: "always allow for this printer does not cover a print in several colors",
+            SOURCE_STANDING_OPT_IN: (
+                "a yes given ahead of time, such as a watched folder's, does not cover a print in several colors"
+            ),
+            SOURCE_QUEUED: "a print in several colors cannot be started from the queue",
+            SOURCE_DERIVED: "the yes was given before the file was sliced, not to this sliced plate",
+        }.get(cleared.source, "the yes Kiln holds was not given to this sliced plate and the spools it prints from")
+        why += "; it needs a yes to this sliced plate and the spools it prints from"
+        if cleared.source in (SOURCE_WINDOW, SOURCE_ALWAYS):
+            ask = (
+                "Ask Kiln to start this file: Kiln shows the sliced plate and the spools it prints from and asks, "
+                "with the permission still on."
+            )
+    elif cleared.yes_sha256 != cleared.tool_slot_approval.get("sha256"):
+        why = "the approval was given for a different file"
+    elif not cleared.approval_id and (cleared.from_record or cleared.source == SOURCE_QUEUED):
+        return kept_for_later_refusal(name, local_path=local_path)
+    elif not cleared.approval_id:
+        why = "the approval covers more than one print, and this one needs a yes of its own"
+    else:
+        why = "the approval was given without a picture of the sliced plate"
+        ask = "Ask Kiln to start this file in an app that can show the sliced plate, and say yes there."
+    if judged and cleared is not None:
+        code = APPROVAL_CODE
+    before_slicing = (
+        judged and cleared is not None and not cleared.tool_slot_approval
+        and (cleared.source == SOURCE_DERIVED or cleared.source in PERSON_NOW_SOURCES)
+    )
+    if before_slicing and local_path:
+        return {"code": code, "reason": (
+            f"Kiln sliced {name} and did not start it: the yes was given before it was sliced, and a print in "
+            "several colors starts only on a yes to the sliced plate and the spools it prints from. The file is "
+            f"on the printer and at {local_path}, and nothing was started. To start it, ask Kiln to start "
+            f"{name}: Kiln shows the sliced plate and its spools and asks."
+        )}
+    return {"code": code, "reason": f"Kiln did not start {name}: {why}. Nothing was sent to the printer. {ask}"}
+
+
+def kept_for_later_refusal(file_name: str, *, local_path: str | None = None, adding: bool = False) -> dict[str, str]:
+    """Why a print from several tool slots does not wait in the queue or a watched folder: said when
+    it is added (*adding*) and when a stored yes is tried.  *local_path* is this computer's copy."""
+    from kiln.several_filaments import APPROVAL_CODE
+
+    name = os.path.basename(str(file_name or "")) or "this file"
+    what = f"add {name} to the queue" if adding else f"start {name}"
+    where = f" The file is at {local_path}." if local_path else ""
+    return {"code": APPROVAL_CODE, "reason": (
+        f"Kiln did not {what}: a print in several colors cannot be started from the queue or on a yes kept for "
+        "a later start; it needs a yes to this sliced plate and the spools it prints from, given as it starts. "
+        f"Nothing was sent to the printer.{where} To start it, ask Kiln to start {name}: Kiln shows the sliced "
+        "plate and its spools and asks."
+    )}
+
+
+def starting_tool_slot_approval() -> dict[str, Any] | None:
+    """The plate and spools from the approval taken by this adapter start."""
+    clearance = _starting.get()
+    return clearance.tool_slot_approval if clearance is not None else None
+
+
+def starting_spool() -> dict[str, Any] | None:
+    """The spool the approval taken by this adapter start names, or ``None``."""
+    clearance = _starting.get()
+    return clearance.spool if clearance is not None else None
+
+
 def adapter_verdict(
     adapter: Any, file_name: str, kwargs: dict[str, Any] | None = None, *, printed: str | None = None,
+    strict: bool = False,
 ) -> dict[str, str] | None:
     """Called from ``PrinterAdapter.start_print``.  ``None`` to allow.
 
@@ -838,25 +1243,33 @@ def adapter_verdict(
     own records.
     """
     try:
-        if not signoff_required(adapter):
+        if not strict and not signoff_required(adapter):
             return None
-        if _bypassed() or verified_resume(file_name, kwargs, adapter=adapter):
+        if not strict and (_bypassed() or verified_resume(file_name, kwargs, adapter=adapter)):
             return None
         printer_name = getattr(adapter, "_kiln_registered_name", None) or None
         cleared = take(file_name, printer_name)
     except Exception:  # noqa: BLE001
-        logger.debug("sign-off backstop could not decide; allowing", exc_info=True)
-        return None
+        logger.debug("sign-off backstop could not decide", exc_info=True)
+        return tool_slot_refusal(file_name) if strict else None
+    if strict and (
+        cleared is None or not cleared.tool_slot_approval or not cleared.yes_sha256 or not cleared.approval_id
+        or not cleared.preview_sha256 or not cleared.door or cleared.door == "described"
+        or cleared.yes_sha256 != cleared.tool_slot_approval.get("sha256")
+    ):
+        return tool_slot_refusal(file_name, cleared, judged=True, local_path=(kwargs or {}).get("local_file_path"))
     # A clearance that says "resume" is only ever as good as the check
     # above, which has just said no: it clears nothing here.
     if cleared is not None and cleared.source != SOURCE_RESUME:
+        if other := _another_plate(cleared, file_name, kwargs):
+            return other
         try:
             from kiln.approved_bytes import refusal
 
             return refusal(adapter, file_name, kwargs, cleared, printed=printed)
         except Exception:  # noqa: BLE001
-            logger.debug("approved-bytes check could not decide; allowing", exc_info=True)
-            return None
+            logger.debug("approved-bytes check could not decide", exc_info=True)
+            return tool_slot_refusal(file_name) if strict else None
     name = os.path.basename(str(file_name or "")) or "this file"
     stored = _not_regranted.get()
     if stored is not None and stored[0] == _norm(file_name):
@@ -877,3 +1290,9 @@ def _reset_for_tests() -> None:
     _current.set(None)
     _not_regranted.set(None)
     _copies.set(())
+    _start_marks.set(None)
+    _held_tokens.set(None)
+    _starting.set(None)
+    _this_send.set(None)
+    with _spend_lock:
+        _spent_approvals.clear()

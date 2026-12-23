@@ -90,7 +90,7 @@ def plan_for(request: dict[str, Any], *, asked_by_person: bool = False) -> dict[
         import kiln.server as _srv
 
         answer = _srv._pro_api_call(
-            WIRE_TOOL, _asked_by_user=bool(asked_by_person), _feature="Kiln's spool swap plan", request=request,
+            WIRE_TOOL, _asked_by_user=asked_by_person, _feature="Kiln's spool swap plan", request=request,
         )
     except Exception as exc:  # noqa: BLE001 -- the network is a miss to word, never a traceback
         logger.debug("%s request failed", WIRE_TOOL, exc_info=True)

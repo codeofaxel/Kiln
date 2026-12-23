@@ -103,9 +103,9 @@ def _kiln_home() -> Path:
 
 def _designs_root() -> Path:
     """Where the version tools keep the design library, read from them."""
-    from kiln.plugins.version_tools import _DESIGNS_ROOT
+    from kiln.plugins.version_tools import library_root
 
-    return Path(os.path.expanduser(_DESIGNS_ROOT))
+    return Path(library_root())
 
 
 def _design_folder(design_id: Any) -> Path | None:
@@ -691,6 +691,41 @@ class HistoryVault:
         out["recipe"] = json.loads(out["recipe"])
         return out
 
+    def current_recipe(self, design_id: str) -> dict[str, Any] | None:
+        """The recipe of the newest version these records keep for
+        *design_id* that is the design itself, never a piece of a split of it
+        (:func:`kiln.design_recipe.is_a_piece`); ``None`` when there is none."""
+        from kiln.design_recipe import is_a_piece
+
+        rows = self._conn.execute(
+            "SELECT recipe FROM versions WHERE design_id = ? ORDER BY created_at DESC, rowid DESC",
+            (design_id,),
+        ).fetchall()
+        for row in rows:
+            try:
+                recipe = json.loads(row["recipe"])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(recipe, dict) and not is_a_piece(recipe):
+                return recipe
+        return None
+
+    def newest_recipe_for_goal(self, goal_id: str) -> dict[str, Any] | None:
+        """The recipe of the newest version these records keep that names
+        saved goal *goal_id* (its ``brief_id``); ``None`` when none does."""
+        rows = self._conn.execute(
+            "SELECT recipe FROM versions WHERE recipe LIKE ? ORDER BY created_at DESC, rowid DESC",
+            (f"%{goal_id}%",),
+        ).fetchall()
+        for row in rows:
+            try:
+                recipe = json.loads(row["recipe"])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(recipe, dict) and recipe.get("brief_id") == goal_id:
+                return recipe
+        return None
+
     def versions_with_mesh(self, sha: str | None) -> list[dict[str, Any]]:
         """Every version whose model is exactly these bytes: ``version_id`` and
         ``design_id``, newest first.  Empty for a fingerprint no version has."""
@@ -719,6 +754,14 @@ class HistoryVault:
                 str(r["version_id"])
                 for r in self._conn.execute("SELECT version_id FROM versions WHERE design_id = ?", (design_id,))
             }
+
+    def every_version(self) -> list[dict[str, Any]]:
+        """Every version these records keep, each with its recipe."""
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute("SELECT * FROM versions").fetchall()]
+        for row in rows:
+            row["recipe"] = json.loads(row["recipe"])
+        return rows
 
     def forget_design(self, design_id: str) -> dict[str, int]:
         """Remove every record this computer keeps of *design_id*.
@@ -1978,7 +2021,13 @@ class HistoryVault:
                     if mesh is not None:
                         self._read_library_notes(mesh, recorded.get("mesh_sha256"))
                     continue
-                vid = vid or uuid.uuid4().hex
+                if vid is None:
+                    # The id the version store already gave it, when it has one:
+                    # one version is never known by two ids.
+                    from kiln.held_versions import id_on_record
+
+                    vid = id_on_record(design_id, recipe)
+                    vid = vid if vid and self.version(vid) is None else uuid.uuid4().hex
                 recipe = dict(recipe)
                 recipe["version_id"] = vid
                 mesh = _library_mesh(folder, recipe.get("stl_path"))

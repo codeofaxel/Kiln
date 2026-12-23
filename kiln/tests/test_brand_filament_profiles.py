@@ -29,7 +29,6 @@ from kiln import _pro_material_bridge as bridge
 from kiln.design_intelligence import (
     _DATA_DIR,
     _build_brand_profile,
-    _get_kb,
     _reset_knowledge_base,
     brand_figures_unanswered,
     get_brand_filament_profile,
@@ -50,8 +49,11 @@ def _roster() -> dict[str, dict[str, dict]]:
 
 
 def _family_range(mid: str, key: str) -> list[int]:
-    thermal = _get_kb().materials[mid].get("thermal") or {}
-    low, high = thermal[key]
+    """The family's own range, from its record (made up here)."""
+    from kiln._pro_material_properties_bridge import material_temperatures
+
+    temps = material_temperatures(mid)
+    low, high = temps.nozzle_range if key == "print_temp_range_c" else temps.bed_range
     return [int(low), int(high)]
 
 
@@ -112,7 +114,9 @@ class TestGetBrandFilamentProfile:
         assert p.bed_temp_optimal_c == (bed[0] + bed[1]) // 2
         assert nozzle[0] <= p.nozzle_temp_optimal_c <= nozzle[1]
 
-    def test_a_profile_in_another_family_reads_that_familys_record(self):
+    def test_a_profile_in_another_family_reads_that_familys_record(self, material_records):
+        material_records("pla", print_temp_range_c=[101, 202])
+        material_records("petg", print_temp_range_c=[111, 222])
         pid = _first_profile("petg")
         p = get_brand_filament_profile(pid)
         assert p is not None and p.parent_material == "petg" and p.has_figures()
@@ -389,9 +393,11 @@ class TestTheRosterIsOnlyARoster:
             warnings = di._check_filament_printer_compat(profile, "bambu_a1")
             assert any("hardened" in w.lower() for w in warnings), profile.profile_id
 
-    def test_a_high_temperature_brand_without_its_tune_prints_at_its_family_range(self, signed_out_material_install):
-        """A/B: with the cost-table default as the fallback, a high-temperature
-        family's brand came out at a PLA temperature under the brand's name."""
+    def test_a_high_temperature_brand_without_its_tune_prints_at_its_family_range(
+        self, signed_out_material_install, material_records,
+    ):
+        """A brand whose own tune is not in hand prints at its family's own
+        range, read from the family's record, never another material's."""
         import json
 
         from kiln import design_intelligence as di
@@ -400,12 +406,14 @@ class TestTheRosterIsOnlyARoster:
         hot = [
             (mid, pid)
             for mid, m in raw.items()
-            if not mid.startswith("_") and (m.get("thermal") or {}).get("print_temp_range_c", [0, 0])[0] >= 300
+            if not mid.startswith("_")
             for pid in (m.get("brand_profiles") or {})
         ]
-        assert hot, "no high-temperature family carries a brand profile"
-        for mid, pid in hot:
-            lo, hi = raw[mid]["thermal"]["print_temp_range_c"]
+        assert hot, "no family carries a brand profile"
+        lo, hi = 333, 444
+        for mid, _pid in hot:
+            material_records(mid, print_temp_range_c=[lo, hi])
+        for _mid, pid in hot:
             resolved = di.resolve_filament(pid)
             assert resolved.is_brand_specific is False, pid
             assert lo <= resolved.nozzle_temp_optimal_c <= hi, (pid, resolved.nozzle_temp_optimal_c, lo, hi)

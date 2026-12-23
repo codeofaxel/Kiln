@@ -52,9 +52,9 @@ PAID = "0300-1A00"
 AMS_RUNAWAY = "0700-9600-0001-0001"
 
 CUTTER_ROW = {
-    "title": "Filament cutter",
-    "cause": "The blade did not cross the filament path.",
-    "fix": "Power off, reseat the blade in its slot.",
+    "title": "Example fault",
+    "cause": "Example cause: the red block is not on its shelf.",
+    "fix": "Example fix: switch off, then put the red block back on its shelf.",
     "severity": "warning",
     "namespace": "print_error",
 }
@@ -66,30 +66,21 @@ RUNAWAY = {
 }
 UPGRADE = "Kiln Pro reads this code for you: what it means on your printer, the fix, and how serious it is."
 
-GUIDE_SLUG = "bambu:a1-mini/maintenance/filament-cutter-replacement"
+#: A made-up guide: an invented maker, page and wording.
+GUIDE_SLUG = "made-up-guide"
 GUIDE = {
-    "vendor": "bambu",
-    "source_url": "https://wiki.bambulab.com/en/a1-mini/maintenance/filament-cutter-replacement",
-    "source_title": "Filament Cutter Replacement Guide",
-    "fetched_at": "2026-09-17",
-    "machine": "A1 mini / A1",
-    "applies_also_to": None,
-    "topic": "cutter",
-    "tools": ["H2.0 Allen key"],
-    "interval": "every 10-15 spools",
-    "parts": [],
+    "vendor": "example printers",
+    "maker_page_url": "https://example.com/guide",
+    "maker_page_title": "Changing the widget",
+    "topic": "belts",
     "power_off_warning": "Power off the printer first.",
-    "warnings": [],
     "steps": [
-        {"n": 1, "title": "Remove the cover", "do": "Undo the two screws.", "no_image": True, "verify": None},
-        {"n": 2, "title": "Swap the blade", "do": "Lift the old blade out.", "no_image": True, "verify": None},
-        {"n": 3, "title": "Refit", "do": "Refit the cover.", "no_image": True, "verify": "The lever springs back."},
+        {"n": 1, "title": "Open the lid", "do": "Lift the lid."},
+        {"n": 2, "title": "Swap the widget", "do": "Swap the widget."},
+        {"n": 3, "title": "Close the lid", "do": "Close the lid."},
     ],
 }
-COVERAGE = {
-    "maker": "Bambu Lab", "count": 1, "topics": ["cutter"], "publishes": "photo_guides_per_model",
-    "maker_guides_in_table": 110, "maker_index_url": "https://wiki.bambulab.com/en/a1-mini/maintenance",
-}
+COVERAGE = {"maker": "Example Printers", "count": 1, "topics": ["belts"]}
 
 
 def _hex(code: str) -> str:
@@ -105,6 +96,7 @@ class _Servers:
         self.offline = False
         self.signed_out = False
         self.busy = False
+        self.has_guide = True
 
     def __call__(self, tool_name: str, _timeout: float | None = None, _asked_by_user: bool = True, **kw: Any):
         self.calls.append((tool_name, dict(kw)))
@@ -126,7 +118,7 @@ class _Servers:
         out: dict[str, Any] = {"success": True, "reading": None, "guide": None}
         if digits == "12008001" and kw.get("kind") == "print_error":
             out["reading"] = dict(CUTTER_ROW)
-            out["guide"] = {"slug": GUIDE_SLUG, "start_at_step": 1}
+            out["guide"] = {"slug": GUIDE_SLUG, "start_at_step": 2}
         elif digits == "03001A00" and kw.get("kind") == "print_error":
             if self.tier == "pro":
                 out["reading"] = {**CUTTER_ROW, "cause": "The nozzle is clogged.", "fix": "Cold pull."}
@@ -137,19 +129,8 @@ class _Servers:
         return json.loads(json.dumps(out))
 
     def _guide(self, kw: dict[str, Any]) -> dict[str, Any]:
-        out: dict[str, Any] = {"success": True, "printer_id": kw["printer_id"], "coverage": dict(COVERAGE), "found": None}
-        if kw.get("topic") == "cutter" or _hex(kw.get("code") or "x") == "12008001" or kw.get("guide") == GUIDE_SLUG:
-            wanted = None if kw.get("plan_only") else int(kw.get("step") or 0)
-            steps = [
-                {"n": s["n"], "title": s["title"], **({k: v for k, v in s.items() if k not in ("n", "title")}
-                                                      if s["n"] == wanted else {})}
-                for s in GUIDE["steps"]
-            ]
-            # The wire names the maker's page as the hosted repair_guide does.
-            names = {"source_url": "maker_page_url", "source_title": "maker_page_title"}
-            header = {names.get(k, k): v for k, v in GUIDE.items() if k != "steps"}
-            out["found"] = {"slug": GUIDE_SLUG, "start_at_step": 1, "guide": {**header, "steps": steps}}
-        return json.loads(json.dumps(out))
+        found = {"slug": GUIDE_SLUG, "start_at_step": 1, "guide": GUIDE} if self.has_guide else None
+        return json.loads(json.dumps({"success": True, "coverage": COVERAGE, "found": found}))
 
 
 @pytest.fixture
@@ -234,7 +215,7 @@ class TestAReadingArrives:
     def test_troubleshoot_carries_the_decoded_block_and_the_guide_sentence(self, servers):
         out = srv.troubleshoot_printer("bambu_a1_mini", hms_code=CUTTER)
         assert out["hms_decoded"] == CUTTER_ROW
-        assert "repair_guide(" in out["repair_guide_next_step"] and "step=1" in out["repair_guide_next_step"]
+        assert "repair_guide(" in out["repair_guide_next_step"] and "step=2" in out["repair_guide_next_step"]
         assert out["fault_readings"][0]["remedy"] == CUTTER_ROW["fix"]
         assert "fault_reading_note" not in out
         # The reading and the guide pointer came in one answer.
@@ -417,36 +398,38 @@ def _guide_calls(fake: _Servers) -> list[dict[str, Any]]:
 
 class TestAGuideStepArrives:
     def test_a_step_is_the_makers_words_one_step_per_call(self, servers):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter", step=2, power_off_confirmed=True)
+        out = rg.repair_guide("example_one", topic="belts", step=2, power_off_confirmed=True)
         assert out["success"] is True and out["guide"] == GUIDE_SLUG
-        assert out["do"] == "Lift the old blade out." and out["next_step"]["title"] == "Refit"
-        assert out["step_count"] == 3 and out["maker"] == "Bambu Lab"
-        assert out["maker_page_url"] == GUIDE["source_url"] and out["maker_page_title"] == GUIDE["source_title"]
-        assert _guide_calls(servers) == [{"printer_id": "bambu_a1_mini", "topic": "cutter", "step": 2}]
+        assert out["do"] == "Swap the widget." and out["next_step"]["title"] == "Close the lid"
+        assert out["step_count"] == 3 and out["maker"] == "Example Printers"
+        assert out["maker_page_url"] == GUIDE["maker_page_url"] and out["maker_page_title"] == GUIDE["maker_page_title"]
+        assert _guide_calls(servers) == [{"printer_id": "example_one", "topic": "belts", "step": 2}]
 
     def test_the_plan_carries_the_titles(self, servers):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter", plan_only=True)
-        assert [s["title"] for s in out["steps"]] == ["Remove the cover", "Swap the blade", "Refit"]
+        out = rg.repair_guide("example_one", topic="belts", plan_only=True)
+        assert [s["title"] for s in out["steps"]] == ["Open the lid", "Swap the widget", "Close the lid"]
         assert out["step_zero"]["text"] == "Power off the printer first."
         assert _guide_calls(servers)[0]["plan_only"] is True
 
     def test_the_power_off_gate_still_holds(self, servers):
-        out = rg.repair_guide("bambu_a1_mini", topic="cutter", step=1)
+        out = rg.repair_guide("example_one", topic="belts", step=1)
         assert out["error"]["code"] == "POWER_OFF_REQUIRED"
 
-    def test_a_code_finds_its_guide_through_the_servers(self, servers):
-        out = rg.repair_guide("bambu_a1_mini", hms_code=CUTTER, plan_only=True)
-        assert out["guide"] == GUIDE_SLUG and out["hms_code"] == "12008001"
+    def test_a_code_is_sent_along_and_its_guide_comes_back(self, servers):
+        out = rg.repair_guide("example_one", hms_code="1234-5678", plan_only=True)
+        assert out["guide"] == GUIDE_SLUG and out["hms_code"] == "12345678"
+        assert _guide_calls(servers)[0]["code"] == "12345678"
 
     def test_no_guide_for_the_topic_names_what_the_maker_does_have(self, servers):
-        out = rg.repair_guide("bambu_a1_mini", topic="belts")
+        servers.has_guide = False
+        out = rg.repair_guide("example_one", topic="nozzle")
         assert out["guide"] is None and out["coverage"]["count"] == 1
         assert "none for this topic" in out["kiln_note"]
         assert len(_guide_calls(servers)) == 1, "the coverage rode the same answer"
 
     def test_the_doctor_line_counts_the_guides(self, servers):
-        detail, warn = rg.coverage_line("bambu_a1_mini")
-        assert warn is False and detail.startswith("Bambu Lab: 1 guide(s) for this model")
+        detail, warn = rg.coverage_line("example_one")
+        assert warn is False and detail.startswith("Example Printers: 1 guide(s) for this model")
 
 
 class TestAGuideMissIsSaid:
@@ -465,6 +448,80 @@ class TestAGuideMissIsSaid:
         assert "(Kiln is signed out); sign in and run kiln doctor again" in detail
 
 
+class TestAMissStaysAMiss:
+    """The ask for a guide got no answer, and the servers would answer a
+    question about the model: the person is still told about the miss."""
+
+    LIMIT = "You have opened today's repair guides. Before any repair: turn the printer off and unplug it."
+
+    @pytest.mark.parametrize(("cause", "says"), [
+        ("offline", "this computer is offline"),
+        ("signed_out", "Kiln is signed out"),
+        ("unanswered", "Kiln's servers didn't answer"),
+        ("refused", LIMIT),
+    ])
+    def test_which_of_the_four_is_said_and_nothing_more_is_asked(self, plain_install, monkeypatch, cause, says):
+        from kiln.served_answer import envelope_for_http
+
+        missed = {
+            "offline": lambda tool: {"status": "error", "code": "SERVER_UNREACHABLE", "error": "x", "why": "offline"},
+            "signed_out": lambda tool: {"status": "error", "code": "KILN_ACCOUNT_NOT_PAIRED", "error": "sign in", "why": "signed_out"},
+            "unanswered": lambda tool: (_ for _ in ()).throw(TimeoutError("timed out")),
+            "refused": lambda tool: envelope_for_http(tool, 429, {"detail": self.LIMIT}),
+        }[cause]
+        asked = []
+
+        def call(tool, _timeout=None, _asked_by_user=True, **kw):
+            asked.append(kw)
+            return missed(tool) if kw.get("topic") else {"success": True, "found": None, "coverage": dict(COVERAGE)}
+
+        monkeypatch.setattr(srv, "_pro_api_call", call)
+        out = rg.repair_guide("bambu_a1_mini", topic="cutter")
+        assert out["why"] == cause and out["guide"] is None
+        assert says in out["kiln_note"] and "turn the printer off and unplug it" in out["kiln_note"]
+        assert "none for this topic" not in out["kiln_note"] and rg.NO_GUIDE_SENTENCE not in out["kiln_note"]
+        assert len(asked) == 1, "one question from the person is one ask, and one wait"
+
+    def test_an_answer_about_an_earlier_topic_does_not_stand_in_for_this_one(self, servers):
+        servers.has_guide = False
+        rg.repair_guide("bambu_a1_mini", topic="belts")
+        servers.offline = True
+        out = rg.repair_guide("bambu_a1_mini", topic="cutter")
+        assert out["why"] == "offline" and "none for this topic" not in out["kiln_note"]
+
+
+class TestABrokenAnswerIsNoAnswer:
+    @pytest.mark.parametrize("broken", [
+        {"found": {"slug": "x"}},
+        {"found": {"guide": {"steps": [{"n": 1}]}}},
+        {"found": {"slug": "x", "guide": {"topic": "cutter"}}},
+        {"found": {}},
+        {"found": "x"},
+        {"found": None, "choices": ["x"]},
+    ])
+    def test_it_reads_as_no_answer_never_as_no_guide(self, plain_install, monkeypatch, broken):
+        monkeypatch.setattr(srv, "_pro_api_call", lambda tool, **kw: {"success": True, **broken})
+        out = rg.repair_guide("bambu_a1_mini", topic="cutter")
+        assert out["guide"] is None and out["why"] == "unanswered"
+        assert "Kiln's servers didn't answer" in out["kiln_note"]
+        assert rg.NO_GUIDE_SENTENCE not in out["kiln_note"] and "choices" not in out
+
+    @pytest.mark.parametrize("address", ["javascript:alert(1)", "http://192.168.1.1/x", "https://printer.local/"])
+    def test_a_makers_page_off_the_public_web_is_never_handed_on(self, plain_install, monkeypatch, address):
+        monkeypatch.setattr(srv, "_pro_api_call", lambda tool, **kw: {
+            "success": True, "found": None,
+            "coverage": {"maker": "Bambu Lab", "count": 0, "topics": [], "maker_index_url": address}})
+        out = rg.repair_guide("bambu_a1_mini", topic="cutter")
+        assert address not in json.dumps(out) and out["maker_index_url"] == "https://wiki.bambulab.com/en/home"
+        assert address not in rg.coverage_line("bambu_a1_mini")[0]
+
+    def test_a_plain_none_is_still_an_answer(self, plain_install, monkeypatch):
+        monkeypatch.setattr(srv, "_pro_api_call", lambda tool, **kw: {
+            "success": True, "found": None, "coverage": {"maker": "Bambu Lab", "count": 0, "topics": []}})
+        out = rg.repair_guide("bambu_a1_mini", topic="cutter")
+        assert "why" not in out and rg.NO_GUIDE_SENTENCE in out["kiln_note"]
+
+
 class TestTheVoice:
     """Every miss sentence these two bridges produce, in the one shape."""
 
@@ -479,3 +536,20 @@ class TestTheVoice:
                      guide_bridge.unavailable_line("bambu_a1_mini", maker="Bambu Lab")["line"]):
             assert "Kiln can't" in text and "right now because" in text and ", so it" in text
             assert "X_CODE" not in text and "kiln-pro" not in text and text.endswith(".")
+
+
+def test_past_a_days_limit_the_safety_warning_is_said_whole(plain_install, monkeypatch):
+    """The servers' answer at the limit is passed on whole, with the warning
+    for the job asked about."""
+    from kiln.served_answer import envelope_for_http
+
+    said = (
+        "This account has opened repair guides for 2 printer models today. New models open again after midnight UTC. "
+        "Before any repair: let the hot end and bed cool, then turn the printer off and unplug it. The maker says: \""
+        + "Working on the printer while it is on can hurt you. " * 8 + "\" Your printer maker's own repair pages are always open."
+    )
+    assert len(said) > 600
+    monkeypatch.setattr(srv, "_pro_api_call", lambda tool, **kw: envelope_for_http(tool, 429, {"detail": said}))
+    note = rg.repair_guide(printer_id="bambu_p1s", topic="cutter")["kiln_note"]
+    assert "turn the printer off and unplug it" in note
+    assert "always open" in note

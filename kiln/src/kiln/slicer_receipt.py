@@ -173,6 +173,118 @@ def _orca_key_for(key: str) -> str | None:
     return None
 
 
+@functools.cache
+def _handed_to_orca(key: str, stated: str) -> str | None:
+    """The value the translator hands OrcaSlicer / Bambu Studio for *stated*
+    under *key* (a pattern under its Orca name, a speed in mm/s), or ``None``
+    when it hands over nothing for it."""
+    orca_key = _orca_key_for(key)
+    if orca_key is None:
+        return None
+    try:
+        from kiln.slicer_orca import settings_to_orca_presets
+
+        presets = settings_to_orca_presets({key: stated})
+    except Exception:  # noqa: BLE001 -- a translator that cannot be asked hands over nothing
+        return None
+    for body in (presets.machine, presets.process, *presets.filaments):
+        if orca_key in body:
+            value = body[orca_key]
+            return ";".join(str(v) for v in value) if isinstance(value, list) else str(value)
+    return None
+
+
+#: One pattern the Orca dialect writes under either name: OrcaSlicer reads
+#: ``zig-zag`` back as ``rectilinear`` and Bambu Studio the other way round.
+_SAME_WORD = {"zig-zag": "rectilinear"}
+
+
+@functools.cache
+def _handed_under_its_own_name(key: str, stated: str) -> str | None:
+    """The value the translator writes under *key* itself for *stated*,
+    when it hands the setting over through its own rules rather than as
+    given (a brim type with no width is handed as ``no_brim``), else
+    ``None``."""
+    try:
+        from kiln.slicer_orca import settings_to_orca_presets
+
+        presets = settings_to_orca_presets({key: stated})
+    except Exception:  # noqa: BLE001 -- a translator that cannot be asked hands over nothing
+        return None
+    for body in (presets.machine, presets.process, *presets.filaments):
+        if key in body:
+            value = body[key]
+            return ";".join(str(v) for v in value) if isinstance(value, list) else str(value)
+    return None
+
+
+def _words(text: str) -> list[str]:
+    """A word-valued statement as its slots, compared without case, each
+    pattern under the one name it goes by (:data:`_SAME_WORD`)."""
+    slots = [part.strip().strip('"').casefold() for part in re.split(r"[;,]", text)]
+    return [_SAME_WORD.get(slot, slot) for slot in slots]
+
+
+def _same_words(handed: str, found: str) -> bool:
+    """Does the file carry the words handed over: one word against every
+    slot the file writes, else slot by slot?"""
+    a, b = _words(handed), _words(found)
+    return all(a[0] == word for word in b) if len(a) == 1 else a == b
+
+
+def _word_verdict(key: str, stated: str, found: str, running: str) -> str | None:
+    """Why a word-valued setting (a type, a pattern, a plate) OrcaSlicer or
+    Bambu Studio wrote differently from what it was handed is NOT applied,
+    or ``None`` when the file carries what was handed over.  A number is
+    judged as a number and a routine by the G-code gate, so neither is
+    judged here; a value the translator cannot be asked about passes."""
+    if _file_numbers(stated) or "\n" in stated or "\\n" in stated:
+        return None
+    if key == "curr_bed_type":
+        return _plate_verdict(stated, found)
+    if _orca_key_for(key) is None:
+        handed = _handed_under_its_own_name(key, stated)
+        if handed is not None:
+            return None if _same_words(handed, found) else f"The produced file carries {found} for {key}, not {stated}."
+        if _same_words(stated, found):
+            return f"{running} was not handed your {key}; its own {found} happens to match."
+        return f"{running} was not handed your {key}, so the produced file carries its own {found}."
+    handed = _handed_to_orca(key, stated)
+    if handed is None or _same_words(handed, found):
+        return None
+    return f"The produced file carries {found} for {key}, not {stated}."
+
+
+def _plate_verdict(stated: str, found: str) -> str | None:
+    """A plate is the same plate under any name it goes by (Kiln's own,
+    as people call it, or as the slicer writes it)."""
+    from kiln.maker_slicer import PLATE_SAID, plate_named
+
+    asked, carried = plate_named(stated), plate_named(found)
+    if asked is not None and asked == carried:
+        return None
+    said = PLATE_SAID.get(asked, stated) if asked else stated
+    return f"The produced file is for the {PLATE_SAID.get(carried, found) if carried else found}, not the {said}."
+
+
+def _ironing_switch_verdict(stated: str, block: dict[str, str], running: str) -> tuple[bool, str | None]:
+    """PrusaSlicer's ``ironing`` switch, read off the one ``ironing_type``
+    OrcaSlicer and Bambu Studio write: ``(judged, why it is not applied)``,
+    not judged when the file states no type or the switch is unreadable."""
+    from kiln.slicer_orca import IRONING_OFF
+
+    wanted, kind = _flag(stated), block.get("ironing_type")
+    if wanted is None or kind is None:
+        return False, None
+    ironed = kind.strip().casefold() != IRONING_OFF
+    if wanted == ironed:
+        return True, None
+    return True, (
+        f"The produced file carries {kind} for ironing_type, so {running} "
+        f"{'irons' if ironed else 'does not iron'} this print; your ironing {stated} was not applied."
+    )
+
+
 def _prusa_twin(key: str) -> str | None:
     """PrusaSlicer's key for a value stated under an Orca spelling
     (:func:`kiln.slicer_orca.prusa_key_for`), or ``None``."""
@@ -184,21 +296,37 @@ def _prusa_twin(key: str) -> str | None:
         return None
 
 
+def _on_the_files_plate(orca_key: str | None, block: dict[str, str]) -> str | None:
+    """*orca_key* as the setting the print is made at: a bed temperature the
+    translator writes for each plate is read for the plate the file is for
+    (``curr_bed_type``).  Any other key, and a file that names no plate Kiln
+    knows, is answered as given."""
+    from kiln.maker_slicer import PLATES, plate_named
+
+    plate = plate_named(block.get("curr_bed_type"))
+    if orca_key is None or plate is None:
+        return orca_key
+    written = next((known for known in PLATES if orca_key.startswith(f"{known}_temp")), None)
+    return orca_key if written is None else f"{plate}{orca_key[len(written):]}"
+
+
 def _file_value(key: str, block: dict[str, str], slicer_name: str | None) -> str | None:
     """What the produced file carries for a value stated under *key*: under
     the key itself, or an Orca spelling's PrusaSlicer twin, for PrusaSlicer;
     under the key the translator writes it to, else the key itself (a value
     the slicer wrote from elsewhere under that very name), for OrcaSlicer /
-    Bambu Studio; any of them when the slicer is not known.  The maximum
+    Bambu Studio; any of them when the slicer is not known.  A bed
+    temperature is the one of the plate the file is for
+    (:func:`_on_the_files_plate`).  The maximum
     volumetric speed is the one a print runs at: PrusaSlicer takes the lower
     of the filament's and the print's ceiling, so the lower is answered."""
     identity = _canonical(slicer_name)
     if identity in _SLIC3R_DIALECT:
         keys = [key, _prusa_twin(key)]
     elif identity in _ORCA_DIALECT:
-        keys = [_orca_key_for(key), key]
+        keys = [_on_the_files_plate(_orca_key_for(key), block), key]
     else:
-        keys = [key, _prusa_twin(key), _orca_key_for(key)]
+        keys = [key, _prusa_twin(key), _on_the_files_plate(_orca_key_for(key), block)]
     found = next((block[k] for k in keys if k and k in block), None)
     if key == "filament_max_volumetric_speed" and identity not in _ORCA_DIALECT and found is not None:
         limits = [n[0] for n in (_file_numbers(found), _file_numbers(block.get("max_volumetric_speed", ""))) if n and n[0] > 0]
@@ -247,10 +375,12 @@ def overrides_in_file(
     ``pressure_advance`` on OrcaSlicer is printed with the switch turned on
     for the slice, and ``applied`` says so under ``enable_pressure_advance``;
     a caller who switched it on with no value is told the slicer's own
-    default applies.  A translated value the slicer spells its own way (a
-    pattern name, a percentage of a different base) counts as applied when
-    its key is in the file.  With no settings block to read, every override
-    is applied as said."""
+    default applies.  At OrcaSlicer and Bambu Studio a word-valued setting
+    counts as applied only when the file carries what the slicer was handed
+    for it (:func:`_word_verdict`), and PrusaSlicer's ``ironing`` switch is
+    read off their one ``ironing_type``; at PrusaSlicer a word-valued setting
+    counts as applied when its key is in the file.  With no settings block
+    to read, every override is applied as said."""
     overrides = dict(overrides or {})
     text = _gcode_text(gcode_path)
     block = _settings_in(text)
@@ -268,6 +398,14 @@ def overrides_in_file(
                 f"from its own flow dynamics calibration, so your {key} {stated} was not applied."
             )
             continue
+        if key == "ironing" and identity in _ORCA_DIALECT:
+            judged, why = _ironing_switch_verdict(stated, block, running)
+            if judged:
+                if why:
+                    not_applied[key] = why
+                else:
+                    applied[key] = value
+                continue
         found = _file_value(key, block, slicer_name)
         if found is None:
             not_applied[key] = f"{running} has no {key} setting, so the produced file does not carry it."
@@ -275,6 +413,8 @@ def overrides_in_file(
             not_applied[key] = why
         elif _file_numbers(stated) and _file_numbers(found) and not _same_value(stated, found):
             not_applied[key] = f"The produced file carries {_file_said(found)} for {key}, not {stated}."
+        elif identity in _ORCA_DIALECT and (why := _word_verdict(key, stated, found, running)):
+            not_applied[key] = why
         else:
             applied[key] = value
     if identity == "orcaslicer":

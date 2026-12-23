@@ -208,9 +208,15 @@ def _tick(run: RunState, adapter: Any) -> bool:
     if layer is None:
         return True
     index = segment_for(run.segments, int(layer))
-    if index is None or index == run.active_segment:
+    if index is None:
         return True
     segment = run.segments[index]
+    if index == run.active_segment:
+        if segment.speed_percent < 100:
+            from kiln.report_clock import changed
+
+            changed(adapter)  # noted for the next report
+        return True
     percent = segment.speed_percent
     try:
         from kiln.live_speed_floor import judging_layers, past_the_melt_limit

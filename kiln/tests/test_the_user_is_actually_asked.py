@@ -1565,6 +1565,9 @@ _WHERE_A_PERSON_SAYS_GO = {
 #: once said yes.
 _STANDS_IN_FOR_A_PERSON = {
     ("server.py::_preview_gate_error", _CARRIED): "the consent the gate just read, with the preview it checked",
+    ("server.py::_consent_from_a_kept_yes", _CARRIED): (
+        "the person's own yes to this very print, kept because the start that had it sent the printer nothing"
+    ),
     ("server.py::_consent_from_account", _CARRIED): "the account's approval or delegation, confirmed for this start",
     ("bridge_client.py::handle_relay_request", _CARRIED): "the account's approval or delegation the relay carried",
     ("cli/main.py::generate_and_print_cmd", _CARRIED): "the clearance the terminal's gate just granted, aimed at the slice",

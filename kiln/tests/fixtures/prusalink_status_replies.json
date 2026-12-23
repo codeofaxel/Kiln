@@ -1,0 +1,111 @@
+{
+ "status_idle": {
+  "storage": {
+   "path": "/usb/",
+   "name": "usb",
+   "read_only": false
+  },
+  "printer": {
+   "state": "IDLE",
+   "temp_bed": 18.6,
+   "target_bed": 0.0,
+   "temp_nozzle": 19.0,
+   "target_nozzle": 0.0,
+   "axis_z": 0.0,
+   "axis_x": -1.0,
+   "axis_y": -4.0,
+   "flow": 100,
+   "speed": 100,
+   "fan_hotend": 0,
+   "fan_print": 0
+  }
+ },
+ "status_attention": {
+  "job": {
+   "id": 4,
+   "progress": 0.0,
+   "time_printing": 0
+  },
+  "storage": {
+   "path": "/usb/",
+   "name": "usb",
+   "read_only": false
+  },
+  "printer": {
+   "state": "ATTENTION",
+   "temp_bed": 18.6,
+   "target_bed": 0.0,
+   "temp_nozzle": 19.0,
+   "target_nozzle": 0.0,
+   "axis_z": 0.0,
+   "flow": 100,
+   "speed": 100,
+   "fan_hotend": 7291,
+   "fan_print": 0
+  }
+ },
+ "status_printing": {
+  "job": {
+   "id": 4,
+   "progress": 2.0,
+   "time_printing": 150
+  },
+  "storage": {
+   "path": "/usb/",
+   "name": "usb",
+   "read_only": false
+  },
+  "printer": {
+   "state": "PRINTING",
+   "temp_bed": 61.0,
+   "target_bed": 60.0,
+   "temp_nozzle": 101.2,
+   "target_nozzle": 215.0,
+   "axis_z": 20.0,
+   "flow": 100,
+   "speed": 100,
+   "fan_hotend": 7286,
+   "fan_print": 0
+  }
+ },
+ "status_finished": {
+  "storage": {
+   "path": "/usb/",
+   "name": "usb",
+   "read_only": false
+  },
+  "printer": {
+   "state": "FINISHED",
+   "temp_bed": 60.7,
+   "target_bed": 60.0,
+   "temp_nozzle": 213.6,
+   "target_nozzle": 0.0,
+   "axis_z": 40.0,
+   "axis_x": 0.5,
+   "axis_y": 108.1,
+   "flow": 100,
+   "speed": 100,
+   "fan_hotend": 7287,
+   "fan_print": 0
+  }
+ },
+ "info": {
+  "nozzle_diameter": 0.4,
+  "mmu": false,
+  "serial": "4558-27000019000000001",
+  "hostname": "prusa-mk4",
+  "min_extrusion_temp": 170
+ },
+ "version": {
+  "api": "2.0.0",
+  "server": "2.1.2",
+  "nozzle_diameter": 0.4,
+  "text": "PrusaLink",
+  "hostname": "prusa-mk4",
+  "firmware": "8.0.2+17092",
+  "printer": "1.4.0",
+  "capabilities": {
+   "upload-by-put": true
+  }
+ }
+}

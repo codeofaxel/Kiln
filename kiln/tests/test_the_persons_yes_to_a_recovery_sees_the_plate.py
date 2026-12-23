@@ -146,9 +146,10 @@ def test_the_terminal_names_the_picture_and_opens_it_before_it_asks(machine, tmp
     name = _recovery(machine, tmp_path)
     order: list[tuple[str, str]] = []
     monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
-    monkeypatch.setattr(print_gate, "render_for_terminal", lambda _path: ([], None))
+    monkeypatch.setattr(print_gate, "show_at_terminal", lambda *_a, **_k: print_gate.Shown())
     monkeypatch.setattr(click, "echo", lambda message="", **_k: order.append(("said", str(message))))
-    monkeypatch.setattr(click, "launch", lambda target, **_k: order.append(("opened", str(target))))
+    monkeypatch.setattr(click, "launch", lambda target, **_k: order.append(("opened", str(target))) or 0)
+    monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: False)  # a person's own run
 
     def _no(question, default=False):
         order.append(("asked", question))
@@ -168,6 +169,60 @@ def test_the_terminal_names_the_picture_and_opens_it_before_it_asks(machine, tmp
     assert kinds.index("asked") > order.index(("opened", frame)), "the picture opens before the question"
 
 
+@pytest.mark.parametrize("how", ["held_back", "failed", "opened"])
+def test_the_picture_of_the_plate_counts_only_when_it_opened(machine, tmp_path, monkeypatch, camera_calls, how):
+    """Held back or failed to open: Kiln says so and asks whether they looked;
+    a no ends it before the start question.  Opened: straight to the question."""
+    from kiln.cli import print_gate
+
+    name = _recovery(machine, tmp_path)
+    said: list[str] = []
+    questions: list[str] = []
+    opened: list[str] = []
+    monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
+    monkeypatch.setattr(print_gate, "show_at_terminal", lambda *_a, **_k: print_gate.Shown())
+    monkeypatch.setattr(click, "echo", lambda message="", **_k: said.append(str(message)))
+    monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: how == "held_back")
+    monkeypatch.setattr(click, "launch", lambda target, **_k: opened.append(str(target)) or (1 if how == "failed" else 0))
+    monkeypatch.setattr(click, "confirm", lambda question, default=False: questions.append(question) or False)
+    recorded: list = []
+    monkeypatch.setattr(print_gate, "set_consent", recorded.append)
+    with pytest.raises(SystemExit):
+        print_gate.confirm_print_at_terminal(tool="start_print", file_path=str(tmp_path / name), printer_name="garage")
+    assert recorded == []
+    [frame] = set(_frames_named(" ".join(said)))
+    if how == "opened":
+        assert opened == [frame] and len(questions) == 1 and questions[0].startswith("Start printing")
+        return
+    assert f"Kiln did not open the picture of the plate. It is here: {frame}" in said
+    assert questions == ["Have you opened the picture of the plate and looked at it?"]
+    assert opened == ([frame] if how == "failed" else [])
+
+
+@pytest.mark.parametrize("stop", ["interrupt", "eof", "error"])
+def test_stopping_at_the_plate_look_question_is_no_look(machine, tmp_path, monkeypatch, camera_calls, stop):
+    from kiln.cli import print_gate
+
+    name = _recovery(machine, tmp_path)
+    questions: list[str] = []
+    monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
+    monkeypatch.setattr(print_gate, "show_at_terminal", lambda *_a, **_k: print_gate.Shown())
+    monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: True)
+
+    def confirm(question, default=False):
+        questions.append(question)
+        if question.startswith("Have you"):
+            raise click.Abort() if stop != "error" else RuntimeError(stop)  # click says Ctrl-C and end of input as Abort
+        return True
+
+    monkeypatch.setattr(click, "confirm", confirm)
+    recorded: list = []
+    monkeypatch.setattr(print_gate, "set_consent", recorded.append)
+    with pytest.raises(SystemExit):
+        print_gate.confirm_print_at_terminal(tool="start_print", file_path=str(tmp_path / name), printer_name="garage")
+    assert questions == ["Have you opened the picture of the plate and looked at it?"] and recorded == []
+
+
 def test_a_start_held_without_the_yes_hands_over_the_same_kind_of_look(machine, tmp_path):
     name = _recovery(machine, tmp_path)
     print_signoff.grant("start_print", name, "garage", source="standing_window")
@@ -178,11 +233,16 @@ def test_a_start_held_without_the_yes_hands_over_the_same_kind_of_look(machine, 
     assert 'seen="clear"' not in held["error"]["message"], "the picture is the person's to judge"
 
 
-def test_a_print_that_is_not_a_recovery_takes_no_picture(machine, tmp_path, dialog, camera_calls):
+def test_a_print_that_is_not_a_recovery_is_asked_about_without_a_recovery_check(machine, tmp_path, dialog, camera_calls):
+    """An ordinary print's bed is looked at once, before anybody is asked;
+    the question that follows carries no recovery check and no picture."""
     plain = tmp_path / "bracket.gcode"
     plain.write_bytes(b"G28\nG1 X10 Y10\n")
     name = machine.upload_file(str(plain)).file_name
+    held = _consent(name)
+    assert held["error"]["code"] == "BED_LOOK_FIRST" and dialog == [] and len(camera_calls) == 1
+    plate_state.mark_from_camera(machine, seen="clear", judged_by="agent")
     _consent(name)
     [message] = dialog
     assert CHECK not in message and not _frames_named(message)
-    assert camera_calls == []
+    assert len(camera_calls) == 1

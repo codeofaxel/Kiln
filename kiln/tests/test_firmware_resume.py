@@ -611,3 +611,120 @@ class TestFirmwareResumePrint:
 
         # Exactly one HTTP call
         assert len(responses.calls) == 1
+
+
+class TestFirmwareResumeHoldsEveryNumber:
+    """A resume's numbers are held to what a printer takes on this computer,
+    offline or not, before anything is sent: a flow, a fan speed, a prime and a
+    height past their bound are refused in one sentence naming what Kiln
+    sends, and the printer is sent nothing.  The ordinary edges still go out."""
+
+    _BASE = {"z_height_mm": 22.4, "hotend_temp_c": 210.0, "bed_temp_c": 60.0, "file_name": "test.gcode"}
+
+    @responses.activate
+    @pytest.mark.parametrize("ask, said", [
+        ({"flow_rate_pct": 1e9}, "A flow rate can be 10 to 300%, so Kiln did not resume the print with 1,000,000,000%."),
+        ({"flow_rate_pct": -1e9}, "A flow rate can be 10 to 300%"),
+        ({"flow_rate_pct": 0}, "A flow rate can be 10 to 300%"),
+        ({"fan_speed_pct": 1e9}, "A fan speed can be 0 to 100%"),
+        ({"fan_speed_pct": -1e9}, "A fan speed can be 0 to 100%"),
+        ({"prime_length_mm": 1e9}, "A prime can be 0 to 150 mm"),
+        ({"z_height_mm": 1e9}, "A resume height can be 0 to 2000 mm"),
+    ])
+    def test_a_number_past_its_bound_is_refused_and_nothing_is_sent(self, adapter, ask, said):
+        responses.add(responses.POST, "http://localhost:5000/api/printer/command", status=204)
+        with pytest.raises(PrinterError) as refused:
+            adapter.firmware_resume_print(**{**self._BASE, **ask})
+        assert said in str(refused.value)
+        assert len(responses.calls) == 0
+
+    @responses.activate
+    def test_the_ordinary_edges_still_go_out(self, adapter):
+        responses.add(responses.POST, "http://localhost:5000/api/printer/command", status=204)
+        adapter.firmware_resume_print(
+            **{**self._BASE, "flow_rate_pct": 300.0, "fan_speed_pct": 100.0, "prime_length_mm": 150.0},
+        )
+        commands = _extract_commands()
+        assert "M221 S300" in commands and "M106 S254" in commands and "G1 E150.0 F200" in commands
+
+
+_ORDINARY = {
+    "z_height_mm": 22.4, "hotend_temp_c": 210.0, "bed_temp_c": 60.0, "fan_speed_pct": 80.0,
+    "flow_rate_pct": 100.0, "prime_length_mm": 5.0, "z_clearance_mm": 2.0,
+}
+#: The resume's numbers the adapter holds itself before it builds (a heater's
+#: safety limit, the 10 mm lift).
+_HELD_BY_THE_ADAPTER = {"hotend_temp_c", "bed_temp_c", "z_clearance_mm"}
+
+
+def test_every_number_the_resume_carries_is_held():
+    """A census: each number the resume takes, handed a billion, is refused,
+    so a number added to the resume later cannot reach a printer unbounded."""
+    import inspect
+
+    from kiln.printers.safe_motion import firmware_resume_commands
+
+    names = set(inspect.signature(firmware_resume_commands).parameters) - {"height_limit_mm"}
+    assert names == set(_ORDINARY), "a new number in the resume needs an ordinary value here"
+    unheld = []
+    for name in sorted(names):
+        if name in _HELD_BY_THE_ADAPTER:
+            continue
+        try:
+            firmware_resume_commands(**{**_ORDINARY, name: 1e9})
+        except PrinterError:
+            continue
+        unheld.append(name)
+    assert unheld == [], f"the resume sends these unbounded: {unheld}"
+
+
+def test_the_census_fails_when_a_bound_is_opened(monkeypatch):
+    """The census can fail: with the flow's range opened, a billion goes out."""
+    from kiln.printers import safe_motion
+
+    monkeypatch.setattr(safe_motion, "RESUME_FLOW_PCT", (-1e18, 1e18))
+    assert "M221 S1000000000" in safe_motion.firmware_resume_commands(**{**_ORDINARY, "flow_rate_pct": 1e9})
+    with pytest.raises(AssertionError, match="flow_rate_pct"):
+        test_every_number_the_resume_carries_is_held()
+
+
+class TestFirmwareResumeKnowsThisPrinter:
+    """Where Kiln knows this printer's own height limit, a resume above it is
+    refused; where it does not, only the general bound applies.  Every reply
+    leads with the height Kiln set, and asks the person nothing."""
+
+    _BASE = {"hotend_temp_c": 210.0, "bed_temp_c": 60.0, "file_name": "test.gcode"}
+
+    @responses.activate
+    def test_a_height_above_this_printers_limit_is_refused_and_nothing_is_sent(self, adapter):
+        adapter.declare_printer_model("ender3_v2")
+        responses.add(responses.POST, "http://localhost:5000/api/printer/command", status=204)
+        with pytest.raises(PrinterError) as refused:
+            adapter.firmware_resume_print(**{**self._BASE, "z_height_mm": 260.0})
+        assert str(refused.value) == (
+            "This printer can raise its nozzle to 250 mm at most, so Kiln did not resume the print at 260 mm."
+        )
+        assert len(responses.calls) == 0
+
+    @responses.activate
+    def test_a_height_within_it_goes_out(self, adapter):
+        adapter.declare_printer_model("ender3_v2")
+        responses.add(responses.POST, "http://localhost:5000/api/printer/command", status=204)
+        adapter.firmware_resume_print(**{**self._BASE, "z_height_mm": 240.0})
+        assert "G92 Z242.0" in _extract_commands()
+
+    @responses.activate
+    def test_a_printer_kiln_knows_nothing_about_keeps_only_the_general_bound(self, adapter):
+        responses.add(responses.POST, "http://localhost:5000/api/printer/command", status=204)
+        adapter.firmware_resume_print(**{**self._BASE, "z_height_mm": 260.0})
+        assert "G92 Z262.0" in _extract_commands()
+
+    @responses.activate
+    def test_the_reply_leads_with_the_height_kiln_set(self, adapter):
+        responses.add(responses.POST, "http://localhost:5000/api/printer/command", status=204)
+        result = adapter.firmware_resume_print(**{**self._BASE, "z_height_mm": 22.4})
+        assert result.message.startswith(
+            "Kiln set the printer's height to 24.4 mm, 2 mm above the resume height of 22.4 mm. "
+        ), result.message
+        assert "G92 Z24.4" in _extract_commands()
+        assert "check" not in result.message.lower()

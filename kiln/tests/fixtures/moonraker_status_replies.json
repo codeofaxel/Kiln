@@ -1,0 +1,2603 @@
+{
+ "/printer/info": {
+  "result": {
+   "state": "ready",
+   "state_message": "Printer is ready",
+   "hostname": "morgans-voron",
+   "klipper_path": "/home/printer/klipper",
+   "python_path": "/home/printer/python-env/bin/python",
+   "process_id": 685,
+   "user_id": 1000,
+   "group_id": 1000,
+   "log_file": "/home/printer/printer_data/logs/klippy.log",
+   "config_file": "/home/printer/printer_data/config/printer.cfg",
+   "software_version": "7046bd0",
+   "cpu_info": "4 core ARMv7 Processor rev 4 (v7l)"
+  }
+ },
+ "/printer/objects/list": {
+  "result": {
+   "objects": [
+    "gcode",
+    "webhooks",
+    "configfile",
+    "mcu",
+    "heaters",
+    "gcode_macro START_PRINT",
+    "gcode_macro END_PRINT",
+    "gcode_macro CANCEL_PRINT",
+    "gcode_macro PAUSE",
+    "gcode_macro RESUME",
+    "gcode_macro M117",
+    "gcode_macro M600",
+    "gcode_macro LOAD_FILAMENT",
+    "gcode_macro UNLOAD_FILAMENT",
+    "gcode_macro M104",
+    "gcode_macro M109",
+    "heater_bed",
+    "gcode_macro M140",
+    "gcode_macro M190",
+    "temperature_combined chamber",
+    "temperature_sensor chamber",
+    "gcode_macro PLANTED_OWNER_MACRO_7F3A",
+    "fan",
+    "heater_fan heater_fan",
+    "stepper_enable",
+    "controller_fan controller_fan",
+    "filament_motion_sensor runout_sensor",
+    "output_pin output_pin",
+    "gcode_macro TEST_STREAM_DELAY",
+    "pause_resume",
+    "display_status",
+    "gcode_move",
+    "exclude_object",
+    "gcode_macro PRINT_START",
+    "print_stats",
+    "virtual_sdcard",
+    "firmware_retraction",
+    "bed_mesh",
+    "query_endstops",
+    "motion_report",
+    "toolhead",
+    "extruder",
+    "idle_timeout",
+    "system_stats",
+    "manual_probe"
+   ]
+  }
+ },
+ "/machine/system_info": {
+  "result": {
+   "system_info": {
+    "python": {
+     "version": [
+      3,
+      11,
+      2,
+      "final",
+      0
+     ],
+     "version_string": "3.11.2 (main, May 12 2026, 05:17:27) [GCC 12.2.0]"
+    },
+    "cpu_info": {
+     "cpu_count": 4,
+     "bits": "64bit",
+     "processor": "x86_64",
+     "cpu_desc": "ARMv7 Processor rev 4 (v7l)",
+     "serial_number": "10000000a1b2c3d4",
+     "hardware_desc": "",
+     "model": "",
+     "total_memory": 8135436,
+     "memory_units": "kB"
+    },
+    "sd_info": {},
+    "distribution": {
+     "name": "Debian GNU/Linux 12 (bookworm)",
+     "id": "debian",
+     "version": "12",
+     "version_parts": {
+      "major": "12",
+      "minor": "",
+      "build_number": ""
+     },
+     "like": "",
+     "codename": "bookworm",
+     "release_info": {},
+     "kernel_version": "6.1.21-v8+"
+    },
+    "virtualization": {
+     "virt_type": "none",
+     "virt_identifier": "none"
+    },
+    "network": {
+     "eth0": {
+      "mac_address": "dc:a6:32:12:34:56",
+      "ip_addresses": [
+       {
+        "family": "ipv4",
+        "address": "192.168.7.44",
+        "is_link_local": false
+       },
+       {
+        "family": "ipv4",
+        "address": "192.168.7.44",
+        "is_link_local": false
+       },
+       {
+        "family": "ipv6",
+        "address": "fdaa:47:6322:a7b:113:7ccd:627b:2",
+        "is_link_local": false
+       },
+       {
+        "family": "ipv6",
+        "address": "fe80::dcad:e5ff:fea9:1557",
+        "is_link_local": true
+       }
+      ]
+     }
+    },
+    "canbus": {},
+    "provider": "systemd_cli",
+    "available_services": [
+     "klipper",
+     "moonraker",
+     "webcamd"
+    ],
+    "service_state": {
+     "klipper": {
+      "active_state": "active",
+      "sub_state": "running"
+     },
+     "moonraker": {
+      "active_state": "active",
+      "sub_state": "running"
+     },
+     "webcamd": {
+      "active_state": "active",
+      "sub_state": "running"
+     }
+    },
+    "instance_ids": {
+     "moonraker": "moonraker",
+     "klipper": "klipper"
+    }
+   }
+  }
+ },
+ "/server/info": {
+  "result": {
+   "klippy_connected": true,
+   "klippy_state": "ready",
+   "components": [
+    "secrets",
+    "template",
+    "klippy_connection",
+    "jsonrpc",
+    "internal_transport",
+    "application",
+    "websockets",
+    "database",
+    "dbus_manager",
+    "file_manager",
+    "authorization",
+    "klippy_apis",
+    "shell_command",
+    "machine",
+    "data_store",
+    "proc_stats",
+    "job_state",
+    "job_queue",
+    "history",
+    "http_client",
+    "announcements",
+    "webcam",
+    "extensions",
+    "octoprint_compat"
+   ],
+   "failed_components": [],
+   "registered_directories": [
+    "config",
+    "logs",
+    "gcodes",
+    "config_examples",
+    "docs"
+   ],
+   "warnings": [],
+   "websocket_count": 0,
+   "moonraker_version": "?",
+   "missing_klippy_requirements": [],
+   "api_version": [
+    1,
+    5,
+    0
+   ],
+   "api_version_string": "1.5.0"
+  }
+ },
+ "at_rest": {
+  "gcode": {
+   "commands": {
+    "M110": {},
+    "M112": {},
+    "M115": {},
+    "RESTART": {
+     "help": "Reload config file and restart host software"
+    },
+    "FIRMWARE_RESTART": {
+     "help": "Restart firmware, host, and reload config"
+    },
+    "ECHO": {}
+   }
+  },
+  "webhooks": {
+   "state": "ready",
+   "state_message": "Printer is ready"
+  },
+  "configfile": {
+   "config": {
+    "thermistor hotend_thermistor": {
+     "temperature1": "210",
+     "resistance1": "5770",
+     "beta": "3950"
+    },
+    "thermistor bed_thermistor": {
+     "temperature1": "60",
+     "resistance1": "5770",
+     "beta": "3950"
+    },
+    "printer": {
+     "kinematics": "cartesian",
+     "max_velocity": "300",
+     "max_accel": "3000",
+     "max_z_velocity": "5",
+     "max_z_accel": "100"
+    },
+    "stepper_x": {
+     "step_pin": "PD7",
+     "dir_pin": "!PC5",
+     "enable_pin": "!PD6",
+     "endstop_pin": "^PC2",
+     "microsteps": "16",
+     "rotation_distance": "40",
+     "position_endstop": "0",
+     "position_max": "235",
+     "position_min": "-15",
+     "homing_speed": "50",
+     "homing_retract_dist": "0"
+    },
+    "stepper_y": {
+     "step_pin": "PC6",
+     "dir_pin": "!PC7",
+     "enable_pin": "!PD6",
+     "endstop_pin": "^PC3",
+     "microsteps": "16",
+     "rotation_distance": "40",
+     "position_endstop": "0",
+     "position_max": "235",
+     "position_min": "-15",
+     "homing_speed": "50",
+     "homing_retract_dist": "0"
+    },
+    "stepper_z": {
+     "step_pin": "PB3",
+     "dir_pin": "PB2",
+     "enable_pin": "!PA5",
+     "endstop_pin": "^PC4",
+     "microsteps": "16",
+     "rotation_distance": "8",
+     "position_endstop": "0.0",
+     "position_max": "250",
+     "position_min": "-2",
+     "homing_retract_dist": "0"
+    },
+    "gcode_macro START_PRINT": {
+     "gcode": "\nM117 START_PRINT called with {rawparams}\nG28"
+    },
+    "gcode_macro END_PRINT": {
+     "gcode": "\nM117 END_PRINT called with {rawparams}"
+    },
+    "gcode_macro CANCEL_PRINT": {
+     "rename_existing": "CANCEL_PRINT_BASE",
+     "gcode": "\nM117 CANCEL_PRINT called with {rawparams}\nCANCEL_PRINT_BASE"
+    },
+    "gcode_macro PAUSE": {
+     "rename_existing": "PAUSE_BASE",
+     "gcode": "\nM117 PAUSE called with {rawparams}\nPAUSE_BASE"
+    },
+    "gcode_macro RESUME": {
+     "rename_existing": "RESUME_BASE",
+     "gcode": "\nM117 RESUME called with {rawparams}\nRESUME_BASE"
+    },
+    "gcode_macro M117": {
+     "rename_existing": "M117.1",
+     "gcode": "\nM117.1 {rawparams}\n{action_respond_info(rawparams)}"
+    },
+    "gcode_macro M600": {
+     "gcode": "\nM117 M600 called with {rawparams}\nPAUSE"
+    },
+    "gcode_macro LOAD_FILAMENT": {
+     "gcode": "\nM117 Loading Filament! Please wait..."
+    },
+    "gcode_macro UNLOAD_FILAMENT": {
+     "gcode": "\nM117 Unloading Filament! Please wait..."
+    },
+    "gcode_macro M104": {
+     "rename_existing": "M104.1",
+     "gcode": "\nM117 M104 called with {rawparams}\nM104.1 {rawparams}"
+    },
+    "gcode_macro M109": {
+     "rename_existing": "M109.1",
+     "gcode": "\nM117 M109 called with {rawparams}\nM109.1 {rawparams}"
+    },
+    "extruder": {
+     "step_pin": "PB1",
+     "dir_pin": "!PB0",
+     "enable_pin": "!PD6",
+     "heater_pin": "PD5",
+     "sensor_pin": "PA7",
+     "sensor_type": "hotend_thermistor",
+     "control": "watermark",
+     "microsteps": "16",
+     "rotation_distance": "33.683",
+     "nozzle_diameter": "0.400",
+     "filament_diameter": "1.750",
+     "min_temp": "0",
+     "max_temp": "250",
+     "min_extrude_temp": "50",
+     "max_extrude_only_distance": "50.0",
+     "pressure_advance": "0.1",
+     "pressure_advance_smooth_time": "0.01"
+    },
+    "heater_bed": {
+     "heater_pin": "PD4",
+     "sensor_pin": "PA6",
+     "sensor_type": "bed_thermistor",
+     "control": "watermark",
+     "min_temp": "0",
+     "max_temp": "130"
+    },
+    "gcode_macro M140": {
+     "rename_existing": "M140.1",
+     "gcode": "\nM117 M140 called with {rawparams}\nM140.1 {rawparams}"
+    },
+    "gcode_macro M190": {
+     "rename_existing": "M190.1",
+     "gcode": "\nM117 M190 called with {rawparams}\nM190.1 {rawparams}"
+    },
+    "temperature_sensor chamber": {
+     "sensor_type": "temperature_combined",
+     "sensor_list": "heater_bed",
+     "combination_method": "max",
+     "maximum_deviation": "500"
+    },
+    "gcode_macro PLANTED_OWNER_MACRO_7F3A": {
+     "description": "planted macro description 7f3a",
+     "variable_owner_note": "\"planted-owner-note-7f3a\"",
+     "gcode": "\nRESPOND MSG=\"planted macro text 7f3a\""
+    },
+    "fan": {
+     "pin": "PB4",
+     "off_below": "0.2"
+    },
+    "heater_fan heater_fan": {
+     "pin": "PB5",
+     "off_below": "0.0",
+     "shutdown_speed": "1.0",
+     "max_power": "1.0"
+    },
+    "controller_fan controller_fan": {
+     "pin": "PB6",
+     "off_below": "0.2",
+     "shutdown_speed": "1.0",
+     "max_power": "1.0"
+    },
+    "filament_motion_sensor runout_sensor": {
+     "switch_pin": "PC1",
+     "detection_length": "1.0",
+     "extruder": "extruder",
+     "pause_on_runout": "FALSE",
+     "runout_gcode": "\nM117 Runout sensor reports: Runout G-Code",
+     "insert_gcode": "\nM117 Runout sensor reports: Insert G-Code"
+    },
+    "output_pin output_pin": {
+     "pin": "PC0",
+     "pwm": "false",
+     "shutdown_value": "0",
+     "value": "1"
+    },
+    "gcode_macro TEST_STREAM_DELAY": {
+     "description": "Helper macro to find stream and park delay",
+     "gcode": "\n{% set min = printer.toolhead.axis_minimum %}\n{% set max = printer.toolhead.axis_maximum %}\n{% set act = printer.toolhead.position %}\n{% set tl = printer['gcode_macro TIMELAPSE_TAKE_FRAME'] %}\n{% if act.z > 5.0 %}\nG0 X{min.x + 5.0} F{tl.speed.travel|int * 60}\nG0 X{(max.x-min.x)/2}\nG4 P{tl.park.time|float * 1000}\n_TIMELAPSE_NEW_FRAME HYPERLAPSE=FALSE\nG0 X{max.x - 5.0}\n{% else %}\n{action_raise_error(\"Toolhead z %.3f to low. Please place head above z = 5.0\" % act.z)}\n{% endif %}"
+    },
+    "force_move": {
+     "enable_force_move": "true"
+    },
+    "respond": {},
+    "pause_resume": {},
+    "display_status": {},
+    "exclude_object": {},
+    "gcode_macro PRINT_START": {
+     "gcode": "\n{% set BED = params.BED|default(60)|float %}\n{% set EXTRUDER = params.EXTRUDER|default(200)|float %}\nRESPOND MSG=\"PRINT_START BED={BED} EXTRUDER={EXTRUDER}\"\nM140 S{BED}\nG28\nM190 S{BED}\nM109 S{EXTRUDER}"
+    },
+    "mcu": {
+     "serial": "/tmp/pseudoserial",
+     "restart_method": "arduino"
+    },
+    "virtual_sdcard": {
+     "path": "~/printer_data/gcodes"
+    },
+    "firmware_retraction": {
+     "retract_length": "0.5",
+     "retract_speed": "75",
+     "unretract_speed": "75"
+    },
+    "bed_mesh": {
+     "speed": "120",
+     "horizontal_move_z": "5",
+     "mesh_min": "10, 10",
+     "mesh_max": "225, 225",
+     "probe_count": "5, 5"
+    },
+    "bed_mesh default": {
+     "version": "1",
+     "points": "\n0.075000, 0.069792, 0.062708, 0.044167, 0.032917\n0.045417, 0.043958, 0.066042, 0.053333, 0.038750\n0.034375, 0.023333, 0.032917, 0.054167, 0.043542\n0.076042, 0.056458, 0.066250, 0.045000, 0.057292\n0.051875, 0.036875, 0.030000, 0.020625, 0.043125",
+     "tension": "0.2",
+     "min_x": "10",
+     "algo": "bicubic",
+     "y_count": "5",
+     "mesh_y_pps": "5",
+     "min_y": "10.0",
+     "x_count": "5",
+     "max_y": "225",
+     "mesh_x_pps": "5",
+     "max_x": "225"
+    },
+    "bed_mesh mesh_profile_2": {
+     "version": "1",
+     "points": "\n0.025000, 0.029792, 0.022708, 0.024167, 0.022917\n0.025417, 0.023958, 0.026042, 0.023333, 0.028750\n0.024375, 0.023333, 0.022917, 0.024167, 0.023542\n0.026042, 0.026458, 0.026250, 0.025000, 0.027292\n0.021875, 0.026875, 0.020000, 0.020625, 0.023125",
+     "tension": "0.2",
+     "min_x": "10",
+     "algo": "bicubic",
+     "y_count": "5",
+     "mesh_y_pps": "5",
+     "min_y": "10.0",
+     "x_count": "5",
+     "max_y": "225",
+     "mesh_x_pps": "5",
+     "max_x": "225"
+    },
+    "bed_mesh mesh_profile_3": {
+     "version": "1",
+     "points": "\n0.075000, 0.069792, 0.062708, 0.044167, -0.032917\n0.045417, 0.043958, 0.066042, -0.053333, -0.038750\n0.034375, 0.023333, -0.032917, -0.054167, -0.043542\n0.076042, -0.056458, -0.066250, -0.045000, -0.057292\n-0.051875, -0.036875, -0.030000, -0.020625, -0.043125",
+     "tension": "0.2",
+     "min_x": "10",
+     "algo": "bicubic",
+     "y_count": "5",
+     "mesh_y_pps": "5",
+     "min_y": "10.0",
+     "x_count": "5",
+     "max_y": "225",
+     "mesh_x_pps": "5",
+     "max_x": "225"
+    }
+   },
+   "warnings": [
+    {
+     "type": "runtime_warning",
+     "message": "MCU 'mcu' configured for 20Mhz but running at 1Mhz!"
+    }
+   ],
+   "save_config_pending": false,
+   "save_config_pending_items": {},
+   "settings": {
+    "mcu": {
+     "serial": "/tmp/pseudoserial",
+     "baud": 250000,
+     "restart_method": "arduino"
+    },
+    "thermistor hotend_thermistor": {
+     "temperature1": 210.0,
+     "resistance1": 5770.0,
+     "beta": 3950.0
+    },
+    "thermistor bed_thermistor": {
+     "temperature1": 60.0,
+     "resistance1": 5770.0,
+     "beta": 3950.0
+    },
+    "gcode_macro start_print": {
+     "gcode": "\nM117 START_PRINT called with {rawparams}\nG28",
+     "description": "G-Code macro"
+    },
+    "gcode_macro end_print": {
+     "gcode": "\nM117 END_PRINT called with {rawparams}",
+     "description": "G-Code macro"
+    },
+    "gcode_macro cancel_print": {
+     "gcode": "\nM117 CANCEL_PRINT called with {rawparams}\nCANCEL_PRINT_BASE",
+     "rename_existing": "CANCEL_PRINT_BASE",
+     "description": "G-Code macro"
+    },
+    "gcode_macro pause": {
+     "gcode": "\nM117 PAUSE called with {rawparams}\nPAUSE_BASE",
+     "rename_existing": "PAUSE_BASE",
+     "description": "G-Code macro"
+    },
+    "gcode_macro resume": {
+     "gcode": "\nM117 RESUME called with {rawparams}\nRESUME_BASE",
+     "rename_existing": "RESUME_BASE",
+     "description": "G-Code macro"
+    },
+    "gcode_macro m117": {
+     "gcode": "\nM117.1 {rawparams}\n{action_respond_info(rawparams)}",
+     "rename_existing": "M117.1",
+     "description": "G-Code macro"
+    },
+    "gcode_macro m600": {
+     "gcode": "\nM117 M600 called with {rawparams}\nPAUSE",
+     "description": "G-Code macro"
+    },
+    "gcode_macro load_filament": {
+     "gcode": "\nM117 Loading Filament! Please wait...",
+     "description": "G-Code macro"
+    },
+    "gcode_macro unload_filament": {
+     "gcode": "\nM117 Unloading Filament! Please wait...",
+     "description": "G-Code macro"
+    },
+    "gcode_macro m104": {
+     "gcode": "\nM117 M104 called with {rawparams}\nM104.1 {rawparams}",
+     "rename_existing": "M104.1",
+     "description": "G-Code macro"
+    },
+    "gcode_macro m109": {
+     "gcode": "\nM117 M109 called with {rawparams}\nM109.1 {rawparams}",
+     "rename_existing": "M109.1",
+     "description": "G-Code macro"
+    },
+    "heater_bed": {
+     "sensor_type": "bed_thermistor",
+     "pullup_resistor": 4700.0,
+     "inline_resistor": 0.0,
+     "sensor_pin": "PA6",
+     "min_temp": 0.0,
+     "max_temp": 130.0,
+     "min_extrude_temp": 170.0,
+     "max_power": 1.0,
+     "smooth_time": 1.0,
+     "control": "watermark",
+     "max_delta": 2.0,
+     "heater_pin": "PD4",
+     "pwm_cycle_time": 0.1
+    },
+    "verify_heater heater_bed": {
+     "hysteresis": 5.0,
+     "max_error": 120.0,
+     "heating_gain": 2.0,
+     "check_gain_time": 60.0
+    },
+    "gcode_macro m140": {
+     "gcode": "\nM117 M140 called with {rawparams}\nM140.1 {rawparams}",
+     "rename_existing": "M140.1",
+     "description": "G-Code macro"
+    },
+    "gcode_macro m190": {
+     "gcode": "\nM117 M190 called with {rawparams}\nM190.1 {rawparams}",
+     "rename_existing": "M190.1",
+     "description": "G-Code macro"
+    },
+    "temperature_sensor chamber": {
+     "sensor_type": "temperature_combined",
+     "sensor_list": [
+      "heater_bed"
+     ],
+     "maximum_deviation": 500.0,
+     "combination_method": "max",
+     "min_temp": -273.15,
+     "max_temp": 99999999.9
+    },
+    "gcode_macro planted_owner_macro_7f3a": {
+     "gcode": "\nRESPOND MSG=\"planted macro text 7f3a\"",
+     "description": "planted macro description 7f3a",
+     "variable_owner_note": "\"planted-owner-note-7f3a\""
+    },
+    "fan": {
+     "max_power": 1.0,
+     "kick_start_time": 0.1,
+     "off_below": 0.2,
+     "cycle_time": 0.01,
+     "hardware_pwm": false,
+     "shutdown_speed": 0.0,
+     "pin": "PB4"
+    },
+    "heater_fan heater_fan": {
+     "heater": [
+      "extruder"
+     ],
+     "heater_temp": 50.0,
+     "max_power": 1.0,
+     "kick_start_time": 0.1,
+     "off_below": 0.0,
+     "cycle_time": 0.01,
+     "hardware_pwm": false,
+     "shutdown_speed": 1.0,
+     "pin": "PB5",
+     "fan_speed": 1.0
+    },
+    "controller_fan controller_fan": {
+     "max_power": 1.0,
+     "kick_start_time": 0.1,
+     "off_below": 0.2,
+     "cycle_time": 0.01,
+     "hardware_pwm": false,
+     "shutdown_speed": 1.0,
+     "pin": "PB6",
+     "fan_speed": 1.0,
+     "idle_speed": 1.0,
+     "idle_timeout": 30,
+     "heater": [
+      "extruder"
+     ]
+    },
+    "filament_motion_sensor runout_sensor": {
+     "switch_pin": "PC1",
+     "extruder": "extruder",
+     "detection_length": 1.0,
+     "pause_on_runout": false,
+     "runout_gcode": "\nM117 Runout sensor reports: Runout G-Code",
+     "insert_gcode": "\nM117 Runout sensor reports: Insert G-Code",
+     "pause_delay": 0.5,
+     "event_delay": 3.0
+    },
+    "output_pin output_pin": {
+     "pwm": false,
+     "pin": "PC0",
+     "value": 1.0,
+     "shutdown_value": 0.0
+    },
+    "gcode_macro test_stream_delay": {
+     "gcode": "\n{% set min = printer.toolhead.axis_minimum %}\n{% set max = printer.toolhead.axis_maximum %}\n{% set act = printer.toolhead.position %}\n{% set tl = printer['gcode_macro TIMELAPSE_TAKE_FRAME'] %}\n{% if act.z > 5.0 %}\nG0 X{min.x + 5.0} F{tl.speed.travel|int * 60}\nG0 X{(max.x-min.x)/2}\nG4 P{tl.park.time|float * 1000}\n_TIMELAPSE_NEW_FRAME HYPERLAPSE=FALSE\nG0 X{max.x - 5.0}\n{% else %}\n{action_raise_error(\"Toolhead z %.3f to low. Please place head above z = 5.0\" % act.z)}\n{% endif %}",
+     "description": "Helper macro to find stream and park delay"
+    },
+    "force_move": {
+     "enable_force_move": true
+    },
+    "respond": {
+     "default_type": "echo",
+     "default_prefix": "echo:"
+    },
+    "pause_resume": {
+     "recover_velocity": 50.0
+    },
+    "gcode_macro print_start": {
+     "gcode": "\n{% set BED = params.BED|default(60)|float %}\n{% set EXTRUDER = params.EXTRUDER|default(200)|float %}\nRESPOND MSG=\"PRINT_START BED={BED} EXTRUDER={EXTRUDER}\"\nM140 S{BED}\nG28\nM190 S{BED}\nM109 S{EXTRUDER}",
+     "description": "G-Code macro"
+    },
+    "virtual_sdcard": {
+     "path": "~/printer_data/gcodes",
+     "on_error_gcode": "\n{% if 'heaters' in printer %}\n   TURN_OFF_HEATERS\n{% endif %}\n"
+    },
+    "firmware_retraction": {
+     "retract_length": 0.5,
+     "retract_speed": 75.0,
+     "unretract_extra_length": 0.0,
+     "unretract_speed": 75.0
+    },
+    "bed_mesh": {
+     "adaptive_margin": 0.0,
+     "probe_count": [
+      5,
+      5
+     ],
+     "mesh_min": [
+      10.0,
+      10.0
+     ],
+     "mesh_max": [
+      225.0,
+      225.0
+     ],
+     "mesh_pps": [
+      2,
+      2
+     ],
+     "algorithm": "lagrange",
+     "bicubic_tension": 0.2,
+     "scan_overshoot": 0,
+     "horizontal_move_z": 5.0,
+     "speed": 120.0,
+     "fade_start": 1.0,
+     "fade_end": 0.0,
+     "split_delta_z": 0.025,
+     "move_check_distance": 5.0
+    },
+    "bed_mesh default": {
+     "version": 1,
+     "points": [
+      [
+       0.075,
+       0.069792,
+       0.062708,
+       0.044167,
+       0.032917
+      ],
+      [
+       0.045417,
+       0.043958,
+       0.066042,
+       0.053333,
+       0.03875
+      ],
+      [
+       0.034375,
+       0.023333,
+       0.032917,
+       0.054167,
+       0.043542
+      ],
+      [
+       0.076042,
+       0.056458,
+       0.06625,
+       0.045,
+       0.057292
+      ],
+      [
+       0.051875,
+       0.036875,
+       0.03,
+       0.020625,
+       0.043125
+      ]
+     ],
+     "min_x": 10.0,
+     "max_x": 225.0,
+     "min_y": 10.0,
+     "max_y": 225.0,
+     "x_count": 5,
+     "y_count": 5,
+     "mesh_x_pps": 5,
+     "mesh_y_pps": 5,
+     "algo": "bicubic",
+     "tension": 0.2
+    },
+    "bed_mesh mesh_profile_2": {
+     "version": 1,
+     "points": [
+      [
+       0.025,
+       0.029792,
+       0.022708,
+       0.024167,
+       0.022917
+      ],
+      [
+       0.025417,
+       0.023958,
+       0.026042,
+       0.023333,
+       0.02875
+      ],
+      [
+       0.024375,
+       0.023333,
+       0.022917,
+       0.024167,
+       0.023542
+      ],
+      [
+       0.026042,
+       0.026458,
+       0.02625,
+       0.025,
+       0.027292
+      ],
+      [
+       0.021875,
+       0.026875,
+       0.02,
+       0.020625,
+       0.023125
+      ]
+     ],
+     "min_x": 10.0,
+     "max_x": 225.0,
+     "min_y": 10.0,
+     "max_y": 225.0,
+     "x_count": 5,
+     "y_count": 5,
+     "mesh_x_pps": 5,
+     "mesh_y_pps": 5,
+     "algo": "bicubic",
+     "tension": 0.2
+    },
+    "bed_mesh mesh_profile_3": {
+     "version": 1,
+     "points": [
+      [
+       0.075,
+       0.069792,
+       0.062708,
+       0.044167,
+       -0.032917
+      ],
+      [
+       0.045417,
+       0.043958,
+       0.066042,
+       -0.053333,
+       -0.03875
+      ],
+      [
+       0.034375,
+       0.023333,
+       -0.032917,
+       -0.054167,
+       -0.043542
+      ],
+      [
+       0.076042,
+       -0.056458,
+       -0.06625,
+       -0.045,
+       -0.057292
+      ],
+      [
+       -0.051875,
+       -0.036875,
+       -0.03,
+       -0.020625,
+       -0.043125
+      ]
+     ],
+     "min_x": 10.0,
+     "max_x": 225.0,
+     "min_y": 10.0,
+     "max_y": 225.0,
+     "x_count": 5,
+     "y_count": 5,
+     "mesh_x_pps": 5,
+     "mesh_y_pps": 5,
+     "algo": "bicubic",
+     "tension": 0.2
+    },
+    "printer": {
+     "max_velocity": 300.0,
+     "max_accel": 3000.0,
+     "minimum_cruise_ratio": 0.5,
+     "square_corner_velocity": 5.0,
+     "kinematics": "cartesian",
+     "max_z_velocity": 5.0,
+     "max_z_accel": 100.0
+    },
+    "stepper_x": {
+     "endstop_pin": "^PC2",
+     "position_endstop": 0.0,
+     "position_min": -15.0,
+     "position_max": 235.0,
+     "homing_speed": 50.0,
+     "second_homing_speed": 25.0,
+     "homing_retract_speed": 50.0,
+     "homing_retract_dist": 0.0,
+     "homing_positive_dir": false,
+     "step_pin": "PD7",
+     "dir_pin": "!PC5",
+     "rotation_distance": 40.0,
+     "microsteps": 16,
+     "full_steps_per_rotation": 200,
+     "gear_ratio": [],
+     "enable_pin": "!PD6"
+    },
+    "stepper_y": {
+     "endstop_pin": "^PC3",
+     "position_endstop": 0.0,
+     "position_min": -15.0,
+     "position_max": 235.0,
+     "homing_speed": 50.0,
+     "second_homing_speed": 25.0,
+     "homing_retract_speed": 50.0,
+     "homing_retract_dist": 0.0,
+     "homing_positive_dir": false,
+     "step_pin": "PC6",
+     "dir_pin": "!PC7",
+     "rotation_distance": 40.0,
+     "microsteps": 16,
+     "full_steps_per_rotation": 200,
+     "gear_ratio": [],
+     "enable_pin": "!PD6"
+    },
+    "stepper_z": {
+     "endstop_pin": "^PC4",
+     "position_endstop": 0.0,
+     "position_min": -2.0,
+     "position_max": 250.0,
+     "homing_speed": 5.0,
+     "second_homing_speed": 2.5,
+     "homing_retract_speed": 5.0,
+     "homing_retract_dist": 0.0,
+     "homing_positive_dir": false,
+     "step_pin": "PB3",
+     "dir_pin": "PB2",
+     "rotation_distance": 8.0,
+     "microsteps": 16,
+     "full_steps_per_rotation": 200,
+     "gear_ratio": [],
+     "enable_pin": "!PA5"
+    },
+    "extruder": {
+     "sensor_type": "hotend_thermistor",
+     "pullup_resistor": 4700.0,
+     "inline_resistor": 0.0,
+     "sensor_pin": "PA7",
+     "min_temp": 0.0,
+     "max_temp": 250.0,
+     "min_extrude_temp": 50.0,
+     "max_power": 1.0,
+     "smooth_time": 1.0,
+     "control": "watermark",
+     "max_delta": 2.0,
+     "heater_pin": "PD5",
+     "pwm_cycle_time": 0.1,
+     "nozzle_diameter": 0.4,
+     "filament_diameter": 1.75,
+     "max_extrude_cross_section": 0.6400000000000001,
+     "max_extrude_only_velocity": 79.82432411074329,
+     "max_extrude_only_accel": 798.2432411074329,
+     "max_extrude_only_distance": 50.0,
+     "instantaneous_corner_velocity": 1.0,
+     "step_pin": "PB1",
+     "pressure_advance": 0.1,
+     "pressure_advance_smooth_time": 0.01,
+     "dir_pin": "!PB0",
+     "rotation_distance": 33.683,
+     "microsteps": 16,
+     "full_steps_per_rotation": 200,
+     "gear_ratio": [],
+     "enable_pin": "!PD6"
+    },
+    "verify_heater extruder": {
+     "hysteresis": 5.0,
+     "max_error": 120.0,
+     "heating_gain": 2.0,
+     "check_gain_time": 20.0
+    },
+    "idle_timeout": {
+     "timeout": 600.0,
+     "gcode": "\n{% if 'heaters' in printer %}\n   TURN_OFF_HEATERS\n{% endif %}\nM84\n"
+    }
+   }
+  },
+  "mcu": {
+   "mcu_version": "7046bd0",
+   "mcu_build_versions": "gcc: (GCC) 5.4.0 binutils: (GNU Binutils) 2.26.20160125",
+   "mcu_constants": {
+    "ADC_MAX": 1023,
+    "BUS_PINS_spi": "PB6,PB5,PB7",
+    "BUS_PINS_twi": "PC0,PC1",
+    "CLOCK_FREQ": 20000000,
+    "MCU": "atmega644p",
+    "PWM_MAX": 255,
+    "RECEIVE_WINDOW": 192,
+    "RESERVE_PINS_serial": "PD0,PD1",
+    "SERIAL_BAUD": 250000,
+    "STATS_SUMSQ_BASE": 256,
+    "STEPPER_OPTIMIZED_UNSTEP": 40,
+    "STEPPER_STEP_BOTH_EDGE": 1
+   },
+   "last_stats": {
+    "mcu_awake": 0.0,
+    "mcu_task_avg": 0.0,
+    "mcu_task_stddev": 0.0,
+    "bytes_write": 1601,
+    "bytes_read": 6281,
+    "bytes_retransmit": 19,
+    "bytes_invalid": 0,
+    "send_seq": 198,
+    "receive_seq": 198,
+    "retransmit_seq": 70,
+    "srtt": 0.019,
+    "rttvar": 0.003,
+    "rto": 0.029,
+    "ready_bytes": 0,
+    "upcoming_bytes": 0,
+    "freq": 999995
+   }
+  },
+  "heaters": {
+   "available_heaters": [
+    "heater_bed",
+    "extruder"
+   ],
+   "available_sensors": [
+    "heater_bed",
+    "temperature_sensor chamber",
+    "extruder"
+   ],
+   "available_monitors": []
+  },
+  "gcode_macro START_PRINT": {},
+  "gcode_macro END_PRINT": {},
+  "gcode_macro CANCEL_PRINT": {},
+  "gcode_macro PAUSE": {},
+  "gcode_macro RESUME": {},
+  "gcode_macro M117": {},
+  "gcode_macro M600": {},
+  "gcode_macro LOAD_FILAMENT": {},
+  "gcode_macro UNLOAD_FILAMENT": {},
+  "gcode_macro M104": {},
+  "gcode_macro M109": {},
+  "heater_bed": {
+   "temperature": 60.09,
+   "target": 0.0,
+   "power": 0.0
+  },
+  "gcode_macro M140": {},
+  "gcode_macro M190": {},
+  "temperature_combined chamber": {
+   "temperature": 60.09
+  },
+  "temperature_sensor chamber": {
+   "temperature": 60.09,
+   "measured_min_temp": 60.09,
+   "measured_max_temp": 60.09
+  },
+  "gcode_macro PLANTED_OWNER_MACRO_7F3A": {
+   "owner_note": "planted-owner-note-7f3a"
+  },
+  "fan": {
+   "speed": 0.0,
+   "rpm": null
+  },
+  "heater_fan heater_fan": {
+   "speed": 1.0,
+   "rpm": null
+  },
+  "stepper_enable": {
+   "steppers": {
+    "stepper_x": false,
+    "stepper_y": false,
+    "stepper_z": false,
+    "extruder": false
+   }
+  },
+  "controller_fan controller_fan": {
+   "speed": 0.0,
+   "rpm": null
+  },
+  "filament_motion_sensor runout_sensor": {
+   "filament_detected": true,
+   "enabled": true
+  },
+  "output_pin output_pin": {
+   "value": 1.0
+  },
+  "gcode_macro TEST_STREAM_DELAY": {},
+  "pause_resume": {
+   "is_paused": false
+  },
+  "display_status": {
+   "progress": 0.0,
+   "message": "Runout sensor reports: Insert G-Code"
+  },
+  "gcode_move": {
+   "speed_factor": 1.0,
+   "speed": 1500.0,
+   "extrude_factor": 1.0,
+   "absolute_coordinates": true,
+   "absolute_extrude": true,
+   "homing_origin": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "position": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "gcode_position": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "axis_map": {
+    "X": 0,
+    "Y": 1,
+    "Z": 2,
+    "E": 3
+   }
+  },
+  "exclude_object": {
+   "objects": [],
+   "excluded_objects": [],
+   "current_object": null
+  },
+  "gcode_macro PRINT_START": {},
+  "print_stats": {
+   "filename": "",
+   "total_duration": 0.0,
+   "print_duration": 0.0,
+   "filament_used": 0.0,
+   "state": "standby",
+   "message": "",
+   "info": {
+    "total_layer": null,
+    "current_layer": null
+   }
+  },
+  "virtual_sdcard": {
+   "file_path": null,
+   "progress": 0.0,
+   "is_active": false,
+   "file_position": 0,
+   "file_size": 0
+  },
+  "firmware_retraction": {
+   "retract_length": 0.5,
+   "retract_speed": 75.0,
+   "unretract_extra_length": 0.0,
+   "unretract_speed": 75.0
+  },
+  "bed_mesh": {
+   "profile_name": "",
+   "mesh_min": [
+    0.0,
+    0.0
+   ],
+   "mesh_max": [
+    0.0,
+    0.0
+   ],
+   "probed_matrix": [
+    []
+   ],
+   "mesh_matrix": [
+    []
+   ],
+   "profiles": {
+    "default": {
+     "points": [
+      [
+       0.075,
+       0.069792,
+       0.062708,
+       0.044167,
+       0.032917
+      ],
+      [
+       0.045417,
+       0.043958,
+       0.066042,
+       0.053333,
+       0.03875
+      ],
+      [
+       0.034375,
+       0.023333,
+       0.032917,
+       0.054167,
+       0.043542
+      ],
+      [
+       0.076042,
+       0.056458,
+       0.06625,
+       0.045,
+       0.057292
+      ],
+      [
+       0.051875,
+       0.036875,
+       0.03,
+       0.020625,
+       0.043125
+      ]
+     ],
+     "mesh_params": {
+      "min_x": 10.0,
+      "max_x": 225.0,
+      "min_y": 10.0,
+      "max_y": 225.0,
+      "x_count": 5,
+      "y_count": 5,
+      "mesh_x_pps": 5,
+      "mesh_y_pps": 5,
+      "algo": "bicubic",
+      "tension": 0.2
+     }
+    },
+    "mesh_profile_2": {
+     "points": [
+      [
+       0.025,
+       0.029792,
+       0.022708,
+       0.024167,
+       0.022917
+      ],
+      [
+       0.025417,
+       0.023958,
+       0.026042,
+       0.023333,
+       0.02875
+      ],
+      [
+       0.024375,
+       0.023333,
+       0.022917,
+       0.024167,
+       0.023542
+      ],
+      [
+       0.026042,
+       0.026458,
+       0.02625,
+       0.025,
+       0.027292
+      ],
+      [
+       0.021875,
+       0.026875,
+       0.02,
+       0.020625,
+       0.023125
+      ]
+     ],
+     "mesh_params": {
+      "min_x": 10.0,
+      "max_x": 225.0,
+      "min_y": 10.0,
+      "max_y": 225.0,
+      "x_count": 5,
+      "y_count": 5,
+      "mesh_x_pps": 5,
+      "mesh_y_pps": 5,
+      "algo": "bicubic",
+      "tension": 0.2
+     }
+    },
+    "mesh_profile_3": {
+     "points": [
+      [
+       0.075,
+       0.069792,
+       0.062708,
+       0.044167,
+       -0.032917
+      ],
+      [
+       0.045417,
+       0.043958,
+       0.066042,
+       -0.053333,
+       -0.03875
+      ],
+      [
+       0.034375,
+       0.023333,
+       -0.032917,
+       -0.054167,
+       -0.043542
+      ],
+      [
+       0.076042,
+       -0.056458,
+       -0.06625,
+       -0.045,
+       -0.057292
+      ],
+      [
+       -0.051875,
+       -0.036875,
+       -0.03,
+       -0.020625,
+       -0.043125
+      ]
+     ],
+     "mesh_params": {
+      "min_x": 10.0,
+      "max_x": 225.0,
+      "min_y": 10.0,
+      "max_y": 225.0,
+      "x_count": 5,
+      "y_count": 5,
+      "mesh_x_pps": 5,
+      "mesh_y_pps": 5,
+      "algo": "bicubic",
+      "tension": 0.2
+     }
+    }
+   }
+  },
+  "query_endstops": {
+   "last_query": {}
+  },
+  "motion_report": {
+   "live_position": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "live_velocity": 0.0,
+   "live_extruder_velocity": 0.0,
+   "steppers": [
+    "extruder",
+    "stepper_x",
+    "stepper_y",
+    "stepper_z"
+   ],
+   "trapq": [
+    "extruder",
+    "toolhead"
+   ]
+  },
+  "toolhead": {
+   "homed_axes": "",
+   "axis_minimum": [
+    -15.0,
+    -15.0,
+    -2.0,
+    0
+   ],
+   "axis_maximum": [
+    235.0,
+    235.0,
+    250.0,
+    0
+   ],
+   "print_time": 0.0,
+   "stalls": 0,
+   "estimated_print_time": 3.49616985,
+   "extruder": "extruder",
+   "position": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "max_velocity": 300.0,
+   "max_accel": 3000.0,
+   "minimum_cruise_ratio": 0.5,
+   "square_corner_velocity": 5.0,
+   "extra_axes": {
+    "extruder": 3
+   }
+  },
+  "extruder": {
+   "temperature": 210.18,
+   "target": 0.0,
+   "power": 0.0,
+   "can_extrude": true,
+   "pressure_advance": 0.1,
+   "smooth_time": 0.01,
+   "motion_queue": null
+  },
+  "idle_timeout": {
+   "state": "Idle",
+   "printing_time": 0.0,
+   "idle_timeout": 600.0
+  },
+  "system_stats": {
+   "sysload": 0.62451171875,
+   "cputime": 0.790176603,
+   "memavail": 7632328
+  },
+  "manual_probe": {
+   "is_active": false,
+   "z_position": null,
+   "z_position_lower": null,
+   "z_position_upper": null
+  }
+ },
+ "printing": {
+  "gcode": {
+   "commands": {
+    "M110": {},
+    "M112": {},
+    "M115": {},
+    "RESTART": {
+     "help": "Reload config file and restart host software"
+    },
+    "FIRMWARE_RESTART": {
+     "help": "Restart firmware, host, and reload config"
+    },
+    "ECHO": {}
+   }
+  },
+  "webhooks": {
+   "state": "ready",
+   "state_message": "Printer is ready"
+  },
+  "configfile": {
+   "config": {
+    "thermistor hotend_thermistor": {
+     "temperature1": "210",
+     "resistance1": "5770",
+     "beta": "3950"
+    },
+    "thermistor bed_thermistor": {
+     "temperature1": "60",
+     "resistance1": "5770",
+     "beta": "3950"
+    },
+    "printer": {
+     "kinematics": "cartesian",
+     "max_velocity": "300",
+     "max_accel": "3000",
+     "max_z_velocity": "5",
+     "max_z_accel": "100"
+    },
+    "stepper_x": {
+     "step_pin": "PD7",
+     "dir_pin": "!PC5",
+     "enable_pin": "!PD6",
+     "endstop_pin": "^PC2",
+     "microsteps": "16",
+     "rotation_distance": "40",
+     "position_endstop": "0",
+     "position_max": "235",
+     "position_min": "-15",
+     "homing_speed": "50",
+     "homing_retract_dist": "0"
+    },
+    "stepper_y": {
+     "step_pin": "PC6",
+     "dir_pin": "!PC7",
+     "enable_pin": "!PD6",
+     "endstop_pin": "^PC3",
+     "microsteps": "16",
+     "rotation_distance": "40",
+     "position_endstop": "0",
+     "position_max": "235",
+     "position_min": "-15",
+     "homing_speed": "50",
+     "homing_retract_dist": "0"
+    },
+    "stepper_z": {
+     "step_pin": "PB3",
+     "dir_pin": "PB2",
+     "enable_pin": "!PA5",
+     "endstop_pin": "^PC4",
+     "microsteps": "16",
+     "rotation_distance": "8",
+     "position_endstop": "0.0",
+     "position_max": "250",
+     "position_min": "-2",
+     "homing_retract_dist": "0"
+    },
+    "gcode_macro START_PRINT": {
+     "gcode": "\nM117 START_PRINT called with {rawparams}\nG28"
+    },
+    "gcode_macro END_PRINT": {
+     "gcode": "\nM117 END_PRINT called with {rawparams}"
+    },
+    "gcode_macro CANCEL_PRINT": {
+     "rename_existing": "CANCEL_PRINT_BASE",
+     "gcode": "\nM117 CANCEL_PRINT called with {rawparams}\nCANCEL_PRINT_BASE"
+    },
+    "gcode_macro PAUSE": {
+     "rename_existing": "PAUSE_BASE",
+     "gcode": "\nM117 PAUSE called with {rawparams}\nPAUSE_BASE"
+    },
+    "gcode_macro RESUME": {
+     "rename_existing": "RESUME_BASE",
+     "gcode": "\nM117 RESUME called with {rawparams}\nRESUME_BASE"
+    },
+    "gcode_macro M117": {
+     "rename_existing": "M117.1",
+     "gcode": "\nM117.1 {rawparams}\n{action_respond_info(rawparams)}"
+    },
+    "gcode_macro M600": {
+     "gcode": "\nM117 M600 called with {rawparams}\nPAUSE"
+    },
+    "gcode_macro LOAD_FILAMENT": {
+     "gcode": "\nM117 Loading Filament! Please wait..."
+    },
+    "gcode_macro UNLOAD_FILAMENT": {
+     "gcode": "\nM117 Unloading Filament! Please wait..."
+    },
+    "gcode_macro M104": {
+     "rename_existing": "M104.1",
+     "gcode": "\nM117 M104 called with {rawparams}\nM104.1 {rawparams}"
+    },
+    "gcode_macro M109": {
+     "rename_existing": "M109.1",
+     "gcode": "\nM117 M109 called with {rawparams}\nM109.1 {rawparams}"
+    },
+    "extruder": {
+     "step_pin": "PB1",
+     "dir_pin": "!PB0",
+     "enable_pin": "!PD6",
+     "heater_pin": "PD5",
+     "sensor_pin": "PA7",
+     "sensor_type": "hotend_thermistor",
+     "control": "watermark",
+     "microsteps": "16",
+     "rotation_distance": "33.683",
+     "nozzle_diameter": "0.400",
+     "filament_diameter": "1.750",
+     "min_temp": "0",
+     "max_temp": "250",
+     "min_extrude_temp": "50",
+     "max_extrude_only_distance": "50.0",
+     "pressure_advance": "0.1",
+     "pressure_advance_smooth_time": "0.01"
+    },
+    "heater_bed": {
+     "heater_pin": "PD4",
+     "sensor_pin": "PA6",
+     "sensor_type": "bed_thermistor",
+     "control": "watermark",
+     "min_temp": "0",
+     "max_temp": "130"
+    },
+    "gcode_macro M140": {
+     "rename_existing": "M140.1",
+     "gcode": "\nM117 M140 called with {rawparams}\nM140.1 {rawparams}"
+    },
+    "gcode_macro M190": {
+     "rename_existing": "M190.1",
+     "gcode": "\nM117 M190 called with {rawparams}\nM190.1 {rawparams}"
+    },
+    "temperature_sensor chamber": {
+     "sensor_type": "temperature_combined",
+     "sensor_list": "heater_bed",
+     "combination_method": "max",
+     "maximum_deviation": "500"
+    },
+    "gcode_macro PLANTED_OWNER_MACRO_7F3A": {
+     "description": "planted macro description 7f3a",
+     "variable_owner_note": "\"planted-owner-note-7f3a\"",
+     "gcode": "\nRESPOND MSG=\"planted macro text 7f3a\""
+    },
+    "fan": {
+     "pin": "PB4",
+     "off_below": "0.2"
+    },
+    "heater_fan heater_fan": {
+     "pin": "PB5",
+     "off_below": "0.0",
+     "shutdown_speed": "1.0",
+     "max_power": "1.0"
+    },
+    "controller_fan controller_fan": {
+     "pin": "PB6",
+     "off_below": "0.2",
+     "shutdown_speed": "1.0",
+     "max_power": "1.0"
+    },
+    "filament_motion_sensor runout_sensor": {
+     "switch_pin": "PC1",
+     "detection_length": "1.0",
+     "extruder": "extruder",
+     "pause_on_runout": "FALSE",
+     "runout_gcode": "\nM117 Runout sensor reports: Runout G-Code",
+     "insert_gcode": "\nM117 Runout sensor reports: Insert G-Code"
+    },
+    "output_pin output_pin": {
+     "pin": "PC0",
+     "pwm": "false",
+     "shutdown_value": "0",
+     "value": "1"
+    },
+    "gcode_macro TEST_STREAM_DELAY": {
+     "description": "Helper macro to find stream and park delay",
+     "gcode": "\n{% set min = printer.toolhead.axis_minimum %}\n{% set max = printer.toolhead.axis_maximum %}\n{% set act = printer.toolhead.position %}\n{% set tl = printer['gcode_macro TIMELAPSE_TAKE_FRAME'] %}\n{% if act.z > 5.0 %}\nG0 X{min.x + 5.0} F{tl.speed.travel|int * 60}\nG0 X{(max.x-min.x)/2}\nG4 P{tl.park.time|float * 1000}\n_TIMELAPSE_NEW_FRAME HYPERLAPSE=FALSE\nG0 X{max.x - 5.0}\n{% else %}\n{action_raise_error(\"Toolhead z %.3f to low. Please place head above z = 5.0\" % act.z)}\n{% endif %}"
+    },
+    "force_move": {
+     "enable_force_move": "true"
+    },
+    "respond": {},
+    "pause_resume": {},
+    "display_status": {},
+    "exclude_object": {},
+    "gcode_macro PRINT_START": {
+     "gcode": "\n{% set BED = params.BED|default(60)|float %}\n{% set EXTRUDER = params.EXTRUDER|default(200)|float %}\nRESPOND MSG=\"PRINT_START BED={BED} EXTRUDER={EXTRUDER}\"\nM140 S{BED}\nG28\nM190 S{BED}\nM109 S{EXTRUDER}"
+    },
+    "mcu": {
+     "serial": "/tmp/pseudoserial",
+     "restart_method": "arduino"
+    },
+    "virtual_sdcard": {
+     "path": "~/printer_data/gcodes"
+    },
+    "firmware_retraction": {
+     "retract_length": "0.5",
+     "retract_speed": "75",
+     "unretract_speed": "75"
+    },
+    "bed_mesh": {
+     "speed": "120",
+     "horizontal_move_z": "5",
+     "mesh_min": "10, 10",
+     "mesh_max": "225, 225",
+     "probe_count": "5, 5"
+    },
+    "bed_mesh default": {
+     "version": "1",
+     "points": "\n0.075000, 0.069792, 0.062708, 0.044167, 0.032917\n0.045417, 0.043958, 0.066042, 0.053333, 0.038750\n0.034375, 0.023333, 0.032917, 0.054167, 0.043542\n0.076042, 0.056458, 0.066250, 0.045000, 0.057292\n0.051875, 0.036875, 0.030000, 0.020625, 0.043125",
+     "tension": "0.2",
+     "min_x": "10",
+     "algo": "bicubic",
+     "y_count": "5",
+     "mesh_y_pps": "5",
+     "min_y": "10.0",
+     "x_count": "5",
+     "max_y": "225",
+     "mesh_x_pps": "5",
+     "max_x": "225"
+    },
+    "bed_mesh mesh_profile_2": {
+     "version": "1",
+     "points": "\n0.025000, 0.029792, 0.022708, 0.024167, 0.022917\n0.025417, 0.023958, 0.026042, 0.023333, 0.028750\n0.024375, 0.023333, 0.022917, 0.024167, 0.023542\n0.026042, 0.026458, 0.026250, 0.025000, 0.027292\n0.021875, 0.026875, 0.020000, 0.020625, 0.023125",
+     "tension": "0.2",
+     "min_x": "10",
+     "algo": "bicubic",
+     "y_count": "5",
+     "mesh_y_pps": "5",
+     "min_y": "10.0",
+     "x_count": "5",
+     "max_y": "225",
+     "mesh_x_pps": "5",
+     "max_x": "225"
+    },
+    "bed_mesh mesh_profile_3": {
+     "version": "1",
+     "points": "\n0.075000, 0.069792, 0.062708, 0.044167, -0.032917\n0.045417, 0.043958, 0.066042, -0.053333, -0.038750\n0.034375, 0.023333, -0.032917, -0.054167, -0.043542\n0.076042, -0.056458, -0.066250, -0.045000, -0.057292\n-0.051875, -0.036875, -0.030000, -0.020625, -0.043125",
+     "tension": "0.2",
+     "min_x": "10",
+     "algo": "bicubic",
+     "y_count": "5",
+     "mesh_y_pps": "5",
+     "min_y": "10.0",
+     "x_count": "5",
+     "max_y": "225",
+     "mesh_x_pps": "5",
+     "max_x": "225"
+    }
+   },
+   "warnings": [
+    {
+     "type": "runtime_warning",
+     "message": "MCU 'mcu' configured for 20Mhz but running at 1Mhz!"
+    }
+   ],
+   "save_config_pending": false,
+   "save_config_pending_items": {},
+   "settings": {
+    "mcu": {
+     "serial": "/tmp/pseudoserial",
+     "baud": 250000,
+     "restart_method": "arduino"
+    },
+    "thermistor hotend_thermistor": {
+     "temperature1": 210.0,
+     "resistance1": 5770.0,
+     "beta": 3950.0
+    },
+    "thermistor bed_thermistor": {
+     "temperature1": 60.0,
+     "resistance1": 5770.0,
+     "beta": 3950.0
+    },
+    "gcode_macro start_print": {
+     "gcode": "\nM117 START_PRINT called with {rawparams}\nG28",
+     "description": "G-Code macro"
+    },
+    "gcode_macro end_print": {
+     "gcode": "\nM117 END_PRINT called with {rawparams}",
+     "description": "G-Code macro"
+    },
+    "gcode_macro cancel_print": {
+     "gcode": "\nM117 CANCEL_PRINT called with {rawparams}\nCANCEL_PRINT_BASE",
+     "rename_existing": "CANCEL_PRINT_BASE",
+     "description": "G-Code macro"
+    },
+    "gcode_macro pause": {
+     "gcode": "\nM117 PAUSE called with {rawparams}\nPAUSE_BASE",
+     "rename_existing": "PAUSE_BASE",
+     "description": "G-Code macro"
+    },
+    "gcode_macro resume": {
+     "gcode": "\nM117 RESUME called with {rawparams}\nRESUME_BASE",
+     "rename_existing": "RESUME_BASE",
+     "description": "G-Code macro"
+    },
+    "gcode_macro m117": {
+     "gcode": "\nM117.1 {rawparams}\n{action_respond_info(rawparams)}",
+     "rename_existing": "M117.1",
+     "description": "G-Code macro"
+    },
+    "gcode_macro m600": {
+     "gcode": "\nM117 M600 called with {rawparams}\nPAUSE",
+     "description": "G-Code macro"
+    },
+    "gcode_macro load_filament": {
+     "gcode": "\nM117 Loading Filament! Please wait...",
+     "description": "G-Code macro"
+    },
+    "gcode_macro unload_filament": {
+     "gcode": "\nM117 Unloading Filament! Please wait...",
+     "description": "G-Code macro"
+    },
+    "gcode_macro m104": {
+     "gcode": "\nM117 M104 called with {rawparams}\nM104.1 {rawparams}",
+     "rename_existing": "M104.1",
+     "description": "G-Code macro"
+    },
+    "gcode_macro m109": {
+     "gcode": "\nM117 M109 called with {rawparams}\nM109.1 {rawparams}",
+     "rename_existing": "M109.1",
+     "description": "G-Code macro"
+    },
+    "heater_bed": {
+     "sensor_type": "bed_thermistor",
+     "pullup_resistor": 4700.0,
+     "inline_resistor": 0.0,
+     "sensor_pin": "PA6",
+     "min_temp": 0.0,
+     "max_temp": 130.0,
+     "min_extrude_temp": 170.0,
+     "max_power": 1.0,
+     "smooth_time": 1.0,
+     "control": "watermark",
+     "max_delta": 2.0,
+     "heater_pin": "PD4",
+     "pwm_cycle_time": 0.1
+    },
+    "verify_heater heater_bed": {
+     "hysteresis": 5.0,
+     "max_error": 120.0,
+     "heating_gain": 2.0,
+     "check_gain_time": 60.0
+    },
+    "gcode_macro m140": {
+     "gcode": "\nM117 M140 called with {rawparams}\nM140.1 {rawparams}",
+     "rename_existing": "M140.1",
+     "description": "G-Code macro"
+    },
+    "gcode_macro m190": {
+     "gcode": "\nM117 M190 called with {rawparams}\nM190.1 {rawparams}",
+     "rename_existing": "M190.1",
+     "description": "G-Code macro"
+    },
+    "temperature_sensor chamber": {
+     "sensor_type": "temperature_combined",
+     "sensor_list": [
+      "heater_bed"
+     ],
+     "maximum_deviation": 500.0,
+     "combination_method": "max",
+     "min_temp": -273.15,
+     "max_temp": 99999999.9
+    },
+    "gcode_macro planted_owner_macro_7f3a": {
+     "gcode": "\nRESPOND MSG=\"planted macro text 7f3a\"",
+     "description": "planted macro description 7f3a",
+     "variable_owner_note": "\"planted-owner-note-7f3a\""
+    },
+    "fan": {
+     "max_power": 1.0,
+     "kick_start_time": 0.1,
+     "off_below": 0.2,
+     "cycle_time": 0.01,
+     "hardware_pwm": false,
+     "shutdown_speed": 0.0,
+     "pin": "PB4"
+    },
+    "heater_fan heater_fan": {
+     "heater": [
+      "extruder"
+     ],
+     "heater_temp": 50.0,
+     "max_power": 1.0,
+     "kick_start_time": 0.1,
+     "off_below": 0.0,
+     "cycle_time": 0.01,
+     "hardware_pwm": false,
+     "shutdown_speed": 1.0,
+     "pin": "PB5",
+     "fan_speed": 1.0
+    },
+    "controller_fan controller_fan": {
+     "max_power": 1.0,
+     "kick_start_time": 0.1,
+     "off_below": 0.2,
+     "cycle_time": 0.01,
+     "hardware_pwm": false,
+     "shutdown_speed": 1.0,
+     "pin": "PB6",
+     "fan_speed": 1.0,
+     "idle_speed": 1.0,
+     "idle_timeout": 30,
+     "heater": [
+      "extruder"
+     ]
+    },
+    "filament_motion_sensor runout_sensor": {
+     "switch_pin": "PC1",
+     "extruder": "extruder",
+     "detection_length": 1.0,
+     "pause_on_runout": false,
+     "runout_gcode": "\nM117 Runout sensor reports: Runout G-Code",
+     "insert_gcode": "\nM117 Runout sensor reports: Insert G-Code",
+     "pause_delay": 0.5,
+     "event_delay": 3.0
+    },
+    "output_pin output_pin": {
+     "pwm": false,
+     "pin": "PC0",
+     "value": 1.0,
+     "shutdown_value": 0.0
+    },
+    "gcode_macro test_stream_delay": {
+     "gcode": "\n{% set min = printer.toolhead.axis_minimum %}\n{% set max = printer.toolhead.axis_maximum %}\n{% set act = printer.toolhead.position %}\n{% set tl = printer['gcode_macro TIMELAPSE_TAKE_FRAME'] %}\n{% if act.z > 5.0 %}\nG0 X{min.x + 5.0} F{tl.speed.travel|int * 60}\nG0 X{(max.x-min.x)/2}\nG4 P{tl.park.time|float * 1000}\n_TIMELAPSE_NEW_FRAME HYPERLAPSE=FALSE\nG0 X{max.x - 5.0}\n{% else %}\n{action_raise_error(\"Toolhead z %.3f to low. Please place head above z = 5.0\" % act.z)}\n{% endif %}",
+     "description": "Helper macro to find stream and park delay"
+    },
+    "force_move": {
+     "enable_force_move": true
+    },
+    "respond": {
+     "default_type": "echo",
+     "default_prefix": "echo:"
+    },
+    "pause_resume": {
+     "recover_velocity": 50.0
+    },
+    "gcode_macro print_start": {
+     "gcode": "\n{% set BED = params.BED|default(60)|float %}\n{% set EXTRUDER = params.EXTRUDER|default(200)|float %}\nRESPOND MSG=\"PRINT_START BED={BED} EXTRUDER={EXTRUDER}\"\nM140 S{BED}\nG28\nM190 S{BED}\nM109 S{EXTRUDER}",
+     "description": "G-Code macro"
+    },
+    "virtual_sdcard": {
+     "path": "~/printer_data/gcodes",
+     "on_error_gcode": "\n{% if 'heaters' in printer %}\n   TURN_OFF_HEATERS\n{% endif %}\n"
+    },
+    "firmware_retraction": {
+     "retract_length": 0.5,
+     "retract_speed": 75.0,
+     "unretract_extra_length": 0.0,
+     "unretract_speed": 75.0
+    },
+    "bed_mesh": {
+     "adaptive_margin": 0.0,
+     "probe_count": [
+      5,
+      5
+     ],
+     "mesh_min": [
+      10.0,
+      10.0
+     ],
+     "mesh_max": [
+      225.0,
+      225.0
+     ],
+     "mesh_pps": [
+      2,
+      2
+     ],
+     "algorithm": "lagrange",
+     "bicubic_tension": 0.2,
+     "scan_overshoot": 0,
+     "horizontal_move_z": 5.0,
+     "speed": 120.0,
+     "fade_start": 1.0,
+     "fade_end": 0.0,
+     "split_delta_z": 0.025,
+     "move_check_distance": 5.0
+    },
+    "bed_mesh default": {
+     "version": 1,
+     "points": [
+      [
+       0.075,
+       0.069792,
+       0.062708,
+       0.044167,
+       0.032917
+      ],
+      [
+       0.045417,
+       0.043958,
+       0.066042,
+       0.053333,
+       0.03875
+      ],
+      [
+       0.034375,
+       0.023333,
+       0.032917,
+       0.054167,
+       0.043542
+      ],
+      [
+       0.076042,
+       0.056458,
+       0.06625,
+       0.045,
+       0.057292
+      ],
+      [
+       0.051875,
+       0.036875,
+       0.03,
+       0.020625,
+       0.043125
+      ]
+     ],
+     "min_x": 10.0,
+     "max_x": 225.0,
+     "min_y": 10.0,
+     "max_y": 225.0,
+     "x_count": 5,
+     "y_count": 5,
+     "mesh_x_pps": 5,
+     "mesh_y_pps": 5,
+     "algo": "bicubic",
+     "tension": 0.2
+    },
+    "bed_mesh mesh_profile_2": {
+     "version": 1,
+     "points": [
+      [
+       0.025,
+       0.029792,
+       0.022708,
+       0.024167,
+       0.022917
+      ],
+      [
+       0.025417,
+       0.023958,
+       0.026042,
+       0.023333,
+       0.02875
+      ],
+      [
+       0.024375,
+       0.023333,
+       0.022917,
+       0.024167,
+       0.023542
+      ],
+      [
+       0.026042,
+       0.026458,
+       0.02625,
+       0.025,
+       0.027292
+      ],
+      [
+       0.021875,
+       0.026875,
+       0.02,
+       0.020625,
+       0.023125
+      ]
+     ],
+     "min_x": 10.0,
+     "max_x": 225.0,
+     "min_y": 10.0,
+     "max_y": 225.0,
+     "x_count": 5,
+     "y_count": 5,
+     "mesh_x_pps": 5,
+     "mesh_y_pps": 5,
+     "algo": "bicubic",
+     "tension": 0.2
+    },
+    "bed_mesh mesh_profile_3": {
+     "version": 1,
+     "points": [
+      [
+       0.075,
+       0.069792,
+       0.062708,
+       0.044167,
+       -0.032917
+      ],
+      [
+       0.045417,
+       0.043958,
+       0.066042,
+       -0.053333,
+       -0.03875
+      ],
+      [
+       0.034375,
+       0.023333,
+       -0.032917,
+       -0.054167,
+       -0.043542
+      ],
+      [
+       0.076042,
+       -0.056458,
+       -0.06625,
+       -0.045,
+       -0.057292
+      ],
+      [
+       -0.051875,
+       -0.036875,
+       -0.03,
+       -0.020625,
+       -0.043125
+      ]
+     ],
+     "min_x": 10.0,
+     "max_x": 225.0,
+     "min_y": 10.0,
+     "max_y": 225.0,
+     "x_count": 5,
+     "y_count": 5,
+     "mesh_x_pps": 5,
+     "mesh_y_pps": 5,
+     "algo": "bicubic",
+     "tension": 0.2
+    },
+    "printer": {
+     "max_velocity": 300.0,
+     "max_accel": 3000.0,
+     "minimum_cruise_ratio": 0.5,
+     "square_corner_velocity": 5.0,
+     "kinematics": "cartesian",
+     "max_z_velocity": 5.0,
+     "max_z_accel": 100.0
+    },
+    "stepper_x": {
+     "endstop_pin": "^PC2",
+     "position_endstop": 0.0,
+     "position_min": -15.0,
+     "position_max": 235.0,
+     "homing_speed": 50.0,
+     "second_homing_speed": 25.0,
+     "homing_retract_speed": 50.0,
+     "homing_retract_dist": 0.0,
+     "homing_positive_dir": false,
+     "step_pin": "PD7",
+     "dir_pin": "!PC5",
+     "rotation_distance": 40.0,
+     "microsteps": 16,
+     "full_steps_per_rotation": 200,
+     "gear_ratio": [],
+     "enable_pin": "!PD6"
+    },
+    "stepper_y": {
+     "endstop_pin": "^PC3",
+     "position_endstop": 0.0,
+     "position_min": -15.0,
+     "position_max": 235.0,
+     "homing_speed": 50.0,
+     "second_homing_speed": 25.0,
+     "homing_retract_speed": 50.0,
+     "homing_retract_dist": 0.0,
+     "homing_positive_dir": false,
+     "step_pin": "PC6",
+     "dir_pin": "!PC7",
+     "rotation_distance": 40.0,
+     "microsteps": 16,
+     "full_steps_per_rotation": 200,
+     "gear_ratio": [],
+     "enable_pin": "!PD6"
+    },
+    "stepper_z": {
+     "endstop_pin": "^PC4",
+     "position_endstop": 0.0,
+     "position_min": -2.0,
+     "position_max": 250.0,
+     "homing_speed": 5.0,
+     "second_homing_speed": 2.5,
+     "homing_retract_speed": 5.0,
+     "homing_retract_dist": 0.0,
+     "homing_positive_dir": false,
+     "step_pin": "PB3",
+     "dir_pin": "PB2",
+     "rotation_distance": 8.0,
+     "microsteps": 16,
+     "full_steps_per_rotation": 200,
+     "gear_ratio": [],
+     "enable_pin": "!PA5"
+    },
+    "extruder": {
+     "sensor_type": "hotend_thermistor",
+     "pullup_resistor": 4700.0,
+     "inline_resistor": 0.0,
+     "sensor_pin": "PA7",
+     "min_temp": 0.0,
+     "max_temp": 250.0,
+     "min_extrude_temp": 50.0,
+     "max_power": 1.0,
+     "smooth_time": 1.0,
+     "control": "watermark",
+     "max_delta": 2.0,
+     "heater_pin": "PD5",
+     "pwm_cycle_time": 0.1,
+     "nozzle_diameter": 0.4,
+     "filament_diameter": 1.75,
+     "max_extrude_cross_section": 0.6400000000000001,
+     "max_extrude_only_velocity": 79.82432411074329,
+     "max_extrude_only_accel": 798.2432411074329,
+     "max_extrude_only_distance": 50.0,
+     "instantaneous_corner_velocity": 1.0,
+     "step_pin": "PB1",
+     "pressure_advance": 0.1,
+     "pressure_advance_smooth_time": 0.01,
+     "dir_pin": "!PB0",
+     "rotation_distance": 33.683,
+     "microsteps": 16,
+     "full_steps_per_rotation": 200,
+     "gear_ratio": [],
+     "enable_pin": "!PD6"
+    },
+    "verify_heater extruder": {
+     "hysteresis": 5.0,
+     "max_error": 120.0,
+     "heating_gain": 2.0,
+     "check_gain_time": 20.0
+    },
+    "idle_timeout": {
+     "timeout": 600.0,
+     "gcode": "\n{% if 'heaters' in printer %}\n   TURN_OFF_HEATERS\n{% endif %}\nM84\n"
+    }
+   }
+  },
+  "mcu": {
+   "mcu_version": "7046bd0",
+   "mcu_build_versions": "gcc: (GCC) 5.4.0 binutils: (GNU Binutils) 2.26.20160125",
+   "mcu_constants": {
+    "ADC_MAX": 1023,
+    "BUS_PINS_spi": "PB6,PB5,PB7",
+    "BUS_PINS_twi": "PC0,PC1",
+    "CLOCK_FREQ": 20000000,
+    "MCU": "atmega644p",
+    "PWM_MAX": 255,
+    "RECEIVE_WINDOW": 192,
+    "RESERVE_PINS_serial": "PD0,PD1",
+    "SERIAL_BAUD": 250000,
+    "STATS_SUMSQ_BASE": 256,
+    "STEPPER_OPTIMIZED_UNSTEP": 40,
+    "STEPPER_STEP_BOTH_EDGE": 1
+   },
+   "last_stats": {
+    "mcu_awake": 0.017,
+    "mcu_task_avg": 9e-05,
+    "mcu_task_stddev": 4.7e-05,
+    "bytes_write": 5825,
+    "bytes_read": 14969,
+    "bytes_retransmit": 1452,
+    "bytes_invalid": 0,
+    "send_seq": 633,
+    "receive_seq": 633,
+    "retransmit_seq": 342,
+    "srtt": 0.018,
+    "rttvar": 0.002,
+    "rto": 0.027,
+    "ready_bytes": 0,
+    "upcoming_bytes": 0,
+    "freq": 1000004
+   }
+  },
+  "heaters": {
+   "available_heaters": [
+    "heater_bed",
+    "extruder"
+   ],
+   "available_sensors": [
+    "heater_bed",
+    "temperature_sensor chamber",
+    "extruder"
+   ],
+   "available_monitors": []
+  },
+  "gcode_macro START_PRINT": {},
+  "gcode_macro END_PRINT": {},
+  "gcode_macro CANCEL_PRINT": {},
+  "gcode_macro PAUSE": {},
+  "gcode_macro RESUME": {},
+  "gcode_macro M117": {},
+  "gcode_macro M600": {},
+  "gcode_macro LOAD_FILAMENT": {},
+  "gcode_macro UNLOAD_FILAMENT": {},
+  "gcode_macro M104": {},
+  "gcode_macro M109": {},
+  "heater_bed": {
+   "temperature": 60.09,
+   "target": 60.0,
+   "power": 0.0
+  },
+  "gcode_macro M140": {},
+  "gcode_macro M190": {},
+  "temperature_combined chamber": {
+   "temperature": 60.09
+  },
+  "temperature_sensor chamber": {
+   "temperature": 60.09,
+   "measured_min_temp": 60.09,
+   "measured_max_temp": 60.09
+  },
+  "gcode_macro PLANTED_OWNER_MACRO_7F3A": {
+   "owner_note": "planted-owner-note-7f3a"
+  },
+  "fan": {
+   "speed": 0.0,
+   "rpm": null
+  },
+  "heater_fan heater_fan": {
+   "speed": 1.0,
+   "rpm": null
+  },
+  "stepper_enable": {
+   "steppers": {
+    "stepper_x": true,
+    "stepper_y": true,
+    "stepper_z": true,
+    "extruder": true
+   }
+  },
+  "controller_fan controller_fan": {
+   "speed": 1.0,
+   "rpm": null
+  },
+  "filament_motion_sensor runout_sensor": {
+   "filament_detected": false,
+   "enabled": true
+  },
+  "output_pin output_pin": {
+   "value": 1.0
+  },
+  "gcode_macro TEST_STREAM_DELAY": {},
+  "pause_resume": {
+   "is_paused": false
+  },
+  "display_status": {
+   "progress": 0.4708603145235893,
+   "message": "Runout sensor reports: Runout G-Code"
+  },
+  "gcode_move": {
+   "speed_factor": 1.0,
+   "speed": 1800.0,
+   "extrude_factor": 1.0,
+   "absolute_coordinates": true,
+   "absolute_extrude": false,
+   "homing_origin": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "position": [
+    100.0,
+    100.0,
+    0.3,
+    3.2
+   ],
+   "gcode_position": [
+    100.0,
+    100.0,
+    0.3,
+    3.2
+   ],
+   "axis_map": {
+    "X": 0,
+    "Y": 1,
+    "Z": 2,
+    "E": 3
+   }
+  },
+  "exclude_object": {
+   "objects": [
+    {
+     "name": "PLANTED_PART_NAME_7F3A",
+     "center": [
+      110,
+      110
+     ],
+     "polygon": [
+      [
+       100,
+       100
+      ],
+      [
+       120,
+       100
+      ],
+      [
+       120,
+       120
+      ],
+      [
+       100,
+       120
+      ]
+     ]
+    }
+   ],
+   "excluded_objects": [],
+   "current_object": null
+  },
+  "gcode_macro PRINT_START": {},
+  "print_stats": {
+   "filename": "planted_job_name_7f3a.gcode",
+   "total_duration": 391.405952965,
+   "print_duration": 371.765346685,
+   "filament_used": 3.2,
+   "state": "printing",
+   "message": "",
+   "info": {
+    "total_layer": 3,
+    "current_layer": 1
+   }
+  },
+  "virtual_sdcard": {
+   "file_path": "/home/printer/printer_data/gcodes/planted_job_name_7f3a.gcode",
+   "progress": 0.4708603145235893,
+   "is_active": true,
+   "file_position": 509,
+   "file_size": 1081
+  },
+  "firmware_retraction": {
+   "retract_length": 0.5,
+   "retract_speed": 75.0,
+   "unretract_extra_length": 0.0,
+   "unretract_speed": 75.0
+  },
+  "bed_mesh": {
+   "profile_name": "",
+   "mesh_min": [
+    0.0,
+    0.0
+   ],
+   "mesh_max": [
+    0.0,
+    0.0
+   ],
+   "probed_matrix": [
+    []
+   ],
+   "mesh_matrix": [
+    []
+   ],
+   "profiles": {
+    "default": {
+     "points": [
+      [
+       0.075,
+       0.069792,
+       0.062708,
+       0.044167,
+       0.032917
+      ],
+      [
+       0.045417,
+       0.043958,
+       0.066042,
+       0.053333,
+       0.03875
+      ],
+      [
+       0.034375,
+       0.023333,
+       0.032917,
+       0.054167,
+       0.043542
+      ],
+      [
+       0.076042,
+       0.056458,
+       0.06625,
+       0.045,
+       0.057292
+      ],
+      [
+       0.051875,
+       0.036875,
+       0.03,
+       0.020625,
+       0.043125
+      ]
+     ],
+     "mesh_params": {
+      "min_x": 10.0,
+      "max_x": 225.0,
+      "min_y": 10.0,
+      "max_y": 225.0,
+      "x_count": 5,
+      "y_count": 5,
+      "mesh_x_pps": 5,
+      "mesh_y_pps": 5,
+      "algo": "bicubic",
+      "tension": 0.2
+     }
+    },
+    "mesh_profile_2": {
+     "points": [
+      [
+       0.025,
+       0.029792,
+       0.022708,
+       0.024167,
+       0.022917
+      ],
+      [
+       0.025417,
+       0.023958,
+       0.026042,
+       0.023333,
+       0.02875
+      ],
+      [
+       0.024375,
+       0.023333,
+       0.022917,
+       0.024167,
+       0.023542
+      ],
+      [
+       0.026042,
+       0.026458,
+       0.02625,
+       0.025,
+       0.027292
+      ],
+      [
+       0.021875,
+       0.026875,
+       0.02,
+       0.020625,
+       0.023125
+      ]
+     ],
+     "mesh_params": {
+      "min_x": 10.0,
+      "max_x": 225.0,
+      "min_y": 10.0,
+      "max_y": 225.0,
+      "x_count": 5,
+      "y_count": 5,
+      "mesh_x_pps": 5,
+      "mesh_y_pps": 5,
+      "algo": "bicubic",
+      "tension": 0.2
+     }
+    },
+    "mesh_profile_3": {
+     "points": [
+      [
+       0.075,
+       0.069792,
+       0.062708,
+       0.044167,
+       -0.032917
+      ],
+      [
+       0.045417,
+       0.043958,
+       0.066042,
+       -0.053333,
+       -0.03875
+      ],
+      [
+       0.034375,
+       0.023333,
+       -0.032917,
+       -0.054167,
+       -0.043542
+      ],
+      [
+       0.076042,
+       -0.056458,
+       -0.06625,
+       -0.045,
+       -0.057292
+      ],
+      [
+       -0.051875,
+       -0.036875,
+       -0.03,
+       -0.020625,
+       -0.043125
+      ]
+     ],
+     "mesh_params": {
+      "min_x": 10.0,
+      "max_x": 225.0,
+      "min_y": 10.0,
+      "max_y": 225.0,
+      "x_count": 5,
+      "y_count": 5,
+      "mesh_x_pps": 5,
+      "mesh_y_pps": 5,
+      "algo": "bicubic",
+      "tension": 0.2
+     }
+    }
+   }
+  },
+  "query_endstops": {
+   "last_query": {}
+  },
+  "motion_report": {
+   "live_position": [
+    100.0,
+    100.0,
+    0.3,
+    3.2
+   ],
+   "live_velocity": 0.0,
+   "live_extruder_velocity": -2.220446049250313e-16,
+   "steppers": [
+    "extruder",
+    "stepper_x",
+    "stepper_y",
+    "stepper_z"
+   ],
+   "trapq": [
+    "extruder",
+    "toolhead"
+   ]
+  },
+  "toolhead": {
+   "homed_axes": "xyz",
+   "axis_minimum": [
+    -15.0,
+    -15.0,
+    -2.0,
+    0
+   ],
+   "axis_maximum": [
+    235.0,
+    235.0,
+    250.0,
+    0
+   ],
+   "print_time": 29.36163627388273,
+   "stalls": 2,
+   "estimated_print_time": 23.0745778,
+   "extruder": "extruder",
+   "position": [
+    100.0,
+    100.0,
+    0.3,
+    3.2
+   ],
+   "max_velocity": 300.0,
+   "max_accel": 3000.0,
+   "minimum_cruise_ratio": 0.5,
+   "square_corner_velocity": 5.0,
+   "extra_axes": {
+    "extruder": 3
+   }
+  },
+  "extruder": {
+   "temperature": 210.18,
+   "target": 200.0,
+   "power": 0.0,
+   "can_extrude": true,
+   "pressure_advance": 0.1,
+   "smooth_time": 0.01,
+   "motion_queue": null
+  },
+  "idle_timeout": {
+   "state": "Printing",
+   "printing_time": 391.40452937,
+   "idle_timeout": 600.0
+  },
+  "system_stats": {
+   "sysload": 0.76318359375,
+   "cputime": 2.215459457,
+   "memavail": 7634716
+  },
+  "manual_probe": {
+   "is_active": false,
+   "z_position": null,
+   "z_position_lower": null,
+   "z_position_upper": null
+  }
+ }
+}

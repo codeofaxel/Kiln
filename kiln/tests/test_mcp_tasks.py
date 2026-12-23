@@ -16,7 +16,7 @@ from unittest import mock
 
 import pytest
 
-from kiln.printers.base import JobProgress, PrinterCapabilities, PrinterState, PrinterStatus
+from kiln.printers.base import JobProgress, JobResult, PrinterCapabilities, PrinterState, PrinterStatus
 
 mcp_client = pytest.importorskip("mcp.client.extension")
 mcp_types = pytest.importorskip("mcp_types")
@@ -79,7 +79,9 @@ class _TasksClient(ClientExtension):
 
 
 def _state(run: PrinterStatus) -> PrinterState:
-    return PrinterState(connected=True, state=run)
+    # An idle printer here names the finish, as one that finished a job does.
+    ended = JobResult.COMPLETED if run is PrinterStatus.IDLE else None
+    return PrinterState(connected=True, state=run, last_job_result=ended)
 
 
 def _printer(*, printing_reads: int | None) -> mock.MagicMock:
@@ -146,7 +148,7 @@ def test_a_long_wait_becomes_a_task_that_says_how_far_the_print_is() -> None:
     printer = _printer(printing_reads=3)
     host = _TasksClient()
     with mock.patch("kiln.server._get_adapter", return_value=printer):
-        result = _call([host], {"timeout": 30, "poll_interval": 1})
+        result = _call([host], {"timeout": 30, "poll_interval": 1, "report_every_minutes": 0})
 
     assert len(host.handles) == 1, (
         "a host that runs tasks gets a handle, not a blocked call; it got: "
@@ -168,7 +170,7 @@ def test_a_long_wait_becomes_a_task_that_says_how_far_the_print_is() -> None:
 def test_a_host_that_runs_no_tasks_gets_the_blocking_call() -> None:
     printer = _printer(printing_reads=3)
     with mock.patch("kiln.server._get_adapter", return_value=printer):
-        result = _call([], {"timeout": 30, "poll_interval": 1})
+        result = _call([], {"timeout": 30, "poll_interval": 1, "report_every_minutes": 0})
 
     assert _outcome(result) == "completed"
     assert not mcp_tasks._tasks, "no task is made for a host that did not ask for one"
@@ -324,13 +326,13 @@ def test_a_paused_print_says_paused(monkeypatch: pytest.MonkeyPatch) -> None:
     assert said and not any("% printed" in line for line in said), said
 
 
-def test_the_agent_rule_tells_a_background_host_to_wait_per_checkpoint() -> None:
-    """The agent rule every session reads agrees with the wait plan: a
-    background host waits from checkpoint to checkpoint."""
+def test_the_agent_rule_sends_every_host_to_the_plans_own_how() -> None:
+    """The agent rule every session reads agrees with the wait plan, whose
+    ``how`` says the background way on a host that runs tasks."""
     from kiln.skill_manifest import SkillManifest
 
-    rule = next(r for r in SkillManifest().agent_rules if "WATCH IT by default" in r)
-    assert "watch.background" in rule and "checkpoint" in rule
+    rule = next(r for r in SkillManifest().agent_rules if "WATCH IT TO THE END by default" in r)
+    assert "the plan's `how`" in rule and "await_print_completion" in rule
 
 
 def test_the_server_installs_tasks_last_at_startup() -> None:
@@ -353,18 +355,18 @@ def test_the_server_installs_tasks_last_at_startup() -> None:
 
 
 class TestTheWatchPlanInTheBackground:
-    def test_a_background_wait_wakes_the_agent_once_per_look(self) -> None:
-        blocking = watch_plan.build_watch_plan()
-        background = watch_plan.build_watch_plan(background=True)
+    def test_a_background_wait_wakes_the_agent_once_per_report(self) -> None:
+        blocking = watch_plan.build_watch_plan(estimated_s=6 * 3600)
+        background = watch_plan.build_watch_plan(background=True, estimated_s=6 * 3600)
         assert background["background"] is True and blocking["background"] is False
-        assert background["cost"]["wakeups"] == len(background["checkpoints"])
+        assert background["cost"]["wakeups"] == background["cost"]["reports"] == 36
         assert background["cost"]["wakeups"] < blocking["cost"]["wakeups"]
-        assert "background" in background["how"]
+        assert "background" in background["how"] and "Do not end your turn" not in background["how"]
 
-    def test_keeping_watch_to_the_end_costs_the_look_cadence(self) -> None:
+    def test_a_watch_to_the_end_costs_the_report_cadence(self) -> None:
         plan = watch_plan.build_watch_plan(background=True, estimated_s=6 * 3600)
-        assert plan["cost"]["wakeups_per_hour_if_continuous"] == 3600 // watch_plan.THEN_EVERY_S
-        assert f"about every {watch_plan.THEN_EVERY_S // 60} minutes" in plan["say_once"]
+        assert plan["cost"]["wakeups_per_hour"] == 3600 // watch_plan.REPORT_EVERY_S
+        assert "about 36 reports for this print" in plan["say_once"]
 
     def test_a_print_started_from_a_task_host_gets_the_background_plan(self) -> None:
         from kiln.print_start_verdict import _watch_plan

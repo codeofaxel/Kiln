@@ -22,6 +22,15 @@ from kiln.tool_annotations import destructive, read_only
 
 _logger = logging.getLogger(__name__)
 
+def _existing_part_lines() -> str:
+    """What an agent does with a part that already exists, and what Kiln
+    answers about any part, in the one wording every map uses
+    (``kiln.front_door``)."""
+    from kiln.front_door import ANY_PART_LINE, BROUGHT_IN_LINE
+
+    return f"{BROUGHT_IN_LINE} {ANY_PART_LINE}"
+
+
 def _keyless_make_line() -> str:
     """The keyless make, in the one wording every map uses
     (``kiln.front_door.KEYLESS_MAKE_LINE``)."""
@@ -46,12 +55,28 @@ def _add_addon(addon: str, *, confirm: bool) -> dict[str, Any]:
             code="VALIDATION_ERROR",
         )
     try:
-        result = camera_addon.install(confirm=confirm)
+        result = camera_addon.install(confirm=confirm, parts=_camera_parts_wanted())
     except Exception as exc:  # noqa: BLE001 -- never surface a raw traceback
         _logger.exception("Unexpected error adding the camera add-on")
         return _srv._error_dict(f"Kiln couldn't update itself: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
     answered = bool(result.get("ok")) or result.get("status") == "needs_confirmation"
     return {"success": answered, **result}
+
+
+def _camera_parts_wanted() -> tuple[str, ...]:
+    """The camera add-on parts the registered printers need; the stills part when that cannot be told."""
+    from kiln import camera_addon
+
+    try:
+        import kiln.server as _srv
+
+        registry = _srv._get_registry()
+        adapters = registry.list_all()
+        machines = {name: adapters[name] for name in registry.list_machines() if name in adapters}
+    except Exception:  # noqa: BLE001 -- an install never fails over a registry it cannot read
+        _logger.debug("camera add-on parts: registry unreadable", exc_info=True)
+        return (camera_addon.STILLS,)
+    return camera_addon.parts_wanted(machines)
 
 
 def _camera_addon_fields() -> dict[str, Any]:
@@ -781,8 +806,10 @@ class _UtilityToolsPlugin:
                     "order is placed only after the person's own confirmation."
                 )
             from kiln.bench import AGENT_LEARN_LINE
+            from kiln.skill_manifest import PRINT_UPDATE_LINE
 
             _quick_start_base.append(f"8. {AGENT_LEARN_LINE}")
+            _quick_start_base.append(f"9. {PRINT_UPDATE_LINE}")
             if _openscad_action_needed:
                 _openscad_step = (
                     f"0. IMPORTANT: {openscad_guidance.get('message', 'Install/upgrade OpenSCAD')} "
@@ -1064,9 +1091,12 @@ class _UtilityToolsPlugin:
                         "defaulting it. Served by kiln-pro, free."
                     ),
                     "monitor": (
-                        "printer_status(detail=\"lite\") to poll a print (run "
+                        "await_print_completion to follow a print to the end: it "
+                        "comes back with Kiln's whole report every 10 minutes or "
+                        "10% of the print, to show the user as written; "
+                        "printer_status(detail=\"lite\") for a quick read (run "
                         "state + every fault code under `faults`), "
-                        "printer_snapshot, await_print_completion. A fault the "
+                        "printer_snapshot. A fault the "
                         "printer stops for rides EVERY tool result as "
                         "`printer_fault` while Kiln's watchdog sees it -- tell "
                         "the user the moment you see one; ams_status carries no "
@@ -1233,6 +1263,7 @@ class _UtilityToolsPlugin:
                     ),
                 },
                 "creating_models": {
+                    "a_part_that_already_exists": _existing_part_lines(),
                     "front_door": (
                         "When the user wants to MAKE an object, the flow is "
                         "always the same: understand what they want → make it → "
@@ -1278,8 +1309,8 @@ class _UtilityToolsPlugin:
                         "'openscad' field below if it isn't installed.)"
                     ),
                     "providers_are_opt_in": (
-                        "Cloud AI text-to-3D / image-to-3D backends (Gemini, "
-                        "Meshy, Tripo3D, Stability) are OPTIONAL and need the "
+                        "Cloud AI text-to-3D / image-to-3D backends (Meshy, "
+                        "Tripo3D) are OPTIONAL and need the "
                         "USER'S OWN API key. Do NOT suggest them, and do NOT ask "
                         "the user to set a key, unless the user explicitly asks "
                         "or wants an organic / photo-based shape OpenSCAD can't "

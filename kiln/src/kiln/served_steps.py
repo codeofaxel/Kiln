@@ -116,6 +116,7 @@ _SLICE_FLAGS: dict[str, str | None] = {
     "--fill-density": r"\d{1,3}%",
     "--fill-pattern": r"[a-z0-9]{3,20}",
     "--support-material": None,
+    "--support-material-buildplate-only": None,
     "--extrusion-width": _NUMBER_OR_SHARE,
     "--perimeter-extrusion-width": _NUMBER_OR_SHARE,
     "--external-perimeter-extrusion-width": _NUMBER_OR_SHARE,

@@ -110,6 +110,13 @@ _PLAN_WALL_CODES = {
     "ENTERPRISE_REQUIRED": "enterprise",
 }
 _PAID_PLANS = ("pro", "business", "enterprise")
+
+
+def is_plan_wall(code: Any) -> bool:
+    """Whether a refusal's *code* is a plan wall from Kiln's servers, as
+    they raised it or as said here (:data:`PLAN_NOT_COUNTED_CODE`): it holds
+    for the whole call, whatever the call was about."""
+    return code in _PLAN_WALL_CODES or code == PLAN_NOT_COUNTED_CODE
 #: The code a plan wall reads as for a caller this computer counts as
 #: holding that plan: the servers and this computer's record disagree, so
 #: the wall's own words (a pitch for a plan the person holds) are not said.
@@ -168,6 +175,9 @@ _UNANSWERED_EXCEPTIONS = (
 )
 _TIMEOUTS = (TimeoutError, socket.timeout)
 _DETAIL_LIMIT = 400
+#: A used-up allowance is a finished sentence of Kiln's own, and it can end in
+#: the safety warning for the job asked about: it is said whole.
+_ALLOWANCE_DETAIL_LIMIT = 2000
 _PROBE_TIMEOUT_S = 2.0
 
 
@@ -492,14 +502,15 @@ def classify_answer(answer: Any) -> Miss | None:
     if not is_error:
         return None
     why = answer.get("why")
+    limit = _ALLOWANCE_DETAIL_LIMIT if code == "ALLOWANCE_USED_UP" else _DETAIL_LIMIT
     if why in CAUSES and "why_detail" in answer:
         # An envelope that already decided why carries the server's own words
         # in ``why_detail``; its ``error`` is that envelope's whole sentence,
         # which would read as a second sentence inside the door's own.
         raw = answer.get("why_detail")
-        text = _in_words(str(raw).strip()[:_DETAIL_LIMIT] if isinstance(raw, str) else "", answer)
+        text = _in_words(str(raw).strip()[:limit] if isinstance(raw, str) else "", answer)
     else:
-        text = read_refusal(answer).said[:_DETAIL_LIMIT]
+        text = read_refusal(answer).said[:limit]
     held = _plan_held_here(answer, code)
     if held:
         # A wall for a plan this computer counts the caller as holding, in
@@ -890,6 +901,7 @@ HOSTED_DOORS: dict[str, tuple[str, str]] = {
     "kiln._pro_melt_bridge": ("served_answer", "a printer's own melt rates for a slice; the material's cautious figure is the floor"),
     "kiln._pro_material_rules_bridge": ("served_answer", "whether a material meets the rules a part must meet; a miss judges no requirement met"),
     "kiln._pro_environment_bridge": ("served_answer", "whether one material suits where a part will live, free on every plan for a signed-in account and kept nowhere; a miss gives no verdict and the door says the part is unchecked for that environment, never that it is recommended"),
+    "kiln._pro_ironing_bridge": ("served_answer", "Kiln's notes on ironing a slice that irons, with an account, part of them in Kiln Pro, and for the fleet report what ironing adds across the print queue, in Kiln Business; kept nowhere; a miss leaves the slice or the report as it is and says why in one line"),
     "kiln._pro_file_weight_bridge": ("served_answer", "the filament weight of a G-code file from another slicer, free with an account; a miss leaves the weight out, sends the file anyway and says why in one line"),
     "kiln._pro_substitution_bridge": ("served_answer", "which filaments can stand in for one material, ranked with their trade-offs, free on every plan for a signed-in account and kept nowhere; a miss lists the same family from the bundled catalog, unranked and with no score, trade-off or price, names no best, and says why in one line"),
     "kiln._pro_fault_bridge": ("served_answer", "what one printer fault code means and how to clear it; a miss keeps the code's family line and says why once"),
@@ -902,6 +914,8 @@ HOSTED_DOORS: dict[str, tuple[str, str]] = {
     "kiln.plugins.fleet_tools": ("served_answer", "fleet routing, and the plate room beside printer suggestions, on an install without the router; a miss routes nothing and leaves room unknown, said once"),
     "kiln._pro_fleet_fill_bridge": ("served_answer", "copies of one part across the printers (Kiln Business), worked out from the plates the install reads and kept nowhere; a miss plans and queues nothing and points at one printer's copies"),
     "kiln._pro_camera_bridge": ("served_answer", "whether a printer model ships with a camera, for always allow; a miss asks the person instead"),
+    "kiln._pro_print_video_bridge": ("served_answer", "a video of a print made on this computer from its camera's pictures, free with an account: whether to ask, whether to take pictures and how to make the video; a miss as a print starts films only a printer the person said yes for, a miss as it ends keeps the pictures for the next try, each said once in the words Kiln's servers gave with their last answer, and where nobody said yes a miss films nothing and says nothing"),
+    "kiln._pro_fetch_bridge": ("served_answer", "which of a printer's own files to copy onto this computer for the purpose the person names, free on every plan for a signed-in account and kept nowhere; a miss copies nothing and says why once"),
     "kiln._pro_catalog_bridge": ("served_answer", "one printer's catalog record (limits, variants, spec sheet) at setup, kept on this computer; a miss is the record last kept, else the generic floor, said once at setup"),
     "kiln._pro_decoration_bridge": ("served_answer", "a saved decoration's memory (what printed well, versions, rollback), worked out on Kiln's servers and written into the decoration's own folder; a miss changes nothing on disk, and applying uses the standard settings"),
     "kiln._pro_material_bridge": ("served_answer", "one material's catalog record (a family's brand figures) the first time a door asks, kept on this computer; a miss is the record last kept, else the family's own range for a brand, each door saying why"),
@@ -911,10 +925,12 @@ HOSTED_DOORS: dict[str, tuple[str, str]] = {
     "kiln._pro_routing_bridge": ("served_answer", "the material pick for an intent and the material list behind it, free at every plan and kept nowhere; a miss picks nothing, lists the plastics the printer can melt (or each material's name and category) with the food and skin cautions, and says why once"),
     "kiln._pro_material_pairing_bridge": ("served_answer", "whether two materials share one dual-extrusion print, and the multi-material check a compose makes; a miss answers from the nozzle temperature ranges alone, marked basic, never says a pair is compatible, still refuses the pairs that must never share a print and purges conservatively"),
     "kiln._pro_finishing_bridge": ("served_answer", "how to finish, paint and strengthen a print in one plastic, and that plastic's strengthening tips for the print diagnostic, free on every plan for a signed-in account and kept nowhere; every technique named carries its safety note, and a miss still names each finish of the plastic with its safety note from the bundled cautions table (one general step with its note for a plastic not listed), marked basic, gives the diagnostic no tip and says why in one line, never a tool, paint or strength figure"),
+    "kiln._pro_material_properties_bridge": ("served_answer", "one material's fuller record beyond the public floor, its printing temperatures included, free with a free account, asked one material at a time and kept on this computer for a week while it is signed in; a miss answers with the floor, never as the whole record, and says in one sentence why and how to get it: a slice takes its temperatures from the slicer's own preset for the plastic and says so, or slices nothing when the slicer keeps none; a filament load with no temperature given heats nothing; a start, a route and a check say the temperature check was not made, never that it passed"),
     "kiln._pro_material_limits_bridge": ("served_answer", "one plastic's design limits (how steep a face may lean, how far a bridge may span, how thin a wall and a pin may go) for every design check, the printability check and a slice's support threshold, free at every plan, asked per plastic and scenario and kept for the process; a miss checks against the general figures, marks them general, says why once per cause and never calls them the plastic's own. Also what Kiln's own slice keeps at a nozzle (the thinnest wall and pin), for the printability check's stop on a feature the slice leaves out, asked per nozzle with no plastic named; a miss stops nothing, warns from the general minimum wall about the thin walls and pins the slice may leave out, and says in one line why and how to get Kiln's exact check"),
     "kiln._pro_printability_bridge": ("served_answer", "Kiln Pro's printability check of one part, asked through the served analyze_printability door only when the signed-in plan includes it, kept per file for the process; a miss keeps the check made on this computer, every report carries why, and the verdict says it in words once a session"),
+    "kiln._pro_stands_bridge": ("served_answer", "whether a part stays put on the plate while it prints, free with an account; a miss leaves the part not checked and says which of the four it was and the fix at every door that asks (the orientation check, the print pipelines, the design check, the print-failure prediction, the printability report and its brim decision, the structural analysis and the base plate it adds), never that it is stable; with no answer a rough look at the part's outer size stands in (kiln.stays_put_rough), which never calls a part stable; an answer is kept for this run of Kiln so one file is sent up once however many doors ask about it, and a miss is never kept; a file the servers cannot judge is said in their words and is never a pass"),
     "kiln._pro_orientation_bridge": ("served_answer", "Kiln Pro's order of one part's print poses, asked once per part only when the signed-in plan includes it and kept nowhere; a miss ranks by bed contact; auto_orient_model names the cause on every miss and says why in words once a session, and the stability check and the design audit, which rank poses too, take the floor quietly"),
-    "kiln._pro_decorate_bridge": ("served_answer", "what Kiln's servers add to a decoration: a depth raised to one that shows (everyone), a recess under a bottom-face decoration (Kiln Pro, asked only when the signed-in plan includes it) and a QR code for a part (Kiln Pro); a miss carves here as always and says why once, and a QR code writes nothing and says which of the four it was"),
+    "kiln._pro_decorate_bridge": ("served_answer", "what Kiln's servers add to a decoration: a depth raised to one that shows (everyone), a recess under a bottom-face decoration (Kiln Pro, asked only when the signed-in plan includes it), a QR code for a part (Kiln Pro) and the reading of a drawing (everyone); a miss carves here as always and says why once, and a QR code writes nothing and says which of the four it was"),
     "kiln._pro_arrival_pose_bridge": ("served_answer", "which way up a model that just arrived stands, free at every tier, asked once per arrival and kept nowhere; a miss shows the part exactly as it arrived and says why"),
     "kiln._pro_recovery_bridge": ("served_answer", "Kiln Pro's plan for one failed print (session plan with its G-code, or fix plan), asked only when the signed-in plan includes it and kept nowhere; a miss answers with the safe floor and says why once"),
     "kiln._pro_load_bridge": ("served_answer", "what one part can carry, asked per part and kept nowhere; a miss gives no figure and the door says the part is unchecked, never that it holds"),
@@ -922,6 +938,7 @@ HOSTED_DOORS: dict[str, tuple[str, str]] = {
     "kiln._pro_mechanism_bridge": ("served_answer", "a mechanism declared on an assembly record played through one cycle at compose (every plan, once per compose): each part's pose at each driver pose, each slide's stroke, and whether any two parts meet, kept beside the composed file; a miss shows the parts as modelled, says nothing about where they meet and says why once, never that they are clear"),
     "kiln._pro_relief_bridge": ("served_answer", "the sculpted relief for a photo pressed into a part, free at every tier; a miss carves the basic relief here and the decoration's reply says so once"),
     "kiln._pro_simplify_bridge": ("served_answer", "a mesh simplified on Kiln's servers, free on every plan, on an install with no simplifier of its own: the file goes up and the simplified file comes back; a miss writes nothing, leaves the file as it was and says which cause it was, never that the mesh was simplified"),
+    "kiln._pro_watch_plan_bridge": ("served_answer", "when to look at a print that just started, asked once per start with the file the printer will run; a miss keeps the plan built on this computer and says once that it is the basic one and why, a person who never signed in is told nothing, and a start is never held or failed for it"),
     "kiln._pro_print_warning_bridge": ("served_answer", "the failure warning while Kiln watches a print, on an install without kiln-pro: the printer's current reading every 30 seconds, judged on Kiln's servers; a miss is a print not being warned about, worded once in the watch and never read as clear"),
     "kiln._pro_goal_bridge": ("served_answer", "a model made on this computer joining the goal it names, in the person's Kiln account: the model goes up, the goal records it with where it came from and compares it with the goal's pictures; a miss says the make stands, was not added to the goal and was not compared, never joined or matching; a model from outside Kiln that names no goal opens one there the same way (the goal is kept, never the model), an install never signed in is told in one line what signing in keeps, and a miss says the model is here and was not recorded; a model Kiln made here that names no goal opens one from the tool that made it, its fingerprint and the call's naming words, cleaned and capped, never the model or its source: a miss leaves the make as it was and says once per session what was not done, never that no safety note applies"),
     "kiln._pro_goal_material_bridge": ("served_answer", "the filament a saved goal's part printed in, told to the goal in the person's account as the print starts, free at every tier; a door that named the goal says a miss once in its reply and the print runs as started, a start no door waits on records nothing on a miss"),

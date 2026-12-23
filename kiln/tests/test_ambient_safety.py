@@ -1,11 +1,14 @@
 """Tests for ambient-aware safety warnings.
 
-Covers material thermal profile checks, chamber temperature warnings,
-cooldown advisories, thermal runaway detection, material normalization,
-and edge cases.
+Covers material chamber checks, chamber temperature warnings, cooldown
+advisories, thermal runaway detection, material normalization, and edge
+cases.  Each material's chamber range is its record's; every range here is
+made up.
 """
 
 from __future__ import annotations
+
+import pytest
 
 from kiln.ambient_safety import (
     AmbientSafetyResult,
@@ -14,6 +17,23 @@ from kiln.ambient_safety import (
     check_ambient_safety,
     get_supported_materials,
 )
+
+#: Made-up chamber air ranges, by the material's catalog id.
+_CHAMBERS = {
+    "pla": [None, 44.0],
+    "petg": [None, 55.0],
+    "tpu": [None, 51.0],
+    "abs": [33.0, 77.0],
+    "asa": [33.0, 77.0],
+    "polycarbonate": [33.0, 77.0],
+    "nylon": [22.0, 66.0],
+}
+
+
+@pytest.fixture(autouse=True)
+def _made_up_chambers(material_records):
+    for material_id, chamber in _CHAMBERS.items():
+        material_records(material_id, chamber_air_range_c=chamber)
 
 
 class TestNormalizeMaterial:
@@ -53,18 +73,19 @@ class TestPLATooHot:
         assert result.safe is False
         assert any(w.category == "too_hot" for w in result.warnings)
 
-    def test_pla_at_45c_is_safe(self) -> None:
-        result = check_ambient_safety(chamber_temp_c=44.0, material="PLA")
+    def test_pla_below_its_max_is_safe(self) -> None:
+        result = check_ambient_safety(chamber_temp_c=43.0, material="PLA")
         assert result.safe is True
         assert not any(w.category == "too_hot" for w in result.warnings)
 
     def test_pla_at_exact_max_is_safe(self) -> None:
-        result = check_ambient_safety(chamber_temp_c=45.0, material="PLA")
+        result = check_ambient_safety(chamber_temp_c=44.0, material="PLA")
         assert not any(w.category == "too_hot" for w in result.warnings)
 
     def test_pla_at_above_max_warns(self) -> None:
-        result = check_ambient_safety(chamber_temp_c=46.0, material="PLA")
+        result = check_ambient_safety(chamber_temp_c=45.0, material="PLA")
         assert any(w.category == "too_hot" for w in result.warnings)
+        assert any("softens above 44C" in w.message for w in result.warnings)
 
 
 class TestABSTooCold:
@@ -78,7 +99,7 @@ class TestABSTooCold:
         assert result.safe is True
 
     def test_abs_at_exact_min_is_safe(self) -> None:
-        result = check_ambient_safety(chamber_temp_c=35.0, material="ABS")
+        result = check_ambient_safety(chamber_temp_c=33.0, material="ABS")
         assert not any(w.category == "too_cold" for w in result.warnings)
 
 
@@ -124,8 +145,8 @@ class TestThermalRunaway:
 
 class TestCooldownAdvisory:
     def test_pla_warm_chamber_cooldown(self) -> None:
-        # Chamber at 40C — above 35C default cooldown threshold but
-        # below PLA max of 45C, so no "too_hot" but should get cooldown
+        # Chamber at 40C — above the 35C default cooldown threshold but
+        # below PLA's made-up max, so no "too_hot" but should get cooldown
         result = check_ambient_safety(chamber_temp_c=40.0, material="PLA")
         assert any(w.category == "cooldown_advisory" for w in result.warnings)
 

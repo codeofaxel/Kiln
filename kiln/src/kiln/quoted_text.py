@@ -91,7 +91,7 @@ PRINTER_FILE_FIELDS = ("**.file_name", "**.filename")
 _PRINTER_FILE_TOOLS = (
     "analyze_print_failure", "annotate_print", "await_print_completion", "cancel_print",
     "cancel_queued_job", "cancel_queued_jobs", "check_print_health", "estimate_print_progress",
-    "fleet_status", "fleet_utilization", "job_status", "monitor_print", "monitor_print_vision",
+    "fleet_analytics", "fleet_status", "fleet_utilization", "job_status", "monitor_print", "monitor_print_vision",
     "plan_multi_copy_split", "preflight_check", "print_history", "print_plate_object",
     "printer_status", "queue_summary", "record_print_outcome", "route_print_job", "smart_reprint",
     "start_print", "validate_print_quality", "watch_print",
@@ -116,12 +116,17 @@ TOOL_FIELDS: dict[str, tuple[str, ...]] = {
         "arrival.name", "arrival.creator", "arrival.license",
     ),
     "list_plate_objects": ("objects[].name",),
+    # One colored model file split by material: the file's own name and the
+    # names its author gave the materials (:mod:`kiln.colored_model`).
+    "compose_multicolor_3mf": ("model_colors.file", "model_colors.materials[].name"),
     "step_file_info": ("products[]", "description", "author", "original_file_name", "originating_system"),
     "extract_file_metadata": ("metadata.*",),
     # The files on the printer: names and paths, and what each file's header
     # says made it.
     "printer_files": ("files[].name", "files[].path", "files[].slicer", "files[].material"),
     "analyze_print_file": ("path", "metadata.*", *PRINTER_FILE_FIELDS),
+    # The print's file name, as the printer and the call name it.
+    "firmware_resume_print": ("file", "stopped_at.file"),
     **{tool: PRINTER_FILE_FIELDS for tool in _PRINTER_FILE_TOOLS},
 }
 

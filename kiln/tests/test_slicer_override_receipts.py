@@ -108,12 +108,14 @@ def _m900(gcode: str) -> list[str]:
     return re.findall(r"^(?:M900 K|SET_PRESSURE_ADVANCE ADVANCE=)([0-9.]+)", Path(gcode).read_text(errors="ignore"), re.M)
 
 
-def _reslice(tmp_path: Path, binary: str, overrides: dict, *, printer_id: str | None = "prusa_mk4", out: str = "out") -> dict:
+def _reslice(
+    tmp_path: Path, binary: str, overrides: dict, *, printer_id: str | None = "prusa_mk4", out: str = "out", material: str = "PLA",
+) -> dict:
     from kiln import server
     from tests import _real_exports as rx
 
     args = {
-        "input_path": _cube(tmp_path / f"{out}_cube.stl"), "material": "PLA",
+        "input_path": _cube(tmp_path / f"{out}_cube.stl"), "material": material,
         "output_dir": str(tmp_path / out), "slicer_path": binary, "overrides": overrides,
     }
     if printer_id:
@@ -580,6 +582,91 @@ def test_a_key_the_file_carries_with_another_value_is_said_so_not_called_missing
     assert overrides_in_file({"hot_plate_temp": "60"}, produced, "orcaslicer") == ({"hot_plate_temp": "60"}, {})
 
 
+def test_a_word_setting_the_file_carries_differently_from_what_the_slicer_was_handed_is_not_applied(tmp_path) -> None:
+    """A word-valued setting (a type, a pattern, a plate) counts as applied
+    only when the produced file carries what Kiln handed the slicer for it:
+    the translated spelling for a key the translator carries, the caller's
+    own value for one it does not.  A slicer default under the same name is
+    never read as the caller's setting."""
+    from kiln.slicer_receipt import overrides_in_file
+
+    produced = _gcode_file(tmp_path, {
+        "ironing_type": "no ironing", "curr_bed_type": "Cool Plate", "sparse_infill_pattern": "zig-zag",
+    })
+    stated = {"ironing_type": "top", "curr_bed_type": "Textured PEI Plate", "fill_pattern": "rectilinear"}
+    reached, missed = overrides_in_file(stated, produced, "orcaslicer")
+    assert reached == {"fill_pattern": "rectilinear"}
+    assert missed["ironing_type"] == "The produced file carries no ironing for ironing_type, not top."
+    assert missed["curr_bed_type"] == "The produced file is for the Cool Plate, not the Textured PEI Plate."
+    # Ironing switched on in PrusaSlicer's spelling is read off Orca's one type.
+    assert overrides_in_file({"ironing": "1"}, produced, "orcaslicer")[0] == {}
+    ironed = _gcode_file(tmp_path, {"ironing_type": "top"})
+    assert overrides_in_file({"ironing": "1", "ironing_type": "top"}, ironed, "bambustudio") == (
+        {"ironing": "1", "ironing_type": "top"}, {},
+    )
+
+
+def test_a_setting_is_judged_by_what_it_names_never_by_its_spelling(tmp_path) -> None:
+    """One pattern or plate under another of its names is the same setting:
+    OrcaSlicer writes ``zig-zag`` back as ``rectilinear``, Bambu Studio the
+    other way round, and a plate goes by Kiln's name, its name and the
+    slicer's.  A setting the translator hands over by its own rules is
+    judged against what it handed.  A setting it never hands is never
+    called applied, even when the slicer's own value matches."""
+    from kiln.slicer_receipt import overrides_in_file
+
+    orca = _gcode_file(tmp_path, {
+        "sparse_infill_pattern": "rectilinear", "curr_bed_type": "Textured PEI Plate", "brim_type": "no_brim",
+        "seam_position": "aligned",
+    })
+    stated = {"fill_pattern": "rectilinear", "curr_bed_type": "textured_plate", "brim_type": "outer_only"}
+    assert overrides_in_file(stated, orca, "orcaslicer") == (stated, {})
+    bambu = _gcode_file(tmp_path, {"sparse_infill_pattern": "zig-zag"})
+    assert overrides_in_file({"sparse_infill_pattern": "rectilinear"}, bambu, "bambustudio")[1] == {}
+    reached, missed = overrides_in_file({"seam_position": "aligned"}, orca, "orcaslicer")
+    assert reached == {} and "was not handed your seam_position" in missed["seam_position"]
+
+
+_IRONING_MOVES = re.compile(r"^;\s*(?:TYPE|FEATURE):\s*Ironing\s*$", re.M | re.I)
+
+
+@pytest.mark.parametrize("binary, slicer", [
+    pytest.param(_ORCASLICER, "orcaslicer", marks=needs_orcaslicer, id="orcaslicer"),
+    pytest.param(_BAMBUSTUDIO, "bambustudio", marks=needs_bambustudio, id="bambustudio"),
+    pytest.param(_prusaslicer() or "", "prusaslicer", marks=needs_prusaslicer, id="prusaslicer"),
+])
+def test_ironing_a_caller_asks_for_is_printed_by_every_slicer(tmp_path, generic_profile, monkeypatch, binary, slicer) -> None:
+    """``ironing_type: top`` in Orca's spelling, as an agent states it, is
+    ironed by every slicer: the file carries the ironing moves over the top
+    surface and the reply says it was applied, never ``applied`` over a file
+    that says ``no ironing``.  The reply also carries Kiln's notes on it."""
+    sent: list[dict] = []
+
+    def served(tool, **kwargs):
+        if tool != "ironing_advice":
+            return None
+        sent.append(kwargs)
+        return {"success": True, "cautions": [], "advice": ["A note on ironing."]}
+
+    monkeypatch.setattr("kiln.server._pro_api_call", served)
+    overrides = {"ironing_type": "top", "ironing_flow": "10%"}
+    reply = _ok(_reslice(tmp_path, binary, overrides))
+    gcode = _gcode_of(reply)
+    # The reply carries Kiln's notes, asked with the file's own ironing passes.
+    assert reply["ironing"] == {"surfaces": "top", "says": ["A note on ironing."]}
+    ((height, seconds, path),) = sent[0]["passes"]
+    assert 19.5 <= height <= 20.5 and seconds > 30 and path > 1000
+    assert _IRONING_MOVES.search(Path(gcode).read_text(errors="ignore")), "no ironing moves in the produced file"
+    if slicer == "prusaslicer":
+        assert _gcode_setting(gcode, "ironing") == "1"
+        assert _gcode_setting(gcode, "ironing_flowrate") == "10%"
+    else:
+        assert _gcode_setting(gcode, "ironing_type") == "top"
+        assert _gcode_setting(gcode, "ironing_flow") == "10%"
+    assert reply["applied_overrides"] == overrides
+    assert "overrides_not_applied" not in reply
+
+
 @needs_orcaslicer
 def test_at_orcaslicer_a_plate_temperature_the_file_carries_differently_is_said_so(tmp_path, generic_profile) -> None:
     reply = _ok(_reslice(tmp_path, _ORCASLICER, {"hot_plate_temp": "130"}, printer_id="bambu_a1"))
@@ -587,6 +674,48 @@ def test_at_orcaslicer_a_plate_temperature_the_file_carries_differently_is_said_
     assert carried is not None and carried != "130"
     assert reply["overrides_not_applied"]["hot_plate_temp"] == f"The produced file carries {carried} for hot_plate_temp, not 130."
     assert "has no" not in reply["overrides_not_applied"]["hot_plate_temp"]
+
+
+@pytest.mark.parametrize("slicer", ["orcaslicer", "bambustudio"])
+def test_a_bed_temperature_is_read_off_the_plate_the_file_is_for(tmp_path, slicer) -> None:
+    """These slicers write a bed temperature for each plate, and the print is
+    made at the one for the plate the file names.  A stated bed temperature
+    is compared with that one: a plate the filament's maker rules out carries
+    0 and says nothing about the print."""
+    from kiln.slicer_receipt import overrides_in_file
+
+    plates = {
+        "cool_plate_temp": "0", "cool_plate_temp_initial_layer": "0",
+        "textured_plate_temp": "95,95", "textured_plate_temp_initial_layer": "100,100",
+    }
+    stated = {"bed_temperature": "95", "first_layer_bed_temperature": "100"}
+    produced = _gcode_file(tmp_path, {**plates, "curr_bed_type": "Textured PEI Plate"})
+    assert overrides_in_file(stated, produced, slicer) == (stated, {})
+    assert overrides_in_file({"bed_temperature": "70"}, produced, slicer) == (
+        {}, {"bed_temperature": "The produced file carries 95 for bed_temperature, not 70."},
+    )
+    for_the_cool = _gcode_file(tmp_path, {**plates, "curr_bed_type": "Cool Plate"})
+    assert overrides_in_file({"bed_temperature": "95"}, for_the_cool, slicer) == (
+        {}, {"bed_temperature": "The produced file carries 0 for bed_temperature, not 95."},
+    )
+    # A plate's own setting is still read under its own name.
+    assert overrides_in_file({"cool_plate_temp": "0"}, produced, slicer) == ({"cool_plate_temp": "0"}, {})
+
+
+@pytest.mark.parametrize("binary", [
+    pytest.param(_ORCASLICER, marks=needs_orcaslicer, id="orcaslicer"),
+    pytest.param(_BAMBUSTUDIO, marks=needs_bambustudio, id="bambustudio"),
+])
+def test_a_stated_bed_temperature_the_print_is_made_at_is_said_applied(tmp_path, generic_profile, binary) -> None:
+    """A filament its maker keeps off one plate, sliced for another at the bed
+    temperature a person states: the print heats to it and the reply says so."""
+    asked = {"temperature": "250", "first_layer_temperature": "250", "bed_temperature": "95", "first_layer_bed_temperature": "95"}
+    reply = _ok(_reslice(tmp_path, binary, asked, printer_id="bambu_p1s", material="ABS"))
+    gcode = _gcode_of(reply)
+    assert _gcode_setting(gcode, "cool_plate_temp") == "0"
+    assert re.search(r"^M1[49]0 S95\b", Path(gcode).read_text(errors="ignore"), re.M)
+    assert "overrides_not_applied" not in reply
+    assert reply["applied_overrides"] == asked
 
 
 # --- judged settings that are not numbers ------------------------------------

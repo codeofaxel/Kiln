@@ -14,17 +14,22 @@ glTF it places each part where the file's scene graph puts it, then stands
 the whole model up with one rigid turn, (x, y, z) -> (x, -z, y): up becomes
 +Z and the front faces -Y, the side Kiln's front view looks at.  A 3MF is
 read by Kiln's own standard-library reader, never trimesh's, which needs
-packages a plain install does not have.  Every other format comes back
-exactly as ``trimesh.load`` returns it.
+packages a plain install does not have.  A PLY keeps its vertex
+colors.  Every other format comes back exactly as ``trimesh.load`` returns
+it.
 """
 
 from __future__ import annotations
 
 import ast
+import contextlib
 import os
 import re
+from collections.abc import Iterator
 from typing import Any
+from urllib.parse import unquote
 
+import numpy as np
 import trimesh
 
 from kiln import plain_words as _plain_words
@@ -43,6 +48,11 @@ GLTF_METERS_TO_MM = 1000.0
 #: rather than making its own.
 GLTF_SCALE_KEY = "kiln_gltf_scale"
 
+#: The color each vertex of a glTF part is SHOWN in, as 0-255 RGBA, kept on
+#: that part (``vertex_attributes[DISPLAY_COLORS]``) by :func:`load_mesh`.
+#: A glTF states its colors in linear light; these are the screen values.
+DISPLAY_COLORS = "kiln_display_rgba"
+
 #: glTF -> Kiln: a +90 degree turn about X.  A rotation, never a mirror,
 #: so a part's handedness and its threads survive the turn.
 GLTF_TO_KILN = (
@@ -55,6 +65,10 @@ GLTF_TO_KILN = (
 #: The most one companion file may be.  A mesh file names its own companion
 #: files, so every read of one is bounded.
 MAX_ASSET_BYTES = 16 * 1024 * 1024
+
+#: The most every companion file of one mesh may add up to, a file named
+#: twice counted twice.
+MAX_ASSET_BYTES_TOTAL = 512 * 1024 * 1024
 
 
 #: Mesh entries -- vertices and triangles together -- one read may hold.
@@ -303,6 +317,40 @@ def _census_3mf(path: str, ceiling: int) -> int | None:
 _STL_FACET_RE = re.compile(rb"facet\s")
 
 
+#: How much of a PLY is read for its header.
+_PLY_HEADER_BYTES = 1 << 16
+
+
+def _ply_header(path: str | os.PathLike[str]) -> list[list[str]]:
+    """A PLY's header, each line as its words, up to the line that ends it
+    (the reader's own reading of it, so what is counted is what it loads)."""
+    with open(path, "rb") as fh:
+        head = fh.read(_PLY_HEADER_BYTES)
+    lines: list[list[str]] = []
+    for raw in head.split(b"\n")[:-1]:
+        words = raw.decode("utf-8", "replace").split()
+        if "end_header" in words:
+            return lines
+        lines.append(words)
+    raise UnreadableMeshError("This PLY file is damaged: its description has no end Kiln can find.")
+
+
+def _census_ply(path: str) -> int:
+    """Vertices, faces and anything else a PLY's header says it holds."""
+    total = 0
+    for words in _ply_header(path):
+        if not words or "element" not in words[0]:
+            continue
+        try:
+            count = int(words[2])
+        except (IndexError, ValueError):
+            count = -1
+        if count < 0:
+            raise UnreadableMeshError("This PLY file is damaged: one of its counts isn't a whole number.")
+        total += count
+    return total
+
+
 def declared_mesh_entries(path: str, file_type: str | None = None) -> int | None:
     """How many vertices and triangles the mesh file at *path* declares, or
     ``None`` when this format has no cheap census.
@@ -313,6 +361,10 @@ def declared_mesh_entries(path: str, file_type: str | None = None) -> int | None
     ``None`` means "not counted", never "none": a format the census cannot
     read cheaply is read as written.  The counts are what the FILE claims,
     read from a header or a byte count rather than the mesh.
+
+    :raises UnreadableMeshError: a glTF or PLY whose own description is
+        damaged, or a glTF that asks a reader for more than it can finish
+        (:mod:`kiln.untrusted_gltf`).
     """
     if file_type is None:
         try:
@@ -338,6 +390,12 @@ def declared_mesh_entries(path: str, file_type: str | None = None) -> int | None
                 return _census_obj(fh, ceiling)
         if kind == "3mf":
             return _census_3mf(path, ceiling)
+        if kind == "ply":
+            return _census_ply(path)
+        if kind in Y_UP_TYPES:
+            from kiln.untrusted_gltf import declared_entries
+
+            return declared_entries(path, ceiling)
     except OSError:
         return None
     return None
@@ -347,6 +405,7 @@ def refuse_an_oversized_mesh(path: Any, file_type: str | None = None) -> None:
     """Refuse *path* when it declares more mesh than one read may hold.
 
     :raises MeshTooLargeError: past :data:`MAX_MESH_ENTRIES`.
+    :raises UnreadableMeshError: a glTF or PLY refused by :func:`declared_mesh_entries`.
     """
     try:
         text = os.fspath(path)
@@ -391,7 +450,16 @@ class BesideTheFileResolver(trimesh.resolvers.FilePathResolver):
     writes the path the file had on its own machine
     (``mtllib C:\\Users\\sam\\part.obj.mtl``) while the file itself arrives
     beside the mesh.
+
+    No name is answered with another model: a mesh's files are its points and
+    its pictures, and a reader that cannot parse a ``.gltf`` asks for a
+    ``model.gltf`` in its place.
     """
+
+    def __init__(self, source: str) -> None:
+        super().__init__(source)
+        #: Bytes handed out so far, shared with every resolver made from this one.
+        self._handed_out = [0]
 
     def _confined(self, candidate: str) -> str | None:
         """*candidate* resolved inside this resolver's folder, or ``None``.
@@ -409,20 +477,26 @@ class BesideTheFileResolver(trimesh.resolvers.FilePathResolver):
         text = str(name).strip()
         if not text:
             return []
-        out = [text, text.lstrip("/\\")]
-        last = text.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-        if last:
-            out.append(last)
+        out: list[str] = []
+        # A glTF writes a name as a web address does ("my%20part.bin").
+        for spelled in dict.fromkeys((text, unquote(text))):
+            out += [spelled, spelled.lstrip("/\\")]
+            last = spelled.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+            if last:
+                out.append(last)
         return out
 
     def get(self, name: str) -> bytes:
         """The bytes of the companion file *name*, read from this folder.
 
         :raises OSError: when *name* names nothing in this folder, lands
-            outside it, is not a regular file, or is larger than
-            :data:`MAX_ASSET_BYTES`.
+            outside it, is not a regular file, is another model, is larger than
+            :data:`MAX_ASSET_BYTES`, or takes the mesh's files past
+            :data:`MAX_ASSET_BYTES_TOTAL`.
         """
         for candidate in self._candidates(name):
+            if os.path.splitext(candidate)[1].lower().lstrip(".") in Y_UP_TYPES:
+                break
             # A candidate that is absolute, or walks up, resolves outside
             # the folder and is simply not a candidate.
             full = self._confined(candidate)
@@ -434,11 +508,18 @@ class BesideTheFileResolver(trimesh.resolvers.FilePathResolver):
                     f"{MAX_ASSET_BYTES // (1024 * 1024)} MB Kiln reads for a "
                     "file a model names"
                 )
+            if self._handed_out[0] + os.path.getsize(full) > MAX_ASSET_BYTES_TOTAL:
+                raise OSError(
+                    f"the files this model names add up to more than the "
+                    f"{MAX_ASSET_BYTES_TOTAL // (1024 * 1024)} MB Kiln reads for one model"
+                )
             with open(full, "rb") as fh:
                 # Bounded even though the size was just checked: the size
                 # and the read are two moments, and this one is the one
                 # that spends the memory.
-                return fh.read(MAX_ASSET_BYTES)
+                data = fh.read(MAX_ASSET_BYTES)
+                self._handed_out[0] += len(data)
+                return data
         raise FileNotFoundError(
             f"the model names {str(name)[:120]!r}, which is not beside it"
         )
@@ -450,8 +531,10 @@ class BesideTheFileResolver(trimesh.resolvers.FilePathResolver):
         if inner is None or not os.path.isdir(inner):
             # Nothing to descend into: a resolver on this folder answers
             # every name the same way, which is the honest fallback.
-            return BesideTheFileResolver(self.parent)
-        return BesideTheFileResolver(inner)
+            inner = self.parent
+        below = BesideTheFileResolver(inner)
+        below._handed_out = self._handed_out
+        return below
 
 
 def _confined_resolver(source: Any) -> BesideTheFileResolver | None:
@@ -674,23 +757,170 @@ def load_mesh(source: Any, **kwargs: Any) -> Any:
     refuse_an_oversized_mesh(source, kwargs.get("file_type"))
     if is_3mf(source, kwargs.get("file_type")):
         return _load_3mf(source, kwargs)
+    if isinstance(source, (str, os.PathLike)):
+        # A file that carries material colors: the reply of whichever door
+        # read it says they were seen (:mod:`kiln.colored_model`).
+        from kiln.colored_model import note_colors
+
+        note_colors(source)
     if "resolver" not in kwargs:
         resolver = _confined_resolver(source)
         if resolver is not None:
             kwargs["resolver"] = resolver
+    if _kind(source, kwargs.get("file_type")) == "ply":
+        return _load_ply(source, kwargs)
     if not is_y_up(source, kwargs.get("file_type")):
         return trimesh.load(source, **kwargs)
     force = kwargs.pop("force", None)
-    scene = _read_gltf_scene(source, kwargs)
+    with _reading("gltf"):
+        scene = _read_gltf_scene(source, kwargs)
+        _refuse_missing_points(scene)
+        _note_display_colors(scene, source)
     scale = _gltf_scale_for(source, scene)
     frame = [[v * (scale if column < 3 else 1.0) for column, v in enumerate(row)] for row in GLTF_TO_KILN]
-    scene.apply_transform(frame)
+    with _reading("gltf"):
+        scene.apply_transform(frame)  # raises for a scene that placed nothing the reader builds
     scene.metadata[GLTF_SCALE_KEY] = scale
     if force != "mesh":
         return scene
     mesh = scene.to_mesh()
     mesh.metadata[GLTF_SCALE_KEY] = scale
     return mesh
+
+
+def linear_to_display(channels: Any) -> Any:
+    """Linear-light color channels (0..1) as the 0..255 values a screen
+    shows (the sRGB transfer function)."""
+    c = np.clip(np.nan_to_num(np.asarray(channels, dtype=np.float64), posinf=1.0, neginf=0.0), 0.0, 1.0)
+    shown = np.where(c <= 0.0031308, 12.92 * c, 1.055 * c ** (1 / 2.4) - 0.055)
+    return np.round(shown * 255).astype(np.uint8)
+
+
+def _shown_rgba(linear: Any) -> Any:
+    """Linear RGB or RGBA colors, one row each, as 0-255 RGBA on a screen
+    (glTF's alpha is not a light value and is only scaled)."""
+    linear = np.atleast_2d(np.asarray(linear, dtype=np.float64))
+    shown = np.full((len(linear), 4), 255, dtype=np.uint8)
+    shown[:, :3] = linear_to_display(linear[:, :3])
+    if linear.shape[1] > 3:
+        shown[:, 3] = np.round(np.clip(np.nan_to_num(linear[:, 3], nan=1.0), 0.0, 1.0) * 255)
+    return shown
+
+
+#: A material written the older way, which trimesh turns into today's.
+_OLDER_SURFACE = "KHR_materials_pbrSpecularGlossiness"
+
+
+def _linear_factor(material: Any, stated: dict[str, Any] | None) -> list[float] | None:
+    """A glTF material's flat color in linear light, or ``None`` when its
+    color comes from an image (a texture is not one color).
+
+    *stated* is the material as the file writes it; its numbers are read
+    unrounded.  Without it, trimesh's copy, rounded to steps of 255, is.  A
+    material that states no color is white (glTF 2.0).
+    """
+    if any(getattr(material, name, None) is not None for name in ("baseColorTexture", "image")):
+        return None
+    if stated is not None and _OLDER_SURFACE not in (stated.get("extensions") or {}):
+        surface = stated.get("pbrMetallicRoughness") or {}
+        if "baseColorTexture" in surface:
+            return None
+        return [float(v) for v in surface.get("baseColorFactor") or (1.0, 1.0, 1.0, 1.0)]
+    rounded = getattr(material, "baseColorFactor", None)
+    return [1.0] * 4 if rounded is None else [float(v) / 255.0 for v in rounded]
+
+
+def _linear_vertex_colors(geometry: Any) -> Any | None:
+    """The colors a glTF part states per vertex, in linear light, or ``None``."""
+    colors = geometry.visual.vertex_colors if geometry.visual.kind == "vertex" else None
+    for held in (getattr(geometry.visual, "vertex_attributes", None), geometry.vertex_attributes):
+        if colors is None and held is not None:
+            colors = held.get("color")
+    if colors is None:
+        return None
+    colors = np.asarray(colors)
+    if colors.ndim != 2 or colors.shape[0] != len(geometry.vertices) or colors.shape[1] not in (3, 4):
+        return None
+    if colors.dtype.kind in "iu":
+        return colors / float(np.iinfo(colors.dtype).max)
+    return colors
+
+
+def _note_display_colors(scene: Any, source: Any = None) -> None:
+    """Keep the color each vertex of a glTF is shown in on its geometry
+    (:data:`DISPLAY_COLORS`): the part's material color, times the colors it
+    states per vertex.  A part colored by an image has none."""
+    from kiln.untrusted_gltf import part_materials, read_document
+
+    stated: list[dict[str, Any] | None] = []
+    if isinstance(source, (str, os.PathLike)):
+        stated = part_materials(read_document(source))
+    parts = list(scene.geometry.values())
+    if len(stated) != len(parts):
+        stated = [None] * len(parts)
+    for part, written in zip(parts, stated, strict=True):
+        if not isinstance(part, trimesh.Trimesh) or not len(part.vertices):
+            continue
+        part.vertex_attributes.pop(DISPLAY_COLORS, None)  # a file may carry one of its own
+        material = getattr(part.visual, "material", None)
+        vertex = _linear_vertex_colors(part)
+        if material is None and written is None and vertex is None:
+            continue
+        factor = _linear_factor(material, written)
+        if factor is None or len(factor) not in (3, 4):
+            continue
+        linear = np.tile(np.asarray(factor + [1.0] * (4 - len(factor))), (len(part.vertices), 1))
+        if vertex is not None:
+            linear[:, : vertex.shape[1]] *= vertex
+        part.vertex_attributes[DISPLAY_COLORS] = _shown_rgba(linear)
+
+
+def _refuse_missing_points(loaded: Any) -> None:
+    """Refuse a mesh whose triangles name points it does not hold."""
+    for part in loaded.geometry.values() if isinstance(loaded, trimesh.Scene) else (loaded,):
+        faces = getattr(part, "faces", None)
+        if faces is not None and len(faces) and int(np.max(faces)) >= len(part.vertices):
+            raise UnreadableMeshError("This file is damaged: its triangles name points it doesn't hold.")
+
+
+#: What reading a file that is not what its name says can raise.
+_READER_ERRORS = (
+    ValueError, TypeError, KeyError, IndexError, AttributeError, AssertionError, OverflowError,
+    RecursionError, NotImplementedError,
+)
+
+
+@contextlib.contextmanager
+def _reading(kind: str) -> Iterator[None]:
+    """One plain refusal for whatever a reader raises on a damaged file."""
+    try:
+        yield
+    except UnreadableMeshError:
+        raise
+    except _READER_ERRORS as exc:
+        if kind == "ply" and "unexpected length" in str(exc):
+            raise UnreadableMeshError(
+                "Kiln can't read this PLY: its faces don't all have the same number of corners, or "
+                "it is cut short. Export it again made of triangles only (in Blender, tick "
+                "Triangulated Mesh), or as GLB or STL."
+            ) from exc
+        raise UnreadableMeshError(
+            f"This {'PLY' if kind == 'ply' else 'glTF'} file is damaged or incomplete, so Kiln can't read it."
+        ) from exc
+
+
+def _load_ply(source: Any, kwargs: dict[str, Any]) -> Any:
+    """A PLY as trimesh reads it, its vertex colors kept when the file also
+    maps a picture it does not name."""
+    with _reading("ply"):
+        mesh = trimesh.load(source, **kwargs)
+        if isinstance(mesh, trimesh.Trimesh):
+            _refuse_missing_points(mesh)
+            colors = mesh.vertex_attributes.get("color")
+            mapped = mesh.visual.kind == "texture" and np.shape(colors)[:1] == (len(mesh.vertices),)
+            if mapped and isinstance(source, (str, os.PathLike)) and not any("texturefile" in word.lower() for line in _ply_header(source) for word in line):
+                mesh.visual = trimesh.visual.ColorVisuals(mesh=mesh, vertex_colors=colors)
+        return mesh
 
 
 def stand_up_gltf_frame_obj(path: str) -> None:

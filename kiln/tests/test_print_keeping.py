@@ -815,8 +815,10 @@ class TestThePlateCamera:
                                       image_b64=base64.b64encode(b"\x89PNG-secret").decode(), media_type="image/png")
         path = plate_state.hand_over_frame(adapter, found)
         assert path and pathlib.Path(path).exists(), "eyes still get the picture while it prints"
-        assert machine_not_in(plate_state._read_store().get("frames"), "machine-1")
-        assert plate_state._keep_judged_frame(adapter) is None
+        # That someone looked, and when, is known; which picture is written nowhere.
+        assert plate_state._read_store()["frames"]["machine-1"]["path"] is None
+        assert path not in plate_state._store_path().read_text()
+        assert plate_state._keep_judged_frame(adapter)["frame"] is None
         assert not (pathlib.Path(plate_state._kiln_dir()) / plate_state._LOOKS_DIR).exists()
         _end(adapter)
         assert not pathlib.Path(path).exists()
@@ -833,10 +835,6 @@ class TestThePlateCamera:
                                       image_b64=base64.b64encode(b"\x89PNG").decode(), media_type="image/png")
         plate_state.hand_over_frame(adapter, found)
         assert plate_state._keep_judged_frame(adapter) is not None
-
-
-def machine_not_in(frames, machine):
-    return not isinstance(frames, dict) or machine not in frames
 
 
 class TestWebhooks:

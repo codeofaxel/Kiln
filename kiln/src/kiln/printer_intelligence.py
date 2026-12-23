@@ -10,7 +10,7 @@ Usage::
     from kiln.printer_intelligence import get_printer_intel, list_intel_profiles
 
     intel = get_printer_intel("ender3")
-    print(intel.materials["PLA"])       # {"hotend": 200, "bed": 60, ...}
+    print(intel.materials["PLA"])       # MaterialProfile(hotend=..., bed=..., fan=...)
     print(intel.quirks)                 # ["PTFE tube degrades above 240C...", ...]
     print(intel.failure_modes[0])       # {"symptom": ..., "cause": ..., "fix": ...}
     print(intel.load_sequence)          # [LoadStep(step=1, zone="feed", ...), ...]
@@ -60,6 +60,13 @@ class MaterialProfile:
     bed: int
     fan: int
     notes: str = ""
+
+
+#: The materials the generic row (``"default"``: a printer Kiln does not
+#: recognize, or whose own record is not in hand) has settings for.  Names
+#: only: the settings are each material's record's
+#: (:func:`kiln._pro_material_properties_bridge.listed_temperatures`).
+GENERIC_ROW_MATERIALS: tuple[str, ...] = ("PLA", "PETG", "TPU")
 
 
 @dataclass(frozen=True)
@@ -704,10 +711,71 @@ def get_material_settings(
 ) -> MaterialProfile | None:
     """Get recommended settings for a material on a specific printer.
 
-    Returns ``None`` if the material isn't in the printer's profile.
+    Returns ``None`` if the material isn't in the printer's profile, or, on
+    the generic row, while its settings are not in hand
+    (:func:`generic_material_settings` says why).
     """
     intel = get_printer_intel(printer_id)
+    if intel.id == "default":
+        return generic_material_settings(material)[0]
     return intel.materials.get(material.upper())
+
+
+def generic_material_settings(material: str) -> tuple[MaterialProfile | None, Any]:
+    """``(settings, temps)`` for *material* on the generic row, asked for
+    that one material.
+
+    *settings* when *material* is one of :data:`GENERIC_ROW_MATERIALS` by
+    name and its record's settings are in hand, else ``None``.  *temps* is
+    the record's answer, whose ``miss`` says why the settings are not in
+    hand; ``None`` for a material the generic row does not list.
+    """
+    name = str(material or "").upper()
+    if name not in GENERIC_ROW_MATERIALS:
+        return None, None
+    from kiln._pro_material_properties_bridge import listed_temperatures
+
+    temps = listed_temperatures(name, "generic_printer_nozzle", "generic_printer_bed", "generic_printer_fan")
+    return (None if temps.missing else _generic_settings(name, temps)), temps
+
+
+def _generic_settings(name: str, temps: Any) -> MaterialProfile:
+    """The generic row's settings for *name* from *temps* (in hand), with
+    the caller's notes for it when the caller has them."""
+    notes = ((((_overlay_for_caller() or {}).get("default") or {}).get("materials") or {}).get(name) or {}).get("notes")
+    return MaterialProfile(
+        hotend=int(temps.generic_printer_nozzle),
+        bed=int(temps.generic_printer_bed),
+        fan=int(temps.generic_printer_fan),
+        notes=str(notes or ""),
+    )
+
+
+def material_settings_listed(intel: PrinterIntel) -> dict[str, MaterialProfile]:
+    """*intel*'s material settings by name: its own, or on the generic row,
+    each of :data:`GENERIC_ROW_MATERIALS` whose settings are already in hand.
+    Asks for no material's record."""
+    if intel.id != "default":
+        return dict(intel.materials)
+    from kiln._pro_material_properties_bridge import kept_temperatures
+
+    needs = ("generic_printer_nozzle", "generic_printer_bed", "generic_printer_fan")
+    found = {name: kept_temperatures(name, *needs) for name in GENERIC_ROW_MATERIALS}
+    return {name: _generic_settings(name, temps) for name, temps in found.items() if temps.in_hand}
+
+
+#: Said beside the generic row's settings when some are not yet in hand.
+GENERIC_SETTINGS_NOTE = (
+    "Kiln gives its settings for a printer it does not know one plastic at a time, so this shows them "
+    "only for plastics it has already looked up. Ask `get_material_recommendation` for the one you print."
+)
+
+
+def generic_settings_note(intel: PrinterIntel | None = None) -> str:
+    """:data:`GENERIC_SETTINGS_NOTE` when settings the generic row lists are
+    not in hand, or ``""`` when every one is.  Asks nothing."""
+    listed = material_settings_listed(intel if intel is not None else get_printer_intel("default"))
+    return "" if set(GENERIC_ROW_MATERIALS) <= set(listed) else GENERIC_SETTINGS_NOTE
 
 
 def diagnose_issue(
@@ -829,7 +897,7 @@ def intel_to_dict(intel: PrinterIntel) -> dict[str, Any]:
         "capabilities": intel.capabilities,
         "materials": {
             name: {"hotend": mp.hotend, "bed": mp.bed, "fan": mp.fan, "notes": mp.notes}
-            for name, mp in intel.materials.items()
+            for name, mp in material_settings_listed(intel).items()
         },
         "quirks": intel.quirks,
         "calibration": intel.calibration,
@@ -838,6 +906,7 @@ def intel_to_dict(intel: PrinterIntel) -> dict[str, Any]:
             {"step": s.step, "name": s.name, "zone": s.zone, "note": s.note}
             for s in intel.load_sequence
         ],
+        **({"materials_note": note} if intel.id == "default" and (note := generic_settings_note(intel)) else {}),
     }
 
 

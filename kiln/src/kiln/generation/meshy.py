@@ -95,9 +95,6 @@ _NOT_THIS_KIND = frozenset({400, 404, 422})
 #: The model formats Kiln takes, best first.
 _FORMAT_PREFERENCE = ("obj", "glb", "stl", "fbx")
 
-#: A signed download link that answers one of these has expired.
-_EXPIRED_LINK = frozenset({403, 404, 410})
-
 _EXPIRED_MESSAGE = (
     "Meshy's download links for this task have expired. "
     "Export it again from Meshy, or make it again."
@@ -191,6 +188,8 @@ class MeshyProvider(GenerationProvider):
         api_key: Meshy API key.  Falls back to ``KILN_MESHY_API_KEY``.
         timeout: HTTP request timeout in seconds.
     """
+
+    expired_link_message = _EXPIRED_MESSAGE
 
     def __init__(
         self,
@@ -595,7 +594,7 @@ class MeshyProvider(GenerationProvider):
         os.makedirs(output_dir, exist_ok=True)
         out_path = os.path.join(output_dir, f"{job_id}.{ext}")
 
-        self._fetch_asset(model_urls[ext], out_path, timeout=120)
+        self._fetch_signed_file(model_urls[ext], out_path, timeout=120)
 
         if ext == "obj":
             # The OBJ is turned to Kiln's Z-up frame here, as it lands;
@@ -614,7 +613,7 @@ class MeshyProvider(GenerationProvider):
             if mtl_url:
                 mtl_path = os.path.join(output_dir, f"{job_id}.mtl")
                 try:
-                    self._fetch_asset(mtl_url, mtl_path, timeout=60)
+                    self._fetch_signed_file(mtl_url, mtl_path, timeout=60)
                     # Rewrite MTL to use local texture filename
                     _rewrite_mtl_texture_paths(mtl_path, output_dir, job_id)
                 except Exception:
@@ -626,7 +625,7 @@ class MeshyProvider(GenerationProvider):
                     tex_name = f"{job_id}_texture_{i}.png"
                     tex_path = os.path.join(output_dir, tex_name)
                     try:
-                        self._fetch_asset(tex_url, tex_path, timeout=120)
+                        self._fetch_signed_file(tex_url, tex_path, timeout=120)
                         logger.info("Downloaded texture: %s (%d bytes)",
                                      tex_name, os.path.getsize(tex_path))
                     except Exception:
@@ -666,26 +665,6 @@ class MeshyProvider(GenerationProvider):
             data = resp.json()
             return (data if isinstance(data, dict) else {}), route
         raise _task_not_found(job_id)
-
-    def _fetch_asset(self, url: str, path: str, *, timeout: int) -> None:
-        """Write the file at Meshy's signed *url* to *path*.  The link
-        carries its own signature, so the API key is not sent with it."""
-        try:
-            resp = requests.get(url, timeout=timeout, stream=True)
-        except requests.ConnectionError:
-            raise GenerationError("Kiln couldn't reach Meshy's download server.", code="CONNECTION_ERROR") from None
-        except requests.Timeout:
-            raise GenerationError("Meshy's file host timed out.", code="TIMEOUT") from None
-        if resp.status_code in _EXPIRED_LINK:
-            raise GenerationError(_EXPIRED_MESSAGE, code="RESULT_EXPIRED")
-        if not resp.ok:
-            raise GenerationError(
-                f"Meshy's file host answered HTTP {resp.status_code}.",
-                code="DOWNLOAD_ERROR",
-            )
-        with open(path, "wb") as fh:
-            for chunk in resp.iter_content(chunk_size=65536):
-                fh.write(chunk)
 
     def _request(
         self,

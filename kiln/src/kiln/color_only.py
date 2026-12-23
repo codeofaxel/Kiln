@@ -9,7 +9,8 @@ so whatever printer it reaches can be checked before it prints:
 * a 3MF carries it as a small file of its own beside its model
   (:data:`MEMBER`);
 * G-code carries it as one line near the top (:data:`LINE_PREFIX`), written
-  when Kiln slices a 3MF that carries it (:func:`carry_into_gcode`);
+  when Kiln slices a 3MF that carries it (:func:`carry_into_gcode`), where
+  every note of Kiln's own stands (:func:`kiln.slicer._write_head_lines`);
 * a sliced 3MF carries the line in its plate G-code.
 
 The note::
@@ -57,10 +58,6 @@ MEMBER = "Metadata/kiln_color_only.json"
 LINE_PREFIX = "; kiln_color_only = "
 VERSION = 1
 
-#: How many lines from the top of a G-code file the note is looked for in:
-#: a file wrapped for a Bambu printer carries its header and start lines
-#: above the note, past six hundred lines.
-_HEAD_LINES = 5000
 #: How much of a sliced 3MF's printed G-code is read for the note.
 _HEAD_BYTES = 1024 * 1024
 #: The most pieces one note names, and the longest name kept.
@@ -123,6 +120,8 @@ def read_note(path: str | None) -> dict[str, Any] | None:
     if not path or not os.path.isfile(path):
         return None
     try:
+        from kiln.slicer import top_lines
+
         if path.lower().endswith(".3mf"):
             from kiln.gcode_metadata import read_member_text, sliced_gcode_member
             from kiln.untrusted_zip import UntrustedZipFile
@@ -137,36 +136,28 @@ def read_note(path: str | None) -> dict[str, Any] | None:
                 # tens of megabytes, and the note sits above its first move.
                 with zf.open(member) as fh:
                     head = fh.read(_HEAD_BYTES).decode("utf-8", errors="replace")
-                return _from_lines(head.splitlines()[:_HEAD_LINES])
+                return _from_lines(top_lines(head.splitlines()))
         with open(path, encoding="utf-8", errors="replace") as fh:
-            head = [next(fh, "") for _ in range(_HEAD_LINES)]
-        return _from_lines(head)
+            return _from_lines(top_lines(fh))
     except Exception:  # noqa: BLE001 -- unreadable is an ordinary print
         logger.debug("color-only note not read from %s", path, exc_info=True)
         return None
 
 
 def carry_into_gcode(model_path: str | None, gcode_path: str | None) -> bool:
-    """Write the note *model_path* carries into the G-code sliced from it,
-    as its first line.  Returns whether the G-code now carries it.  A model
-    without a note, a sliced 3MF, or a G-code already carrying one is left
-    as it is."""
+    """Write the note *model_path* carries into the G-code sliced from it.
+    Returns whether the G-code now carries it.  A model without a note, a
+    sliced 3MF, a binary G-code, or a G-code already carrying one is left as
+    it is."""
     note = read_note(model_path)
     if note is None or not gcode_path or gcode_path.lower().endswith((".3mf", ".stl", ".obj")):
         return False
     try:
-        from kiln.binary_gcode import holds_binary_gcode, is_binary_gcode
+        from kiln.slicer import _write_head_lines
 
-        if is_binary_gcode(gcode_path) or holds_binary_gcode(gcode_path):
-            # Text above a binary file's header would break it.
-            return False
-        if read_note(gcode_path) is not None:
-            return True
-        with open(gcode_path, encoding="utf-8", errors="surrogateescape") as fh:
-            body = fh.read()
-        with open(gcode_path, "w", encoding="utf-8", errors="surrogateescape") as fh:
-            fh.write(gcode_line(note) + "\n" + body)
-        return True
+        if read_note(gcode_path) is None:
+            _write_head_lines(gcode_path, [gcode_line(note)])
+        return read_note(gcode_path) is not None
     except Exception:  # noqa: BLE001 -- the slice stands without the note
         logger.debug("color-only note not carried into %s", gcode_path, exc_info=True)
         return False

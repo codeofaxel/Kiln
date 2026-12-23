@@ -167,7 +167,7 @@ def test_every_shipped_provider_goes_through_the_counted_door():
     # is held to this without anyone remembering to name it here.
     providers = GenerationProvider.__subclasses__()
     shipped = [p for p in providers if p.__module__.startswith("kiln.generation.")]
-    assert len(shipped) >= 5, [p.__name__ for p in shipped]
+    assert len(shipped) >= 3, [p.__name__ for p in shipped]
     for cls in shipped:
         assert getattr(cls.generate, "_kiln_service_counted", False), (
             f"{cls.__name__}.generate reaches its provider without being counted"

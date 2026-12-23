@@ -4,8 +4,8 @@ A bare ``G28`` (or any ``G28`` naming Z) descends the nozzle toward the
 bed at the machine's homing XY.  Mid-print, the bed carries a partial
 print — the descent is a collision whenever the homing point coincides
 with the part.  The gate queries the LIVE printer state and blocks Z
-homing only in ``printing``/``paused``; idle machines, unreachable
-machines (fail open), and the explicit env bypass all pass through.
+homing in ``printing``/``paused`` and on a machine it cannot read; idle
+machines and the explicit env bypass pass through.
 """
 
 from __future__ import annotations
@@ -72,11 +72,14 @@ class TestMidPrintZHomingGate:
         assert result["success"] is True, result
         adapter.send_gcode.assert_called_once()
 
-    def test_unreachable_state_fails_open(self, monkeypatch):
+    def test_a_printer_that_cannot_be_read_is_not_homed(self, monkeypatch):
+        """A print may be on it: homing Z would bring the nozzle down onto it."""
         adapter = _adapter(RuntimeError("printer cannot be asked"))
         monkeypatch.setattr(server, "_get_adapter", lambda: adapter)
         result = _tool()("G28")
-        assert result["success"] is True, result
+        assert result["success"] is False, result
+        assert "could not read whether a print is on the printer" in result["error"]["message"]
+        adapter.send_gcode.assert_not_called()
 
     def test_env_bypass(self, monkeypatch):
         monkeypatch.setenv("KILN_SKIP_MIDPRINT_HOMING_CHECK", "1")

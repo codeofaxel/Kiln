@@ -51,8 +51,8 @@ class _GenerationToolsPlugin:
     def description(self) -> str:
         return (
             "Text-to-3D and image-to-3D model generation tools "
-            "(Meshy, Gemini, OpenSCAD, Tripo3D, Stability), including "
-            "image-to-3D via Gemini and closed-loop original design generation"
+            "(Meshy, OpenSCAD, Tripo3D), including "
+            "closed-loop original design generation"
         )
 
     def register(self, mcp: Any) -> None:  # noqa: PLR0915
@@ -99,7 +99,8 @@ class _GenerationToolsPlugin:
             calling ``generate_model_with_provider`` directly.
 
             Provider notes:
-            - ``auto`` prefers Gemini for idea-to-CAD when available.
+            - ``auto`` picks the first cloud provider with a key set on this
+              computer: Meshy, then Tripo3D.
             - ``openscad`` is intentionally rejected here because it compiles
               code; it does not turn a natural-language idea into geometry.
 
@@ -117,7 +118,7 @@ class _GenerationToolsPlugin:
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
                 requirements: Natural-language description of the part to create.
-                provider: ``auto``, ``gemini``, ``meshy``, ``tripo3d``, or ``stability``.
+                provider: ``auto``, ``meshy`` or ``tripo3d``.
                 material: Optional material target (e.g. ``"petg"``).
                 printer_model: Optional printer model ID (e.g. ``"bambu_a1"``).
                 style: Optional style hint for providers that support it.
@@ -148,10 +149,15 @@ class _GenerationToolsPlugin:
                 bed = _door_bed(printer_model, build_volume_x, build_volume_y, build_volume_z)
                 build_volume = volume3(bed)
 
+                # Which filament the design is made for: the one named, else
+                # what the goal's part was last saved as.
+                from kiln import recorded_version as _recorded
+
+                made_of = _recorded.settle_material(material, _recorded.of_goal(goal_id))
                 session = _generate_original(
                     requirements,
                     provider=provider,
-                    material=material,
+                    material=made_of.material,
                     printer_model=printer_model,
                     style=style,
                     output_dir=output_dir,
@@ -165,6 +171,7 @@ class _GenerationToolsPlugin:
                 result = session.to_dict()
                 result["status"] = "success"
                 result["message"] = session.summary
+                _recorded.say(result, made_of)
                 best_path = result.get("best_result_path")
                 if best_path:
                     # Which way up it arrived, stood on its base when Kiln is
@@ -253,86 +260,53 @@ class _GenerationToolsPlugin:
                     code="FILE_NOT_FOUND",
                 )
 
-            ext = os.path.splitext(file_path)[1].lower()
-
-            # ---- Colored 3MF fast path ----
-            if ext == ".3mf":
-                try:
-                    from kiln.colored_renderer import render_colored_mesh_multi_angle
-                    from kiln.threemf_parser import parse_colored_3mf
-
-                    mesh = parse_colored_3mf(file_path)
-                    if mesh.colors_found:
-                        _logger.debug(
-                            "3MF has per-face colors (%d unique) — using colored renderer",
-                            mesh.color_count,
-                        )
-                        views = render_colored_mesh_multi_angle(
-                            mesh.triangles,
-                            angles=["isometric", "front", "right", "top", "bottom"],
-                        )
-                        return {
-                            "success": True,
-                            "previews": [
-                                {"angle": v["angle"], "path": v["path"]}
-                                for v in views if v.get("path")
-                            ],
-                            "message": (
-                                f"Rendered {len([v for v in views if v.get('path')])} "
-                                "colored preview angles (iso, front, side, top, bottom). "
-                                "View ALL angles to evaluate the model before printing. "
-                                "Check the BOTTOM view to verify flat bed adhesion surface. "
-                                "Check for: thin walls, floating geometry, missing features, "
-                                "incorrect proportions, and overhangs needing supports. "
-                                "Use `recommend_material` for material guidance and "
-                                "`analyze_printability` for printability."
-                            ),
-                        }
-                    # No per-face colors — fall through to VisualVerifier's
-                    # uniform-color render path
-                    _logger.debug("3MF has no per-face colors — using uniform-color render path")
-                except ImportError:
-                    _logger.debug("Colored renderer not available — using uniform-color render path")
-                except Exception:  # noqa: BLE001
-                    _logger.debug(
-                        "Colored 3MF parse/render failed — using uniform-color render path",
-                        exc_info=True,
-                    )
-
+            # The main preview path: the stage first, then its own fallbacks,
+            # every call in a folder of its own.  The reply keeps its shape
+            # and its angle names (a colored 3MF has always said "right").
+            right = "right" if os.path.splitext(file_path)[1].lower() == ".3mf" else "right_side"
             try:
-                from kiln.generation.visual_verify import VisualVerifier
+                from kiln.model_visualizer import host_window_deadline, visualize_model
 
-                verifier = VisualVerifier(
-                    api_key="unused",  # Not needed for rendering
-                    model="unused",
+                result = visualize_model(
+                    file_path,
+                    angles=["isometric", "front", "right", "top", "bottom"],
+                    share_link=False,
+                    deadline=host_window_deadline(),
                 )
-                paths = verifier.render_multi_angle(file_path)
-
-                return {
-                    "success": True,
-                    "previews": [
-                        {"angle": "isometric", "path": paths[0]},
-                        {"angle": "front", "path": paths[1]},
-                        {"angle": "right_side", "path": paths[2]},
-                        {"angle": "top", "path": paths[3]},
-                        {"angle": "bottom", "path": paths[4]},
-                    ],
-                    "message": (
-                        "Rendered 5 preview angles (iso, front, side, top, bottom). "
-                        "View ALL angles to evaluate the model before printing. "
-                        "Check the BOTTOM view to verify flat bed adhesion surface. "
-                        "Check for: thin walls, floating geometry, missing features, "
-                        "incorrect proportions, and overhangs needing supports. "
-                        "Use `recommend_material` for material guidance and "
-                        "`analyze_printability` for printability."
-                    ),
-                }
             except Exception as exc:
                 _logger.exception("Failed to render preview")
                 return _srv._error_dict(
                     f"Kiln couldn't render the preview: {_plain_words.said(exc)}.",
                     code="RENDER_ERROR",
                 )
+            if not result.get("success"):
+                return result
+            views = result.get("views") or []
+            drawn = [view for view in views if view.get("path")]
+            missing = [view["angle"] for view in views if not view.get("path")]
+            message = (
+                f"Rendered {len(drawn)} preview angles (iso, front, side, top, bottom). "
+                "View ALL angles to evaluate the model before printing. "
+                "Check the BOTTOM view to verify flat bed adhesion surface. "
+                "Check for: thin walls, floating geometry, missing features, "
+                "incorrect proportions, and overhangs needing supports. "
+                "Use `recommend_material` for material guidance and "
+                "`analyze_printability` for printability."
+            )
+            if missing:
+                message += f" Not drawn: {', '.join(missing)}."
+            reply: dict[str, Any] = {
+                "success": True,
+                "previews": [
+                    {"angle": right if view["angle"] == "right" else view["angle"], "path": view["path"]}
+                    for view in drawn
+                ],
+                "message": message,
+            }
+            for note in ("openscad_set_up", "mark_highlight"):
+                if result.get(note):
+                    reply[note] = result[note]
+            return reply
 
         @mcp.tool(annotations=creates("Validate and prepare a mesh"))
         def validate_and_prepare_mesh(

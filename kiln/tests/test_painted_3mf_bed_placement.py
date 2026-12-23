@@ -119,13 +119,14 @@ class TestPaintedBedPlacement:
             pytest.approx(153.0), pytest.approx(154.0), 0.0,
         ]
 
-    def test_on_bed_mesh_keeps_identity_transform(self, tmp_path):
+    def test_on_bed_mesh_is_moved_to_the_middle(self, tmp_path):
         result = compose_painted_3mf(
             _POS_TETRA, _COLORS, output_path=str(tmp_path / "p.3mf")
         )
         assert result["success"], result
-        assert _item_translation(result["output_path"]) == (0.0, 0.0, 0.0)
-        assert "bed_translation" not in result
+        # bbox x 70..80, y 69..79
+        assert _item_translation(result["output_path"]) == pytest.approx((53.0, 54.0, 0.0))
+        assert result["bed_translation"] == [pytest.approx(53.0), pytest.approx(54.0), 0.0]
 
     def test_below_plate_mesh_is_lifted(self, tmp_path):
         sunk = [

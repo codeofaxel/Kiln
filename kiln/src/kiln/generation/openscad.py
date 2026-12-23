@@ -33,7 +33,6 @@ from kiln.generation.base import (
 )
 from kiln.generation.job_records import JobRecord, MemoryJobRecords
 from kiln.openscad_runner import bundled_library_path, run_openscad
-from kiln.preview_render import downscale_png, effective_supersample
 from kiln.scad_reads import LIBRARIES, file_reads, is_bundled_library
 
 logger = logging.getLogger(__name__)
@@ -502,72 +501,6 @@ class OpenSCADProvider(GenerationProvider):
             prompt=prompt,
         )
 
-    def render_preview(
-        self,
-        file_path: str,
-        *,
-        output_path: str | None = None,
-        width: int = 800,
-        height: int = 600,
-        camera: str | None = None,
-    ) -> str:
-        """Render a PNG preview of an STL or OpenSCAD file.
-
-        Uses OpenSCAD's rendering pipeline to produce a visual preview
-        image.  Agents can use this to visually inspect generated geometry
-        before sending it to the printer.
-
-        Args:
-            file_path: Path to ``.stl`` or ``.scad`` file to render.
-            output_path: Path for the output PNG.  Defaults to a temp file.
-            width: Image width in pixels.
-            height: Image height in pixels.
-            camera: OpenSCAD camera spec.  Defaults to auto-centering.
-
-        Returns:
-            Path to the rendered PNG file.
-
-        Raises:
-            GenerationError: If rendering fails.
-        """
-        src = Path(file_path).resolve()
-        ext = src.suffix.lower()
-
-        # Security: only allow 3D model files for preview rendering.
-        if ext not in (".stl", ".scad", ".3mf", ".obj", ".amf"):
-            raise ValueError(
-                f"render_preview only accepts 3D model files, got {ext!r}"
-            )
-
-        if ext == ".stl":
-            # Wrap the STL in an OpenSCAD import statement.
-            # Path is validated above — only model file extensions allowed.
-            # Escape backslashes so a Windows path inside the OpenSCAD
-            # string literal is not mangled as escape sequences.
-            _escaped_src = str(src).replace("\\", "\\\\").replace('"', '\\"')
-            scad_code = f'import("{_escaped_src}");'
-            scad_fd, scad_path = tempfile.mkstemp(suffix=".scad", prefix="kiln_preview_")
-            try:
-                with os.fdopen(scad_fd, "w", encoding="utf-8") as fh:
-                    fh.write(scad_code)
-                return self._render_scad_to_png(
-                    scad_path, output_path=output_path,
-                    width=width, height=height, camera=camera,
-                )
-            finally:
-                with contextlib.suppress(OSError):
-                    os.unlink(scad_path)
-        elif ext == ".scad":
-            return self._render_scad_to_png(
-                file_path, output_path=output_path,
-                width=width, height=height, camera=camera,
-            )
-        else:
-            raise GenerationError(
-                f"Kiln can't draw a preview of {ext!r} files; it draws .stl and .scad files.",
-                code="UNSUPPORTED_FORMAT",
-            )
-
     def _require_binary(self) -> str:
         """Return the OpenSCAD binary path or raise if unavailable."""
         if not self._binary:
@@ -578,80 +511,6 @@ class OpenSCADProvider(GenerationProvider):
                 code="OPENSCAD_NOT_FOUND",
             )
         return self._binary
-
-    def _render_scad_to_png(
-        self,
-        scad_path: str,
-        *,
-        output_path: str | None = None,
-        width: int = 800,
-        height: int = 600,
-        camera: str | None = None,
-    ) -> str:
-        """Render a .scad file to PNG using the OpenSCAD CLI."""
-        if output_path is None:
-            out_fd, output_path = tempfile.mkstemp(suffix=".png", prefix="kiln_preview_")
-            os.close(out_fd)
-        # Absolute: OpenSCAD runs in a scratch folder (below).
-        scad_path = os.path.abspath(scad_path)
-        output_path = os.path.abspath(output_path)
-
-        binary = self._require_binary()
-        # Supersample: render oversized then Lanczos-downscale for crisp
-        # edges — one shared knob governs every OpenSCAD preview surface.
-        ss = effective_supersample()
-        cmd = [
-            binary,
-            "-o", output_path,
-            f"--imgsize={width * ss},{height * ss}",
-            "--preview",
-            "--colorscheme=DeepOcean",
-        ]
-        if camera:
-            cmd.extend(["--camera", camera])
-        else:
-            cmd.append("--autocenter")
-            cmd.append("--viewall")
-        cmd.append(scad_path)
-
-        work_dir = tempfile.mkdtemp(prefix="kiln_preview_")
-        try:
-            result = run_openscad(
-                cmd,
-                timeout=60,
-                cwd=work_dir,
-                output_path=output_path,
-            )
-        except subprocess.TimeoutExpired:
-            raise GenerationError(
-                "OpenSCAD preview render timed out after 60s.",
-                code="RENDER_TIMEOUT",
-            ) from None
-        except OSError as exc:
-            raise GenerationError(
-                f"Kiln couldn't run OpenSCAD to draw the preview: {_plain_words.said(exc)}.",
-                code="OPENSCAD_EXEC_ERROR",
-            ) from exc
-        finally:
-            shutil.rmtree(work_dir, ignore_errors=True)
-
-        if result.returncode != 0:
-            stderr = (result.stderr or "").strip()[:500]
-            raise GenerationError(
-                f"OpenSCAD preview failed (exit {result.returncode}): {stderr}",
-                code="RENDER_FAILED",
-            )
-
-        if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
-            raise GenerationError(
-                "OpenSCAD preview produced no output image.",
-                code="RENDER_EMPTY",
-            )
-
-        if ss > 1:
-            downscale_png(output_path, width, height)
-
-        return output_path
 
     def validate_scad(self, code: str) -> dict[str, Any]:
         """Validate OpenSCAD code without generating output.

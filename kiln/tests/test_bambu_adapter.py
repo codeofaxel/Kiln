@@ -35,6 +35,7 @@ from kiln.printers.base import (
     PrinterStatus,
     PrintResult,
     UploadResult,
+    silence_in_words,
 )
 
 # ---------------------------------------------------------------------------
@@ -336,6 +337,30 @@ class TestStateMap:
 class TestBambuAdapterGetState:
     """Tests for the get_state method."""
 
+    @pytest.mark.parametrize(
+        ("extruder", "tool"),
+        [
+            pytest.param({"state": 0x02, "info": [{"id": 0}, {"id": 1}]}, 0, id="two nozzles, the first active"),
+            pytest.param({"state": 0x12, "info": [{"id": 0}, {"id": 1}]}, 1, id="two nozzles, the second active"),
+            pytest.param({"state": 0x01, "info": [{"id": 0}]}, None, id="one nozzle"),
+            pytest.param({"info": [{"id": 0}, {"id": 1}]}, None, id="no state word"),
+            pytest.param({"state": 0x32, "info": [{"id": 0}, {"id": 1}]}, None, id="an active nozzle it does not have"),
+            pytest.param(None, None, id="no extruder block"),
+        ],
+    )
+    def test_the_reading_says_which_nozzle_is_active(
+        self, adapter_with_mqtt: BambuAdapter, extruder: dict[str, Any] | None, tool: int | None
+    ) -> None:
+        status: dict[str, Any] = {"gcode_state": "running", "nozzle_temper": 219.5, "nozzle_target_temper": 220.0}
+        if extruder is not None:
+            status["device"] = {"extruder": extruder}
+        adapter_with_mqtt._last_status = status
+
+        state = adapter_with_mqtt.get_state()
+
+        assert state.active_tool == tool
+        assert (state.tool_temp_actual, state.tool_temp_target) == (219.5, 220.0)
+
     def test_idle_state(self, adapter_with_mqtt: BambuAdapter) -> None:
         adapter_with_mqtt._last_status = {
             "gcode_state": "idle",
@@ -527,6 +552,19 @@ class TestBambuAdapterGetJob:
         job = adapter_with_mqtt.get_job()
 
         assert job.file_name == "test_print.3mf"
+
+    @pytest.mark.parametrize(("report", "named"), [
+        # A file field that holds only a plate path gives way to the job's name.
+        ({"gcode_file": "/data/Metadata/plate_1.gcode", "subtask_name": "test2.gcode"}, "test2.gcode"),
+        ({"gcode_file": "/data/Metadata/plate_12.gcode", "subtask_name": "Scraper Grip"}, "Scraper Grip"),
+        ({"gcode_file": "/data/Metadata/plate_1.gcode", "subtask_name": ""}, "/data/Metadata/plate_1.gcode"),
+        ({"gcode_file": "my_plate_1.gcode", "subtask_name": "other"}, "my_plate_1.gcode"),
+        ({"gcode_file": "", "subtask_name": "bench.gcode"}, "bench.gcode"),
+        ({"gcode_file": "", "subtask_name": ""}, None),
+    ])
+    def test_a_job_is_named_as_the_person_knows_it(self, adapter_with_mqtt: BambuAdapter, report, named) -> None:
+        adapter_with_mqtt._last_status = {**report, "gcode_state": "RUNNING", "mc_percent": 5}
+        assert adapter_with_mqtt.get_job().file_name == named
 
     def test_gcode_file_takes_precedence(self, adapter_with_mqtt: BambuAdapter) -> None:
         adapter_with_mqtt._last_status = {
@@ -1743,7 +1781,9 @@ class TestBambuAdapterSnapshot:
         mock_run.side_effect = subprocess.TimeoutExpired(cmd="ffmpeg", timeout=10)
         with pytest.raises(PrinterError, match="didn't send a picture in time") as caught:
             adapter.get_snapshot()
-        assert "timed out after 5s" in caught.value.detail
+        from kiln.printers.base import STREAM_FIRST_FRAME_WAIT
+
+        assert f"timed out after {STREAM_FIRST_FRAME_WAIT:g}s" in caught.value.detail
 
     @mock.patch("kiln.printers.bambu._find_ffmpeg", return_value="/usr/bin/ffmpeg")
     def test_capabilities_with_ffmpeg(self, mock_ffmpeg) -> None:
@@ -2048,6 +2088,27 @@ class TestBambuAdapterRichMonitoring:
         assert state.aux_fan_speed == 128
         assert state.chamber_fan_speed == 0
         assert state.heatbreak_fan_speed == 200
+
+    @pytest.mark.parametrize("model", ["bambu_a1", "bambu_a1_mini", "bambu_p1p"])
+    def test_a_printer_with_no_chamber_fan_reports_none_and_is_never_flagged_for_one(
+        self, adapter_with_mqtt: BambuAdapter, model: str,
+    ) -> None:
+        """A printer model with no chamber fan has no chamber fan reading in
+        its state, and the print watchdog raises no flag about one."""
+        from kiln.print_watchdog import PrintWatchdog
+
+        adapter_with_mqtt._printer_model = model
+        adapter_with_mqtt._last_status = {"gcode_state": "RUNNING", "big_fan1_speed": 128, "big_fan2_speed": "0"}
+        state = adapter_with_mqtt.get_state()
+        assert state.aux_fan_speed == 128
+        assert state.chamber_fan_speed is None
+        flags = PrintWatchdog(adapter=adapter_with_mqtt)._evaluate_yellow_flags(state, None)
+        assert "chamber_fan_stalled" not in [f.rule for f in flags]
+
+    def test_a_printer_with_a_chamber_fan_keeps_its_reading(self, adapter_with_mqtt: BambuAdapter) -> None:
+        adapter_with_mqtt._printer_model = "bambu_p1s"
+        adapter_with_mqtt._last_status = {"gcode_state": "RUNNING", "big_fan2_speed": "0"}
+        assert adapter_with_mqtt.get_state().chamber_fan_speed is not None
 
     def test_state_includes_speed_profile(self, adapter_with_mqtt: BambuAdapter) -> None:
         adapter_with_mqtt._last_status = {
@@ -3276,21 +3337,19 @@ class TestStartPrintErrorMessages:
         assert "nozzle_clog_detect=False" in result.message
         assert "--no-nozzle-check" in result.message
 
-    def test_nozzle_clump_0300_1a00_detected(self, adapter_with_mqtt: BambuAdapter) -> None:
-        # 0x03001A00 prefix — nozzle wrapped in filament.
-        adapter_with_mqtt._last_status = {"gcode_state": "idle", "print_error": 0x03001A00}
-        with mock.patch("kiln.printers.bambu.time.sleep"):
-            result = adapter_with_mqtt.start_print("test.3mf")
-        assert result.success is False
-        assert "nozzle_clog_detect=False" in result.message
+    def test_unknown_error_is_said_as_the_printer_screen_shows_it(self, adapter_with_mqtt: BambuAdapter) -> None:
+        from kiln.plain_words import technical_words
 
-    def test_unknown_error_includes_hex_code(self, adapter_with_mqtt: BambuAdapter) -> None:
         adapter_with_mqtt._last_status = {"gcode_state": "idle", "print_error": 12345678}
         with mock.patch("kiln.printers.bambu.time.sleep"):
             result = adapter_with_mqtt.start_print("test.3mf")
         assert result.success is False
-        assert "12345678" in result.message
-        assert "hex" in result.message.lower()
+        # 12345678 is 0x00BC614E: the screen's two groups of four.
+        assert "00BC-614E" in result.message
+        assert "printer's screen" in result.message
+        for raw in ("12345678", "hex", "Wiki", "LCD", "test.3mf"):
+            assert raw not in result.message, raw
+        assert technical_words(result.message) == [], result.message
 
     def test_no_error_code_returns_preparing_success(self, adapter_with_mqtt: BambuAdapter) -> None:
         """No error code + ack timeout = printer is simply still preparing.
@@ -4272,8 +4331,8 @@ class TestTelemetryVintage:
         # Tied to the age actually reported, not to a literal: the read
         # itself takes measurable time now that an expired cache is
         # re-asked before being called stale.
-        assert f"{state.state_age_seconds:.0f}s old" in note
-        assert "PRINTING" in note
+        assert f"{silence_in_words(state.state_age_seconds)} old" in note
+        assert "printing" in note
         # And it rides the serialized form every reporting surface reads.
         assert state.to_dict()["state_age_seconds"] == state.state_age_seconds
 

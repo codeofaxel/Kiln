@@ -1257,7 +1257,7 @@ class TestAutoOutcomeRecording:
 
         # Printer returns to idle — job is done
         adapter.get_state.return_value = PrinterState(
-            connected=True, state=PrinterStatus.IDLE,
+            connected=True, state=PrinterStatus.IDLE, last_job_result=JobResult.COMPLETED,
         )
         scheduler.tick()
 
@@ -1277,7 +1277,7 @@ class TestAutoOutcomeRecording:
         [
             (JobResult.CANCELLED, "cancelled", False),
             (JobResult.COMPLETED, "success", True),
-            (None, "success", False),
+            (None, "unknown", False),
         ],
     )
     def test_only_the_machines_own_verdict_federates(
@@ -1286,9 +1286,8 @@ class TestAutoOutcomeRecording:
         """A cancel at the printer's touchscreen must not publish as success.
 
         ``last_job_result`` names how the print ended: a named ending is
-        recorded as given; with no ending named, the outcome is recorded as
-        success for the user's own history but is not shared with the
-        community pool.
+        recorded as given; with no ending named, the outcome is unknown,
+        never a success.
         """
         mock_persistence = MagicMock()
         mock_persistence.get_print_outcome.return_value = None
@@ -1492,7 +1491,7 @@ class TestOutcomeHonesty:
         seeds the row a real start_print would have opened."""
         db.open_pending_outcome("start:printer-1:1", "printer-1", file_name)
 
-    def test_watched_job_going_idle_is_observed_success(
+    def test_watched_job_going_idle_with_no_named_ending_is_unknown(
         self, queue, registry, event_bus, tmp_path,
     ):
         scheduler, db = self._scheduler_with_db(queue, registry, event_bus, tmp_path)
@@ -1514,8 +1513,9 @@ class TestOutcomeHonesty:
 
         row = db.get_print_outcome(job_id)
         assert row is not None
-        assert row["outcome"] == "success"
-        assert row["determined_by"] == "observed"
+        # Idle with no ending named is not a finished print.
+        assert row["outcome"] == "unknown"
+        assert row["determined_by"] == "inferred"
 
     def test_never_seen_printing_records_unknown_not_success(
         self, queue, registry, event_bus, tmp_path,
@@ -1851,7 +1851,7 @@ class TestSchedulerFederation:
         )
         scheduler.tick()
         adapter.get_state.return_value = PrinterState(
-            connected=True, state=PrinterStatus.IDLE
+            connected=True, state=PrinterStatus.IDLE, last_job_result=JobResult.COMPLETED,
         )
         result = scheduler.tick()  # must not raise
 

@@ -70,44 +70,12 @@ def test_skin_contact_always_answers(material: str):
     assert floor.refer_to_medical, f"{material}: skin floor lost its medical boundary"
 
 
-@pytest.mark.parametrize("material", MATERIALS)
-def test_load_question_always_names_its_limit(material: str):
-    """Strength OR deflection — every material is governed by one of the two.
-
-    An elastomer is not 'unknown': it is governed by deflection rather than
-    rupture. Returning nothing for it told users the material was unsupported
-    when the honest answer was that they were asking the wrong question.  The
-    figure itself is kiln-pro's, one part at a time (kiln._pro_load_bridge),
-    and kiln-pro's tests ask it for every material on this roster; what this
-    repo holds is the roster, so every material must name its limit here.
-    """
-    roster = json.loads((DATA / "load_tables.json").read_text(encoding="utf-8"))
-    assert roster.get(material, {}).get("limit_mode") in ("strength", "deflection"), (
-        f"{material}: the load roster names no limit for it, so the load "
-        "door cannot say which question it is answering"
-    )
-
-
 def test_load_tool_never_advertises_a_stale_material_list():
-    """The available-materials list is derived, never hardcoded.
-
-    A hardcoded list told users only five materials were supported long after
-    the table carried thirty-five — the feature looked a seventh of its real
-    size, and nothing failed.
-    """
-    advertised = set(di.load_table_materials())
-    actual = {
-        k for k in json.loads((DATA / "load_tables.json").read_text(encoding="utf-8"))
-        if not k.startswith("_")
-    }
-    assert advertised == actual, (
-        "the advertised load-table materials have drifted from the table "
-        f"itself: only-advertised={sorted(advertised - actual)}, "
-        f"only-in-table={sorted(actual - advertised)}"
-    )
-    assert advertised >= set(MATERIALS), (
-        "every catalog material must be answerable by the load lookup: "
-        f"missing {sorted(set(MATERIALS) - advertised)}"
+    """The available-materials list is derived from the catalog, never
+    hardcoded, and names every catalog material; which limit governs a
+    material is said by the served load answer itself."""
+    assert di.load_table_materials() == sorted(MATERIALS), (
+        "the advertised load materials have drifted from the material catalog"
     )
 
 

@@ -1369,8 +1369,9 @@ def _fill_slice_info_usage(slice_info: str, usage: FilamentUsage) -> str:
 def _declared_filaments_in_gcode(
     gcode_body: str,
 ) -> tuple[int, list[str], list[str]] | None:
-    """What the gcode itself says about its filaments, or ``None``."""
-    tools = {int(t) for t in _GCODE_TOOL_SELECT_RE.findall(gcode_body)}
+    """What the gcode itself says about its filaments, or ``None``.  A
+    pseudo-tool (``T255``, ``T1000``) is not a tray and counts for nothing."""
+    tools = {int(t) for t in _GCODE_TOOL_SELECT_RE.findall(gcode_body) if int(t) < FIRST_PSEUDO_TOOL}
     if not tools:
         return None
     count = max(tools) + 1  # tools are 0-based
@@ -1847,6 +1848,84 @@ def carries_placeholder_model(path: str | os.PathLike[str]) -> bool:
     return max(h - lo for h, lo in zip(highs, lows, strict=True)) <= _PLACEHOLDER_EXTENT_MM + 1e-6
 
 
+#: How far an archive's model may differ in height from what its plate prints
+#: and still be a picture of the print: the larger of these millimeters and
+#: this share of the model's height.
+_MODEL_HEIGHT_SLACK_MM = 1.0
+_MODEL_HEIGHT_SLACK_SHARE = 0.10
+
+_Z_WORD = re.compile(r"\bZ(-?\d*\.?\d+)", re.IGNORECASE)
+_LAYS_PLASTIC = re.compile(
+    r"^\s*G0*[123]\b(?=[^;]*\b[XY]-?[\d.])[^;]*\bE(?!-)(?!0*\.?0*(?:\s|;|$))[\d.]", re.IGNORECASE,
+)
+_MOVE = re.compile(r"^\s*G0*[0123]\b", re.IGNORECASE)
+
+_agreement: dict[tuple[str, int, int], bool] = {}
+
+
+#: Layers a plate's G-code lays before its height is compared with a model's.
+_LAYERS_TO_COMPARE = 3
+
+
+def _printed_top(path: str) -> float | None:
+    """The highest height the plate's G-code lays plastic at, or ``None``
+    when the G-code cannot be read in full or lays fewer than
+    :data:`_LAYERS_TO_COMPARE` layers."""
+    from kiln import binary_gcode
+
+    with binary_gcode.text_file(path) as text_path:
+        if not text_path:
+            return None
+        z = 0.0
+        heights: set[float] = set()
+        with open(text_path, encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if not _MOVE.match(line):
+                    continue
+                code = line.split(";", 1)[0]
+                found = _Z_WORD.search(code)
+                if found:
+                    with contextlib.suppress(ValueError):
+                        z = float(found.group(1))
+                if _LAYS_PLASTIC.match(line):
+                    heights.add(round(z, 3))
+        return max(heights) if len(heights) >= _LAYERS_TO_COMPARE else None
+
+
+def model_is_not_the_print(path: str | os.PathLike[str]) -> bool:
+    """Whether the model a sliced print archive carries is not what its plate
+    prints: its height is not the height the plate's G-code lays plastic to.
+
+    ``False`` for a file that is not a sliced archive, and whenever either
+    height cannot be read (several plates, a damaged archive): the model is
+    then shown as it is.  Never raises."""
+    try:
+        name = os.fspath(path)
+        stat = os.stat(name)
+        key = (os.path.realpath(name), stat.st_size, stat.st_mtime_ns)
+        if key in _agreement:
+            return _agreement[key]
+        answer = False
+        with UntrustedZipFile(name) as zf:
+            sliced = any(n.startswith("Metadata/plate_") and n.endswith(".gcode") for n in zf.namelist())
+        if sliced:
+            from kiln.printers.bed_fit import compute_3mf_geometry_bbox
+
+            box = compute_3mf_geometry_bbox(name)
+            top = _printed_top(name) if box else None
+            if box and top is not None:
+                height = float(box["z_max"]) - float(box["z_min"])
+                slack = max(_MODEL_HEIGHT_SLACK_MM, _MODEL_HEIGHT_SLACK_SHARE * height)
+                answer = abs(top - height) > slack
+        if len(_agreement) > 64:
+            _agreement.clear()
+        _agreement[key] = answer
+        return answer
+    except Exception:  # noqa: BLE001 -- unreadable is "show the model as it is"
+        logger.debug("model and print not compared for %s", path, exc_info=True)
+        return False
+
+
 _BAMBU_THUMBNAIL_SPECS: dict[str, tuple[int, int]] = {
     "Metadata/plate_1.png": (512, 512),
     "Metadata/plate_1_small.png": (128, 128),
@@ -2085,7 +2164,7 @@ def _archive_triangles(path: str, colors: list[str]) -> list[Any]:
     """The archive's own model, colored as the archive declares."""
     from kiln.threemf_parser import parse_colored_3mf
 
-    mesh = parse_colored_3mf(path)
+    mesh = parse_colored_3mf(path, placed=True)
     triangles = list(mesh.triangles)
     if not mesh.colors_found and colors:
         # One declared color and an unpainted model: the whole plate is it.

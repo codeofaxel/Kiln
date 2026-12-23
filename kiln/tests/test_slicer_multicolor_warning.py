@@ -76,6 +76,21 @@ def _two_color_3mf(tmp_path: Path) -> str:
     return result["output_path"]
 
 
+def _skipping_3mf(tmp_path: Path) -> str:
+    """Two parts on filaments 1 and 3; filament 2 is used by nothing."""
+    a = _write_tri_stl(tmp_path / "a.stl")
+    b = _write_tri_stl(tmp_path / "b.stl", z=1.0)
+    result = compose_multicolor_3mf(
+        [
+            ColorPart(a, extruder=1, name="body", color="#AAAAAA"),
+            ColorPart(b, extruder=3, name="accent", color="#111111"),
+        ],
+        output_path=str(tmp_path / "skipping.3mf"),
+    )
+    assert result["success"], result
+    return result["output_path"]
+
+
 def _plain_3mf(tmp_path: Path) -> str:
     """Single part, single extruder, no color hints — not multicolor."""
     a = _write_tri_stl(tmp_path / "solo.stl")
@@ -358,6 +373,22 @@ class TestMulticolorFlattenAdvisory:
             _two_color_3mf(tmp_path), _single_slot_ini(tmp_path), str(g),
         ) == (None, None)
 
+    def test_no_warning_when_a_skipped_filament_number_is_the_only_gap(self, tmp_path):
+        """Parts on filaments 1 and 3 use two colors: a slice that selects two
+        tools printed them both."""
+        g = tmp_path / "two.gcode"
+        g.write_text("T0\nG1 X0\nT2\nG1 X1\n")
+        assert _multicolor_flatten_advisory(
+            _skipping_3mf(tmp_path), _single_slot_ini(tmp_path), str(g),
+        ) == (None, None)
+
+    def test_a_skipped_filament_number_counts_the_colors_used(self, tmp_path):
+        block, warning = _multicolor_flatten_advisory(
+            _skipping_3mf(tmp_path), _single_slot_ini(tmp_path), _toolless_gcode(tmp_path),
+        )
+        assert block is not None and block["colors_in_file"] == 2
+        assert warning is not None and warning.startswith("Sliced in ONE color: this file has 2 colors")
+
     def test_corrupt_zip_no_warning_no_raise(self, tmp_path):
         corrupt = tmp_path / "corrupt.3mf"
         corrupt.write_bytes(b"not a zip")
@@ -483,6 +514,34 @@ class TestOnePlaceSaysIt:
         made = SliceResult(success=True, output_path=str(g), message="Sliced.")
         _say_colors_flattened(made, source, detect_3mf_multicolor(source), _single_slot_ini(tmp_path))
         assert made.multicolor_flattened is None and made.message == "Sliced."
+
+    def test_a_one_spool_printer_is_never_told_to_install_another_slicer(self, tmp_path):
+        """No slicer prints several filaments at once from one spool, so the
+        line names none; the spool swap plan says what this printer can do."""
+        from kiln.multicolor_3mf import detect_3mf_multicolor
+        from kiln.slicer import SliceResult, _say_colors_flattened
+
+        source = _two_color_3mf(tmp_path)
+        for chosen in (False, True):
+            made = SliceResult(success=True, output_path=_toolless_gcode(tmp_path), message="Sliced.")
+            _say_colors_flattened(
+                made, source, detect_3mf_multicolor(source), _single_slot_ini(tmp_path),
+                chosen=chosen, one_spool=True,
+            )
+            said = made.multicolor_flattened["said"]
+            assert "This printer holds one spool, so Kiln sliced it for one filament." in said
+            assert "OrcaSlicer" not in said and "Bambu Studio" not in said and "install" not in said
+
+    def test_a_slice_already_made_by_a_color_keeping_slicer_names_no_other(self, tmp_path):
+        from kiln.multicolor_3mf import detect_3mf_multicolor
+        from kiln.slicer import SliceResult, _say_colors_flattened
+
+        source = _two_color_3mf(tmp_path)
+        made = SliceResult(success=True, output_path=_toolless_gcode(tmp_path), message="Sliced.")
+        _say_colors_flattened(made, source, detect_3mf_multicolor(source), _single_slot_ini(tmp_path), made_with="bambu")
+        said = made.multicolor_flattened["said"]
+        assert said.startswith("Sliced in ONE color") and said.endswith("Starting this print asks first.")
+        assert "OrcaSlicer" not in said and "  " not in said
 
     def test_slice_file_makes_the_note_and_no_door_makes_its_own(self):
         import kiln.plugins.slicer_tools as tools

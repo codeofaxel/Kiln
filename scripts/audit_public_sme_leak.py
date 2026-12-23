@@ -903,8 +903,17 @@ def _field_class_failures(
                 continue
             if isinstance(value, dict):
                 # An underscore key is provenance, judged by its own rule
-                # (``_provenance_failures``), never counted as a field.
-                named = {k for k in value if not str(k).startswith("_")}
+                # (``_provenance_failures``), never counted as a field.  A
+                # block the ledger names by its leaves (``thermal.x``) is
+                # judged leaf by leaf.
+                named = set()
+                for k, sub in value.items():
+                    if str(k).startswith("_"):
+                        continue
+                    if isinstance(sub, dict) and any(f.startswith(f"{k}.") for f in allowed):
+                        named |= {f"{k}.{leaf}" for leaf in sub if not str(leaf).startswith("_")}
+                    else:
+                        named.add(str(k))
                 carried |= named
                 over = sorted(named - allowed)
             else:

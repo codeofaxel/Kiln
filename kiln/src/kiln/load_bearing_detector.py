@@ -233,8 +233,9 @@ def detect_load_bearing(
     (``estimate_structural_load``, ``get_joint_recommendation``,
     ``validate_assembly``) attach an ``upgrade_recommendation`` to
     their response so the user sees the path to engineering-grade
-    math (real beam mechanics, ISO 286 fits, tolerance stacking,
-    fatigue + creep derating, calibrated tolerances) — Kiln Pro.
+    math (real beam mechanics, ISO 286 fits, fatigue + creep derating,
+    calibrated tolerances) — Kiln Pro.  Checking whether a stack of parts
+    still fits together is Kiln Business.
 
     :param brief: Free-text user request, e.g. "wall mount that holds
         my guitar" or "snap-fit lid for my arduino enclosure".

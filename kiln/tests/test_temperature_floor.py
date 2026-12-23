@@ -29,6 +29,7 @@ from kiln.printers.base import (
     JobProgress,
     PrinterState,
     PrinterStatus,
+    silence_in_words,
 )
 
 # The six fields that carry a temperature a person might act on.
@@ -102,7 +103,7 @@ class TestAStaleReadingCarriesNoTemperatures:
         assert "does not know" in note
         assert "display" in note
         # The age is the evidence; the reader sees the rule being applied.
-        assert f"{INCIDENT_AGE:.0f}s" in note
+        assert silence_in_words(INCIDENT_AGE) in note
 
     def test_the_serialized_form_carries_the_sentence_and_no_number(self) -> None:
         data = _stale_state().to_dict()

@@ -475,6 +475,13 @@ _raw_rows: dict[str, dict[str, Any]] = {}
 #: The roster: ``{id: display_name}`` for every printer the bundled file
 #: lists, whether or not its profile is in hand.
 _roster: dict[str, str] = {}
+#: ``{id: nozzles}`` for each bundled row that states more than one nozzle,
+#: read when no nozzle record is in hand (:func:`prints_with_several_nozzles`).
+_nozzle_counts: dict[str, int] = {}
+#: ``{id: filaments}`` for each bundled row that states how many filaments the
+#: model prints in one job by itself, read when the printer's record states
+#: none (:func:`stated_feeds`).
+_feeds: dict[str, int] = {}
 _loaded: bool = False
 
 
@@ -508,6 +515,12 @@ def _load() -> None:
     for key, data in raw.items():
         if key.startswith("_") or not isinstance(data, dict):
             continue
+        count = data.get("nozzle_count")
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 2:
+            _nozzle_counts[key] = count
+        feeds = data.get("feeds")
+        if isinstance(feeds, int) and not isinstance(feeds, bool) and feeds >= 2:
+            _feeds[key] = feeds
         if "settings" not in data:
             # A roster row: the printer exists and has a name; its profile
             # is fetched per printer.  Never a profile.
@@ -531,6 +544,8 @@ def _reset() -> None:
     _cache.clear()
     _raw_rows.clear()
     _roster.clear()
+    _nozzle_counts.clear()
+    _feeds.clear()
     _temp_cache.clear()
     _loaded = False
 
@@ -1521,6 +1536,46 @@ def printer_nozzles(printer_id: str | None) -> dict[str, Any] | None:
         return None
 
 
+def prints_with_several_nozzles(printer_id: str | None) -> bool:
+    """Whether a print for *printer_id* uses more than one nozzle: the nozzle
+    record's answer (:func:`printer_nozzles`) when Kiln holds the record, else
+    the ``nozzle_count`` the printer's bundled row states.  Never raises."""
+    if not printer_id:
+        return False
+    if printer_nozzles(printer_id) is not None:
+        return True
+    try:
+        if _nozzle_block(get_slicer_profile(str(printer_id)).id) is not None:
+            return False
+        return max((_nozzle_counts.get(c, 1) for c in _spellings(str(printer_id))), default=1) >= 2
+    except Exception:  # noqa: BLE001 -- no answer reads as one nozzle
+        logger.debug("nozzle count of %s unavailable", printer_id, exc_info=True)
+        return False
+
+
+def stated_feeds(printer_id: str | None) -> tuple[int | None, int | None]:
+    """``(feeds, most)`` for *printer_id*'s model: how many filaments it
+    prints in one job by itself as sold, and the most its owner can fit when
+    that varies by machine (else ``None``).  The printer's record answers
+    when Kiln holds one that states it, else the bundled row;
+    ``(None, None)`` when neither does.  A filament changer is never counted
+    here.  Never raises."""
+    if not printer_id:
+        return None, None
+    try:
+        _load()
+        held = _raw_rows.get(get_slicer_profile(str(printer_id)).id) or {}
+        feeds = _whole(held.get("feeds"))
+        if feeds is not None and feeds >= 1:
+            most = _whole(held.get("feeds_max"))
+            return feeds, (most if most is not None and most > feeds else None)
+        bundled = max((_feeds.get(c, 0) for c in _spellings(str(printer_id))), default=0)
+        return (bundled or None), None
+    except Exception:  # noqa: BLE001 -- no answer reads as nothing stated
+        logger.debug("filament count of %s unavailable", printer_id, exc_info=True)
+        return None, None
+
+
 def nozzle_heights(printer_id: str | None) -> dict[int, float] | None:
     """How tall each nozzle position on *printer_id*'s nozzle record prints,
     by position number (1 for the first), or ``None`` unless the record
@@ -1640,6 +1695,15 @@ def _apply_profile_invariants(settings: dict[str, str]) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _spellings(printer_id: str) -> list[str]:
+    """The ids *printer_id* may be held under: case-insensitive, hyphens
+    normalized, a ``creality_`` prefix optional."""
+    normalized = printer_id.lower().replace("-", "_").strip()
+    if normalized.startswith("creality_"):
+        return [normalized, normalized.removeprefix("creality_")]
+    return [normalized]
+
+
 def get_slicer_profile(printer_id: str) -> SlicerProfile:
     """Return the slicer profile for *printer_id*.
 
@@ -1653,10 +1717,7 @@ def get_slicer_profile(printer_id: str) -> SlicerProfile:
         printer_id: Short identifier (case-insensitive, hyphens normalized).
     """
     _load()
-    normalized = printer_id.lower().replace("-", "_").strip()
-    candidates = [normalized]
-    if normalized.startswith("creality_"):
-        candidates.append(normalized.removeprefix("creality_"))
+    candidates = _spellings(printer_id)
     for candidate in candidates:
         profile = _cache.get(candidate)
         if profile is not None:

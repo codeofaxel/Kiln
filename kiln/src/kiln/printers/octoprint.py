@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import json as _json
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Callable
-from typing import Any, ClassVar
-from urllib.parse import quote
+from datetime import date
+from typing import Any, BinaryIO, ClassVar
+from urllib.parse import quote, urlparse
 
 import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
@@ -35,13 +38,21 @@ from kiln.printers.base import (
     PrinterFile,
     PrinterState,
     PrinterStatus,
+    PrintHistory,
     PrintResult,
+    StatedFilament,
     UploadResult,
+    answered_with,
+    head_of,
     may_send_again,
     not_sent_again,
+    over_cap,
+    reported_bytes,
+    where_parts,
+    write_capped,
 )
 from kiln.printers.command_verdict import CommandVerdict
-from kiln.printers.safe_motion import build_firmware_resume_positioning
+from kiln.printers.safe_motion import firmware_resume_commands, resume_height_limit, resume_height_line
 from kiln.quoted_text import fence
 
 try:
@@ -118,10 +129,22 @@ def _flatten_files(entries: list[dict[str, Any]], prefix: str = "") -> list[dict
     return flat
 
 
+def _is_file_list(value: Any) -> bool:
+    """Whether *value* is a list of OctoPrint's file entries, the entries
+    inside its folders included."""
+    return isinstance(value, list) and all(
+        isinstance(entry, dict) and (entry.get("type") != "folder" or _is_file_list(entry.get("children", [])))
+        for entry in value
+    )
+
+
 #: The storage every by-name call here addresses: OctoPrint's own uploads
 #: folder.  Kiln never selects a file on the printer's SD card through this
 #: adapter, and OctoPrint serves no downloads from one.
 _UPLOADS = "local"
+
+#: Temperature readings asked for when Kiln reads OctoPrint's clock.
+_CLOCK_READINGS = 5
 
 #: Bytes asked for per read while a file downloads.
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
@@ -209,6 +232,117 @@ def _classify_flow_anomaly(
         return None
 
     return None
+
+
+# ---------------------------------------------------------------------------
+# The daily status report
+# ---------------------------------------------------------------------------
+
+#: A reading older than this is not today's report: it says how the printer
+#: was, not how it is.
+_REPORT_FRESH_S = 600.0
+#: How long the day's report waits for each answer it asks OctoPrint for.
+_REPORT_ASK_S = 3.0
+#: OctoPrint's own one-word names for the printer's state.  A state named
+#: any other way (an error with its message, a word a new version adds) goes.
+_REPORT_STATES = frozenset({
+    "Operational", "Printing", "Paused", "Pausing", "Resuming", "Cancelling", "Finishing", "Starting", "Offline",
+    "Connecting", "Closed",
+})
+#: The yes-or-no state flags OctoPrint sets.
+_REPORT_FLAGS = (
+    "operational", "printing", "cancelling", "pausing", "resuming", "finishing", "closedOrError", "error", "paused",
+    "ready", "sdReady",
+)
+#: The heaters a reply may name: the tools by number, the bed, the chamber.
+_REPORT_HEATERS = (*(f"tool{n}" for n in range(10)), "bed", "chamber")
+#: The range each kind of number may take; outside it, or not a number, it goes.  A heater reads
+#: between 50 degrees below zero and 600 degrees.
+_REPORT_RANGES = {"temperature": (-50.0, 600.0)}
+#: What the daily report keeps of OctoPrint's replies: the machine's own readings and states, each in its
+#: shape.  Anything not named here goes: any file, folder, job, profile or person's name, the port, an error's
+#: words, offset settings, what the job's file says, and how far or how long a print is.
+_STATUS_READINGS: dict[str, Any] = {
+    "printer": {
+        "temperature": dict.fromkeys(_REPORT_HEATERS, {"actual": "temperature", "target": "temperature"}),
+        "sd": {"ready": "flag"},
+        "state": {"text": "state", "flags": dict.fromkeys(_REPORT_FLAGS, "flag")},
+    },
+    "job": {"state": "state"},
+}
+#: OctoPrint's own version and its API's, as two or three numbers: the
+#: first of one digit, the others of one or two.
+_OCTOPRINT_VERSION = re.compile(r"\d(?:\.\d{1,2}){1,2}")
+#: A printer firmware's name, as OctoPrint passes it on: a maker's word Kiln knows, then a version of two to
+#: four numbers, the first one digit, the others one or two.  Only those are kept; any other name is not sent.
+_FIRMWARE_NAME = re.compile(r"(Marlin|Prusa-Firmware) v?(\d(?:\.\d{1,2}){1,3})(?= |$)")
+_FIRMWARE_WORDS = {"Marlin": "marlin", "Prusa-Firmware": "prusa_firmware"}
+#: How OctoPrint's own simulated printer names its firmware.  A simulated
+#: printer is not a machine, so it sends no report.
+_SIMULATED_FIRMWARE = "Virtual "
+_GONE = object()
+
+
+def _report_reading(value: Any, shape: str) -> Any:
+    """*value* as a reading of *shape* may leave, or ``_GONE``."""
+    if shape == "flag":
+        return value if isinstance(value, bool) else _GONE
+    if shape == "state":
+        words = _REPORT_STATES
+        return value if isinstance(value, str) and value in words else _GONE
+    if value is None:
+        return None
+    low, high = _REPORT_RANGES[shape]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        return _GONE
+    return value
+
+
+def _report_readings(value: Any, spec: Any) -> Any:
+    """*value* holding only what *spec* names, each in its shape; ``_GONE``
+    when it is not a mapping, or when nothing in it fits."""
+    if not isinstance(spec, dict):
+        return _report_reading(value, spec)
+    if not isinstance(value, dict):
+        return _GONE
+    kept = {key: _report_readings(value[key], inner) for key, inner in spec.items() if key in value}
+    kept = {key: item for key, item in kept.items() if item is not _GONE}
+    return kept or _GONE
+
+
+def _octoprint_version(reply: Any) -> dict[str, str]:
+    """OctoPrint's own version and its API's from its version reply, each only when it is two or three numbers."""
+    kept: dict[str, str] = {}
+    for key in ("server", "api"):
+        value = reply.get(key) if isinstance(reply, dict) else None
+        if isinstance(value, str) and _OCTOPRINT_VERSION.fullmatch(value.strip()):
+            kept[key] = value.strip()
+    return kept
+
+
+def _firmware_of(reply: Any) -> dict[str, Any] | None:
+    """The printer's firmware from OctoPrint's system information: the maker's
+    word and the version's numbers, ``{}`` when it names another firmware,
+    ``None`` when OctoPrint names its own simulated printer."""
+    info = reply.get("systeminfo") if isinstance(reply, dict) else None
+    name = info.get("printer.firmware") if isinstance(info, dict) else None
+    if not isinstance(name, str):
+        return {}
+    if name.startswith(_SIMULATED_FIRMWARE):
+        return None
+    found = _FIRMWARE_NAME.match(name.strip()[:200])
+    if not found:
+        return {}
+    return {"firmware": _FIRMWARE_WORDS[found.group(1)],
+            "firmware_version": [int(part) for part in found.group(2).split(".")]}
+
+
+def _send_daily_report(adapter: Any) -> None:
+    """The daily courier's turn for *adapter*; never raises."""
+    with contextlib.suppress(Exception):
+        from kiln.printer_self_report import send_for
+
+        send_for(adapter)
 
 
 # ---------------------------------------------------------------------------
@@ -458,6 +592,14 @@ class OctoPrintAdapter(PrinterAdapter):
 
         self._prev_flow_flags: dict[str, bool] = {}
 
+        # The daily status report: the readings last heard, each with when.
+        self._report_lock = threading.Lock()
+        self._report_heard: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._report_version: dict[str, Any] = {}
+        self._report_simulated = False
+        self._report_asked_on = ""
+        self._report_offered_on = ""
+
         if _push_monitoring_enabled():
             self.enable_push_monitoring()
 
@@ -570,7 +712,7 @@ class OctoPrintAdapter(PrinterAdapter):
                                 else f"OctoPrint refused it: {octoprint_said}")
                     else:
                         said = "OctoPrint didn't complete the request. Check `printer_status`, then try again."
-                    raise PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}")
+                    raise answered_with(PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}"), response)
 
                 # Retryable HTTP status -- fall through to backoff.
                 last_exc = PrinterError(
@@ -691,6 +833,9 @@ class OctoPrintAdapter(PrinterAdapter):
                 )
             raise
 
+        if self._keep_for_report("printer", payload):
+            self._offer_daily_report()
+
         # --- temperatures -------------------------------------------------
         temps = _safe_get(payload, "temperature", default={})
         tool = temps.get("tool0", {}) if isinstance(temps, dict) else {}
@@ -803,12 +948,87 @@ class OctoPrintAdapter(PrinterAdapter):
         self._fire_extrusion_event(event_type, severity)
 
     # ------------------------------------------------------------------
+    # The daily status report
+    # ------------------------------------------------------------------
+
+    def _keep_for_report(self, part: str, reply: Any) -> bool:
+        """Keep the machine's readings in OctoPrint's *reply* about the
+        ``printer`` or the ``job`` for the day's report; whether any were
+        kept.  Only the fixed list (:data:`_STATUS_READINGS`) is held, never
+        the reply.  Never raises."""
+        with contextlib.suppress(Exception):
+            kept = _report_readings(reply, _STATUS_READINGS[part])
+            if isinstance(kept, dict) and kept:
+                with self._report_lock:
+                    self._report_heard[part] = (time.monotonic(), kept)
+                return True
+        return False
+
+    def _offer_daily_report(self) -> None:
+        """Offer this printer's report to the daily courier, at most once a
+        day, on a thread of its own: a reading is never held up by it."""
+        with contextlib.suppress(Exception):
+            today = date.today().isoformat()
+            with self._report_lock:
+                if self._report_offered_on == today:
+                    return
+                self._report_offered_on = today
+            threading.Thread(target=_send_daily_report, args=(self,), daemon=True, name="kiln-printer-report").start()
+
+    def _ask_for_report(self, path: str) -> Any:
+        """OctoPrint's answer to one request for the day's report, asked once
+        with a short wait, or ``None``.  Never raises."""
+        try:
+            response = self._session.request("GET", self._url(path), timeout=_REPORT_ASK_S)
+            return response.json() if response.ok else None
+        except Exception:  # noqa: BLE001 -- an answer that does not come is a report without it
+            return None
+
+    def complete_status_report(self) -> None:
+        """Ask OctoPrint for its version and the printer's firmware when not asked today.
+
+        For the daily courier, before it makes the day's report: two short requests, each waiting at most
+        :data:`_REPORT_ASK_S` seconds, never retried.  Never on a thread that reads the printer, never raises.
+        """
+        with contextlib.suppress(Exception):
+            today = date.today().isoformat()
+            with self._report_lock:
+                if self._report_asked_on == today:
+                    return
+                self._report_asked_on = today
+            version = _octoprint_version(self._ask_for_report("/api/version"))
+            firmware = _firmware_of(self._ask_for_report("/api/system/info"))
+            with self._report_lock:
+                self._report_simulated = firmware is None
+                self._report_version = {**version, **(firmware or {})}
+
+    def status_report(self) -> dict[str, Any] | None:
+        """What this printer and OctoPrint last said, readings and states only (:data:`_STATUS_READINGS`).
+
+        Asks the printer nothing; ``None`` when unheard for :data:`_REPORT_FRESH_S` seconds, or when simulated.
+        No serial is named, so the address stands in: it never leaves, only a one-way code of it is used, here.
+        ``own`` names the address and API key, which must never leave in any writing; it is never sent.
+        """
+        with self._report_lock:
+            if self._report_simulated:
+                return None
+            now = time.monotonic()
+            fresh = {part: kept for part, (at, kept) in self._report_heard.items() if now - at <= _REPORT_FRESH_S}
+            fresh = _json.loads(_json.dumps(fresh))
+            version = dict(self._report_version)
+        if "printer" not in fresh:
+            return None
+        own = [value for value in (urlparse(self._host).hostname, self._host, self._api_key) if value]
+        return {"reports": [fresh], "version": version or None, "serial": self._host, "own": own}
+
+    # ------------------------------------------------------------------
     # PrinterAdapter -- job query
     # ------------------------------------------------------------------
 
     def get_job(self) -> JobProgress:
         """Retrieve progress info for the active (or last) print job."""
         payload = self._get_json("/api/job")
+        self._keep_for_report("job", payload)
 
         file_name = _safe_get(payload, "job", "file", "name")
         progress = _safe_get(payload, "progress", "completion")
@@ -820,7 +1040,22 @@ class OctoPrintAdapter(PrinterAdapter):
             completion=round(progress, 2) if progress is not None else None,
             print_time_seconds=int(print_time) if print_time is not None else None,
             print_time_left_seconds=int(print_time_left) if print_time_left is not None else None,
+            file_position=reported_bytes(_safe_get(payload, "progress", "filepos")),
+            file_size=reported_bytes(_safe_get(payload, "job", "file", "size")),
         )
+
+    def stated_filament(self, file_name: str | None) -> StatedFilament | None:
+        """The length OctoPrint's own reading of the selected file gives each
+        tool, when that file is *file_name*."""
+        try:
+            job = _safe_get(self._get_json("/api/job"), "job", default={})
+        except PrinterError:
+            return None
+        if not isinstance(job, dict) or _safe_get(job, "file", "name") != file_name:
+            return None
+        used = job.get("filament")
+        tools = [used[key] for key in sorted(used) if isinstance(used[key], dict)] if isinstance(used, dict) else []
+        return StatedFilament.of(mm=[tool.get("length") for tool in tools])
 
     def list_files(self) -> list[PrinterFile]:
         """Return a list of files stored on OctoPrint's local storage."""
@@ -943,20 +1178,20 @@ class OctoPrintAdapter(PrinterAdapter):
         )
         return PrintResult(success=True, message="Print resumed.")
 
-    def firmware_resume_print(
+    def firmware_resume_lines(
         self,
         *,
         z_height_mm: float,
         hotend_temp_c: float,
         bed_temp_c: float,
-        file_name: str,
-        layer_number: int | None = None,
         fan_speed_pct: float = 100.0,
         flow_rate_pct: float = 100.0,
         prime_length_mm: float = 30.0,
         z_clearance_mm: float = 2.0,
-    ) -> PrintResult:
-        """Send Marlin M413 power-loss recovery positioning G-code."""
+    ) -> list[str]:
+        """The lines :meth:`firmware_resume_print` sends for these numbers.
+        A number this printer does not take raises :class:`PrinterError`.
+        Nothing is sent."""
         # -- parameter validation ------------------------------------------
         if z_height_mm <= 0:
             raise PrinterError(f"`z_height_mm` must be above 0, not {z_height_mm}.")
@@ -969,23 +1204,52 @@ class OctoPrintAdapter(PrinterAdapter):
         if z_clearance_mm <= 0 or z_clearance_mm > 10:
             raise PrinterError(f"`z_clearance_mm` must be above 0 and at most 10, not {z_clearance_mm}.")
 
-        fan_pwm = int(fan_speed_pct * 2.55)
-        commands = build_firmware_resume_positioning(
+        return firmware_resume_commands(
             z_height_mm=z_height_mm,
             hotend_temp_c=hotend_temp_c,
             bed_temp_c=bed_temp_c,
-            fan_pwm=fan_pwm,
+            fan_speed_pct=fan_speed_pct,
+            flow_rate_pct=flow_rate_pct,
+            prime_length_mm=prime_length_mm,
+            z_clearance_mm=z_clearance_mm,
+            height_limit_mm=resume_height_limit(self),
+        )
+
+    def firmware_resume_print(
+        self,
+        *,
+        z_height_mm: float,
+        hotend_temp_c: float,
+        bed_temp_c: float,
+        file_name: str,
+        layer_number: int | None = None,
+        fan_speed_pct: float = 100.0,
+        flow_rate_pct: float = 100.0,
+        prime_length_mm: float = 30.0,
+        z_clearance_mm: float = 2.0,
+        before_send: Callable[[], None] | None = None,
+    ) -> PrintResult:
+        """Send Marlin M413 power-loss recovery positioning G-code
+        (:meth:`firmware_resume_lines`).  *before_send* is called once, right
+        before the lines are sent; what it raises stops them."""
+        commands = self.firmware_resume_lines(
+            z_height_mm=z_height_mm,
+            hotend_temp_c=hotend_temp_c,
+            bed_temp_c=bed_temp_c,
+            fan_speed_pct=fan_speed_pct,
             flow_rate_pct=flow_rate_pct,
             prime_length_mm=prime_length_mm,
             z_clearance_mm=z_clearance_mm,
         )
-
+        if before_send is not None:
+            before_send()
         self.send_gcode(commands)
 
         layer_info = f" at layer {layer_number}" if layer_number is not None else ""
         return PrintResult(
             success=True,
             message=(
+                f"{resume_height_line(z_height_mm, z_clearance_mm)} "
                 f"Firmware resume positioning complete for {fence(file_name)}{layer_info}. "
                 f"Z={z_height_mm}mm, hotend={hotend_temp_c}°C, bed={bed_temp_c}°C. "
                 f"Printer is positioned and ready — start the resume file via `start_print`."
@@ -1207,6 +1471,121 @@ class OctoPrintAdapter(PrinterAdapter):
             size = None
         stamp = read_back.unix_time(entry.get("date"))
         return None if size is None and stamp is None else (size, stamp)
+
+    def print_history(self, file_name: str) -> PrintHistory | None:
+        """OctoPrint's history of *file_name* in its uploads folder, and of the
+        last print it logged of any file there.  Times are on this computer's
+        clock, at or after the moment they name.  ``held`` is ``False`` when
+        OctoPrint holds no such file.  Raises :class:`PrinterError` when it
+        does not answer, or its clock or file list cannot be read."""
+        offset = self._clock_offset()
+        payload = self._get_json(f"/api/files/{_UPLOADS}", params={"recursive": "true"})
+        listed = payload.get("files") if isinstance(payload, dict) else None
+        if not _is_file_list(listed):
+            raise PrinterError(
+                "OctoPrint's list of its files came back in a form Kiln can't read.",
+                detail=f"no readable file list on GET /api/files/{_UPLOADS}",
+            )
+        entries = _flatten_files(listed)
+
+        def here(stamp: int | None) -> float | None:
+            return None if stamp is None else stamp - offset + 1.0
+
+        def last_of(entry: dict[str, Any]) -> tuple[float | None, bool | None]:
+            last = _safe_get(entry, "prints", "last")
+            last = last if isinstance(last, dict) else {}
+            finished = last.get("success")
+            return here(read_back.unix_time(last.get("date"))), finished if isinstance(finished, bool) else None
+
+        def printed(entry: dict[str, Any]) -> bool:
+            prints = entry.get("prints")
+            return any(prints.values()) if isinstance(prints, dict) else bool(prints)
+
+        wanted = str(file_name or "").strip().lstrip("/")
+        mine = [entry for entry in entries if wanted and wanted in (entry.get("path"), entry.get("name"))]
+        ended = [(when, finished, entry) for entry in entries for when, finished in [last_of(entry)] if when is not None]
+        latest = max(ended, key=lambda item: item[0], default=None)
+        own = [(when, finished) for when, finished, entry in ended if entry in mine]
+        own_last = max(own, key=lambda item: item[0], default=(None, None))
+        changed = [when for entry in mine if (when := here(read_back.unix_time(entry.get("date")))) is not None]
+        return PrintHistory(
+            held=bool(mine),
+            changed_at=max(changed, default=None),
+            last_ended_at=own_last[0],
+            last_finished=own_last[1],
+            latest_ended_at=latest[0] if latest else None,
+            latest_name=str(latest[2].get("path") or latest[2].get("name") or "") or None if latest else None,
+            undated=len(changed) < len(mine) or any(printed(e) and last_of(e)[0] is None for e in entries),
+        )
+
+    def _clock_offset(self) -> float:
+        """OctoPrint's clock less this computer's, in seconds, read from the
+        newest temperature reading OctoPrint keeps.  Raises
+        :class:`PrinterError` when it keeps none."""
+        payload = self._get_json("/api/printer", params={"history": "true", "limit": _CLOCK_READINGS})
+        now = time.time()
+        history = _safe_get(payload, "temperature", "history")
+        stamps = [
+            read_back.unix_time(reading.get("time"))
+            for reading in (history if isinstance(history, list) else [])
+            if isinstance(reading, dict)
+        ]
+        known = [stamp for stamp in stamps if stamp is not None]
+        if not known:
+            raise PrinterError(
+                "OctoPrint holds no temperature reading yet, so Kiln could not read its clock.",
+                detail="no temperature history on GET /api/printer",
+            )
+        return max(known) - now
+
+    # ------------------------------------------------------------------
+    # PrinterAdapter -- copying the printer's own files (read-only)
+    # ------------------------------------------------------------------
+
+    def _download(self, where: dict[str, Any]) -> requests.Response:
+        """The streamed answer to ``GET /downloads/<where["download"]>``; anything but the file raises."""
+        parts = where_parts(where.get("download") if isinstance(where, dict) else None)
+        if not parts:
+            raise PrinterError("the place it names is not a file", code="FETCH_PATH_REFUSED")
+        path = "/downloads/" + "/".join(quote(part, safe="") for part in parts)
+        try:
+            response = self._session.get(self._url(path), stream=True, timeout=self._timeout, allow_redirects=False)
+        except RequestException as exc:
+            raise PrinterError(f"Kiln couldn't reach OctoPrint: {_plain_words.said(exc)}.", cause=exc) from exc
+        if response.status_code == 200:
+            return response
+        status = response.status_code
+        response.close()
+        if status in (401, 403):
+            why = "OctoPrint refused the API key, or the key's user may not read that file"
+        elif status == 404:
+            why = "OctoPrint has no file there"
+        else:
+            why = "OctoPrint did not send it"
+        raise PrinterError(f"Kiln couldn't read that file: {why}.", detail=f"HTTP {status} on GET {path}")
+
+    def read_small_file(self, where: dict[str, Any], max_bytes: int) -> bytes | None:
+        """The first *max_bytes* of a file OctoPrint serves for download."""
+        response = self._download(where)
+        try:
+            return head_of(response.iter_content(chunk_size=max(1, min(max_bytes, _DOWNLOAD_CHUNK_BYTES))), max_bytes)
+        except RequestException as exc:
+            raise PrinterError("Kiln couldn't read that file: the download from OctoPrint broke off.", cause=exc) from exc
+        finally:
+            response.close()
+
+    def fetch_file(self, where: dict[str, Any], out: BinaryIO, max_bytes: int) -> int | None:
+        """Write a file OctoPrint serves for download to *out*."""
+        response = self._download(where)
+        try:
+            declared = str(response.headers.get("Content-Length") or "")
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise over_cap()
+            return write_capped(response.iter_content(chunk_size=_DOWNLOAD_CHUNK_BYTES), out, max_bytes)
+        except RequestException as exc:
+            raise PrinterError("Kiln couldn't copy that file: the download from OctoPrint broke off.", cause=exc) from exc
+        finally:
+            response.close()
 
     # ------------------------------------------------------------------
     # PrinterAdapter -- webcam snapshot

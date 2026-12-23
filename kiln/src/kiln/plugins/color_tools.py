@@ -5,7 +5,7 @@ face normal clustering, or random assignment) and produces separate STL
 files for each zone.  Optionally composes them into a multicolor 3MF
 for AMS/MMU printers.
 
-Zero cloud dependencies.  No Meshy, no Gemini, no GPU required.
+Zero cloud dependencies.  No Meshy, no GPU required.
 
 Auto-discovered by :func:`~kiln.plugin_loader.register_all_plugins` --
 no manual imports needed.
@@ -1027,6 +1027,7 @@ def _try_compose_3mf(
                 extruder=zone.index + 1,
                 name=f"zone_{zone.index}",
                 color=zone.color,
+                placed=False,
             )
         )
 

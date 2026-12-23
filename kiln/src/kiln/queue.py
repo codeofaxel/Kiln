@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -244,6 +245,12 @@ class PrintQueue:
                     return SubmitResult(job=existing, replayed=True)
 
             job_id = uuid.uuid4().hex[:12]
+            # From here the job holds the yes it was queued with.
+            from kiln.print_signoff import handed_to_the_queue
+
+            signoff = handed_to_the_queue((metadata or {}).get("preview_signoff"))
+            if signoff is not None:
+                metadata = {**(metadata or {}), "preview_signoff": signoff}
             job = PrintJob(
                 id=job_id,
                 file_name=file_name,
@@ -377,14 +384,21 @@ class PrintQueue:
         self._update_job_db(job)
         return job
 
-    def mark_completed(self, job_id: str) -> PrintJob:
-        """Mark a job as successfully completed."""
+    def mark_completed(self, job_id: str, *, ended_as: str | None = None) -> PrintJob:
+        """Mark a job as having left the printer.  *ended_as* is how the print
+        ended on evidence (:func:`kiln.printers.base.ending_on_evidence`),
+        kept in the job's metadata so a door reading the job never says a
+        print finished that only went idle."""
         with self._lock:
             job = self._get(job_id)
             JobStateMachine.validate(job.id, job.status, JobStatus.COMPLETED)
             job.status = JobStatus.COMPLETED
             job.completed_at = time.time()
+            if ended_as:
+                job.metadata = {**(job.metadata or {}), "ended_as": ended_as}
         self._update_job_db(job)
+        if ended_as:
+            self._update_metadata_db(job)
         self._forget_if_not_kept(job)
         return job
 
@@ -442,13 +456,18 @@ class PrintQueue:
         candidates = self.queued_for(printer_name)
         return candidates[0] if candidates else None
 
-    def queued_for(self, printer_name: str | None = None) -> list[PrintJob]:
-        """Every QUEUED job *printer_name* could take, in the order the queue runs them: highest priority first, then oldest."""
+    def queued_for(self, printer_name: str | None = None, *, aliases: Iterable[str] = ()) -> list[PrintJob]:
+        """Every QUEUED job *printer_name* could take, in the order the queue runs them: highest priority first, then oldest.
+
+        *aliases* are the other names of the same machine
+        (:meth:`kiln.registry.PrinterRegistry.aliases_of`): a job aimed at
+        any of them is a job for this printer."""
         with self._lock:
             candidates = [j for j in self._jobs.values() if j.status == JobStatus.QUEUED]
 
         if printer_name is not None:
-            candidates = [j for j in candidates if j.printer_name is None or j.printer_name == printer_name]
+            names = {None, printer_name, *aliases}
+            candidates = [j for j in candidates if j.printer_name in names]
 
         candidates.sort(key=lambda j: (-j.priority, j.created_at))
         return candidates

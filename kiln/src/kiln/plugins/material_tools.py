@@ -101,6 +101,13 @@ def _find_tray(
     return None
 
 
+
+def _amount_source_words(source: Any) -> str:
+    """Where an amount left on a spool came from, in words."""
+    if source == "entered_at_printer":
+        return "the amount you entered at the printer; the spool has no tag to read"
+    return "read from the spool's tag"
+
 class _MaterialToolsPlugin:
     """Material inspection and print-health tools.
 
@@ -174,10 +181,7 @@ class _MaterialToolsPlugin:
             try:
                 ams = adapter.get_ams_status()
             except PrinterError as exc:
-                return _srv._error_dict(
-                    f"Kiln couldn't read the AMS status: {_plain_words.said(exc)}.",
-                    code="PRINTER_ERROR",
-                )
+                return _srv._printer_failure(exc, "read the AMS status", printer_name=printer_name, code="PRINTER_ERROR")
             except Exception as exc:
                 _logger.exception("Unexpected error querying AMS status")
                 return _srv._error_dict(
@@ -200,7 +204,12 @@ class _MaterialToolsPlugin:
                     "tray_now": tray_now,
                     "message": "Active material unknown — the external spool is feeding (no RFID/AMS data).",
                 }
-            active = _feeding_tray(feeding_id)
+            fed = ams.get("feeding") if isinstance(ams.get("feeding"), dict) else {}
+            # The reading's own unit and slot name a slot the tray id alone may not (a unit of another kind).
+            if isinstance(fed.get("unit"), int) and isinstance(fed.get("slot"), int):
+                active: tuple[int, int] | None = (fed["unit"], fed["slot"])
+            else:
+                active = _feeding_tray(feeding_id)
             # The legacy fields (tray_now, tray_pre, tray_tar) are trusted
             # only when the report's own feeding field did not speak.
             block_spoke = str(ams.get("feeding_source") or "") == "extruder"
@@ -257,8 +266,7 @@ class _MaterialToolsPlugin:
                 return result
 
             if nothing_feeding:
-                # No tray feeding and none loaded: the external spool holder
-                # is the only place filament can be coming from.
+                # No tray is in use: the external spool holder is.
                 return {
                     "success": True,
                     "material": "unknown",
@@ -275,8 +283,11 @@ class _MaterialToolsPlugin:
                 }
 
             unit_index, tray_index = active
-            slot_index = tray_id(unit_index, tray_index)
-            slot_name = tray_name(unit_index, tray_index)
+            if fed.get("unit") == unit_index and fed.get("slot") == tray_index and fed.get("name"):
+                slot_index, slot_name = fed.get("tray_id"), str(fed["name"])
+            else:
+                slot_index = tray_id(unit_index, tray_index)
+                slot_name = tray_name(unit_index, tray_index)
             tray_data = _find_tray(all_trays, unit_index, tray_index)
 
             if tray_data is None:
@@ -289,7 +300,7 @@ class _MaterialToolsPlugin:
                     "active_unit": unit_index,
                     "active_tray": tray_index,
                     "message": (
-                        f"AMS {describe_tray_id(slot_index)} is active but its tray "
+                        f"AMS {describe_tray_id(slot_index, reading=ams)} is active but its tray "
                         f"data is unavailable."
                     ),
                 }
@@ -297,10 +308,10 @@ class _MaterialToolsPlugin:
             material: str = tray_data.get("tray_type", "unknown") or "unknown"
             color: str | None = tray_data.get("tray_color")
             remaining: int | None = tray_data.get("remain")
-            # `remain` is a real reading only for an RFID-tagged spool —
-            # the AMS has no scale.  AMS Lite and untagged spools report a
-            # placeholder; the adapter flags those as remaining_known=False.
+            # The adapter says whether an amount left is known, and its source.
             remaining_known: bool = bool(tray_data.get("remaining_known"))
+            remaining_grams = tray_data.get("remaining_grams")
+            remaining_source = tray_data.get("remaining_source")
             nozzle_temp_min: int | None = tray_data.get("nozzle_temp_min")
             nozzle_temp_max: int | None = tray_data.get("nozzle_temp_max")
 
@@ -310,10 +321,12 @@ class _MaterialToolsPlugin:
                 parts.append(f"color #{color}")
             if remaining is not None and remaining_known:
                 parts.append(f"{remaining}% remaining")
+            if remaining_known and remaining_grams is not None:
+                parts.append(f"{remaining_grams:g} g left ({_amount_source_words(remaining_source)})")
             # "tray 5 (slot B2)": the printer's id first, Studio's name
             # beside it, so a person with two units is never told "slot 2"
             # and left to guess which unit's.
-            parts.append(f"from AMS {describe_tray_id(slot_index)}")
+            parts.append(f"from AMS {describe_tray_id(slot_index, reading=ams)}")
             message = f"{', '.join(parts)}."
 
             # ``active_slot`` is the printer's own tray id -- the one
@@ -335,6 +348,9 @@ class _MaterialToolsPlugin:
                 result["color"] = color
             if remaining is not None and remaining_known:
                 result["remaining_percent"] = remaining
+            if remaining_known and remaining_grams is not None:
+                result["remaining_grams"] = remaining_grams
+                result["remaining_source"] = remaining_source
             if nozzle_temp_min is not None and nozzle_temp_max is not None:
                 result["nozzle_temp_range"] = [nozzle_temp_min, nozzle_temp_max]
 
@@ -357,7 +373,8 @@ class _MaterialToolsPlugin:
             Checks performed:
 
             * **Printer connectivity** — is the printer online?
-            * **Temperature** — are hot-end and bed within 15 °C of target?
+            * **Temperature** — is each heater off, warming up, at its setting,
+              or moving away from it after reaching it?
             * **Print progress** — current completion, layer count, ETA.
             * **Error state** — any active firmware error codes.
 
@@ -379,6 +396,7 @@ class _MaterialToolsPlugin:
 
             checks: dict[str, dict[str, str]] = {}
             anomalies: list[str] = []
+            heater_notes: list[str] = []
 
             # ------------------------------------------------------------------
             # 1. Resolve adapter
@@ -400,6 +418,7 @@ class _MaterialToolsPlugin:
             # 2. Printer state
             # ------------------------------------------------------------------
             state_dict: dict[str, Any] | None = None
+            state: Any = None
             try:
                 state = adapter.get_state()
                 state_dict = state.to_dict()
@@ -421,42 +440,59 @@ class _MaterialToolsPlugin:
                         "detail": f"Connected — state: {state.state.value}.",
                     }
 
-                # Temperature check
-                tool_actual = state.tool_temp_actual
-                tool_target = state.tool_temp_target
-                bed_actual = state.bed_temp_actual
-                bed_target = state.bed_temp_target
+                # Temperature check: the shared heater rule every health door reads
+                from kiln.print_health_monitor import OFF_HEATER_STATES, HealthSeverity, get_print_health_monitor
 
+                heaters = {
+                    m.metric_name: m
+                    for m in get_print_health_monitor().judge_heaters(
+                        _srv._resolve_effective_printer_name(printer_name), state,
+                        # Read for the heaters only from a printer that states the step it is on.
+                        job=adapter.get_job() if state.reported_stage else None,
+                    )
+                }
                 temp_parts: list[str] = []
                 temp_status = "ok"
-
-                if tool_actual is not None and tool_target is not None:
-                    temp_parts.append(f"Tool: {tool_actual:.0f}/{tool_target:.0f} °C")
-                    if abs(tool_actual - tool_target) > 15:
+                for label, actual, metric_name in (
+                    ("Tool", state.tool_temp_actual, "hotend_temperature"),
+                    ("Bed", state.bed_temp_actual, "bed_temperature"),
+                ):
+                    heater = heaters.get(metric_name)
+                    if heater is None:
+                        if actual is not None:
+                            temp_parts.append(f"{label}: {actual:.0f} °C (no target set)")
+                        continue
+                    if heater.tool is not None:
+                        label = f"{label} T{heater.tool}"
+                    if heater.heater_state in OFF_HEATER_STATES:
+                        temp_parts.append(f"{label}: {heater.current_value:.0f} °C (off)")
+                    else:
+                        temp_parts.append(f"{label}: {heater.current_value:.0f}/{heater.expected_value:.0f} °C")
+                    if heater.severity is HealthSeverity.CRITICAL:
+                        temp_status = "critical"
+                    elif heater.severity is HealthSeverity.WARNING and temp_status == "ok":
                         temp_status = "warning"
-                        anomalies.append(
-                            f"Tool temperature drift: {tool_actual:.0f} °C vs target {tool_target:.0f} °C."
-                        )
-                elif tool_actual is not None:
-                    temp_parts.append(f"Tool: {tool_actual:.0f} °C (no target set)")
+                    if heater.severity is not HealthSeverity.OK and heater.detail:
+                        anomalies.append(heater.detail)
+                    elif heater.heater_state != "at_target" and heater.detail:
+                        heater_notes.append(heater.detail)
 
-                if bed_actual is not None and bed_target is not None:
-                    temp_parts.append(f"Bed: {bed_actual:.0f}/{bed_target:.0f} °C")
-                    if abs(bed_actual - bed_target) > 15:
-                        temp_status = "warning"
-                        anomalies.append(
-                            f"Bed temperature drift: {bed_actual:.0f} °C vs target {bed_target:.0f} °C."
-                        )
-                elif bed_actual is not None:
-                    temp_parts.append(f"Bed: {bed_actual:.0f} °C (no target set)")
-
+                temp_detail = ", ".join(temp_parts) if temp_parts else "No temperature data available."
+                if heater_notes:
+                    temp_detail = f"{temp_detail}. {' '.join(heater_notes)}"
                 checks["temperature"] = {
                     "status": temp_status,
-                    "detail": ", ".join(temp_parts) if temp_parts else "No temperature data available.",
+                    "detail": temp_detail,
                 }
 
                 # Error state check
-                if state.print_error is not None and state.print_error != 0:
+                from kiln.printers.bambu_pauses import pause_kind_of
+
+                if pause_kind_of(state):
+                    paused_for = f"{state.fault_note} {state.fault_remedy}"
+                    checks["error_state"] = {"status": "warning", "detail": paused_for}
+                    anomalies.append(paused_for)
+                elif state.print_error is not None and state.print_error != 0:
                     checks["error_state"] = {
                         "status": "critical",
                         "detail": f"Firmware error code: {state.print_error}.",
@@ -474,7 +510,7 @@ class _MaterialToolsPlugin:
                 if refusal_in_flight(exc) is not None:
                     # Kiln declined to read this printer: that is not a
                     # health finding about it, and "critical" would say it is.
-                    return _srv._error_dict(_plain_words.sentence(exc))
+                    return _srv._printer_failure(exc, "check the print's health", printer_name=printer_name)
                 checks["printer_connected"] = {
                     "status": "critical",
                     "detail": f"Failed to read printer state: {exc}",
@@ -489,12 +525,18 @@ class _MaterialToolsPlugin:
                 job = adapter.get_job()
                 job_dict = job.to_dict()
 
+                from kiln.print_figures import current_reading
+
+                # A state that could not be read is no current reading.
+                current = state is not None and current_reading(state)
                 progress_parts: list[str] = []
                 if job.completion is not None:
-                    progress_parts.append(f"{job.completion:.1f}% complete")
+                    from kiln.print_figures import headline
+
+                    progress_parts.append(headline(state, job_dict))
                 if job.current_layer is not None and job.total_layers is not None:
                     progress_parts.append(f"layer {job.current_layer}/{job.total_layers}")
-                if job.print_time_left_seconds is not None:
+                if job.print_time_left_seconds is not None and current:
                     minutes_left = job.print_time_left_seconds // 60
                     hours_left, mins_left = divmod(minutes_left, 60)
                     if hours_left:
@@ -506,7 +548,7 @@ class _MaterialToolsPlugin:
                 # When it should really end, by this printer's own record.
                 from kiln.learned_print_time import attach_time_left
 
-                learned_left = attach_time_left(job_dict, adapter)
+                learned_left = attach_time_left(job_dict, adapter) if current else None
 
                 checks["progress"] = {
                     "status": "ok",
@@ -578,7 +620,11 @@ class _MaterialToolsPlugin:
             # Build summary message.
             if health == "healthy":
                 job_progress = job_dict.get("completion") if job_dict else None
-                if job_progress is not None:
+                if heater_notes:
+                    # A heater not at its setting is said as it is, never as nominal.
+                    done = f" {job_progress:.1f}% complete." if job_progress is not None else ""
+                    message = f"No warnings.{done} {' '.join(heater_notes)}"
+                elif job_progress is not None:
                     message = f"Print is healthy: {job_progress:.1f}% complete, temperatures nominal."
                 else:
                     message = "Print is healthy: all checks passed."

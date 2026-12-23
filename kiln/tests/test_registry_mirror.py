@@ -33,7 +33,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from kiln.data_manifest import PUBLIC_OPTIONAL_PROFILE_FIELDS, PUBLIC_PROFILE_FIELDS
+from kiln.data_manifest import (
+    PUBLIC_OPTIONAL_PROFILE_FIELDS,
+    PUBLIC_PROFILE_FIELDS,
+    SLICER_OPTIONAL_ROSTER_FIELDS,
+)
 
 _DATA = Path(__file__).resolve().parent.parent / "src" / "kiln" / "data"
 _SAFETY = _DATA / "safety_profiles.json"
@@ -135,8 +139,8 @@ def test_the_generic_rows_agree_on_the_ceiling_they_both_state() -> None:
     """The one bundled row each file keeps whole is the floor every printer
     with no record is held to, and the two files must not describe two
     different generic machines: hotend, bed and build volume identical.
-    (The registry agrees with the safety floor, and its generic recipes stay
-    under its own ceilings.)
+    (The registry agrees with the safety floor; its settings for each plastic
+    are each plastic's own record's, never a copy here.)
     """
     safety, registry = _load(_SAFETY)["default"], _load(_REGISTRY)["default"]
     assert float(safety["max_hotend_temp"]) == float(registry["max_hotend_temp"]), (
@@ -145,9 +149,7 @@ def test_the_generic_rows_agree_on_the_ceiling_they_both_state() -> None:
     assert float(safety["max_bed_temp"]) == float(registry["max_bed_temp"]), (
         "the generic bed ceiling is written twice and the copies disagree"
     )
-    for material, recipe in registry["materials"].items():
-        assert float(recipe["hotend"]) <= float(registry["max_hotend_temp"]), material
-        assert float(recipe["bed"]) <= float(registry["max_bed_temp"]), material
+    assert "materials" not in registry
     assert [float(v) for v in safety["build_volume"]] == [
         float(v) for v in registry["build_volume_mm"]
     ]
@@ -174,8 +176,9 @@ def test_no_roster_row_carries_a_limit_field() -> None:
         if set(row) != _DESIGN_ROSTER_FIELDS or set(row) & _LIMIT_FIELDS:
             offenders.append(f"printer_profiles.json:{key} carries {sorted(set(row) - _DESIGN_ROSTER_FIELDS)}")
     for key, row in _roster(_load(_ROSTER_FILES["slicer_profiles"])).items():
-        if set(row) != _SLICER_ROSTER_FIELDS or set(row) & _LIMIT_FIELDS:
-            offenders.append(f"slicer_profiles.json:{key} carries {sorted(set(row) - _SLICER_ROSTER_FIELDS)}")
+        if set(row) - SLICER_OPTIONAL_ROSTER_FIELDS != _SLICER_ROSTER_FIELDS or set(row) & _LIMIT_FIELDS:
+            offenders.append(f"slicer_profiles.json:{key} carries "
+                             f"{sorted(set(row) - _SLICER_ROSTER_FIELDS - SLICER_OPTIONAL_ROSTER_FIELDS)}")
     assert not offenders, (
         "a roster row carries a field a served record owns; the limits, "
         "variants, spec sheet and recipes are kiln-pro's catalog and a "

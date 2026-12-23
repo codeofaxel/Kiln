@@ -91,8 +91,9 @@ class TestFaultBanner:
         assert note.startswith("PRINTER FAULT on default: 1200-8015: Failed to pull out")
         assert "paused" in note and "person at the machine" in note
         assert "polling will not clear it" in note
-        # What clears it is the shared remedy sentence, not a retyped one.
-        assert "clear_printer_error" in banner["what_to_do"]
+        # What to do is the shared remedy sentence for a paused print.
+        assert "tap Resume" in banner["what_to_do"] and "cancel_print" in banner["what_to_do"]
+        assert "clear_printer_error" not in banner["what_to_do"]
         assert banner["lines"][0] == f"{PULL_OUT_FAILED_CODE}: {PULL_OUT_FAILED_TEXT}"
 
     def test_a_fault_the_printer_prints_through_does_not_call_for_a_person(self) -> None:

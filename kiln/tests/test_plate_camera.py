@@ -402,7 +402,9 @@ class TestTheDoor:
 
     def test_the_answer_lands_on_the_record_as_an_agents_look(self, door):
         machine = _machine(frame=_png())
-        result = door(machine)["look_at_plate"](seen="clear")
+        tools = door(machine)
+        tools["look_at_plate"]()
+        result = tools["look_at_plate"](seen="clear")
         assert result["success"] is True
         assert result["plate"]["status"] == "clear"
         assert result["plate"]["looked_by"] == "agent"
@@ -490,7 +492,9 @@ class TestThePictureReachesTheModel:
 
     def test_an_answer_and_a_machine_with_no_camera_carry_no_picture(self, server):
         machine = _machine(frame=_png())
-        images, text, _ = self._call(server(machine), seen="clear")
+        mcp = server(machine)
+        self._call(mcp)
+        images, text, _ = self._call(mcp, seen="clear")
         assert images == [] and '"status": "clear"' in text
         images, text, _ = self._call(server(_machine(name="dark", camera=None)))
         assert images == [] and "PLATE_LOOK_UNAVAILABLE" in text

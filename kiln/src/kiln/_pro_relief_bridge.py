@@ -82,6 +82,13 @@ def sculpt(image_path: str, work_dir: str, **spec: Any) -> dict[str, Any] | None
     return result
 
 
+def _said() -> str:
+    """What the running call says about its photo, in the person's own words."""
+    from kiln import tool_context
+
+    return " ".join(str(tool_context.current_tool_arguments().get("mark_color") or "").split())
+
+
 def _served(image_path: str, work_dir: str, spec: dict[str, Any]) -> dict[str, Any] | None:
     from kiln import served_answer, served_makes
 
@@ -95,6 +102,8 @@ def _served(image_path: str, work_dir: str, spec: dict[str, Any]) -> dict[str, A
             return None
         kwargs: dict[str, Any] = {"image_path": image_path}
         kwargs.update({k: v for k, v in spec.items() if k in _SERVED_ARGS and v is not None})
+        if words := _said():
+            kwargs["words"] = words
         kwargs, refusal = served_makes.send_inputs(WIRE_TOOL, kwargs, {"image": "image_path"})
         if refusal is not None:
             from kiln.photo_privacy import NOT_CLEANED_CODE, not_cleaned_sentence

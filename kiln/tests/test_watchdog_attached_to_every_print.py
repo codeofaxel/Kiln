@@ -557,10 +557,11 @@ def test_importing_the_server_attaches_nothing_until_a_printer_is_resolved(tmp_p
 
     assert pathlib.Path(lines["SERVER"]).resolve() == pathlib.Path(server.__file__).resolve()
     assert lines["AFTER_IMPORT"] == "0 0"
-    # Two started hooks and three ended hooks: the watchdog's retire, the plate
-    # record's note, and the printer-lesson hook (off under a test run).  All
-    # attach at first use, never at import.
-    assert lines["AFTER_RESOLVE"] == "2 3"
+    # Three started hooks (the watchdog, the printer-lesson offer and the print
+    # video) and four ended hooks (the watchdog's retire, the plate record's
+    # note, the printer-lesson hook and the print video), the lesson and the
+    # video quiet under a test run.  All attach at first use, never at import.
+    assert lines["AFTER_RESOLVE"] == "3 4"
 
 
 def test_a_printer_the_server_does_not_resolve_gets_no_watchdog():

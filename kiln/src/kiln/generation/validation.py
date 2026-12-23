@@ -687,7 +687,12 @@ def _parse_obj(
     path: Path,
     errors: list[str],
 ) -> tuple[list[tuple[tuple[float, ...], ...]], list[tuple[float, ...]]]:
-    """Parse a Wavefront OBJ file (vertices and faces only)."""
+    """Parse a Wavefront OBJ file (vertices and faces only).  The colors
+    its materials carry are noted for the reply of the tool call that read
+    it (:func:`kiln.colored_model.note_colors`)."""
+    from kiln.colored_model import note_colors
+
+    note_colors(path)
     vertices: list[tuple[float, ...]] = []
     triangles: list[tuple[tuple[float, ...], ...]] = []
 
@@ -1644,9 +1649,22 @@ def analyze_mesh(file_path: str) -> MeshAnalysis:
     analysis.connected_components = components
     analysis.solid_count = solids
     analysis.mesh_check_score = score
-    analysis.printability_issues = issues
+    analysis.printability_issues = _scoped_for_a_kit(file_path, issues)
     analysis.unprintable_geometry = unprintable_geometry_reason(triangles, vertices)
     return analysis
+
+
+def _scoped_for_a_kit(file_path: str, issues: list[str]) -> list[str]:
+    """*issues*, for a file whose own note says it shows a kit put together
+    (:func:`kiln.assembly_stage.put_together_said`): led by what its pieces
+    need, with each overhang said as the whole file's, as it stands."""
+    from kiln.printability import _put_together_of
+
+    kit = _put_together_of(file_path)
+    if not kit:
+        return issues
+    return [kit, *(f"{issue}, as this file stands, put together" if "overhang" in issue.lower() else issue
+                   for issue in issues)]
 
 
 def measure_mesh(
@@ -2752,15 +2770,17 @@ def optimize_orientation(
     file_path: str,
     *,
     output_path: str | None = None,
-    candidates: int = 6,
+    candidates: int | None = None,
     material: str = "pla",
     printer_id: str | None = None,
 ) -> dict[str, Any]:
-    """Find the print orientation that minimizes overhangs.
+    """Turn a mesh the way up Kiln picks for it and set it on the plate.
 
-    Tests the mesh in several candidate rotations (around X and Y axes)
-    and picks the orientation with the fewest overhang triangles and
-    largest bed contact area.
+    The way up is :func:`kiln.auto_orient.find_optimal_orientation`'s, the one
+    pick every orientation door gives (``auto_orient_model``, the
+    original-design path, and Kiln Pro's order of the poses when the
+    caller's plan includes it), so two doors never turn one part two ways.
+    The turned part is written with its lowest point on the plate (z = 0).
 
     Only operates on STL files (binary read/write).
 
@@ -2768,85 +2788,39 @@ def optimize_orientation(
         file_path: Path to the STL file.
         output_path: Where to write the re-oriented STL.  Defaults to
             overwriting the input.
-        candidates: Number of candidate rotations per axis (default 6,
-            tests 0/30/60/90/120/150 degrees around X and Y = 36 combos).
+        candidates: How many poses to weigh, counted as
+            :func:`kiln.auto_orient.find_optimal_orientation` counts them;
+            left unset, its own number.
         material: Material the printability verdict is judged for (default
             ``"pla"``, the same default as :func:`kiln.printability.analyze_printability`).
         printer_id: Printer the printability verdict is judged for.
 
     Returns:
-        Dict with best rotation angles, overhang stats, output path, and
-        the printability verdict of the chosen orientation --
+        Dict with the rotation, overhang stats, output path, and the
+        printability verdict of the chosen orientation --
         :func:`kiln.printability.analyze_printability`'s own, for the same
-        material and printer, so the two can never disagree about one part.
+        material and printer, so the two can never disagree about one part --
+        and what the pick says about Kiln Pro's order
+        (:func:`kiln.auto_orient.ranking_fields`).
     """
     path = Path(file_path)
     errors: list[str] = []
-    triangles, vertices = _parse_stl(path, errors)
+    triangles, _vertices = _parse_stl(path, errors)
     if errors:
         raise UnreadableMeshError(f"Kiln couldn't read the STL: {'; '.join(errors)}")
     if not triangles:
         raise UnreadableMeshError("STL contains no geometry.")
 
-    step = 180.0 / candidates
-    angles = [i * step for i in range(candidates)]
+    from kiln.auto_orient import apply_orientation, find_optimal_orientation, ranking_fields
 
-    best_score = -1.0
-    best_rx = 0.0
-    best_ry = 0.0
-    best_tris: list[tuple[tuple[float, ...], ...]] = triangles
-
-    for rx in angles:
-        for ry in angles:
-            if rx == 0 and ry == 0:
-                rotated = triangles
-            else:
-                rotated = _rotate_triangles(triangles, rx, ry)
-
-            # Score this rotation with the model resting on the plate.
-            rot_bed_z = _mesh_bed_z(rotated)
-            overhang_count = 0
-            bed_contact = 0.0
-            for tri in rotated:
-                v0, v1, v2 = tri
-                e1 = (v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2])
-                e2 = (v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2])
-                # Full cross product for area and normal
-                cx = e1[1] * e2[2] - e1[2] * e2[1]
-                cy = e1[2] * e2[0] - e1[0] * e2[2]
-                cz = e1[0] * e2[1] - e1[1] * e2[0]
-                area_2 = math.sqrt(cx * cx + cy * cy + cz * cz)
-                if area_2 < 1e-10:
-                    continue
-
-                nz_norm = cz / area_2
-                # Only downward faces can be either an overhang or bed
-                # contact, so the bed test stays off the upward half.
-                if nz_norm < -0.7:  # points strongly downward
-                    if not _is_bed_supported_triangle(tri, rot_bed_z):
-                        overhang_count += 1
-                    elif nz_norm < -0.9:
-                        # Bottom face contributes to bed contact
-                        bed_contact += area_2 / 2.0
-
-            # Score: less overhangs is better, more bed contact is better
-            score = bed_contact * 10.0 - overhang_count
-            if score > best_score:
-                best_score = score
-                best_rx = rx
-                best_ry = ry
-                best_tris = rotated
-
-    # Center the best orientation on the build plate (z_min = 0)
-    all_z = [v[2] for tri in best_tris for v in tri]
-    z_shift = -min(all_z) if all_z else 0.0
-    if abs(z_shift) > 1e-6:
-        best_tris = [
-            tuple((v[0], v[1], v[2] + z_shift) for v in tri)
-            for tri in best_tris
-        ]
-
-    out = _write_binary_stl(best_tris, output_path or file_path)
+    picked = (
+        find_optimal_orientation(str(path)) if candidates is None
+        else find_optimal_orientation(str(path), candidates=candidates)
+    )
+    best = picked.best
+    out = apply_orientation(
+        str(path), best.rotation_x, best.rotation_y, best.rotation_z, output_path=output_path or str(path),
+    )
 
     # Analyze the result
     analysis = analyze_mesh(out)
@@ -2859,13 +2833,14 @@ def optimize_orientation(
 
     return {
         "path": out,
-        "rotation_x_deg": round(best_rx, 1),
-        "rotation_y_deg": round(best_ry, 1),
+        "rotation_x_deg": round(best.rotation_x, 1),
+        "rotation_y_deg": round(best.rotation_y, 1),
         "overhang_percentage": analysis.overhang_percentage,
         "max_overhang_angle": analysis.max_overhang_angle_deg,
         **verdict_block(report),
         "printability_material": material,
         "dimensions_mm": analysis.dimensions_mm,
+        **ranking_fields(picked, "optimize_print_orientation"),
     }
 
 
@@ -3320,6 +3295,8 @@ def predict_print_failures(
     max_bridge_mm: float = 15.0,
     max_overhang_deg: float = 55.0,
     nozzle_mm: float | None = None,
+    material: str = "",
+    printer: str = "",
 ) -> dict[str, Any]:
     """Predict common 3D printing failure modes from mesh geometry.
 
@@ -3329,7 +3306,9 @@ def predict_print_failures(
     - Severe overhangs
     - Sharp internal corners (stress concentrators)
     - Small features that may not resolve
-    - Top-heavy geometry (tip-over risk)
+    - A part too tall for what it stands on to stay put while it prints
+      (asked of Kiln's servers; listed under ``not_checked`` when no answer
+      came, which is never a pass)
 
     Args:
         file_path: Path to mesh file.
@@ -3340,11 +3319,15 @@ def predict_print_failures(
         nozzle_mm: The nozzle the part will be printed with.  Left out,
             :data:`kiln.assumed_nozzle.DEFAULT_MM`; the tool door resolves
             the fitted one and passes it.
+        material: The filament it will print in, when known, for whether it
+            stays put on the plate.
+        printer: The printer it will print on, when known, for the same.
 
     Returns:
         Dict with failure predictions and risk scores, the wall floor that
         was used (``min_wall_mm``) and where it came from
-        (``min_wall_basis``: ``"stated"`` or ``"nozzle"``).
+        (``min_wall_basis``: ``"stated"`` or ``"nozzle"``), and what could
+        not be checked (``not_checked``: each with the sentence saying why).
     """
     from kiln.assumed_nozzle import DEFAULT_MM
 
@@ -3486,29 +3469,30 @@ def predict_print_failures(
         })
         risk_score += 15 if max_bridge > max_bridge_mm * 2 else 8
 
-    # 4. Top-heavy / tip-over risk
-    # Compare center of mass height to footprint size
+    # 4. Stays put on the plate while it prints: Kiln's servers' answer,
+    # handed on as given.  A part that was not checked is listed as not
+    # checked, never counted as fine.
     analysis = analyze_mesh(file_path)
-    if analysis.center_of_mass and analysis.dimensions_mm:
-        com_z = analysis.center_of_mass["z"]
-        footprint = min(
-            analysis.dimensions_mm["width_mm"],
-            analysis.dimensions_mm["depth_mm"],
-        )
-        height = analysis.dimensions_mm["height_mm"]
-        if height > 0 and footprint > 0:
-            stability_ratio = footprint / height
-            if stability_ratio < 0.3 and com_z > height * 0.6:
-                failures.append({
-                    "type": "top_heavy",
-                    "severity": "medium",
-                    "detail": (
-                        f"Narrow base ({footprint:.1f}mm) with high center of mass "
-                        f"({com_z:.1f}mm / {height:.1f}mm height)"
-                    ),
-                    "suggestion": "Widen the base or add a brim for stability",
-                })
-                risk_score += 10
+    not_checked: list[dict[str, str]] = []
+    from kiln._pro_stands_bridge import LIKELY, on_the_plate
+
+    stands = on_the_plate(file_path, material=material or "", printer=printer or "")
+    if stands.at_risk or stands.refused:
+        severe = stands.refused or stands.level == LIKELY
+        failures.append({
+            "type": "cannot_be_judged" if stands.refused else "knocked_over",
+            "severity": "high" if severe else "medium",
+            "detail": stands.said,
+            "suggestion": (
+                "Check the file: there is no solid shape in it to print"
+                if stands.refused
+                else "Give it a wider base for its height, or turn it to lie on a longer side"
+            ),
+        })
+        # A part at risk of being knocked over raises the reported risk level.
+        risk_score += 50 if severe else 25
+    elif not stands.checked and not stands.quiet:
+        not_checked.append({"check": "stays_on_plate", "message": stands.said})
 
     # 5. Very small features
     min_dim = min(dims.values())
@@ -3552,10 +3536,13 @@ def predict_print_failures(
         verdict = "moderate_risk"
     elif risk_score > 0:
         verdict = "low_risk"
+    elif not_checked:
+        # Nothing found in what was checked, and something was not checked.
+        verdict = "not_fully_checked"
     else:
         verdict = "likely_success"
 
-    return {
+    out = {
         "verdict": verdict,
         "risk_score": risk_score,
         "failure_count": len(failures),
@@ -3564,7 +3551,19 @@ def predict_print_failures(
         "triangle_count": len(tris),
         "min_wall_mm": min_wall_mm,
         "min_wall_basis": min_wall_basis,
+        "not_checked": not_checked,
     }
+    from kiln.printability import _put_together_of
+
+    kit = _put_together_of(file_path)
+    if kit:
+        # A kit shown put together: its pieces print one at a time, so what
+        # hangs or spans in the whole file is said as the whole file's.
+        out["put_together"] = kit
+        for failure in failures:
+            if "overhang" in failure["type"] or "bridg" in failure["type"]:
+                failure["detail"] = f"{failure['detail']}, as this file stands, put together"
+    return out
 
 
 # ---------------------------------------------------------------------------

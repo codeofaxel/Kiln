@@ -92,8 +92,8 @@ ArtifactFetcher = Callable[[str], str]           # cloud token -> local file pat
 #: each may carry.  Everything the web app and the AI apps reach through the
 #: bridge, and nothing more: status and camera reads, the tray and spool
 #: reads, slice-and-print, watching a print, pause / resume / cancel
-#: (stopping is always the safe direction), and the printer-record writes the
-#: web's own buttons make.  A tool or argument not named here is refused on
+#: (stopping is always the safe direction), the printer-record writes the
+#: web's own buttons make, and finding a model file by its name.  A tool or argument not named here is refused on
 #: this computer even when the server names it, before anything is fetched or
 #: run.  Nothing here sets a temperature or fan, moves the head, sends raw
 #: G-code, changes a safety limit or firmware, reads a stored secret,
@@ -101,6 +101,11 @@ ArtifactFetcher = Callable[[str], str]           # cloud token -> local file pat
 #: settings; no argument here names a file on this computer, skips a check,
 #: holds a heater on or forces a resume.  Adding to it is a security review,
 #: pinned by ``kiln/tests/test_bridge_runs_only_its_own_list.py``.
+#: The relayed call that is not a tool: showing a handed code is the
+#: bridge's own (:func:`show_code`), so nothing but a relayed call reaches
+#: it.  Listed in :data:`BRIDGE_OWN_ARGUMENTS`.
+SHOW_CODE = "show_print_code"
+
 BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         # Reading the printers and what is loaded in them.
@@ -141,11 +146,31 @@ BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
         "set_printer_model": frozenset({"printer_model", "printer_name", "replace"}),
         # The file the printer is printing, for the web's live layer view.
         "publish_print_twin": frozenset({"printer_name"}),
+        # A model file of the person's own, found here by its name, and the
+        # one they pick sent to their own account (kiln.found_models).  The
+        # folder is one of three named ones and the pick is a handle this
+        # computer gave: neither is a path.  The file is sent only once this
+        # computer has read, from the account itself, the person's approval
+        # to print it on the printer named.
+        "find_model_file": frozenset({"name", "folder", "pick", "printer_name"}),
     }
 )
 
 #: The tools :data:`BRIDGE_ARGUMENTS` lets a relayed call run.
 BRIDGE_TOOLS: frozenset[str] = frozenset(BRIDGE_ARGUMENTS)
+#: Calls that are the bridge's own work and not a tool, each with the only
+#: arguments it may carry.  Kept apart from :data:`BRIDGE_ARGUMENTS`, which
+#: names tools the web or an app may ask for: these are sent by Kiln's
+#: servers alone.  A code to show on this computer's screen, for a print
+#: waiting on the person's account, is display only: this computer does not
+#: check it, no reply carries it, and it starts nothing.  No argument is put
+#: on the banner as words: the part's size arrives as three numbers
+#: (``size_mm``), which this computer words.
+BRIDGE_OWN_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "show_print_code": frozenset({"ask", "code", "printer_name", "size_mm"}),
+    }
+)
 
 #: The code a refused relayed call carries back to the server, for a tool or
 #: an argument off the list; a refused argument also names it (``argument``).
@@ -157,6 +182,8 @@ def bridge_refusal(tool: str, args: Any) -> dict | None:
     ``None`` when it will.  Judged on the call as it arrived, before the
     bridge fetches anything or fills any argument itself."""
     allowed = BRIDGE_ARGUMENTS.get(tool)
+    if allowed is None:
+        allowed = BRIDGE_OWN_ARGUMENTS.get(tool)
     if allowed is None:
         return {
             "message": (
@@ -262,7 +289,7 @@ def handle_relay_request(
             if tool == "slice_and_print":
                 args.update(owner_words(authority))
         ran = True
-        result = call_tool(tool, args)
+        result = show_code(args) if tool == SHOW_CODE else call_tool(tool, args)
         # The answer leaves this computer here, whichever tool gave it.
         return {"request_id": request_id, "ok": True, "result": scrub_relayed(result)}
     except Exception as exc:  # deliberately broad — one call must not kill the ws
@@ -273,6 +300,50 @@ def handle_relay_request(
             from kiln.print_consent import reset_consent
 
             reset_consent(reset)
+
+
+#: The shape of a waiting ask's id.
+_ASK_ID_SHAPE = re.compile(r"[A-Za-z0-9_-]{1,80}")
+#: The answer for an ask or a printer that is not this computer's.
+NO_ASK_HERE_CODE = "NO_ASK_HERE"
+
+
+def show_code(args: dict[str, Any]) -> dict[str, Any]:
+    """Show the handed ``code`` on this computer's screen for the waiting
+    ask ``ask``, on ``printer_name``, which must be one of this computer's.
+    Nothing handed over is put on the banner as words: the part is named by
+    its size, ``size_mm`` (three lengths in millimeters, worded here; with
+    none, no code is shown), and the printer the way its owner names it.
+    The reply says whether a code is on the screen (``code_shown``) and
+    never carries it."""
+    from kiln import screen_code
+    from kiln import server as _server
+    from kiln.runtime_env import is_hosted_multitenant
+
+    ask = str(args.get("ask") or "").strip()
+    printer = str(args.get("printer_name") or "").strip()
+    known = False
+    if _ASK_ID_SHAPE.fullmatch(ask) and printer and not is_hosted_multitenant():
+        try:
+            known = printer in _server._get_registry()
+        except Exception:  # noqa: BLE001 -- a printer that cannot be looked up is not one of this computer's
+            known = False
+    if not known:
+        return {"success": False, "error": {
+            "code": NO_ASK_HERE_CODE,
+            "message": "No print is waiting for a code on this computer.",
+        }}
+    shown = screen_code.show_handed_code(
+        code=str(args.get("code") or ""), ask=ask, size_mm=args.get("size_mm"), printer_name=printer,
+        printer_label=_server._printer_label_for_a_person(printer), host="an AI app",
+    )
+    outcome = shown.get("outcome")
+    reply: dict[str, Any] = {"success": True, "code_shown": outcome}
+    if outcome == screen_code.SHOWN:
+        reply["may_go_unseen"] = bool(screen_code.may_go_unseen())
+    elif outcome == screen_code.COOLDOWN:
+        reply["seconds_left"] = int(shown.get("seconds_left") or 60)
+    return reply
 
 
 #: The code a relayed print that names no saved make is answered with.
@@ -490,7 +561,9 @@ def _consent_from_authority(block: Any, *, file_name: str, printer_name: Any):
         SOURCE_HOSTED_APPROVAL,
         SOURCE_HOSTED_DELEGATION,
         PrintConsent,
+        as_start_event_id,
     )
+    from kiln.print_signoff import new_approval_id
 
     if not isinstance(block, dict):
         return None
@@ -542,6 +615,11 @@ def _consent_from_authority(block: Any, *, file_name: str, printer_name: Any):
         # their approval of this one print; an agent printing under it, or
         # under a delegation, never carries it.
         unchecked_bed=kind == "approval" and said_go_by == grantor and block.get("unchecked_bed") is True,
+        # The record the servers made for this start; the print's row keeps
+        # it so the ending names the start it ends.
+        start_event_id=as_start_event_id(block.get("event_id")),
+        # One approval starts one print; a delegation starts many.
+        approval_id=new_approval_id() if kind == "approval" else "",
     )
 
 
@@ -576,7 +654,10 @@ def _default_tool_caller() -> ToolCaller:
         # The same list :func:`handle_relay_request` reads, asked again here so
         # a second way into this caller cannot run a tool the list leaves out.
         if name not in BRIDGE_TOOLS:
-            raise ValueError(bridge_refusal(name, args)["message"])
+            refused = bridge_refusal(name, args)
+            # A call of the bridge's own is not refused as a relayed frame,
+            # and is still not a tool: this caller runs tools only.
+            raise ValueError(refused["message"] if refused else f"{name[:64]} is not a tool this computer runs.")
         tool = _server.mcp._tool_manager._tools.get(name)
         if tool is None:
             raise ValueError(f"tool {name!r} is not available on this machine")
@@ -589,7 +670,7 @@ def _default_tool_caller() -> ToolCaller:
         if two_goals is not None:
             raise ValueError(two_goals)
         args, _ = as_declared(declared, args)
-        return tool.fn(**args)
+        return _server.run_relayed(name, lambda: tool.fn(**args))
 
     return call_tool
 
@@ -891,21 +972,30 @@ def _device_platform() -> str:
 # ---------------------------------------------------------------------------
 
 
-#: The registry's name for whichever printer is active (``kiln.registry``).
-_ACTIVE_ALIAS = "default"
-
-
 def _alias_beside_a_saved_name(registry: Any, name: str) -> bool:
-    """True when *name* is the active-printer alias AND the same machine is
-    also registered under a name its owner saved.  Asked of the registry
+    """True when *name* is the active-printer alias
+    (:data:`kiln.registry.ACTIVE_ALIAS`) AND the same machine is also
+    registered under a name its owner saved.  Asked of the registry
     (``aliases_of``), so two different printers are never merged by name."""
-    if name.strip().lower() != _ACTIVE_ALIAS:
+    from kiln.registry import ACTIVE_ALIAS
+
+    if name.strip().lower() != ACTIVE_ALIAS:
         return False
     try:
-        others = [n for n in registry.aliases_of(name) if str(n).strip().lower() != _ACTIVE_ALIAS]
+        others = [n for n in registry.aliases_of(name) if str(n).strip().lower() != ACTIVE_ALIAS]
     except Exception:  # noqa: BLE001 -- unsure: keep the name, routing still works
         return False
     return bool(others)
+
+
+def _shows_codes() -> bool:
+    """Whether a print's code can be put on this computer's screen."""
+    try:
+        from kiln import screen_code
+
+        return bool(screen_code.screen_available())
+    except Exception:  # noqa: BLE001 -- unsure: say nothing, and no code is handed over
+        return False
 
 
 class BridgeClient:
@@ -1210,10 +1300,15 @@ class BridgeClient:
                 await self._announce_if_changed(ws)
 
     async def _announce(self, ws, printers: tuple[str, ...]) -> None:
-        """Tell the relay which printers are here.  Best-effort: a frame that
-        cannot be sent leaves the relay routing this computer as it was."""
+        """Tell the relay which printers are here, and that this computer
+        has a screen a print's code can be shown on, when it has one.
+        Best-effort: a frame that cannot be sent leaves the relay routing
+        this computer as it was."""
         with contextlib.suppress(Exception):
-            await ws.send(json.dumps({"announce": {"printers": list(printers)}}))
+            said: dict[str, Any] = {"printers": list(printers)}
+            if _shows_codes():
+                said["shows_codes"] = True
+            await ws.send(json.dumps({"announce": said}))
             self._announced = printers
 
     async def _announce_when_ready(self, ws) -> None:
@@ -1777,7 +1872,14 @@ class AskCard:
             and 0 < grams <= _CARD_FILAMENT_MAX_G
         ):
             out["filament_g"] = round(float(grams), 2)
-        material = _card_text(self.material)
+        # The material said as every approval says one: filament types
+        # (``PLA + PETG`` for several), else nothing
+        # (:func:`kiln.print_consent.facts_material`).
+        from kiln.print_consent import facts_material
+
+        parts = self.material.split(" + ") if isinstance(self.material, str) else []
+        kept = [facts_material(part) for part in parts]
+        material = " + ".join(kept) if kept and all(kept) else ""
         if material and len(material) <= _CARD_MATERIAL_MAX:
             out["material"] = material
         if self.printer_state in _CARD_PRINTER_STATES:
@@ -2098,7 +2200,7 @@ def _observe_in_background(api: str, bearer: str, nonce: str) -> None:
 
 def ask_the_account(
     *, file_sha256: str, file_name: str, printer_name: str, picture_path: str | None, shown_door: str,
-    card: AskCard | None = None,
+    card: AskCard | None = None, local_path: str = "",
 ) -> AccountAsk | None:
     """``POST /api/print-authority/pending``: ask the signed-in account
     about this print, once while an ask is live.
@@ -2108,7 +2210,8 @@ def ask_the_account(
     ``shown_door``, ``picture_png_b64`` (``""`` when there is none),
     ``machine_fingerprint`` (this install's heartbeat device) and
     ``observe_nonce``; and, for the person's card, ``display_name`` (the
-    file as a person names it, :func:`kiln.print_consent.display_name`),
+    file as a person names it, :func:`kiln.print_consent.display_name`, read
+    from *local_path*, this computer's copy of the file, when there is one),
     ``asked_from`` (:func:`asked_from`) and whichever of *card*'s fields
     hold a value (:meth:`AskCard.fields`) — a field with nothing honest to
     say is left out.  Reads ``pending.id``, ``pending.expires_at`` and
@@ -2158,7 +2261,9 @@ def ask_the_account(
         "observe_nonce": nonce,
     }
     extra: dict[str, Any] = {}
-    shown = _fits(_card_text(display_name(str(file_name or ""))), _CARD_TEXT_MAX)
+    shown = _fits(
+        _card_text(display_name(str(local_path or file_name or ""), file_sha256=str(file_sha256))), _CARD_TEXT_MAX,
+    )
     if shown:
         extra["display_name"] = shown
     where = asked_from()
@@ -2419,11 +2524,13 @@ def revoke_on_account(grant_id: str, *, reason: str = "") -> bool:
     return 200 <= status < 300 or read_refusal(data).code in ("delegation_revoked", "delegation_unknown")
 
 
-def record_start(*, authority_id: str, kind: str, file_sha256: str, printer_name: str) -> bool:
+def record_start(*, authority_id: str, kind: str, file_sha256: str, printer_name: str) -> bool | str:
     """``POST /api/print-authority/record-start`` with ``authority_id``,
     ``kind``, ``file_sha256`` and ``printer_name``: this machine is starting
-    the print that answer covers.  True only when the server said so (a 2xx
-    carrying ``event``).  Never raises."""
+    the print that answer covers.  Truthy only when the server said so (a 2xx
+    carrying ``event``): the id of the start record it made when the answer
+    names a well-formed one (:func:`kiln.print_consent.as_start_event_id`),
+    else ``True``.  ``False`` otherwise.  Never raises."""
     if not authority_id:
         return False
     bearer = account_bearer()
@@ -2442,7 +2549,9 @@ def record_start(*, authority_id: str, kind: str, file_sha256: str, printer_name
     if not (200 <= status < 300) or not isinstance(data.get("event"), dict):
         logger.debug("account: record-start answered %s (%s)", status, read_refusal(data).code)
         return False
-    return True
+    from kiln.print_consent import as_start_event_id
+
+    return as_start_event_id(data["event"].get("id")) or True
 
 
 def confirm_on_screen(challenge_id: str) -> tuple[bool, str, str]:
@@ -2530,6 +2639,51 @@ def _start_stranded_cooldown_watch() -> threading.Event:
         return threading.Event()
 
 
+#: How long after its start the bridge first asks whether its Kiln is still
+#: accepted, so a bridge that has just started is connected before it looks.
+_SELF_UPDATE_FIRST_S = 90.0
+
+
+def _restart_from_outside() -> None:
+    """Start this bridge again on the Kiln now on disk, the way
+    ``kiln bridge restart`` does, from a process of its own: the restart
+    ends this one."""
+    import subprocess
+    import sys
+
+    from kiln import run_program
+
+    run_program.Popen(  # noqa: S603 — this Python, Kiln's own command
+        [sys.executable, "-m", "kiln", "bridge", "restart"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def _self_update_loop(stop: threading.Event) -> None:
+    from kiln import auto_update
+
+    wait = _SELF_UPDATE_FIRST_S
+    while not stop.wait(wait):
+        wait = auto_update.BRIDGE_TICK_S
+        if auto_update.bridge_tick(restart=_restart_from_outside) == auto_update.DONE:
+            return
+
+
+def _start_self_update_watch() -> threading.Event:
+    """A bridge whose Kiln the servers no longer accept updates itself and
+    starts again, once nothing is printing (:mod:`kiln.auto_update`).  A web
+    customer's bridge has no chat to say it in, so it looks on its own."""
+    stop = threading.Event()
+    try:
+        threading.Thread(target=_self_update_loop, args=(stop,), name="kiln-bridge-self-update", daemon=True).start()
+    except Exception:  # noqa: BLE001 — the bridge runs without it
+        logger.debug("bridge self-update watch not started", exc_info=True)
+    return stop
+
+
 def run_bridge() -> None:
     """Blocking entry point: ``python -m kiln.bridge_client``.
 
@@ -2539,6 +2693,7 @@ def run_bridge() -> None:
     """
     logging.basicConfig(level=logging.INFO)
     client = BridgeClient()
+    _start_self_update_watch()
     try:
         asyncio.run(client.run())
     finally:

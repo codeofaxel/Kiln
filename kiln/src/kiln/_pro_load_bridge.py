@@ -14,7 +14,10 @@ Asked in one of two places, in order:
    (imported by name in :func:`_local`, never by a string, so a static
    reader of the call graph sees the crossing).
 2. **served**: Kiln's servers answer through :data:`WIRE_TOOL`, asked through
-   the door every served tool uses (:func:`kiln.server._pro_api_call`).
+   the door every served tool uses (:func:`kiln.server._pro_api_call`).  The
+   call carries this install's printers (their names, models and which is
+   the default: the same ``printer_facts`` reading every served printer
+   tool sends), so the figure is worked out for the person's own printer.
 
 No answer is a :class:`~kiln.served_answer.Miss` (offline, signed out, no
 answer, or refused).  A load figure is a verdict, so the door that asked
@@ -33,6 +36,8 @@ logger = logging.getLogger(__name__)
 
 #: The served tool that answers for one part.
 WIRE_TOOL = "estimate_load_figure"
+#: The reading the call carries: this install's printers, as plain facts.
+_PRINTER_FACTS = "printer_facts"
 #: Where the same answer is read from when kiln-pro IS installed here.
 LOCAL_MODULE = "kiln_pro.load_capacity"
 #: A miss with nothing asked of Kiln's servers: kiln-pro on this computer failed.
@@ -120,20 +125,38 @@ def _served(
         from kiln.server import _pro_api_call
     except Exception:  # noqa: BLE001
         return None, Miss("unanswered", _NOT_ASKED, "this install could not open its connection to Kiln's servers")
+    kwargs: dict[str, Any] = {
+        "material": material,
+        "cross_section_mm2": float(cross_section_mm2),
+        "cantilever_length_mm": float(cantilever_length_mm),
+        "load_across_layers": bool(load_across_layers),
+    }
+    printers = _printers(kwargs)
+    if printers:
+        kwargs["step_results"] = printers
     try:
-        answer = _pro_api_call(
-            WIRE_TOOL,
-            # The person asked for exactly this figure (estimate_structural_load).
-            _asked_by_user=True,
-            material=material,
-            cross_section_mm2=float(cross_section_mm2),
-            cantilever_length_mm=float(cantilever_length_mm),
-            load_across_layers=bool(load_across_layers),
-        )
+        # The person asked for exactly this figure (estimate_structural_load).
+        answer = _pro_api_call(WIRE_TOOL, _asked_by_user=True, **kwargs)
     except Exception as exc:  # noqa: BLE001 -- the network is a miss to word, never a traceback
         logger.debug("load figure not served", exc_info=True)
         return None, classify_transport_error(exc)
     return _read(answer)
+
+
+def _printers(call: dict[str, Any]) -> dict[str, Any]:
+    """This install's printers, read the way every served printer tool reads
+    them, or ``{}`` when they cannot be read: the figure is still asked for,
+    and the answer then says it does not know the printer."""
+    try:
+        from kiln import served_steps
+
+        printers, refusal = served_steps.read_first(
+            WIRE_TOOL, [{"kind": _PRINTER_FACTS}], printer_name="", call=call,
+        )
+    except Exception:  # noqa: BLE001 -- the figure never fails for want of the printer list
+        logger.debug("load figure: this install's printers not read", exc_info=True)
+        return {}
+    return printers if refusal is None else {}
 
 
 __all__ = ["LOCAL_MODULE", "WIRE_TOOL", "load_figure"]

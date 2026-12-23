@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from kiln import _fonts
+from kiln import _fonts, printed_solid
 from kiln import plain_words as _plain_words
 from kiln.emboss_generator import _openscad_version_year, get_openscad_version
 from kiln.openscad_runner import run_openscad
@@ -45,37 +45,33 @@ logger = logging.getLogger(__name__)
 # Bambu-wrapped 3MF thumbnail fallback
 # ---------------------------------------------------------------------------
 #
-# A 3MF that Kiln wraps for a Bambu printer carries a placeholder model and
-# the sliced plate as gcode.  For such a file ``visualize_model`` returns the
-# plate thumbnails the slicer embedded instead of a mesh render.
+# A sliced archive whose model is not the print, and that Kiln can draw neither
+# from a model on record nor from its printed lines, has only the small plate
+# pictures its slicer embedded.  They are shown as what they are.
 
 _BAMBU_THUMBNAIL_MAP: list[tuple[str, str, str]] = [
     # (archive_member, angle_label, description)
     (
         "Auxiliaries/.thumbnails/thumbnail_middle.png",
         "isometric",
-        "Slicer plate thumbnail (Bambu LCD preview) — 3/4 overview",
+        "The slicer's own small picture of the plate",
     ),
     (
         "Metadata/top_1.png",
         "top",
-        "Slicer top-down plate render",
+        "The slicer's own small picture of the plate, from above",
     ),
     (
         "Metadata/plate_1.png",
         "front",
-        "Slicer plate render (primary)",
+        "The slicer's own small picture of the plate",
     ),
     (
         "Auxiliaries/.thumbnails/thumbnail_small.png",
         "bottom",
-        "Slicer small plate thumbnail (fallback)",
+        "The slicer's own smallest picture of the plate",
     ),
 ]
-
-# Below this size, the archive's ``3D/3dmodel.model`` is treated as a placeholder.
-_BAMBU_PLACEHOLDER_MODEL_MAX_BYTES = 4096
-
 
 def _default_output_dir() -> str:
     """A UNIQUE output directory for one visualize call, never shared.
@@ -86,24 +82,6 @@ def _default_output_dir() -> str:
 
     root = kiln_output_dir("kiln_visualizations")
     return tempfile.mkdtemp(prefix="viz_", dir=root)
-
-
-def _is_bambu_wrapped_3mf(file_path: str) -> bool:
-    """Return True when the 3MF at *file_path* looks like a Bambu wrapper.
-
-    True when the archive holds ``Metadata/plate_1.gcode`` and its
-    ``3D/3dmodel.model`` is below ``_BAMBU_PLACEHOLDER_MODEL_MAX_BYTES``.
-    """
-    try:
-        with UntrustedZipFile(file_path, "r") as zf:
-            members = set(zf.namelist())
-            if "Metadata/plate_1.gcode" not in members:
-                return False
-            if "3D/3dmodel.model" not in members:
-                return False
-            return zf.getinfo("3D/3dmodel.model").file_size <= _BAMBU_PLACEHOLDER_MODEL_MAX_BYTES
-    except (zipfile.BadZipFile, KeyError, OSError):
-        return False
 
 
 def _extract_bambu_thumbnails(
@@ -173,7 +151,7 @@ _ANGLE_ROTATIONS: dict[str, tuple[float, float, float]] = {
     "wedge_iso": (55, 0, 35),
     "front": (90, 0, 0),
     "right": (90, 0, 90),
-    "top": (15, 0, 10),
+    "top": (15, 0, 0),
     "bottom": (170, 0, 15),
     "back": (90, 0, 180),
 }
@@ -219,7 +197,7 @@ def _adapt_angles_to_bbox(
         angles["back"] = (tilt, 0, 180)
     elif aspect > _TALL_ASPECT_RATIO:
         # Tall — pull top/bottom further off-axis to catch detail.
-        angles["top"] = (30, 0, 10)
+        angles["top"] = (30, 0, 0)
         angles["bottom"] = (150, 0, 15)
 
     return angles
@@ -238,13 +216,14 @@ def _get_bounding_box(scad_path: str) -> _BoundingBoxInfo:
     """Get model bounding box and return camera center + distance.
 
     For STL files: parses the binary/ASCII STL header directly.
+    For 3MF files: the plate as it prints, every piece where it sits.
     For SCAD files with ``import("...")``: reads the embedded STL path.
     For pure parametric SCAD: compiles to a temp STL via OpenSCAD to get
     the real bounding box.  Falls back to default distance if all else fails.
     """
     try:
         stl_path = None
-        if scad_path.lower().endswith(".stl"):
+        if scad_path.lower().endswith((".stl", ".3mf")):
             stl_path = scad_path
         elif scad_path.lower().endswith(".scad"):
             content = Path(scad_path).read_text(encoding="utf-8")
@@ -258,6 +237,10 @@ def _get_bounding_box(scad_path: str) -> _BoundingBoxInfo:
 
         if stl_path and os.path.isfile(stl_path) and stl_path.lower().endswith(".stl"):
             return _distance_from_stl(stl_path)
+        if stl_path and os.path.isfile(stl_path) and stl_path.lower().endswith(".3mf"):
+            from kiln.threemf_parser import parse_colored_3mf
+
+            return _bbox_from_triangles(parse_colored_3mf(stl_path, placed=True).triangles)
 
     except Exception:
         logger.debug("Bounding box detection failed", exc_info=True)
@@ -673,10 +656,263 @@ def _why_not_drawn(file_path: str, views: list[dict]) -> tuple[str, str, str | N
 #: For the assistant, when the time ran out before any picture was drawn.
 RETRY_WITH_ONE = "No picture fit in the time this call had. On the next try, ask for one angle."
 
+#: Sliced print files that hold printed lines and no model.
+_PRINT_FILE_SUFFIXES = frozenset({".gcode", ".gco", ".bgcode"})
+
+#: The pictures a print file drawn from its printed lines is shown in.
+LINE_ANGLES = ("isometric", "front", "top")
+
+#: Said beside the slicer's own small pictures, the only pictures of a print
+#: file Kiln could not draw.
+SLICER_PICTURE_NOTE = (
+    "Kiln couldn't draw {name} here ({why}). These are the slicer's own small pictures "
+    "of the plate, not a view of the part: they show its outline, not its shape or its colors."
+)
+NOT_DRAWN_PRINT_FILE = "Kiln couldn't draw {name} here: {why}."
+
+
+def _with_link(result: dict, target: str, share_link: bool) -> dict:
+    """*result* with the browser link for *target* when one can be issued,
+    and the still door's ``shown`` field."""
+    if share_link:
+        from kiln.stage_link import stage_link_for
+
+        link = stage_link_for(target)
+        if link:
+            result["viewer_url"] = link["viewer_url"]
+            result["viewer_expires_at"] = link["expires_at"]
+    result["shown"] = _shown_by_the_still_door(result, target)
+    return result
+
+
+def _visualize_print_file(
+    file_path: str, *, output_dir: str | None, width: int, height: int, angles: list[str] | None,
+    color: str, timeout: int, allow_stage: bool, share_link: bool, deadline: float | None,
+    plate_number: int = 1, patient: bool = False,
+) -> dict:
+    """:func:`visualize_model` for a print file whose model is not the print:
+    the model this computer sliced it from when one is on record, else the
+    solid its printed lines make (:mod:`kiln.printed_solid`), else the lines
+    themselves photographed on the stage, else the slicer's own small
+    pictures, said as such.  An archive of several plates is drawn as the
+    plate that prints."""
+    from kiln import shown_color
+    from kiln.preview_evidence import stage_file_for
+    from kiln.print_plate import plate_file, plate_words, plates_in
+
+    name = Path(file_path).name
+    shown = shown_color.current()
+    plates = len(plates_in(file_path))
+    if angles and not {x.lower() for x in angles} & {a[0] for a in _CAMERA_ANGLES}:
+        return {
+            "success": False,
+            "error": f"No valid angles in {angles}. Valid: {_listed([a[0] for a in _CAMERA_ANGLES])}",
+            "code": "INVALID_ANGLES",
+        }
+    out_dir = output_dir or _default_output_dir()
+    os.makedirs(out_dir, mode=0o700, exist_ok=True)
+    work = tempfile.mkdtemp(prefix="kiln_print_file_")
+    try:
+        drawn_file, which = file_path, name
+        if plates > 1:
+            which = plate_words(file_path, plate_number)
+            drawn_file = plate_file(file_path, plate_number)
+            if drawn_file is None:
+                said = NOT_DRAWN_PRINT_FILE.format(name=name, why=f"it holds {plates} plates and no plate {plate_number}")
+                return {"success": False, "error": said, "message": said, "code": "NOT_DRAWN", "file_path": file_path}
+        # A link, like the pictures, is to the plate: its page opens on it.
+        linked = drawn_file if plates > 1 else file_path
+        drawing: dict[str, Any] = {
+            "plate_number": plate_number, "output_dir": out_dir, "width": width, "height": height, "angles": angles, "color": color,
+            "timeout": timeout, "allow_stage": allow_stage, "deadline": deadline, "patient": patient,
+        }
+        solid = printed_solid.solid_file(drawn_file, work, colors=shown.filaments if shown is not None else ())
+        if plates <= 1:
+            # The model it was sliced from draws the same part more finely,
+            # when it is the size of what the file prints.
+            staged, shows = stage_file_for(file_path)
+            if staged and os.path.abspath(staged) != file_path and (solid is None or solid.is_the_size_of(staged)):
+                result = visualize_model(staged, share_link=share_link, shown_in=shown, **{**drawing, "plate_number": 1})
+                result["shows"] = shows
+                return result
+        result = _drawn_as_a_solid(solid.path, evidence_for=file_path, **drawing) if solid is not None else None
+        if allow_stage and solid is not None and solid.triangles > _PAINTED_TRIANGLES and (
+            result is None or result.get("renderer") not in _stage_renderers()
+        ):
+            # A part this heavy is drawn as a plainer solid.
+            os.makedirs(coarse := os.path.join(work, "coarse"), exist_ok=True)
+            plainer = printed_solid.solid_file(
+                drawn_file, coarse, colors=shown.filaments if shown is not None else (), max_triangles=_PAINTED_TRIANGLES,
+            )
+            if plainer is not None:
+                result = _drawn_as_a_solid(
+                    plainer.path, evidence_for=file_path, photograph=False, **drawing,
+                ) or result
+        if result is not None:
+            result["shows"] = printed_solid.SOLID_SAID.format(name=which)
+        elif allow_stage:
+            result = _drawn_from_lines(
+                drawn_file, evidence_for=file_path, which=which, output_dir=out_dir, width=width, height=height,
+                angles=angles, deadline=deadline, plate_number=plate_number,
+            )
+        if result is not None:
+            result.update(output_dir=out_dir, file_path=file_path, file_type=Path(file_path).suffix.lower())
+            if plates > 1:
+                result["plate_number"] = plate_number
+            return _with_link(result, linked, share_link)
+        why = _why_no_picture(drawn_file, which)
+        thumbs = (
+            _extract_bambu_thumbnails(file_path, out_dir, angles=angles)
+            if file_path.lower().endswith(".3mf") and plates <= 1 else []
+        )
+        if thumbs:
+            said = SLICER_PICTURE_NOTE.format(name=name, why=why)
+            result = {
+                "success": True, "views": thumbs, "output_dir": out_dir, "file_path": file_path,
+                "file_type": ".3mf",
+                # The slicer's own embedded plate pictures, not a drawing of the part.
+                "renderer": "slicer_thumbnails", "source": "bambu_3mf_thumbnails",
+                "rendered": len(thumbs), "failed": 0, "message": said, "not_drawn": said,
+            }
+            return _with_link(result, file_path, share_link)
+        said = NOT_DRAWN_PRINT_FILE.format(name=name, why=why)
+        return _with_link(
+            {"success": False, "error": said, "message": said, "code": "NOT_DRAWN", "file_path": file_path},
+            linked, share_link,
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+#: The triangles a solid is painted with where it could not be photographed.
+_PAINTED_TRIANGLES = 30_000
+
+
+def _stage_renderers() -> tuple[str, ...]:
+    from kiln.preview_evidence import STAGE_RENDERERS
+
+    return STAGE_RENDERERS
+
+
+def _drawn_as_a_solid(solid: str, *, evidence_for: str, **drawing: Any) -> dict | None:
+    """The model file *solid*, which a print's lines make, as pictures of
+    the print at *evidence_for*, or ``None`` when it could not be drawn."""
+    from kiln import shown_color
+
+    shown = shown_color.current()
+    # A solid of several filaments already carries the colors it is shown in.
+    with shown_color.showing(shown if shown is not None and shown.one else None):
+        result = _visualize_model(solid, evidence_for=evidence_for, share_link=False, **drawing)
+    return result if result.get("success") else None
+
+
+def _drawn_from_lines(
+    drawn_file: str, *, evidence_for: str, which: str, output_dir: str, width: int, height: int,
+    angles: list[str] | None, deadline: float | None, plate_number: int = 1,
+) -> dict | None:
+    """*drawn_file*'s printed lines photographed on the stage, or ``None``."""
+    from kiln.preview_evidence import record, sliced_file_prints_something, stage_draws_sliced_files
+    from kiln.stage_still import try_render_stage_views
+
+    if not stage_draws_sliced_files() or not sliced_file_prints_something(drawn_file):
+        return None
+    # Printed lines are photographed one picture at a time, so three by default.
+    wanted = {x.lower() for x in angles or LINE_ANGLES}
+    selected = [a for a in _CAMERA_ANGLES if a[0] in wanted]
+    views = try_render_stage_views(
+        drawn_file, selected, dict(_ANGLE_ROTATIONS), output_dir=output_dir, width=width, height=height,
+        deadline=deadline,
+    )
+    if not views:
+        return None
+    record(
+        "png", evidence_for, plate_number=plate_number, renderer="stage", views=len(views),
+        shown_sha=_sha_of_views(views),
+        picture=str(views[0]["path"]),
+    )
+    shows = f"the printed lines of {which}, drawn from the sliced file"
+    result: dict[str, Any] = {
+        "success": True, "views": views, "renderer": "stage", "rendered": len(views), "failed": 0,
+        "shows": shows, "from_lines": True,
+        "message": f"Rendered {len(views)}/{len(selected)} angles of {shows}.",
+    }
+    if thinned := views[0].get("drawn"):
+        result["drawn"] = thinned
+        result["message"] += f" The pictures are {thinned}."
+    return result
+
+
+def _why_no_picture(drawn_file: str, which: str) -> str:
+    """Why nothing could be drawn of a print file, as a clause."""
+    from kiln.preview_evidence import sliced_file_prints_something, stage_draws_sliced_files
+
+    if not sliced_file_prints_something(drawn_file):
+        return f"{which} lays down no plastic that Kiln can read"
+    if not stage_draws_sliced_files():
+        return "the lines in it aren't labelled, and Kiln's 3D stage isn't on this computer"
+    return "Kiln's 3D stage could not be photographed on this computer"
+
+
+def _holds_plates(file_path: str) -> int:
+    """How many sliced plates the archive at *file_path* holds (0 for none)."""
+    from kiln.print_plate import plates_in
+
+    return len(plates_in(file_path))
+
 
 def visualize_model(
     file_path: str,
     *,
+    shown_in: Any = None,
+    plate_number: int = 1,
+    **kwargs: Any,
+) -> dict:
+    """Still renders of a 3D model (:func:`_visualize_model`'s arguments), a
+    print file drawn in the color it will print in.
+
+    *shown_in* is what the print is shown in (:func:`kiln.shown_color.for_print`),
+    worked out here without asking a printer when it is not given; the
+    result says it in ``shown_in``.  *plate_number* is the plate of a
+    several-plate archive that prints."""
+    from kiln import shown_color
+
+    path = os.path.abspath(file_path) if file_path else file_path
+    ext = Path(path or "").suffix.lower()
+    is_print = bool(path) and os.path.isfile(path) and (
+        ext in _PRINT_FILE_SUFFIXES or (ext == ".3mf" and _holds_plates(path) > 0)
+    )
+    if shown_in is None and is_print and not kwargs.get("color"):
+        shown_in = shown_color.for_print(path, read_printer=False, plate_number=plate_number)
+    if shown_in is not None and not kwargs.get("color") and shown_in.color:
+        kwargs["color"] = shown_in.color
+    with shown_color.showing(shown_in):
+        result = _visualize_model(file_path, plate_number=plate_number, **kwargs)
+    if (
+        shown_in is not None and shown_in.said and isinstance(result, dict) and result.get("success")
+        and result.get("renderer") != "slicer_thumbnails"
+    ):
+        from kiln.stage_still import stage_paints_lines_in_one_color
+
+        result["shown_in"] = (
+            shown_in.said if not result.get("from_lines") or stage_paints_lines_in_one_color()
+            else "drawn in colors for each kind of line, not in the filament's"
+        )
+    if is_print and ext == ".3mf" and isinstance(result, dict) and result.get("success") and not result.get("from_lines"):
+        from kiln.multicolor_3mf import print_file_colors_sentence
+
+        said = print_file_colors_sentence(path)
+        if said:
+            result["colors"] = said
+    return result
+
+
+def _visualize_model(
+    file_path: str,
+    *,
+    evidence_for: str | None = None,
+    patient: bool = False,
+    photograph: bool = True,
+    plate_number: int = 1,
     output_dir: str | None = None,
     width: int = 800,
     height: int = 600,
@@ -697,7 +933,7 @@ def visualize_model(
     Render a 3D model from multiple camera angles.
 
     Args:
-        file_path: Path to an STL, 3MF, OBJ, or SCAD file.
+        file_path: Path to an STL, 3MF, OBJ, glTF (.glb / .gltf), PLY or SCAD file.
         output_dir: Directory for output PNGs. Defaults to a temp dir.
         width: Image width in pixels.
         height: Image height in pixels.
@@ -747,7 +983,9 @@ def visualize_model(
         }
 
     ext = Path(file_path).suffix.lower()
-    supported = {".stl", ".obj", ".scad", ".3mf"}
+    from kiln.drawable_mesh import DRAWABLE_MESH_SUFFIXES, needs_copy
+
+    supported = DRAWABLE_MESH_SUFFIXES | {".scad", *_PRINT_FILE_SUFFIXES}
     if ext not in supported:
         return {
             "success": False,
@@ -755,23 +993,44 @@ def visualize_model(
             "code": "UNSUPPORTED_FORMAT",
         }
 
+    # A print file whose model is not the print (none, a placeholder, or one
+    # its plate does not print) is drawn as the stage draws it.
+    from kiln.stage_link import drawn_from_lines
+
+    if ext in _PRINT_FILE_SUFFIXES or (
+        ext == ".3mf" and (_holds_plates(file_path) > 1 or drawn_from_lines(file_path))
+    ):
+        return _visualize_print_file(
+            file_path, output_dir=output_dir, width=width, height=height, angles=angles,
+            color=color, timeout=timeout, allow_stage=allow_stage, share_link=share_link, deadline=deadline,
+            plate_number=plate_number, patient=patient,
+        )
+
     # ------------------------------------------------------------------
     # Colored 3MF — per-face colors.  With the stage allowed, the stage
     # backends draw it first; the colored renderer is the fallback.
     # ------------------------------------------------------------------
     colored_mesh = None
     mark_highlighted = False
+    if needs_copy(file_path):
+        # A glTF or PLY: the stage reads it as it is; the colored renderer
+        # draws its stated colors, and OpenSCAD an STL copy of it.
+        from kiln.drawable_mesh import colored_mesh as _read_colors
+
+        colored_mesh = _read_colors(file_path)
     if ext in (".stl", ".obj"):
         # A part with a mark in its own color: the mark's faces are drawn in a darker
         # tone so its words can be read.
         colored_mesh = _mark_highlighted(file_path, color)
         mark_highlighted = colored_mesh is not None
-    if ext == ".3mf":
+    from kiln.shown_color import one_color
+
+    if ext == ".3mf" and not one_color():
         try:
             from kiln.colored_renderer import render_colored_mesh_multi_angle
             from kiln.threemf_parser import parse_colored_3mf
 
-            mesh = parse_colored_3mf(file_path)
+            mesh = parse_colored_3mf(file_path, placed=True)
             if mesh.colors_found and allow_stage:
                 logger.debug(
                     "3MF has per-face colors (%d unique) — stage first, colored renderer after",
@@ -822,39 +1081,6 @@ def visualize_model(
         except Exception:  # noqa: BLE001
             logger.debug("Colored 3MF parse/render failed — falling through to OpenSCAD", exc_info=True)
 
-        # A Bambu-wrapped 3MF shows the slicer's embedded plate thumbnails.
-        if colored_mesh is None and _is_bambu_wrapped_3mf(file_path):
-            logger.debug("3MF is Bambu-wrapped — extracting slicer thumbnails")
-            thumb_out_dir = output_dir or _default_output_dir()
-            bambu_views = _extract_bambu_thumbnails(
-                file_path, thumb_out_dir, angles=angles,
-            )
-            if bambu_views:
-                return {
-                    "success": True,
-                    "views": bambu_views,
-                    "output_dir": thumb_out_dir,
-                    "file_path": file_path,
-                    "file_type": ext,
-                    # The slicer's own embedded plate images, not a render.
-                    "renderer": "slicer_thumbnails",
-                    "rendered": len(bambu_views),
-                    "failed": 0,
-                    "source": "bambu_3mf_thumbnails",
-                    "message": (
-                        f"Surfaced {len(bambu_views)} slicer-embedded "
-                        f"thumbnail(s) for {Path(file_path).name}.  This 3MF "
-                        "wraps gcode for Bambu firmware; its 3D/3dmodel.model "
-                        "entry is a placeholder, so the slicer's own plate "
-                        "renders are the faithful preview.  Same images the "
-                        "Bambu LCD shows."
-                    ),
-                }
-            # No thumbnails: fall through to OpenSCAD, which still returns a structured response.
-            logger.warning(
-                "Bambu 3MF has no usable embedded thumbnails: %s",
-                file_path,
-            )
 
     # Select angles
     if angles:
@@ -878,6 +1104,7 @@ def visualize_model(
     # We use it both to center the model in the wrapper and to set camera distance.
     render_color = color if color else "#AAAAAA"
 
+    copies = contextlib.ExitStack()
     if colored_mesh is not None:
         # The parsed triangles already say where the part is; no OpenSCAD
         # export is needed for a bbox, and no SCAD wrapper — the stage and
@@ -886,15 +1113,28 @@ def visualize_model(
         scad_path = file_path
         is_wrapper = False
     else:
+        # OpenSCAD imports STL, OBJ and 3MF only: a glTF or PLY goes in as
+        # an STL copy, held until the last view is drawn.
+        from kiln.drawable_mesh import stl_copy
+
+        try:
+            scad_source = copies.enter_context(stl_copy(file_path))
+        except Exception as exc:  # noqa: BLE001 -- an unreadable file is said, not raised
+            copies.close()
+            return {
+                "success": False,
+                "error": f"Kiln could not read {Path(file_path).name}: {_plain_words.sentence(exc)}",
+                "code": "UNREADABLE_MESH",
+            }
         # Pre-compute bbox from raw file for centering.
-        _raw_scad = _make_scad_wrapper(file_path, color=render_color)
+        _raw_scad = _make_scad_wrapper(scad_source, color=render_color)
         bbox = _get_bounding_box(_raw_scad)
-        if _raw_scad != file_path:
+        if _raw_scad != scad_source:
             with contextlib.suppress(OSError):
                 os.unlink(_raw_scad)
 
         # Create the centered wrapper using the bbox.
-        scad_path = _make_scad_wrapper(file_path, color=render_color, bbox=bbox)
+        scad_path = _make_scad_wrapper(scad_source, color=render_color, bbox=bbox)
         is_wrapper = scad_path != file_path
 
     # Aspect-ratio-adaptive angle selection: flat models tilt side views
@@ -937,7 +1177,8 @@ def visualize_model(
             height=height,
             color=color,
             deadline=deadline,
-        ) if allow_stage else None
+            **({"patient": True} if patient else {}),
+        ) if allow_stage and photograph else None
         if stage_views:
             stage_renderer = "stage"
         elif allow_stage:
@@ -955,6 +1196,9 @@ def visualize_model(
                 color=color,
                 deadline=deadline,
                 require_colors=colored_mesh is not None,
+                face_colors=(
+                    [t.color for t in colored_mesh.triangles] if mark_highlighted else None
+                ),
             )
             if stage_views:
                 stage_renderer = "stage_paint"
@@ -1179,7 +1423,8 @@ def visualize_model(
             from kiln.preview_evidence import record as _record_evidence
 
             _record_evidence(
-                "png", file_path, renderer=result["renderer"], views=len(successful),
+                "png", evidence_for or file_path, plate_number=plate_number, renderer=result["renderer"],
+                views=len(successful),
                 shown_sha=_sha_of_views(successful), picture=str(successful[0]["path"]),
             )
 
@@ -1207,6 +1452,7 @@ def visualize_model(
         if is_wrapper:
             with contextlib.suppress(OSError):
                 os.unlink(scad_path)
+        copies.close()
 
 
 def _shown_by_the_still_door(result: dict, file_path: str) -> dict[str, str]:
@@ -1227,10 +1473,12 @@ def _shown_by_the_still_door(result: dict, file_path: str) -> dict[str, str]:
     from kiln.preview_evidence import STAGE_RENDERERS
 
     renderer = result.get("renderer") or "unknown"
-    if renderer in STAGE_RENDERERS:
+    if renderer == "slicer_thumbnails":
+        reason = "the slicer's own small pictures of the plate, not a view of the part: not a sign-off"
+    elif renderer in STAGE_RENDERERS:
         reason = (
             f"static renders in the stage's own look ({renderer}); they sign "
-            "off a print only when neither the panel nor a link is possible"
+            "off a print where no 3D panel can be shown to the person"
         )
     else:
         reason = (

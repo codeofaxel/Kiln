@@ -1,8 +1,8 @@
 """Coverage for the Bambu MQTT → kiln-pro extrusion-event cross-check wire.
 
-When Bambu's MQTT push_status carries an HMS error code in the
-flow-anomaly bucket (extruder feed failure, filament broken at
-extruder, AMS jam, etc.), the bambu adapter hands that signal to
+When Bambu's MQTT push_status carries a screen code in the
+flow-anomaly bucket (a code whose own sentence says the extruder is not
+moving filament as it should), the bambu adapter hands that signal to
 kiln-pro's ``record_extrusion_event_for_printer``.  What kiln-pro does
 with it is its own concern; this file covers the wire.
 
@@ -35,41 +35,14 @@ class TestClassifyFlowAnomaly:
         non_flow_code = 0x0500C010
         assert _classify_flow_anomaly(non_flow_code) is None
 
-    def test_extruder_feed_abnormal_classifies_as_under_extrusion_medium(self):
-        # 03008003 prefix → filament feeding abnormal
-        code = 0x03008003_0000
-        # Pack into an int; the classifier converts to hex internally.
-        result = _classify_flow_anomaly(0x03008003)
-        assert result is not None
-        event_type, severity = result
-        assert event_type == "under_extrusion"
-        assert severity == "medium"
+    def test_a_failed_print_seen_by_the_camera_is_not_a_flow_fault(self):
+        # 0300-8003 is the AI print monitoring seeing loose strands where the
+        # part should be; it says nothing about the extruder or the nozzle.
+        assert _classify_flow_anomaly(0x03008003) is None
 
-    def test_filament_broken_classifies_as_filament_jam_high(self):
-        result = _classify_flow_anomaly(0x03008005)
-        assert result is not None
-        event_type, severity = result
-        assert event_type == "filament_jam"
-        assert severity == "high"
-
-    def test_ams_jam_classifies_as_filament_jam_high(self):
-        result = _classify_flow_anomaly(0x05000B00)
-        assert result is not None
-        event_type, severity = result
-        assert event_type == "filament_jam"
-        assert severity == "high"
-
-    def test_p1_extrusion_failure_classifies_as_low(self):
-        result = _classify_flow_anomaly(0x05000900)
-        assert result is not None
-        _, severity = result
-        assert severity == "low"
-
-    def test_tangled_filament_classifies_as_under_extrusion(self):
-        result = _classify_flow_anomaly(0x03001900)
-        assert result is not None
-        event_type, _ = result
-        assert event_type == "under_extrusion"
+    def test_a_loose_toolhead_cover_is_not_a_flow_fault(self):
+        # 0300-8005 is the toolhead's front cover coming off.
+        assert _classify_flow_anomaly(0x03008005) is None
 
 
 class TestFlowAnomalyPrefixSet:
@@ -80,16 +53,10 @@ class TestFlowAnomalyPrefixSet:
             assert len(prefix) == 8
             assert all(c in "0123456789ABCDEFabcdef" for c in prefix)
 
-    def test_known_prefixes_present(self):
-        # Pin the contract — losing any of these regresses the wire.
-        expected_prefixes = {
-            "03008003",
-            "03008005",
-            "03001900",
-            "05000B00",
-            "05000900",
-        }
-        assert expected_prefixes.issubset(set(_FLOW_ANOMALY_ERROR_PREFIXES))
+    def test_every_prefix_is_shaped_like_a_screen_code(self):
+        # A code outside the screen-code range is not read as a screen code.
+        for prefix in _FLOW_ANOMALY_ERROR_PREFIXES:
+            assert prefix[4].upper() in "48C", prefix
 
 
 class TestImportErrorSafety:

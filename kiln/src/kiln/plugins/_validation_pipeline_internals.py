@@ -1442,15 +1442,20 @@ def _step_estimate(report: _PipelineReport, working_path: str, material: str) ->
     ))
 
 
+#: The plastic a time given with no plastic to weigh is worked out for, and said.
+_TIME_ALONE_PLASTIC = "pla"
+
+
 def _step_estimate_time_alone(report: _PipelineReport, working_path: str, *, unknown: str = "") -> None:
-    """Step 9 with no plastic to weigh or price: the print time alone.
+    """Step 9 with no plastic to weigh or price: the print time alone, for
+    ``_TIME_ALONE_PLASTIC``, and the line says which plastic that is.
     *unknown* is a plastic that was named and Kiln has no weight or price for."""
     time_min = 0
-    source = ""
+    source = f", the time {_TIME_ALONE_PLASTIC.upper()} takes; another plastic can take a little longer"
     try:
         from kiln.generation.validation import estimate_print_time_from_mesh as _est_fn
 
-        time_min = int(_est_fn(working_path).get("time_min", 0))
+        time_min = int(_est_fn(working_path, material=_TIME_ALONE_PLASTIC).get("time_min", 0))
     except Exception as exc:  # noqa: BLE001 — an estimate is a courtesy, never a crash
         report.model_info["estimate_note"] = f"exact estimate unavailable: {_plain_words.said(exc)}"
         bbox_vol_cm3 = report.model_info.get("bounding_box_volume_cm3", 0.0) or 0.0

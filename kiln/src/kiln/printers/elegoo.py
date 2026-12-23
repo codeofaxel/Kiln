@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import http.server
+import ipaddress
 import json
 import logging
 import os
@@ -22,9 +23,11 @@ from kiln import plain_words as _plain_words
 from kiln.cli_command import kiln_command
 from kiln.printers import read_back
 from kiln.printers.base import (
+    CODE_DID_NOT_ANSWER,
     STALE_STATE_WARN_AGE,
     ActiveSlotReading,
     CameraHandshake,
+    CameraRequest,
     FilamentHandlingUnsupported,
     FilamentOpPlan,
     FilamentOpResult,
@@ -40,7 +43,11 @@ from kiln.printers.base import (
     StreamCapability,
     TelemetryCadence,
     UploadResult,
+    camera_request,
     canonical_model_key,
+    nothing_sent_yet,
+    picture_from_answer,
+    shown_address,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -115,6 +122,15 @@ _FLOW_ANOMALY_SEVERITY: dict[int, str] = {
     3: "medium",  # runout — spool-side, but flow is interrupted
     6: "high",    # jam — strong indicator of nozzle / path failure
 }
+
+
+def _ip_address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """*text* as an IP address (an IPv6 zone dropped), or ``None`` when it is a name."""
+    try:
+        return ipaddress.ip_address(text.split("%", 1)[0])
+    except ValueError:
+        return None
+
 
 
 def _classify_flow_anomaly(cause_code: int | None) -> tuple[str, str] | None:
@@ -245,6 +261,8 @@ class ElegooAdapter(PrinterAdapter):
             raise ValueError("host must not be empty")
 
         self._host = host.strip()
+        #: The printer's camera is read over this connection.
+        self._camera_session: requests.Session = requests.Session()
         self._mainboard_id = mainboard_id.strip()
         self._timeout = timeout
 
@@ -310,7 +328,7 @@ class ElegooAdapter(PrinterAdapter):
             can_set_temp=True,
             can_send_gcode=True,
             can_pause=True,
-            can_snapshot=False,
+            can_snapshot=self._camera_reported(),
             can_stream=True,
             supported_extensions=(".gcode", ".gco", ".ctb", ".3mf"),
         )
@@ -366,7 +384,8 @@ class ElegooAdapter(PrinterAdapter):
             raise PrinterError(
                 f"WebSocket reconnection to {self._host} is in backoff cooldown "
                 f"(attempt #{self._backoff.attempt_count}, "
-                f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)"
+                f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)",
+                code=CODE_DID_NOT_ANSWER,
             )
 
         try:
@@ -527,7 +546,8 @@ class ElegooAdapter(PrinterAdapter):
         timeout: float | None = None,
     ) -> dict[str, Any] | None:
         """Send an SDCP command and optionally wait for a response."""
-        ws = self._ensure_ws()
+        with nothing_sent_yet():
+            ws = self._ensure_ws()
         request_id = str(uuid.uuid4())
 
         payload: dict[str, Any] = {
@@ -1305,11 +1325,115 @@ class ElegooAdapter(PrinterAdapter):
             return None
         if "://" not in url:
             url = f"http://{url}"
-        self._last_video_url = url
-        return url
+        asked = self._own_camera_request(url)
+        if asked is None:
+            return None
+        self._last_video_url = asked.request.url
+        return asked.request.url
+
+    def _own_camera_request(self, url: str) -> CameraRequest | None:
+        """*url* prepared for sending when it is this printer's own, else ``None`` with the reason kept."""
+        try:
+            asked = camera_request(url, self._camera_session)
+        except PrinterError:
+            self._last_video_refusal = "The printer named a camera address Kiln couldn't read."
+            return None
+        if asked.has_login or not self._names_this_printer(asked.host):
+            self._last_video_refusal = (
+                "The printer named a camera address on another machine, so Kiln did not open it."
+            )
+            logger.warning("Elegoo printer %s named a video address off its own host; not opened", self._host)
+            return None
+        return asked
+
+    def _names_this_printer(self, host: str) -> bool:
+        """Whether *host*, read from a prepared request, is this printer's own.
+
+        It is the name or address the printer was set up with, or an address
+        that name resolves to.  Any other name is never looked up, so the
+        machine checked is the machine Kiln then opens.
+        """
+        theirs = host.lower().strip("[]")
+        mine = self._host.lower().strip("[]")
+        if not theirs:
+            return False
+        if theirs == mine:
+            return True
+        their_address = _ip_address(theirs)
+        if their_address is None:
+            return False
+        try:
+            resolved = socket.getaddrinfo(mine, None)
+        except (OSError, UnicodeError):
+            return False
+        return any(_ip_address(str(info[4][0])) == their_address for info in resolved)
 
     _last_video_refusal: str | None = None
     _last_video_url: str | None = None
+
+    #: How long Kiln waits to reach the printer's video address, and to read a picture from it.
+    _VIDEO_CONNECT_S: ClassVar[float] = 3.0
+    _VIDEO_READ_S: ClassVar[float] = 10.0
+
+    def _camera_reported(self) -> bool:
+        """Whether the printer reports a camera (``CameraStatus`` 1) that streams video (``VIDEO_STREAM``)."""
+        with self._state_lock:
+            attached = self._last_status.get("CameraStatus")
+        caps = self._read_capabilities()
+        return attached == 1 and caps is not None and "VIDEO_STREAM" in caps
+
+    def _has_own_camera(self) -> bool:
+        """The printer's own word on its camera, asking for its attributes once when it has said nothing yet."""
+        with self._state_lock:
+            said = "CameraStatus" in self._last_status
+        if not said:
+            with contextlib.suppress(PrinterError):
+                self._send_command(_CMD_GET_ATTRIBUTES, timeout=5.0)
+        return self._camera_reported()
+
+    def get_snapshot(self) -> bytes | None:
+        """A picture from the printer's own camera: the first frame of the video address it names."""
+        url = self.get_stream_url()
+        if url is None:
+            raise PrinterError(
+                self._last_video_refusal or "The printer gave no address for its camera.",
+            )
+        if not url.lower().startswith(("http://", "https://")):
+            raise PrinterError(
+                "Kiln can't take a picture from this printer's camera: it sends its video in a "
+                "form Kiln does not read.",
+                detail=f"video address {shown_address(url)}",
+            )
+        asked = self._own_camera_request(url)
+        if asked is None:
+            raise PrinterError(self._last_video_refusal or "The printer gave no address for its camera.")
+        try:
+            with self._camera_session.send(
+                asked.request, stream=True, allow_redirects=False, timeout=(self._VIDEO_CONNECT_S, self._VIDEO_READ_S)
+            ) as resp:
+                if not resp.ok:
+                    raise PrinterError(
+                        "The printer's camera refused the picture request. Check the camera on the "
+                        "printer's own web page, then try again.",
+                        detail=f"{shown_address(url)} answered HTTP {resp.status_code}",
+                    )
+                content_type = str(resp.headers.get("Content-Type") or "")
+                picture = picture_from_answer(resp.iter_content(8192), content_type)
+        except PrinterError:
+            raise
+        except requests.RequestException as exc:
+            raise PrinterError(
+                "Kiln couldn't reach the printer's camera. Check the printer is on and on the same "
+                "network as this computer.",
+                detail=f"{shown_address(url)}: {exc.__class__.__name__}: {exc}",
+            ) from exc
+        if not picture:
+            raise PrinterError(
+                "The printer's camera sent no picture in time. Check the camera on the printer's own "
+                "web page, then try again.",
+                detail=f"{shown_address(url)}: no whole picture within the read bound ({content_type})",
+            )
+        return picture
 
     camera_check_ids: ClassVar[tuple[str, ...]] = ("elegoo_video_url",)
 

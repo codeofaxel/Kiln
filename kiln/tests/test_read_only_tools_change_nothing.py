@@ -15,11 +15,17 @@ where ``<name>`` is the tool or any function on the hit's chain (its full
 ``module.function`` name where two share a short one), so deciding a writer
 once covers every tool that reaches it.  A key no hit matches is stale
 and fails, so the list cannot outlive what it excuses.
+
+``KNOWN_GAPS`` is the other list: a write a named read-only tool really makes
+and should not.  Each names its tools and a day; it is said on every run, and
+fails past its day.
 """
 
 from __future__ import annotations
 
 import threading
+import warnings
+from datetime import date
 
 import kiln.server as server
 from kiln.events import Event, EventBus, EventType
@@ -51,7 +57,12 @@ def _findings() -> list[scan.Reach]:
 
 def test_no_read_only_tool_reaches_a_change() -> None:
     found = _findings()
-    undecided = sorted({str(hit) for hit in found if _decided_by(hit) is None})
+    open_hits = [hit for hit in found if _decided_by(hit) is None]
+    gaps = sorted({f"{hit.tool}: {scan.KNOWN_GAPS[key].why} (by {scan.KNOWN_GAPS[key].by})"
+                   for hit in open_hits if (key := scan.gap_of(hit))})
+    if gaps:
+        warnings.warn("read-only tools with a known gap:\n  " + "\n  ".join(gaps), stacklevel=1)
+    undecided = sorted({str(hit) for hit in open_hits if scan.gap_of(hit) is None})
     assert not undecided, (
         "read-only tools that reach a change (relabel them, or move the change out):\n  "
         + "\n  ".join(undecided)
@@ -83,6 +94,81 @@ def _still_writes(key: str) -> bool:
         return False
     _read_only, changing = scan.read_only_tools(dict(server.mcp._tool_manager._tools))
     return any(hit.what == what for hit in scan.reach(attr, fn, changing, public_only=True))
+
+
+def test_every_known_gap_is_still_real_and_not_past_its_day() -> None:
+    server._ensure_internal_tool_plugins_registered()
+    read_only, _changing = scan.read_only_tools(dict(server.mcp._tool_manager._tools))
+    for key, gap in scan.KNOWN_GAPS.items():
+        assert gap.tools <= set(read_only), f"{key} names a tool that is gone or no longer read-only"
+        assert _still_writes(key), f"{key} no longer writes that way: remove it"
+        assert date.today() <= date.fromisoformat(gap.by), f"past its day: {key}: {gap.why}"
+
+
+def test_a_known_gap_covers_only_the_tools_it_names() -> None:
+    (key, gap) = next(iter(scan.KNOWN_GAPS.items()))
+    writer, _, what = key.partition(": ")
+    named = scan.Reach(next(iter(gap.tools)), what, "tool -> helper", (writer,))
+    another = scan.Reach("some_other_tool", what, "tool -> helper", (writer,))
+    assert scan.gap_of(named) == key
+    assert scan.gap_of(another) is None and _decided_by(another) is None
+
+
+def test_the_daily_report_is_cleared_and_nothing_else_in_its_module_is() -> None:
+    """A read that sets off the daily status report is cleared by the report's
+    own rows, whichever tool it is; the same record written from anywhere else,
+    or another write beside the report, is still a finding."""
+    from kiln import printer_self_report as report
+
+    def _write_store(data: dict) -> None: ...
+
+    def reads_a_printer() -> dict:
+        report.send_for(None)
+        return {}
+
+    def writes_the_record_itself() -> dict:
+        from kiln.printer_self_report import _write_record
+
+        _write_record(frozenset(), {})
+        return {}
+
+    def reads_and_writes() -> dict:
+        report.send_for(None)
+        _write_store({})
+        return {}
+
+    _kiln(_write_store, reads_a_printer, writes_the_record_itself, reads_and_writes)
+
+    def undecided(tool) -> set[str]:
+        hits = scan.reach(tool.__name__, tool, {}, public_only=True)
+        return {hit.what for hit in hits if _decided_by(hit) is None and scan.gap_of(hit) is None}
+
+    # The rows are doing the clearing: the walk does reach both.
+    assert {"store write _write_record", "printer command status_report"} <= set(_whats(reads_a_printer))
+    assert undecided(reads_a_printer) == set()
+    assert undecided(writes_the_record_itself) == {"store write _write_record"}
+    assert undecided(reads_and_writes) == {"store write _write_store"}
+
+
+def test_a_decision_whose_function_is_gone_is_stale() -> None:
+    assert _still_writes("kiln.printer_self_report.send_for: store write _write_record")
+    assert not _still_writes("kiln.printer_self_report.no_such_function: store write _write_record")
+    assert not _still_writes("kiln.printer_self_report.send_for: store write _no_such_write")
+
+
+def test_asking_which_version_a_file_is_keeps_no_record_of_the_file(tmp_path, monkeypatch) -> None:
+    from kiln import print_lineage
+    from kiln.auto_record_hook import saved_version_of_print_file
+
+    kept: list[str] = []
+    monkeypatch.setattr(print_lineage, "_keep_foreign", lambda path, *_a, **_k: kept.append(path) or {})
+    sliced = tmp_path / "from_somewhere_else.gcode"
+    sliced.write_text("G28\nG1 X10 Y10 E1\n")
+    print_lineage.resolve(sliced.name, local_paths=[str(sliced)])
+    assert kept == [str(sliced)]  # the record a print's own start keeps
+    kept.clear()
+    assert saved_version_of_print_file(str(sliced)) == {}
+    assert kept == []
 
 
 # --- Each rule can fail ------------------------------------------------------

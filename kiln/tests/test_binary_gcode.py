@@ -305,3 +305,31 @@ def test_the_checksum_covers_the_whole_block():
     """The helper's blocks carry the checksum the format states, so a changed byte anywhere in one is caught."""
     made = block(1, b"G28\n", compression=PLAIN, param=TEXT, checksum=True)
     assert struct.unpack("<I", made[-4:])[0] == zlib.crc32(made[:-4]) & 0xFFFFFFFF
+
+
+def test_a_print_archive_that_unpacks_far_past_its_size_is_not_read(tmp_path):
+    """A plate whose G-code unpacks to many times its packed size is not
+    written out: the text copy is refused, never a file of any size."""
+    import zipfile
+
+    from kiln import binary_gcode
+
+    archive = tmp_path / "bomb.gcode.3mf"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Metadata/plate_1.gcode", "G1 X0 Y0\n" * 1_000_000)
+    assert zipfile.ZipFile(archive).getinfo("Metadata/plate_1.gcode").compress_size < 100_000
+    with binary_gcode.text_file(archive) as text_path:
+        assert text_path is None
+
+
+def test_a_print_archives_one_plate_is_read_as_text(tmp_path):
+    import zipfile
+
+    from kiln import binary_gcode
+
+    lines = "".join(f"G1 X{i % 200} Y{(i * 7) % 200} E{i * 0.01:.2f}\n" for i in range(20_000))
+    archive = tmp_path / "part.gcode.3mf"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Metadata/plate_1.gcode", lines)
+    with binary_gcode.text_file(archive) as text_path:
+        assert text_path and Path(text_path).read_text(encoding="utf-8") == lines

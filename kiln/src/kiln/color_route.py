@@ -26,6 +26,8 @@ PRINTED_BY = ("auto", "my_printer", "print_service", "shared_file", "cad_file")
 
 #: The longest color a person names for a mark or a part that is kept.
 COLOR_WORDS_LIMIT = 40
+#: The most of a call's color-per-word setting that is kept.
+WORD_COLORS_LIMIT = 240
 
 #: The ways to keep a mark on the face that prints against the bed, best first.
 BED_FACE_CHOICES = (

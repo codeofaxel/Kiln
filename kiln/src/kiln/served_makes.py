@@ -496,7 +496,7 @@ def _bring_documents(answer: dict) -> None:
 MAX_FILE_BYTES = 256 * 1024 * 1024
 _FILE_SUFFIX = {
     "gcode": ".gcode", "3mf": ".3mf", "stl": ".stl", "obj": ".obj",
-    "png": ".png", "json": ".json",
+    "png": ".png", "json": ".json", "step": ".step",
 }
 _GZIP_MAGIC = b"\x1f\x8b"
 

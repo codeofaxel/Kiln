@@ -28,7 +28,6 @@ PRINTER_INTEL_DIR = Path(__file__).parent.parent / "src" / "kiln" / "data"
 MATERIALS_FILE = DATA_DIR / "materials.json"
 PATTERNS_FILE = DATA_DIR / "design_templates.json"
 COMPAT_FILE = DATA_DIR / "printer_material_compatibility.json"
-TROUBLESHOOT_FILE = DATA_DIR / "material_troubleshooting.json"
 PRINTER_INTEL_FILE = PRINTER_INTEL_DIR / "printer_intelligence.json"
 
 # --- Fixtures ---
@@ -107,21 +106,13 @@ class TestMaterialSchema:
     }
 
     THERMAL_KEYS = {
-        "glass_transition_c",
         "heat_deflection_c",
-        "max_service_temp_c",
-        "print_temp_range_c",
-        "bed_temp_range_c",
         "warping_tendency",
     }
 
     CHEMICAL_KEYS = {
-        "uv_resistance",
-        "moisture_absorption",
         "chemical_resistance",
         "food_safe",
-        "biodegradable",
-        "outgassing",
     }
 
     DESIGN_LIMIT_KEYS = {
@@ -189,39 +180,6 @@ class TestMaterialSchema:
 class TestMaterialValueRanges:
     """Catch obviously wrong values that would produce bad print advice."""
 
-    # Upper bounds cover the high-performance polymers (PEI, PEEK, PEKK,
-    # PPSU, PPS), which genuinely print at 360-450 C onto beds as hot as
-    # 220 C.  The earlier 400 C / 130 C ceilings encoded an implicit
-    # "commodity + engineering polymers only" assumption and would have
-    # rejected honest, datasheet-sourced values.  They are still real
-    # guards: nothing printable exists above ~500 C (PEEK melts at 343 C
-    # and degrades well before 500), so a typo'd 4000 still fails.
-    def test_print_temp_range_valid(self, materials):
-        for mat_id, mat in materials.items():
-            low, high = mat["thermal"]["print_temp_range_c"]
-            assert 150 <= low <= 450, (
-                f"{mat_id} print_temp low {low}C out of range [150, 450]"
-            )
-            assert 170 <= high <= 500, (
-                f"{mat_id} print_temp high {high}C out of range [170, 500]"
-            )
-            assert low < high, (
-                f"{mat_id} print_temp_range_c low >= high: [{low}, {high}]"
-            )
-
-    def test_bed_temp_range_valid(self, materials):
-        for mat_id, mat in materials.items():
-            low, high = mat["thermal"]["bed_temp_range_c"]
-            assert 0 <= low <= 230, (
-                f"{mat_id} bed_temp low {low}C out of range [0, 230]"
-            )
-            assert 0 <= high <= 230, (
-                f"{mat_id} bed_temp high {high}C out of range [0, 230]"
-            )
-            assert low < high, (
-                f"{mat_id} bed_temp_range_c low >= high: [{low}, {high}]"
-            )
-
     def test_tensile_strength_plausible(self, materials):
         for mat_id, mat in materials.items():
             val = mat["mechanical"]["tensile_strength_mpa"]
@@ -261,37 +219,6 @@ class TestMaterialValueRanges:
             rec_wall = mat["design_limits"]["recommended_wall_thickness_mm"]
             assert rec_wall >= min_wall, (
                 f"{mat_id} recommended_wall ({rec_wall}) < min_wall ({min_wall})"
-            )
-
-    def test_glass_transition_below_print_temp(self, materials):
-        for mat_id, mat in materials.items():
-            tg = mat["thermal"]["glass_transition_c"]
-            print_low = mat["thermal"]["print_temp_range_c"][0]
-            # Glass transition must be well below print temp (material must flow)
-            # Exception: TPU has negative Tg
-            # Exception: semi-crystalline materials like PP have no Tg (null)
-            if tg is None:
-                continue
-            if tg > 0:
-                assert tg < print_low, (
-                    f"{mat_id} glass_transition {tg}C >= print_temp_low {print_low}C"
-                )
-
-    def test_max_service_temp_below_glass_transition_or_hdt(self, materials):
-        for mat_id, mat in materials.items():
-            # Elastomers operate by deflecting — HDT at 0.45 MPa sits far
-            # below their realistic continuous service temperature, so the
-            # rigid-plastic HDT ceiling does not apply to them.
-            if mat.get("category") == "thermoplastic_elastomer":
-                continue
-            max_svc = mat["thermal"]["max_service_temp_c"]
-            hdt = mat["thermal"]["heat_deflection_c"]
-            # Max service temp should not exceed HDT (parts deform above HDT)
-            # Allow equality and small margin for composites where fiber reinforcement
-            # allows service above unreinforced HDT
-            assert max_svc <= hdt + 20, (
-                f"{mat_id} max_service_temp {max_svc}C too far above "
-                f"heat_deflection {hdt}C"
             )
 
 
@@ -623,19 +550,8 @@ class TestCompatibilityMatrix:
 
 
 @pytest.fixture(scope="module")
-def troubleshoot_data() -> dict:
-    """Raw public file — used only by tests that don't need the overlay."""
-    with open(TROUBLESHOOT_FILE) as f:
-        return json.load(f)
-
-
-@pytest.fixture(scope="module")
 def troubleshoot() -> dict:
-    """Material troubleshooting MERGED with the kiln-pro overlay.
-
-    Public file holds the storage_requirements safety floor; the overlay
-    layers the curated depth back in.
-    """
+    """Material troubleshooting as the overlay serves it (no public rows)."""
     from kiln.design_intelligence import _get_kb
     return _get_kb().troubleshooting
 
@@ -644,17 +560,15 @@ class TestTroubleshootingSchema:
     """Material troubleshooting guide schema and cross-references."""
 
     VALID_SEVERITY = {"minor", "moderate", "major"}
-    STORAGE_KEYS = {
-        "humidity_sensitive", "max_humidity_pct", "storage_method",
-        "drying_temp_c", "drying_time_hours",
-    }
 
+    @requires_troubleshooting_overlay
     def test_every_material_has_troubleshooting(self, troubleshoot, materials):
         missing = set(materials.keys()) - set(troubleshoot.keys())
         assert not missing, (
             f"Materials missing from troubleshooting: {missing}"
         )
 
+    @requires_troubleshooting_overlay
     def test_no_extra_materials(self, troubleshoot, materials):
         extra = set(troubleshoot.keys()) - set(materials.keys())
         assert not extra, (
@@ -703,16 +617,6 @@ class TestTroubleshootingSchema:
                     f"{priorities} != expected {expected}"
                 )
 
-    def test_storage_requirements_complete(self, troubleshoot):
-        for mat_id, entry in troubleshoot.items():
-            assert "storage_requirements" in entry, (
-                f"{mat_id} missing storage_requirements"
-            )
-            missing = self.STORAGE_KEYS - set(entry["storage_requirements"].keys())
-            assert not missing, (
-                f"{mat_id}.storage_requirements missing: {missing}"
-            )
-
     @requires_troubleshooting_overlay
     def test_break_in_tips_present(self, troubleshoot):
         for mat_id, entry in troubleshoot.items():
@@ -722,76 +626,13 @@ class TestTroubleshootingSchema:
             )
 
 
-class TestMoistureAbsorptionIsAQuantity:
-    """`moisture_absorption` says HOW MUCH, and the one consumer keys on "high".
+class TestTheWaterContactLineKeysOnHigh:
+    """The water-contact line in a generation prompt reads a material's
+    record, served one material at a time."""
 
-    PVA carried `"excellent"` — the only value outside the quantity scale in
-    the whole catalog (`very_low`/`low`/`moderate`/`high`), and a word that
-    reads as praise in a field that means "how much does this absorb".  The
-    one consumer, `generation_feedback`, appends "avoid designs requiring
-    long-term water contact" only when the value is exactly `"high"`, so the
-    single material that DISSOLVES in water could never match it while nylon,
-    which merely absorbs moisture, does.
-
-    HONEST BOUND on that last sentence: this was verified by reading the
-    comparison and the data, NOT by observing the constraint reach a user.
-    That block reads `brief.recommended_material` — the brief's own
-    recommendation — rather than a caller-supplied material, so an attempt to
-    exercise it end-to-end by passing `material=` did not reach it.  These
-    tests therefore pin what was actually confirmed: the value is on the
-    scale, PVA is rated so it CAN match, and the consumer still compares to
-    the literal these depend on.
-    """
-
-    _SCALE = {"very_low", "low", "moderate", "high"}
-
-    def _materials(self):
-        import json
-        from pathlib import Path
-
-        import kiln
-
-        path = (Path(kiln.__file__).parent
-                / "data" / "design_knowledge" / "materials.json")
-        blob = json.loads(path.read_text(encoding="utf-8"))
-        return {k: v for k, v in blob.items()
-                if not k.startswith("_") and isinstance(v, dict)}
-
-    def test_every_value_is_on_the_quantity_scale(self):
-        """A quality word in a quantity field cannot be compared to anything."""
-        offenders = {
-            name: (row.get("chemical") or {}).get("moisture_absorption")
-            for name, row in self._materials().items()
-            if (row.get("chemical") or {}).get("moisture_absorption")
-            and (row.get("chemical") or {}).get("moisture_absorption") not in self._SCALE
-        }
-        assert not offenders, (
-            f"moisture_absorption is a quantity (one of {sorted(self._SCALE)}); "
-            f"these carry something else: {offenders}"
-        )
-
-    def test_pva_is_rated_high_so_it_can_match_the_water_contact_caution(self):
-        """The regression itself: PVA dissolves, so it cannot rate below nylon."""
-        mats = self._materials()
-        pva = (mats["pva"].get("chemical") or {}).get("moisture_absorption")
-        assert pva == "high", (
-            "PVA is water-soluble; anything below `high` cannot match the "
-            "water-contact constraint that the less-absorbent nylon matches"
-        )
-
-    def test_the_water_contact_caution_actually_fires_for_pva(self):
-        """Pins the CONSUMER, not just the datum — the value only matters
-        because `generation_feedback` compares it to the literal "high"."""
+    def test_the_consumer_compares_to_the_literal(self):
         import inspect
 
         from kiln import generation_feedback
 
-        src = inspect.getsource(generation_feedback)
-        assert 'moisture == "high"' in src, (
-            "the consumer's comparison changed; re-check that PVA's rating "
-            "still reaches the water-contact constraint"
-        )
-        mats = self._materials()
-        assert (mats["pva"]["chemical"]["moisture_absorption"] == "high"), (
-            "PVA no longer matches the value the consumer keys on"
-        )
+        assert 'moisture == "high"' in inspect.getsource(generation_feedback)

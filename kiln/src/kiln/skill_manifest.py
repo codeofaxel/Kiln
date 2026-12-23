@@ -18,7 +18,7 @@ from kiln import plain_words as _plain_words
 from kiln.bench import AGENT_LEARN_LINE
 from kiln.cli_command import kiln_command
 from kiln.curve_resolution import AGENT_ADVICE
-from kiln.front_door import KEYLESS_MAKE_LINE
+from kiln.front_door import ANY_PART_LINE, KEYLESS_MAKE_LINE
 from kiln.tiers_and_terms import ORDERING_LINE
 
 
@@ -110,6 +110,13 @@ def pro_tier_line() -> str:
     return " ".join(said)
 
 
+#: What an agent does when a person asks how a print is going, said the same on every surface that says it.
+PRINT_UPDATE_LINE = (
+    "When a person asks how a print is going, call `monitor_print` and show its report whole, "
+    "every line as written, then add anything of your own after it."
+)
+
+
 @dataclass
 class SkillManifest:
     """Machine-readable skill manifest for agent integration."""
@@ -132,10 +139,8 @@ class SkillManifest:
             "KILN_PRINTER_SERIAL",
             "KILN_AUTONOMY_LEVEL",
             "KILN_HEATER_TIMEOUT",
-            "GEMINI_API_KEY",
             "KILN_MESHY_API_KEY",
             "KILN_TRIPO3D_API_KEY",
-            "KILN_STABILITY_API_KEY",
             "KILN_THIRDOS_API_KEY",
         ]
     )
@@ -193,19 +198,22 @@ class SkillManifest:
             "ALWAYS use MCP tools instead of CLI commands (e.g. monitor_print() not 'kiln status').",
             "When monitor_print() returns a snapshot path, READ the image file and show it inline to the user.",
             "ALWAYS display the full monitoring report — never summarize or omit fields like cost estimate.",
+            PRINT_UPDATE_LINE,
             "After generating a model, ALWAYS call preview_generated_model() to render multi-angle previews BEFORE printing.",
             "Check the bottom view in previews for bed adhesion issues (elephant's foot, insufficient contact).",
             "Use design_session(verb=\"start\", idea=\"...\") as the FIRST step for any new design — captures the user's saved goal at the duty / environment / materials / safety layer and drives generation, the audit, and the post-print review.",
+            ANY_PART_LINE,
             "Saving something reusable has three kinds with different homes: a whole printable object is a design, a reusable mechanical edit or attachable part is a feature, a reusable visual layer (logo / photo / pattern) is a decoration — choose the kind before saving and ask the user if it's ambiguous.",
             "Use recommend_design_material() for material selection. When a user wants a FUNCTIONAL PART to their own dimensions, call find_design_templates(use_case) FIRST and offer a match unprompted — the parametric parts render locally for free through generate_from_template, no AI provider needed, and beat writing OpenSCAD from scratch.",
+            "Before every print, look at the bed yourself: look_at_plate() hands you a picture. Ask the user whether the bed is clear only when the picture cannot tell you, and say what you could not see.",
             "Run preflight_check() before every print job.",
             "When any result carries `safety_notes`, show EVERY one to the user as written, before anything else about the part: never summarize, soften or leave one out. Notes under `owner_safety_notes` are the designer's own: show them under the designer's name, never as Kiln's. Ask an `open_question` once, as it is worded.",
-            "Never guess on physical operations — ask the user when uncertain.",
+            "Never guess on physical operations — look where Kiln can show you, and ask the user when you are still uncertain.",
             "For print failures: analyze_print_failure_smart() → get_recovery_plan() → retry_print_with_fix().",
             "Use ams_status() to check loaded AMS filaments before multi-color prints.",
-            "During a print, poll printer_status(detail=\"lite\") to follow it (monitor_print for the full report); ams_status carries no fault line. A fault the printer stops for rides EVERY tool result as `printer_fault` while Kiln's watchdog sees it standing — the moment you see one, stop and tell the user; polling will not clear it.",
+            "During a print, await_print_completion follows it and hands you each report the user is owed (when the user asks between them, printer_status(detail=\"lite\") is a quick read and monitor_print the full report); ams_status carries no fault line. A fault the printer stops for rides EVERY tool result as `printer_fault` while Kiln's watchdog sees it standing — the moment you see one, stop and tell the user; polling will not clear it.",
             "After Kiln's code, plugins, or config change, call restart_server() to apply it — never tell the user to quit and reopen their client app.",
-            "After a print starts, WATCH IT by default: the start result carries a `watch` plan. Say its say_once sentence once, then wait the way the plan's `how` says, with its wait tool (await_print_completion): in blocks of watch.wait_s, or, when watch.background is true, one call per checkpoint that runs in the background; look at the camera (monitor_print) at each checkpoint and judge it; speak only at a checkpoint, on a change or fault, and at the end. \"stop watching\" ends it; a cadence the user gives replaces the plan's.",
+            "After a print starts, WATCH IT TO THE END by default: the start result carries a `watch` plan. Say its say_once sentence once, open the live monitor (monitor_print), then keep calling its wait tool (await_print_completion) the way the plan's `how` says. The wait comes back with Kiln's whole report every 10 minutes or every 10% of the print, whichever comes first, and at once on a pause or a fault: show the user that whole report as written each time, with a line on what the camera shows, then wait again. \"stop watching\" ends it (call the wait once with stop_watching=true); a pace the user gives (\"only tell me when it's done\") goes in report_every_minutes and replaces the rule. If the user asks for fewer pictures to save AI cost, call await_print_completion(pictures=\"key_moments\") once: it is saved for every print (\"every_report\" turns them back on).",
         ]
     )
 

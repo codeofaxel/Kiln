@@ -397,15 +397,15 @@ class TestVerifiedRecords:
 
     def test_the_shipped_material_tables_are_classified(self) -> None:
         """Every shipped material table is classified and nothing is pending:
-        materials.json keeps the floor and a names-only brand roster, and
-        load_tables.json is a roster the gate does not see as a table."""
+        materials.json (each material's floor beside a names-only brand
+        roster) and load_tables.json are files the gate does not see as
+        tables, so neither has a row."""
         gate = _load_gate()
         ledger = gate.load_ledger()
         pending = sorted(rel for rel, row in ledger.items() if row.get("classification") == "pending_move")
         assert pending == []
-        materials = ledger["design_knowledge/materials.json"]
-        assert materials["classification"] == "safety_floor"
-        assert "brand_profiles" in materials["fields"]
+        assert "design_knowledge/material_troubleshooting.json" not in ledger
+        assert "design_knowledge/materials.json" not in ledger
         assert "material_catalog.json" not in ledger
         assert "design_knowledge/load_tables.json" not in ledger
 

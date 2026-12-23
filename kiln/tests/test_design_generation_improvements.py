@@ -412,9 +412,6 @@ class TestProviderPromptLimits:
     def test_meshy_limit(self):
         assert get_provider_prompt_limit("meshy") == 600
 
-    def test_gemini_limit(self):
-        assert get_provider_prompt_limit("gemini") == 10_000
-
     def test_tripo3d_limit(self):
         assert get_provider_prompt_limit("tripo3d") == 5_000
 
@@ -437,9 +434,9 @@ class TestProviderPromptLimits:
             constraints=["minimum wall thickness 2mm"],
             severity="moderate",
         )
-        result = generate_improved_prompt("a cube", [fb], provider="gemini")
-        # Gemini limit is 10K, so the prompt should NOT be truncated
-        assert len(result.improved_prompt) <= 10_000
+        result = generate_improved_prompt("a cube", [fb], provider="tripo3d")
+        # Tripo3D's limit is 5K, so the prompt should NOT be truncated
+        assert len(result.improved_prompt) <= 5_000
         assert "wall thickness" in result.improved_prompt
 
     def test_explicit_max_length_overrides_provider(self):
@@ -452,7 +449,7 @@ class TestProviderPromptLimits:
             constraints=["no overhangs > 45 degrees"],
             severity="moderate",
         )
-        result = generate_improved_prompt("a cube", [fb], provider="gemini", max_length=100)
+        result = generate_improved_prompt("a cube", [fb], provider="tripo3d", max_length=100)
         assert len(result.improved_prompt) <= 100
 
 
@@ -545,46 +542,6 @@ class TestEnhancedPromptEnrichment:
 
         assert result.improved_prompt == "test prompt"
         assert result.constraints_added == []
-
-
-# ---------------------------------------------------------------------------
-# OpenSCAD Render Preview Tests
-# ---------------------------------------------------------------------------
-
-
-class TestOpenSCADRenderPreview:
-    """OpenSCAD render preview for visual inspection."""
-
-    @patch("kiln.generation.openscad._find_openscad", return_value="/usr/bin/openscad")
-    def test_render_preview_unsupported_format(self, mock_find):
-        provider = OpenSCADProvider(binary_path="/usr/bin/openscad")
-
-        with pytest.raises(GenerationError, match="can't draw a preview"):
-            provider.render_preview("/tmp/model.obj")
-
-    @patch("kiln.generation.openscad._find_openscad", return_value="/usr/bin/openscad")
-    def test_render_preview_stl_wraps_in_import(self, mock_find):
-        provider = OpenSCADProvider(binary_path="/usr/bin/openscad")
-
-        with patch.object(provider, "_render_scad_to_png", return_value="/tmp/preview.png") as mock_render:
-            result = provider.render_preview("/tmp/model.stl")
-
-        assert result == "/tmp/preview.png"
-        # The stash version writes a temp .scad file with an import()
-        # statement and passes the file path to _render_scad_to_png.
-        scad_path = mock_render.call_args[0][0]
-        assert scad_path.endswith(".scad")
-
-    @patch("kiln.generation.openscad._find_openscad", return_value="/usr/bin/openscad")
-    @patch("subprocess.run")
-    def test_render_timeout_raises(self, mock_run, mock_find):
-        import subprocess
-        mock_run.side_effect = subprocess.TimeoutExpired(cmd="openscad", timeout=60)
-
-        provider = OpenSCADProvider(binary_path="/usr/bin/openscad")
-
-        with pytest.raises(GenerationError, match="timed out"):
-            provider._render_scad_to_png("/tmp/cube.scad", output_path="/tmp/out.png", width=800, height=600)
 
 
 # ---------------------------------------------------------------------------
@@ -3592,7 +3549,10 @@ class TestAnalyzeStructuralRisks:
         neck_risks = [r for r in risks if r.risk_type in ("thin_neck", "stress_concentration")]
         assert len(neck_risks) > 0
 
-    def test_tall_thin_part_flagged(self, tmp_path):
+    def test_tall_thin_part_flagged(self, tmp_path, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, {**LIKELY, "wider_base": {"across_mm": 15.0, "said": "x"}})
         path = str(tmp_path / "tall.stl")
         _write_tall_thin_stl(path)
 
@@ -3601,8 +3561,9 @@ class TestAnalyzeStructuralRisks:
         risks = analyze_structural_risks(path)
         base_risks = [r for r in risks if r.risk_type == "insufficient_base"]
         assert len(base_risks) > 0
-        # 60mm tall / 5mm base = 12:1 ratio
-        assert any(r.metric_value > 10 for r in base_risks)
+        # The finding carries the part's own narrowest width and the base
+        # the answer named.
+        assert [(r.metric_value, r.metric_threshold) for r in base_risks] == [(5.0, 15.0)]
 
     def test_flat_plate_low_risk(self, tmp_path):
         path = str(tmp_path / "flat.stl")
@@ -3633,7 +3594,10 @@ class TestAnalyzeStructuralRisks:
         risks = analyze_structural_risks(path)
         assert risks == []
 
-    def test_risk_to_dict(self, tmp_path):
+    def test_risk_to_dict(self, tmp_path, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, LIKELY)
         path = str(tmp_path / "tall.stl")
         _write_tall_thin_stl(path)
 
@@ -3677,7 +3641,10 @@ class TestRecommendReinforcements:
         assert len(thicken_recs) > 0
         assert "thicken" in thicken_recs[0].description.lower()
 
-    def test_tall_part_gets_base_recommendation(self, tmp_path):
+    def test_tall_part_gets_base_recommendation(self, tmp_path, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, {**LIKELY, "wider_base": {"across_mm": 15.0, "said": "x"}})
         path = str(tmp_path / "tall.stl")
         _write_tall_thin_stl(path)
 
@@ -3698,7 +3665,10 @@ class TestRecommendReinforcements:
         high_priority = [r for r in recs if r.priority == "high"]
         assert len(high_priority) <= 1
 
-    def test_recommendation_to_dict(self, tmp_path):
+    def test_recommendation_to_dict(self, tmp_path, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, {**LIKELY, "wider_base": {"across_mm": 15.0, "said": "x"}})
         path = str(tmp_path / "tall.stl")
         _write_tall_thin_stl(path)
 
@@ -3777,7 +3747,10 @@ class TestDesignImprovementPlan:
         assert plan.overall_structural_score >= 70
         assert plan.structural_grade in ("A", "B", "C")
 
-    def test_tall_thin_gets_low_score(self, tmp_path):
+    def test_tall_thin_gets_low_score(self, tmp_path, monkeypatch):
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, {**LIKELY, "wider_base": {"across_mm": 15.0, "said": "x"}})
         path = str(tmp_path / "tall.stl")
         _write_tall_thin_stl(path)
 
@@ -4272,8 +4245,11 @@ class TestInferPrintSettings:
         assert result.infill_percent >= 40
         assert any("perimeter" in note.lower() for note in result.special_notes)
 
-    def test_tall_part_gets_brim(self, tmp_path):
+    def test_tall_part_gets_brim(self, tmp_path, monkeypatch):
         """A tall thin part should recommend a brim."""
+        from tests._stands_answers import LIKELY, servers_say
+
+        servers_say(monkeypatch, {**LIKELY, "wider_base": {"across_mm": 15.0, "said": "x"}})
         from kiln.design_reasoning import infer_print_settings
 
         stl = tmp_path / "tall.stl"
@@ -4281,7 +4257,7 @@ class TestInferPrintSettings:
 
         result = infer_print_settings(str(stl), material="PLA")
         assert result.brim_enabled is True
-        assert "base" in result.brim_reason.lower() or "adhesion" in result.brim_reason.lower()
+        assert "brim helps hold it to the plate" in result.brim_reason.lower()
 
     def test_petg_defaults(self, tmp_path):
         """PETG should have material-specific defaults."""

@@ -705,7 +705,7 @@ class _ValidationPipelinePlugin:
         ) -> dict:
             """Prepare any AI-generated model for printing — fixes the unit mix-up.
 
-            AI model generators (Meshy, Tripo, Stability, Gemini) routinely
+            AI model generators (Meshy, Tripo) routinely
             export models in meters instead of millimeters, so a 60mm figurine
             reads as 0.06mm.  This tool corrects that by the real unit
             conversion when exactly one explains the size — never by scaling

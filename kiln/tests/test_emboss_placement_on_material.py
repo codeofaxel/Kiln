@@ -641,3 +641,73 @@ class TestAReliefIsJudgedWhereItCarves:
         box, off_y = (60.0, 60.0), 20.0
         assert not _missed(meshes["disc"], f, a, *box, 0.0, off_y, carves=_eg._heightmap_carves(self._dat(tmp_path, "lower.dat", lower), *box))
         assert _missed(meshes["disc"], f, a, *box, 0.0, off_y, carves=_eg._heightmap_carves(self._dat(tmp_path, "upper.dat", upper), *box))
+
+
+# =====================================================================
+# Offsets on a face whose carve axes lie a quarter turn from its width
+# =====================================================================
+
+
+def _inner_offset(scad_path: str) -> tuple[float, float]:
+    """The second translate in the emitted SCAD carries the placement offsets."""
+    found = re.findall(r"translate\(\[([-\d.]+), ([-\d.]+), [-\d.]+\]\)", Path(scad_path).read_text())
+    assert len(found) >= 2, "no placement translate in emitted SCAD"
+    return float(found[1][0]), float(found[1][1])
+
+
+class TestRoomOnATurnedFace:
+    """A 120x80x20 box: its right face is 80 wide and 20 tall, and the words
+    are turned a quarter turn so they read along the 80."""
+
+    TURN = "rotate([0, 0, 90])"
+
+    @pytest.fixture
+    def tray(self, tmp_path):
+        return _tris_to_stl(_box_tris(0, 120, 0, 80, 0, 20), tmp_path / "tray.stl")
+
+    def _carve(self, tray, tmp_path, name, **kw):
+        face = resolve_decoratable_face(tray, "right")
+        assert (face["width_mm"], face["height_mm"]) == (80.0, 20.0)
+        result = generate_emboss_scad(
+            model_path=tray, content_info=_text(), face=face,
+            output_dir=str(tmp_path / name), absolute_size_mm=38.4,
+            additional_pre_text_transform=self.TURN, **kw,
+        )
+        size = result["text_size_mm"]
+        return result, size["width"], size["height"]
+
+    def test_a_move_along_the_long_side_has_the_long_sides_room(self, tray, tmp_path):
+        result, width, _height = self._carve(tray, tmp_path, "along", offset_y_mm=15.0)
+        assert (80.0 - width) / 2.0 >= 15.0, "the fixture no longer leaves 15 mm of room"
+        assert _inner_offset(result["scad_path"]) == (0.0, 15.0)
+        assert not any("would push the content off" in w for w in result.get("warnings", []))
+
+    def test_a_move_along_the_short_side_stops_at_the_short_sides_room(self, tray, tmp_path):
+        result, _width, height = self._carve(tray, tmp_path, "across", offset_x_mm=8.0)
+        room = (20.0 - height) / 2.0
+        assert room < 8.0, "the fixture no longer asks for more than fits"
+        moved, _ = _inner_offset(result["scad_path"])
+        assert moved == pytest.approx(room, abs=0.06)
+        assert any("would push the content off" in w for w in result.get("warnings", []))
+
+    def test_turned_words_on_a_solid_side_are_not_said_to_cross_an_opening(self, tray, tmp_path):
+        result, _width, _height = self._carve(tray, tmp_path, "solid")
+        assert not any("crosses an opening" in w for w in result.get("warnings", []))
+
+    def test_turned_words_run_off_the_end_of_the_side_are_said_to(self, tray, tmp_path):
+        # The word's box as it lies (9.6 along the short side, 30.7 along
+        # the long one), moved 30 mm along the long side: part of it is
+        # past the end, and the check still sees that.
+        face = resolve_decoratable_face(tray, "right")
+        covered = _eg.footprint_material_coverage(
+            tray, face, face["bbox_center"], 9.6, 30.7, 0.0, 30.0,
+        )
+        assert covered["checked"] and 0.0 < covered["coverage"] < 1.0
+
+    def test_words_not_turned_on_the_top_keep_the_room_they_had(self, tray, tmp_path):
+        face = resolve_decoratable_face(tray, "top")
+        result = generate_emboss_scad(
+            model_path=tray, content_info=_text(), face=face,
+            output_dir=str(tmp_path / "top"), absolute_size_mm=38.4, offset_x_mm=30.0,
+        )
+        assert _inner_offset(result["scad_path"]) == (30.0, 0.0)

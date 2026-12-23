@@ -160,6 +160,7 @@ __all__ = [
     "live_windows",
     "local_identity",
     "look_at_bed",
+    "look_before_an_asked_start",
     "mirror_account_always",
     "machine_under",
     "normalize_scope",
@@ -786,6 +787,40 @@ def look_at_bed(printer_name: str | None) -> Any:
             why="the camera Kiln looked through is no longer set up for this printer",
         )
     return look
+
+
+def look_before_an_asked_start(
+    printer_name: str | None, *, queued: bool = False, before_the_camera: Any = None,
+) -> Any | None:
+    """The plate of the machine under *printer_name*, for a start a person
+    is about to be asked about (:func:`kiln.plate_state.look_before_asking`),
+    or ``None`` when there is nothing to look at now: a camera on a printer
+    that is not ready to start a print, a machine that cannot be reached,
+    a *queued* job that waits for the plate to be cleared first, or Kiln's
+    shared server.  Raises nothing."""
+    from kiln import plate_state
+    from kiln.printers.base import PrinterStatus
+
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+    except ImportError:
+        return None
+    if is_hosted_multitenant():
+        return None
+    try:
+        import kiln.server as _srv
+
+        adapter = _srv._resolve_adapter(str(printer_name or "").strip())
+        if queued and plate_state.read(adapter).occupied:
+            return None
+        if (
+            plate_state.camera_of(adapter) is not None
+            and adapter.get_state().state not in (PrinterStatus.IDLE, PrinterStatus.UNKNOWN)
+        ):
+            return None
+    except Exception:  # noqa: BLE001 -- no machine to look through: the start goes on and says what is wrong
+        return None
+    return plate_state.look_before_asking(adapter, before_the_camera=before_the_camera)
 
 
 #: What Kiln can say about a printer's camera before always allow is

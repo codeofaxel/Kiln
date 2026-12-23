@@ -780,6 +780,14 @@ class KilnDB:
                 self._conn.execute(
                     f"ALTER TABLE print_outcomes ADD COLUMN {name} TEXT DEFAULT NULL"
                 )
+        # The start this print's ending ends, and whether any plastic was
+        # laid before it ended (:attr:`START_KEY_COLUMNS`): each NULL when
+        # not known.
+        for name, sql_type in self.START_KEY_COLUMNS.items():
+            if name not in columns:
+                self._conn.execute(
+                    f"ALTER TABLE print_outcomes ADD COLUMN {name} {sql_type} DEFAULT NULL"
+                )
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_print_outcomes_version ON print_outcomes(version_id)"
         )
@@ -1199,7 +1207,9 @@ class KilnDB:
                     layer_at_end        INTEGER DEFAULT NULL,
                     spool_id            TEXT DEFAULT NULL,
                     firmware_version    TEXT DEFAULT NULL,
-                    experiment          TEXT DEFAULT NULL
+                    experiment          TEXT DEFAULT NULL,
+                    start_event_id      TEXT DEFAULT NULL,
+                    reached_plastic     INTEGER DEFAULT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_print_outcomes_printer
                     ON print_outcomes(printer_name);
@@ -2770,12 +2780,16 @@ class KilnDB:
         """Aggregate statistics for a printer.
 
         Returns dict with ``total_prints``, ``success_rate``,
-        ``avg_duration_seconds``, and ``total_print_hours``.
+        ``settled_prints``, ``avg_duration_seconds``, and ``total_print_hours``.
+        The success rate counts only prints whose ending is known: a print
+        that ended ``unknown`` (the printer went idle and said nothing of how)
+        is neither a success nor a failure.
         """
         row = self._conn.execute(
             """
             SELECT
                 COUNT(*) AS total_prints,
+                SUM(CASE WHEN status = 'unknown' THEN 0 ELSE 1 END) AS settled,
                 SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS successes,
                 AVG(CASE WHEN duration_seconds IS NOT NULL THEN duration_seconds END) AS avg_duration,
                 COALESCE(SUM(duration_seconds), 0.0) AS total_seconds
@@ -2785,13 +2799,15 @@ class KilnDB:
             (printer_name,),
         ).fetchone()
         total = row["total_prints"] if row else 0
+        settled = (row["settled"] or 0) if row else 0
         successes = row["successes"] if row else 0
         avg_dur = row["avg_duration"] if row else None
         total_secs = row["total_seconds"] if row else 0.0
         return {
             "printer_name": printer_name,
             "total_prints": total,
-            "success_rate": round(successes / total, 4) if total > 0 else 0.0,
+            "settled_prints": settled,
+            "success_rate": round(successes / settled, 4) if settled > 0 else 0.0,
             "avg_duration_seconds": round(avg_dur, 1) if avg_dur is not None else None,
             "total_print_hours": round(total_secs / 3600.0, 2),
         }
@@ -3026,6 +3042,15 @@ class KilnDB:
     #: ``experiment`` is the word for a sent file that is an experiment
     #: (:func:`kiln.experimental_print.recorded_word`); empty for any other.
     START_EVIDENCE_COLUMNS = ("settings_code", "spool_id", "firmware_version", "experiment")
+    #: ``start_event_id``: the id of the record Kiln's servers made for this
+    #: print's start (:func:`kiln.print_consent.as_start_event_id`), written
+    #: once at the start and held by one row only; the ending sent to the
+    #: account names it.  ``reached_plastic``: 1 when plastic was laid before
+    #: the print ended, 0 when it ended before any was, NULL when not known.
+    START_KEY_COLUMNS = {
+        "start_event_id": "TEXT",
+        "reached_plastic": "INTEGER",
+    }
     #: How much plastic a print used (:mod:`kiln.material_used`): the grams,
     #: where the figure came from, the filament it is for, and a JSON list
     #: of grams per extruder when the file states more than one.
@@ -3129,6 +3154,17 @@ class KilnDB:
                     existing[0], existing[1], existing[2],
                 )
                 incoming_is_auto = outcome.get("agent_id") == "auto"
+                # An earlier print of this file that ended ``unknown`` holds
+                # the label.  A watcher's ending for a print opened after it
+                # belongs to that later print, not to the earlier one.
+                if (
+                    existing_outcome == "unknown" and incoming_is_auto
+                    and outcome_val != "pending" and outcome.get("printer_name")
+                ):
+                    later = self._later_print_of_same_file_locked(existing_id, outcome)
+                    if later is not None:
+                        self._resolve_row_locked(later["id"], outcome)
+                        return later["id"]
                 if existing_outcome in self.UNRESOLVED_OUTCOMES or not incoming_is_auto:
                     self._resolve_row_locked(existing_id, outcome)
                     return existing_id
@@ -3137,7 +3173,7 @@ class KilnDB:
                 # under the same label: its ending belongs to the print still
                 # open on this printer, opened after that row ended.  Without
                 # this every reprint stays pending and is lost to the record.
-                if outcome_val not in self.UNRESOLVED_OUTCOMES and outcome.get("printer_name"):
+                if outcome_val != "pending" and outcome.get("printer_name"):
                     later = self._later_print_of_same_file_locked(existing_id, outcome)
                     if later is not None:
                         # Keeps its own job id: the label is the earlier print's.
@@ -3491,6 +3527,31 @@ class KilnDB:
         ).fetchone()
         return dict(row) if row is not None else None
 
+    def newest_print(
+        self,
+        printer_names: list[str],
+        machine_fingerprint: str | None = None,
+    ) -> dict[str, Any] | None:
+        """The whole row of the last print started on this machine, whatever
+        its ending, or ``None``.  With *machine_fingerprint* a row of another
+        machine is never answered: a row counts by the machine it names, and
+        by one of *printer_names* only when it names no machine."""
+        names = [n for n in printer_names if n]
+        marks = ", ".join("?" for _ in names)
+        if machine_fingerprint and names:
+            where = f"machine_fingerprint = ? OR (machine_fingerprint IS NULL AND printer_name IN ({marks}))"
+        elif machine_fingerprint:
+            where = "machine_fingerprint = ?"
+        elif names:
+            where = f"printer_name IN ({marks})"
+        else:
+            return None
+        row = self._conn.execute(
+            f"SELECT * FROM print_outcomes WHERE {where} ORDER BY created_at DESC, id DESC LIMIT 1",
+            [*([machine_fingerprint] if machine_fingerprint else []), *names],
+        ).fetchone()
+        return self._outcome_row_to_dict(row) if row is not None else None
+
     def record_print_seconds(
         self, job_id: str, seconds: float, printer_names: list[str] | None = None,
     ) -> bool:
@@ -3624,6 +3685,75 @@ class KilnDB:
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
 
+    def set_outcome_start_event(self, job_id: str, start_event_id: str) -> bool:
+        """Write the start record the print *job_id* names began under, once.
+
+        One start, one row: a row that already carries an id keeps it, and an
+        id another row holds is not written again.  Returns whether a row
+        took it.
+        """
+        from kiln.print_consent import as_start_event_id
+
+        event_id = as_start_event_id(start_event_id)
+        if not job_id or not event_id:
+            return False
+        with self._write_lock:
+            held = self._conn.execute(
+                "SELECT 1 FROM print_outcomes WHERE start_event_id = ? LIMIT 1", (event_id,)
+            ).fetchone()
+            if held is not None:
+                return False
+            cur = self._conn.execute(
+                "UPDATE print_outcomes SET start_event_id = ? WHERE job_id = ? AND start_event_id IS NULL",
+                (event_id, job_id),
+            )
+            self._conn.commit()
+            return bool(getattr(cur, "rowcount", 0))
+
+    def record_reached_plastic(
+        self, printer_name: str, job_label: str | None, reached: bool, *, settled: bool = False,
+    ) -> bool:
+        """Write whether plastic was laid before the print ending under
+        *job_label* on *printer_name* ended.
+
+        With *settled* false the row is the open (``pending``) one this
+        ending belongs to, matched as an arriving ending is; with *settled*
+        true it is a row under that label or file that this ending settled
+        within :attr:`PROGRESS_JUST_ENDED_S`, whatever word it took.  A row
+        that already says keeps what it says.  Returns whether a row took it.
+        """
+        if not printer_name or not isinstance(reached, bool):
+            return False
+        with self._write_lock:
+            row_id = None
+            if not settled:
+                match = self._match_pending_locked(printer_name, job_label)
+                if match is not None:
+                    row_id = match["id"]
+            else:
+                target = _file_stem_token(job_label)
+                rows = self._conn.execute(
+                    "SELECT id, job_id, file_name FROM print_outcomes "
+                    "WHERE printer_name = ? AND outcome <> 'pending' "
+                    "AND COALESCE(ended_at, created_at) >= ? "
+                    "ORDER BY COALESCE(ended_at, created_at) DESC LIMIT 5",
+                    (printer_name, time.time() - self.PROGRESS_JUST_ENDED_S),
+                ).fetchall()
+                for row in rows:
+                    if row[1] == job_label or (target and target in (
+                        _file_stem_token(row[1]), _file_stem_token(row[2]),
+                    )):
+                        row_id = row[0]
+                        break
+            if row_id is None:
+                return False
+            cur = self._conn.execute(
+                "UPDATE print_outcomes SET reached_plastic = ? WHERE id = ? AND reached_plastic IS NULL",
+                (1 if reached else 0, row_id),
+            )
+            self._conn.commit()
+            return bool(getattr(cur, "rowcount", 0))
+
     def set_outcome_material(self, job_id: str, facts: dict[str, Any]) -> bool:
         """Write how much plastic the print *job_id* names used
         (:func:`kiln.material_used.read`), once: a row that already says
@@ -3648,6 +3778,29 @@ class KilnDB:
             )
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
+
+    def finished_filament_weights(self, printer_names: list[str], machine_fingerprint: str | None) -> list[str]:
+        """What each filament used (``material_grams_by_extruder``, as stored)
+        in one machine's finished prints, newest first, at most 200."""
+        names = [n for n in printer_names if n]
+        clauses, params = [], []
+        if machine_fingerprint:
+            clauses.append("machine_fingerprint = ?")
+            params.append(machine_fingerprint)
+        if names:
+            named = f"printer_name IN ({', '.join('?' for _ in names)})"
+            # A row that names its machine is that machine's, whatever it is called.
+            clauses.append(f"({named} AND machine_fingerprint IS NULL)" if machine_fingerprint else named)
+            params.extend(names)
+        if not clauses:
+            return []
+        rows = self._conn.execute(
+            f"SELECT material_grams_by_extruder FROM print_outcomes WHERE ({' OR '.join(clauses)}) "
+            "AND outcome = 'success' AND determined_by IN ('observed', 'user_reported') "
+            "AND material_grams_by_extruder IS NOT NULL ORDER BY id DESC LIMIT 200",
+            params,
+        ).fetchall()
+        return [str(row["material_grams_by_extruder"]) for row in rows]
 
     #: How long before a history entry's start its print's row may have
     #: opened, and how long after its start the row may open when the entry
@@ -3797,6 +3950,36 @@ class KilnDB:
                 "UPDATE print_outcomes SET lineage_id = ?, part_source = ? "
                 "WHERE job_id = ? AND lineage_id IS NULL",
                 (lineage_id.strip(), part_source if isinstance(part_source, str) and part_source else None, job_id),
+            )
+            self._conn.commit()
+            return bool(getattr(cur, "rowcount", 0))
+
+    def prints_without_a_design(self, *, limit: int = 300) -> list[dict[str, Any]]:
+        """The newest settled prints whose row names neither a version nor a
+        design (:mod:`kiln.print_links`).  Read under the lock a close takes,
+        so the connection is never closed while this read is in flight."""
+        with self._write_lock:
+            rows = self._conn.execute(
+                "SELECT * FROM print_outcomes WHERE outcome <> 'pending' "
+                "AND COALESCE(version_id, '') = '' AND COALESCE(design_id, '') = '' "
+                "ORDER BY created_at DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [self._outcome_row_to_dict(r) for r in rows]
+
+    def name_the_design_printed(
+        self, row_id: int, *, design_id: str, version_id: str | None = None, lineage_id: str | None = None,
+    ) -> bool:
+        """Write which design, and which version when it is known, a print
+        without either was of; returns whether the row took it.  A row that
+        names one keeps it.  The account is owed the row again: what it holds
+        of this print names nothing."""
+        with self._write_lock:
+            cur = self._conn.execute(
+                "UPDATE print_outcomes SET design_id = ?, version_id = ?, "
+                "lineage_id = COALESCE(lineage_id, ?), account_pushed_state = NULL "
+                "WHERE id = ? AND COALESCE(version_id, '') = '' AND COALESCE(design_id, '') = ''",
+                (design_id, version_id or None, lineage_id, row_id),
             )
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
@@ -4076,14 +4259,18 @@ class KilnDB:
         return state
 
     def outcomes_owed_to_account(self, limit: int = 200) -> list[dict[str, Any]]:
-        """Rows of kept versions whose current ending the account has not taken.
+        """Rows whose current ending the account has not taken.
 
-        Only prints of a kept version go (a foreign file has no version to
-        mark); a ``pending`` row waits until it settles or goes ``unknown``.
+        A row goes when it is a print of a kept version, or when its start
+        left a record on Kiln's servers (``start_event_id``); a row with
+        neither names nothing the account holds.  A ``pending`` row waits
+        until it settles or goes ``unknown``; an ``unknown`` row goes as
+        ``unknown``.
         """
         rows = self._conn.execute(
             "SELECT * FROM print_outcomes "
-            "WHERE version_id IS NOT NULL AND version_id <> '' AND outcome <> 'pending' "
+            "WHERE ((version_id IS NOT NULL AND version_id <> '') "
+            "OR (start_event_id IS NOT NULL AND start_event_id <> '')) AND outcome <> 'pending' "
             "AND (kept IS NULL OR kept <> 'local') "
             "AND (account_pushed_state IS NULL OR account_pushed_state <> "
             "outcome || '|' || COALESCE(determined_by, '') || CASE WHEN note_by IS NULL THEN '' "
@@ -5752,8 +5939,10 @@ class KilnDB:
     # ------------------------------------------------------------------
 
     def close(self) -> None:
-        """Close the database connection."""
-        self._conn.close()
+        """Close the database connection, once no write or locked read is in
+        flight on another thread."""
+        with self._write_lock:
+            self._conn.close()
 
     @property
     def path(self) -> str:

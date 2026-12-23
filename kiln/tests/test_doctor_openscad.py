@@ -1,9 +1,8 @@
 """``kiln doctor``/``verify`` reports OpenSCAD honestly.
 
-Regression guard for the fix: doctor used to label OpenSCAD "optional — needed
-for Gemini Deep Think" and mark it ``ok: True`` even when missing, with no
-version check.  OpenSCAD is REQUIRED for local OpenSCAD-native design and must be
-the 2024+ development snapshot, so doctor must say so and flag an outdated build.
+OpenSCAD is REQUIRED for local OpenSCAD-native design and must be the 2024+
+development snapshot: doctor says so, never calls it optional or marks a
+missing one ``ok``, and flags an outdated build.
 """
 import json
 
@@ -26,7 +25,7 @@ def test_missing_openscad_is_honest_not_optional(monkeypatch, tmp_path):
     chk = _openscad_check(res.output)
     detail = chk["detail"].lower()
     assert "required" in detail
-    assert "optional" not in detail and "gemini" not in detail  # the old bug
+    assert "optional" not in detail
     assert "install-openscad" in detail  # points at the new helper
 
 

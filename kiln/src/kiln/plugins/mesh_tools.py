@@ -34,19 +34,6 @@ def _same_file(a: str, b: str) -> bool:
         return os.path.abspath(a) == os.path.abspath(b)
 
 
-def _resolve_tool_build_volume(
-    printer_id: str | None,
-) -> tuple[str, tuple[float, float, float]] | None:
-    if not printer_id:
-        return None
-    from kiln.printers.bed_fit import require_build_volume
-
-    # A model id, or a printer by the name its owner gave it.
-    return require_build_volume(
-        printer_id, instead="omit printer_id and pass explicit bed/build-volume dimensions",
-    )
-
-
 def _edge_census_sentence(
     census: dict[str, Any], source_path: str, *, converted: bool
 ) -> str:
@@ -1458,8 +1445,8 @@ class _MeshToolsPlugin:
             operations: list[dict],
             output_path: str = "",
             center_on_bed: bool = True,
-            bed_x_mm: float = 256.0,
-            bed_y_mm: float = 256.0,
+            bed_x_mm: float = 0.0,
+            bed_y_mm: float = 0.0,
             printer_id: str = "",
             goal_id: str = "",
             idea: str = "",
@@ -1479,7 +1466,9 @@ class _MeshToolsPlugin:
             into the purge/wipe assembly on layer 1.
 
             With ``center_on_bed=True`` the output STL is translated so it sits
-            centered on the build plate and its lowest point touches z=0.  Set
+            centered on the build plate and its lowest point touches z=0: the
+            plate ``center_model_on_bed`` centers on, and ``bed_used`` says
+            which one and where its size came from.  Set
             ``center_on_bed=False`` only if your downstream flow expects
             origin-centered geometry (e.g. further CAD composition).
 
@@ -1522,25 +1511,35 @@ class _MeshToolsPlugin:
                 Shape params are listed in the tool description.
             :param output_path: Output path (defaults to temp file).
             :param center_on_bed: Translate output to bed-center (default True).
-            :param bed_x_mm: Build plate X dimension for centering (default 256).
-            :param bed_y_mm: Build plate Y dimension for centering (default 256).
+            :param bed_x_mm: Build plate X dimension for centering, in mm.
+                Give both, or neither.  With a printer on record for this
+                person the part is centered on that printer's bed whatever is
+                given here; a smaller size is kept.  With no printer and
+                nothing given, a 256 mm plate is used and ``bed_used`` says
+                nobody chose it.
+            :param bed_y_mm: Build plate Y dimension for centering, in mm.
             :param printer_id: Optional printer: a supported model id, or the
                 name of a printer set up in Kiln.  When provided, its recorded
                 bed size replaces the explicit dimensions.
             :returns: Dict with result path, SCAD code, triangle count, and
-                (if centered) ``bed_centered=True`` + applied translation.
+                (if centered) ``bed_centered=True``, the plate centered on
+                (``bed_dims_mm``, ``bed_used``) and the applied translation.
             """
             from kiln.server import _check_auth, _error_dict
 
             if err := _check_auth("generate"):
                 return err
             try:
+                from kiln.assumed_bed import plate_for_door
                 from kiln.generation.openscad import compose_from_primitives
-                resolved_model_id = None
-                resolved_volume = _resolve_tool_build_volume(printer_id)
-                if resolved_volume:
-                    resolved_model_id, build_volume = resolved_volume
-                    bed_x_mm, bed_y_mm = build_volume[0], build_volume[1]
+
+                # The one plate every centering door centers on: the printer
+                # named, else this person's own printer, else the size given,
+                # else a plate nobody chose, said as such in ``bed_used``.
+                bed, bed_x_mm, bed_y_mm, _plate_printer = plate_for_door(
+                    printer_id or None, bed_x_mm, bed_y_mm,
+                    instead="omit printer_id and pass explicit bed dimensions",
+                )
 
                 result = compose_from_primitives(
                     operations,
@@ -1560,10 +1559,10 @@ class _MeshToolsPlugin:
                                 output_path=None,  # overwrite
                             )
                             response["bed_centered"] = True
+                            response.update(printer_fields(bed))
+                            # A plate: its two lengths, the bed that was centered on.
                             response["bed_dims_mm"] = [bed_x_mm, bed_y_mm]
-                            if resolved_model_id:
-                                response["bed_size_source"] = "printer_intelligence"
-                                response["bed_size_model_id"] = resolved_model_id
+                            response[REPLY_KEY] = bed.to_dict()
                             response["translation_applied"] = centered.get(
                                 "translation"
                             ) or centered.get("translate")
@@ -1910,7 +1909,7 @@ class _MeshToolsPlugin:
         # ---------------------------------------------------------------
 
         @mcp.tool(annotations=read_only("Show a file on the 3D stage"))
-        def show_on_stage(file_path: str) -> dict:
+        def show_on_stage(file_path: str, browser_link: bool = False, plate_number: int = 1) -> dict:
             """Open Kiln's interactive 3D stage on a file that already exists.
 
             The door for "let me see it" when nothing needs making: a mesh
@@ -1923,37 +1922,56 @@ class _MeshToolsPlugin:
             - An STL, OBJ or 3MF is drawn as itself; a STEP file is drawn
               from Kiln's mesh of it.
             - A sliced ``.gcode.3mf`` is drawn as the model it carries — the
-              file going to the printer, in its paint — with the slicer's
+              file going to the printer, in its paint, or in the filament
+              each part prints from when it prints in several — with the slicer's
               skirt, brim, prime tower and supports under EXTRAS while this
               machine still holds that slice's G-code.
             - A print file with no model of its own (raw G-code, or an
               archive holding only Kiln's 1 mm placeholder) is drawn as the
               mesh this machine sliced it from, and refused, with the
               reason, when there is no record of that mesh.
+            - A sliced archive that holds several plates is drawn as one of
+              them, ``plate_number``: the plate the print will be.
 
             Before a print: open the print file here, let the person turn it
             over, then call ``issue_preview_token(file_path, door="stage")``
             for that same file — the panel's own fetch is the evidence the
             gate reads.  On a host that draws no panel, or until a panel has
             fetched since the server started, the result also carries
-            ``viewer_url``: hand it over, and use ``door="url"``.  ``shown``
-            says which door this result took.
+            ``viewer_url``: hand it over, and use ``door="url"``.  With no
+            panel and no link (signed out, or offline), the result carries
+            ``pictures`` made on this computer: show them, and use
+            ``door="png"``.  ``shown`` says which door this result took.
 
             ``visualize_model`` is the still-picture door: renders to check
-            yourself, and the sign-off only when neither this panel nor a
-            link is possible.
+            yourself, and a sign-off (``door="png"``) only where this host
+            can show no panel.
 
             A slice result that opened the stage has already drawn its print,
             from the mesh the slicer was handed, and the print gate counts
             that panel's fetch for the print file the slice wrote.  Called on
             that print file right after, this draws the same slice again,
-            from the model the file carries.  ``shown.repeat`` says when the
-            panel just above already shows what this one draws.
+            from the model the file carries.  Each call draws the part, even
+            when the panel just above already shows it.
+
+            When the person says they cannot see the panel (it is blank,
+            closed, or shows a card), call this again with
+            ``browser_link=True``: the result carries a fresh ``viewer_url``
+            on any host, and the panel's fetch stops counting as a look at
+            this file for the print gate, so ``door="url"`` is the sign-off.
+            Never issue a preview token for a part the person has not seen.
 
             :param file_path: Path to an STL, OBJ, 3MF, STEP, ``.gcode.3mf``
                 or G-code file on this machine.
+            :param browser_link: ``True`` when the person could not see the
+                inline panel: hand back a browser link in its place.
+            :param plate_number: The plate to show, of a sliced archive that
+                holds several.  A look at one plate is no look at another:
+                name the same plate to ``issue_preview_token`` and
+                ``start_print``.
             :returns: ``stage_mesh_path`` (the file the stage draws),
-                ``shows`` and ``message``, plus ``came_from`` for a file a
+                ``shows`` and ``message``, ``colors`` for a print file in
+                several filaments, plus ``came_from`` for a file a
                 generator or a marketplace download brought in; the stage
                 adds ``artifact``, ``shown`` and, when the link is the
                 stage, ``viewer_url``.
@@ -1985,7 +2003,7 @@ class _MeshToolsPlugin:
             # file it refuses is one the gate knows the stage cannot show.
             from kiln.preview_evidence import stage_file_for
 
-            staged, shows = stage_file_for(mesh_input)
+            staged, shows = stage_file_for(mesh_input, plate_number)
             if staged is None:
                 return _error_dict(
                     f"Kiln's 3D stage can't show {name}: {shows}.", code="NOT_STAGEABLE",
@@ -2003,21 +2021,52 @@ class _MeshToolsPlugin:
                 "shows": shows,
                 "message": (
                     f"Kiln's 3D stage shows {shows}. `shown` says whether the "
-                    "host drew the inline panel or the `viewer_url` is the stage "
-                    "for now. Before a print, once the person has looked, issue "
-                    "the preview token for this same file."
+                    "host drew the inline panel, the `viewer_url` is the stage "
+                    "for now, or still `pictures` show it. Before a print, once "
+                    "the person has looked, issue the preview token for this same file."
                 ),
             }
             # Which way up it stands, judged but never rewritten here: this
             # door writes no geometry, so a part that lies wrong is shown as
             # it is and the result says what turn stands it (kiln.arrival_pose).
             from kiln.arrival import announce
-            from kiln.stage_link import _SLICED_SUFFIXES
+            from kiln.stage_link import drawn_from_lines
 
             # A file that arrived from a generator or a marketplace says
             # where it came from (kiln.arrival).
             announce(result, file_path)
-            if os.path.splitext(staged)[1].lower() in _SLICED_SUFFIXES:
+            if staged.lower().endswith(".gcode.3mf") and not drawn_from_lines(staged):
+                # A print file in several filaments is drawn in theirs, or
+                # says why it is drawn in one.
+                from kiln.multicolor_3mf import print_file_colors_sentence
+
+                said = print_file_colors_sentence(staged)
+                if said:
+                    result["colors"] = said
+            from kiln.runtime_env import is_hosted_multitenant
+
+            if not is_hosted_multitenant():
+                # With no panel and no browser link, the answer carries still
+                # pictures made on this computer.
+                result[local_stage.STILLS_WHEN_NO_DOOR] = True
+                # This door is called to show a file, so its panel draws it.
+                result[local_stage.SHOW_ASKED] = True
+            if browser_link and not is_hosted_multitenant():
+                from kiln.preview_evidence import record_not_seen
+
+                # The person's word, kept for the file the stage draws and
+                # for the file named, which the gate is asked about.
+                for seen_path in {staged, os.path.abspath(file_path)}:
+                    record_not_seen(seen_path, plate_number=plate_number)
+                result[local_stage.BROWSER_LINK_ASKED] = True
+                result["message"] = (
+                    "The person could not see the inline panel. When this answer carries a "
+                    f"`viewer_url`, that link is the stage for {name}: hand it to them, and once "
+                    "they have looked, issue the preview token for this same file with "
+                    "door='url'. When it carries none, `shown` says why: show them the pictures "
+                    "from `visualize_model` instead, and use door='png'."
+                )
+            if drawn_from_lines(staged):
                 # A sliced file drawn from its own lines stands the way its
                 # slicer placed it: there is no pose to judge.
                 return result

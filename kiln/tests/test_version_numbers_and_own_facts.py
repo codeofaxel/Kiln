@@ -103,7 +103,7 @@ def test_a_rollback_is_filed_under_its_number_and_restores_the_targets_own_facts
     restored = _recipe(tmp_path, "pot", 3)
     assert (restored["source_scad"], restored["parameters"]) == (FIRST, FIRST_OWN)
     assert ([p["name"] for p in restored["parts"]], restored["merge_order"]) == (["body"], ["body"])
-    assert restored["provenance"] == {"material": "PETG"}, restored["provenance"]
+    assert {k: v for k, v in restored["provenance"].items() if k != "made_with_app"} == {"material": "PETG"}, restored["provenance"]
     assert record.filed == [{"design_id": "pot", "version_number": 3, "parameters": FIRST_OWN,
                              "scad_source": FIRST}]
     assert out["version"]["branch"] == {"branch": "main", "version_number": 3}
@@ -127,7 +127,7 @@ def test_a_new_version_is_numbered_past_numbers_given_elsewhere_and_keeps_only_p
     new = create_new_version(load_recipe(str(head)), str(head))
 
     assert new.version == 13
-    assert new.provenance == {"material": "PETG"}
+    assert {k: v for k, v in new.provenance.items() if k != "made_with_app"} == {"material": "PETG"}
     assert json.loads(head.read_text(encoding="utf-8"))["provenance"]["tools_used"] == ["compile_scad"]
 
 
@@ -177,7 +177,8 @@ def test_a_rollback_to_the_version_that_was_split_does_not_say_the_new_version_w
     out = _tools()["rollback_design_version"](design_id="pot", to_version_id="1")
 
     assert out.get("ok"), out
-    assert _recipe(tmp_path, "pot", out["version"]["version"])["provenance"] == {"material": "PETG"}
+    kept = _recipe(tmp_path, "pot", out["version"]["version"])["provenance"]
+    assert {k: v for k, v in kept.items() if k != "made_with_app"} == {"material": "PETG"}, kept
 
 
 def test_a_rollback_to_a_piece_of_a_split_is_refused_and_the_design_is_untouched(record, tmp_path):

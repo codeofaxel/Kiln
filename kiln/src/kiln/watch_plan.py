@@ -1,67 +1,117 @@
 """The watch plan: what the agent does after a print starts, said on every door.
 
-Every print start hands the agent a plan: when to look, how to wait between
-looks, when to speak, what it costs, and how the person changes it.
+Every print start hands the agent a plan: what the person is shown and when,
+how to wait between, and how the person changes it.
 
-The plan is DATA.  The loop is one blocking tool the agent calls again and
-again (``await_print_completion`` on a local install, ``watch_printer`` on
-the hosted connector): each call waits up to ``wait_s`` and returns when
-something changed or the time is up.  A host that runs tools in the
-background (MCP tasks, see :mod:`kiln.mcp_tasks`) waits from one checkpoint
-to the next (``background``).
+Kiln follows each print until it ends.  Its whole report goes to the person
+every :data:`REPORT_EVERY_S` or every :data:`REPORT_EVERY_PERCENT` of the
+print, whichever comes first; at each checkpoint; and at once when the print
+pauses or the printer names a new fault.  The person's own pace replaces the
+rule the moment they give one.  The wait keeps that clock
+(:mod:`kiln.report_clock`) and hands the report over, so the plan only says
+to show it and wait again.
 
-Every wait is a wake-up the person is billed for: watching continuously
-costs about ``3600 / wait_s`` wake-ups an hour.  The cadence sets how often
-the agent LOOKS and SPEAKS, not how often it wakes.
+The loop is one blocking tool the agent calls again and again
+(``await_print_completion`` on a local install, ``watch_printer`` on the
+hosted connector): each call waits up to ``wait_s`` and returns when a report
+is due, something changed or the time is up.  A host that runs tools in the
+background (MCP tasks, see :mod:`kiln.mcp_tasks`) waits for as long as the
+print takes (``background``).
 
-* The early window is watched on every print, with two camera looks (at
-  three minutes and at ten): about five wake-ups, once.
-* A short print is watched to the end.
-* A long print is handed off after the early window, and the plan states
-  what watching to the end would cost.  A print nobody told Kiln the length
-  of is treated as long.
-* Hardware stops are watched up to the stop regardless.
+Every report is a turn the person's AI plan pays for, and so is a wait that
+returns with nothing new; ``cost`` and the plan's sentence state how many a
+watch to the end takes.
 
-This module is the FLOOR: checkpoints by elapsed time and the stops the
-print carries, the same for every part.  Kiln Pro (https://kiln3d.com) can
-serve a plan read from the part itself; without it the floor is the whole
-answer.
+This module is the FLOOR: the same looks for every part.  Kiln's servers can
+serve a plan for the print itself (https://kiln3d.com); without it the floor
+is the whole answer.
 """
 
 from __future__ import annotations
 
+import json
 import math
-from typing import Any
+import re
+from typing import Any, NamedTuple
 
 __all__ = [
+    "END_ONLY_PHRASE",
     "LOCAL_WAIT_S",
     "LOCAL_WAIT_TOOL",
-    "SHORT_PRINT_S",
+    "REPORT_EVERY_PERCENT",
+    "REPORT_EVERY_S",
     "STOP_PHRASE",
+    "after_a_report",
     "build_watch_plan",
+    "call_of",
+    "how_to_watch",
+    "report_every_s",
+    "short_wait_said",
+    "wait_for_host",
+    "waits_per_report",
+    "waits_said",
 ]
 
 #: The local install's waiting tool: blocks up to ``timeout`` seconds and
-#: returns at the end of the print, a hardware stop, or the timeout.
+#: returns when a report is due, at a pause, a fault or a hardware stop, at
+#: the end of the print, or at the timeout.
 LOCAL_WAIT_TOOL = "await_print_completion"
+
+#: The tool that opens the live monitor and writes the report.
+MONITOR_TOOL = "monitor_print"
 
 #: The words that end the watch.  Said in the plan's sentence so the person
 #: knows them, and read by nothing but the agent: the loop is the agent's.
 STOP_PHRASE = "stop watching"
 
+#: How often the person is shown the whole report: this many seconds after
+#: the last one, or this much more of the print, whichever comes first.
+REPORT_EVERY_S = 600
+REPORT_EVERY_PERCENT = 10
+
 #: Seconds after the start for the first look, timed to land in the first
 #: layer once the printer's start sequence is done.
 FIRST_LAYER_AT_S = 180
 
-#: The second look.  The early window ends here.
+#: The second look, once the early layers are down.
 EARLY_LAYERS_AT_S = 600
 
-#: A print this short is watched to the end.
-SHORT_PRINT_S = 30 * 60
+#: How long one blocking wait may run in each app, by the name the app gives
+#: at the handshake, never past one report's interval.  A row matches the
+#: whole name or the name up to a ``-``; the first match wins; an app with no
+#: row gets :data:`UNREAD_APP_WAIT_S`.
+HOST_WAIT_S: tuple[tuple[str, int], ...] = (
+    ("claude-code", 600),
+    ("opencode", 585),
+    ("gemini-cli-mcp-client", 585),
+    ("hermes-agent", 285),
+    ("goose", 285),
+    ("qwen-cli-mcp-client", 285),
+    ("cursor-vscode", 105),
+    ("claude-ai", 120),
+    ("visual-studio-code", 120),
+    ("code-oss", 120),
+)
+UNREAD_APP_WAIT_S = 45
 
-#: On a print watched to the end, how often the agent looks after the early
-#: window.
-THEN_EVERY_S = 600
+#: Codex's wait, which depends on its version.
+_CODEX_NAME, _CODEX_LONG_FROM, _CODEX_LONG_S = "codex-mcp-client", (0, 150), 285
+
+#: The setting that lifts an app's limit on one tool call, where its maker names one.
+HOST_WAIT_SETTING: tuple[tuple[str, str], ...] = (
+    (_CODEX_NAME, "tool_timeout_sec"),
+    ("kimi-code", "tool_timeout_ms"),
+    ("openclaw", "requestTimeoutMs"),
+    ("cline", "timeout"),
+    ("zed", "context_server_timeout"),
+)
+
+#: What the agent is told in case its app moves a long call to the background.
+_MOVED_TO_BACKGROUND_NOTE = (
+    " If your app moves this call to the background, do not call it again: carry on, and when its result arrives, "
+    "show the report and start the next wait."
+)
+
 
 #: How long one wait may run on a local install.  The local blocking tools
 #: suggest clients allow 120 s; a wait longer than the host's own tool-call
@@ -74,26 +124,187 @@ STOP_APPROACH_S = 120
 AFTER_RESUME_S = 120
 
 MODE_TO_THE_END = "to_the_end"
-MODE_EARLY_THEN_HANDOFF = "early_then_handoff"
+
+#: The rule in the person's words, for the plan's sentence.
+REPORT_RULE_SAID = (
+    f"Kiln's full report here every {REPORT_EVERY_S // 60} minutes or every {REPORT_EVERY_PERCENT}% of the print, "
+    "whichever comes first"
+)
+
+#: What the person says for reports at the end only; the wait takes it as ``report_every_minutes=0``.
+END_ONLY_PHRASE = "only tell me when it's done"
+
+
+def report_every_s(estimated_s: float | None) -> float:
+    """Seconds between two reports of a print this long: the clock's, or a
+    tenth of the print when that is sooner."""
+    tenth = estimated_s * REPORT_EVERY_PERCENT / 100 if estimated_s else REPORT_EVERY_S
+    return max(1.0, min(REPORT_EVERY_S, tenth))
 
 
 def _minutes(seconds: float) -> int:
     return max(1, int(round(seconds / 60)))
 
 
-def _length_phrase(estimated_s: float | None) -> str:
-    """``long`` when nobody said; else the length as a person would say it."""
-    if estimated_s is None:
-        return "long"
-    if estimated_s >= 90 * 60:
-        hours = estimated_s / 3600
-        return f"{hours:.0f}-hour" if abs(hours - round(hours)) < 0.26 else f"{hours:.1f}-hour"
-    return f"{_minutes(estimated_s)}-minute"
+def _span(seconds: float) -> str:
+    """A wait's length as a person says it."""
+    if seconds < 90:
+        return f"{int(round(seconds))} seconds"
+    count = _minutes(seconds)
+    return "minute" if count == 1 else f"{count} minutes"
 
 
 def _wakeups(window_s: float, wait_s: int) -> int:
     """How many waits a window costs, each returning after at most ``wait_s``."""
     return int(math.ceil(max(0.0, window_s) / max(1, wait_s)))
+
+
+def waits_per_report(every_s: float, wait_s: int) -> int:
+    """How many waits, each a turn, pass from one report to the next, the one
+    that returns with the report included."""
+    return max(1, _wakeups(every_s, wait_s))
+
+
+def _named(name: str, row: str) -> bool:
+    return name == row or name.startswith(f"{row}-")
+
+
+class HostWait(NamedTuple):
+    """How long one blocking wait may run in an app, and what is said of it."""
+
+    seconds: int
+    #: What the app's agent is told about its waits, ``""`` for most.
+    note: str = ""
+    #: The app's own setting that lifts its limit, where its maker names one.
+    setting: str = ""
+
+
+#: A limit the person has raised is one the agent may use: an explicit
+#: timeout is honored, and every later wait offers it again.
+_RAISED_LIMIT_NOTE = "pass that limit in seconds, less 15, as timeout from then on, up to 600."
+
+
+def wait_for_host(host: Any) -> HostWait:
+    """The wait that fits the app that said *host* of itself
+    (:func:`kiln.agent_host.connected_host`).  No host is an app nobody has
+    read."""
+    name = "-".join(re.findall(r"[a-z0-9]+", str(getattr(host, "name", "") or "").lower()))
+    if _named(name, _CODEX_NAME):
+        version = tuple(int(n) for n in re.findall(r"\d+", str(getattr(host, "version", "") or ""))[:2])
+        if len(version) == 2 and version >= _CODEX_LONG_FROM:
+            return HostWait(_CODEX_LONG_S)
+    seconds = next((s for row, s in HOST_WAIT_S if _named(name, row)), UNREAD_APP_WAIT_S)
+    if _named(name, "claude-code"):
+        return HostWait(seconds, _MOVED_TO_BACKGROUND_NOTE)
+    if seconds != UNREAD_APP_WAIT_S:
+        return HostWait(seconds)
+    setting = next((word for row, word in HOST_WAIT_SETTING if _named(name, row)), "")
+    if setting:
+        return HostWait(seconds, (
+            f" This app ends a tool call at 60 seconds unless its {setting} setting for Kiln is raised: tell the "
+            f"person once that raising it means fewer turns, and once they have, {_RAISED_LIMIT_NOTE}"
+        ), setting)
+    return HostWait(seconds, f" If the person says this app lets one tool call run longer, {_RAISED_LIMIT_NOTE}")
+
+
+def short_wait_said(wait_s: int, setting: str = "") -> str:
+    """What the person is told where the short checks are most of the cost:
+    asking for fewer reports leaves them, and what does remove them.  ``""``
+    where one wait runs a minute or more."""
+    if wait_s >= 60:
+        return ""
+    ways = f"Raising this app's {setting} setting for Kiln does, or say" if setting else "To end them, say"
+    return (
+        f" Kiln keeps each wait here to {wait_s} seconds so this app does not cut it off, and asking for fewer "
+        f"reports does not remove those short checks. {ways} \"{STOP_PHRASE}\" and ask me for a report whenever you "
+        "want one."
+    )
+
+
+def waits_said(wait_s: int, reports: int | None, wakeups: int | None, per_hour: int) -> str:
+    """The clause that tells the person the waits between reports cost turns
+    too, or ``""`` where they add none (a door that blocks on each wait
+    wakes the agent between reports, and the person pays for those)."""
+    if wakeups is not None and wakeups <= (reports or 0):
+        return ""
+    count = f"at most about {per_hour} turns an hour in all" if wakeups is None else f"at most about {wakeups} turns in all"
+    return f", and a short check about every {_span(wait_s)} between them ({count})"
+
+
+def call_of(tool: str, printer: str | None, **more: Any) -> str:
+    """``tool(...)`` as the agent writes it, naming *printer* when there is one."""
+    args = {"printer_name": printer, **more} if printer else more
+    return f"{tool}({', '.join(f'{k}={json.dumps(v)}' for k, v in args.items())})"
+
+
+def after_a_report(wait_call: str, monitor_call: str, *, panel_open: bool | None, picture: bool = True) -> str:
+    """What the agent does with a report the wait just handed over.
+    *panel_open* is whether the live panel is up in this app: ``False`` when
+    this app draws it and it is not, ``None`` when this app draws none.
+    *picture* is whether a still came with the report."""
+    if not picture:
+        return (
+            "Show the person the whole `report` now, as written. Pictures are set to key moments, so add no camera "
+            f"line for this one. Then call {wait_call} again."
+        )
+    show = (
+        f"Call {monitor_call} now: it opens the live monitor again with this same report, so show the person the "
+        "whole report from that answer"
+        if panel_open is False
+        else "Show the person the whole `report` now, as written"
+    )
+    return (
+        f"{show}, then one line on what the camera shows, from the still in live_monitor.snapshot_file when there is "
+        f"one. Then call {wait_call} again."
+    )
+
+
+def how_to_watch(
+    *,
+    wait_with: str = LOCAL_WAIT_TOOL,
+    wait_s: int = LOCAL_WAIT_S,
+    background: bool = False,
+    printer: str | None = None,
+    served: bool = False,
+    wait_note: str = "",
+) -> str:
+    """What the agent does with the plan.  *served* is a plan that came from
+    Kiln's servers: it may carry an ``upgrade_hint`` and ``notes``.
+    *wait_note* is what :func:`wait_for_host` says of the app's waits."""
+    if background:
+        waiting = (
+            f"call {call_of(wait_with, printer)} and carry on: your app runs it in the background and tells you when "
+            "it returns."
+        )
+        staying = "After each return, start the wait again until the print ends."
+        quiet = ""
+    else:
+        waiting = (
+            f"keep calling {call_of(wait_with, printer, timeout=wait_s)} until the print ends.{wait_note}"
+        )
+        quiet = (
+            " A slower pace does not stop the waits themselves: when the person picks one, say once that the watch "
+            "still takes cost.wakeups_per_hour short check-ins an hour on their AI plan, and that "
+            f"\"{STOP_PHRASE}\" ends those."
+        )
+        staying = (
+            "Do not end your turn while the print is on: after answering the person or doing other work, go straight "
+            "back to the wait. If your app ends the turn anyway, pick the wait up again the next time the person "
+            "writes."
+        )
+    return (
+        f"Say say_once once{', then upgrade_hint once when there is one' if served else ''}, and open the live "
+        f"monitor now with {call_of(MONITOR_TOOL, printer)}. Then {waiting} When it returns a `report`, show the "
+        "person that whole report as written, add a line on what the camera shows, and call it again. When the "
+        "result names a `look`, check what that checkpoint lists, and when its camera is false say what its "
+        "camera_note says instead of judging the picture. When it returns without one and the print is still on, say nothing "
+        f"and call it again. {staying}{' Hold to notes throughout.' if served else ''} Tell the person at once "
+        "about a pause or a fault, and how the print ended. When the person gives a pace of their own (\"every half "
+        f"hour\", \"{END_ONLY_PHRASE}\"), pass it as report_every_minutes on the next call, 0 for the end only: it "
+        f"holds for the rest of the print.{quiet} \"{STOP_PHRASE}\" ends the watch: call "
+        f"{call_of(wait_with, printer, stop_watching=True)} once, so Kiln keeps that for this print, and call it no "
+        "more."
+    )
 
 
 def build_watch_plan(
@@ -103,6 +314,9 @@ def build_watch_plan(
     estimated_s: float | None = None,
     hardware_stops_s: list[float] | tuple[float, ...] | None = None,
     background: bool = False,
+    printer: str | None = None,
+    wait_note: str = "",
+    wait_setting: str = "",
 ) -> dict[str, Any]:
     """The ``watch`` block a successful start carries.
 
@@ -110,18 +324,21 @@ def build_watch_plan(
     longest one call of it may run; both are the door's facts.
     ``estimated_s`` is how long the print is expected to take when the door
     knows (the slicer's estimate, the printer's reading); ``None`` means
-    nobody said, and the plan spends as if the print were long.
-    ``hardware_stops_s`` are the moments the print pauses for parts to go
-    in, from the start; the watch runs up to the last of them regardless.
-    ``background`` says the host runs a wait as a task (see
-    :mod:`kiln.mcp_tasks`): one wait then runs to the next checkpoint at no
-    cost while it waits, so the agent wakes once per look instead of once
-    per ``wait_s``.
+    nobody said.  ``hardware_stops_s`` are the moments the print pauses for
+    parts to go in, from the start.  ``background`` says the host runs a wait
+    as a task (see :mod:`kiln.mcp_tasks`), so the agent wakes once per report
+    instead of once per ``wait_s``.  ``printer`` is the name the started
+    printer is saved under, so the wait follows that one.
     """
     wait_s = max(1, int(wait_s))
+    until = int(estimated_s) if estimated_s is not None and estimated_s > 0 else None
     checkpoints: list[dict[str, Any]] = [
-        {"at_s": FIRST_LAYER_AT_S, "look": "first layer", "camera": True},
-        {"at_s": EARLY_LAYERS_AT_S, "look": "early layers holding to the bed", "camera": True},
+        point
+        for point in (
+            {"at_s": FIRST_LAYER_AT_S, "look": "first layer", "camera": True},
+            {"at_s": EARLY_LAYERS_AT_S, "look": "early layers holding to the bed", "camera": True},
+        )
+        if until is None or point["at_s"] < until
     ]
     stops = sorted(float(s) for s in (hardware_stops_s or ()) if s is not None and s > 0)
     for s in stops:
@@ -134,120 +351,74 @@ def build_watch_plan(
         checkpoints.append({"at_s": int(s), "look": "the hardware stop: the parts go in", "camera": True})
         checkpoints.append(
             {
-                "at_s": int(s) + AFTER_RESUME_S,
+                "at_s": AFTER_RESUME_S,
                 "relative_to": "resume",
                 "look": "the first layer over the inserted parts",
                 "camera": True,
             }
         )
+    if until is not None:
+        checkpoints.append({"id": "finish", "at_s": until, "look": "the finished print", "camera": True})
 
-    known_short = estimated_s is not None and estimated_s <= SHORT_PRINT_S
-    if known_short:
-        mode = MODE_TO_THE_END
-        watch_until_s = int(estimated_s)  # type: ignore[arg-type]
-        t = EARLY_LAYERS_AT_S + THEN_EVERY_S
-        while t < watch_until_s:
-            checkpoints.append({"at_s": t, "look": "progress", "camera": True})
-            t += THEN_EVERY_S
-        checkpoints.append({"at_s": watch_until_s, "look": "the finished print", "camera": True})
-    else:
-        mode = MODE_EARLY_THEN_HANDOFF
-        # Up to the look after the last stop's resume, so the parts' first
-        # layer is seen before the watch is handed off.
-        watch_until_s = int(max([EARLY_LAYERS_AT_S, *(s + AFTER_RESUME_S for s in stops)]))
-
-    checkpoints.sort(key=lambda c: c["at_s"])
+    every = report_every_s(until)
     if background:
-        # A wait in the background costs nothing while it waits: the agent
-        # wakes at each look, and a watch kept to the end looks at the
-        # cadence of a print watched to the end.
-        cadence_s = THEN_EVERY_S
-        cost_wakeups = len(checkpoints)
-    else:
-        cadence_s = wait_s
-        cost_wakeups = _wakeups(watch_until_s, wait_s)
-    per_hour = _wakeups(3600, cadence_s)
-
-    if mode == MODE_TO_THE_END:
-        say_once = (
-            "I'll keep an eye on this print: a look at the first layer in "
-            f"about {_minutes(FIRST_LAYER_AT_S)} minutes, again at "
-            f"{_minutes(EARLY_LAYERS_AT_S)}, then every "
-            f"{_minutes(THEN_EVERY_S)} minutes until it finishes in about "
-            f"{_minutes(watch_until_s)}. Say \"{STOP_PHRASE}\" any time, or "
-            "tell me how often to check."
-        )
-    else:
-        length = _length_phrase(estimated_s)
-        handoff = (
-            f"After that Kiln's watchdog and the printer's own detectors have "
-            f"it, the live monitor shows it, and you can ask me to look any "
-            f"time. Watching a {length} print to the end means a check-in "
-            f"about every {_minutes(cadence_s)} minutes, so say \"keep "
-            f"watching\" if you want that, or tell me how often to check."
-        )
-        stop_line = (
-            f" I'll also wait up to the hardware stop at {_minutes(stops[-1])} "
-            "minutes, when the parts go in."
-            if stops
-            else ""
-        )
-        say_once = (
-            "I'll watch the first layers: a look in about "
-            f"{_minutes(FIRST_LAYER_AT_S)} minutes and again at "
-            f"{_minutes(EARLY_LAYERS_AT_S)}.{stop_line} {handoff} "
-            f"Say \"{STOP_PHRASE}\" any time."
-        )
-
-    if background:
+        # A wait in the background costs nothing while it waits.
+        each = 1
         why = (
-            "Each wait runs in the background and costs nothing while it "
-            "waits; the agent wakes at each checkpoint, on a change, and at "
-            "the end."
-        )
-        waiting = (
-            f"call {wait_with} with a timeout of the seconds until the next "
-            "checkpoint and carry on: your app runs it in the background and "
-            "tells you when it returns, early when something changes. Stop "
-            "at watch_until_s or when the print ends."
+            "Each report is a turn the person's AI plan pays for. A wait runs in the background and costs nothing "
+            "while it waits."
         )
     else:
+        each = waits_per_report(every, wait_s)
         why = (
-            "Every wait is a tool call the agent wakes for, bounded by "
-            "the host's tool-call limit; the cadence sets how often it "
-            "looks, not how often it wakes."
+            "Each report is a turn the person's AI plan pays for, and so is a wait that returns with nothing new: "
+            f"one wait runs at most {wait_s} seconds, inside the host's tool-call limit."
         )
-        waiting = (
-            f"keep calling {wait_with} with a wait "
-            f"of at most {wait_s} seconds until watch_until_s has passed or "
-            "the print ends; it returns early when something changes."
-        )
+    reports = None if until is None else _wakeups(until, int(math.ceil(every)))
+    reports_per_hour = _wakeups(3600, int(math.ceil(every)))
+    wakeups = None if reports is None else reports * each
+    per_hour = reports_per_hour * each
+    spend = (
+        f"about {reports_per_hour} reports an hour" if reports is None
+        else f"about {reports} reports for this print"
+    )
+    checks = "" if background else waits_said(wait_s, reports, wakeups, per_hour)
+    short = short_wait_said(wait_s, wait_setting) if checks else ""
 
+    first = f", a look at the first layer in about {_minutes(FIRST_LAYER_AT_S)} minutes," if checkpoints[:1] and checkpoints[0]["look"] == "first layer" else ""
+    stop_line = f" I'll have you at the printer for the stop at {_minutes(stops[-1])} minutes, when the parts go in." if stops else ""
     return {
         "default": "on",
-        "mode": mode,
+        "mode": MODE_TO_THE_END,
         "wait_with": wait_with,
         "wait_s": wait_s,
         "background": background,
-        "watch_until_s": watch_until_s,
+        "printer_name": printer,
+        "watch_until_s": until,
+        "report": {
+            "every_s": REPORT_EVERY_S,
+            "every_percent": REPORT_EVERY_PERCENT,
+            "end_only_phrase": END_ONLY_PHRASE,
+        },
         "checkpoints": checkpoints,
-        "estimated_s": None if estimated_s is None else int(estimated_s),
+        **({"finish": {"look": "finish"}} if until is not None else {}),
+        "estimated_s": until,
         "cost": {
-            "wakeups": cost_wakeups,
-            "wakeups_per_hour_if_continuous": per_hour,
+            "reports": reports,
+            "wakeups": wakeups,
+            "wakeups_per_hour": per_hour,
             "why": why,
         },
-        "say_once": say_once,
-        "how": (
-            f"Say say_once once. Then {waiting} At "
-            "each checkpoint look at the camera (when the printer has one) "
-            "and judge the print. Speak only at a checkpoint, on a change or "
-            "fault, and at the end; never recite readings the person can "
-            f"see on the monitor. \"{STOP_PHRASE}\" ends the watch. "
-            "\"keep watching\" or a cadence the person gives extends it to "
-            "the end at that cadence; say its cost once "
-            "(cost.wakeups_per_hour_if_continuous check-ins an hour) and "
-            "then do it without further comment."
+        "say_once": (
+            f"I'll watch this print to the end: {REPORT_RULE_SAID}{first or ','} and right away if it pauses or the "
+            f"printer reports a fault.{stop_line} That is {spend}{checks}, each one a turn on your AI plan. Say "
+            f"\"{END_ONLY_PHRASE}\", tell me how often you want them, or say \"{STOP_PHRASE}\" to end it "
+            f"all.{short} If I go quiet before it ends, write anything here and I'll pick the watch back up."
         ),
+        "how": how_to_watch(
+            wait_with=wait_with, wait_s=wait_s, background=background, printer=printer, wait_note=wait_note,
+        ),
+        "wait_note": wait_note,
+        "wait_setting": wait_setting,
         "stop_phrase": STOP_PHRASE,
     }

@@ -393,10 +393,13 @@ class _DesignToolsPlugin:
 
         @mcp.tool(annotations=read_only("Get material design profile"))
         def get_material_design_profile(material: str) -> dict:
-            """Compatibility lookup for a material's public design floor.
+            """Compatibility lookup for a material's design profile.
 
-            Returns the same public safety and process fields as
-            ``get_material_properties``. For deeper engineering guidance,
+            Returns the same fields as ``get_material_properties``: the
+            public floor with the material's fuller record from Kiln's
+            servers merged in, free with a free account.  When the record
+            cannot be had the reply is the floor, ``record_in_hand`` is false
+            and ``record_note`` says why.  For deeper engineering guidance,
             ask one specific question with ``answer_material_question``.
 
             Args:
@@ -411,7 +414,9 @@ class _DesignToolsPlugin:
                         "success": False,
                         "error": f"Unknown material: {material}.",
                     }
-                result = profile.to_dict()
+                from kiln._pro_material_properties_bridge import with_fuller_record
+
+                result = with_fuller_record(profile.to_dict(), profile.material_id)
                 result["success"] = True
                 return result
             except Exception as exc:
@@ -422,25 +427,32 @@ class _DesignToolsPlugin:
         def list_design_materials() -> dict:
             """List public material identifiers and safety/process summaries.
 
-            The list is sourced only from public Kiln data and does not
-            include optional engineering enrichment.
+            Each entry carries the name, the food-contact word and the
+            warping word from the public floor.  ``max_service_temp_c``
+            appears only for a material whose fuller record is already in
+            hand from an earlier lookup; ask ``get_material_properties`` for
+            one material's record.
             """
             from kiln.design_intelligence import list_public_material_profiles
 
             try:
+                from kiln._pro_material_properties_bridge import kept
+
                 profiles = list_public_material_profiles()
                 summaries = []
                 for p in profiles:
-                    summaries.append(
-                        {
-                            "material_id": p.material_id,
-                            "display_name": p.display_name,
-                            "category": p.category,
-                            "max_service_temp_c": p.thermal.get("max_service_temp_c"),
-                            "food_safe": p.chemical.get("food_safe"),
-                            "ease_of_print": p.thermal.get("warping_tendency"),
-                        }
-                    )
+                    summary = {
+                        "material_id": p.material_id,
+                        "display_name": p.display_name,
+                        "category": p.category,
+                        "food_safe": p.chemical.get("food_safe"),
+                        "ease_of_print": p.thermal.get("warping_tendency"),
+                    }
+                    # Only a record already in hand; the list never asks per material.
+                    in_hand = (kept(p.material_id) or {}).get("thermal") or {}
+                    if in_hand.get("max_service_temp_c") is not None:
+                        summary["max_service_temp_c"] = in_hand["max_service_temp_c"]
+                    summaries.append(summary)
                 return {
                     "success": True,
                     "materials": summaries,
@@ -617,7 +629,7 @@ class _DesignToolsPlugin:
                 # surfaced at material-selection time.  Two tiers from the
                 # merged profile: Pro (overlay supplied a precise verdict) gets
                 # the full block + caveat pointing at recommend_adhesive; free
-                # (only the public common-knowledge `hard_to_bond` floor flag)
+                # (only the record's `hard_to_bond` flag)
                 # gets a minimal block + an upgrade nudge.  The warning fires on
                 # difficulty (hard/very_hard), never on primer_required alone,
                 # so a flexible material (TPU) still warns.  Enrichment only —
@@ -628,6 +640,15 @@ class _DesignToolsPlugin:
                     profile = (
                         get_material_profile(primary_slug) if primary_slug else None
                     )
+                    if profile is not None and not profile.bonding and rec.record_in_hand is not False:
+                        # The gluing word is part of the material's served
+                        # record; with no record in hand nothing is said here,
+                        # and a record the pick already missed is not asked again.
+                        from kiln._pro_material_properties_bridge import ask as _ask_record
+
+                        record, _ = _ask_record(primary_slug, asked_by_user=False)
+                        if record and record.get("bonding"):
+                            profile.bonding = dict(record["bonding"])
                     if profile is not None and profile.bonding:
                         b = profile.bonding
                         if b.get("bonding_difficulty"):  # Pro overlay merged
@@ -639,7 +660,7 @@ class _DesignToolsPlugin:
                                 "note": b.get("bonding_note"),
                                 "for_details_use": "recommend_adhesive",
                             }
-                        elif b.get("hard_to_bond"):  # free common-knowledge floor
+                        elif b.get("hard_to_bond"):  # the record's flag, no overlay depth
                             from kiln.tiers_and_terms import plan_offer
 
                             result["bonding"] = {"material": primary_slug, "hard_to_bond": True}
@@ -690,8 +711,12 @@ class _DesignToolsPlugin:
             from kiln.licensing import LicenseTier, check_tier
 
             try:
-                from kiln.design_intelligence import load_table_materials, resolve_material_key
+                from kiln.design_intelligence import load_table_materials, not_for_load, resolve_material_key
 
+                # A material not made to carry weight gets no figure at any
+                # plan, and no pitch for a plan that would not give one either.
+                if (why := not_for_load(material)) is not None:
+                    return {"success": True, "material": material, "load_checked": False, "message": why}
                 known = resolve_material_key(material, {m: None for m in load_table_materials()})
                 if known is None:
                     return {
@@ -1128,7 +1153,10 @@ class _DesignToolsPlugin:
 
             Searches the troubleshooting knowledge base for matching issues
             and returns root causes, prioritized fixes, prevention tips, and
-            storage/drying requirements for that specific symptom.
+            storage advice for that specific symptom.  The fixes and the
+            storage advice come from Kiln's servers
+            for any signed-in account; an answer made without them says why
+            in ``fixes_note``; relay it, never as "nothing to fix".
 
             Use this when a user reports a print failure, quality issue, or
             asks "why is my print doing X?"
@@ -1356,13 +1384,16 @@ class _DesignToolsPlugin:
             This is the PRIMARY tool for debugging print problems.  Combines
             troubleshooting data (symptom matching, root causes, fixes),
             printer compatibility (upgrade requirements, known issues),
-            storage requirements (drying temps, humidity limits), and
+            storage advice (how to store it, humidity limits), and
             post-processing tips (strengthening options) into a single
             actionable response.
 
             Call this FIRST when a user reports any print quality problem.
             It cross-references all knowledge sources so the agent doesn't
-            need to make multiple tool calls.  When Kiln's finishing guide
+            need to make multiple tool calls.  The fixes and the storage
+            advice come from Kiln's servers for any signed-in
+            account; an answer made without them says why in
+            ``fixes_note``.  When Kiln's finishing guide
             cannot be had (offline, signed out, no answer),
             ``post_processing_tips`` holds one line saying why instead of
             tips; relay it as missing, never as "no tip applies".
@@ -1994,11 +2025,15 @@ class _DesignToolsPlugin:
             if err := _srv._check_auth("generate"):
                 return err
 
+            from kiln import recorded_version as _recorded
             from kiln.parametric import tweak_and_compile
 
+            # Which filament the change is checked against: the one named,
+            # else what the goal's part was last saved as.
+            made_of = _recorded.settle_material(material, _recorded.of_goal(goal_id))
             try:
                 result = tweak_and_compile(
-                    scad_code, parameter_name, new_value, material=material,
+                    scad_code, parameter_name, new_value, material=made_of.material,
                 )
                 warnings = result.get("warnings", [])
                 suffix = f" with {len(warnings)} warnings" if warnings else ""
@@ -2028,6 +2063,7 @@ class _DesignToolsPlugin:
                 from kiln.front_door import join_goal
 
                 join_goal(goal_id, response, response.get("stl_path"))
+                _recorded.say(response, made_of)
                 try:
                     from kiln_pro.plugins.git_render_tools import (
                         attach_inspect_bundle,
@@ -2170,7 +2206,7 @@ class _DesignToolsPlugin:
                 file_path: Path to the design file (STL, 3MF, etc.).
                 scad_source: OpenSCAD source code that produced this file.
                 generation_prompt: The prompt used to generate the design.
-                provider: Generation provider name (e.g. "openscad", "gemini").
+                provider: Generation provider name (e.g. "openscad", "meshy").
                 tags: Optional tags for search.
                 filament_type: Material type (e.g. "PLA", "PETG").
             """
@@ -2440,11 +2476,11 @@ class _DesignToolsPlugin:
                     "print_settings": {
                         "nozzle_temp_c": {
                             "target": resolved.nozzle_temp_optimal_c,
-                            "range": list(resolved.nozzle_temp_range_c),
+                            "range": list(resolved.nozzle_temp_range_c) if resolved.nozzle_temp_range_c else None,
                         },
                         "bed_temp_c": {
                             "target": resolved.bed_temp_optimal_c,
-                            "range": list(resolved.bed_temp_range_c),
+                            "range": list(resolved.bed_temp_range_c) if resolved.bed_temp_range_c else None,
                         },
                         "max_volumetric_speed_mm3s": (
                             resolved.max_volumetric_speed_mm3s

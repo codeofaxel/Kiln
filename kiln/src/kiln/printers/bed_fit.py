@@ -1276,6 +1276,53 @@ def past_the_bed_sentence(edge: dict[str, Any]) -> str:
     )
 
 
+#: A part closer than this to a side of the bed is said to be at its edge.
+EDGE_MARGIN_MM = 2.0
+
+
+def at_the_edge_sentence(gcode_path: str | None, build_volume: Any, *, skirt_dropped: bool = False) -> str | None:
+    """A caution for a sliced part that is on the bed and at its edge
+    (closer than :data:`EDGE_MARGIN_MM`, or left with no room for its skirt):
+    which sides, how close, and what to do.  ``None`` for any other file."""
+    if not build_volume or not isinstance(gcode_path, (str, os.PathLike)):
+        return None
+    bed_x, bed_y = float(build_volume[0]), float(build_volume[1])
+
+    def rooms(x0: float, y0: float, x1: float, y1: float) -> dict[str, float]:
+        return {"left side": x0, "right side": bed_x - x1, "front": y0, "back": bed_y - y1}
+
+    if not skirt_dropped:
+        printed = compute_gcode_bbox(gcode_path, partial=True)
+        if not printed or min(
+            rooms(*(float(printed[k]) for k in ("x_min", "y_min", "x_max", "y_max"))).values()
+        ) >= EDGE_MARGIN_MM:
+            return None
+    from kiln.slicer_geometry import parse_slicer_features
+
+    parsed = parse_slicer_features(gcode_path)
+    if not parsed.labelled or parsed.model_footprint is None:
+        return None
+    x0, y0, x1, y1 = parsed.model_footprint
+    room = rooms(x0, y0, x1, y1)
+    nearest = min(room.values())
+    if nearest < -_FIT_EPSILON_MM:
+        return None  # past the bed: said as that
+    if nearest >= EDGE_MARGIN_MM and not skirt_dropped:
+        return None
+    close = [side for side, mm in room.items() if mm < max(EDGE_MARGIN_MM, nearest + 0.05)]
+    where = _joined([f"{max(room[side], 0.0):.1f} mm from the {side}" for side in close])
+    in_the_middle = min((bed_x - (x1 - x0)) / 2.0, (bed_y - (y1 - y0)) / 2.0)
+    if in_the_middle > nearest + 1.0:
+        return (
+            f"The part sits at the edge of the bed, {where}. It fits, but there is room to move it in: "
+            "place it nearer the middle of the bed and slice it again."
+        )
+    return (
+        f"The part nearly fills the bed: it prints {where}. It fits, so check that the plate is clean right to "
+        "its edges, or make the part smaller for more room around it."
+    )
+
+
 def _say_what_prints_past_the_bed(fit: dict[str, Any], gcode_path: str | None, build_volume: Any) -> None:
     """Word a refusal by its cause, in place."""
     if fit.get("ok") or fit.get("error_code") not in ("EXCEEDS_BED", "OFF_BED_GEOMETRY"):

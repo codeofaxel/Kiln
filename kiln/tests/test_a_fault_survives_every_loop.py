@@ -166,9 +166,10 @@ class TestTheEndingQuestion:
 
         assert out["outcome"] not in ("completed", "failed")
 
-    def test_await_completion_reports_a_faulted_idle_machine_as_done(self) -> None:
-        """The other half: a job whose machine latched a fault after it ended
-        must still get an outcome, not fall between both branches."""
+    def test_await_completion_gives_a_faulted_idle_machine_an_outcome(self) -> None:
+        """The other half: a job whose machine sits idle showing a fault must
+        still get an outcome, not fall between both branches.  The printer
+        named no finish, so the outcome is the fault's, never "completed"."""
         from unittest.mock import patch
 
         from kiln import server
@@ -179,7 +180,34 @@ class TestTheEndingQuestion:
         with patch("kiln.server._get_adapter", return_value=adapter):
             out = server.await_print_completion(timeout=30, poll_interval=1)
 
-        assert out["outcome"] == "completed"
+        assert out["outcome"] == "failed"
+
+    def test_await_completion_does_not_call_a_bare_idle_finished(self) -> None:
+        """An idle printer that names no ending, shows no fault and no job at
+        100% is answered as unknown, in words to show the person."""
+        from unittest.mock import patch
+
+        from kiln import server
+
+        adapter = _adapter(_state(PrinterStatus.IDLE), JobProgress(file_name="p.3mf", completion=40.0))
+        with patch("kiln.server._get_adapter", return_value=adapter):
+            out = server.await_print_completion(timeout=30, poll_interval=1)
+
+        assert out["outcome"] == "unknown"
+        assert "does not know how this print ended" in out["message"]
+
+    def test_await_completion_does_not_call_a_lost_printer_failed(self) -> None:
+        """Losing contact says nothing about the print: unknown, never failed."""
+        from unittest.mock import patch
+
+        from kiln import server
+
+        adapter = _adapter(_state(PrinterStatus.OFFLINE, connected=False), JobProgress(file_name="p.3mf"))
+        with patch("kiln.server._get_adapter", return_value=adapter):
+            out = server.await_print_completion(timeout=30, poll_interval=1)
+
+        assert out["outcome"] == "unknown" and "error" not in out
+        assert "lost contact" in out["message"]
 
     def test_the_cli_wait_does_not_call_a_faulted_print_over(self) -> None:
         """`kiln printer wait` must not report a running print as finished."""
@@ -542,7 +570,8 @@ class TestTheLastLoops:
         assert out["outcome"] not in ("completed", "failed")
 
     def test_the_background_watch_completes_on_a_faulted_idle_machine(self) -> None:
-        """The watch completes on a machine that is idle with a fault latched."""
+        """The watch ends on a machine that is idle with a fault latched, and
+        says the print failed: the fault is the evidence of how it ended."""
         import time
 
         from kiln.plugins.monitoring_tools import _PrintWatcher
@@ -559,7 +588,7 @@ class TestTheLastLoops:
         watcher._start_time = time.time() - 40
         watcher._run()
 
-        assert (watcher._result or {}).get("outcome") == "completed"
+        assert (watcher._result or {}).get("outcome") == "failed"
 
     def test_the_background_watch_does_not_complete_on_a_silent_printer(
         self,

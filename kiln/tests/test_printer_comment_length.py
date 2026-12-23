@@ -23,6 +23,9 @@ SHORT_FILES = (
     "printers/bambu_3mf.py",
     "printers/bambu_file_tunnel.py",
     "printers/bambu_hms_text.py",
+    "printers/bambu_own_video.py",
+    "printers/bambu_pauses.py",
+    "printers/bambu_tool_slots.py",
     "printers/base.py",
     "printers/bed_fit.py",
     "printers/command_verdict.py",
@@ -70,6 +73,7 @@ SHORT_FILES = (
     "machine_motion.py",
     "motion_facts.py",
     "threemf_placement.py",
+    "camera_receiver.py",
 )
 
 

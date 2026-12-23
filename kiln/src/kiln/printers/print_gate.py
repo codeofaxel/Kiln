@@ -73,6 +73,7 @@ def _temp_verdict(
     if not material_id or not printer_id:
         return (False, None, None)
     try:
+        from kiln._pro_material_properties_bridge import material_temperatures
         from kiln.design_intelligence import (
             get_material_profile,
             get_printer_design_profile,
@@ -84,9 +85,8 @@ def _temp_verdict(
             return (False, None, None)
 
         printer_max = getattr(printer, "max_hotend_temp_c", None)
-        thermal = getattr(mat, "thermal", None)
-        rng = thermal.get("print_temp_range_c") if isinstance(thermal, dict) else None
-        mat_min = rng[0] if rng and len(rng) >= 1 else None  # don't drop a legit 0
+        rng = material_temperatures(material_id, profile=mat).nozzle_range
+        mat_min = rng[0] if rng else None  # don't drop a legit 0
 
         if printer_max is not None and mat_min is not None and mat_min > printer_max:
             if getattr(printer, "resolved_from", "") == "generic":
@@ -114,6 +114,35 @@ def _temp_verdict(
 def material_temp_blocks(printer_id: str | None, material_id: str | None) -> bool:
     """True when *printer_id* cannot melt *material_id* at all."""
     return _temp_verdict(printer_id, (material_id or "").strip().lower() or None)[0]
+
+
+def material_temp_unchecked(
+    printer_id: str | None, material_id: str | None, *, then: str = "Kiln checks it next time",
+) -> str:
+    """The sentence said when the melt check could not be made for want of *material_id*'s temperatures, or ``""``."""
+    mid = (material_id or "").strip().lower()
+    if not mid or not printer_id:
+        return ""
+    try:
+        from kiln._pro_material_properties_bridge import material_temperatures, temperatures_missing_sentence
+        from kiln.design_intelligence import get_material_profile, get_printer_design_profile
+
+        if get_printer_design_profile(printer_id) is None:
+            return ""
+        mat = get_material_profile(mid)
+        if mat is None:
+            return ""
+        name = _short_name(getattr(mat, "display_name", "") or mid.upper())
+        return temperatures_missing_sentence(
+            material_temperatures(mid, profile=mat),
+            name=name,
+            on_the_line=f"Kiln checks that this printer's hotend can reach {name}'s printing temperature",
+            wont="did not check it, and nothing was refused for it",
+            then=then,
+        )
+    except Exception:  # noqa: BLE001 -- a sentence never blocks a print
+        _logger.debug("print_gate: unchecked-temperature sentence not built", exc_info=True)
+        return ""
 
 
 _SLICED_SUFFIXES = (".gcode", ".bgcode", ".gcode.3mf", ".gco", ".g")
@@ -445,8 +474,26 @@ def _resolve_local_job(file_name: str, kwargs: dict[str, Any]) -> str | None:
     return None
 
 
+#: The printer's own copy of the file a start prints, when the start read it
+#: back: ``(its name, its sha256)``.
+_READ_BACK: ContextVar[tuple[str, str | None] | None] = ContextVar("kiln_start_read_back", default=None)
+
+
+def read_back_sha256(file_name: str | None) -> str | None:
+    """The sha256 of the printer's own copy of *file_name*, when the start
+    that just went ahead read it back to check it; else ``None``.  Answers
+    once per start."""
+    read = _READ_BACK.get()
+    _READ_BACK.set(None)
+    return read[1] if read is not None and read[0] == str(file_name) else None
+
+
 def with_judged_plate(file_name: str, kwargs: dict[str, Any], kept: list[str]) -> dict[str, Any]:
-    """The start's arguments."""
+    """The start's arguments, the checked plate among them; the printer's own
+    copy is noted on the way (:func:`read_back_sha256`)."""
+    from kiln.resume_provenance import file_sha256
+
+    _READ_BACK.set((str(file_name), file_sha256(kept[0])) if kept else None)
     # Routing help only: the gate has already judged this start, so the
     # claim is enough to leave a continuation's arguments as they came.
     if kwargs.get("local_file_path") or _claims_resume_print(file_name, kwargs):
@@ -500,6 +547,46 @@ def _fetch_printer_copy(adapter: Any, file_name: str) -> str | None:
             return fh.name
     except OSError as exc:
         raise _ReadBackFailed(f"Kiln couldn't make a copy of the printer's file on this computer: {_plain_words.said(exc)}.") from exc
+
+
+def _keeps_the_job_inside(adapter: Any, file_name: str) -> bool:
+    """Whether *adapter* reads its printer's files back and cannot read this
+    one, because the printer keeps it in storage nothing else can reach."""
+    inside = getattr(adapter, "keeps_job_inside", None)
+    try:
+        return callable(inside) and inside(file_name) is True
+    except Exception:  # noqa: BLE001 -- a printer that cannot say is judged as before
+        return False
+
+
+def _copy_of_what_was_sent(adapter: Any, file_name: str) -> str | None:
+    """For a job the printer cannot hand back: a temp copy, owned by this
+    start, of the file on this computer that Kiln sent it under *file_name*
+    (:func:`kiln.resume_provenance.sent_file`), or ``None``.  The copy is
+    compared again after it is made, so what is judged is what was sent."""
+    import shutil
+    import tempfile
+
+    from kiln.resume_provenance import file_sha256, sent_file
+
+    try:
+        source = sent_file(adapter, file_name)
+        if source is None:
+            return None
+        sent = file_sha256(source)
+        low = str(source).lower()
+        suffix = ".gcode.3mf" if low.endswith(".gcode.3mf") else os.path.splitext(low)[1] or ".gcode"
+        with tempfile.NamedTemporaryFile(prefix="kiln-sent-copy-", suffix=suffix, delete=False) as fh:
+            with open(source, "rb") as src:
+                shutil.copyfileobj(src, fh)
+            copied = fh.name
+        if sent and file_sha256(copied) == sent and sent_file(adapter, file_name) == source:
+            return copied
+        with contextlib.suppress(OSError):
+            os.unlink(copied)
+    except Exception:  # noqa: BLE001 -- no copy, and the start is judged without one, as before
+        _logger.debug("print_gate: no copy of what was sent as %s", file_name, exc_info=True)
+    return None
 
 
 def _resolve_material(kwargs: dict[str, Any]) -> str | None:
@@ -1737,6 +1824,8 @@ def _same_bed_or_original(
 _UNFINISHED: ContextVar[str] = ContextVar("kiln_print_gate_unfinished", default="")
 #: Set for a start whose file's size could not be read, in the size check's words.
 _SIZE_UNCHECKED: ContextVar[str] = ContextVar("kiln_print_gate_size_unchecked", default="")
+#: Set for a start whose material's melt check could not be made.
+_TEMP_UNCHECKED: ContextVar[str] = ContextVar("kiln_print_gate_temp_unchecked", default="")
 #: Set for a call whose person chose to print the file as it is.
 _AS_IT_IS: ContextVar[bool] = ContextVar("kiln_print_gate_as_it_is", default=False)
 
@@ -1747,9 +1836,15 @@ _PRINTER_REFUSES = "no screen preview"
 
 def unfinished_note() -> str:
     """The sentences a start carries about its file, or ``""``: that its size
-    was not checked against the printer, when it could not be read; what it
-    lacked for the printer's screen (a preview picture, the filament it uses)."""
-    return " ".join(note for note in (_SIZE_UNCHECKED.get(), _UNFINISHED.get()) if note)
+    was not checked against the printer, when it could not be read; that its
+    material's melt check could not be made; what it lacked for the printer's
+    screen (a preview picture, the filament it uses); that it waited for the
+    printer to finish moving filament."""
+    from kiln.filament_hold import waited_note
+
+    return " ".join(
+        note for note in (waited_note(), _SIZE_UNCHECKED.get(), _TEMP_UNCHECKED.get(), _UNFINISHED.get()) if note
+    )
 
 
 #: Set for a call whose person chose to print a file of several colors in
@@ -1762,14 +1857,12 @@ COLORS_FLATTENED_CODE = "COLORS_FLATTENED"
 
 
 def answer_one_color(use_ams: Any) -> None:
-    """The feed a door was given, read as the person's answer to the
-    colors-flattened hold: an explicit false (``use_ams`` false, ``--no-ams``)
-    is their word to print in one color, so such a file prints as it was
-    sliced and the print's record says they agreed
-    (:func:`_colors_flattened_verdict`); a true or "auto" is a choice of
-    feed, not of one color, and answers nothing.  Every door that takes a
-    feed calls this before the start, so its own feed is the answer: a
-    later call's true or "auto" takes back an earlier false."""
+    """The feed a door was given, read as the person's answer: an explicit
+    false (``use_ams`` false, ``--no-ams``) is their word to print in one
+    color (:func:`_colors_flattened_verdict`), an explicit true their word
+    that the printer changes filament itself (:func:`_no_changer_verdict`);
+    "auto" answers neither.  Every door that takes a feed calls this before
+    the start, so a later call's feed replaces an earlier one's answer."""
     _ONE_COLOR.set(use_ams is False or str(use_ams).lower().strip() in ("false", "no", "off", "0"))
     _HAS_CHANGER.set(use_ams is True or str(use_ams).lower().strip() in ("true", "yes", "on", "1"))
 
@@ -1782,82 +1875,148 @@ _HAS_CHANGER: ContextVar[bool] = ContextVar("kiln_print_gate_has_changer", defau
 #: not seen a filament changer on.
 FILAMENT_CHANGER_CODE = "FILAMENT_CHANGER_NOT_SEEN"
 
-_TOOL_LINE = re.compile(r"^T(\d+)\b")
-_PRINTING_MOVE = re.compile(r"^G0?[123]\b(?=[^;]*[XY])[^;]*\bE(\d*\.?\d+)")
-
-
 def _filaments_printed_with(job_path: str, plate_number: int | None) -> set[int]:
     """The filaments *job_path* lays plastic with: a tool the file selects
-    and never prints with is not counted.  Empty when it cannot be read."""
-    from kiln.gcode import FIRST_PSEUDO_TOOL
+    and never prints with is not counted.  A binary G-code file is read
+    unpacked.  Empty when it cannot be read."""
+    from kiln.gcode import extruded_mm_per_tool
 
-    used: set[int] = set()
-    tool = 0
-
-    def read(lines: Any) -> None:
-        nonlocal tool
-        for raw in lines:
-            line = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
-            picked = _TOOL_LINE.match(line)
-            if picked:
-                if int(picked.group(1)) < FIRST_PSEUDO_TOOL:
-                    tool = int(picked.group(1))
-                continue
-            laid = _PRINTING_MOVE.match(line)
-            if laid and float(laid.group(1)) > 0:
-                used.add(tool)
+    def lines(body: Any) -> Any:
+        for raw in body:
+            yield raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
 
     try:
         if str(job_path).lower().endswith(".3mf"):
             with UntrustedZipFile(job_path) as zf, zf.open(f"Metadata/plate_{plate_number or 1}.gcode") as body:
-                read(body)
+                laid = extruded_mm_per_tool(lines(body))
         else:
-            with open(job_path, encoding="utf-8", errors="replace") as body:
-                read(body)
+            from kiln.binary_gcode import text_file
+
+            with text_file(job_path) as text:
+                if text is None:
+                    return set()
+                with open(text, encoding="utf-8", errors="replace") as body:
+                    laid = extruded_mm_per_tool(body)
     except Exception:  # noqa: BLE001 -- a file that cannot be read holds nothing
         _logger.debug("filaments a file prints with not read", exc_info=True)
         return set()
-    return used
+    return {tool for tool, mm in enumerate(laid) if mm > 0}
+
+
+def _filaments_said(count: int) -> str:
+    return "one filament" if count == 1 else f"up to {count} filaments"
+
+
+def _held_for_filaments(
+    name: str, needed: int, feeds: Any, status: Any, flags_taken: bool = False,
+) -> tuple[str, list[str]]:
+    """Why a start was held, in plain words, and what the person can do:
+    what the file uses, what this printer prints by itself and who said so,
+    and what Kiln could and could not see of a filament changer.  Each way on
+    is one the person can take from where they are: *flags_taken* says the
+    command line takes ``--use-ams`` for this printer."""
+    from kiln.printer_feeds import FITTED, OWNER
+
+    count = feeds.count
+    if count is None:
+        printer = "Kiln cannot tell how many filaments this printer prints in one job by itself"
+    elif feeds.said_by == OWNER:
+        printer = f"you told Kiln this printer prints {_filaments_said(count)} in one job"
+    elif feeds.said_by == FITTED:
+        printer = f"you told Kiln {count} of its heads are fitted, so it prints up to {count} filaments in one job"
+    else:
+        printer = f"this printer prints {_filaments_said(count)} in one job by itself"
+        if feeds.most is not None and feeds.most > count:
+            printer += f" as it ships, and it can be fitted with up to {feeds.most} heads"
+    source = str(getattr(status, "source", "") or "")
+    if source.endswith("no_multi_material_path"):
+        changer = "Kiln does not read a filament changer on this kind of printer connection"
+    elif getattr(status, "kind", None) == "unknown":
+        changer = "Kiln could not read whether it has a filament changer"
+    else:
+        changer = "Kiln sees no filament changer on it"
+    fewer = (
+        "Slice it again for this printer, and Kiln slices it in one color."
+        if (count or 1) == 1
+        else f"Slice it again with no more than {count} filaments."
+    )
+    if feeds.said_by == OWNER:
+        more = "If that has changed, tell Kiln the new number"
+    elif count is None:
+        more = (
+            "If it prints more than one filament by itself (more heads, or a filament changer Kiln cannot "
+            "see), tell Kiln how many"
+        )
+    else:
+        more = "If it prints more than that (more heads, or a filament changer Kiln cannot see), tell Kiln how many"
+    tell = (
+        f"{more} once, through your AI assistant (`set_nozzle_state` with `feeds`); every start on it, the "
+        "queue's and the command line's too, then goes by it."
+    )
+    if flags_taken:
+        once = "To start it this once anyway, start it again with `use_ams` set to true (`--use-ams` at the command line)."
+    else:
+        once = (
+            "To start it this once anyway, have your AI assistant start it again with `use_ams` set to true "
+            "(the command line cannot do this on this printer)."
+        )
+    said = f"{name} uses {needed} filaments, {printer}, and {changer}. Kiln did not start it."
+    return f"{said} {fewer} {tell} {once}", [fewer, tell, once]
+
+
+def _takes_feed_flags(adapter: Any) -> bool:
+    """Whether the command line takes ``--use-ams`` for *adapter*: it does
+    for a Bambu printer and refuses the flag at any other.  Never raises."""
+    try:
+        from kiln.printers.bambu import BambuAdapter
+
+        return isinstance(adapter, BambuAdapter)
+    except Exception:  # noqa: BLE001 -- not known reads as not taken
+        return False
 
 
 def _no_changer_verdict(
     adapter: Any, job_path: str, file_name: str, plate_number: int | None = None,
 ) -> dict[str, Any] | None:
-    """Hold a file that prints with several filaments on a printer Kiln has
-    not seen a filament changer on, unless the person said it has one;
-    ``None`` otherwise.  Never raises."""
+    """Hold a file that prints with more filaments than this printer prints
+    in one job by itself (:func:`kiln.printer_feeds.printer_feeds`), on a
+    printer Kiln has not seen a filament changer on, unless the person said
+    it has one; ``None`` otherwise.  Never raises."""
     try:
         needed = len(_filaments_printed_with(job_path, plate_number))
         if needed < 2:
             return None
         from kiln.multi_material import multi_material_status
 
-        if multi_material_status(adapter).detected:
+        status = multi_material_status(adapter)
+        if status.detected:
             return None
-        from kiln.slicer_profiles import printer_nozzles
+        from kiln.printer_feeds import printer_feeds
 
-        if printer_nozzles(_resolve_printer_model(adapter)) is not None:
+        model, machine = _resolve_printer_model(adapter), getattr(adapter, "_kiln_registered_name", None)
+        feeds = printer_feeds(model, machine)
+        if feeds.count is not None and needed <= feeds.count:
             return None
         if _HAS_CHANGER.get():
             # One answer, one start: it is used up by the start it answered.
             _HAS_CHANGER.set(False)
             return None
+        from kiln._pro_nozzle_bridge import ask_again_if_remembered
+
+        if ask_again_if_remembered(machine or ""):
+            # Never hold on a remembered answer: the owner's number is asked for afresh.
+            feeds = printer_feeds(model, machine)
+            if feeds.count is not None and needed <= feeds.count:
+                return None
         name = os.path.basename(str(file_name)) or os.path.basename(str(job_path))
+        reason, suggestions = _held_for_filaments(name, needed, feeds, status, _takes_feed_flags(adapter))
         return {
             "ok": False,
             "blocked": True,
             "code": FILAMENT_CHANGER_CODE,
-            "reason": (
-                f"{name} changes between {needed} filaments as it prints, and Kiln sees one spool on this "
-                "printer and nothing that changes filament. Kiln did not start it. Slice it again for this "
-                "printer and Kiln slices it in one color; or, if this printer does have a filament changer, "
-                "start it again with `use_ams` set to true."
-            ),
+            "reason": reason,
             "filaments": needed,
-            "suggestions": [
-                "Slice it again for this printer: Kiln slices it in one color and says so.",
-                "If this printer has a filament changer Kiln cannot see, start it again with `use_ams` set to true.",
-            ],
+            "suggestions": suggestions,
         }
     except Exception:  # noqa: BLE001 -- a check that cannot be made holds nothing
         _logger.debug("filament-changer check not made", exc_info=True)
@@ -1989,6 +2148,7 @@ def run_adapter_gate(
     """Universal print-time backstop, called from ``PrinterAdapter.start_print``."""
     _UNFINISHED.set("")
     _SIZE_UNCHECKED.set("")
+    _TEMP_UNCHECKED.set("")
     try:
         plate_number = printed_plate_number(kwargs)
     except ValueError as exc:
@@ -1999,6 +2159,11 @@ def run_adapter_gate(
     if fleet_blocked := _concurrent_fleet_verdict(adapter):
         return fleet_blocked
 
+    from kiln.filament_hold import hold_for_filament
+
+    if (moving := hold_for_filament(adapter, printer_name=_registered_name(adapter))) is not None:
+        return moving
+
     printer_id = _resolve_printer_model(adapter)
     job = _resolve_local_job(file_name, kwargs)
     override = _override_active(printer_id)
@@ -2008,6 +2173,10 @@ def run_adapter_gate(
             fetched = _fetch_printer_copy(adapter, file_name)
         except _ReadBackFailed as exc:
             return _read_back_refusal(file_name, printer_id, str(exc), override)
+    from_here = False
+    if job is None and fetched is None and _keeps_the_job_inside(adapter, file_name):
+        fetched = _copy_of_what_was_sent(adapter, file_name)
+        from_here = fetched is not None
     inspected = job if job is not None else fetched
     if inspected and (missing := _printed_plate_verdict(inspected, file_name, plate_number)):
         return missing
@@ -2080,6 +2249,8 @@ def run_adapter_gate(
                 }
         if inspected and not verdict.get("blocked") and _size_was_unread(verdict):
             _SIZE_UNCHECKED.set(str(verdict["fit"].get("error_message") or "") or _size_unread_words())
+        if inspected and not verdict.get("blocked"):
+            _TEMP_UNCHECKED.set(material_temp_unchecked(printer_id, material_id))
         if inspected and not verdict.get("blocked") and _bed_was_unknown(verdict):
             judged = _unknown_bed_verdict(adapter, inspected, file_name, printer_id, override, plate_number)
             if judged is not None and (judged.get("blocked") or not verdict.get("overridden")):
@@ -2114,7 +2285,9 @@ def run_adapter_gate(
         elif fetched:
             with contextlib.suppress(OSError):
                 os.unlink(fetched)
-    if fetched:
+    if from_here:
+        verdict["inspected"] = "sent_copy"
+    elif fetched:
         verdict["inspected"] = "printer_copy"
         if verdict.get("blocked") and verdict.get("code") not in (*_PAIRING_CODES, FILAMENT_CHANGER_CODE):
             verdict["reason"] = (
@@ -2123,6 +2296,11 @@ def run_adapter_gate(
                 "was not made by a current Kiln and is not safe to start. Delete it from "
                 "the printer (delete_file) and re-slice through Kiln."
             ).strip()
+    if not verdict.get("blocked"):
+        from kiln.before_a_print import held_start
+
+        if (held := held_start(file_name, kwargs)) is not None:
+            return held
     if override and verdict.get("overridden"):
         _oversize_grants.pop((printer_id or "").lower(), None)
     return verdict if verdict.get("blocked") else None

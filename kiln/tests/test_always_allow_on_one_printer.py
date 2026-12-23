@@ -1326,12 +1326,13 @@ class TestTheBedIsLookedAt:
         assert camera.started == []
 
     def test_a_verdict_with_no_frame_behind_it_is_not_a_look(self, camera, tmp_path):
-        """``seen="clear"`` with no picture handed over first: recorded,
-        as before, but nothing a start may rest on."""
+        """``seen="clear"`` with no picture handed over first is about
+        nothing: refused, nothing recorded, nothing a start may rest on."""
         from kiln import plate_state
 
-        _call("look_at_plate", printer_name="garage", seen="clear")
-        assert plate_state.read(camera).clear and plate_state.read(camera).fresh_look() is None
+        out = _call("look_at_plate", printer_name="garage", seen="clear")
+        assert out["error"]["code"] == "PLATE_LOOK_FIRST", out
+        assert plate_state.read(camera).status == "unknown" and plate_state.read(camera).fresh_look() is None
         assert _start(tmp_path)["error"]["code"] == "ALWAYS_ALLOW_LOOK_FIRST"
 
     def test_seen_occupied_stops_the_start(self, camera, tmp_path, no_rate_limit):
@@ -1582,8 +1583,9 @@ class TestTheBedIsLookedAt:
         assert still.bed_check == "camera"
 
     def test_a_persons_own_yes_needs_no_look(self, tmp_path, monkeypatch):
-        """The rule is for a start nobody was asked about.  A person who
-        said yes to this print is not held for a frame."""
+        """The gate takes no picture of its own for a start a person said
+        yes to: that bed is looked at before they are asked
+        (test_the_bed_is_looked_at_before_anyone_is_asked.py)."""
         printer = _CameraPrinter("SERIAL-A")
         server._get_registry().register("garage", printer)
         token = _previewed(_gcode(tmp_path))
@@ -1671,8 +1673,12 @@ class TestTheBedIsLookedAt:
         token = _previewed(path)
         answers: list[str] = []
         monkeypatch.setattr(click, "confirm", lambda question, **_k: answers.append(question) or True)
+        # A person's own terminal, where the picture of the bed opens.
+        opened: list[str] = []
+        monkeypatch.setattr("kiln.run_program._held_off_screen", lambda: False)
+        monkeypatch.setattr(click, "launch", lambda target: opened.append(target) or 0)
         assert cli_gate("print", path, token, printer_name="garage", json_mode=True) is None
-        assert len(answers) == 1
+        assert len(answers) == 1 and len(opened) == 1 and opened[0].endswith(".png"), (answers, opened)
         # Nobody at the terminal: the refusal, and no question.
         monkeypatch.setattr(consent_windows, "person_at_terminal", lambda: False)
         print_consent.drop_consent()
@@ -1760,7 +1766,7 @@ class TestThePersonSaysTheBedIsClear:
 
     @pytest.mark.parametrize(
         "words",
-        ["should be clear", "is it clear?", "not clear", "it isn't empty", "yes", "", "I think it's empty",
+        ["should be clear", "is it clear?", "yes", "", "I think it's empty",
          "clear, maybe", "go ahead", "probably clear", "clear if you move the purge line",
          # Something they will do, or are asking for, is not something that is so.
          "I'll clear the bed later", "clear the bed for me", "it will be clear soon", "going to clear it",
@@ -2097,7 +2103,9 @@ class TestFromTheAccountPage:
         self._accepts_starts(account)
         token = _previewed(_gcode(tmp_path))
         held = _call("start_print", file_name="part.gcode", printer_name="garage", preview_token=token)
-        assert held["error"]["code"] == "ALWAYS_ALLOW_LOOK_FIRST", held
+        # The account is asked only once the bed has been looked at, so this
+        # is the look every start gets before anybody is asked.
+        assert held["error"]["code"] == "BED_LOOK_FIRST", held
         assert self._sent(account, RECORD) == [], "a start that is waiting on a look is not reported"
         _call("look_at_plate", printer_name="garage", seen="clear")
         out = _call("start_print", file_name="part.gcode", printer_name="garage", preview_token=token)

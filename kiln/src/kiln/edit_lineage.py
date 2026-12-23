@@ -136,6 +136,8 @@ class _Held:
     version_id: str
     name: str
     recipe_path: Path
+    #: Whether the design's own copy of its newest version is this one.
+    is_head: bool = False
 
 
 @dataclass
@@ -183,51 +185,29 @@ def _mesh_of(folder: Path, recipe: dict[str, Any]) -> Path | None:
     return path if path.is_file() else None
 
 
-def _holds(path: Path | None, sha: str, size: int) -> bool:
-    try:
-        return path is not None and path.stat().st_size == size and _sha256(path) == sha
-    except OSError:
-        return False
-
-
 def _decide(sha: str, size: int) -> tuple[str, _Held | None, list[_Held]]:
     """``("head", parent, held)`` when the part is the newest version of exactly
-    one design here; else ``"older"``, ``"ambiguous"`` or ``"none"``."""
-    from kiln.history_vault import _designs_root
+    one design here; else ``"older"``, ``"ambiguous"`` or ``"none"``.
 
-    root = _designs_root()
-    if not root.is_dir():
-        return "none", None, []
-    held: list[_Held] = []
-    heads: dict[str, _Held] = {}
-    for folder in sorted(p for p in root.iterdir() if p.is_dir()):
-        for path in folder.glob(".kiln_recipe*.json"):
-            recipe = _read(path)
-            if not _holds(_mesh_of(folder, recipe), sha, size):
-                continue
-            entry = _Held(
-                design_id=folder.name,
-                version=int(recipe.get("version") or 0),
-                version_id=str(recipe.get("version_id") or ""),
-                name=str(recipe.get("name") or folder.name),
-                recipe_path=path,
-            )
-            if path.name == ".kiln_recipe.json":
-                heads[folder.name] = entry
-            else:
-                held.append(entry)
-    designs = {h.design_id for h in held} | set(heads)
-    if not designs:
-        return "none", None, held
-    if len(designs) > 1:
-        return "ambiguous", None, held
-    (design,) = designs
-    if design in heads:
-        head = heads[design]
-        # The head's own snapshot carries the version's id when it has one.
-        same = [h for h in held if h.version == head.version]
-        return "head", (same[0] if same else head), held
-    return "older", max(held, key=lambda h: h.version), held
+    Read off the design library (:func:`kiln.held_versions.in_library`): it
+    is where an edit's next version is written, so a design that is not in it
+    has nowhere here to take one."""
+    from kiln.held_versions import in_library
+
+    found = [
+        _Held(
+            design_id=v.design_id, version=v.number, version_id=v.version_id, name=v.name,
+            recipe_path=v.recipe_path, is_head=v.is_head,
+        )
+        for v in in_library([sha], size=size) if v.recipe_path is not None
+    ]
+    designs = {h.design_id for h in found}
+    if len(designs) != 1:
+        return ("ambiguous" if designs else "none"), None, found
+    head = next((h for h in found if h.is_head), None)
+    if head is not None:
+        return "head", head, found
+    return "older", max(found, key=lambda h: h.version), found
 
 
 def _records_naming(parent: _Held, input_path: str) -> list[Path]:
@@ -455,6 +435,9 @@ def _keep(pending: Pending, output: str) -> dict[str, Any]:
         recipe.provenance = provenance
         save_recipe(recipe, str(folder))
     extra = after_local_save(parent.design_id)
+    from kiln.print_links import link_soon
+
+    link_soon()
     kept = _read(folder / f".kiln_recipe.v{recipe.version}.json")
     branch = "main"
     with contextlib.suppress(Exception):

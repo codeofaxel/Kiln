@@ -558,7 +558,8 @@ class TestAwaitCompletionHours:
         monkeypatch.setattr(srv, "_get_adapter", lambda: adapter)
         monkeypatch.setattr(srv.time, "sleep", lambda _s: None)
 
-        result = srv.await_print_completion(poll_interval=0)
+        # The person asked to hear at the end only, so the wait runs to it.
+        result = srv.await_print_completion(poll_interval=0, report_every_minutes=0)
         assert result["outcome"] == "completed"
         assert daily_stats.get_daily_stats()["print_hours"] == 2.0
 

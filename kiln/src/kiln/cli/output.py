@@ -16,6 +16,8 @@ from datetime import datetime
 from io import StringIO
 from typing import Any
 
+from kiln.print_figures import NOT_KNOWN
+
 # How each printer state is colored in the terminal.  ONE table for both
 # readouts below — they carried separate copies of it, which is how a new
 # state ends up colored in one place and not the other.  Everything that
@@ -269,17 +271,22 @@ def format_status(
     # Present only when the printer is reporting a fault nobody has cleared.
     fault_note = state.get("fault_note")
     fault_remedy = state.get("fault_remedy")
+    # A pause the printer's own code names is no fault, and is not shown as one.
+    paused = bool(state.get("pause_kind"))
     # What the printer's own screen shows for it: every code in the
     # screen's spelling, with the vendor's sentence where one is on record.
-    from kiln.printers.base import describe_screen_faults
+    from kiln.printers.base import describe_notices, describe_screen_faults
 
     screen_lines = describe_screen_faults(state.get("faults"))
+    notices = describe_notices(state.get("notices"))
 
     file_name = job.get("file_name")
     completion = job.get("completion")
     time_left = job.get("print_time_left_seconds")
     time_elapsed = job.get("print_time_seconds")
     learned_left = job.get("learned_time_left") if isinstance(job.get("learned_time_left"), dict) else None
+    # Said for any print on the printer, known or not.
+    elapsed_said = format_time(time_elapsed) if time_elapsed is not None else NOT_KNOWN
 
     if RICH_AVAILABLE:
         table = Table(show_header=False, box=None, padding=(0, 2))
@@ -298,11 +305,15 @@ def format_status(
         # Directly under the red State row it explains.  A bare "error" sends
         # the reader to the machine with no idea what they are looking for.
         if fault_note:
-            table.add_row("Fault", f"[red]{fault_note}[/red]")
+            table.add_row(*(("Paused", fault_note) if paused else ("Fault", f"[red]{fault_note}[/red]")))
         if fault_remedy:
             table.add_row("", fault_remedy)
+        if state.get("cancel_note"):
+            table.add_row("Last print" if state_text == "idle" else "Notice", state["cancel_note"])
         for i, line in enumerate(screen_lines):
             table.add_row("Screen" if i == 0 else "", line)
+        if notices:
+            table.add_row("Notices", notices)
 
         if file_name:
             table.add_row("File", file_name)
@@ -312,8 +323,8 @@ def format_status(
             table.add_row("Time left", format_time(time_left))
         if learned_left:
             table.add_row("Kiln expects", learned_left["said"])
-        if time_elapsed is not None:
-            table.add_row("Elapsed", format_time(time_elapsed))
+        if file_name or time_elapsed is not None:
+            table.add_row("Elapsed", elapsed_said)
         if time_left is not None and time_elapsed is not None:
             total = time_elapsed + time_left
             table.add_row("Total est.", format_time(total))
@@ -329,11 +340,15 @@ def format_status(
     if temperature_note:
         lines.append(f"Temps:     {temperature_note}")
     if fault_note:
-        lines.append(f"Fault:     {fault_note}")
+        lines.append(f"{'Paused:' if paused else 'Fault:':<11}{fault_note}")
     if fault_remedy:
         lines.append(f"           {fault_remedy}")
+    if state.get("cancel_note"):
+        lines.append(f"{'Last:' if state_text == 'idle' else 'Notice:':<11}{state['cancel_note']}")
     for i, line in enumerate(screen_lines):
         lines.append(f"{'Screen:' if i == 0 else '':<11}{line}")
+    if notices:
+        lines.append(f"{'Notices:':<11}{notices}")
     if file_name:
         lines.append(f"File:      {file_name}")
     if completion is not None:
@@ -342,8 +357,8 @@ def format_status(
         lines.append(f"Time left: {format_time(time_left)}")
     if learned_left:
         lines.append(f"Kiln:      {learned_left['said']}")
-    if time_elapsed is not None:
-        lines.append(f"Elapsed:   {format_time(time_elapsed)}")
+    if file_name or time_elapsed is not None:
+        lines.append(f"Elapsed:   {elapsed_said}")
     if time_left is not None and time_elapsed is not None:
         total = time_elapsed + time_left
         lines.append(f"Total est: {format_time(total)}")
@@ -359,20 +374,26 @@ def format_files(
     files: list[dict[str, Any]],
     *,
     json_mode: bool = False,
+    not_listed: str | None = None,
 ) -> str:
     """Format a list of printer files.
 
-    Expects dicts from ``PrinterFile.to_dict()``.
+    Expects dicts from ``PrinterFile.to_dict()``.  *not_listed* is the
+    printer's note on files the list leaves out; with it an empty list is
+    never said as "no files".
     """
     if json_mode:
+        data: dict[str, Any] = {"files": files, "count": len(files)}
+        if not_listed:
+            data["not_listed"] = not_listed
         return json.dumps(
-            {"status": "success", "data": {"files": files, "count": len(files)}},
+            {"status": "success", "data": data},
             indent=2,
             sort_keys=False,
         )
 
     if not files:
-        msg = "No files on printer."
+        msg = f"Kiln has no files to list for this printer. {not_listed}" if not_listed else "No files on printer."
         if RICH_AVAILABLE:
             return _render(Panel(msg, title="Files", border_style="yellow"))
         return msg
@@ -398,7 +419,8 @@ def format_files(
             est_time = f.get("estimated_time_seconds")
             est_str = format_time(est_time) if est_time is not None else ""
             table.add_row(name, size, date_str, est_str)
-        return _render(table)
+        shown = _render(table)
+        return f"{shown}\n{not_listed}" if not_listed else shown
 
     lines = [f"{'Name':<40} {'Size':>10} {'Date':<16} {'Est. Time'}"]
     lines.append("-" * 80)
@@ -416,6 +438,8 @@ def format_files(
         est_time = f.get("estimated_time_seconds")
         est_str = format_time(est_time) if est_time is not None else ""
         lines.append(f"{name:<40} {size:>10} {date_str:<16} {est_str}")
+    if not_listed:
+        lines.append(not_listed)
     return "\n".join(lines)
 
 
@@ -558,7 +582,7 @@ def format_history(
             if started and completed:
                 duration = format_time(completed - started)
             else:
-                duration = "N/A"
+                duration = NOT_KNOWN
 
             # Date
             submitted = j.get("submitted_at")
@@ -586,7 +610,7 @@ def format_history(
     for j in jobs:
         started = j.get("started_at")
         completed = j.get("completed_at")
-        duration = format_time(completed - started) if started and completed else "N/A"
+        duration = format_time(completed - started) if started and completed else NOT_KNOWN
 
         submitted = j.get("submitted_at")
         if submitted is not None:

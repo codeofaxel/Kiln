@@ -358,4 +358,5 @@ def test_setup_line_for_a_registered_camera_follows_what_it_sends(home):
 
 def test_the_extra_and_the_installed_requirement_are_one():
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
-    assert f'camera = ["{camera_addon.PIP_REQUIREMENT}"]' in pyproject.read_text(encoding="utf-8")
+    extra = f'camera = ["{camera_addon.PIP_REQUIREMENT}", "{camera_addon.RECEIVER_REQUIREMENT}"]'
+    assert extra in pyproject.read_text(encoding="utf-8")

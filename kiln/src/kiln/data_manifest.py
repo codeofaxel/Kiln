@@ -74,13 +74,6 @@ REFERENCE_DATA_FILES: dict[str, str] = {
     "design_knowledge/functional_requirements.json": (
         "requirement vocabulary, keyed by requirement"
     ),
-    "design_knowledge/load_tables.json": (
-        "load-lookup roster: which limit governs each material; the figures "
-        "are Kiln's catalog record, served one material at a time"
-    ),
-    "design_knowledge/material_troubleshooting.json": (
-        "print-defect guidance, keyed by symptom and material"
-    ),
     "design_knowledge/materials.json": "material design data, keyed by material",
     "design_knowledge/skin_contact.json": (
         "skin-contact and biocompatibility guidance, keyed by material"
@@ -112,8 +105,9 @@ PROSE_EXCLUDED_KEYS: frozenset[str] = frozenset(
 #: rectangle are served per printer from Kiln's catalog when the printer
 #: is set up (:mod:`kiln._pro_catalog_bridge`), so a named row carries
 #: only what every install needs with no record at all.  The generic
-#: ``default`` row is the one bundled row that carries the full field set,
-#: as the floor; the sweep that pins this constant exempts it by name.
+#: ``default`` row is the one bundled row that carries the full field set
+#: but the per-material settings (each material's own record's), as the
+#: floor; the sweep that pins this constant exempts it by name.
 #:
 #: Read it, do not copy it: a retyped copy in a test or a gate keeps naming
 #: the old keys when the rows widen, and the gate whose job is to notice a
@@ -150,6 +144,14 @@ PUBLIC_PROFILE_FIELDS: frozenset[str] = frozenset(
 #: of several sizes lists them, each as its own configuration states it, so
 #: a signed-out bed check knows not to assume one (kiln.printers.bed_fit.kit_beds).
 PUBLIC_OPTIONAL_PROFILE_FIELDS: frozenset[str] = frozenset({"kit_beds_mm"})
+
+#: Fields a slicer roster row carries only when they apply, read with no
+#: record in hand: ``feeds``, how many filaments a model prints in one job
+#: without a spool swap when that is two or more (the print-start check,
+#: kiln.printer_feeds), and ``nozzle_count``, how many nozzles a print uses
+#: for a model Kiln slices with more than one (the slice check,
+#: kiln.slicer_profiles.prints_with_several_nozzles).
+SLICER_OPTIONAL_ROSTER_FIELDS: frozenset[str] = frozenset({"feeds", "nozzle_count"})
 
 #: Field names reserved out of the bundled catalogs.  The printer
 #: catalog's schema is fixed, and these markers must not appear anywhere

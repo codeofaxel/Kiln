@@ -253,8 +253,10 @@ LISTING_LINK_KEY = "listing_url"
 #: list, and nowhere otherwise.  ``reported_model`` is the catalog model a
 #: printer names itself, sent beside its serial number's one-way code;
 #: ``upgrade`` is an upgrade from Kiln's list of those a printer's maker
-#: sells.  Neither can carry a serial number, an address or free text.
-_LISTED_VALUE_KEYS = ("reported_model", "upgrade")
+#: sells; ``agent_app`` is the connected AI app as its word in
+#: ``kiln.agent_host.APPS``.  None can carry a serial number, an address or
+#: free text.
+_LISTED_VALUE_KEYS = ("reported_model", "upgrade", "agent_app")
 
 
 def _listed_value(key: str, value: Any) -> str | None:
@@ -266,6 +268,10 @@ def _listed_value(key: str, value: Any) -> str | None:
             from kiln.motion_facts import catalog_keys
 
             return value if value in catalog_keys() else None
+        if key == "agent_app":
+            from kiln.agent_host import APPS
+
+            return value if value in APPS else None
         from kiln.printer_model_check import maker_upgrades
 
         return value if value in maker_upgrades() else None
@@ -632,7 +638,8 @@ SENDERS: dict[str, tuple[str, str]] = {
         "(a PDF or a 3MF, nothing else) a manual check names, sent whole with that call and "
         "not kept; its request "
         "helper also carries kiln/outcome_courier.py's print endings, built field by field "
-        "(a random id, version ids, the machine as machine_code(), model and material "
+        "(a random id, version ids, the id Kiln's servers gave the print's start, whether "
+        "any plastic was laid, the machine as machine_code(), model and material "
         "words, nozzle, ending, who settled it, a failure word, two times, a one-way code "
         "of the sliced file's settings, how far the print got, the spool as spool_code() "
         "and the firmware version) and scrubbed; the firmware field is declared in "
@@ -648,6 +655,8 @@ SENDERS: dict[str, tuple[str, str]] = {
         "and kiln/after_print_question.py's ask, at a print's start, for what that print "
         "will owe the person once it comes out: the version id and the plastic word, "
         "scrubbed, and nothing else; "
+        "and kiln/before_a_print.py's ask, before a print starts, whether to show the "
+        "person something first: the version id, scrubbed, and nothing else; "
         "and kiln/_pro_printer_checkin_bridge.py's check-in on one printer after a "
         "print ends there, built field by field and scrubbed: the machine as "
         "machine_code(), the name the person gave the printer (cut to 40 characters, and "
@@ -665,7 +674,14 @@ SENDERS: dict[str, tuple[str, str]] = {
         "machine's identity under the team's key), the person's name for it through "
         "printer_label() (left out when it holds one of this computer's printer addresses, "
         "serials or codes), its model word and whether it is known by serial or address; "
-        "one taken off goes as that id -- never the serial, the address or the access code",
+        "one taken off goes as that id -- never the serial, the address or the access code; "
+        "and kiln/printer_self_report.py's daily status reports, from a signed-in, sharing "
+        "computer only: each registered printer's own status report, cleaned where it is built "
+        "(as_it_leaves: numbers, yes-or-no values and short code words; never a serial, a tag "
+        "or spool id, a network name or address, a person or account, a file, a folder, a job's "
+        "name or id, or any sentence; an address is cut to its kind and port) and then passed "
+        "through scrub, with the model key, the adapter's kind, the machine's one-way code and "
+        "the firmware version when version_text() accepts it",
     ),
     "kiln/account_plan.py": ("own_schema", "asks which plan the signed-in account holds; sends only the sign-in"),
     "kiln/plugins/spend_cap_tools.py": (

@@ -84,9 +84,7 @@ _MAX_PROMPT_LENGTH = 600
 # allow richer design-intelligence constraints to be injected.
 _PROVIDER_PROMPT_LIMITS: dict[str, int] = {
     "meshy": 600,
-    "gemini": 10_000,
     "tripo3d": 5_000,
-    "stability": 5_000,
     "openscad": 100_000,
 }
 
@@ -659,7 +657,7 @@ _PRINTABILITY_CONSTRAINTS: dict[str, str] = {
 _STRUCTURAL_CONSTRAINTS: dict[str, str] = {
     "weak_base": "wide flat base for bed adhesion",
     "fragile": "minimum 3mm thickness on structural elements",
-    "top_heavy": "low center of gravity, stable base",
+    "knocked_over": "a wider base for its height",
     "thin_neck": "no thin connection points, minimum 4mm diameter",
 }
 
@@ -1598,9 +1596,21 @@ def enhance_prompt_with_design_intelligence(
     if thread_pitch:
         detailed_constraints.append(f"minimum thread pitch {thread_pitch}mm for printable threads")
 
-    # From MaterialProfile thermal/chemical properties
+    # From the material's floor, and its served record when already in hand
+    # (the heat, UV and moisture lines; without the record the requirement
+    # rules' own words stand alone).
     if mat and mat.material:
-        max_service = mat.material.thermal.get("max_service_temp_c")
+        from kiln import _pro_material_properties_bridge as _record_bridge
+
+        record = _record_bridge.kept(mat.material.material_id)
+        if record is None and _record_bridge.available():
+            # Read in process where kiln-pro is installed; nothing is asked
+            # over the network while a prompt is built.
+            record, _ = _record_bridge.ask(mat.material.material_id, asked_by_user=False)
+        record = record or {}
+        record_thermal = record.get("thermal") or {}
+        record_chemical = record.get("chemical") or {}
+        max_service = record_thermal.get("max_service_temp_c")
         if max_service:
             detailed_constraints.append(f"designed for environments up to {max_service}\u00b0C")
 
@@ -1611,11 +1621,11 @@ def enhance_prompt_with_design_intelligence(
                 "avoid large flat surfaces, gradual geometry transitions"
             )
 
-        uv_res = mat.material.chemical.get("uv_resistance")
+        uv_res = record_chemical.get("uv_resistance")
         if uv_res in ("poor", "very_poor"):
             detailed_constraints.append("not suitable for prolonged outdoor/UV exposure")
 
-        moisture = mat.material.chemical.get("moisture_absorption")
+        moisture = record_chemical.get("moisture_absorption")
         if moisture == "high":
             detailed_constraints.append("avoid designs requiring long-term water contact")
 

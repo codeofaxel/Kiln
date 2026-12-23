@@ -1,9 +1,9 @@
 """Every gear Kiln draws is an involute gear that meshes, and says its play.
 
-Three doors draw a gear: the SCAD library the image-to-code provider builds
-on, the ``gear_spur`` template, and the bundled BOSL2 the component catalog
-points at.  Each must draw involute teeth at the stated pressure angle, carry
-its backlash, and cut every bore it declares.
+Three sources draw a gear: the SCAD library in ``kiln.generation.scad_library``,
+the ``gear_spur`` template, and the bundled BOSL2 the component catalog points
+at.  Each must draw involute teeth at the stated pressure angle, carry its
+backlash, and cut every bore it declares.
 
 These tests measure the built geometry against the bundled BOSL2 gear, mesh
 pairs and a rack at the stated distances, and check what each door says.
@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from pathlib import Path
 
 import pytest
@@ -364,22 +363,6 @@ def test_gear_materials_follow_what_was_measured():
     assert rank["pla"] <= rank["abs"]
     assert rank["pla"] < rank["polycarbonate"]
     assert "heat" in gear["description"].lower()
-
-
-def test_the_provider_is_told_the_gears_the_library_has():
-    """The prompt's signatures are the library's own, so the two cannot drift."""
-    from kiln.generation import gemini
-
-    for name in ("spur_gear", "herringbone_gear", "gear_profile_2d", "rack_gear"):
-        declared = re.search(rf"^module {name}\(([^)]*)\)", _GEARS_SCAD, re.MULTILINE | re.DOTALL)
-        assert declared, name
-        parameters = [p.split("=")[0].strip() for p in declared.group(1).split(",")]
-        advertised = re.search(rf"^  {name}\(([^)]*)\)", gemini._SYSTEM_PROMPT, re.MULTILINE)
-        assert advertised, name
-        told = [p.split("=")[0].strip() for p in advertised.group(1).split(",")]
-        assert set(told) <= set(parameters), (name, told, parameters)
-        assert "backlash" in told, name
-    assert "gear_center_distance(" in gemini._SYSTEM_PROMPT
 
 
 def test_the_rack_and_bevel_entries_say_backlash_defaults_to_zero():

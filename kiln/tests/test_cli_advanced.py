@@ -36,6 +36,7 @@ except ImportError:
 
 from kiln.printers.base import (
     JobProgress,
+    JobResult,
     PrinterFile,
     PrinterState,
     PrinterStatus,
@@ -183,7 +184,7 @@ class TestWait:
             PrinterState(state=PrinterStatus.PRINTING, connected=True,
                          tool_temp_actual=210.0, tool_temp_target=210.0,
                          bed_temp_actual=60.0, bed_temp_target=60.0),
-            PrinterState(state=PrinterStatus.IDLE, connected=True,
+            PrinterState(state=PrinterStatus.IDLE, connected=True, last_job_result=JobResult.COMPLETED,
                          tool_temp_actual=30.0, tool_temp_target=0.0,
                          bed_temp_actual=25.0, bed_temp_target=0.0),
         ]

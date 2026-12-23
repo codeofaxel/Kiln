@@ -48,7 +48,8 @@ Yellow flags (logged and passed to ``on_anomaly``, no e-stop):
 * Chamber fan stalled (speed reported as 0 while printing)
 * The print has stopped moving -- judged by
   :mod:`kiln.printers.progress_motion`, the one stall detector every
-  surface reads (held quiet while the printer's own countdown still moves)
+  surface reads (held quiet while the printer works through its own start-up
+  steps, warms a heater or counts its own time down)
 
 A stall is not a red flag: it is reported to a person, and only the
 machine's own faults and its temperatures stop a print.
@@ -94,6 +95,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiln import plain_words as _plain_words
 from kiln.auto_record_hook import cancel_intent_pending, note_cancel_requested
+from kiln.printers.bambu_pauses import pause_kind_of
 
 if TYPE_CHECKING:
     from kiln.printers.job_identity import JobIdentity
@@ -216,6 +218,8 @@ class _Verdict:
     #: exactly that long: heating blocks the G-code stream, so no layer can
     #: finish, but once the ceiling ends the grace the stall rule resumes.
     warming: bool = False
+    #: Where the heater stands this poll: "off", "unknown", "warming" or "holding".
+    phase: str = "unknown"
 
 
 class _HeaterWatch:
@@ -279,7 +283,7 @@ class _HeaterWatch:
 
     def evaluate(self, actual: Any, target: Any, now: float) -> _Verdict:
         if target is None:
-            return _Verdict()
+            return _Verdict(phase="unknown")
 
         if target < MIN_ACTIVE_TARGET_C:
             # Heater switched off, as filament-change macros do with M104 S0.
@@ -288,11 +292,11 @@ class _HeaterWatch:
             # is never reported and the ceiling never arrives.
             self._reached = False
             self._target_prev = None
-            return _Verdict()
+            return _Verdict(phase="off")
 
         if actual is None:
             # A missing reading neither arms nor disarms anything.
-            return _Verdict()
+            return _Verdict(phase="unknown")
 
         if self._target_prev != target:
             # New setpoint: the heater has to climb to it again.  The clock
@@ -321,11 +325,12 @@ class _HeaterWatch:
                     actual=float(actual),
                     target=float(target),
                     drop_c=float(drop),
-                )
+                ),
+                phase="holding",
             )
 
         if self._reached or self._grace_expired:
-            return _Verdict()
+            return _Verdict(phase="holding")
 
         # --- still warming -------------------------------------------
         if self._warming_since is None:
@@ -348,7 +353,8 @@ class _HeaterWatch:
                     actual=float(actual),
                     target=float(target),
                     no_rise_seconds=float(now - ref_at),
-                )
+                ),
+                phase="warming",
             )
 
         if warmed_for >= self._warmup_timeout_s:
@@ -368,10 +374,11 @@ class _HeaterWatch:
                         actual=float(actual),
                         target=float(target),
                         warming_seconds=float(warmed_for),
-                    )
+                    ),
+                    phase="warming",
                 )
             # Close enough that the ordinary drop rule can take it from here.
-            return _Verdict()
+            return _Verdict(phase="warming")
 
         warning = None
         if not self._warned and warmed_for >= self._warmup_timeout_s * WARMUP_WARN_FRACTION:
@@ -386,7 +393,18 @@ class _HeaterWatch:
                 target=float(target),
                 warming_seconds=float(warmed_for),
             )
-        return _Verdict(warning=warning, warming=True)
+        return _Verdict(warning=warning, warming=True, phase="warming")
+
+
+def new_heater_watch(*, prefix: str, label: str, drop_c: float) -> _HeaterWatch:
+    """A heater watch with the default no-rise and warm-up limits."""
+    return _HeaterWatch(
+        prefix=prefix,
+        label=label,
+        drop_c=drop_c,
+        no_rise_timeout_s=DEFAULT_NO_RISE_TIMEOUT_S,
+        warmup_timeout_s=DEFAULT_WARMUP_TIMEOUT_S,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -521,6 +539,17 @@ class PrintWatchdog:
             warmup_timeout_s=float(warmup_timeout_s),
             drop_tail=" — likely clog or heater failure",
         )
+        # The printer's overall nozzle figure, on a printer that reads the
+        # tool in use apart from it: judged by the same rules, so a heater
+        # that figure shows is never out of sight.
+        self._reported_tool = _HeaterWatch(
+            prefix="tool",
+            label="Hotend",
+            drop_c=self._tool_drop_c,
+            no_rise_timeout_s=self._no_rise_timeout_s,
+            warmup_timeout_s=float(warmup_timeout_s),
+            drop_tail=" — likely clog or heater failure",
+        )
         self._bed = _HeaterWatch(
             prefix="bed",
             label="Bed",
@@ -528,6 +557,8 @@ class PrintWatchdog:
             no_rise_timeout_s=self._no_rise_timeout_s,
             warmup_timeout_s=float(warmup_timeout_s),
         )
+        # The tool the hotend readings were last read from, on a printer that says which.
+        self._tool_number: int | None = None
 
     # ------------------------------------------------------------------
     # Public lifecycle
@@ -870,7 +901,7 @@ class PrintWatchdog:
         # is cancelling -- and the fault is for the person it stopped for.
         print_error = _getattr(state, "print_error")
         code = _as_code(print_error)
-        if code and _confirmed_state_word(state) == "printing":
+        if code and _confirmed_state_word(state) == "printing" and pause_kind_of(state) is None:
             streak = self._error_streak
             if streak is None or streak[0] != code:
                 self._error_streak = (code, now)
@@ -922,6 +953,7 @@ class PrintWatchdog:
             self._yellow_seen.clear()
             # Clear warmup tracking so the next print checks afresh.
             self._tool.reset()
+            self._reported_tool.reset()
             self._bed.reset()
             return None
 
@@ -930,13 +962,23 @@ class PrintWatchdog:
         # immediately; a warning is recorded and passed on without stopping
         # anything, which it can only do because reporting and stopping are
         # separate acts.
+        # Another tool's readings say nothing about this one: it is judged from its own start.
+        tool_number = _getattr(state, "active_tool")
+        if not isinstance(tool_number, int) or isinstance(tool_number, bool):
+            tool_number = None
+        if tool_number != self._tool_number:
+            self._tool_number = tool_number
+            self._tool.reset()
+            self._reported_tool.reset()
         for watch, actual_key, target_key in (
             (self._tool, "tool_temp_actual", "tool_temp_target"),
+            (self._reported_tool, "reported_nozzle_temp_actual", "reported_nozzle_temp_target"),
             (self._bed, "bed_temp_actual", "bed_temp_target"),
         ):
-            verdict = watch.evaluate(
-                _getattr(state, actual_key), _getattr(state, target_key), now
-            )
+            target = _getattr(state, target_key)
+            if watch is self._reported_tool and (not isinstance(target, (int, float)) or isinstance(target, bool)):
+                continue
+            verdict = watch.evaluate(_getattr(state, actual_key), target, now)
             if verdict.red is not None:
                 return verdict.red
             if verdict.warning is not None and verdict.warning.rule not in self._yellow_seen:
@@ -999,9 +1041,9 @@ class PrintWatchdog:
         # --- Stopped moving ------------------------------------------
         # The shared detector's verdict; this watchdog keeps no progress
         # ledger of its own.  Reported once per stall episode: the
-        # ``_yellow_seen`` mark is dropped the moment a primary axis moves,
+        # ``_yellow_seen`` mark is dropped the moment the printer shows work,
         # so a second stall on the same print is reported again.
-        from kiln.printers.progress_motion import Motion, observe_progress
+        from kiln.printers.progress_motion import observe_progress, sample_from
 
         verdict = observe_progress(self._adapter, state, job, now=now)
         if verdict.stalled:
@@ -1018,7 +1060,7 @@ class PrintWatchdog:
                     },
                 )
             )
-        elif verdict.motion is Motion.MOVING:
+        elif verdict.working:
             self._yellow_seen.discard("stalled")
 
         # --- WiFi signal ----------------------------------------------
@@ -1038,8 +1080,11 @@ class PrintWatchdog:
 
         # --- Chamber fan stalled -------------------------------------
         # Only flag if the printer is printing — a 0-speed chamber fan on
-        # an idle printer is normal.
-        if _is_printing(state):
+        # an idle printer is normal, and so is one the start-up has not
+        # switched on yet.  A printer with no chamber fan reports
+        # no reading here (the adapter drops the field), so it is never
+        # flagged for one.
+        if _is_printing(state) and not sample_from(state, job).before_first_layer:
             chamber_fan = _getattr(state, "chamber_fan_speed")
             if chamber_fan is not None and int(chamber_fan) == 0:
                 flags.append(

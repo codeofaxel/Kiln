@@ -6,13 +6,14 @@ import io
 import os
 import re
 import zipfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from kiln.bambu_trays import KIND_AMS_3P, PROVEN_AMS_3P_SLOTS, UNPICKED_COLOR
 from kiln.bambu_trays import TRAYS_PER_UNIT as _TRAYS_PER_UNIT
+from kiln.bambu_trays import reading_slots as _reading_slots
 from kiln.bambu_trays import tray_id as _bambu_tray_id
-from kiln.bambu_trays import tray_name as _bambu_tray_name
 from kiln.color_distance import delta_e_76, hex_to_lab, normalize_hex
 from kiln.gcode import slicer_filament_types
 from kiln.gcode_metadata import read_member_text, sliced_gcode_member
@@ -29,6 +30,9 @@ __all__ = [
     "advise_colors",
     "empty_slots",
     "first_spool_said",
+    "may_feed",
+    "no_plastic_said",
+    "plastic_note",
     "loaded_trays",
     "normalize_hex",
     "plan_ams_mapping",
@@ -36,6 +40,9 @@ __all__ = [
     "read_file_filaments",
     "same_plastic",
     "spool_miss",
+    "tray_for",
+    "tray_to_name",
+    "unsure_of",
 ]
 
 MATCH_DELTA_E = 28.0
@@ -43,6 +50,8 @@ MATCH_DELTA_E = 28.0
 _UNREAD_SENTINEL = "000000"
 
 _RE_COLOR_LINE = re.compile(r";\s*filament_colou?r\s*=\s*(.+)", re.IGNORECASE)
+#: A Bambu Studio file's own line for the filaments it prints with, counted from 1.
+_RE_USED_LINE = re.compile(r";\s*filament:\s*(\d+(?:\s*,\s*\d+)*)\s*$")
 
 # : How much of a G-code file to read from each end
 _HEAD_BYTES = 64 * 1024
@@ -62,8 +71,15 @@ def _delta_e(a: str, b: str) -> float:
     return delta_e_76(hex_to_lab(a), hex_to_lab(b))
 
 
+#: Every word :func:`_color_name` gives a color code.
+COLOR_WORDS = frozenset(
+    {"white", "black", "gray", "red", "orange", "yellow", "magenta", "green", "cyan", "purple", "blue"}
+)
+
+
 def _color_name(hex6: str | None) -> str:
-    """A short name a person recognizes, for messages."""
+    """A short name a person recognizes, for messages: one of
+    :data:`COLOR_WORDS` for a color code."""
     if hex6 is None:
         return "unknown color"
     r, g, b = int(hex6[0:2], 16), int(hex6[2:4], 16), int(hex6[4:6], 16)
@@ -75,11 +91,13 @@ def _color_name(hex6: str | None) -> str:
             return "black"
         return "gray"
     if r >= g and r >= b:
-        if g > 140 and b < 100:
-            return "yellow" if g > 190 else "orange"
-        if b > 140 and g < 100:
-            return "magenta"
-        return "red"
+        if b > g:
+            return "magenta" if b > 140 and g < 100 else "red"
+        # The hue between red (0°) and yellow (60°).
+        hue = 60.0 * (g - b) / (hi - lo)
+        if hue < 15:
+            return "red"
+        return "orange" if hue < 45 else "yellow"
     if g >= r and g >= b:
         return "cyan" if b > 160 and r < 100 else "green"
     return "purple" if r > 120 else "blue"
@@ -96,6 +114,8 @@ class Filament:
 
     hex6: str | None
     material: str | None = None
+    #: ``False`` for a filament the file lists and lays no plastic with.
+    used: bool = True
 
     @property
     def label(self) -> str:
@@ -129,11 +149,16 @@ def _split_list(raw: str) -> list[str]:
     return [p.strip() for p in raw.strip().split(";")]
 
 
-def _filaments_from_gcode_text(text: str) -> list[Filament]:
+def _filaments_from_gcode_text(text: str, top: Iterable[str]) -> list[Filament]:
+    """The filaments a sliced file states: *text* holds its settings, and the
+    first lines of *top* Kiln's own notes."""
     colors: list[str] | None = None
+    used: set[int] = set()
     for line in text.splitlines():
         s = line.strip()
         if s.startswith(";"):
+            if not used and (lays := _RE_USED_LINE.match(s)):
+                used = {int(n) for n in lays.group(1).split(",")}
             m = _RE_COLOR_LINE.match(s)
             if m:
                 colors = _split_list(m.group(1))
@@ -144,14 +169,17 @@ def _filaments_from_gcode_text(text: str) -> list[Filament]:
         return []
     # A filament the file gave no color is drawn in a placeholder: it asks
     # for no color (kiln.slicer.SLOT_COLORS_LINE).
-    from kiln.slicer import NOTE_HEAD_LINES, slot_color_sources
+    from kiln.slicer import slot_color_sources, top_lines
 
-    sources = slot_color_sources(text.splitlines()[:NOTE_HEAD_LINES]) or []
+    sources = slot_color_sources(top_lines(top)) or []
     out: list[Filament] = []
     for i, c in enumerate(colors):
         mat = types[i] if types and i < len(types) and types[i] else None
         unstated = i < len(sources) and sources[i] == "not_stated"
-        out.append(Filament(hex6=None if unstated else normalize_hex(c), material=mat.upper() if mat else None))
+        out.append(Filament(
+            hex6=None if unstated else normalize_hex(c), material=mat.upper() if mat else None,
+            used=not used or i + 1 in used,
+        ))
     return out
 
 
@@ -213,13 +241,15 @@ def read_file_filaments(path: str | None, *, plate_number: int | None = None) ->
 
                     data = read_member_text(zf, member, _MAX_SCAN_BYTES)
                     text = data[:_HEAD_BYTES] + "\n" + data[-_TAIL_BYTES:]
-                    fils = _filaments_from_gcode_text(text)
+                    lines = (line.group() for line in re.finditer(r"[^\n]+", data))
+                    fils = _filaments_from_gcode_text(text, lines)
                     if fils:
                         return FileFilaments(fils, source="gcode_3mf")
             fils = _filaments_from_painted_3mf(path)
             return FileFilaments(fils, source="painted_3mf" if fils else "none")
         if lower.endswith((".gcode", ".gco", ".g")):
-            fils = _filaments_from_gcode_text(_read_ends(path))
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                fils = _filaments_from_gcode_text(_read_ends(path), fh)
             return FileFilaments(fils, source="gcode" if fils else "none")
     except (OSError, ValueError, zipfile.BadZipFile, io.UnsupportedOperation):
         return FileFilaments()
@@ -249,10 +279,18 @@ class Tray:
     remain: int | None = None
     unit: int = 0
     name: str | None = None
+    #: The id a start names the tray by, where the reading gave one.
+    start_id: int | None = None
+    #: A slot that feeds one tool of its own (:data:`kiln.bambu_trays.KIND_AMS_3P`).
+    own_tool: bool = False
+    #: Whether the slot's color says nothing about the spool in it.
+    unlabeled: bool = False
 
     @property
     def tray_id(self) -> int:
         """The printer's id for this tray (see :func:`kiln.bambu_trays.tray_id`)."""
+        if self.start_id is not None:
+            return self.start_id
         return _bambu_tray_id(self.unit, self.slot)
 
     @property
@@ -264,6 +302,8 @@ class Tray:
     def label(self) -> str:
         # "red UNKNOWN in slot 1" reads like a material called UNKNOWN
         material = "filament" if self.material == UNREAD_MATERIAL else self.material
+        if self.unlabeled:
+            return f"{material} in {self.where} (no color picked on the printer yet)"
         return f"{_color_name(self.hex6)} {material} in {self.where}"
 
 
@@ -272,38 +312,28 @@ def loaded_trays(ams_info: dict[str, Any] | None) -> list[Tray]:
     out: list[Tray] = []
     if not isinstance(ams_info, dict):
         return out
-    for position, unit in enumerate(ams_info.get("units", []) or []):
-        if not isinstance(unit, dict):
+    # A slot a start cannot name (a unit of unknown kind) is not a tray to plan with.
+    for found in _reading_slots(ams_info):
+        tray = found.tray
+        material = str(tray.get("tray_type", "") or "").strip()
+        if not material or found.tray_id is None:
             continue
+        hex6 = normalize_hex(tray.get("tray_color"))
+        if hex6 == _UNREAD_SENTINEL:
+            hex6 = None
+        remain: int | None
         try:
-            unit_id = int(unit.get("unit_id", position))
+            remain = int(tray.get("remain")) if tray.get("remaining_known", True) else None
         except (TypeError, ValueError):
-            unit_id = position
-        for tray in unit.get("trays", []) or []:
-            if not isinstance(tray, dict):
-                continue
-            material = str(tray.get("tray_type", "") or "").strip()
-            if not material:
-                continue
-            try:
-                slot = int(tray.get("slot", -1))
-            except (TypeError, ValueError):
-                continue
-            if slot < 0:
-                continue
-            hex6 = normalize_hex(tray.get("tray_color"))
-            if hex6 == _UNREAD_SENTINEL:
-                hex6 = None
-            remain: int | None
-            try:
-                remain = int(tray.get("remain")) if tray.get("remaining_known", True) else None
-            except (TypeError, ValueError):
-                remain = None
-            try:
-                name = _bambu_tray_name(unit_id, slot)
-            except ValueError:
-                continue
-            out.append(Tray(slot=slot, material=material.upper(), hex6=hex6, remain=remain, unit=unit_id, name=name))
+            remain = None
+        out.append(
+            Tray(
+                slot=found.slot, material=material.upper(), hex6=hex6, remain=remain, unit=found.unit,
+                name=found.name, start_id=found.tray_id if found.kind is not None else None,
+                own_tool=found.kind == KIND_AMS_3P,
+                unlabeled=found.kind == KIND_AMS_3P and hex6 == UNPICKED_COLOR,
+            )
+        )
     out.sort(key=lambda t: (t.unit, t.slot))
     return out
 
@@ -313,17 +343,7 @@ def empty_slots(ams_info: dict[str, Any] | None) -> list[str]:
     out: list[str] = []
     if not isinstance(ams_info, dict):
         return out
-    for position, unit in enumerate(ams_info.get("units", []) or []):
-        if not isinstance(unit, dict):
-            continue
-        for tray in unit.get("trays", []) or []:
-            if not isinstance(tray, dict) or str(tray.get("tray_type", "") or "").strip():
-                continue
-            try:
-                out.append(_bambu_tray_name(int(unit.get("unit_id", position)), int(tray.get("slot", -1))))
-            except (TypeError, ValueError):
-                continue
-    return out
+    return [found.name for found in _reading_slots(ams_info) if not found.loaded]
 
 
 # ---------------------------------------------------------------------------
@@ -380,6 +400,39 @@ def same_plastic(wanted: str | None, loaded: str | None) -> bool | None:
 # ---------------------------------------------------------------------------
 
 
+#: Two slots whose distances from a color differ by less than this are equally
+#: close to it, or by less than this share of the nearer distance.
+EQUALLY_CLOSE_DELTA_E = 3.0
+EQUALLY_CLOSE_SHARE = 0.25
+
+#: Why no slot can be told for a filament (:attr:`SlotAsk.why`).
+ASK_NONE_CLOSE = "none_close"
+ASK_EQUALLY_CLOSE = "equally_close"
+ASK_SAME_SLOT = "same_slot"
+ASK_NO_COLOR = "no_color"
+ASK_NO_PLASTIC = "no_plastic"
+
+
+@dataclass(frozen=True)
+class SlotAsk:
+    """One filament the person is asked to name a slot for."""
+
+    #: The filament, counted from 0.
+    extruder: int
+    why: str
+    #: The slots the question is about, nearest first.
+    trays: tuple[Tray, ...] = ()
+    #: Loaded slots of the plastic whose color nobody picked on the printer.
+    unlabeled: tuple[Tray, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "filament": self.extruder + 1,
+            "why": self.why,
+            "slots": [{"slot": t.name, "tray_id": t.tray_id, "holds": t.label} for t in self.trays],
+        }
+
+
 @dataclass
 class AmsPlan:
     """Which AMS slot feeds each extruder, and what could not be decided."""
@@ -389,6 +442,9 @@ class AmsPlan:
     #: Extruders (0-indexed) that no loaded tray can honestly stand in for.
     unmatched: list[int] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    #: On a printer whose slots each feed a tool of their own: what the person
+    #: is asked about each filament no slot can be told for.
+    asks: list[SlotAsk] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -399,6 +455,8 @@ class AmsPlan:
         """``white → slot A1, red → slot B1, black → slot A2``; unmatched named."""
         parts: list[str] = []
         for m in self.matches:
+            if m.get("unused"):
+                continue
             if m["slot"] is None:
                 parts.append(f"{m['wanted']} → no spool loaded")
             else:
@@ -413,6 +471,7 @@ class AmsPlan:
             "matches": list(self.matches),
             "unmatched": list(self.unmatched),
             "warnings": list(self.warnings),
+            **({"asks": [a.to_dict() for a in self.asks]} if self.asks else {}),
         }
 
 
@@ -422,10 +481,16 @@ def plan_ams_mapping(
     *,
     tolerance: float = MATCH_DELTA_E,
 ) -> AmsPlan:
-    """Map each wanted filament to a distinct loaded tray."""
+    """Map each wanted filament to a distinct loaded tray.
+
+    On a printer whose slots each feed a tool of their own, a print in
+    several filaments takes, for each, the one loaded slot plainly nearest
+    its color; where there is none the plan carries what to ask."""
     plan = AmsPlan(mapping=None)
     if not wanted:
         return plan
+    if len(wanted) >= 2 and any(t.own_tool for t in trays):
+        return _plan_own_tools(wanted, [t for t in trays if t.own_tool], tolerance)
     if not trays:
         plan.unmatched = list(range(len(wanted)))
         plan.warnings.append("No AMS trays report loaded filament.")
@@ -525,6 +590,183 @@ def plan_ams_mapping(
     return plan
 
 
+def _plan_own_tools(wanted: list[Filament], trays: list[Tray], tolerance: float) -> AmsPlan:
+    """The slot of each filament a print uses, where every slot feeds one
+    tool: never one slot twice, never a guess between two."""
+    plan = AmsPlan(mapping=None)
+    usable = [t for t in trays if t.slot in PROVEN_AMS_3P_SLOTS]
+    picked: dict[int, tuple[Tray, float | None]] = {}
+    asks: dict[int, SlotAsk] = {}
+    for i, f in enumerate(wanted):
+        if not f.used:
+            continue
+        found = _own_slot(i, f, usable, tolerance)
+        if isinstance(found, SlotAsk):
+            asks[i] = found
+        else:
+            picked[i] = found
+    by_slot: dict[int, list[int]] = {}
+    for i, (tray, _de) in picked.items():
+        by_slot.setdefault(tray.tray_id, []).append(i)
+    for sharers in by_slot.values():
+        for i in sharers if len(sharers) >= 2 else ():
+            asks[i] = SlotAsk(i, ASK_SAME_SLOT, (picked.pop(i)[0],))
+    mapping: list[int] = []
+    for i, f in enumerate(wanted):
+        entry: dict[str, Any] = {
+            "extruder": i, "wanted": f.label, "slot": None, "name": None, "tray": None,
+            "delta_e": None, "exact": False, "warning": None,
+        }
+        if not f.used:
+            entry["unused"] = True
+            mapping.append(-1)
+        elif i in picked:
+            tray, de = picked[i]
+            entry.update({
+                "slot": tray.tray_id, "name": tray.name, "tray": tray.label,
+                "delta_e": round(de, 1) if de is not None else None, "exact": de is not None and de < 1.0,
+            })
+            mapping.append(tray.tray_id)
+        else:
+            entry["warning"] = f"no loaded slot can be told for {f.label}"
+            plan.unmatched.append(i)
+            plan.warnings.append(entry["warning"])
+        plan.matches.append(entry)
+    plan.asks = [asks[i] for i in sorted(asks)]
+    if not plan.unmatched:
+        plan.mapping = mapping
+    return plan
+
+
+def _own_slot(i: int, f: Filament, trays: list[Tray], tolerance: float) -> tuple[Tray, float | None] | SlotAsk:
+    """The one slot filament *i* plainly prints from, or what to ask."""
+    fits = [t for t in trays if f.material is None or same_plastic(f.material, t.material) is True]
+    if not fits:
+        return SlotAsk(i, ASK_NO_PLASTIC)
+    unlabeled = tuple(t for t in fits if t.unlabeled or t.hex6 is None)
+    if f.hex6 is None:
+        return (fits[0], None) if len(fits) == 1 else SlotAsk(i, ASK_NO_COLOR, tuple(fits), unlabeled)
+    near = sorted(
+        ((_delta_e(f.hex6, t.hex6), t) for t in fits if t.hex6 and not t.unlabeled), key=lambda d: (d[0], d[1].slot),
+    )
+    if not near:
+        return SlotAsk(i, ASK_NONE_CLOSE, (), unlabeled)
+    best, tray = near[0]
+    others = [d for d, _t in near[1:]]
+    if others and others[0] - best < max(EQUALLY_CLOSE_DELTA_E, best * EQUALLY_CLOSE_SHARE):
+        if best <= tolerance:
+            tied = tuple(t for d, t in near if d - best < max(EQUALLY_CLOSE_DELTA_E, best * EQUALLY_CLOSE_SHARE))
+            return SlotAsk(i, ASK_EQUALLY_CLOSE, tied, unlabeled)
+        return SlotAsk(i, ASK_NONE_CLOSE, (tray,), unlabeled)
+    if best > tolerance:
+        # Another shade of the same color, held by one slot only, still names that slot.
+        word = _color_name(f.hex6)
+        same = [t for _d, t in near if _color_name(t.hex6) == word]
+        if unlabeled or same != [tray]:
+            return SlotAsk(i, ASK_NONE_CLOSE, (tray,), unlabeled)
+    return tray, best
+
+
+@dataclass(frozen=True)
+class Feed:
+    """Which loaded tray each filament of a start prints from."""
+
+    #: One per filament, in the file's order; ``None`` for one whose tray
+    #: cannot be told.
+    trays: list[Tray | None] = field(default_factory=list)
+    #: The filaments no loaded tray holds.
+    unheld: list[int] = field(default_factory=list)
+    #: Whether a color is part of what *unheld* lacks.  A color a slicer
+    #: wrote into a file of one filament is nobody's choice, so a loaded
+    #: spool of the right plastic is never short of it.
+    by_color: bool = False
+
+
+def unsure_of(wanted: str | None, tray: Tray) -> bool:
+    """Whether the printer names *tray*'s plastic and Kiln cannot tell if that
+    is *wanted*.  A blank or unread plastic is not named, so not this."""
+    return bool(wanted) and tray.material.upper() != UNREAD_MATERIAL and same_plastic(wanted, tray.material) is None
+
+
+def may_feed(want: Filament | None, trays: Sequence[Tray]) -> list[Tray]:
+    """The loaded spools a print in *want* may come from: those of its plastic
+    and those whose plastic the printer does not state, else those Kiln cannot
+    tell (:func:`unsure_of`).  Never one known to be another plastic."""
+    if want is None or not want.material:
+        return list(trays)
+    may = [t for t in trays if same_plastic(want.material, t.material) is not False]
+    return [t for t in may if not unsure_of(want.material, t)] or may
+
+
+def tray_for(want: Filament | None, trays: Sequence[Tray]) -> tuple[Tray | None, bool]:
+    """``(tray, matched)`` for a print in one filament, out of the spools it
+    :func:`may_feed` from: the one of *want*'s color, else the first of its
+    plastic, else the first.  ``(None, False)`` when every spool is known to
+    be another plastic."""
+    may = may_feed(want, trays)
+    if want is not None and want.hex6:
+        plan = plan_ams_mapping([want], may)
+        if plan.ok and plan.mapping:
+            for tray in may:
+                if tray.tray_id == plan.mapping[0]:
+                    return tray, True
+    if want is not None and want.material:
+        may.sort(key=lambda t: same_plastic(want.material, t.material) is not True)
+    return (may[0] if may else None), False
+
+
+def tray_to_name(want: Filament, trays: Sequence[Tray]) -> Tray | None:
+    """The spool a question names before the print is sliced: :func:`tray_for`'s,
+    or ``None`` when *want* names no plastic and the spool turns on which one
+    the print is sliced for."""
+    if want.material:
+        return tray_for(want, trays)[0]
+    each = [tray_for(Filament(hex6=want.hex6, material=t.material), trays) for t in trays]
+    found = {t for t, matched in each if matched} or {t for t, _matched in each}
+    return found.pop() if len(found) == 1 else None
+
+
+def trays_that_feed(
+    wanted: Sequence[Filament],
+    trays: Sequence[Tray],
+    *,
+    mapping: Sequence[int] | None = None,
+    material: str | None = None,
+    held_to_color: bool = False,
+) -> Feed:
+    """The loaded tray each of *wanted* prints from.
+
+    With *mapping* (tray ids in filament order), the tray it names; without,
+    the tray the start itself would choose.  *held_to_color* says a color was
+    chosen, not only stated by a slicer.  A tray that cannot be told is ``None``."""
+    if not wanted:
+        return Feed()
+    unknown: list[Tray | None] = [None] * len(wanted)
+    if not trays:
+        return Feed(unknown)
+    by_id = {t.tray_id: t for t in trays}
+    no_such_plastic = [
+        i for i, f in enumerate(wanted)
+        if f.used and f.material and all(same_plastic(f.material, t.material) is False for t in trays)
+    ]
+    if mapping is not None:
+        fed = [by_id.get(v) for v in mapping[: len(wanted)]] if len(mapping) >= len(wanted) else unknown
+        return Feed(fed, no_such_plastic)
+    if any(f.hex6 for f in wanted):
+        plan = plan_ams_mapping(list(wanted), may_feed(wanted[0], trays) if len(wanted) == 1 else list(trays))
+        if plan.ok or held_to_color or len(wanted) >= 2:
+            fed = [by_id.get(m["slot"]) if m.get("slot") is not None else None for m in plan.matches]
+            return Feed(fed, list(plan.unmatched), by_color=True)
+    if len(wanted) >= 2:
+        return Feed(unknown, no_such_plastic)
+    if material:
+        of_it = [t for t in trays if same_plastic(material, t.material)]
+        if not of_it:
+            return Feed(unknown, [0])
+        return Feed([max(of_it, key=lambda t: -1 if t.remain is None else t.remain)])
+    return Feed([tray_for(wanted[0], trays)[0]], no_such_plastic)
+
+
 # ---------------------------------------------------------------------------
 # What a print door says when no loaded spool fits
 # ---------------------------------------------------------------------------
@@ -535,6 +777,10 @@ _COUNT_WORDS = ("none", "one", "two", "three", "four", "five", "six", "seven", "
 #: Asks whether each loaded plastic suits the part: ``(job's plastic, loaded
 #: plastics) -> {"verdicts": {plastic: {"suits", "why"}}, "missed": str}`` or ``None``.
 Judge = Callable[[str, list[str]], Any]
+
+
+#: The refusal of a print whose plastic no loaded spool is.
+MATERIAL_NOT_LOADED_CODE = "AMS_MATERIAL_NOT_LOADED"
 
 
 @dataclass
@@ -787,7 +1033,7 @@ def _color_in_other_plastic(want: Filament, name: str | None, shade: list[Tray],
                 for t in picks.values()] if reslice else []
     load = _option("load_spool", material=want.material, color=name, hex6=want.hex6)
     options = [*reslices, load] if offered else [load, *reslices]
-    return SpoolMiss("AMS_MATERIAL_NOT_LOADED", message, options)
+    return SpoolMiss(MATERIAL_NOT_LOADED_CODE, message, options)
 
 
 def _plastic_not_loaded(want: Filament, name: str | None, trays: list[Tray], sliced: bool,
@@ -827,20 +1073,61 @@ def _plastic_not_loaded(want: Filament, name: str | None, trays: list[Tray], sli
     for t in stand_ins.values():
         options.append(_option("reslice_for", tray=t, material=t.material, color=_color_name(t.hex6) if t.hex6 else None,
                                hex6=t.hex6, **check.fields(t.material)))
-    return SpoolMiss("AMS_MATERIAL_NOT_LOADED", message, options)
+    return SpoolMiss(MATERIAL_NOT_LOADED_CODE, message, options)
 
 
-def first_spool_said(file_material: str | None, tray: Tray) -> str | None:
-    """What a door says when a file that names only its own plastic prints from *tray*, the first spool loaded."""
+def first_spool_said(file_material: str | None, tray: Tray | None, *, first: bool = True) -> str | None:
+    """What a door says when a file that names only its own plastic prints from *tray* (:func:`tray_for`).
+    *first* is whether it is the first spool loaded, of any plastic."""
     if not file_material or str(file_material).upper() == UNREAD_MATERIAL:
         return None
+    if tray is None:
+        return f"This file was made for {plastic_words(file_material)}, and no loaded slot holds it."
     slot = tray.name or str(tray.slot + 1)
     if same_plastic(file_material, tray.material) is True:
         spool = _spool(_color_name(tray.hex6) if tray.hex6 else None, tray.material)
-        return f"Printing from slot {slot}, {spool}: the first spool loaded."
-    return (f"This file was made for {plastic_words(file_material)}, but no plastic was named, so it would print "
-            f"from the first spool loaded: slot {slot}, which holds {plastic_words(tray.material)}. "
-            "If that's not what you want, cancel and tell me which slot to use.")
+        which = "the first spool loaded" if first else f"the first {plastic_words(tray.material)} spool loaded"
+        return f"Printing from slot {slot}, {spool}: {which}."
+    spool = f"slot {slot}, {_color_name(tray.hex6)}" if tray.hex6 else f"slot {slot}"
+    if tray.material.upper() == UNREAD_MATERIAL:
+        return f"Printing from {spool}: the printer does not say what plastic it holds."
+    return f"Printing from {spool}. {plastic_note(file_material, tray)}"
+
+
+def _reported_type(tray: Tray) -> str:
+    """The plastic the printer names for *tray*, as an approval may show it;
+    ``""`` for words that are no filament type, which are never shown."""
+    from kiln.print_consent import facts_material
+
+    return facts_material(tray.material)
+
+
+def plastic_note(wanted: str | None, tray: Tray) -> str:
+    """One sentence when *tray* is not known to be the plastic a file is made
+    for; ``""`` when it is, or either is not stated."""
+    if not wanted or tray.material.upper() == UNREAD_MATERIAL:
+        return ""
+    same, made = same_plastic(wanted, tray.material), f"The file is made for {plastic_words(wanted)}"
+    called = _reported_type(tray)
+    if same is None:
+        return (f"{made}, and Kiln can't tell whether that spool is {plastic_words(wanted)}"
+                + (f": the printer calls it {called}." if called else "."))
+    return "" if same else f"{made}, and that spool is another plastic" + (f", {called}." if called else ".")
+
+
+def no_plastic_said(want: Filament, trays: Sequence[Tray]) -> str:
+    """Why a start nobody is asked about waits: no loaded spool is known to be
+    *want*'s plastic.  ``""`` when one is, or may be."""
+    tray, _matched = tray_for(want, trays)
+    if tray is None:
+        miss = spool_miss([want], trays, color_counts=False, reslice=False) if trays else None
+        return miss.message if miss is not None else ""
+    if not unsure_of(want.material, tray):
+        return ""
+    unsure = [f"{_reported_type(t) or 'an unfamiliar plastic'} in {t.where}" for t in trays if unsure_of(want.material, t)]
+    kind = plastic_words(want.material)
+    return (f"This print needs {kind}, and Kiln can't tell whether a loaded spool is {kind}: the printer says "
+            f"{_listed(unsure)}. Load {_a(kind)} spool, or start the print yourself and say yes to that spool.")
 
 
 def _parts_missing(wanted: list[Filament], trays: list[Tray], plan: AmsPlan, names: list[str | None],

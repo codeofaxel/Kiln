@@ -505,13 +505,13 @@ class TestProvenanceFields:
         recipe = _sample_recipe()
         recipe.design_id = "ash-coaster"
         recipe.prompt = "embossed portrait"
-        recipe.generation_provider = "gemini"
+        recipe.generation_provider = "meshy"
         recipe.provenance = {"change_summary": "initial generation"}
         recipe.stl_path = "/tmp/merged.stl"
         restored = DesignRecipe.from_dict(recipe.to_dict())
         assert restored.design_id == "ash-coaster"
         assert restored.prompt == "embossed portrait"
-        assert restored.generation_provider == "gemini"
+        assert restored.generation_provider == "meshy"
         assert restored.provenance == {"change_summary": "initial generation"}
         assert restored.stl_path == "/tmp/merged.stl"
 

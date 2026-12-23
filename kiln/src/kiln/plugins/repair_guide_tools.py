@@ -3,20 +3,21 @@
 ``repair_guide`` walks a person through the printer maker's published
 procedure (a cutter blade, a nozzle, a PTFE tube) the way ``home_axes``
 walks a homing sequence: ``plan_only`` returns the header and the step
-titles, ``step=N`` returns ONE step -- the maker's words, the maker's
-picture as a URL with attribution, the maker's own check where the page
-has one, and what the next step is.  Kiln's own words appear only where
+titles, ``step=N`` returns ONE step -- the maker's words, every one of the
+maker's pictures for it with attribution, the maker's own check where the
+page has one, and what the next step is.  Kiln's own words appear only where
 the picture cannot say it.
 
-Step 0 is ALWAYS the maker's power-off warning, verbatim, and every step
-after it requires ``power_off_confirmed=True`` -- a PERSON's statement that
-the printer is off and unplugged, never set on their behalf.  A step asked
-for without it is refused, and the refusal itself carries step 0, so the
-warning is served before anything is unscrewed however the door was
-knocked on.  Where the maker's page has no power-off sentence (a cold
-pull, a screen-driven tramming -- jobs the maker runs powered) Kiln does
-not invent one: step 0 says so in Kiln's words, marked as Kiln's, and
-rides with every step of that guide instead of gating them.
+Step 0 is ALWAYS the word about power: the maker's power-off warning,
+verbatim, or Kiln's own note, marked as Kiln's, where the maker's page has
+none.  Every step after it requires ``power_off_confirmed=True`` -- a
+PERSON's statement that the printer is off and unplugged, never set on their
+behalf.  A step asked for without it is refused, and the refusal itself
+carries step 0, so the warning is served before anything is unscrewed
+however the door was knocked on.  A page that says nothing about power is
+never read as the maker working with the printer on.  Only a job people do
+with the printer on (an update, a leveling, a cold pull) has nothing to
+confirm: Kiln's note leads its cautions and rides with every step.
 
 The guides live in kiln-pro (``kiln._pro_guide_bridge``), read in-process
 where kiln-pro is installed and asked of Kiln's servers one step at a time
@@ -24,9 +25,12 @@ everywhere else; public Kiln keeps the mechanism and a tiny map of each
 maker's public maintenance index per model, so an install that cannot ask
 still answers honestly: the maker's own index page where Kiln knows it,
 and why Kiln could not ask.  "Your maker publishes no guide Kiln can step
-through" is said only when the table was read and has none.  Pictures are
-never proxied or cached: the maker's server serves them from the URL in
-the answer.  Before a step is
+through" is said only when the table was read and has none.  A step's
+pictures travel under ``pictures_to_show`` (:mod:`kiln.pictures_to_show`):
+on the person's own computer each is fetched from the maker's site as the
+answer leaves and shown in the chat with its credit, never written to disk
+or kept, and the maker's URL stays in the answer.  A picture the maker took
+of a sibling model says so.  Before a step is
 shown, Kiln asks the maker's server whether the picture is still there
 (one HEAD request, a short timeout, remembered for the process): a
 picture that is gone is not offered with confidence -- the step says so
@@ -42,11 +46,11 @@ from __future__ import annotations
 
 import logging
 import os
-import urllib.error
-import urllib.parse
-import urllib.request
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from kiln import pictures_to_show as _pictures
 from kiln import plain_words as _plain_words
 from kiln.cli_command import kiln_command
 
@@ -71,7 +75,7 @@ MAKER_LANDING: dict[str, dict[str, str]] = {
     # Every remaining maker Kiln supports, plus the three projects whose
     # own docs stand in for a maker's.
     "intamsys": {"_maker": "INTAMSYS", "_prefixes": "intamsys_", "_fallback": "https://help.intamsys.com/en/home"},
-    "ankermake": {"_maker": "AnkerMake", "_prefixes": "anker_,ankermake_", "_fallback": "https://support.ankermake.com/s/"},
+    "ankermake": {"_maker": "AnkerMake", "_prefixes": "anker_,ankermake_", "_fallback": "https://support.eufymake.com/s/"},
     "flashforge": {"_maker": "Flashforge", "_prefixes": "flashforge_", "_fallback": "https://wiki.flashforge.com/en/home"},
     "sovol": {"_maker": "Sovol", "_prefixes": "sovol_", "_fallback": "https://wiki.sovol3d.com/en/HOME"},
     "artillery": {"_maker": "Artillery", "_prefixes": "artillery_", "_fallback": "https://www.artillery3d.com/pages/support"},
@@ -125,12 +129,19 @@ def _resolve_printer_id(printer_id: str, printer_name: str | None) -> str:
 
 
 def _display_name(printer_id: str) -> str:
-    try:
-        from kiln.printer_intelligence import get_printer_intel
+    """The catalog's name for the model, exact match only, else its id.
 
-        return get_printer_intel(printer_id).display_name
+    Never the name of a generic row: on an install without kiln-pro the
+    printer record answers every model with the generic profile, and a
+    sentence naming "Generic FDM Printer" as the person's machine is wrong.
+    """
+    try:
+        from kiln.printers.bed_fit import get_printer_display_name
+
+        name = get_printer_display_name(printer_id)
     except Exception:  # noqa: BLE001 -- a name is decoration
-        return printer_id
+        name = None
+    return name or printer_id
 
 
 def _maker_of(guide: dict[str, Any], printer_id: str) -> str:
@@ -139,39 +150,49 @@ def _maker_of(guide: dict[str, Any], printer_id: str) -> str:
     return table.get("_maker") or (vendor.title() if vendor else "the maker")
 
 
-def _step_zero(guide: dict[str, Any], maker: str) -> dict[str, Any]:
-    """Step 0: the maker's power-off sentence, verbatim, where the page has one.
+#: For the assistant: a repair's own steps can need the printer back on.
+_ON_FOR_THAT_STEP = (
+    "Where a step needs the printer hot or its screen on, it goes on for that step, and off again before "
+    "anything is opened. Never cut the power during an update."
+)
+#: The care every repair starts with, for an answer that has no guide to carry it.
+_BEFORE_ANY_REPAIR = (
+    "Before any repair, let the hot end and bed cool, then turn the printer off and unplug it, unless the "
+    "maker's page says the job needs it on."
+)
 
-    The table keeps the maker's power-off sentence under its own key and
-    the maker's other page-level cautions under ``warnings``; both are the
-    maker's words and both ride here.  Where the maker's page has NO
-    power-off sentence (a cold pull, an unclog, a screen-driven tramming --
-    jobs the maker runs powered) Kiln does not invent one: step 0 says so,
-    in Kiln's words and marked as Kiln's, and the printer is not required
-    to be off.
+
+def _step_zero(guide: dict[str, Any], maker: str) -> dict[str, Any]:
+    """Step 0: the word about power, before any step.
+
+    The maker's own power-off sentence, verbatim, where the page has one,
+    with the maker's other page-level cautions beside it.  A page that says
+    nothing about power is never read as the maker working with the printer
+    on: Kiln's note stands in, in Kiln's words and marked as Kiln's
+    (``power_note_by``), and the person is asked for the power-off
+    confirmation all the same.  Only a job people do with the printer on (an
+    update, a leveling, a cold pull) comes with that note leading the
+    cautions and nothing to confirm.
     """
     others = [w for w in guide.get("warnings") or [] if isinstance(w, str) and w.strip()]
-    power_off = guide.get("power_off_warning")
-    if isinstance(power_off, str) and power_off.strip():
+    power_off = str(guide.get("power_off_warning") or "").strip()
+    kilns = guide.get("power_note_by") == "kiln"
+    if not power_off and kilns and others:
         return {
             "step": 0,
-            "title": "Power off the printer",
-            "text": power_off.strip(),
-            "also": others,
-            "maker_words": True,
-            "printer_must_be_off": True,
+            "title": "Before you start",
+            "text": others[0],
+            "also": others[1:],
+            "maker_words": False,
+            "printer_must_be_off": False,
         }
     return {
         "step": 0,
-        "title": "Before you start",
-        "text": (
-            f"{maker}'s page for this job has no power-off sentence: the maker runs it with the "
-            "printer on. Kiln's own note, not the maker's: keep your hands clear of the hot end and "
-            "of anything that moves, and stop if the printer does something the step did not describe."
-        ),
+        "title": "Power off the printer",
+        "text": power_off or f"Kiln's note, not the maker's: {maker}'s page has no power-off sentence. {_BEFORE_ANY_REPAIR}",
         "also": others,
-        "maker_words": False,
-        "printer_must_be_off": False,
+        "maker_words": bool(power_off) and not kilns,
+        "printer_must_be_off": True,
     }
 
 
@@ -184,69 +205,97 @@ def _header(slug: str, guide: dict[str, Any], printer_id: str, start: int) -> di
         "guide": slug,
         "topic": guide.get("topic"),
         "maker_page_title": guide.get("source_title"),
-        "maker_page_url": guide.get("source_url"),
+        "maker_page_url": _pictures.public_link(guide.get("source_url")),
         "applies_also_to": guide.get("applies_also_to"),
         "tools": list(guide.get("tools") or []),
         "interval": guide.get("interval"),
         "parts": list(guide.get("parts") or []),
         "fetched_at": guide.get("fetched_at"),
-        "printer_must_be_off": bool(str(guide.get("power_off_warning") or "").strip()),
+        "printer_must_be_off": _step_zero(guide, maker)["printer_must_be_off"],
         "step_count": len(guide.get("steps") or []),
         "start_at_step": start,
         "image_note": (
-            f"Pictures are {maker}'s, served from {maker}'s own site by URL at answer time; "
-            "Kiln does not copy, proxy or cache them. Each step says whether its picture was "
-            "confirmed reachable, could not be checked, or is gone from the maker's site."
+            f"Pictures are {maker}'s, from {maker}'s own site. Where the chat app shows pictures, the "
+            "person's own computer fetches each one as the answer leaves and shows it with its credit; "
+            "Kiln never keeps them. Each step says whether its pictures were confirmed reachable, could "
+            "not be checked, are gone from the maker's site, or were not given to Kiln."
         ),
     }
 
 
-#: A browser's user agent: some makers' wikis answer a bare client with 402.
-_PICTURE_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36"
 _PICTURE_TIMEOUT_S = 3.0
-_picture_status_cache: dict[str, str] = {}
+#: How long "could not check" stands before the picture is asked about again.
+_UNVERIFIED_RETRY_S = 600.0
+#: A step can carry over twenty pictures: this many are asked about at once.
+_PROBES_AT_ONCE = 12
+#: url -> (status, when it was asked).
+_picture_status_cache: dict[str, tuple[str, float]] = {}
 
 
 def _probe_picture(url: str) -> str:
-    """``"live"``, ``"gone"`` or ``"unverified"`` for the maker's picture at *url*.
+    """What :func:`kiln.pictures_to_show.still_there` says of the maker's picture at *url*.
 
-    One HEAD request with a browser user agent.  ``gone`` only on the
-    answers that mean the picture is no longer there (404, 410); anything
-    else that is not a 2xx -- a timeout, no network, a bot wall -- is
-    ``unverified``, because Kiln not reaching a server is not the same as
-    the maker having removed the picture.  Set ``KILN_REPAIR_GUIDE_PROBE=0``
+    ``gone`` only on the answers that mean the picture is no longer there
+    (404, 410): Kiln not reaching a server is not the same as the maker
+    having removed the picture.  Set ``KILN_REPAIR_GUIDE_PROBE=0``
     to skip the request (air-gapped installs; the answer then says
     unverified).
     """
     if os.environ.get("KILN_REPAIR_GUIDE_PROBE", "1") == "0":
         return "unverified"
-    try:
-        # A maker may name a picture in its own language; the wire wants it percent-encoded.
-        parts = urllib.parse.urlsplit(url)
-        ascii_url = urllib.parse.urlunsplit((
-            parts.scheme, parts.netloc.encode("idna").decode("ascii"),
-            urllib.parse.quote(parts.path, safe="/%:@+,;=~"),
-            urllib.parse.quote(parts.query, safe="=&%+/:@?,;~"), "",
-        ))
-        request = urllib.request.Request(ascii_url, method="HEAD", headers={"User-Agent": _PICTURE_UA})
-        with urllib.request.urlopen(request, timeout=_PICTURE_TIMEOUT_S) as response:  # noqa: S310 -- maker host from the curated table
-            return "live" if 200 <= int(response.status) < 300 else "unverified"
-    except urllib.error.HTTPError as exc:
-        return "gone" if exc.code in (404, 410) else "unverified"
-    except Exception:  # noqa: BLE001 -- any transport failure is "could not check"
-        return "unverified"
+    return _pictures.still_there(url, timeout_s=_PICTURE_TIMEOUT_S)
 
 
 def picture_status(url: str) -> str:
-    """:func:`_probe_picture`, remembered for the life of the process."""
-    status = _picture_status_cache.get(url)
-    if status is None:
-        status = _probe_picture(url)
-        _picture_status_cache[url] = status
+    """:func:`_probe_picture`, remembered for the life of the process; a
+    picture that could not be checked is asked about again after
+    :data:`_UNVERIFIED_RETRY_S`.  An address that is not a public web one is
+    never asked about."""
+    if _pictures.public_link(url) is None:
+        return "not_showable"
+    held = _picture_status_cache.get(url)
+    if held and (held[0] in ("live", "gone") or time.monotonic() - held[1] < _UNVERIFIED_RETRY_S):
+        return held[0]
+    status = _probe_picture(url)
+    _picture_status_cache[url] = (status, time.monotonic())
     return status
 
 
-def _step_block(guide: dict[str, Any], n: int, *, maker: str, source_url: str | None) -> dict[str, Any] | None:
+def _picture_statuses(urls: list[str]) -> list[str]:
+    """:func:`picture_status` for each of *urls*, asked side by side."""
+    if len(urls) < 2:
+        return [picture_status(url) for url in urls]
+    with ThreadPoolExecutor(max_workers=min(_PROBES_AT_ONCE, len(urls))) as pool:
+        return list(pool.map(picture_status, urls))
+
+
+def _step_pictures(step: dict[str, Any]) -> list[dict[str, Any]]:
+    """A step's pictures in the maker's order: ``images`` where the guide
+    records them, else its one ``image_url``."""
+    images = step.get("images")
+    if isinstance(images, list) and images:
+        return [i for i in images if isinstance(i, dict) and str(i.get("url") or "").strip()]
+    url = step.get("image_url")
+    if isinstance(url, str) and url.strip():
+        return [{"url": url, "alt": step.get("image_alt")}]
+    return []
+
+
+def _sibling_note(shows: Any, printer_id: str, maker: str) -> str | None:
+    """A line for a picture the maker took of a sibling model, else ``None``."""
+    ids = [str(i) for i in shows or [] if str(i).strip()]
+    if not ids or not printer_id or printer_id in ids:
+        return None
+    pictured = " / ".join(_display_name(i) for i in ids)
+    return (
+        f"This picture shows the {pictured}, not your {_display_name(printer_id)}; {maker} uses it for both, "
+        "so parts may sit a little differently on yours."
+    )
+
+
+def _step_block(
+    guide: dict[str, Any], n: int, *, maker: str, source_url: str | None, printer_id: str = "",
+) -> dict[str, Any] | None:
     steps = [s for s in guide.get("steps") or [] if isinstance(s, dict)]
     by_n = {int(s.get("n", 0)): s for s in steps}
     step = by_n.get(n)
@@ -257,40 +306,94 @@ def _step_block(guide: dict[str, Any], n: int, *, maker: str, source_url: str | 
         "title": step.get("title"),
         "do": step.get("do"),
     }
+    # Where a person finds the maker's page, as the end of a sentence.
+    page = f"{maker}'s page for this guide: {source_url}" if source_url else f"{maker}'s own site."
+    notes: list[str] = []
+    agent_notes: list[str] = []
+    worded = isinstance(step.get("do"), str) and bool(step["do"].strip())
+    if not worded:
+        block["do"] = None
+        block["no_words"] = True
+        notes.append(f"Kiln has no written words for this step. Before you do it, read it on {page}")
+        agent_notes.append(
+            "Tell the person this step has no words here and send them to the maker's page; never fill the step in yourself."
+        )
     warning = step.get("warning")
     if isinstance(warning, str) and warning.strip():
         block["warning"] = warning
-    image_url = step.get("image_url")
-    if isinstance(image_url, str) and image_url.strip():
-        status = picture_status(image_url)
-        if status == "gone":
-            # Never offered with confidence: the maker's server says the
-            # picture is no longer at the address Kiln has.  No prose in
-            # place of the photo; the maker's page (in the header) has it.
-            block["no_image"] = True
-            block["picture_gone"] = True
-            block["kiln_note"] = (
-                f"{maker}'s picture for this step is no longer at the address Kiln has; "
-                f"open {maker}'s page for this guide (maker_page_url in the header) to see it."
+    pictures = _step_pictures(step)
+    if pictures:
+        credit = f"Image: {maker}, {source_url}" if source_url else f"Image: {maker}"
+        statuses = _picture_statuses([p["url"] for p in pictures])
+        kept = [(p, st) for p, st in zip(pictures, statuses, strict=True) if st not in ("gone", "not_showable", "refused")]
+        gone, unshowable = statuses.count("gone"), statuses.count("not_showable")
+        refused = statuses.count("refused")
+        if unshowable:
+            notes.append(
+                f"Kiln left out {unshowable} of this step's pictures, because the address it has for them is not on "
+                f"the public web. Look for them on {page}"
             )
+        if refused:
+            notes.append(_pictures.refused_line(f"{maker}'s", source_url, count=refused))
+        if not kept:
+            # Never offered with confidence.  No prose in place of the
+            # photo; the maker's page (in the header) has it.
+            block["no_image"] = True
+            if gone:
+                block["picture_gone"] = True
+                notes.append(
+                    f"{maker}'s picture for this step is no longer at the address Kiln has; "
+                    f"look for it on {page}"
+                )
         else:
-            block["image_url"] = image_url
-            block["image_alt"] = step.get("image_alt")
-            block["image_attribution"] = f"Image: {maker}, {source_url}" if source_url else f"Image: {maker}"
+            first, status = kept[0]
+            block["image_url"] = first["url"]
+            block["image_alt"] = first.get("alt")
+            block["image_attribution"] = credit
             block["image_status"] = status
-            if status == "unverified":
-                block["kiln_note"] = (
-                    f"Kiln could not reach {maker}'s server to confirm this picture just now; "
-                    f"if it does not load, open {maker}'s page for this guide (maker_page_url in the header)."
+            block[_pictures.PICTURES_KEY] = [
+                _pictures.picture(
+                    p["url"], alt=str(p.get("alt") or ""), credit=credit, page_url=source_url,
+                    note=_sibling_note(p.get("shows_model_ids"), printer_id, maker),
+                    marks=p.get("marks"), marks_fingerprint=p.get("sha256"),
+                )
+                for p, _st in kept
+            ]
+            if gone:
+                notes.append(
+                    f"{gone} of {maker}'s pictures for this step are no longer at the "
+                    f"address Kiln has. Look for them on {page}"
+                )
+            if any(st == "unverified" for _p, st in kept):
+                notes.append(
+                    f"Kiln could not reach {maker}'s server to confirm this step's pictures just now; "
+                    f"if one does not load, look for it on {page}"
+                )
+            if len(kept) > 1:
+                agent_notes.append(
+                    f"This step has {len(kept)} of {maker}'s pictures; show the person every one, in order."
                 )
     else:
         block["no_image"] = True
         # Kiln's own words, only where the picture cannot say it.
-        block["kiln_note"] = f"{maker}'s page has no picture for this step; follow the words."
+        if worded:
+            notes.append(f"{maker}'s page has no picture for this step; follow the words.")
+    if notes:
+        block["kiln_note"] = " ".join(notes)
+    if agent_notes:
+        block["agent_note"] = " ".join(agent_notes)
     verify = step.get("verify")
     if isinstance(verify, str) and verify.strip():
         block["verify"] = verify
+    # Kiln's count of the screws this step handles, and on the last step the
+    # check before the printer goes back on: served words, carried as given.
+    screws = step.get("screws")
+    if isinstance(screws, dict) and screws:
+        block["screws"] = screws
     following = by_n.get(n + 1)
+    before = step.get("before_power_on")
+    if following is None and isinstance(before, dict) and before:
+        block["before_power_on"] = before
     block["next_step"] = {"step": n + 1, "title": following.get("title")} if following else None
     block["done"] = following is None
     return block
@@ -364,7 +467,8 @@ def run_repair_guide(
     if not topic.strip() and not code and not guide.strip():
         return _srv._error_dict(
             "Say what to repair: a topic (cutter, nozzle, hotend, `ptfe_tube`, `extruder_gears`, belts, "
-            "`bed_level`, lubrication, `firmware_recovery`, `filament_sensor`) or the fault code on the screen.",
+            "`bed_level`, lubrication, `firmware_recovery`, `filament_sensor`, assembly, disassembly) or the fault "
+            "code on the screen.",
             code="INVALID_INPUT",
         )
     maker_name, index_url = maker_index(model)
@@ -390,7 +494,12 @@ def run_repair_guide(
             ),
         }
     if found is None:
-        cover = bridge.coverage(model)
+        # The reason this ask got no answer is read before anything else is
+        # asked: a later answer about the model is no answer about this guide.
+        unread = bridge.unavailable_line(model, maker=maker_name)
+        cover = bridge.coverage(model) if unread is None else None
+        if unread is None and cover is None:
+            unread = bridge.unavailable_line(model, maker=maker_name)
         payload: dict[str, Any] = {
             "success": True,
             "printer_id": model,
@@ -401,7 +510,6 @@ def run_repair_guide(
         }
         if code:
             payload["hms_code"] = code
-        unread = bridge.unavailable_line(model, maker=maker_name)
         if unread is not None:
             # Kiln could not ask, so it does not know whether the maker has
             # a guide for this: the maker's own pages stand in, and the
@@ -411,8 +519,8 @@ def run_repair_guide(
             if maker_name and index_url:
                 payload["maker"] = maker_name
                 payload["maker_index_url"] = index_url
-                line += f" {maker_name}'s own pages are at maker_index_url."
-            payload["kiln_note"] = line
+                line += f" {maker_name}'s own pages are here: {index_url}"
+            payload["kiln_note"] = f"{line} {_BEFORE_ANY_REPAIR}"
             return payload
         if cover and cover.get("count"):
             payload["maker"] = cover.get("maker")
@@ -426,10 +534,11 @@ def run_repair_guide(
             payload["maker"] = (cover or {}).get("maker") or maker_name
             payload["maker_index_url"] = (cover or {}).get("maker_index_url") or index_url
             payload["kiln_note"] = (
-                f"{NO_GUIDE_SENTENCE}. {payload['maker']}'s own maintenance pages are at maker_index_url."
+                f"{NO_GUIDE_SENTENCE}. {payload['maker']}'s own maintenance pages are here: {payload['maker_index_url']}"
             )
         else:
             payload["kiln_note"] = f"{NO_GUIDE_SENTENCE}."
+        payload["kiln_note"] += f" {_BEFORE_ANY_REPAIR}"
         return payload
 
     slug, guide, start = found["slug"], found["guide"], found["start_at_step"]
@@ -452,10 +561,14 @@ def run_repair_guide(
             "how_to_step": (
                 "Power off the printer and unplug it, then say so; Kiln then gives one step at a "
                 "time and names the next one after each."
+            ) if zero["printer_must_be_off"] else (
+                "Read Kiln's note first; Kiln then gives one step at a time and names the next one after each."
             ),
             "agent_note": (
                 f"When the person says the printer is off and unplugged, call repair_guide(step={start}, "
-                "power_off_confirmed=True); never set that argument on their behalf."
+                f"power_off_confirmed=True); never set that argument on their behalf. {_ON_FOR_THAT_STEP}"
+            ) if zero["printer_must_be_off"] else (
+                f"Say step 0's note to the person, then call repair_guide(step={start})."
             ),
         }
     n = int(step or 0)
@@ -472,18 +585,22 @@ def run_repair_guide(
             "next_step": {
                 "step": start,
                 "title": next((s.get("title") for s in guide.get("steps") or [] if isinstance(s, dict) and int(s.get("n", 0)) == start), None),
-                "requires": "the person's word that the printer is off and unplugged",
-                "agent_note": "pass power_off_confirmed=True only once the person has said so",
+                **({
+                    "requires": "the person's word that the printer is off and unplugged",
+                    "agent_note": f"pass power_off_confirmed=True only once the person has said so. {_ON_FOR_THAT_STEP}",
+                } if zero["printer_must_be_off"] else {
+                    "agent_note": "say this note to the person first; the job may need the printer on",
+                }),
             },
             "done": False,
         }
     if header["printer_must_be_off"] and not power_off_confirmed:
-        # The maker says power off first; a person confirms it, never Kiln.
+        # Power off first; a person confirms it, never Kiln.
         # The refusal carries step 0 itself, so the warning is served before
         # any step however the door was knocked on.
         return _srv._error_dict(
             f"Before step {n}: power off the printer and unplug it, then say so. "
-            f"{maker}'s warning, verbatim: {zero['text']}",
+            + (f"{maker}'s warning, verbatim: {zero['text']}" if zero["maker_words"] else zero["text"]),
             code="POWER_OFF_REQUIRED",
             extra={
                 "power_off_required": True, "step_zero": zero, "guide": slug, "printer_id": model,
@@ -493,7 +610,7 @@ def run_repair_guide(
                 ),
             },
         )
-    block = _step_block(guide, n, maker=maker, source_url=header.get("maker_page_url"))
+    block = _step_block(guide, n, maker=maker, source_url=header.get("maker_page_url"), printer_id=model)
     if block is None:
         return _srv._error_dict(f"Step {n} is not in this guide.", code="INVALID_INPUT")
     answer = {"success": True, **header, **block}
@@ -521,24 +638,33 @@ def repair_guide(
     """Walk through the printer maker's own repair guide, one step per call.
 
     The guide is the maker's published page for THIS model, reproduced in the
-    maker's order: their power-off warning first, their numbered steps in
-    their words, their picture for each step (as a URL, served from their
-    site with attribution -- Kiln never copies it), and their own check at
-    the end where the page has one.  Kiln adds words only where the picture
+    maker's order: the word about power first, their numbered steps in
+    their words, their pictures for each step (shown in the chat with their
+    credit where the app shows pictures, fetched from their site as the
+    answer leaves and never kept; their URL always rides along), and their
+    own check at the end where the page has one.  Kiln adds words only where the picture
     cannot say it.  Where the maker states them, the header carries the
     tools, the interval ("every 10-15 spools") and the parts.
 
     **Run it in steps, with the person at the machine.**  ``plan_only=True``
     returns the header (maker, page title and URL, the maker's own "also
     applies to" sentence, tools, interval, parts) plus step 0 and the step
-    titles.  ``step=0`` is ALWAYS the maker's power-off warning, verbatim.
+    titles.  ``step=0`` is ALWAYS the word about power: the maker's power-off
+    warning, verbatim, or Kiln's own note where the page has none
+    (``maker_words`` says which; never call Kiln's note the maker's).
     ``step=N`` returns only step N and names step N+1.  Every step from 1 on
     requires ``power_off_confirmed=True`` -- a PERSON's statement that the
-    printer is off and unplugged; without it the call is refused with
-    ``POWER_OFF_REQUIRED`` and the warning itself.  Never set it on a
+    printer is off and unplugged -- unless ``printer_must_be_off`` is false;
+    without it the call is refused with ``POWER_OFF_REQUIRED`` and the
+    warning itself.  Never set it on a
     person's behalf.  A person who is already partway in (the screw is out)
-    skips ahead with ``step``; Kiln never assumes where they are.  The last
-    step of a guide that fixes or replaces a part carries
+    skips ahead with ``step``; Kiln never assumes where they are.  A step
+    that handles screws carries ``screws``: say its ``say`` with the step,
+    so the person keeps each step's screws apart and knows how many are
+    out.  The last step carries ``before_power_on``: walk through it with
+    the person before the printer goes back on, and name any screw it says
+    no step put back.  The last step of a guide that fixes or replaces a
+    part carries
     ``record_the_repair``: once the person says it is done, ask whether to
     mark the printer repaired (``set_machine_repair``), so Kiln judges it by
     its next prints.
@@ -554,8 +680,10 @@ def repair_guide(
             default printer).
         topic: What to repair -- ``cutter``, ``nozzle``, ``hotend``,
             ``ptfe_tube``, ``extruder_gears``, ``belts``, ``bed_level``,
-            ``lubrication``, ``firmware_recovery``, ``filament_sensor``.  A
-            fault code written here is read as one.
+            ``lubrication``, ``firmware_recovery``, ``filament_sensor`` --
+            or ``assembly`` (building the printer from the box or the kit)
+            and ``disassembly`` (taking it or a module apart, packing it for
+            shipping).  A fault code written here is read as one.
         hms_code: The code on the printer's screen (``"1200-8001"``, any
             separators); where it maps to a guide, that guide is chosen and
             the answer says which step to start at.

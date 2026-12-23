@@ -744,6 +744,22 @@ def _learned_path() -> Path:
     return bench_dir() / "learned.json"
 
 
+#: Held while the news waiting for the next reply is read and written, so a
+#: lesson kept while the news is being taken is neither lost nor said twice.
+_NEWS_LOCK = threading.RLock()
+
+
+def _add_pending(keep: Any, entry: dict[str, Any]) -> None:
+    """Add *entry* to the news waiting for the next reply, after dropping the
+    waiting entries *keep* returns False for."""
+    with _NEWS_LOCK:
+        pending = [p for p in _read_pending() if keep(p)]
+        pending.append(entry)
+        path = _learned_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(pending[-20:], indent=2), encoding="utf-8")
+
+
 def note_learned(adapter: Any, printer_id: str | None, block: str) -> None:
     """A real print taught Kiln *block* on this printer: counted, and kept
     to be said once on the person's next reply (:func:`take_news`).
@@ -754,11 +770,8 @@ def note_learned(adapter: Any, printer_id: str | None, block: str) -> None:
     try:
         unit = unit_of(adapter)
         name = _display_name(printer_id) if printer_id else "printer"
-        pending = [p for p in _read_pending() if (p.get("unit"), p.get("block")) != (unit, block)]
-        pending.append({"unit": unit, "name": name, "block": block, "at": _now()})
-        path = _learned_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(pending[-20:], indent=2), encoding="utf-8")
+        _add_pending(lambda p: (p.get("unit"), p.get("block")) != (unit, block),
+                     {"unit": unit, "name": name, "block": block, "at": _now()})
     except Exception:  # noqa: BLE001
         _logger.debug("bench: what was learned is not kept to be said", exc_info=True)
 
@@ -776,9 +789,10 @@ def take_news() -> dict[str, list[Any]]:
     taken: ``said``, one sentence per thing a real print taught Kiln, and
     ``offers``, the first lesson waiting to be offered after a printer's
     first print (unit, printer and the blocks still missing).  Never raises."""
-    pending = _read_pending()
-    with contextlib.suppress(OSError):
-        _learned_path().unlink()
+    with _NEWS_LOCK:
+        pending = _read_pending()
+        with contextlib.suppress(OSError):
+            _learned_path().unlink()
     said = [f"Kiln learned how your {p.get('name') or 'printer'} {_LEARNED_VERBS[p['block']]}."
             for p in pending if p.get("block") in _LEARNED_VERBS]
     offers = [p for p in pending if (isinstance(p.get("missing"), list) or isinstance(p.get("served"), dict))
@@ -808,12 +822,9 @@ def offer_after_first_print(adapter: Any, printer_name: str) -> None:
             if not may_offer(_offer_key(unit, LIMITS), "first_print"):
                 return
             missing = [LIMITS]
-        pending = [p for p in _read_pending() if not (p.get("unit") == unit and "missing" in p)]
-        pending.append({"unit": unit, "printer_id": printer_id, "printer_name": printer_name,
-                        "missing": missing, "at": _now()})
-        path = _learned_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(pending[-20:], indent=2), encoding="utf-8")
+        _add_pending(lambda p: not (p.get("unit") == unit and "missing" in p),
+                     {"unit": unit, "printer_id": printer_id, "printer_name": printer_name,
+                      "missing": missing, "at": _now()})
     except Exception:  # noqa: BLE001
         _logger.debug("bench: the offer after a first print was not kept", exc_info=True)
 
@@ -923,11 +934,8 @@ def keep_for_next_reply(unit: str | None, served: dict[str, Any]) -> None:
     if not unit:
         return
     try:
-        pending = [p for p in _read_pending() if not (p.get("unit") == unit and "served" in p)]
-        pending.append({"unit": unit, "served": served, "at": _now()})
-        path = _learned_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(pending[-20:], indent=2), encoding="utf-8")
+        _add_pending(lambda p: not (p.get("unit") == unit and "served" in p),
+                     {"unit": unit, "served": served, "at": _now()})
     except Exception:  # noqa: BLE001
         _logger.debug("bench: the served offer was not kept for the next reply", exc_info=True)
 

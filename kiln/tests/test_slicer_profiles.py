@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from kiln.data_manifest import SLICER_OPTIONAL_ROSTER_FIELDS
 from kiln.slicer_profiles import (
     _DATA_FILE,
     get_slicer_profile,
@@ -272,7 +273,9 @@ class TestSlicerProfilesJSON:
                 continue
             assert "display_name" in data, f"Profile '{key}' missing 'display_name'"
             if "settings" not in data:
-                assert set(data) == {"display_name"}, f"roster row '{key}' carries {sorted(data)}"
+                assert set(data) - SLICER_OPTIONAL_ROSTER_FIELDS == {"display_name"}, (
+                    f"roster row '{key}' carries {sorted(data)}"
+                )
 
     def test_the_addon_table_stays_bundled(self) -> None:
         raw = json.loads(_DATA_FILE.read_text(encoding="utf-8"))

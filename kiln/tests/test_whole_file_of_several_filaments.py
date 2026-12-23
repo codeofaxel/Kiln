@@ -1,0 +1,398 @@
+"""A print of more than one filament, for a printer Kiln supports this way, is
+made whole by its maker's slicer and sent as that slicer's print package.
+
+When that slicer cannot make it on this computer the print is refused before
+anything is sliced, in one answer that says what to do.  A print of one
+filament is unchanged.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from kiln import maker_slicer, slicer_profiles
+from kiln.maker_slicer import (
+    FILAMENT_KEYS,
+    FILE_KEYS,
+    MACHINE_KEYS,
+    NEEDS_MAKER_SLICER,
+    PROCESS_KEYS,
+    PROCESS_PRESET,
+    SEVERAL_FILAMENTS,
+    MakerFilament,
+    maker_writes_whole_file,
+    whole_file_filament_keys,
+    whole_file_process_facts,
+)
+from kiln.maker_slicer_notes import TOOL_CHANGES_UNPROVEN
+from kiln.printers.bambu_3mf import _package_plate, multi_nozzle_print_package, print_package_path_for
+from kiln.slicer import NozzleMapError, SlicerInfo, slice_file
+from kiln.slicer_orca import settings_to_orca_presets
+
+from .test_maker_slicer import _SETTINGS, _plate, _preset_bundle, _prusa, _studio
+from .test_maker_slicer import _slicer_that_writes as _prusa_that_writes
+from .test_slicer_multi_nozzle import _slicer_that_writes as _studio_that_writes
+
+#: What the record names for a file of more than one filament.
+_SEVERAL = {
+    FILE_KEYS: ["change_filament_gcode"],
+    MACHINE_KEYS: ["invented_rack"],
+    FILAMENT_KEYS: ["invented_change_length"],
+    PROCESS_PRESET: "Invented Print",
+    PROCESS_KEYS: ["invented_tower"],
+}
+
+#: A one-nozzle machine whose record names the routines its maker's slicer
+#: writes a whole file with, for one filament and for more than one.
+_RECORD = {
+    "kind": "rack",
+    "stock": 1,
+    "max": 1,
+    "sliced_as": 1,
+    "hardware_unverified": True,
+    "maker_slicer": {
+        "name": "bambu_studio",
+        "min_version": "2.0.0",
+        "routines": {
+            "vendor": "Invented",
+            "min_profile_version": "01.02.00.00",
+            "preset": "Invented Two {nozzle} nozzle",
+            FILE_KEYS: ["machine_start_gcode", "machine_end_gcode"],
+            FILAMENT_KEYS: ["filament_id"],
+            MACHINE_KEYS: ["invented_flag"],
+            SEVERAL_FILAMENTS: _SEVERAL,
+        },
+    },
+}
+
+#: The same record naming nothing for a file of more than one filament.
+_ONE_FILAMENT_ONLY = {
+    **_RECORD,
+    "maker_slicer": {
+        **_RECORD["maker_slicer"],
+        "routines": {k: v for k, v in _RECORD["maker_slicer"]["routines"].items() if k != SEVERAL_FILAMENTS},
+    },
+}
+
+#: A Bambu printer Kiln holds no start for, and one it holds a start for.
+_NO_START = "bambu_p3c"
+_HELD_START = "bambu_a1"
+
+_CHANGE = "M620 S[next_filament_id]A\nT[next_filament_id]\nM621 S[next_filament_id]A"
+_BODY = (
+    "G28\nM620 S0A\nT0\nM621 S0A\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\nG1 X1 Y1 E1\n"
+    "M620 S1A\nT1\nM621 S1A\nG1 X2 Y2 E1\n"
+)
+
+_READ_PRESET = maker_slicer._maker_printer_preset
+
+#: What the maker's filament preset states.
+_STATED = {"filament_id": "INV01", "invented_change_length": ["0"]}
+
+
+def _makers_filament(_kind, _printer, *, keys=(), **_more) -> MakerFilament:
+    """The maker's facts for a filament: the settings asked for by name."""
+    return MakerFilament(
+        slicer="bambu_studio", vendor="Invented", preset="Generic PLA", version="1.2", filament_type="PLA",
+        plates={}, facts={key: _STATED[key] for key in keys if key in _STATED},
+    )
+
+
+#: What the maker's print preset states.
+_PRINT_STATED = {"invented_tower": "1", "invented_width": "60"}
+
+
+def _makers_print_preset(_bundles, kind, name):
+    """The maker's print preset, by name; any other preset is not held."""
+    if (kind, name) != ("processes", "Invented Print"):
+        raise KeyError(name)
+    return dict(_PRINT_STATED)
+
+
+def _preset_with_a_rack(*args, **kwargs):
+    """The maker's printer preset, stating two settings more."""
+    resolved, vendor, shown = _READ_PRESET(*args, **kwargs)
+    return {**resolved, "invented_flag": "1", "invented_rack": ["7"]}, vendor, shown
+
+
+def _profile(tmp_path: Path, record: dict, printer_id: str) -> str:
+    merged = dict(_SETTINGS)
+    slicer_profiles._apply_profile_invariants(merged)
+    body = slicer_profiles._settings_to_ini(merged, "Invented", printer_id=printer_id, stated=[])
+    ini = tmp_path / f"{printer_id}.ini"
+    ini.write_text(slicer_profiles._with_nozzles(body, slicer_profiles.fitted_record(record, None)))
+    return str(ini)
+
+
+def _slice(
+    tmp_path, *, found_first, installed, seen, filaments=2, record=_RECORD, printer_id=_NO_START,
+    other_dialect=None, noted=None, **kwargs,
+):
+    plate = _plate(tmp_path, filaments)
+    if noted is not None:
+        noted(str(plate))
+
+    def run(cmd, **more):
+        seen["ran"] = cmd[0]
+        fake = _studio_that_writes("", seen, body=_BODY) if "--load-settings" in cmd else _prusa_that_writes(seen)
+        return fake(cmd, **more)
+
+    with (
+        patch("kiln.slicer.find_slicer", return_value=found_first),
+        patch("kiln.maker_slicer._find", return_value=installed),
+        patch("kiln.maker_slicer._vendor_files", return_value=[_preset_bundle(tmp_path / "app")]),
+        patch("kiln.maker_slicer._maker_printer_preset", _preset_with_a_rack),
+        patch("kiln.maker_slicer.maker_filament", _makers_filament),
+        patch("kiln.maker_slicer._maker_bundles", return_value={"Invented": object()}),
+        patch("kiln.maker_slicer._resolve_in", _makers_print_preset),
+        patch("kiln.slicer._find_bambu_dialect_slicer", return_value=other_dialect),
+        patch("kiln.slicer._gcode_output_is_complete", return_value=True),
+        patch("kiln.slicer._run_slicer_with_startup_retry", run),
+    ):
+        return slice_file(
+            plate, output_dir=str(tmp_path / "out"),
+            profile=_profile(tmp_path, record, printer_id), **kwargs,
+        )
+
+
+def _studio_at(version: str) -> SlicerInfo:
+    return SlicerInfo(path="/fake/BambuStudio", name="bambustudio", version=f"BambuStudio-{version}")
+
+
+class TestTheMakersSlicerWritesItWhole:
+    def test_an_unnamed_slicer_gives_way_to_the_makers(self, tmp_path):
+        seen: dict = {}
+        result = _slice(tmp_path, found_first=_prusa(), installed=_studio(), seen=seen)
+        assert seen["ran"] == "/fake/BambuStudio"
+        assert result.start_routine["in_file"] is True and result.start_routine["slicer"] == "bambu_studio"
+
+    def test_another_slicer_of_its_kind_found_first_gives_way_too(self, tmp_path):
+        seen: dict = {}
+        other = SlicerInfo(path="/fake/OrcaSlicer", name="orcaslicer")
+        _slice(tmp_path, found_first=other, installed=_studio(), seen=seen, other_dialect=other)
+        assert seen["ran"] == "/fake/BambuStudio"
+
+    def test_the_file_opens_ends_and_changes_filament_with_the_printers_own(self, tmp_path):
+        seen: dict = {}
+        _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen)
+        assert seen["machine"]["machine_start_gcode"] == "TWO START\nLINE TWO"
+        assert seen["machine"]["machine_end_gcode"] == "COMMON END"
+        assert seen["machine"]["change_filament_gcode"] == _CHANGE
+
+    def test_there_is_one_filament_preset_for_each_filament(self, tmp_path):
+        seen: dict = {}
+        _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen, filaments=3)
+        assert len(seen["filaments"]) == 3
+
+    def test_the_printer_and_each_filament_carry_what_the_record_names_for_it(self, tmp_path):
+        seen: dict = {}
+        _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen)
+        assert seen["machine"]["invented_flag"] == "1"
+        assert seen["machine"]["invented_rack"] == ["7"]
+        assert seen["process"]["invented_tower"] == "1"
+        for filament in seen["filaments"]:
+            assert filament["filament_id"] == "INV01"
+            assert filament["invented_change_length"] == ["0"]
+
+    def test_the_slicers_own_package_is_the_file_that_is_sent(self, tmp_path):
+        seen: dict = {}
+        result = _slice(tmp_path, found_first=_prusa(), installed=_studio(), seen=seen)
+        assert "--export-3mf" in seen["cmd"]
+        package = print_package_path_for(result.output_path)
+        assert os.path.isfile(package)
+        assert multi_nozzle_print_package(result.output_path) == package
+
+
+class TestAPrintOfOneFilamentIsMadeAsItIs:
+    def test_it_carries_nothing_the_record_names_for_several(self, tmp_path):
+        seen: dict = {}
+        _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen, filaments=1)
+        assert seen["machine"]["machine_start_gcode"] == "TWO START\nLINE TWO"
+        assert seen["machine"].get("change_filament_gcode") != _CHANGE
+        assert "invented_rack" not in seen["machine"]
+        assert "invented_tower" not in seen["process"]
+        assert "invented_change_length" not in seen["filaments"][0]
+        assert seen["filaments"][0]["filament_id"] == "INV01"
+
+    def test_its_reply_says_nothing_of_tool_changes(self, tmp_path):
+        result = _slice(tmp_path, found_first=_studio(), installed=_studio(), seen={}, filaments=1)
+        assert result.tool_changes is None and TOOL_CHANGES_UNPROVEN not in result.message
+
+    def test_what_the_record_names_for_each(self):
+        assert whole_file_filament_keys(_RECORD, "bambu_studio") == ("filament_id",)
+        assert whole_file_filament_keys(_RECORD, "bambu_studio", filaments=2) == (
+            "filament_id", "invented_change_length",
+        )
+        with (
+            patch("kiln.maker_slicer._maker_bundles", return_value={"Invented": object()}),
+            patch("kiln.maker_slicer._resolve_in", _makers_print_preset),
+        ):
+            assert whole_file_process_facts(_RECORD, _studio(), filaments=1) == {}
+            assert whole_file_process_facts(_RECORD, _studio(), filaments=2) == {"invented_tower": "1"}
+            assert whole_file_process_facts(_RECORD, _prusa(), filaments=2) == {}
+        assert maker_writes_whole_file(_ONE_FILAMENT_ONLY, "bambu_studio") is True
+        assert maker_writes_whole_file(_ONE_FILAMENT_ONLY, "bambu_studio", filaments=2) is False
+
+    def test_a_print_setting_the_caller_states_is_the_callers(self):
+        settings = {**_SETTINGS, "invented_tower": "0"}
+        process = settings_to_orca_presets(settings, process_facts={"invented_tower": "1", "invented_width": "60"}).process
+        assert process.get("invented_tower") != "1"
+        assert process["invented_width"] == "60"
+
+
+class TestRefusedBeforeAnythingIsSliced:
+    def _refused(self, tmp_path, **kwargs) -> tuple[str, dict]:
+        seen: dict = {}
+        with pytest.raises(NozzleMapError) as refused:
+            _slice(tmp_path, seen=seen, **kwargs)
+        assert refused.value.code == NEEDS_MAKER_SLICER
+        assert "ran" not in seen
+        assert not list((tmp_path / "out").glob("*")) if (tmp_path / "out").exists() else True
+        return str(refused.value), seen
+
+    def test_the_makers_slicer_is_not_installed(self, tmp_path):
+        said, _ = self._refused(tmp_path, found_first=_prusa(), installed=None)
+        assert "Bambu Studio" in said and "isn't installed" in said
+        assert "Install Bambu Studio (free) from bambulab.com/download/studio" in said
+        assert "so nothing was sliced" in said
+
+    def test_the_makers_slicer_is_too_old(self, tmp_path):
+        old = _studio_at("01.09.00.00")
+        said, _ = self._refused(tmp_path, found_first=old, installed=old)
+        assert "1.9.0.0" in said and "Update Bambu Studio to 2.0.0 or newer" in said
+
+    def test_another_slicer_was_named(self, tmp_path):
+        said, _ = self._refused(tmp_path, found_first=_prusa(), installed=_studio(), slicer_path="/fake/PrusaSlicer")
+        assert "PrusaSlicer was named" in said and "leave the slicer unnamed, or name Bambu Studio" in said
+
+    def test_the_makers_slicer_does_not_state_the_printers_routines(self, tmp_path):
+        seen: dict = {}
+        asks = {**_SEVERAL, FILE_KEYS: ["absent_change_gcode"]}
+        record = {
+            **_RECORD,
+            "maker_slicer": {
+                **_RECORD["maker_slicer"],
+                "routines": {**_RECORD["maker_slicer"]["routines"], SEVERAL_FILAMENTS: asks},
+            },
+        }
+        with pytest.raises(NozzleMapError) as refused:
+            _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen, record=record)
+        assert "ran" not in seen and "does not state every routine" in str(refused.value)
+
+    @pytest.mark.parametrize("which", [MACHINE_KEYS, PROCESS_KEYS])
+    def test_the_makers_slicer_does_not_state_a_setting_the_record_names(self, tmp_path, which):
+        seen: dict = {}
+        asks = {**_SEVERAL, which: [*_SEVERAL[which], "invented_absent"]}
+        record = {
+            **_RECORD,
+            "maker_slicer": {
+                **_RECORD["maker_slicer"],
+                "routines": {**_RECORD["maker_slicer"]["routines"], SEVERAL_FILAMENTS: asks},
+            },
+        }
+        with pytest.raises(NozzleMapError) as refused:
+            _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen, record=record)
+        assert "ran" not in seen and "does not state every setting" in str(refused.value)
+
+    def test_on_the_shared_server_no_slicer_is_named_to_install(self, tmp_path):
+        with patch("kiln.maker_slicer._on_shared_server", return_value=True):
+            said, _ = self._refused(tmp_path, found_first=_prusa(), installed=None)
+        assert "Install" not in said and "on your own computer" in said
+
+    def test_a_printer_kiln_holds_a_start_for_is_told_what_still_slices(self, tmp_path):
+        said, _ = self._refused(tmp_path, found_first=_prusa(), installed=None, printer_id=_HELD_START)
+        assert "so nothing was sliced; a print in one color still slices without Bambu Studio. Install" in said
+
+    def test_each_refusal_ends_with_what_to_do(self, tmp_path):
+        said, _ = self._refused(tmp_path, found_first=_prusa(), installed=None)
+        assert said.startswith("Bambu Studio writes this printer's print file in more than one color")
+        assert said.endswith("and slice again.") and said.count(". ") == 1
+
+
+#: The same record with a rack of two tools on its one nozzle position.
+_TWO_TOOLS = {**_RECORD, "positions": [{"id": 1, "hotends": 2}]}
+
+
+class TestNoMoreColorsThanTheRackHolds:
+    def test_a_print_of_more_colors_than_tools_is_refused_before_anything_is_sliced(self, tmp_path):
+        seen: dict = {}
+        with pytest.raises(NozzleMapError) as refused:
+            _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen, filaments=3, record=_TWO_TOOLS)
+        assert refused.value.code == "MORE_FILAMENTS_THAN_NOZZLES"
+        assert "ran" not in seen
+        assert str(refused.value) == (
+            "This printer's rack holds 2 tools and this print uses 3 colors, so nothing was sliced; "
+            "a print of 2 colors or fewer still slices. Use 2 colors or fewer and slice again."
+        )
+
+    def test_a_print_of_as_many_colors_as_tools_slices(self, tmp_path):
+        seen: dict = {}
+        _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen, filaments=2, record=_TWO_TOOLS)
+        assert seen["ran"] == "/fake/BambuStudio"
+
+    def test_a_record_that_states_no_rack_size_sets_no_limit(self, tmp_path):
+        seen: dict = {}
+        _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen, filaments=3)
+        assert seen["ran"] == "/fake/BambuStudio"
+
+    def test_the_tools_of_every_position_count(self):
+        both = {"positions": [{"id": 1, "hotends": 1}, {"id": 2, "hotends": 6}]}
+        assert maker_slicer.tools_held(both) == 7
+        assert maker_slicer.tools_held({"positions": [{"id": 1}, {"id": 2}]}) is None
+        assert maker_slicer.tools_held(None) is None
+
+
+class TestARecordThatNamesNothingForSeveral:
+    def test_a_printer_only_its_makers_slicer_writes_for_is_refused(self, tmp_path):
+        seen: dict = {}
+        with pytest.raises(NozzleMapError) as refused:
+            _slice(tmp_path, found_first=_studio(), installed=_studio(), seen=seen, record=_ONE_FILAMENT_ONLY)
+        assert refused.value.code == NEEDS_MAKER_SLICER and "ran" not in seen
+        assert "more than one color" in str(refused.value)
+
+    def test_a_printer_kiln_holds_a_start_for_is_sliced_as_any_other(self, tmp_path):
+        seen: dict = {}
+        result = _slice(
+            tmp_path, found_first=_studio(), installed=_studio(), seen=seen, record=_ONE_FILAMENT_ONLY,
+            printer_id=_HELD_START,
+        )
+        assert seen["ran"] == "/fake/BambuStudio"
+        assert seen["machine"].get("change_filament_gcode") != _CHANGE
+        assert result.tool_changes is None
+
+
+class TestTheReplySaysWhatIsNotProven:
+    def test_once_when_the_record_says_so(self, tmp_path):
+        result = _slice(tmp_path, found_first=_studio(), installed=_studio(), seen={})
+        assert result.message.count(TOOL_CHANGES_UNPROVEN) == 1
+        assert result.tool_changes == {"hardware_unverified": True, "said": TOOL_CHANGES_UNPROVEN}
+        assert result.to_dict()["tool_changes"]["hardware_unverified"] is True
+
+    def test_not_when_the_record_does_not(self, tmp_path):
+        proven = {k: v for k, v in _RECORD.items() if k != "hardware_unverified"}
+        result = _slice(tmp_path, found_first=_studio(), installed=_studio(), seen={}, record=proven)
+        assert result.tool_changes is None and TOOL_CHANGES_UNPROVEN not in result.message
+
+
+def _color_only(path: str) -> None:
+    from kiln.color_only import read_note, write_into_3mf
+
+    assert write_into_3mf(path, {"v": 1, "base": 1, "look": [{"filament": 2, "name": "black"}], "what": "colors"})
+    assert read_note(path)
+
+
+class TestANoteWrittenIntoTheFile:
+    """Kiln writes notes of its own into the sliced file; the package that
+    prints holds the file as it ends up."""
+
+    def test_the_package_still_holds_it_and_is_the_one_sent(self, tmp_path):
+        result = _slice(tmp_path, found_first=_studio(), installed=_studio(), seen={}, noted=_color_only)
+        text = Path(result.output_path).read_text()
+        assert text.count("; kiln_color_only = ") == 1
+        package = print_package_path_for(result.output_path)
+        assert multi_nozzle_print_package(result.output_path) == package
+        assert _package_plate(package)[0] == text.encode()

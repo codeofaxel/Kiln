@@ -218,7 +218,7 @@ def _near_the_edge(tmp_path: Path) -> str:
     stl = tmp_path / "cube.stl"
     cube.export(str(stl))
     composed = compose_multicolor_3mf(
-        [ColorPart(str(stl), extruder=1, name="cube")], output_path=str(tmp_path / "near.3mf"),
+        [ColorPart(str(stl), extruder=1, name="cube", placed=True)], output_path=str(tmp_path / "near.3mf"),
     )
     assert composed["success"], composed
     return composed["output_path"]

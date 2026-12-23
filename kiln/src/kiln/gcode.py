@@ -37,6 +37,7 @@ import itertools
 import json
 import os
 import re
+import weakref
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from enum import Enum
@@ -65,6 +66,7 @@ class GCodeValidationResult:
         generic_limits: ``True`` when a file scan judged temperatures
             against the generic limits because Kiln does not hold this
             printer's own (:func:`scan_gcode_file`, ``generic_when_unread``).
+        code: The refusal code a door answers with when ``valid`` is ``False``.
     """
 
     valid: bool = True
@@ -73,6 +75,7 @@ class GCodeValidationResult:
     errors: list[str] = field(default_factory=list)
     blocked_commands: list[str] = field(default_factory=list)
     generic_limits: bool = False
+    code: str = "GCODE_BLOCKED"
 
 
 # ---------------------------------------------------------------------------
@@ -304,16 +307,11 @@ _MOVE_COMMANDS: set[str] = {"G0", "G1", "G2", "G3"}
 # Arc commands that require I/J or R parameters.
 _ARC_COMMANDS: set[str] = {"G2", "G3"}
 
-# Material temperature ranges: (hotend_min, hotend_max, bed_min, bed_max)
-_MATERIAL_TEMPS: dict[str, tuple[float, float, float, float]] = {
-    "PLA": (180.0, 220.0, 40.0, 70.0),
-    "PETG": (220.0, 260.0, 60.0, 90.0),
-    "ABS": (230.0, 270.0, 90.0, 115.0),
-    "TPU": (210.0, 240.0, 30.0, 60.0),
-    "ASA": (230.0, 270.0, 90.0, 115.0),
-    "Nylon": (240.0, 280.0, 60.0, 80.0),
-    "PC": (260.0, 310.0, 90.0, 120.0),
-}
+#: The materials Kiln states filament-change temperatures for, by the names
+#: the filament doors, the CLI pre-flight check and the basic material
+#: answers use.  Names only: each material's temperatures are its record's
+#: (:func:`kiln._pro_material_properties_bridge.listed_temperatures`).
+FILAMENT_CHANGE_MATERIALS: tuple[str, ...] = ("PLA", "PETG", "ABS", "TPU", "ASA", "Nylon", "PC")
 
 
 # ---------------------------------------------------------------------------
@@ -483,14 +481,19 @@ def _later_commands(cmd: str, cleaned: str) -> list[str]:
     run after *cmd*.  None for a line that is text after its command word,
     and nothing inside quotes is a command.  A text command whose text is
     quoted is text only inside the quotes."""
+    starts = _later_starts(cmd, cleaned)
+    return [cleaned[a:b].strip() for a, b in itertools.pairwise([*starts, len(cleaned)])]
+
+
+def _later_starts(cmd: str, cleaned: str) -> list[int]:
+    """Where each command :func:`_later_commands` reads on *cleaned* starts."""
     text = _QUOTED_RE.sub(lambda quoted: " " * len(quoted.group()), cleaned)
     first = _CMD_RE.match(text)
     if first is None:
         return []
     if cmd in _TEXT_COMMANDS and not cleaned[first.end():].lstrip().startswith('"'):
         return []
-    starts = [m.start() for m in _COMMAND_WORD_START_RE.finditer(text, first.end())]
-    return [cleaned[a:b].strip() for a, b in itertools.pairwise([*starts, len(cleaned)])]
+    return [m.start() for m in _COMMAND_WORD_START_RE.finditer(text, first.end())]
 
 
 def _closing_quote(text: str, opening: int) -> int | None:
@@ -1237,6 +1240,7 @@ def validate_commands(
     dialect: GCodeDialect = GCodeDialect.GENERIC,
     *,
     macros: bool = False,
+    printer: Any = None,
 ) -> GCodeValidationResult:
     """Judge G-code a person or an agent asks Kiln to SEND to a printer.
 
@@ -1249,10 +1253,299 @@ def validate_commands(
     here.  A print FILE a slicer made is judged by :func:`scan_gcode_file`
     instead, which keeps the generic limits for a printer whose own are not
     in hand.
+
+    *printer* is the adapter the commands go to: unless it gives a current
+    reading that it is free, they are held to :func:`_hold_motion_mid_print`.
     """
     if printer_id:
-        return validate_gcode_for_printer(commands, printer_id, dialect=dialect, macros=macros)
-    return validate_gcode(commands, dialect=dialect, ceilings=_unidentified_printer_ceilings(), macros=macros)
+        result = validate_gcode_for_printer(commands, printer_id, dialect=dialect, macros=macros)
+    else:
+        result = validate_gcode(commands, dialect=dialect, ceilings=_unidentified_printer_ceilings(), macros=macros)
+    if printer is not None:
+        _hold_motion_mid_print(result, printer, printer_id)
+    return result
+
+
+#: The only words sent to a print running or paused: heat, fans, speed and flow, reports, messages, a pause,
+#: a filament change.
+_ANY_TIME_WORDS: frozenset[str] = frozenset({
+    "M104", "M109", "M140", "M190", "M141", "M191", "M106", "M107", "M220", "M221",
+    "M105", "M114", "M115", "M119", "M27", "M117", "M118", "M400", "M25", "M601", "M600",
+})
+#: Also sent to a paused print, under the Z rules.
+_PAUSED_WORDS: frozenset[str] = frozenset({*_MOVE_COMMANDS, "G28", "G90", "G91"})
+#: The pauses and the filament change, which take a park position and a lift of their own on some firmware.
+_STOP_WORDS: frozenset[str] = frozenset({"M25", "M601", "M600"})
+_AXIS_LETTER_RE = re.compile(r"[XYZxyz]")
+#: A Z letter anywhere on a move, with or without a number.
+_Z_LETTER_RE = re.compile(r"[Zz]")
+#: Everything after the command word of a move sent while a print may be on the plate: each word a letter and
+#: its number with nothing between them, then a space, the end, or the next word.
+_PLAIN_MOVE_RE = re.compile(
+    rf"(?:\s*[XYZEFIJR]{GCODE_NUMBER}(?=\s|$|[YZFIJR][-+.\d]))*\s*", re.IGNORECASE | re.ASCII,
+)
+#: The number written straight after a Z.
+_Z_WORD_RE = re.compile(rf"[Zz]({GCODE_NUMBER})", re.ASCII)
+#: What :func:`print_in_flight` answers that is held to the running rules.
+_STRICT_JOBS: frozenset[str] = frozenset({"running", "busy"})
+#: The most Kiln moves the bed and nozzle apart, in mm, over every batch sent while one pause lasts.
+PAUSE_LIFT_LIMIT_MM = 25.0
+#: Per printer: (what marked the pause, mm moved apart in it).
+_PAUSE_LIFTS: weakref.WeakKeyDictionary[Any, tuple[tuple[Any, ...] | None, float]] = weakref.WeakKeyDictionary()
+_CHECK_BEFORE_RESUME = "Check where the bed and nozzle stand before resuming."
+#: For the Bambu firmware family, by what carries Z: (a refusal's closing clause, the note on a move sent).
+_PUT_BACK_ON_RESUME: dict[str | None, tuple[str, str]] = {
+    "bed": ("When the print resumes, the printer puts the bed back where the print needs it.",
+            "Resume puts the bed back by itself: do not raise it from here."),
+    "head": ("When the print resumes, the printer puts the nozzle back where the print needs it.",
+             "Resume puts the nozzle back by itself: do not lower it from here."),
+}
+#: How a refusal opens, by what the printer reports (:func:`print_in_flight`).
+_NOT_SENT_WHILE = {
+    "running": "the print is running, and",
+    "busy": "the printer reports it is busy, and",
+    "paused": "the print is paused, and",
+    "unread": "Kiln could not read whether a print is on the printer, and",
+    "fault": "the printer reports a fault, so Kiln cannot tell whether a print is still on it, and",
+}
+#: Who a refusal says the short list is for.
+_SENT_ONLY_TO = {
+    "running": "a running print",
+    "busy": "a busy printer",
+    "paused": "a paused print",
+    "unread": "a printer it cannot read",
+    "fault": "a printer that reports a fault",
+}
+_STILL_SENT = {
+    "unread": (
+        "Check that the printer is on and connected, then ask again. If a print is on it, pause, resume and cancel "
+        "work from the printer's own screen."
+    ),
+    "fault": (
+        "Clear the fault on the printer's own screen, then ask again. Temperatures, fans and a move that takes the "
+        "bed and nozzle apart (G91, then G1 Z with a positive number, then G90, sent together) are still sent."
+    ),
+    "paused": (
+        "While the print is paused, Kiln still sends a move that takes the bed and nozzle apart (G91, then G1 Z "
+        "with a positive number, then G90, sent together), and pause, resume, cancel and temperatures work as usual. "
+    ),
+    "running": "Pause the print first to reach the plate; pause, resume, cancel and temperatures work as usual.",
+    "busy": (
+        "Ask again once the printer reports the print paused or the plate free; pause, resume, cancel and "
+        "temperatures work as usual."
+    ),
+}
+
+
+def print_in_flight(printer: Any) -> str | None:
+    """``None`` only when *printer* gives a current reading that it is free.  Else ``"running"``,
+    ``"paused"``, ``"busy"`` (starting, pausing, resuming, canceling), ``"fault"`` (a fault with no print
+    reported under it) or ``"unread"`` (no current reading, or a state Kiln does not know).  A read the
+    one-printer rule refuses is raised, for the door to answer."""
+    from kiln.printers.base import (
+        BUSY_STATES,
+        READY_STATES,
+        PrinterEngagementError,
+        PrinterStatus,
+        as_status,
+        effective_state_of,
+    )
+
+    try:
+        reading = printer.get_state()
+    except PrinterEngagementError:
+        raise
+    except Exception:  # noqa: BLE001 -- a printer that cannot be asked is one Kiln cannot read
+        return "unread"
+    headline, under = as_status(getattr(reading, "state", None)), as_status(effective_state_of(reading))
+    if headline in READY_STATES and under in READY_STATES and getattr(reading, "connected", None) is not False:
+        return None
+    if under is PrinterStatus.PRINTING:
+        return "running"
+    if under is PrinterStatus.PAUSED:
+        return ("paused" if headline in (PrinterStatus.PAUSED, PrinterStatus.ERROR) else "unread")
+    if under in BUSY_STATES:
+        return "busy"
+    return ("fault" if headline is PrinterStatus.ERROR else "unread")
+
+
+def calibration_refusal(printer: Any) -> str | None:
+    """Why a calibration is not started on *printer* now, or ``None``."""
+    if (job := print_in_flight(printer)) is None:
+        return None
+    if job == "unread":
+        return (
+            "Kiln did not start a calibration: it could not read whether a print is on the printer, and calibrating "
+            f"homes and probes the plate. {_STILL_SENT[job]}"
+        )
+    if job == "fault":
+        return (
+            "Kiln did not start a calibration: the printer reports a fault, so Kiln cannot tell whether a print is "
+            "still on it, and calibrating homes and probes the plate. Clear the fault on the printer's own screen, "
+            "then ask again."
+        )
+    if job == "busy":
+        return (
+            "Kiln did not start a calibration: the printer reports it is busy, and calibrating homes and probes "
+            "the plate. Pause, resume, cancel and temperatures work as usual; calibrate once the plate is free."
+        )
+    return (
+        f"Kiln did not start a calibration: the print is {job}, and calibrating homes and probes with the print "
+        "on the plate. Pause, resume, cancel and temperatures work as usual; calibrate once the print has finished "
+        "or been canceled."
+    )
+
+
+def _line_parts(cleaned: str) -> list[str]:
+    """Each command word the line *cleaned* carries, with its own words."""
+    cmd = _parse_command_word(cleaned)
+    starts = [] if cmd is None else _later_starts(cmd, cleaned)
+    return [cleaned[a:b].strip() for a, b in itertools.pairwise([0, *starts, len(cleaned)])]
+
+
+def _sent_any_time(word: str, part: str) -> bool:
+    """Whether *part* is a command a print running or paused is still sent: a word on the short list, a pause
+    or a filament change only without a park position or lift of its own."""
+    return word in _ANY_TIME_WORDS and not (word in _STOP_WORDS and _AXIS_LETTER_RE.search(part))
+
+
+def _mid_print_refusal(word: str, part: str, job: str, relative: bool) -> str | None:
+    """Why *part* (command word *word*) is not sent to a print *job*, or ``None``."""
+    from kiln.printers.safe_motion import homes_z
+
+    if _sent_any_time(word, part):
+        return None
+    if word in _STOP_WORDS:
+        return "its X, Y or Z would move the nozzle or the bed over the print; send it without them"
+    if job in _STRICT_JOBS:
+        return f"Kiln sends {_SENT_ONLY_TO[job]} only temperatures, fans, speed and flow, reports and messages"
+    if word not in _PAUSED_WORDS:
+        return (
+            f"Kiln sends {_SENT_ONLY_TO[job]} only temperatures, fans, speed and flow, reports, messages and moves "
+            "that keep the bed and nozzle from coming closer"
+        )
+    if not part.isascii():
+        return "it holds a character outside plain G-code, so a printer may not read it the way Kiln does"
+    if word == "G28" and homes_z("G28" + _CMD_RE.sub("", part, count=1)):
+        return "homing Z moves the nozzle down to the plate, where a print would be in its way"
+    if word == "G28" and job != "paused":
+        return "a print may be running, and homing would pull the nozzle or the bed away from where the print needs it"
+    rest = _CMD_RE.sub("", part, count=1)
+    if word in ("G90", "G91") and rest.strip():
+        return "it carries words of its own; send it by itself"
+    plain = _PLAIN_MOVE_RE.fullmatch(rest) is not None
+    if word in _MOVE_COMMANDS and (letters := _Z_LETTER_RE.findall(part)):
+        if not relative:
+            return "Kiln does not know where Z stands, so a Z move without G91 could bring the bed and nozzle closer"
+        values = _Z_WORD_RE.findall(rest)
+        if len(letters) > 1 or len(values) != 1 or not plain:
+            return "its Z is not one plain number, so where the move ends cannot be told"
+        if float(values[0]) < 0:
+            return "this move would bring the bed and nozzle closer"
+        if values[0].startswith("-"):
+            return "its Z is written with a minus sign, so it is not a move that takes the bed and nozzle apart"
+    if word in _MOVE_COMMANDS and not plain:
+        return (
+            "Kiln sends a move here only as X, Y, Z, E, F, I, J and R words, each a letter with one plain number "
+            "and a space before the next word"
+        )
+    return None
+
+
+def _pause_mark(printer: Any) -> tuple[Any, ...] | None:
+    """The file and layer *printer* reports its job on, or ``None``."""
+    try:
+        job = printer.get_job()
+    except Exception:  # noqa: BLE001 -- a job that cannot be read marks nothing
+        return None
+    mark = tuple(getattr(job, name, None) for name in ("file_name", "current_layer"))
+    return tuple(value if isinstance(value, (str, int, float)) else None for value in mark)
+
+
+def _pause_lift_so_far(printer: Any, job: str | None) -> tuple[tuple[Any, ...] | None, float]:
+    """(what marks this pause, mm Kiln has moved the bed and nozzle apart in it).  The count starts again
+    when *printer* reads free or running, or paused on another file or layer."""
+    try:
+        kept = _PAUSE_LIFTS.get(printer)
+        if job is None or job == "running":
+            _PAUSE_LIFTS.pop(printer, None)
+            return None, 0.0
+    except TypeError:
+        return None, 0.0
+    mark = _pause_mark(printer) if job == "paused" else None
+    if kept is None:
+        return mark, 0.0
+    if mark is None or kept[0] is None:
+        return mark or kept[0], kept[1]
+    moved_on = any(was is not None and now is not None and was != now for was, now in zip(kept[0], mark, strict=True))
+    return mark, 0.0 if moved_on else kept[1]
+
+
+def _hold_motion_mid_print(result: GCodeValidationResult, printer: Any, printer_id: str | None) -> None:
+    """Refuse, unless *printer* gives a current reading that it is free, every command outside the short
+    list a print in flight is sent, every line that carries more than one command, and any move that could
+    bring the bed and nozzle closer or take them further apart than :data:`PAUSE_LIFT_LIMIT_MM` in one pause."""
+    from kiln.motion_facts import motion_facts_for
+
+    lines = [(line, _line_parts(line)) for line in result.commands]
+    crowded = [line for line, split in lines if len(split) > 1]
+    parts = [(p, _parse_command_word(p) or p.split()[0].upper()) for _line, split in lines if len(split) == 1
+             for p in split]
+    if not crowded and all(_sent_any_time(word, part) for part, word in parts):
+        return
+    try:
+        job = print_in_flight(printer)
+    except Exception:  # noqa: BLE001 -- a read Kiln was refused is a printer it has not read
+        job = "unread"
+    mark, lifted = _pause_lift_so_far(printer, job)
+    if job is None:
+        return
+    facts = motion_facts_for(printer_id)
+    put_back = _PUT_BACK_ON_RESUME.get(facts.z_carrier) if facts and facts.firmware_family == "bambu" else None
+    home_bypass = os.environ.get("KILN_SKIP_MIDPRINT_HOMING_CHECK", "").strip() in ("1", "true", "yes")
+    relative: str | None = None
+    apart, refused = False, list(crowded)
+    for line in crowded:
+        result.errors.append(
+            f"Kiln did not send `{line}`: {_NOT_SENT_WHILE[job]} the line carries more than one command, of "
+            "which many printers run only the first. Send one command per line."
+        )
+    for part, word in parts:
+        if word == "G28" and home_bypass:
+            continue
+        if (why := _mid_print_refusal(word, part, job, relative is not None)) is not None:
+            refused.append(part)
+            result.errors.append(f"Kiln did not send `{part}`: {_NOT_SENT_WHILE[job]} {why}.")
+        elif word in ("G90", "G91"):
+            relative = part if word == "G91" else None
+        elif word in _MOVE_COMMANDS and (lift := axis_value(part, "Z") or 0) > 0:
+            apart, before, lifted = True, lifted, lifted + lift
+            if lifted > PAUSE_LIFT_LIMIT_MM:
+                refused.append(part)
+                result.errors.append(
+                    f"Kiln did not send `{part}`: {_NOT_SENT_WHILE[job]} Kiln moves the bed and nozzle at most "
+                    f"{PAUSE_LIFT_LIMIT_MM:g} mm apart in one pause, to stay inside the printer's own height. It "
+                    f"has moved them {before:g} mm apart so far; move further from the printer's own screen."
+                )
+    if relative is not None and job not in _STRICT_JOBS:
+        refused.append(relative)
+        result.errors.append(
+            f"Kiln did not send `{relative}`: {_NOT_SENT_WHILE[job]} no G90 follows it, so the printer would still "
+            "read moves as relative when the print resumes. Send G91, G1 Z<positive> and G90 together."
+        )
+    if refused:
+        result.blocked_commands.extend(refused)
+        if len(result.commands) > 1:
+            result.errors.append("Nothing in this batch was sent.")
+        tail = (put_back[0] if put_back else _CHECK_BEFORE_RESUME) if job == "paused" else ""
+        result.errors.append(_STILL_SENT[job] + tail)
+        result.valid, result.code = False, "GCODE_MOTION_MID_PRINT"
+        return
+    if apart:
+        with contextlib.suppress(TypeError):
+            _PAUSE_LIFTS[printer] = (mark, lifted)
+        if job == "paused":
+            result.warnings.append(put_back[1] if put_back else _CHECK_BEFORE_RESUME)
 
 
 def _bed_for_bounds(profile: Any, printer_id: str | None) -> tuple[float, float, float] | None:
@@ -1359,104 +1652,23 @@ def validate_gcode_for_printer(
 
 
 
-def material_temp_range(material: str | None) -> tuple[float, float, float, float] | None:
-    """The ``(hotend_min, hotend_max, bed_min, bed_max)`` row for a material
-    name, or ``None`` when the table has no row for it.
+def filament_change_material(material: str | None) -> str | None:
+    """The name in :data:`FILAMENT_CHANGE_MATERIALS` *material* lands on, or
+    ``None`` when it lands on none.
 
-    Case and spelling are free, and a grade reads the row of the plastic it
-    is a grade of (:func:`kiln.cost_estimator.resolve_material`).
+    Case and spelling are free, and a grade lands on the plastic it is a
+    grade of (:func:`kiln.cost_estimator.resolve_material`).
     """
     if not material or not str(material).strip():
         return None
-    rows = {name.upper(): row for name, row in _MATERIAL_TEMPS.items()}
-    own = rows.get(str(material).strip().upper())
+    names = {name.upper(): name for name in FILAMENT_CHANGE_MATERIALS}
+    own = names.get(str(material).strip().upper())
     if own is not None:
         return own
     from kiln.cost_estimator import resolve_material
 
     found = resolve_material(str(material))
-    return rows.get(found.name.upper()) if found is not None else None
-
-
-def validate_gcode_for_material(
-    commands: str | list[str],
-    material: str,
-    dialect: GCodeDialect = GCodeDialect.GENERIC,
-) -> GCodeValidationResult:
-    """Validate G-code temperatures against a material's expected range.
-
-    Runs standard validation first, then adds warnings for any
-    temperature commands that fall outside the expected range for the
-    specified material.  A bed temperature of 0 with a material that
-    requires a heated bed generates a warning.
-
-    :param commands: One or more G-code commands.
-    :param material: Material name (e.g. ``"PLA"``, ``"ABS"``).
-    :param dialect: Firmware dialect for dialect-specific validation.
-    """
-    result = validate_gcode(commands, dialect=dialect)
-
-    mat_range = material_temp_range(material)
-    if mat_range is None:
-        result.warnings.append(f"Unknown material {material!r} -- skipping temperature validation.")
-        return result
-
-    hotend_min, hotend_max, bed_min, bed_max = mat_range
-
-    # Re-parse to check temperatures against material ranges
-    if isinstance(commands, str):
-        lines = commands.splitlines()
-    else:
-        lines = list(commands)
-
-    for line in lines:
-        cleaned = line.split(";")[0].strip().upper()
-        if not cleaned:
-            continue
-
-        parts = cleaned.split()
-        if not parts:
-            continue
-        cmd = parts[0]
-
-        # Parse S parameter (temperature setpoint)
-        s_val: float | None = None
-        for part in parts[1:]:
-            if part.startswith("S"):
-                with contextlib.suppress(ValueError):
-                    s_val = float(part[1:])
-
-        if s_val is None:
-            continue
-
-        # Check hotend temperature commands
-        if cmd in _HOTEND_TEMP_COMMANDS:
-            if s_val > 0 and s_val < hotend_min:
-                result.warnings.append(
-                    f"{cmd} S{s_val:.0f} is below {material} minimum hotend temp ({hotend_min:.0f}\u00b0C)."
-                )
-            elif s_val > hotend_max:
-                result.warnings.append(
-                    f"{cmd} S{s_val:.0f} exceeds {material} maximum hotend temp ({hotend_max:.0f}\u00b0C)."
-                )
-
-        # Check bed temperature commands
-        if cmd in _BED_TEMP_COMMANDS:
-            if s_val == 0 and bed_min > 0:
-                result.warnings.append(
-                    f"{cmd} S0 sets bed to 0\u00b0C but {material} requires {bed_min:.0f}-{bed_max:.0f}\u00b0C. "
-                    f"Print will likely fail due to adhesion."
-                )
-            elif s_val > 0 and s_val < bed_min:
-                result.warnings.append(
-                    f"{cmd} S{s_val:.0f} is below {material} minimum bed temp ({bed_min:.0f}\u00b0C)."
-                )
-            elif s_val > bed_max:
-                result.warnings.append(
-                    f"{cmd} S{s_val:.0f} exceeds {material} maximum bed temp ({bed_max:.0f}\u00b0C)."
-                )
-
-    return result
+    return names.get(found.name.upper()) if found is not None else None
 
 
 def _validate_single_with_profile(
@@ -2200,8 +2412,10 @@ def tool_changes(gcode: str | Iterable[str]) -> tuple[int, int]:
     many different tools it selects.
 
     A ``T<n>`` command selects a tool; the first selection arms it, and each
-    later one naming a different tool is a change.  A pseudo-tool
-    (``T255``, ``T1000``) neither changes nor counts, as in
+    later one naming a different tool is a change.  A file whose slicer
+    names the opening filament in a note before any selection opens with
+    that one, so a first selection of another is a change from it.  A
+    pseudo-tool (``T255``, ``T1000``) neither changes nor counts, as in
     :func:`extruded_mm_per_tool`.  Never raises.
     """
     lines = gcode.splitlines() if isinstance(gcode, str) else gcode
@@ -2209,6 +2423,12 @@ def tool_changes(gcode: str | Iterable[str]) -> tuple[int, int]:
     changes = 0
     active: int | None = None
     for raw in lines:
+        if active is None and not tools:
+            noted = _OPENING_FILAMENT_NOTE_RE.match(raw)
+            if noted and int(noted.group(1)) < FIRST_PSEUDO_TOOL:
+                active = int(noted.group(1))
+                tools.add(active)
+                continue
         code = raw.split(";", 1)[0].strip()
         head = _COMMAND_WORD_RE.match(code) if code else None
         if head is None or head.group(3) or head.group(1).upper() != "T":

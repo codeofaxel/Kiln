@@ -4,7 +4,7 @@ the part is for, and a re-slice taken from a choice lands on the part's history.
 Three things, through the registered doors with fake trays:
 
 * a file that names only its own plastic, with nothing named by the person,
-  prints from the first spool loaded and says so: in the approval line before
+  prints from the first loaded spool of it and says so: in the approval line before
   the start, and in the result;
 * a re-slice for another plastic is offered by what the part's saved goal
   says it is for, as Kiln's servers answer it: a swap that would be unsafe is
@@ -34,10 +34,7 @@ FIRST_PETG = _ams(("PETG", "111111FF"), ("PLA", WHITE))
 TPU_ONLY = _ams(("TPU", WHITE))
 
 LINE_SAME = "Printing from slot A1, white PLA: the first spool loaded."
-LINE_OTHER = (
-    "This file was made for PLA, but no plastic was named, so it would print from the first spool loaded: "
-    "slot A1, which holds PETG. If that's not what you want, cancel and tell me which slot to use."
-)
+LINE_NEXT = "Printing from slot A2, white PLA: the first PLA spool loaded."
 
 
 @pytest.fixture(autouse=True)
@@ -86,20 +83,36 @@ class TestTheFirstSpoolIsSaid:
         printer = _Printer(FIRST_PETG, (part,))
         out = _start(printer, part)
         assert out["success"] is True, out
-        assert printer.started[0][1]["ams_mapping"] == [0], "unchanged: it still prints from the first spool"
-        assert out["ams_warnings"] == [LINE_OTHER]
+        assert printer.started[0][1]["ams_mapping"] == [1]
+        assert out["ams_warnings"] == [LINE_NEXT]
+
+    def test_every_spool_is_another_plastic(self, tmp_path):
+        part = _plain_gcode(tmp_path / "part.gcode", "PLA")
+        printer = _Printer(TPU_ONLY, (part,))
+        out = _start(printer, part)
+        assert out["error"]["code"] == "AMS_MATERIAL_NOT_LOADED" and printer.started == []
+        assert out["error"]["message"].startswith(
+            "This print needs PLA, and none of your spools are PLA (you have white TPU)."
+        )
 
     def test_the_approval_line_says_it_before_the_print_starts(self, tmp_path):
         import kiln.server as srv
 
         part = _plain_gcode(tmp_path / "part.gcode", "PLA")
-        printer = _Printer(FIRST_PETG, (part,))
-        with mock.patch.object(srv, "_resolve_adapter", return_value=printer), \
-                mock.patch.object(srv, "_local_copy_of", return_value=part):
-            said = srv._consent_filament_line("start_print", part, None, {"file_name": part})
-            named = srv._consent_filament_line("start_print", part, None, {"file_name": part, "ams_mapping": [1]})
-        assert said == LINE_OTHER
-        assert named != LINE_OTHER, "a tray the person named is not the first spool"
+
+        def _said(reading: Any, **named: Any) -> str | None:
+            with mock.patch.object(srv, "_resolve_adapter", return_value=_Printer(reading, (part,))), \
+                    mock.patch.object(srv, "_local_copy_of", return_value=part):
+                return srv._consent_filament_line("start_print", part, None, {"file_name": part, **named})
+
+        assert _said(FIRST_PETG) == LINE_NEXT
+        assert _said(_ams(("PETG", "111111FF"), ("PLA-S", WHITE))) == (
+            "Printing from slot A2, white. The file is made for PLA, and Kiln can't tell whether that spool is PLA: "
+            "the printer calls it PLA-S."
+        )
+        assert _said(TPU_ONLY) == "This file was made for PLA, and no loaded slot holds it."
+        assert _said(FIRST_PETG, ams_mapping=[1]) != LINE_NEXT, "a tray the person named is not the first spool"
+
 
 # ---------------------------------------------------------------------------
 # What the part is for decides what a swap is told

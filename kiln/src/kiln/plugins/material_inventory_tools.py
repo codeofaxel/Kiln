@@ -166,8 +166,9 @@ class _MaterialInventoryToolsPlugin:
             """Check if a printer has enough material for a print job.
 
             ``check.sufficient`` is ``true`` or ``false`` when Kiln holds a
-            weight for what is loaded (a linked spool's count), and ``null``
-            when it holds none.  ``null`` is not a shortfall: the check was
+            weight for what is loaded (a linked spool's count, else the amount
+            the printer itself reports for its spool, with ``weight_from``
+            saying where that came from), and ``null`` when it holds none.  ``null`` is not a shortfall: the check was
             not made, and ``check.unknown`` says what to record.  Relay that
             sentence; never report an unknown weight as running out.
 
@@ -195,11 +196,16 @@ class _MaterialInventoryToolsPlugin:
                 from kiln.material_inventory import (
                     fleet_scope_verdict,
                     inventory_answer,
+                    printer_reported_grams,
                     registered_machines,
                 )
                 from kiln.persistence import get_db
 
                 db = get_db()
+                try:
+                    reported = printer_reported_grams(_srv._resolve_adapter(printer_name), material_type)
+                except Exception:  # noqa: BLE001 -- no printer to ask leaves Kiln's own record
+                    reported = None
                 # The single-machine verdict is never gated — a user must
                 # always be able to ask whether the printer in front of
                 # them has enough filament.  Only the cross-machine half
@@ -215,7 +221,7 @@ class _MaterialInventoryToolsPlugin:
                 if many and not withheld:
                     first = _check(
                         db, printer_name=printer_name, required_grams=required_grams,
-                        material_type=material_type, other_machines=[],
+                        material_type=material_type, other_machines=[], printer_reported=reported,
                     )
                     others = []
                     if first.sufficient is False and first.material_type:
@@ -231,6 +237,7 @@ class _MaterialInventoryToolsPlugin:
                     required_grams=required_grams,
                     material_type=material_type,
                     other_machines=others,
+                    printer_reported=reported,
                 )
                 payload = check.to_dict()
                 if unanswered is not None and payload.get("sufficient") is False:

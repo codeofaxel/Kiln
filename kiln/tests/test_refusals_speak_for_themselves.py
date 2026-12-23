@@ -149,6 +149,9 @@ def bench(monkeypatch, tmp_path):
         monkeypatch.setenv("KILN_SKIP_PREVIEW_GATE", "1")
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
         monkeypatch.setattr(srv, "_tool_limiter", srv._ToolRateLimiter())
+        # The queue is the bench's own: a finished job another test kept is an
+        # answer a door that reads the last print would give instead.
+        monkeypatch.setattr(srv, "_queue", srv.PrintQueue(db_path=str(tmp_path / "queue.db")))
         if engaged:
             engagement.engage(voron, voron.get_job(), reason="started", label="voron")
         return voron, ender
@@ -309,7 +312,7 @@ def _answers_outside_the_envelope(name: str, node: ast.AST, source: Path) -> lis
             for answer in ast.walk(handler):
                 if not isinstance(answer, ast.Return) or answer.value is None:
                     continue
-                if isinstance(answer.value, ast.Call) and _called(answer.value) == "_error_dict":
+                if isinstance(answer.value, ast.Call) and _called(answer.value) in ("_error_dict", "_printer_failure"):
                     continue
                 if not any(line < answer.lineno for line in asked):
                     findings.append(f"{name} ({source.name}:{answer.lineno})")
@@ -522,10 +525,7 @@ class TestEverythingElseKeepsTodaysWords:
         answer = _tool(srv.set_temperature)(tool_temp=200, printer_name="ender")
         assert answer["error"] == {
             "code": "ERROR",
-            "message": (
-                "Kiln couldn't set the temperature: socket closed. "
-                "Check that the printer is online and that `KILN_PRINTER_HOST` is right."
-            ),
+            "message": "Kiln couldn't set the temperature: socket closed.",
             "retryable": True,
         }
         assert "refusal" not in answer

@@ -117,7 +117,12 @@ class _GenerationAIToolsPlugin:
             Returns details about each provider: name, description,
             available styles, and whether it requires an API key.
             Use this to discover providers before calling ``generate_model``.
+            When a retired service's key is still set on this computer,
+            ``retired`` names that service with the sentence to tell the
+            person.
             """
+            from kiln.generation.retired import RETIRED_PROVIDERS, retired_keys_set
+
             providers = [
                 {
                     "name": "meshy",
@@ -146,22 +151,6 @@ class _GenerationAIToolsPlugin:
                     "typical_time_seconds": 5,
                 },
                 {
-                    "name": "gemini",
-                    "display_name": "Gemini Deep Think",
-                    "description": (
-                        "AI-reasoned text-to-3D via Google Gemini.  Gemini deeply "
-                        "reasons about geometry and produces OpenSCAD code, compiled "
-                        "locally to STL.  Supports natural language and napkin-sketch "
-                        "descriptions.  Requires KILN_GEMINI_API_KEY."
-                    ),
-                    "requires_api_key": True,
-                    "api_key_env": "KILN_GEMINI_API_KEY",
-                    "api_key_set": bool(_srv._GEMINI_API_KEY),
-                    "styles": ["organic", "mechanical", "decorative"],
-                    "async": False,
-                    "typical_time_seconds": 30,
-                },
-                {
                     "name": "tripo3d",
                     "display_name": "Tripo3D",
                     "description": (
@@ -175,25 +164,15 @@ class _GenerationAIToolsPlugin:
                     "async": True,
                     "typical_time_seconds": 90,
                 },
-                {
-                    "name": "stability",
-                    "display_name": "Stability AI",
-                    "description": (
-                        "Synchronous text-to-3D generation via Stability AI. Returns "
-                        "GLB output directly. Requires KILN_STABILITY_API_KEY."
-                    ),
-                    "requires_api_key": True,
-                    "api_key_env": "KILN_STABILITY_API_KEY",
-                    "api_key_set": bool(os.environ.get("KILN_STABILITY_API_KEY", "").strip()),
-                    "styles": [],
-                    "async": False,
-                    "typical_time_seconds": 60,
-                },
             ]
-            return {
+            listing: dict[str, Any] = {
                 "success": True,
                 "providers": providers,
             }
+            retired = [{"name": name, "message": RETIRED_PROVIDERS[name]} for name in retired_keys_set()]
+            if retired:
+                listing["retired"] = retired
+            return listing
 
         # ------------------------------------------------------------------
         # generate_model
@@ -253,16 +232,13 @@ class _GenerationAIToolsPlugin:
 
             Args:
                 prompt: Text description (or OpenSCAD code for ``openscad``).
-                provider: Generation provider: ``"meshy"``, ``"gemini"``,
-                    ``"tripo3d"``, ``"stability"`` (cloud, each needs the
-                    person's own key) or ``"openscad"`` (local, keyless;
-                    the prompt must be OpenSCAD code).  Default
-                    ``"meshy"``.
+                provider: Generation provider: ``"meshy"``, ``"tripo3d"``
+                    (cloud, each needs the person's own key) or
+                    ``"openscad"`` (local, keyless; the prompt must be
+                    OpenSCAD code).  Default ``"meshy"``.
                 format: Desired output format (``"stl"``).  Default: ``"stl"``.
                 style: Optional style hint: ``"realistic"`` or ``"sculpture"``
-                    for ``"meshy"``; ``"organic"``, ``"mechanical"`` or
-                    ``"decorative"`` for ``"gemini"``.  Ignored by other
-                    providers.
+                    for ``"meshy"``.  Ignored by other providers.
                 material: Material the generated model is meant to print in,
                     kept with the result for the slice; ``"PLA"`` by default.
             """
@@ -504,9 +480,8 @@ class _GenerationAIToolsPlugin:
 
             Args:
                 job_id: Job ID returned by ``generate_model``.
-                provider: Provider that owns the job: ``"meshy"``, ``"gemini"``,
-                    ``"tripo3d"``, ``"stability"`` or ``"openscad"``.  Default
-                    ``"meshy"``.
+                provider: Provider that owns the job: ``"meshy"``,
+                    ``"tripo3d"`` or ``"openscad"``.  Default ``"meshy"``.
             """
             from kiln.generation import (
                 GenerationAuthError,
@@ -564,9 +539,8 @@ class _GenerationAIToolsPlugin:
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
                 job_id: Job ID of a completed generation job.
-                provider: Provider that owns the job: ``"meshy"``, ``"gemini"``,
-                    ``"tripo3d"``, ``"stability"`` or ``"openscad"``.  Default
-                    ``"meshy"``.
+                provider: Provider that owns the job: ``"meshy"``,
+                    ``"tripo3d"`` or ``"openscad"``.  Default ``"meshy"``.
                 output_path: Directory to save the file.  Defaults to Kiln's
                     own ``kiln_generated`` output folder.
             """
@@ -846,10 +820,9 @@ class _GenerationAIToolsPlugin:
                     is recorded against the goal and checked against it. Empty when
                     there is no goal.
                 prompt: Text description of the 3D model to generate.
-                provider: Generation provider: ``"meshy"``, ``"gemini"``,
-                    ``"tripo3d"``, ``"stability"`` (cloud, each needs its own
-                    key) or ``"openscad"`` (local, keyless).  Default
-                    ``"meshy"``.
+                provider: Generation provider: ``"meshy"``, ``"tripo3d"``
+                    (cloud, each needs its own key) or ``"openscad"`` (local,
+                    keyless).  Default ``"meshy"``.
                 style: Optional style hint for cloud providers.
                 printer_name: Target printer.  Omit for the default printer.
                 profile: Slicer profile path.
@@ -881,6 +854,13 @@ class _GenerationAIToolsPlugin:
 
             if err := _srv._check_auth("print"):
                 return err
+            # Which filament: the one named, else the spool the printer
+            # reports loaded, else what the goal's part was last saved as
+            # (kiln.recorded_version).  The reply says which.
+            from kiln import recorded_version as _recorded
+
+            kept = _recorded.of_goal(goal_id)
+            named = _recorded.settle_material(material, kept)
             try:
                 gen, handoff = provider_or_handoff(provider, prompt, printed=True)
                 if handoff is not None:
@@ -978,7 +958,8 @@ class _GenerationAIToolsPlugin:
                             )
 
                     gate = gate_for_print(
-                        result.local_path, printer_id=printer_id or "", material="PLA",
+                        result.local_path, printer_id=printer_id or "",
+                        material=_recorded.settle_material(material, kept, fallback="PLA").material,
                     )
                     if gate.reason:
                         err_resp = _srv._error_dict(
@@ -1026,7 +1007,7 @@ class _GenerationAIToolsPlugin:
 
                     _sg_patch, _sg_reason = start_gcode_override_from_printer(
                         _sg_adapter, effective_printer_id, None,
-                        material=material or _loaded_for(printer_name, material),
+                        material=named.stated or _loaded_for(printer_name, named.stated) or named.material,
                     )
                     if _sg_patch:
                         try:
@@ -1049,6 +1030,9 @@ class _GenerationAIToolsPlugin:
                 )
                 from kiln.slicer import owner_asks
 
+                loaded_material = _loaded_material_for(printer_name, named.stated)
+                made_of = _recorded.settle_material(material, kept, loaded=loaded_material)
+
                 # The plate may still hold the last print: the shared step
                 # slice_model takes (plate gate, slicer, a skirt or brim past
                 # the bed's edge settled, the second verdict).
@@ -1056,8 +1040,8 @@ class _GenerationAIToolsPlugin:
                     result.local_path, effective_printer_id=effective_printer_id,
                     printer_name=printer_name, placement=placement,
                     profile_path=effective_profile,
-                    material=material,
-                    loaded_material=_loaded_material_for(printer_name, material),
+                    material_id=made_of.material, material=made_of.for_the_slice,
+                    loaded_material=loaded_material,
                     **owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
                 )
                 if slice_err is not None:
@@ -1178,12 +1162,13 @@ class _GenerationAIToolsPlugin:
                     _srv._note_print_started(adapter, print_result)
                     print_verdict = resolve_print_start(
                         adapter, print_result, sent_at=sent_at,
-                        file_name=file_name, vendor_start_block=quiet_plan is None,
+                        file_name=file_name, vendor_start_block=quiet_plan is None, print_file=upload_path,
                     )
                     print_data = print_verdict.to_dict()
                     auto_printed = True
 
                 resp: dict[str, Any] = {
+                    **({_recorded.REPLY_KEY: made_of.block()} if made_of.sentence else {}),
                     "success": print_verdict.ok if auto_printed else True,
                     "generation": result.to_dict(),
                     # The format-conversion receipt (None when the provider
@@ -1215,6 +1200,8 @@ class _GenerationAIToolsPlugin:
                 if auto_printed:
                     resp["print"] = print_data
                     resp["print_start"] = print_verdict.state
+                    if print_verdict.error is not None:
+                        resp["error"] = print_verdict.error
                     resp["safety_notice"] = (
                         "WARNING: Auto-print for generated models is enabled "
                         "(KILN_AUTO_PRINT_GENERATED=true). AI-generated models "
@@ -1279,8 +1266,11 @@ class _GenerationAIToolsPlugin:
             except PrinterNotFoundError:
                 return _srv._error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
             except (PrinterError, RuntimeError) as exc:
-                return _srv._error_dict(
-                    f"Kiln couldn't generate and print: {_plain_words.said(exc)}. Check printer connection and slicer availability."
+                return _srv._printer_failure(
+                    exc,
+                    "generate and print",
+                    printer_name=printer_name,
+                    otherwise="Check printer connection and slicer availability.",
                 )
             except Exception as exc:
                 _logger.exception("Unexpected error in generate_and_print")
@@ -1294,7 +1284,7 @@ class _GenerationAIToolsPlugin:
         def smart_generate_from_template(
             template_id: str,
             parameters: dict | None = None,
-            material: str = "PLA",
+            material: str = "",
             auto_reinforce: bool = False,
             printer_id: str | None = None,
             goal_id: str = "",
@@ -1319,7 +1309,8 @@ class _GenerationAIToolsPlugin:
             :param template_id: Template ID from ``list_design_templates``.
             :param parameters: Parameter overrides (e.g., ``{"phone_width": 80}``).
             :param material: Filament type for settings inference and for the
-                reinforcements (PLA, PETG, ABS, etc.).
+                reinforcements (PLA, PETG, ABS, etc.).  Left empty, the filament
+                the goal's part was last saved as is used, else PLA.
             :param auto_reinforce: If True, auto-apply structural reinforcements.
             :param printer_id: The printer the part is for, so the reinforcements
                 are sized for its nozzle and layer height.
@@ -1327,6 +1318,12 @@ class _GenerationAIToolsPlugin:
             """
             if err := _srv._check_auth("generate"):
                 return err
+            # Which filament: the one named, else what the goal's part was
+            # last saved as, else PLA.
+            from kiln import recorded_version as _recorded
+
+            made_of = _recorded.settle_material(material, _recorded.of_goal(goal_id), fallback="PLA")
+            material = made_of.material
             try:
                 # Step 1: Generate from template.  With a preview attached
                 # that tool answers [Image, payload]; the payload is read here.
@@ -1347,7 +1344,7 @@ class _GenerationAIToolsPlugin:
                 from kiln.design_reasoning import generate_improvement_plan, structural_risk_counts
                 from kiln.design_reasoning import infer_print_settings as _infer_settings
 
-                plan = generate_improvement_plan(stl_path)
+                plan = generate_improvement_plan(stl_path, material=material or "", printer=printer_id or "")
 
                 # Step 3: Optional auto-reinforcement
                 reinforcement_result = None
@@ -1362,6 +1359,7 @@ class _GenerationAIToolsPlugin:
                 settings = _infer_settings(stl_path, material=material)
 
                 response = {
+                    **({_recorded.REPLY_KEY: made_of.block()} if made_of.sentence else {}),
                     "success": True,
                     "template": template_id,
                     "parameters_used": gen_result.get("parameters_used", {}),

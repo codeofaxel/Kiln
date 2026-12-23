@@ -311,8 +311,8 @@ class TestPaintedFileColorsSurvive:
     def _painted_cube(self, tmp_path, transform=None):
         from kiln.multicolor_3mf import compose_painted_3mf
 
-        # On the plate (positive coords), so compose_painted_3mf keeps the
-        # identity build transform and the transform-replace below works.
+        # The composer puts the cube in the middle of the plate; *transform*
+        # takes the place of the one it wrote.
         mesh = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
         mesh.apply_translation((100.0, 100.0, 5.0))
         tris = [tuple(map(tuple, mesh.vertices[f])) for f in mesh.faces]
@@ -323,6 +323,7 @@ class TestPaintedFileColorsSurvive:
         out = tmp_path / "painted.3mf"
         compose_painted_3mf(tris, colors, output_path=str(out))
         if transform is not None:
+            import re
             import zipfile as z
 
             moved = tmp_path / "moved.3mf"
@@ -330,10 +331,8 @@ class TestPaintedFileColorsSurvive:
                 for n in src.namelist():
                     data = src.read(n)
                     if n == "3D/3dmodel.model":
-                        data = data.replace(
-                            b'transform="1 0 0 0 1 0 0 0 1 0.000000 0.000000 0.000000"',
-                            transform.encode(),
-                        )
+                        data, found = re.subn(rb'transform="[^"]*"', transform.encode(), data)
+                        assert found == 1, "the painted file states one place"
                     dst.writestr(n, data)
             return moved
         return out
@@ -562,8 +561,8 @@ class TestPaintedFileColorsSurvive:
     )
     def test_painted_decimation_keeps_the_boundary_clean(self, tmp_path):
         """A painted soup holds coincident copies of every boundary vertex
-        with different colors; after decimation the centroid transfer must
-        keep exactly two colors with a clean spatial split."""
+        with different colors; decimation must keep exactly two colors with
+        a clean spatial split."""
         from kiln.multicolor_3mf import compose_painted_3mf
 
         # On the plate, so the composer keeps the identity transform and
@@ -586,10 +585,14 @@ class TestPaintedFileColorsSurvive:
         pos = _f32(payload["positions"])
         # Both zones survive, and nothing else appears.
         assert {tuple(c) for c in rgba.tolist()} == {self.RED, self.BLUE}
-        # Clean split: outside a band the width of one source face around
-        # the paint boundary at z=10 (mesh z == viewer y), every vertex
-        # carries its own side's color.
-        band = 0.25
+        # Clean split: the file's own paint boundary zigzags along its
+        # triangles, some way past z=10 (mesh z == viewer y); a little
+        # outside that band every vertex carries its own side's color.
+        whole = mesh_to_viewer_payload(out)
+        height = _f32(whole["positions"])[:, 1] - 10.0
+        red = (np.frombuffer(base64.b64decode(whole["vertex_colors"]), dtype=np.uint8).reshape(-1, 4) == self.RED).all(axis=1)
+        band = 0.25 + max(height[~red].max(), -height[red].min())
+        assert band < 1.5, "the band stays narrow beside the 20 mm ball"
         upper, lower = pos[:, 1] > 10.0 + band, pos[:, 1] < 10.0 - band
         assert (rgba[upper] == self.RED).all()
         assert (rgba[lower] == self.BLUE).all()

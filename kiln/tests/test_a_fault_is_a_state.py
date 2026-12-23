@@ -624,15 +624,26 @@ class TestOurOwnStopIsNotADiscovery:
 
         assert noticed == []
 
-    def test_the_state_still_reports_it(self, adapter: BambuAdapter) -> None:
-        """Suppressing the notice must not suppress the reading."""
+    def test_the_state_says_canceled_and_not_faulted(self, adapter: BambuAdapter) -> None:
+        """A code that says only "canceled" is kept, and is no fault."""
         adapter.cancel_print()
         _push(adapter, gcode_state="failed", print_error=self.OUR_CANCEL_CODE)
 
         state = adapter.get_state()
 
+        assert state.state is PrinterStatus.IDLE
+        assert state.cancel_code == self.OUR_CANCEL_CODE
+        assert state.cancel_note and state.fault_note is None
+
+    def test_a_real_fault_after_our_own_stop_is_still_the_state(self, adapter: BambuAdapter) -> None:
+        """Suppressing the notice must not suppress the reading."""
+        adapter.cancel_print()
+        _push(adapter, gcode_state="failed", print_error=MEASURED_FAULT_DECIMAL)
+
+        state = adapter.get_state()
+
         assert state.state is PrinterStatus.ERROR
-        assert state.print_error == self.OUR_CANCEL_CODE
+        assert state.print_error == MEASURED_FAULT_DECIMAL
         assert state.fault_note
 
     def test_a_fault_after_the_window_is_still_noticed(
@@ -768,15 +779,16 @@ class TestTheReadingNamesTheCodeOnce:
         assert "0502" not in reading
         assert "no reading" in reading
 
-    def test_a_family_fallback_is_not_restated_either(self) -> None:
+    def test_a_group_line_is_not_restated_and_names_no_cause(self) -> None:
         from kiln.printers.bambu import describe_bambu_filament_fault
 
         reading, _url = describe_bambu_filament_fault(
-            "0300-400C", kind="print_error"
+            "0300-4005", kind="print_error"
         )
 
         assert "0300" not in reading
-        assert "extruder" in reading
+        assert "no reading for this code" in reading
+        assert "doors and covers" in reading and "doesn't say what happened" in reading
 
     def test_the_composed_note_names_it_exactly_once(self) -> None:
         state = PrinterState(

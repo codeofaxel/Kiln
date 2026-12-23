@@ -6,6 +6,15 @@ import pytest
 
 from kiln.plugins.version_tools import _design_dir, _ensure_design_dir, _parse_version_ref
 
+
+@pytest.fixture(autouse=True)
+def _own_history(tmp_path, monkeypatch):
+    """This file's designs keep their history in the test's own folder, so a
+    design another test kept under the same name never adds to their count."""
+    import kiln.history_vault as history_vault
+
+    monkeypatch.setattr(history_vault, "_kiln_home", lambda: tmp_path / ".kiln")
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -118,11 +127,11 @@ class TestSaveDesignVersion:
         monkeypatch.setattr("kiln.plugins.version_tools._DESIGNS_ROOT", str(tmp_path))
         mcp = _make_mcp_with_tools()
         mcp["save_design_version"](
-            design_id="test-coaster",
+            design_id="twice-saved-coaster",
             scad_source="cube([80, 80, 3]);",
         )
         result = mcp["save_design_version"](
-            design_id="test-coaster",
+            design_id="twice-saved-coaster",
             scad_source="cube([90, 90, 3]);",
             notes="bigger coaster",
         )
@@ -266,10 +275,10 @@ class TestListDesignVersions:
         mcp = _make_mcp_with_tools()
         for i in range(1, 4):
             mcp["save_design_version"](
-                design_id="coaster",
+                design_id="newest-first-listing",
                 scad_source=f"cube([{i * 10}, {i * 10}, 3]);",
             )
-        result = mcp["list_design_versions"](design_id="coaster")
+        result = mcp["list_design_versions"](design_id="newest-first-listing")
         assert result["ok"] is True
         assert result["count"] == 3
         versions = result["versions"]

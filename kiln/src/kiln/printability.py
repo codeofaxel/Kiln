@@ -488,8 +488,8 @@ class AdhesionForceEstimate:
     adhesion_force_n: float  # estimated adhesion force in Newtons
     peel_force_n: float  # estimated thermal peel force in Newtons
     force_ratio: float  # internal figure behind the verdict; never served
-    will_detach: bool  # True if the peel or the push test (tipping_ratio) loses
-    risk_level: str  # "secure", "marginal", "likely_detach"
+    will_detach: bool  # True if the peel balance loses, or the part is likely knocked over
+    risk_level: str  # "secure", "marginal", "likely_detach", "not_checked"
     score_deduction: int  # 0 to -10
     recommendations: list[str]
     # Confidence band on the verdict itself.  ``high`` for clear-cut
@@ -498,9 +498,17 @@ class AdhesionForceEstimate:
     # ``approximate``+``secure`` to "looks OK but worth a brim" in
     # an agent reply, vs. trust a ``high``+``secure`` as-is.
     model_confidence: str = "high"  # "high" | "approximate"
-    # How well the part stays put on the bed; below 1.0 it is expected to
-    # come off.
-    tipping_ratio: float | None = None
+    #: Whether the part stays put on the plate while it prints, as Kiln's
+    #: servers answered it (:mod:`kiln._pro_stands_bridge`): ``holds``,
+    #: ``may_get_knocked_over``, ``likely_knocked_over``, or empty when it
+    #: was not checked.  ``risk_level`` is never better than this says.
+    on_the_plate: str = ""
+    #: That answer's reason, without what to do about it; or, when the part
+    #: was not checked, the sentence saying why and the fix.
+    on_the_plate_said: str = ""
+    #: False when no answer came: ``risk_level`` is then the peel balance
+    #: alone, and nothing here says the part stays put.
+    on_the_plate_checked: bool = False
     #: The plastic Kiln does not call secure on a standard build surface
     #: (:data:`_UNVOUCHED_ON_A_STANDARD_BED`), when that alone kept this
     #: verdict from ``secure``; empty otherwise.
@@ -511,13 +519,13 @@ class AdhesionForceEstimate:
     tuned: bool = field(default=False, repr=False, compare=False)
 
     _WORKED_OUT: ClassVar[tuple[str, ...]] = (
-        "score_deduction", "adhesion_force_n", "peel_force_n", "force_ratio", "tipping_ratio",
+        "score_deduction", "adhesion_force_n", "peel_force_n", "force_ratio",
     )
     #: Never served, at any tier (:func:`_served`): the reply says whether
     #: the part holds (``risk_level``, ``will_detach``), how sure that is and
     #: what to do, and these stay on the estimate for the code that reads it.
     _WEIGHED: ClassVar[tuple[str, ...]] = (
-        "adhesion_force_n", "peel_force_n", "force_ratio", "tipping_ratio",
+        "adhesion_force_n", "peel_force_n", "force_ratio",
     )
 
     def to_dict(self) -> dict[str, Any]:
@@ -806,6 +814,11 @@ class PrintabilityReport:
     #: and, the first time this session, ``note``, the sentence the verdict
     #: carries (:mod:`kiln._pro_printability_bridge`).  ``None`` otherwise.
     plan_check: dict[str, Any] | None = None
+    #: For a file whose own note says it shows a kit put together
+    #: (:func:`kiln.assembly_stage.put_together_said`): the sentence saying
+    #: so and how each piece prints on its own.  The rest of the report reads
+    #: the file as it stands, as one print.  ``""`` for every other file.
+    put_together: str = ""
     #: Whether Kiln Pro tuned this report (:func:`_mark_tuned`).  A tuned
     #: report's reply keeps the verdict, every check's risk and reasons, and
     #: what to do; see :func:`_served`.
@@ -911,8 +924,6 @@ _WARPING_PUBLIC_DEFAULTS: dict[str, Any] = {
     "recommendation_rules": [
         {"metric": "flat_area_total_mm2",  "operator": ">", "threshold": 2000.0,
          "template": "Large flat surface detected ({flat_area_total_mm2:.0f}mm²): its corners can lift as it cools."},
-        {"metric": "height_to_base_ratio", "operator": ">", "threshold": 3.0,
-         "template": "Tall/narrow geometry (ratio {height_to_base_ratio:.1f}). Consider splitting into shorter sections or adding a wider base."},
         {"metric": "material_tendency",    "operator": "in", "threshold": ["high", "very_high"],
          "template": "Material ({material}) has {material_tendency} warping tendency. Print in an enclosed chamber and increase bed temperature to reduce thermal gradients."},
         # Speaks only for a part whose warping risk is moderate or above
@@ -957,8 +968,6 @@ _ADHESION_FORCE_PUBLIC_DEFAULTS: dict[str, Any] = {
     # Height scale (mm) of the thermal-stress term in peel force.  Set to
     # ``None`` in the overlay to disable.
     "peel_thermal_z_scale": 100.0,
-    # The push-test force (N), a floor: tuning may raise it, never lower it.
-    "nozzle_push_force_n": 0.1,
     # As with warping: the verdict is stated here, the brim decided once
     # in recommend_adhesion from this block's risk_level.
     "recommendation_rules": [
@@ -1090,9 +1099,24 @@ def judge_supports(
             clear_with_none_held=clear_with_none_held, plate_number=plate_number,
         )
         runner = _analysis_runner()
-        if runner is None:
-            return _judge_supports_here(file_path, **kwargs)
-        return runner(_judge_supports_here, file_path, **kwargs)
+        judged = _judge_supports_here(file_path, **kwargs) if runner is None else runner(
+            _judge_supports_here, file_path, **kwargs,
+        )
+    if plate_number is None:
+        judged.put_together = _put_together_of(file_path)
+    return judged
+
+
+def _put_together_of(file_path: str) -> str:
+    """:func:`kiln.assembly_stage.put_together_said` for *file_path*, or
+    ``""`` when its note cannot be read."""
+    try:
+        from kiln.assembly_stage import put_together_said
+
+        return put_together_said(file_path)
+    except Exception:  # noqa: BLE001 -- a file with no readable note is one print
+        logger.debug("kit note not read for %s", file_path, exc_info=True)
+        return ""
 
 
 def _judge_supports_here(
@@ -1164,6 +1188,10 @@ def support_verdict(report: PrintabilityReport | SupportJudgement) -> str | None
         reasons.append(f"bridges={bridge_mm:.1f}mm")
     if sticks_out_mm:
         reasons.append(f"sticks out {sticks_out_mm:.1f}mm")
+    if reasons and getattr(report, "put_together", ""):
+        # A kit shown put together: what the whole file needs as one print,
+        # said as that, never as what its pieces need.
+        return "as this file stands, put together, " + ", ".join(reasons)
     return ", ".join(reasons) if reasons else None
 
 
@@ -6705,38 +6733,8 @@ def _analyze_thermal_stress(
     )
 
 
-#: Directions the bed contact is tried in for the axis it tips over most
-#: easily: every 5 degrees across a half turn.
-_TIP_DIRECTIONS = 36
-
-#: How much of a long footing holds a sideways push at one point of the
-#: part's top: a stretch of it this many mm long per mm of the part's
-#: height when the footing is thin across, rising to the second figure
-#: when it is as wide across as the part is tall.
-_HELD_STRETCH_THIN = 0.68
-_HELD_STRETCH_WIDE = 0.96
-#: Places along a long footing that stretch is tried at, in each direction,
-#: its two ends among them.
-_HELD_STRETCH_STEPS = 49
-#: The most work the stretch check spends on one part, every direction
-#: together, counted in edges read and edge-against-place readings.  Past it
-#: the stretch is not measured and the contact is read as holding nothing,
-#: which can only make the answer more cautious, never less.
-_HELD_STRETCH_WORK = 40_000_000
-#: Readings held in memory at once.
+#: Readings held in memory at once by the readers of a bed contact's outline.
 _HELD_STRETCH_BLOCK = 250_000
-#: What one patch costs in one direction before any of its edges are read.
-_HELD_STRETCH_PATCH_COST = 1_000
-
-
-def _held_stretch(height: float, width: float) -> float:
-    """The length (mm) of footing, *width* mm across, that holds a sideways
-    push at one point of a part *height* mm tall; ``inf`` for a footing
-    wider across than the part is tall, which is judged whole."""
-    if height <= 0.0 or width > height:
-        return math.inf
-    share = width / height
-    return height * (_HELD_STRETCH_THIN + (_HELD_STRETCH_WIDE - _HELD_STRETCH_THIN) * share)
 
 
 def _patch_outline(tris: np.ndarray, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -6756,697 +6754,18 @@ def _patch_outline(tris: np.ndarray, ids: np.ndarray) -> tuple[np.ndarray, np.nd
     return edges, np.stack([head[outer], tail[outer]], axis=1)
 
 
-def _straightened(edges: np.ndarray, ids: np.ndarray) -> np.ndarray:
-    """*edges*, an outline with its ends' ids *ids* (:func:`_patch_outline`),
-    with each run of edges that carry on along one straight line joined into
-    one edge.  The outline bounds exactly the same region: only corners
-    where it does not turn are taken out."""
-    if len(edges) < 2:
-        return edges
-    count = int(ids.max()) + 1
-    leaving = np.bincount(ids[:, 0], minlength=count)
-    arriving = np.bincount(ids[:, 1], minlength=count)
-    follows = np.full(count, -1, dtype=np.int64)
-    follows[ids[:, 0]] = np.arange(len(edges))
-    after = follows[ids[:, 1]]
-    run = edges[:, 1] - edges[:, 0]
-    nxt = run[np.maximum(after, 0)]
-    straight = (
-        (after >= 0)
-        & (leaving[ids[:, 1]] == 1)
-        & (arriving[ids[:, 1]] == 1)
-        & (run[:, 0] * nxt[:, 1] - run[:, 1] * nxt[:, 0] == 0.0)
-        & ((run * nxt).sum(axis=1) > 0.0)
+
+def _asked_whether_it_stays_put(
+    file_path: str, material: str, printer_id: str | None, layer_height: float,
+) -> Any:
+    """Kiln's servers' answer to whether the part at *file_path* stays put on
+    the plate while it prints, asked the brief way: an analysis is run on the
+    way to a slice and a print.  Never raises."""
+    from kiln._pro_stands_bridge import on_the_plate
+
+    return on_the_plate(
+        file_path, material=material or "", printer=printer_id or "", layer_height_mm=layer_height, brief=True,
     )
-    continued = np.zeros(len(edges), dtype=bool)
-    continued[after[straight]] = True
-    last = np.where(straight, after, np.arange(len(edges)))
-    while True:
-        jumped = last[last]
-        if np.array_equal(jumped, last):
-            break
-        last = jumped
-    heads = np.flatnonzero(~continued)
-    return np.stack([edges[heads, 0], edges[last[heads], 1]], axis=1)
-
-
-def _edge_moments(
-    n0: np.ndarray, da: np.ndarray, dn: np.ndarray, lo: np.ndarray | float, hi: np.ndarray | float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """What the stretch of each outline edge from *lo* to *hi* of the way
-    along it adds to a region's area and first and second moments along
-    ``n``; the edge starts at *n0* and changes by *da*, *dn*."""
-    u, v = n0 + lo * dn, n0 + hi * dn
-    run = da * (hi - lo)
-    uu, uv, vv = u * u, u * v, v * v
-    return (
-        run * (u + v) / 2.0,
-        run * (uu + uv + vv) / 6.0,
-        run * (uu * u + uu * v + u * vv + vv * v) / 12.0,
-    )
-
-
-def _readings_at_places(
-    a0: np.ndarray,
-    n0: np.ndarray,
-    da: np.ndarray,
-    dn: np.ndarray,
-    whole: tuple[np.ndarray, ...],
-    first: float,
-    gap: float,
-    count: int,
-    budget: int,
-) -> tuple[tuple[np.ndarray, ...] | None, int]:
-    """At each of *count* places along ``a``, ``first + k * gap``: the area
-    and the first and second moments along ``n`` of the part of a region at
-    or below that place, and the least and most ``n`` its outline reaches
-    there; and the work it took.
-
-    The region is given by its outline edges, starting at ``(a0, n0)`` and
-    changing by ``(da, dn)``, the region on each one's left in the
-    ``(n, a)`` frame, with what each whole edge adds (:func:`_edge_moments`)
-    in *whole*.  An edge reaching past a place adds all of itself; only
-    an edge a place cuts through is read there.  ``None`` in place of the
-    readings when that would take more than *budget*.
-    """
-    near, far = np.minimum(a0, a0 + da), np.maximum(a0, a0 + da)
-    done = np.clip(np.ceil((far - first) / gap), 0, count).astype(np.int64)
-    begin = np.clip(np.floor((near - first) / gap) + 1, 0, count).astype(np.int64)
-    cuts = np.maximum(done - begin, 0)
-    work = len(a0) + int(cuts.sum())
-    if work > budget:
-        return None, work
-    readings = [np.cumsum(np.bincount(done, weights=m, minlength=count + 1))[:count] for m in whole]
-    lo, hi = np.full(count, np.inf), np.full(count, -np.inf)
-    cut = np.flatnonzero(cuts)
-    if len(cut):
-        ends = np.cumsum(cuts[cut])
-        block = 0
-        while block < len(cut):
-            stop = int(np.searchsorted(ends, ends[block] - cuts[cut[block]] + _HELD_STRETCH_BLOCK, side="right"))
-            edges = cut[block : max(stop, block + 1)]
-            block = max(stop, block + 1)
-            spans = cuts[edges]
-            e = np.repeat(edges, spans)
-            k = begin[e] + np.arange(len(e)) - np.repeat(np.cumsum(spans) - spans, spans)
-            t = np.clip((first + k * gap - a0[e]) / da[e], 0.0, 1.0)
-            rising = da[e] > 0.0
-            part = _edge_moments(n0[e], da[e], dn[e], np.where(rising, 0.0, t), np.where(rising, t, 1.0))
-            for total, piece in zip(readings, part, strict=True):
-                total += np.bincount(k, weights=piece, minlength=count)
-            at = n0[e] + t * dn[e]
-            np.minimum.at(lo, k, at)
-            np.maximum.at(hi, k, at)
-    return (readings[0], readings[1], readings[2], lo, hi), work
-
-
-def _range_extremes(
-    first: np.ndarray, last: np.ndarray, values: np.ndarray, count: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """For each slot ``0 .. count - 1``, the least and most of *values* whose
-    slot range ``first .. last`` (inclusive) holds it; ``inf`` / ``-inf``
-    where none does."""
-    first, last = np.maximum(first, 0), np.minimum(last, count - 1)
-    keep = first <= last
-    first, last, values = first[keep], last[keep], values[keep]
-    levels = max(1, (count - 1).bit_length() + 1)
-    lo, hi = np.full((levels, count), np.inf), np.full((levels, count), -np.inf)
-    level = np.zeros(count + 1, dtype=np.int64)
-    for size in range(2, count + 1):
-        level[size] = level[size // 2] + 1
-    span = level[last - first + 1]
-    for at in (first, last - (1 << span) + 1):
-        np.minimum.at(lo.reshape(-1), span * count + at, values)
-        np.maximum.at(hi.reshape(-1), span * count + at, values)
-    for q in range(levels - 1, 0, -1):
-        half = 1 << (q - 1)
-        lo[q - 1] = np.minimum(lo[q - 1], lo[q])
-        hi[q - 1] = np.maximum(hi[q - 1], hi[q])
-        lo[q - 1, half:] = np.minimum(lo[q - 1, half:], lo[q, : count - half])
-        hi[q - 1, half:] = np.maximum(hi[q - 1, half:], hi[q, : count - half])
-    return lo[0], hi[0]
-
-
-def _held_stretch_modulus(pts: np.ndarray, height: float, budget: int) -> tuple[float, int]:
-    """The weakest section modulus (mm³) of the contact when a push at one
-    point is held, on each patch of it long enough for this to matter, by
-    only a stretch of that patch (:func:`_held_stretch`), every other patch
-    counted whole; over every direction and at every one of
-    :data:`_HELD_STRETCH_STEPS` places along each such patch, its two ends
-    among them.  ``inf`` when no patch is long enough.  With it, the work
-    it spent of *budget*.
-
-    *pts* is the contact as ``(T, 3, 2)`` triangles.  A stretch wider across
-    than the part is tall is left to the whole contact.
-
-    Bounded: the work is linear in the outline's edges plus one reading for
-    each place an edge is cut at, and no more than :data:`_HELD_STRETCH_BLOCK`
-    readings are held at once.  Past *budget* the answer is ``0.0``, the
-    contact read as holding nothing, never a reading taken at fewer places,
-    so a part too costly to measure can only be told it may come off the
-    bed, never that it is secure.
-    """
-    weakest = math.inf
-    if not len(pts):
-        return weakest, 0
-    shortest = _held_stretch(height, 0.0)
-    corners = _corner_ids(pts.reshape(-1, 2))
-    labels = _contact_patch_labels(pts, corners)
-    pts = pts - pts.reshape(-1, 2).mean(axis=0)
-    patches = int(labels.max()) + 1
-    flat = pts.reshape(-1, 2)
-    lo_xy = np.full((patches, 2), np.inf)
-    hi_xy = np.full((patches, 2), -np.inf)
-    corner_patch = np.repeat(labels, 3)
-    np.minimum.at(lo_xy, corner_patch, flat)
-    np.maximum.at(hi_xy, corner_patch, flat)
-    long = np.flatnonzero(np.hypot(*(hi_xy - lo_xy).T) > shortest)
-    if not len(long):
-        return weakest, 0
-    if len(long) * _TIP_DIRECTIONS * _HELD_STRETCH_PATCH_COST > budget:
-        return 0.0, budget  # the patches alone would spend the budget
-    # Each patch's area moments about the origin, for any direction at once.
-    x, y = pts[:, :, 0], pts[:, :, 1]
-    area = np.abs((x[:, 1] - x[:, 0]) * (y[:, 2] - y[:, 0]) - (x[:, 2] - x[:, 0]) * (y[:, 1] - y[:, 0])) / 2.0
-    sums = np.stack([
-        np.bincount(labels, weights=w, minlength=patches)
-        for w in (
-            area,
-            area * x.sum(axis=1) / 3.0,
-            area * y.sum(axis=1) / 3.0,
-            area * ((x * x).sum(axis=1) + x[:, 0] * x[:, 1] + x[:, 1] * x[:, 2] + x[:, 2] * x[:, 0]) / 6.0,
-            area * (
-                2.0 * (x * y).sum(axis=1)
-                + x[:, 0] * y[:, 1] + x[:, 1] * y[:, 0] + x[:, 0] * y[:, 2]
-                + x[:, 2] * y[:, 0] + x[:, 1] * y[:, 2] + x[:, 2] * y[:, 1]
-            ) / 12.0,
-            area * ((y * y).sum(axis=1) + y[:, 0] * y[:, 1] + y[:, 1] * y[:, 2] + y[:, 2] * y[:, 0]) / 6.0,
-        )
-    ])
-    totals = sums.sum(axis=1)
-    order = np.argsort(labels, kind="stable")
-    bounds = np.searchsorted(labels[order], np.stack([long, long + 1]))
-    corners = corners.reshape(-1, 3)
-    outlines = {}
-    for i, lo, hi in zip(long, *bounds, strict=True):
-        rows = order[lo:hi]
-        outlines[int(i)] = _straightened(*_patch_outline(pts[rows], corners[rows]))
-    work = 0
-    for theta in np.pi * np.arange(_TIP_DIRECTIONS) / _TIP_DIRECTIONS:
-        c, s = math.cos(theta), math.sin(theta)
-        frame = np.array([[-s, c], [c, s]]).T
-
-        def moments(m: np.ndarray, c: float = c, s: float = s) -> np.ndarray:
-            return np.array([m[0], c * m[1] + s * m[2], c * c * m[3] + 2.0 * c * s * m[4] + s * s * m[5]])
-
-        if patches > 1:
-            across = flat @ np.array([c, s])
-            reach_lo = np.full(patches, np.inf)
-            reach_hi = np.full(patches, -np.inf)
-            np.minimum.at(reach_lo, corner_patch, across)
-            np.maximum.at(reach_hi, corner_patch, across)
-            work += len(flat)
-        for i in long:
-            edges = outlines[int(i)]
-            work += _HELD_STRETCH_PATCH_COST + len(edges)
-            if work > budget:
-                return 0.0, work
-            if not len(edges):
-                continue
-            start, stop = edges[:, 0] @ frame, edges[:, 1] @ frame
-            step = stop - start
-            a_lo, a_hi = float(start[:, 0].min()), float(start[:, 0].max())
-            if a_hi - a_lo <= shortest:
-                continue
-            gap = (a_hi - a_lo - shortest) / (_HELD_STRETCH_STEPS - 1)
-            # A corner on a place's edge, to within rounding, is in that place.
-            lo, hi = _range_extremes(
-                np.ceil((start[:, 0] - a_lo - shortest) / gap - 1e-9).astype(np.int64),
-                np.floor((start[:, 0] - a_lo) / gap + 1e-9).astype(np.int64),
-                start[:, 1], _HELD_STRETCH_STEPS,
-            )
-            # The outline's corners alone already reach wider than the part
-            # is tall in every place: no stretch of this patch is judged.
-            if np.all(hi - lo > height):
-                continue
-            whole = _edge_moments(start[:, 1], step[:, 0], step[:, 1], 0.0, 1.0)
-            readings = []
-            for first in (a_lo, a_lo + shortest):
-                read, spent = _readings_at_places(
-                    start[:, 0], start[:, 1], step[:, 0], step[:, 1], whole,
-                    first, gap, _HELD_STRETCH_STEPS, budget - work,
-                )
-                work += spent
-                if read is None:
-                    return 0.0, work
-                readings.append(read)
-            (a_low, f_low, s_low, x_lo_low, x_hi_low), (a_high, f_high, s_high, x_lo_high, x_hi_high) = readings
-            lo = np.minimum(lo, np.minimum(x_lo_low, x_lo_high))
-            hi = np.maximum(hi, np.maximum(x_hi_low, x_hi_high))
-            stretch = np.array([_held_stretch(height, float(w)) for w in hi - lo])
-            judged = (hi > lo) & np.isfinite(stretch)
-            if not judged.any():
-                continue
-            sign = 1.0 if float(whole[0].sum()) >= 0.0 else -1.0
-            piece = [sign * (high - low) for high, low in ((a_high, a_low), (f_high, f_low), (s_high, s_low))]
-            held = judged & (piece[0] > 0.0)
-            if not held.any():
-                continue
-            scale = np.minimum(stretch[held], a_hi - a_lo) / shortest
-            rest = moments(totals) - moments(sums[:, i])
-            area_, first_, second_ = (m[held] * scale + r for m, r in zip(piece, rest, strict=True))
-            lo, hi = lo[held], hi[held]
-            if patches > 1:
-                lo = np.minimum(lo, np.delete(reach_lo, i).min())
-                hi = np.maximum(hi, np.delete(reach_hi, i).max())
-            center = first_ / area_
-            inertia = np.maximum(second_ - area_ * center * center, 0.0)
-            reach = np.maximum(hi - center, center - lo)
-            weakest = min(weakest, float((inertia / reach).min()))
-    return weakest, work
-
-
-#: The part is cut at heights between the heights its corners lie at, the
-#: only heights its section can change at, to find where its separate
-#: footings join: at most this many cuts.
-_JOIN_LEVELS = 64
-#: The most work the join reading spends, counted in triangles cut and in
-#: footing points tested against outline segments.  Past it a footing not
-#: yet found joined is read as standing alone up to the part's full height,
-#: which can only make the answer more cautious.
-_JOIN_WORK = 20_000_000
-
-
-def _cut_loops(tris: np.ndarray, z: float) -> tuple[np.ndarray, np.ndarray] | None:
-    """The outline of the mesh *tris* ``(T, 3, 3)`` cut at height *z*, no
-    corner of the mesh at that height: the cut's segments ``(m, 2, 2)`` in XY
-    and the closed loop each belongs to ``(m,)``, numbered from 0.  ``None``
-    when the cut does not close everywhere."""
-    below = tris[:, :, 2] < z
-    rows = np.flatnonzero(below.any(axis=1) & ~below.all(axis=1))
-    if not len(rows):
-        return np.empty((0, 2, 2)), np.empty(0, dtype=np.int64)
-    t = tris[rows]
-    ends = []
-    for a, b in ((0, 1), (1, 2), (2, 0)):
-        u, v = t[:, a], t[:, b]
-        # The edge's ends in one fixed order, so both triangles on it cut
-        # it at the same point.
-        swap = (u[:, 0] > v[:, 0]) | (
-            (u[:, 0] == v[:, 0]) & ((u[:, 1] > v[:, 1]) | ((u[:, 1] == v[:, 1]) & (u[:, 2] > v[:, 2])))
-        )
-        lo, hi = np.where(swap[:, None], v, u), np.where(swap[:, None], u, v)
-        crosses = (lo[:, 2] < z) != (hi[:, 2] < z)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            s = (z - lo[:, 2]) / (hi[:, 2] - lo[:, 2])
-            at = lo[:, :2] + s[:, None] * (hi[:, :2] - lo[:, :2])
-        ends.append(np.where(crosses[:, None], at, np.nan))
-    pts = np.stack(ends, axis=1)  # (c, 3, 2)
-    hit = ~np.isnan(pts[:, :, 0])
-    if not np.all(hit.sum(axis=1) == 2):
-        return None
-    seg = pts[hit].reshape(-1, 2, 2)
-    ids = _corner_ids(seg.reshape(-1, 2)).reshape(-1)
-    if np.any(np.bincount(ids) != 2):
-        return None
-    # The two segments meeting at each end are one loop.
-    pair = (np.argsort(ids, kind="stable") // 2).reshape(-1, 2)
-    return seg, _linked_labels(len(seg), pair[:, 0], pair[:, 1])
-
-
-def _inside_loops(points: np.ndarray, seg: np.ndarray, loops: np.ndarray, count: int) -> np.ndarray:
-    """Which of *count* loops, made of the segments *seg* ``(m, 2, 2)`` with
-    the loop of each in *loops*, each of *points* ``(P, 2)`` lies inside:
-    ``(P, count)``, a point inside a loop when a ray from it crosses the
-    loop an odd number of times.  No more than :data:`_HELD_STRETCH_BLOCK`
-    point-against-segment readings are held at once."""
-    inside = np.zeros((len(points), count), dtype=bool)
-    if not len(seg) or not len(points):
-        return inside
-    ax, ay, bx, by = seg[:, 0, 0], seg[:, 0, 1], seg[:, 1, 0], seg[:, 1, 1]
-    step = max(1, _HELD_STRETCH_BLOCK // len(seg))
-    for lo in range(0, len(points), step):
-        px, py = points[lo : lo + step, 0][:, None], points[lo : lo + step, 1][:, None]
-        spans = (ay > py) != (by > py)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            x_at = ax + (py - ay) * (bx - ax) / (by - ay)
-        hits = spans & (px < x_at)
-        rows = len(hits)
-        slot = loops[None, :] + count * np.arange(rows)[:, None]
-        crossings = np.bincount(slot[hits], minlength=rows * count).reshape(rows, count)
-        inside[lo : lo + rows] = crossings % 2 == 1
-    return inside
-
-
-def _footing_join_heights(
-    tris: np.ndarray, z_min: float, points: np.ndarray, height: float, budget: int,
-) -> np.ndarray:
-    """For each footing standing at one of *points* ``(P, 2)``, how far above
-    the bed (mm) a layer of the mesh *tris* ``(T, 3, 3)`` first joins it to
-    another footing; *height*, the part's height, for one no layer joins.
-
-    Footings are joined at a height when their points lie inside the same
-    loops of the part's section there, and inside the part.  The section is
-    read at up to :data:`_JOIN_LEVELS` heights between the heights the mesh
-    has corners at; when every such gap is read, the join is placed at the
-    bottom of the gap it is first seen in, else at the height it is first
-    seen at, which can only be higher than where it happened.  Past *budget*,
-    or where a cut does not close, nothing more is joined.
-    """
-    heights = np.full(len(points), float(height))
-    corners = np.unique(tris[:, :, 2])
-    corners = corners[(corners > z_min) & (corners < z_min + height)]
-    edges = np.concatenate(([z_min], corners, [z_min + height]))
-    exact = len(edges) - 1 <= _JOIN_LEVELS
-    bounds = edges if exact else edges[np.unique(np.linspace(0, len(edges) - 1, _JOIN_LEVELS + 1).round().astype(int))]
-    joined = np.zeros(len(points), dtype=bool)
-    work = 0
-    for k in range(len(bounds) - 1):
-        # Cut midway through the gap between corners this height lies in.
-        i = int(np.searchsorted(edges, (bounds[k] + bounds[k + 1]) / 2.0, side="right"))
-        level = (edges[i - 1] + edges[i]) / 2.0
-        work += len(tris)
-        if work > budget:
-            break
-        cut = _cut_loops(tris, level)
-        if cut is None:
-            continue
-        seg, loops = cut
-        count = int(loops.max()) + 1 if len(loops) else 0
-        work += len(points) * len(seg)
-        if work > budget:
-            break
-        if count == 0:
-            continue
-        inside = _inside_loops(points, seg, loops, count)
-        # Footings inside the same loops, an odd number of them (inside the
-        # part), stand in one piece at this height.
-        _, group, size = np.unique(inside, axis=0, return_inverse=True, return_counts=True)
-        together = (inside.sum(axis=1) % 2 == 1) & (size[group.reshape(-1)] > 1)
-        new = together & ~joined
-        if new.any():
-            above = (bounds[k] if exact else level) - z_min
-            heights[new] = above if above > 0.0 else level - z_min
-            joined |= new
-        if joined.all():
-            break
-    return heights
-
-
-def _contact_modulus(pts: np.ndarray, height: float, budget: int) -> tuple[float, int]:
-    """The section modulus (mm³) of the contact *pts* ``(T, 3, 2)`` about the
-    axis it tips over most easily: the whole of it and, for a part *height*
-    mm tall, the stretch of each long patch that holds a push at one point
-    (:func:`_held_stretch_modulus`), whichever is weaker; and the work spent
-    of *budget*.  ``0.0`` when nothing touches the bed."""
-    x, y = pts[:, :, 0], pts[:, :, 1]
-    a = np.abs(
-        (x[:, 1] - x[:, 0]) * (y[:, 2] - y[:, 0]) - (x[:, 2] - x[:, 0]) * (y[:, 1] - y[:, 0])
-    ) / 2.0
-    area = float(a.sum())
-    if area <= 0.0:
-        return 0.0, 0
-    # Area moments of each triangle, summed: first, then second about the origin.
-    cx = float((a * x.sum(axis=1)).sum()) / (3.0 * area)
-    cy = float((a * y.sum(axis=1)).sum()) / (3.0 * area)
-
-    def _second(u: np.ndarray, v: np.ndarray) -> float:
-        cross = (
-            2.0 * (u * v).sum(axis=1)
-            + u[:, 0] * v[:, 1] + u[:, 1] * v[:, 0]
-            + u[:, 0] * v[:, 2] + u[:, 2] * v[:, 0]
-            + u[:, 1] * v[:, 2] + u[:, 2] * v[:, 1]
-        )
-        return float((a * cross).sum()) / 12.0
-
-    jxx = _second(x, x) - area * cx * cx
-    jyy = _second(y, y) - area * cy * cy
-    jxy = _second(x, y) - area * cx * cy
-    theta = np.pi * np.arange(_TIP_DIRECTIONS) / _TIP_DIRECTIONS
-    nx, ny = np.cos(theta), np.sin(theta)
-    inertia = np.maximum(nx * nx * jxx + 2.0 * nx * ny * jxy + ny * ny * jyy, 0.0)
-    corners = pts.reshape(-1, 2) - (cx, cy)
-    reach = np.empty(_TIP_DIRECTIONS)
-    chunk = max(1, _HELD_STRETCH_BLOCK // len(corners))
-    for lo in range(0, _TIP_DIRECTIONS, chunk):
-        reach[lo : lo + chunk] = np.abs(corners @ np.vstack((nx[lo : lo + chunk], ny[lo : lo + chunk]))).max(axis=0)
-    reachable = reach > 0.0
-    if not reachable.any():
-        return 0.0, 0
-    whole = float((inertia[reachable] / reach[reachable]).min())
-    if height <= 0.0:
-        return whole, 0
-    stretch, spent = _held_stretch_modulus(pts, height, budget)
-    if stretch <= 0.0:
-        return 0.0, spent
-    side, more = _held_side_modulus(pts, height, budget - spent)
-    return min(whole, stretch, side), spent + more
-
-
-#: A straight side of a footing's outline whose two ends are held by walls
-#: at right angles, as a frame's or an open box's sides are, holds a push at
-#: one point of its top with a stretch of itself this many mm long per mm of
-#: the part's height when the side is thin across, rising to the second
-#: figure when it is as thick across as the part is tall; a side thicker
-#: than that is judged whole.
-_HELD_SIDE_THIN = 1.85
-_HELD_SIDE_WIDE = 1.96
-#: How much of a long side's concentration a push near a held end makes, by
-#: the push's distance from that end in heights (the middle of a side is
-#: half its length from each end); linear between, and a long side beyond.
-_HELD_SIDE_NEAR_END = ((0.0, 0.0), (0.5, 0.69), (1.0, 0.96), (2.0, 1.0))
-#: An outline holds the end of a side when, within this many heights of path
-#: past that end, it moves at least one height away from the side's line.
-_HELD_SIDE_HOLD_PATH = 1.5
-#: Sides shorter than this share of the part's height are not read: held at
-#: both ends, they are stronger than any side that is.
-_HELD_SIDE_SHORTEST = 0.125
-#: A side is a run of outline edges that turn less than this in all; where
-#: the outline has turned this much, a side ends.
-_HELD_SIDE_RUN_TURN = math.radians(5.0)
-
-
-def _outline_runs(edges: np.ndarray, nxt: np.ndarray) -> list[list[int]]:
-    """The edges of the outline *edges* (``nxt`` the edge after each) in
-    runs, each a list of edge indices in order along its loop, that turn less
-    than :data:`_HELD_SIDE_RUN_TURN` in all; each loop's runs begin at its
-    sharpest corner."""
-    seen = np.zeros(len(edges), dtype=bool)
-    runs: list[list[int]] = []
-    for start in range(len(edges)):
-        if seen[start]:
-            continue
-        loop: list[int] = []
-        e = start
-        while not seen[e]:
-            seen[e] = True
-            loop.append(e)
-            e = int(nxt[e])
-        d = edges[loop, 1] - edges[loop, 0]
-        angle = np.arctan2(d[:, 1], d[:, 0])
-        turn = np.abs((np.roll(angle, -1) - angle + np.pi) % (2.0 * np.pi) - np.pi)  # after each edge
-        sharpest = int(np.argmax(turn))
-        begin = (sharpest + 1) % len(loop) if turn[sharpest] >= _HELD_SIDE_RUN_TURN else 0
-        run, bent = [loop[begin]], 0.0
-        for j in range(1, len(loop)):
-            k = (begin + j) % len(loop)
-            bent += float(turn[k - 1])
-            if bent >= _HELD_SIDE_RUN_TURN:
-                runs.append(run)
-                run, bent = [loop[k]], 0.0
-            else:
-                run.append(loop[k])
-        runs.append(run)
-    return runs
-
-
-def _outline_departs(
-    edges: np.ndarray, step: np.ndarray, at: int, a: np.ndarray, along: np.ndarray, height: float,
-) -> tuple[bool, int]:
-    """Whether the outline *edges*, walked from edge *at* by *step* (the
-    index of the edge after, or before, each), moves at least *height* away
-    from the line through *a* along *along* within :data:`_HELD_SIDE_HOLD_PATH`
-    heights of path; and the edges walked."""
-    norm = float(np.hypot(*along))
-    if norm <= 0.0:
-        return False, 0
-    path, walked, e = 0.0, 0, int(step[at])
-    while e >= 0 and e != at and path < _HELD_SIDE_HOLD_PATH * height:
-        walked += 1
-        run = edges[e, 1] - edges[e, 0]
-        path += float(np.hypot(*run))
-        for p in edges[e]:
-            if abs(along[0] * (p[1] - a[1]) - along[1] * (p[0] - a[0])) / norm >= height:
-                return True, walked
-        e = int(step[e])
-    return False, walked
-
-
-def _held_side_modulus(pts: np.ndarray, height: float, budget: int) -> tuple[float, int]:
-    """The weakest section modulus (mm³) of the contact where a straight
-    side of a patch's outline (:func:`_outline_runs`), held at both ends by
-    walls at right angles (:func:`_outline_departs`), holds a push at one
-    point of its top by only the stretch of itself such a side holds it
-    with: a strip as long as that stretch and as thick as the wall is there;
-    ``inf`` when no patch has such a side.  With it, the work spent of
-    *budget*; past the budget ``0.0``, the contact read as holding nothing.
-
-    *pts* is the contact as ``(T, 3, 2)`` triangles.  A side thicker across
-    than the part is tall is left to the whole contact; a curved outline has
-    no such side, and is left to the whole contact too.
-    """
-    weakest = math.inf
-    if not len(pts) or height <= 0.0:
-        return weakest, 0
-    corners = _corner_ids(pts.reshape(-1, 2))
-    labels = _contact_patch_labels(pts, corners)
-    corners = corners.reshape(-1, 3)
-    patches = int(labels.max()) + 1
-    order = np.argsort(labels, kind="stable")
-    starts = np.searchsorted(labels[order], np.arange(patches + 1))
-    work = 0
-    shortest = _HELD_SIDE_SHORTEST * height
-    flat = pts.reshape(-1, 2)
-    corner_patch = np.repeat(labels, 3)
-    lo_xy = np.full((patches, 2), np.inf)
-    hi_xy = np.full((patches, 2), -np.inf)
-    np.minimum.at(lo_xy, corner_patch, flat)
-    np.maximum.at(hi_xy, corner_patch, flat)
-    for i in np.flatnonzero(np.hypot(*(hi_xy - lo_xy).T) >= shortest):
-        rows = order[starts[i] : starts[i + 1]]
-        work += len(rows)
-        if work > budget:
-            return 0.0, work
-        edges = _straightened(*_patch_outline(pts[rows], corners[rows]))
-        if len(edges) < 3:
-            continue
-        ends = _corner_ids(edges.reshape(-1, 2)).reshape(-1, 2)
-        count = int(ends.max()) + 1
-        after = np.full(count, -1, dtype=np.int64)
-        after[ends[:, 0]] = np.arange(len(edges))
-        before = np.full(count, -1, dtype=np.int64)
-        before[ends[:, 1]] = np.arange(len(edges))
-        nxt, prv = after[ends[:, 1]], before[ends[:, 0]]
-        if (nxt < 0).any() or (prv < 0).any():
-            continue  # an outline that does not close is not read
-        work += len(edges)
-        if work > budget:
-            return 0.0, work
-        a, d = edges[:, 0], edges[:, 1] - edges[:, 0]
-        for run in _outline_runs(edges, nxt):
-            first, last = run[0], run[-1]
-            chord = edges[last, 1] - edges[first, 0]
-            length = float(np.hypot(*chord))
-            if length < shortest:
-                continue
-            held, walked = _outline_departs(edges, nxt, last, edges[first, 0], chord, height)
-            work += walked
-            if held:
-                held, walked = _outline_departs(edges, prv, first, edges[first, 0], chord, height)
-                work += walked
-            if work > budget:
-                return 0.0, work
-            if not held:
-                continue
-            # The wall's thickness under this side: from the side's middle,
-            # into the patch, to the first outline edge met.
-            middle = (edges[first, 0] + edges[last, 1]) / 2.0
-            inward = np.array([-chord[1], chord[0]]) / length
-            work += len(edges)
-            if work > budget:
-                return 0.0, work
-            denom = inward[0] * d[:, 1] - inward[1] * d[:, 0]
-            with np.errstate(divide="ignore", invalid="ignore"):
-                s = ((a[:, 0] - middle[0]) * d[:, 1] - (a[:, 1] - middle[1]) * d[:, 0]) / denom
-                u = ((a[:, 0] - middle[0]) * inward[1] - (a[:, 1] - middle[1]) * inward[0]) / denom
-            hit = (np.abs(denom) > 1e-12) & (s > 1e-9) & (u >= -1e-9) & (u <= 1.0 + 1e-9)
-            hit[run] = False
-            if not hit.any():
-                continue
-            thick = float(s[hit].min())
-            if thick >= height:
-                continue
-            share = float(np.interp(
-                length / (2.0 * height), [p[0] for p in _HELD_SIDE_NEAR_END], [p[1] for p in _HELD_SIDE_NEAR_END],
-            ))
-            if share <= 0.0:
-                continue
-            stretch = height * (_HELD_SIDE_THIN + (_HELD_SIDE_WIDE - _HELD_SIDE_THIN) * thick / height) / share
-            weakest = min(weakest, stretch * thick * thick / 6.0)
-    return weakest, work
-
-
-def _footing_section_modulus(
-    triangles: list[tuple[tuple[float, ...], ...]],
-    z_min: float,
-    *,
-    layer_height: float = 0.2,
-    height: float | None = None,
-    tris: np.ndarray | None = None,
-) -> float:
-    """The section modulus (mm³) of the part's bed contact about the axis
-    it tips over most easily; ``0.0`` when nothing touches the bed.
-
-    The contact is the triangles lying within one layer of the bottom of
-    the mesh, the same contact the bed-adhesion analysis measures, taken as
-    their outline on the bed.  With *height*, the part's height, a patch of
-    it longer than the stretch that holds a push at one point
-    (:func:`_held_stretch`), and narrower across than the part is tall, is
-    also judged with only that stretch of it, wherever along it the push
-    lands (:func:`_held_stretch_modulus`, which is bounded in work and
-    memory and reads a contact too costly to measure as holding nothing).
-
-    A part standing on more than one patch of contact prints each patch as
-    a column of its own until a layer joins it to another
-    (:func:`_footing_join_heights`), so each patch is also judged alone, at
-    the height that layer lies at, and the answer is scaled to the part's
-    height so that one figure stands for the whole part; a patch no layer
-    joins is judged alone at the part's full height.  Each patch's reading
-    is charged to the same work budget, :data:`_HELD_STRETCH_PATCH_COST`
-    and up, so a part on more patches than the budget can read, or whose
-    patches spend it, is read as holding nothing, never as secure.
-    """
-    contact = _bed_contact(triangles, z_min, layer_height=layer_height)
-    if not len(contact.tris):
-        return 0.0
-    if contact.overlaps:
-        # A contact that overlaps itself (bodies left overlapping, a base
-        # drawn over itself) is read on the ground it covers, whole: the
-        # union's own section modulus.  The per-patch readings below need
-        # an outline the drawn triangles do not give.  A union that could
-        # not be measured holds nothing: never secure on a file's say-so.
-        return contact.union.modulus() if contact.union is not None else 0.0
-    pts = contact.xy  # (T, 3, 2)
-    height = float(height) if height is not None and height > 0.0 else 0.0
-    modulus, spent = _contact_modulus(pts, height, _HELD_STRETCH_WORK)
-    if height <= 0.0 or modulus <= 0.0:
-        return modulus
-    labels = _contact_patch_labels(pts)
-    patches = int(labels.max()) + 1
-    if patches < 2:
-        return modulus
-    budget = _HELD_STRETCH_WORK - spent - patches * _HELD_STRETCH_PATCH_COST
-    if budget < 0:
-        return 0.0  # the patches alone would spend the budget
-    x, y = pts[:, :, 0], pts[:, :, 1]
-    a = np.abs(
-        (x[:, 1] - x[:, 0]) * (y[:, 2] - y[:, 0]) - (x[:, 2] - x[:, 0]) * (y[:, 1] - y[:, 0])
-    )
-    # The rows of each patch, grouped once; and each patch's largest
-    # triangle, whose middle is the point the sections above are read at.
-    order = np.argsort(labels, kind="stable")
-    starts = np.searchsorted(labels[order], np.arange(patches + 1))
-    points = pts[np.lexsort((a, labels))[starts[1:] - 1]].mean(axis=1)
-    if tris is None:
-        tris = np.asarray(triangles, dtype=np.float64)
-    joins = _footing_join_heights(tris[:, :, :3], z_min, points, height, _JOIN_WORK)
-    for i in range(patches):
-        alone, used = _contact_modulus(pts[order[starts[i] : starts[i + 1]]], float(joins[i]), budget)
-        budget -= used
-        modulus = min(modulus, alone * height / float(joins[i]))
-        if modulus <= 0.0:
-            break
-    return modulus
 
 
 def _estimate_adhesion_force(
@@ -7455,7 +6774,7 @@ def _estimate_adhesion_force(
     *,
     material: str = "pla",
     overlay: dict[str, Any] | None = None,
-    footing_modulus_mm3: float | None = None,
+    stands: Any = None,
 ) -> AdhesionForceEstimate:
     """Predict whether bed adhesion force exceeds warping/peel force.
 
@@ -7466,15 +6785,13 @@ def _estimate_adhesion_force(
     adhesion strength (:data:`_DEFAULT_ADHESION_STRENGTH`) and one
     shrinkage strain (:data:`_DEFAULT_SHRINKAGE_STRAIN`).
 
-    Two tests, and the worse one decides the verdict: the peel balance
-    above (``force_ratio``) and the push test (``tipping_ratio``), whether
-    the part's bed contact holds the sideways push the nozzle can give the
-    top of the part.  Tuning may make the push test stricter, never looser:
-    the push is never taken below the public floor's.
-    *footing_modulus_mm3* is the contact's
-    :func:`_footing_section_modulus`; without it the contact is read as a
-    solid strip as long as the part, of which the stretch that holds a push
-    at one point (:func:`_held_stretch`) is what counts.
+    The peel balance (``force_ratio``) sets the verdict.  *stands* is
+    Kiln's servers' answer to whether the part stays put on the plate
+    (:class:`kiln._pro_stands_bridge.OnThePlate`): a part that may get
+    knocked over is at least ``marginal``, one likely to be is
+    ``likely_detach``, and the answer never makes a verdict better.  With no
+    answer the verdict is the peel balance alone, and the estimate says the
+    part was not checked.
     """
     cfg = (overlay or {}).get("adhesion_force") or _ADHESION_FORCE_PUBLIC_DEFAULTS
     peel_scale = cfg.get("peel_force_scale", 0.01)
@@ -7508,15 +6825,7 @@ def _estimate_adhesion_force(
 
     force_ratio = adhesion_force / max(peel_force, 0.001)
 
-    # The push test, read against the public floor whatever the tier.
-    floor_push_n = float(_ADHESION_FORCE_PUBLIC_DEFAULTS["nozzle_push_force_n"])
-    push_n = max(float(cfg.get("nozzle_push_force_n") or floor_push_n), floor_push_n)
-    if footing_modulus_mm3 is None:
-        width = contact_area_mm2 / longest_xy if longest_xy > 0 else 0.0
-        footing_modulus_mm3 = width * width * min(longest_xy, _held_stretch(z_span, width)) / 6.0
-    tipping_ratio = adhesion_strength * footing_modulus_mm3 / max(push_n * z_span, 1e-9)
-
-    deciding_ratio = min(force_ratio, tipping_ratio)
+    deciding_ratio = force_ratio
     will_detach = deciding_ratio < 1.0
 
     risk_thresholds = cfg.get("risk_thresholds", {})
@@ -7526,6 +6835,16 @@ def _estimate_adhesion_force(
         risk_level = "marginal"
     else:
         risk_level = "likely_detach"
+
+    # Whether it stays put on the plate, as Kiln's servers answered: it can
+    # only make the verdict worse.
+    from kiln._pro_stands_bridge import LIKELY, MAY
+
+    on_the_plate = stands.level if stands is not None and stands.checked else ""
+    if on_the_plate == LIKELY:
+        risk_level, will_detach = "likely_detach", True
+    elif on_the_plate == MAY and risk_level == "secure":
+        risk_level = "marginal"
 
     # Geometry-only adhesion guard: it can raise a secure verdict to
     # marginal and never lowers a flagged verdict.  Set to ``None`` in the
@@ -7544,6 +6863,11 @@ def _estimate_adhesion_force(
     withheld = unvouched is not None and risk_level == "secure"
     if withheld:
         risk_level = "marginal"
+
+    # Asked and not answered: the part is not called secure on a question
+    # nobody answered.  A level already worse stands as it is.
+    if risk_level == "secure" and stands is not None and not stands.checked and not getattr(stands, "quiet", False):
+        risk_level = NOT_CHECKED_LEVEL
 
     score_deduction = int(cfg.get("score_deductions", {}).get(risk_level, 0))
 
@@ -7575,7 +6899,7 @@ def _estimate_adhesion_force(
     # Model-confidence band: the verdict is marked definitive or
     # approximate, and a geometry-guard upgrade is always marked
     # approximate.
-    if geometry_extreme:
+    if geometry_extreme or on_the_plate in (MAY, LIKELY) or stands is None or not stands.checked:
         model_confidence = "approximate"
     elif deciding_ratio > 10.0 or deciding_ratio < 0.5:
         model_confidence = "high"
@@ -7595,8 +6919,17 @@ def _estimate_adhesion_force(
             if unvouched is not None else recommendations
         ),
         model_confidence=model_confidence,
-        tipping_ratio=round(tipping_ratio, 3),
         secure_withheld_for=unvouched if withheld else "",
+        on_the_plate=on_the_plate,
+        # Carried for a part at risk and for one not checked.  A part the
+        # answer says stays put carries no sentence: the verdict beside it
+        # may still say it could come off for another reason.
+        on_the_plate_said=(
+            (getattr(stands, "reason", "") or getattr(stands, "said", ""))
+            if stands is not None and getattr(stands, "stays", None) is not True
+            and not getattr(stands, "quiet", False) else ""
+        ),
+        on_the_plate_checked=bool(stands is not None and stands.checked),
     )
 
 
@@ -8046,24 +7379,17 @@ def supports_between_parts_advice(judged: SupportJudgement, *, beside_the_pieces
     ``""`` for every other file.
 
     A support that stands on one part to hold up another ties the two
-    together until it is broken out.  Where the plate serves every point
-    that needs a support the advice is supports from the plate alone;
-    otherwise it is to break out any that stands between two parts.
+    together, so the advice is supports from the plate alone, and it says
+    when the plate does not serve every point that needs one.
     *beside_the_pieces* is the wording that follows the sentence saying the
     parts print in place apart.
     """
     if not judged.parts_apart:
         return ""
-    if judged.plate_reaches_supports:
-        told = "use supports from the build plate only: one that stands on a part to hold up another locks the two together."
-        return f"U{told[1:]}" if beside_the_pieces else f"Its parts print in place apart from each other, so {told}"
-    told = (
-        "have to stand on the model: break out any that stands on one part to hold up another, or the two "
-        "stay locked together."
-    )
-    if beside_the_pieces:
-        return f"Some of its supports {told}"
-    return f"Its parts print in place apart from each other, and some of these supports {told}"
+    told = "use supports from the build plate only: one that stands on a part to hold up another locks the two together."
+    if not judged.plate_reaches_supports:
+        told += " What the plate cannot reach gets none and may sag."
+    return f"U{told[1:]}" if beside_the_pieces else f"Its parts print in place apart from each other, so {told}"
 
 
 def _build_recommendations(
@@ -8471,10 +7797,35 @@ def analyze_printability(
         }
         runner = _analysis_runner()
         if runner is not None:
-            return runner(_analyze_printability_here, file_path, **kwargs)
+            return _said_as_a_kit(runner(_analyze_printability_here, file_path, **kwargs), file_path, plate_number)
         report = _analyze_printability_here(file_path, **kwargs)
         _with_servers_check(report, file_path, kwargs)
+        return _said_as_a_kit(report, file_path, plate_number)
+
+
+#: Said after the kit's sentence, before the advice that reads the whole file.
+AS_ONE_PRINT = "The advice below reads the file as it stands, as one print."
+
+
+def _said_as_a_kit(report: PrintabilityReport, file_path: str, plate_number: int | None) -> PrintabilityReport:
+    """*report*, leading with what its file's own note says when the file
+    shows a kit put together (:func:`kiln.assembly_stage.put_together_said`):
+    its pieces print one at a time, so the supports the whole file needs are
+    not theirs.  The verdict says it (:func:`verdict`); the advice that
+    follows still reads the file as one print.  Every other file, and a
+    plate of a project, is returned as it was."""
+    if plate_number is not None:
         return report
+    said = _put_together_of(file_path)
+    if said:
+        report.put_together = said
+        report.recommendations = [f"{said} {AS_ONE_PRINT}", *report.recommendations]
+        if report.pieces is not None and report.pieces.floating:
+            from kiln.fusion_check import kit_floating_said
+
+            was, report.pieces.floating = report.pieces.floating, kit_floating_said(report.pieces.floating_bodies or 1)
+            report.recommendations = [report.pieces.floating if r == was else r for r in report.recommendations]
+    return report
 
 
 def _with_servers_check(report: PrintabilityReport, file_path: str, kwargs: dict[str, Any]) -> None:
@@ -8659,9 +8010,12 @@ class SupportJudgement:
     #: (:func:`_plate_reaches_every_support`).  ``False`` for every other
     #: part.
     plate_reaches_supports: bool = False
+    #: For a file whose own note says it shows a kit put together, the
+    #: sentence saying so (:attr:`PrintabilityReport.put_together`).
+    put_together: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "overhangs": self.overhangs.to_dict(),
             "bridging": self.bridging.to_dict(),
             "supports": self.supports.to_dict(),
@@ -8670,6 +8024,9 @@ class SupportJudgement:
             "triangle_count": self.triangle_count,
             "regions": [region.to_dict() for region in self.regions],
         }
+        if self.put_together:
+            out["put_together"] = self.put_together
+        return out
 
 
 #: Samples per region for the stands-on question: enough to cover an arm
@@ -10238,10 +9595,7 @@ def _analyze_printability_here(
     adhesion_force = _estimate_adhesion_force(
         bed_adhesion.contact_area_mm2, bbox, material=material,
         overlay=judgment_overlay,
-        footing_modulus_mm3=_footing_section_modulus(
-            triangles, z_min, layer_height=layer_height, height=bbox["z_max"] - bbox["z_min"],
-            tris=shared_tris,
-        ),
+        stands=_asked_whether_it_stays_put(file_path, material, printer_id, layer_height),
     )
 
     score_terms = _score_terms(
@@ -10776,16 +10130,44 @@ def footing(report: PrintabilityReport) -> str:
         return _then_held_down(report, f"It stands on only {_mm2_said(bed.contact_area_mm2)} mm2 of the bed{under}")
     force = report.adhesion_force
     level = getattr(force, "risk_level", "") if force is not None else ""
+    knocked = getattr(force, "on_the_plate", "") if force is not None else ""
+    said = getattr(force, "on_the_plate_said", "") if force is not None else ""
+    if said and _KNOCKED_OVER.get(knocked) == level:
+        # The answer's own reason, then this report's own brim or raft.  Only
+        # where the answer is what set the verdict: a part the report itself
+        # expects off the bed is told so in the report's words below.
+        return _then_held_down(report, said.rstrip(". "), ";")
     if level == "likely_detach":
-        return _then_held_down(report, "It is tall for what it stands on and is likely to come off the bed before it finishes")
+        return _then_held_down(report, "It is likely to come off the bed before it finishes")
     if level == "marginal":
         weak = getattr(force, "secure_withheld_for", "")
         if weak:
             return _then_held_down(
                 report, f"{weak} holds a standard build surface weakly, so it could come off the bed before it finishes", ";",
             )
-        return _then_held_down(report, "It is tall for what it stands on and could come off the bed before it finishes")
+        return _then_held_down(report, "It could come off the bed before it finishes")
     return ""
+
+
+#: The level of a part whose hold would read secure while whether it stays
+#: put on the plate was asked and not answered.
+NOT_CHECKED_LEVEL = "not_checked"
+
+
+def stays_put_not_checked(report: PrintabilityReport) -> str:
+    """The sentence saying that whether *report*'s part stays put on the
+    plate was not checked, why, and the fix; ``""`` when it was checked.
+    Said as the verdict, so "ready" is never read as an answer to a
+    question nobody answered."""
+    force = report.adhesion_force
+    if force is None or getattr(force, "on_the_plate_checked", False):
+        return ""
+    return getattr(force, "on_the_plate_said", "") or ""
+
+
+#: The two answers that say a part does not stay put on the plate
+#: (:mod:`kiln._pro_stands_bridge`), and the verdict each one sets.
+_KNOCKED_OVER = {"may_get_knocked_over": "marginal", "likely_knocked_over": "likely_detach"}
 
 
 def _on_a_small_spot(bed: BedAdhesionAnalysis) -> bool:
@@ -10992,15 +10374,29 @@ def verdict(report: PrintabilityReport) -> tuple[str, str]:
     answer that the part prints, or asks for a check, goes on to say how it
     must be held down when it stands on one small spot or could come off the
     bed (:func:`footing`), after its first sentence, and then that it prints
-    as separate parts when it does (:class:`PiecesAnalysis`).
+    as separate parts when it does (:class:`PiecesAnalysis`).  A file that
+    shows a kit put together (:attr:`PrintabilityReport.put_together`) is
+    ``check``, saying so and how each piece prints on its own: its pieces
+    print one at a time, so what the whole file would need is not the answer.
     """
     found = stops(report)
+    if report.put_together:
+        # A kit shown put together is printed piece by piece: what the whole
+        # file would need as one print is not the answer, and its pieces
+        # standing apart are the kit.  Every other stop is still said first.
+        kit_apart = report.pieces.floating if report.pieces is not None else ""
+        found = [stop for stop in found if stop != kit_apart]
+        if found:
+            return "wont_print", f"Won't print as it is: {found[0]} {report.put_together}"
+        return "check", f"Check before printing: {report.put_together[0].lower()}{report.put_together[1:]}"
     if found:
         return "wont_print", f"Won't print as it is: {found[0]}"
     held = footing(report)
+    unchecked = stays_put_not_checked(report)
     after = (
         report.pieces.note if report.pieces is not None else "",
         (report.plan_check or {}).get("note", ""),
+        unchecked,
     )
     reason = support_verdict(report)
     # A long bridge alone is one a slicer may bridge unsupported: said as a
@@ -11017,6 +10413,16 @@ def verdict(report: PrintabilityReport) -> tuple[str, str]:
         )
         return "check", " ".join(filter(None, said))
     notes = (held, *after)
+    if unchecked:
+        # A part is never called ready, or ready with supports, while a
+        # question about it went unanswered: the answer is "check".
+        rest = (
+            (f"It may also need supports ({reason})." if maybe else f"It also needs supports ({reason}).") if reason else "",
+            held,
+            report.pieces.note if report.pieces is not None else "",
+            (report.plan_check or {}).get("note", ""),
+        )
+        return "check", " ".join(filter(None, (f"Check before printing: {unchecked}", *rest)))
     if reason:
         first = f"May need supports ({reason})." if maybe else f"Prints with supports ({reason})."
         return "prints_with_supports", " ".join(filter(None, (first, *notes)))
@@ -11266,6 +10672,12 @@ def recommend_adhesion(
                 f"calls for one."
             )
 
+    if brim == 0 and adhesion_force is not None and adhesion_force.risk_level == NOT_CHECKED_LEVEL:
+        rationale = (
+            f"Good bed contact ({said}). Whether it stays put on the plate while it prints "
+            f"was not checked, so no brim was chosen for that."
+        )
+
     # A brim joins separate parts where they stand closer on the bed than
     # its two sides and a line between them: it is narrowed, or left off,
     # and the part is told what holds it down instead (a raft, when one was
@@ -11481,7 +10893,9 @@ def collect_failure_signals(
         signals["tool_temp_target"] = state.tool_temp_target
         signals["bed_temp_actual"] = state.bed_temp_actual
         signals["bed_temp_target"] = state.bed_temp_target
-        if state.print_error:
+        from kiln.printers.bambu_pauses import pause_kind_of
+
+        if state.print_error and not pause_kind_of(state):
             signals["print_error"] = state.print_error
     if report is not None:
         signals["adhesion_risk"] = report.bed_adhesion.adhesion_risk

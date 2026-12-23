@@ -295,7 +295,9 @@ class TestTheSliceModelTool:
         verdict = bed_fit.validate_gcode_for_printer(result["output_path"], _MK4)
         assert verdict["ok"], verdict
         assert "3.7 mm past the edge of the bed" in fit["skirt_dropped"] and "without one" in fit["skirt_dropped"]
-        assert "prints_past_bed" not in fit and not result.get("warnings")
+        assert "prints_past_bed" not in fit
+        # The one caution is that it nearly fills the bed: there is no room to move it in.
+        assert result["warnings"] == [fit["at_the_edge"]] and "nearly fills the bed" in fit["at_the_edge"]
 
     def _reslice(self, path: str, out: Path, brim_width: str) -> dict:
         from kiln.plugins.slicer_tools import _SlicerToolsPlugin

@@ -544,7 +544,8 @@ class TestShowing:
         # Read once: the stored result is not asked about a second time.
         assert _PrintWatcher._with_ending_question(watch, result) is result
         assert "ask_the_person" not in _PrintWatcher._with_ending_question(watch, {"outcome": "paused"})
-        assert "ending_question.attach(result, ending_can_owe=False)" in inspect.getsource(srv.await_print_completion)
+        assert "ending_question.attach(result, printer_name, ending_can_owe=False)" in inspect.getsource(
+            srv._wait_for_the_print)
 
     def test_a_cancel_being_sent_never_carries_the_printer_question(self, world):
         _history(world)

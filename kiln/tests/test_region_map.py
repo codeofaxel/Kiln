@@ -96,6 +96,12 @@ def _count_of(img, rgb: tuple[int, int, int]) -> int:  # noqa: ANN001
     return sum(n for n, c in _colors_of(img) if c == rgb)
 
 
+def _count_near(img, rgb: tuple[int, int, int], within: int = 40) -> int:  # noqa: ANN001
+    """Pixels within *within* of *rgb* on every channel: a mark drawn with
+    smooth edges holds few pixels of exactly its color."""
+    return sum(n for n, c in _colors_of(img) if all(abs(a - b) <= within for a, b in zip(c, rgb, strict=True)))
+
+
 def _legacy_id_palette(count: int) -> list[tuple[int, int, int]]:
     """The palette shape a region map gets when nobody thinks about it.
 
@@ -169,9 +175,9 @@ class TestBurnedInChrome:
             # Text below it, in the same bar.
             band = [img.getpixel((x, 20))[:3] for x in range(10, 300)]
             assert len(set(band)) > 1, "the header bar is blank — no title drawn"
-            # And a footer strip that is neither paper nor the header.
+            # And a footer strip on the same bar as the header, not on paper.
             foot = img.getpixel((5, img.height - 5))[:3]
-            assert foot != _HEADER_BG
+            assert foot == _HEADER_BG
             assert foot != img.getpixel((img.width // 3, _HEADER_H + 5))[:3]
 
     def test_disclaimer_text_is_drawn_at_both_ends(
@@ -319,7 +325,7 @@ class TestSelfIdentification:
         plain = str(tmp_path / "plain.png")
         render_colored_mesh(
             shaded, output_path=plain, width=400, height=400,
-            background=(240, 240, 236), shading="matte", background_gradient=False,
+            background=(240, 240, 240), shading="matte", background_gradient=False,
         )
         with Image.open(plain) as img:
             assert _count_of(img.convert("RGB"), _CALLOUT_FILL) < 20
@@ -456,7 +462,7 @@ class TestBrandRail:
         with Image.open(out).convert("RGB") as img:
             rail = img.crop((0, 0, img.width, _HEADER_H))
             sheet = img.crop((0, _HEADER_H, img.width, img.height))
-            assert _count_of(rail, _EMBER) > 20, "no Kiln mark in the header"
+            assert _count_near(rail, _EMBER) > 20, "no Kiln mark in the header"
             assert _count_of(sheet, _EMBER) == 0, (
                 "brand orange below the rail would read as a filament color"
             )
@@ -476,6 +482,48 @@ class TestBrandRail:
         assert ("K", "I", "L", "N") in runs, drawn[:12]
         assert "bracket_v3.stl" in drawn
         assert "kiln3d.com" in drawn
+
+    def test_the_rail_is_kilns_top_bar(
+        self, banded: tuple[list[tuple], list[int]], tmp_path: Path
+    ) -> None:
+        from PIL import Image
+
+        tris, regions = banded
+        out = str(tmp_path / "map.png")
+        render_region_map(tris, regions, output_path=out, width=700, height=560)
+        with Image.open(out).convert("RGB") as img:
+            # The web app's top bar surface, #121212.
+            assert img.getpixel((4, 4)) == (18, 18, 18)
+
+    def test_the_mark_is_drawn_smooth(
+        self, banded: tuple[list[tuple], list[int]], tmp_path: Path
+    ) -> None:
+        """A mark traced in hard pixels holds three colors (the rail, the
+        shell, the ember); one drawn smooth blends between them."""
+        from PIL import Image
+
+        tris, regions = banded
+        out = str(tmp_path / "map.png")
+        render_region_map(tris, regions, output_path=out, width=700, height=560)
+        with Image.open(out).convert("RGB") as img:
+            mark = img.crop((14, 16, 50, 52))
+            assert len(set(mark.getdata())) > 12
+
+    def test_bold_text_is_drawn_in_a_bold_face(self) -> None:
+        """The wordmark and the title ask for bold, and bold text draws in a
+        bold face on every host that has one."""
+        from PIL import Image, ImageDraw
+
+        from kiln import _fonts
+
+        def ink(bold: bool) -> int:
+            canvas = Image.new("L", (200, 40), 0)
+            ImageDraw.Draw(canvas).text((4, 4), "KILN MAP", fill=255, font=_fonts.load_font(19, bold=bold))
+            return sum(1 for value in canvas.getdata() if value > 128)
+
+        if not isinstance(_fonts.load_font(19, bold=True), type(_fonts.load_font(19))):
+            pytest.skip("host has no real face")
+        assert ink(True) > ink(False) * 1.15
 
 
 class TestCallouts:

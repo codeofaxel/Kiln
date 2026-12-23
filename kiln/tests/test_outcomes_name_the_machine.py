@@ -36,7 +36,13 @@ from kiln.registry import PrinterRegistry
 
 
 @pytest.fixture(autouse=True)
-def _reset_lifecycle_state():
+def _reset_lifecycle_state(tmp_path, monkeypatch):
+    # A throwaway database: an ending the printer did not name is written
+    # straight to the store, and one test's row must not answer another's.
+    import kiln.persistence as persistence
+
+    monkeypatch.setenv("KILN_DB_PATH", str(tmp_path / "kiln.db"))
+    monkeypatch.setattr(persistence, "_db", None)
     hook._HOOK_STATE = hook._HookState()
     pm.reset_progress_observations()
     yield
@@ -152,7 +158,12 @@ def test_a_cancel_is_spent_on_the_printer_it_was_meant_for(
     _push(workshop, "IDLE", job="spool-holder")
 
     by_printer = {c["printer_name"]: c["outcome"] for c in _no_db_writes}
-    assert by_printer == {"garage": "success", "workshop": "cancelled"}
+    # The garage print went idle with no stop asked for: it names no ending,
+    # so it is recorded as unknown at the store and never as a cancel.
+    assert by_printer == {"workshop": "cancelled"}
+    from kiln.persistence import get_db
+
+    assert get_db().get_print_outcome("bracket")["outcome"] == "unknown"
 
 
 def test_a_cancelled_print_is_not_recorded_as_a_success(

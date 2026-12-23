@@ -141,6 +141,74 @@ def test_sharing_on_and_off_are_remembered(monkeypatch):
     assert community_sharing_enabled() is False
 
 
+def _sharing_on(monkeypatch, typed: str):
+    _a_person_at_the_terminal(monkeypatch)
+    from kiln.cli.main import cli
+
+    return CliRunner().invoke(cli, ["sharing", "on"], input=typed)
+
+
+def _shares() -> tuple[bool, bool]:
+    return community_sharing_enabled(), _telemetry_enabled()
+
+
+@pytest.mark.parametrize(("typed", "shares", "said"), [
+    ("n\n", False, "Sharing is off."),
+    ("y\n", True, "Sharing is on. Thank you"),
+    ("\nn\n", False, "Sharing is off."),  # Enter alone is no answer
+])
+def test_where_sharing_is_on_it_says_so_and_a_no_turns_it_off(monkeypatch, typed, shares, said):
+    """A default install shares already: the person reads that, and their
+    answer is what happens."""
+    result = _sharing_on(monkeypatch, typed)
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith("Sharing is on now on this computer.\n")
+    assert sharing_nudge.WHAT_IS_SHARED in result.output
+    assert "It is off until you turn it on" not in result.output
+    assert said in result.output
+    assert _shares() == (shares, shares) and sharing_consent.stored_answer() is shares
+
+
+def test_where_sharing_is_on_an_answer_never_given_changes_nothing(monkeypatch):
+    result = _sharing_on(monkeypatch, "")
+    assert result.exit_code != 0
+    assert _shares() == (True, True) and sharing_consent.stored_answer() is None
+
+
+@pytest.mark.parametrize("why_off", ["asks_first", "said_no"])
+@pytest.mark.parametrize(("typed", "shares"), [("n\n", False), ("\n", False), ("y\n", True)])
+def test_where_sharing_is_off_it_says_so_and_only_a_yes_turns_it_on(monkeypatch, why_off, typed, shares):
+    if why_off == "asks_first":
+        _ask(monkeypatch)
+    else:
+        sharing_consent.record_answer(False, via="test")
+    result = _sharing_on(monkeypatch, typed)
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith("Sharing is off now on this computer.\n")
+    assert sharing_nudge.WHAT_IS_SHARED in result.output
+    assert ("Sharing stays off." in result.output) is (not shares)
+    assert _shares() == (shares, shares)
+
+
+def test_sharing_that_is_partly_on_says_which_part_and_a_no_stops_it(monkeypatch):
+    monkeypatch.setenv(sharing_consent.COMMUNITY_ENV, "false")
+    result = _sharing_on(monkeypatch, "n\n")
+    assert "print results are off and the daily usage report is on." in result.output.splitlines()[0]
+    assert _shares() == (False, False)
+
+
+def test_a_yes_a_setting_overrides_is_not_said_to_be_on(monkeypatch):
+    for var in _ENVS:
+        monkeypatch.setenv(var, "false")
+    result = _sharing_on(monkeypatch, "y\n")
+    assert "a setting on this computer keeps some of it off" in result.output
+    assert "Sharing is on" not in result.output and _shares() == (False, False)
+
+
+def test_the_chat_question_is_the_description_and_that_it_is_off():
+    assert sharing_nudge.QUESTION == f"{sharing_nudge.WHAT_IS_SHARED} It is off until you turn it on."
+
+
 def test_the_choice_works_before_the_terms_are_accepted(monkeypatch):
     """Saying no to sharing is a privacy choice and sends nothing; a fresh
     install's terms step must not stand in front of it."""

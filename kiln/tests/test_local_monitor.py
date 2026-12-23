@@ -1096,8 +1096,7 @@ class TestARepeatWhileThePanelIsLive:
 
     def test_the_default_printer_is_one_panel_however_the_call_spells_it(self):
         """``monitor_print()`` and ``monitor_print(printer_name="default")``
-        are one printer; keyed by the raw argument they were two, and the
-        second spelling drew a second live panel."""
+        are one printer, with one live panel."""
         self._poll()
         sc = _run_hook(_apps_host(), "monitor_print", {"printer_name": "default"})
         assert sc["shown"]["repeat"] == "live_panel"
@@ -1109,9 +1108,10 @@ class TestARepeatWhileThePanelIsLive:
         self._poll()
         assert _run_hook(_apps_host(), "monitor_print_vision")["shown"]["repeat"] == "live_panel"
 
-    def test_the_note_names_the_doors_that_replace_a_repeat(self):
+    def test_the_note_says_the_report_is_still_for_the_person(self):
+        """The note asks for the report whole and names no other status tool."""
         note = local_monitor.LIVE_PANEL_NOTE
-        assert "printer_status" in note and "first_layer_status" in note
+        assert "show it whole" in note and "printer_status" not in note
         assert "show_panel=True" in note
 
     def test_the_clause_says_the_panel_polls_itself(self):
@@ -1119,7 +1119,7 @@ class TestARepeatWhileThePanelIsLive:
         refresh the panel; the panel polls for itself."""
         clause = local_monitor.MONITOR_DESCRIPTION_CLAUSE
         assert "polls the printer itself" in clause
-        assert "printer_status" in clause and "first_layer_status" in clause
+        assert "await_print_completion" in clause and "do not call this tool again" not in clause
         assert "show_panel=True" in clause
         assert "refreshes with each monitoring call" not in clause
         assert "keep watching through" not in clause

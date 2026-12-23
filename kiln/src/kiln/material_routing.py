@@ -556,7 +556,7 @@ def basic_materials(
     hand.
     """
     from kiln._pro_routing_bridge import FEATURE
-    from kiln.material_basics import basic_list, basic_pick_line
+    from kiln.material_basics import basic_list, basic_pick_line, hotend_narrowing_made
 
     cautions: list[str] = []
     try:
@@ -585,7 +585,7 @@ def basic_materials(
         cautions.insert(0, listed.rules_line)
     if on_hand is not None:
         cautions.append(_not_on_hand_line(on_hand))
-    note = basic_pick_line(miss, feature=FEATURE, hotend_known=limit is not None)
+    note = basic_pick_line(miss, feature=FEATURE, hotend_known=hotend_narrowing_made(limit))
     return BasicMaterials(
         plastics=listed.plastics, note=note, miss=miss, hotend_limit_c=limit, cautions=cautions,
         on_hand=[] if on_hand is not None else None,

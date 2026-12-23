@@ -115,6 +115,18 @@ def _seed_vendor_table(
     return path
 
 
+@pytest.fixture
+def own_folder(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The lookup's disk folder, this test's own: a note of an earlier
+    test's ask in the shared home would hold back this test's ask."""
+    from kiln.printers import bambu_hms_text
+
+    where = Path(tmp_path) / "bambu_hms"
+    monkeypatch.setattr(bambu_hms_text, "_cache_dir", lambda: where)
+    bambu_hms_text._reset_for_tests()
+    return where
+
+
 def _join_fault_notices(timeout: float = 5.0) -> None:
     for t in threading.enumerate():
         if t.name == "kiln-fault-notice":
@@ -351,7 +363,7 @@ class TestTheLookupPlumbing:
         ) is None
 
     def test_a_missing_table_asks_the_vendor_once_in_the_background(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, own_folder: Path
     ) -> None:
         from kiln.printers import bambu_hms_text
 
@@ -386,7 +398,7 @@ class TestTheLookupPlumbing:
         assert asked == [DEVICE_TYPE]
 
     def test_a_fresh_answer_lands_on_disk_and_in_the_next_read(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, own_folder: Path
     ) -> None:
         from kiln.printers import bambu_hms_text
 
@@ -416,8 +428,8 @@ class TestTheLookupPlumbing:
         assert found is not None and found[0] == VENDOR_SENTENCE
         assert bambu_hms_text._cache_path(DEVICE_TYPE).exists()
 
-    def test_an_expired_table_still_answers_and_asks_for_a_fresh_one(
-        self, monkeypatch: pytest.MonkeyPatch
+    def test_an_old_table_still_answers_and_asks_for_nothing(
+        self, monkeypatch: pytest.MonkeyPatch, own_folder: Path
     ) -> None:
         from kiln.printers import bambu_hms_text
 
@@ -437,13 +449,14 @@ class TestTheLookupPlumbing:
             if t.name.startswith("kiln-bambu-hms-text-"):
                 t.join(5.0)
 
-        # Yesterday's sentence is still the vendor's sentence.
+        # An old sentence is still the vendor's sentence, and a code the
+        # table knows is never a reason to ask.
         assert found is not None and found[0] == VENDOR_SENTENCE
-        assert asked == [DEVICE_TYPE]
+        assert asked == []
 
     @pytest.mark.parametrize("var", ["KILN_OFFLINE", "KILN_NO_BAMBU_HMS_TEXT"])
     def test_offline_reads_the_disk_and_never_asks(
-        self, monkeypatch: pytest.MonkeyPatch, var: str
+        self, monkeypatch: pytest.MonkeyPatch, var: str, own_folder: Path
     ) -> None:
         from kiln.printers import bambu_hms_text
 
@@ -457,12 +470,19 @@ class TestTheLookupPlumbing:
             fetched_at=time.time() - 3 * 24 * 3600,
         )
 
-        assert bambu_hms_text.kick_background_refresh(DEVICE_TYPE) is False
         found = bambu_hms_text.lookup_screen_text(
             MEASURED_CODE, device_type=DEVICE_TYPE, kind="print_error"
         )
+        # A code the table lacks would ask, if asking were allowed.
+        missing = bambu_hms_text.lookup_screen_text(
+            "1200-8002", device_type=DEVICE_TYPE, kind="print_error"
+        )
+        for t in threading.enumerate():
+            if t.name.startswith("kiln-bambu-hms-text-"):
+                t.join(5.0)
 
         assert found is not None and found[0] == VENDOR_SENTENCE
+        assert missing is None
         assert asked == []
 
     def test_the_request_names_the_device_type_and_no_credentials(self) -> None:
@@ -613,11 +633,11 @@ class TestEveryDoor:
         assert describe_screen_faults(None) == []
         assert describe_screen_faults("nonsense") == []
 
-    def test_every_bambu_status_read_warms_the_table(
-        self, adapter: Any, monkeypatch: pytest.MonkeyPatch
+    def test_a_healthy_status_read_asks_for_nothing(
+        self, adapter: Any, monkeypatch: pytest.MonkeyPatch, own_folder: Path
     ) -> None:
-        """Warmed on a healthy reading, so the sentence is on disk BEFORE the
-        first fault -- not fetched in the moment it is needed."""
+        """No fault, no ask: the vendor's list is asked for only when the
+        printer reports a code the list on record has no sentence for."""
         from kiln.printers import bambu_hms_text
 
         asked: list[str] = []
@@ -632,4 +652,4 @@ class TestEveryDoor:
             if t.name.startswith("kiln-bambu-hms-text-"):
                 t.join(5.0)
 
-        assert asked == [DEVICE_TYPE]
+        assert asked == []

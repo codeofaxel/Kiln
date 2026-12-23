@@ -39,6 +39,7 @@ from kiln.events import Event, EventBus, EventType
 from kiln.gcode import validate_gcode, validate_gcode_for_printer
 from kiln.printers.base import (
     JobProgress,
+    JobResult,
     PrinterCapabilities,
     PrinterFile,
     PrinterState,
@@ -221,7 +222,7 @@ class TestFullPipeline:
                 bed_temp_actual=60.0, bed_temp_target=60.0,
             ),
             PrinterState(
-                state=PrinterStatus.IDLE, connected=True,
+                state=PrinterStatus.IDLE, connected=True, last_job_result=JobResult.COMPLETED,
                 tool_temp_actual=35.0, tool_temp_target=0.0,
                 bed_temp_actual=30.0, bed_temp_target=0.0,
             ),

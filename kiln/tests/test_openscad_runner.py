@@ -352,10 +352,8 @@ class TestRunnerContract:
 #: subprocess call in each of these modules is an OpenSCAD launch.  A
 #: non-OpenSCAD subprocess call added to one of these fails this test.
 _OPENSCAD_MODULES = (
-    "decoration_helpers.py",
     "design_reasoning.py",
     "emboss_generator.py",
-    "generation/gemini.py",
     "generation/openscad.py",
     "model_visualizer.py",
     "multicolor_3mf.py",

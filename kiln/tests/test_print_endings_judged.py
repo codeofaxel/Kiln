@@ -278,6 +278,7 @@ _NOT_A_JUDGE = {
     "plugins/queue_tools.py": "queue job states",
     "print_dna.py": "the words a print DNA record may carry",
     "print_recovery.py": "recovery strategy tallies",
+    "print_videos.py": "how one print ended, as the printer or its record says, for that print's video",
     "scheduler.py": "queue job states; a resolved ending is judged where it is shared",
     "traceability.py": "a traceability record's states",
 }

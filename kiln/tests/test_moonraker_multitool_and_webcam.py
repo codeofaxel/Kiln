@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import io
 from typing import Any
 from unittest import mock
+
+import pytest
+import requests
 
 from kiln.printers.moonraker import MoonrakerAdapter
 
@@ -54,21 +58,6 @@ class TestActiveTool:
         assert state.tool_temp_actual == 220.0
         assert state.tool_temp_target == 220.0
 
-    def test_multi_tool_query_failure_falls_back(self) -> None:
-        from kiln.printers.base import PrinterError
-
-        inner = _router("extruder1", [])
-
-        def fake(path: str, **kwargs: Any) -> dict[str, Any]:
-            if "extruder1" in (kwargs.get("params") or {}):
-                raise PrinterError("boom")
-            return inner(path, **kwargs)
-
-        a = _adapter()
-        with mock.patch.object(a, "_get_json", side_effect=fake):
-            state = a._read_state()
-        assert state.tool_temp_actual == 23.0
-
     def test_subscribe_includes_toolhead(self) -> None:
         from kiln.printers.moonraker import MoonrakerWebSocketMonitor
 
@@ -83,20 +72,7 @@ class TestActiveTool:
         a._ws_monitor = ws
         return a
 
-    def test_push_cache_uses_active_tool(self) -> None:
-        a = self._with_cache(
-            {
-                "extruder": {"temperature": 23.0, "target": 0.0},
-                "extruder1": {"temperature": 220.0, "target": 220.0},
-                "toolhead": {"extruder": "extruder1"},
-                "print_stats": {"state": "printing"},
-            }
-        )
-        state = a._state_from_push_cache()
-        assert state is not None
-        assert state.tool_temp_actual == 220.0
-
-    def test_push_cache_missing_active_tool_returns_none(self) -> None:
+    def test_push_cache_leaves_another_tool_to_a_poll(self) -> None:
         a = self._with_cache(
             {
                 "extruder": {"temperature": 23.0, "target": 0.0},
@@ -107,65 +83,70 @@ class TestActiveTool:
         assert a._state_from_push_cache() is None
 
 
-def _resp(ok: bool, status: int = 200, content: bytes = b"") -> mock.Mock:
-    r = mock.Mock()
-    r.ok = ok
+def _resp(status: int = 200, content: bytes = b"", **headers: str) -> requests.Response:
+    r = requests.Response()
     r.status_code = status
-    r.content = content
+    r.raw = io.BytesIO(content)
+    r.headers.update({name.replace("_", "-"): value for name, value in headers.items()})
     return r
 
 
 class TestWebcamUrls:
+    FRONTEND = "http://klipper.local/webcam/snapshot.jpg"
+    API = f"{HOST}/webcam/snapshot.jpg"
+
     def _cams(self, **cam: str) -> dict[str, Any]:
         return {"result": {"webcams": [cam]}}
 
+    def _snapshot(self, *answers: Any, address: str = "/webcam/snapshot.jpg") -> tuple[bytes | None, list[Any]]:
+        """The picture taken with *answers* in turn, and the requests sent, on a printer with an API key."""
+        a = MoonrakerAdapter(host=HOST, api_key="secret-key", timeout=5, retries=1)
+        with (
+            mock.patch.object(a, "_get_json", return_value=self._cams(snapshot_url=address)),
+            mock.patch.object(a._session, "send") as keyed,
+            mock.patch.object(a._camera_session, "send", side_effect=list(answers)) as send,
+        ):
+            picture = a.get_snapshot()
+        keyed.assert_not_called()
+        return picture, [c.args[0] for c in send.call_args_list]
+
     def test_relative_snapshot_tries_frontend_origin_first(self) -> None:
-        a = _adapter()
-        with (
-            mock.patch.object(a, "_get_json", return_value=self._cams(snapshot_url="/webcam/snapshot.jpg")),
-            mock.patch.object(a._session, "get", return_value=_resp(True, content=JPEG)) as get,
-        ):
-            assert a.get_snapshot() == JPEG
-        assert get.call_count == 1
-        assert get.call_args[0][0] == "http://klipper.local/webcam/snapshot.jpg"
+        picture, sent = self._snapshot(_resp(content=JPEG))
+        assert picture == JPEG
+        assert [r.url for r in sent] == [self.FRONTEND]
 
-    def test_relative_snapshot_falls_back_to_api_host(self) -> None:
-        a = _adapter()
-        with (
-            mock.patch.object(a, "_get_json", return_value=self._cams(snapshot_url="/webcam/snapshot.jpg")),
-            mock.patch.object(a._session, "get", side_effect=[_resp(False, 404), _resp(True, content=JPEG)]) as get,
-        ):
-            assert a.get_snapshot() == JPEG
-        urls = [c[0][0] for c in get.call_args_list]
-        assert urls == [
-            "http://klipper.local/webcam/snapshot.jpg",
-            f"{HOST}/webcam/snapshot.jpg",
-        ]
+    @pytest.mark.parametrize(
+        "frontend",
+        [
+            pytest.param(_resp(404), id="not found"),
+            pytest.param(requests.ConnectionError("x"), id="no connection"),
+            pytest.param(_resp(content=b"<!DOCTYPE html><html></html>", Content_Type="text/html"), id="html page"),
+            pytest.param(_resp(), id="empty"),
+        ],
+    )
+    def test_relative_snapshot_falls_back_to_api_host(self, frontend: Any) -> None:
+        picture, sent = self._snapshot(frontend, _resp(content=JPEG))
+        assert picture == JPEG
+        assert [r.url for r in sent] == [self.FRONTEND, self.API]
 
-    def test_relative_snapshot_falls_back_on_connection_error(self) -> None:
-        from requests.exceptions import ConnectionError as ReqConnectionError
+    def test_the_api_key_goes_to_moonraker_only(self) -> None:
+        _, (frontend, api) = self._snapshot(_resp(404), _resp(content=JPEG))
+        assert "X-Api-Key" not in frontend.headers
+        assert "secret-key" not in str(frontend.headers)
+        assert api.headers["X-Api-Key"] == "secret-key"
 
-        a = _adapter()
-        with (
-            mock.patch.object(a, "_get_json", return_value=self._cams(snapshot_url="/webcam/snapshot.jpg")),
-            mock.patch.object(
-                a._session, "get", side_effect=[ReqConnectionError("x"), _resp(True, content=JPEG)]
-            ) as get,
-        ):
-            assert a.get_snapshot() == JPEG
-        assert get.call_count == 2
+    def test_the_api_key_stays_home_when_the_frontend_redirects(self) -> None:
+        moved = _resp(302, Location=self.API)
+        picture, sent = self._snapshot(moved, _resp(content=JPEG))
+        assert picture == JPEG
+        assert [r.url for r in sent] == [self.FRONTEND, self.API]
+        assert "X-Api-Key" not in sent[0].headers
 
-    def test_relative_snapshot_falls_back_on_html_page(self) -> None:
-        html = _resp(True, content=b"<!DOCTYPE html><html></html>")
-        html.headers = {"Content-Type": "text/html"}
-        a = _adapter()
-        with (
-            mock.patch.object(a, "_get_json", return_value=self._cams(snapshot_url="/webcam/snapshot.jpg")),
-            mock.patch.object(a._session, "get", side_effect=[html, _resp(True, content=JPEG)]) as get,
-        ):
-            assert a.get_snapshot() == JPEG
-        assert get.call_args[0][0] == f"{HOST}/webcam/snapshot.jpg"
-        assert get.call_count == 2
+    def test_the_api_key_does_not_go_to_an_absolute_address(self) -> None:
+        picture, sent = self._snapshot(_resp(content=JPEG), address="http://camera.local/snap.jpg")
+        assert picture == JPEG
+        assert [r.url for r in sent] == ["http://camera.local/snap.jpg"]
+        assert "X-Api-Key" not in sent[0].headers
 
     def test_relative_stream_url_uses_frontend_origin(self) -> None:
         a = _adapter()

@@ -140,10 +140,12 @@ MONITOR_DESCRIPTION_CLAUSE = (
     "here, attached but unconfirmed, or not available in this app (then it "
     "names the web monitor instead); repeat what that line says and never "
     "tell the person a panel is open on the strength of this description. "
-    "The panel polls the printer itself once open, so do not call this "
-    "tool again to refresh it: later checks go through printer_status or "
-    "first_layer_status, and a repeat while the panel is live returns the "
-    "text report with a one-line card, not a second panel. Pass "
+    "The panel polls the printer itself once open, so it needs no call to "
+    "refresh it. The report does: while a print runs, the person is shown "
+    "this whole report every 10 minutes or every 10% of the print, and "
+    "await_print_completion comes back with it each time it is due. Calling "
+    "this tool again while the panel is live returns the text report with a "
+    "one-line card, not a second panel. Pass "
     "show_panel=True only when the person asks to see the panel again. "
     "Free with a Kiln sign-in; the text report below is always complete "
     "on its own."
@@ -175,6 +177,9 @@ LIVE_MONITOR_LINES: dict[str, str] = {
         "Live monitor: the panel an earlier call opened is still live above "
         "and refreshes itself."
     ),
+    # A report a wait handed over, in an app that draws the panel but has
+    # none up now (it was closed, or its tab is hidden).
+    "closed": f"Live monitor: not open in this app right now; it is also at {WEB_MONITOR_URL} (sign-in required).",
 }
 
 #: What the report's ``Camera:`` line says to the person; the saved frame's
@@ -191,6 +196,7 @@ CAMERA_LINES: dict[str, str] = {
     ),
     "open": "Camera: live in the panel above.",
     "repeat": "Camera: live in the panel above.",
+    "closed": f"Camera: frame captured; the live camera is in the monitor at {WEB_MONITOR_URL}.",
 }
 
 #: The line after ``Camera:``, also ``live_monitor.snapshot_note``: the panel is
@@ -198,6 +204,12 @@ CAMERA_LINES: dict[str, str] = {
 AGENT_STILL_LINE = (
     "Your own still of this moment, to look at and judge the print by: {path} "
     "(a file on this computer for you, not a link to give the person)."
+)
+
+#: What ``live_monitor.pictures_note`` says in the still's place when the person set pictures to key moments.
+NO_STILL_LINE = (
+    "Pictures are set to key moments, so this report has no still for you to open. Add no camera line. The person "
+    "can ask for a look at any time."
 )
 
 #: The report's ``Camera:`` line when it names the file it saved — one
@@ -944,8 +956,8 @@ PANEL_LIVE_WINDOW_SECONDS = 90.0
 LIVE_PANEL_NOTE = (
     "The live monitor an earlier call opened is still polling above, so this "
     "result's panel is a one-line card rather than a second monitor. The "
-    "panel keeps itself current: check on the print with printer_status or "
-    "first_layer_status, and pass show_panel=True only when the person asks "
+    "panel keeps itself current; the report above is still for the person: "
+    "show it whole. Pass show_panel=True only when the person asks "
     "to see the panel again."
 )
 
@@ -1075,11 +1087,7 @@ def _say_live_monitor(inner: Any, sc: dict, grade: str) -> None:
     line, addressed to the agent as its still to look at and not a link for
     the person, and to ``live_monitor.snapshot_file``.
     """
-    block: dict[str, Any] = {
-        "panel": "open" if grade == "repeat" else grade,
-        "note": LIVE_MONITOR_LINES[grade],
-        "web": WEB_MONITOR_URL,
-    }
+    block = _live_monitor_block(grade)
     blocks = tool_result_blocks(inner)
     for item in blocks if isinstance(blocks, list) else []:
         text = getattr(item, "text", None)
@@ -1087,17 +1095,49 @@ def _say_live_monitor(inner: Any, sc: dict, grade: str) -> None:
             continue
         if _is_json_text(text):
             break
-        m = _CAMERA_PATH_LINE.search(text)
-        if m:
-            block["snapshot_file"] = m.group("path")
-            still = AGENT_STILL_LINE.format(path=m.group("path"))
-            block["snapshot_note"] = still
-            text = text[: m.start()] + f"{CAMERA_LINES[grade]}\n{still}" + text[m.end():]
+        text, still = _graded_report(text, grade, block)
         # A frozen block still gets the structured verdict.
         with contextlib.suppress(Exception):
-            item.text = f"{text.rstrip()}\n{LIVE_MONITOR_LINES[grade]}"
+            item.text = text if not still else text.replace(CAMERA_LINES[grade], f"{CAMERA_LINES[grade]}\n{still}", 1)
         break
     sc["live_monitor"] = block
+
+
+def _live_monitor_block(grade: str) -> dict[str, Any]:
+    return {
+        "panel": "open" if grade == "repeat" else grade,
+        "note": LIVE_MONITOR_LINES[grade],
+        "web": WEB_MONITOR_URL,
+    }
+
+
+def _graded_report(text: str, grade: str, block: dict[str, Any], *, picture: bool = True) -> tuple[str, str]:
+    """The text report with its camera and live-monitor lines said for *grade*,
+    and the agent's own line about its still (``""`` without one), which also
+    goes into *block*.  Without *picture* the text is the same and *block* says
+    no still comes with it."""
+    still = ""
+    m = _CAMERA_PATH_LINE.search(text)
+    if m:
+        if picture:
+            block["snapshot_file"] = m.group("path")
+            still = block["snapshot_note"] = AGENT_STILL_LINE.format(path=m.group("path"))
+        else:
+            block["pictures_note"] = NO_STILL_LINE
+        text = text[: m.start()] + CAMERA_LINES[grade] + text[m.end():]
+    return f"{text.rstrip()}\n{LIVE_MONITOR_LINES[grade]}", still
+
+
+def carried_report(text: str, printer_name: str | None, *, picture: bool = True) -> tuple[str, dict[str, Any]]:
+    """``monitor_print``'s report as another tool hands it over: the text for
+    the person, and the ``live_monitor`` block.  The panel is said to be open
+    only while it is polling; ``panel`` is ``"closed"`` in an app that has
+    drawn it and has none up now, ``"none"`` in one that never has.  *picture*
+    is whether the agent is given the report's still."""
+    grade = "repeat" if _panel_is_live(printer_name) else "closed" if _host_proven_to_render() else "none"
+    block = _live_monitor_block(grade)
+    said, _ = _graded_report(text, grade, block, picture=picture)
+    return said, block
 
 
 def _log_signal_once(attaching: bool) -> None:

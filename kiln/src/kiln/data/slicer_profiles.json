@@ -281,7 +281,8 @@
     "display_name": "Generic Klipper Printer (Moonraker)"
   },
   "aon_m2_plus": {
-    "display_name": "AON3D AON-M2+"
+    "display_name": "AON3D AON-M2+",
+    "feeds": 2
   },
   "qidi_plus4": {
     "display_name": "QIDI Plus 4"
@@ -311,28 +312,39 @@
     "display_name": "Creality Ender 3 S1 Pro"
   },
   "aon_hylo": {
-    "display_name": "AON3D Hylo"
+    "display_name": "AON3D Hylo",
+    "feeds": 2
   },
   "intamsys_610ht": {
-    "display_name": "INTAMSYS FUNMAT PRO 610HT"
+    "display_name": "INTAMSYS FUNMAT PRO 610HT",
+    "feeds": 2
   },
   "visionminer_22idex_v4": {
-    "display_name": "Vision Miner 22 IDEX v4"
+    "display_name": "Vision Miner 22 IDEX v4",
+    "feeds": 2
   },
   "bambu_h2d": {
-    "display_name": "Bambu Lab H2D"
+    "display_name": "Bambu Lab H2D",
+    "feeds": 2,
+    "nozzle_count": 2
   },
   "bambu_h2d_pro": {
-    "display_name": "Bambu Lab H2D Pro"
+    "display_name": "Bambu Lab H2D Pro",
+    "feeds": 2,
+    "nozzle_count": 2
   },
   "bambu_h2c": {
-    "display_name": "Bambu Lab H2C"
+    "display_name": "Bambu Lab H2C",
+    "feeds": 2
   },
   "bambu_x2d": {
-    "display_name": "Bambu Lab X2D"
+    "display_name": "Bambu Lab X2D",
+    "feeds": 2,
+    "nozzle_count": 2
   },
   "snapmaker_u1": {
-    "display_name": "Snapmaker U1"
+    "display_name": "Snapmaker U1",
+    "feeds": 4
   },
   "anycubic_kobra_x": {
     "display_name": "Anycubic Kobra X"

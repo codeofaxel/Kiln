@@ -277,3 +277,86 @@ def test_the_tool_declines_for_a_backend_that_cannot(monkeypatch):
     assert result["error"]["code"] == "NOT_SUPPORTED"
     assert "power-" in result["error"]["message"]
     adapter.clear_error.assert_not_called()
+
+
+def _stand_in(*readings: PrinterState):
+    """A Bambu stand-in that can clear, reading back *readings* in turn."""
+    from unittest.mock import MagicMock
+
+    from kiln.printers.bambu import BambuAdapter
+
+    adapter = MagicMock(spec=BambuAdapter)
+    adapter.name = "bambu"
+    adapter.capabilities = PrinterCapabilities(can_clear_error=True)
+    adapter.get_state.side_effect = list(readings)
+    adapter.clear_error.return_value = PrintResult(success=True, message="sent")
+    return adapter
+
+
+def _stale_idle() -> PrinterState:
+    """A reading 5 h 42 min old, last known idle."""
+    return PrinterState(
+        connected=True, state=PrinterStatus.IDLE,
+        state_age_seconds=20535.0, state_stale_after_seconds=60.0,
+    )
+
+
+def test_nothing_is_sent_on_a_reading_too_old_to_vouch_for(monkeypatch):
+    """A stale reading shows neither a fault nor a clear bed."""
+    from kiln import server
+
+    adapter = _stand_in(_stale_idle())
+    monkeypatch.setattr(server, "_get_adapter", lambda: adapter)
+
+    result = _tool(server)()
+
+    assert result["success"] is False
+    said = result["error"]["message"]
+    assert "cannot tell" in said and "about 5 hours 42 minutes" in said
+    assert said.count("power-cycl") == 2  # the screen check and the "do not"
+    adapter.clear_error.assert_not_called()
+
+
+def test_a_current_idle_reading_has_nothing_to_clear(monkeypatch):
+    from kiln import server
+
+    adapter = _stand_in(PrinterState(connected=True, state=PrinterStatus.IDLE))
+    monkeypatch.setattr(server, "_get_adapter", lambda: adapter)
+
+    result = _tool(server)()
+
+    assert result["success"] is False
+    assert result["error"]["code"] == "NOTHING_TO_CLEAR"
+    assert "no error" in result["error"]["message"]
+    adapter.clear_error.assert_not_called()
+
+
+def test_a_stale_read_back_does_not_say_cleared(monkeypatch):
+    """The send happened; whether it took is not known from an old reading."""
+    from kiln import server
+
+    adapter = _stand_in(PrinterState(connected=True, state=PrinterStatus.ERROR), _stale_idle())
+    monkeypatch.setattr(server, "_get_adapter", lambda: adapter)
+
+    result = _tool(server)()
+
+    assert result["success"] is True
+    assert result["printer_state"] == "stale"
+    assert result["cleared"] is None
+
+
+def test_a_klipper_shutdown_still_reaches_the_firmware_clear(monkeypatch):
+    """Moonraker reads Klipper's ``shutdown`` as offline while connected,
+    and ``FIRMWARE_RESTART`` is the way out of it."""
+    from kiln import server
+
+    adapter = _stand_in(
+        PrinterState(connected=True, state=PrinterStatus.OFFLINE),
+        PrinterState(connected=True, state=PrinterStatus.IDLE),
+    )
+    monkeypatch.setattr(server, "_get_adapter", lambda: adapter)
+
+    result = _tool(server)()
+
+    assert result["success"] is True
+    adapter.clear_error.assert_called_once()

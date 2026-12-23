@@ -147,8 +147,15 @@ def _mesh_with_png_on_record(tmp_path, monkeypatch):
     image = tmp_path / "plate_iso.png"
     preview_evidence.record("png", str(mesh), renderer="stage_paint", shown_sha="abc")
     preview_evidence.record_url_refusal(str(mesh), "signed_out")
-    monkeypatch.setattr(print_gate, "render_for_terminal", lambda path: ([str(image)], None))
+
+    def _rendered(path, **_k):
+        # The renderer records its own look, where it is shown.
+        preview_evidence.record("png", str(path), renderer="stage_paint", shown_sha="abc")
+        return {"success": True, "renderer": "stage_paint", "views": [{"path": str(image)}]}
+
+    monkeypatch.setattr("kiln.model_visualizer.visualize_model", _rendered)
     monkeypatch.setattr(print_gate.click, "launch", lambda target: None)
+    monkeypatch.setattr(print_gate, "_opened", lambda _target: True)  # the picture opened
     return mesh, image
 
 
@@ -217,7 +224,8 @@ def test_a_person_who_says_yes_starts_the_print_through_the_judged_door(cli_env,
     assert result.exit_code == 0, result.output
     assert printer.started == ["plate.3mf"]
     assert str(image) in result.output
-    assert "You have seen the preview" in result.output
+    assert "as Kiln's 3D stage draws it" in result.output
+    assert result.output.count("Start printing") == 1
     rec = next(d for _, a, d in audits if a == "consent_granted")
     assert rec["consent"] == SOURCE_TERMINAL
     assert rec["door"] == "png"
@@ -246,7 +254,7 @@ def test_a_token_on_the_command_line_is_the_preview_not_the_yes(cli_env, audits,
     mesh, _ = _mesh_with_png_on_record(tmp_path, monkeypatch)
     token = server.issue_preview_token(str(mesh), door="png")["token"]
     rendered: list[str] = []
-    monkeypatch.setattr(print_gate, "render_for_terminal", lambda path: rendered.append(path) or ([], None))
+    monkeypatch.setattr(print_gate, "show_at_terminal", lambda path, **_k: rendered.append(path) or print_gate.Shown())
 
     result = runner.invoke(cli, ["print", str(mesh), "--preview-token", token, "--json"])
     assert result.exit_code != 0, result.output
@@ -518,3 +526,44 @@ def test_the_terminal_approval_judges_the_part_for_the_plastic_named(cli_env, au
             tool="kiln slice --print-after", file_path=str(mesh), material="PETG",
         )
     assert asked and asked[-1]["material"] == "PETG"
+
+
+# ---------------------------------------------------------------------------
+# The printer's own timelapse, asked for at the terminal
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flags, sent", [(["--timelapse"], True), (["--no-timelapse"], False), ([], None)],
+                         ids=["asked", "turned-down", "not-asked"])
+def test_the_terminal_can_ask_a_bambu_printer_for_its_own_timelapse(cli_env, monkeypatch, tmp_path, flags, sent):
+    """``kiln print`` can ask for it, as ``start_print`` can."""
+    runner, printer = cli_env
+    mesh, _ = _mesh_with_png_on_record(tmp_path, monkeypatch)
+    monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
+    monkeypatch.setattr("kiln.printers.bambu.BambuAdapter", _Printer)
+    asked: list[dict] = []
+
+    def start(file_name, **kwargs):
+        asked.append(kwargs)
+        return PrintResult(success=True, message="started")
+
+    # What the terminal hands the printer's start; the start's own checks of
+    # the file are pinned elsewhere.
+    monkeypatch.setattr(printer, "start_print", start)
+    result = runner.invoke(cli, ["print", str(mesh), *flags], input="y\n")
+    assert result.exit_code == 0, result.output
+    assert [k.get("timelapse") for k in asked] == [sent], result.output
+
+
+@pytest.mark.parametrize("flags, said", [
+    (["--timelapse"], "only on a Bambu printer"),
+    (["--timelapse", "--queue"], "the queue does not carry it"),
+], ids=["another-make", "queued"])
+def test_a_timelapse_kiln_cannot_ask_for_is_said_and_nothing_starts(cli_env, monkeypatch, tmp_path, flags, said):
+    runner, printer = cli_env
+    mesh, _ = _mesh_with_png_on_record(tmp_path, monkeypatch)
+    monkeypatch.setattr(print_gate, "_person_is_present", lambda: True)
+    result = runner.invoke(cli, ["print", str(mesh), *flags], input="y\n")
+    assert result.exit_code == 1
+    assert said in result.output
+    assert printer.started == []

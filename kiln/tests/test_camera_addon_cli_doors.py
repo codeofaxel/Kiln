@@ -400,39 +400,37 @@ _PAGES = (_ROOT / "README.md", _ROOT / "kiln" / "README.md")
 _NOT_ON_A_PAGE = (*BANNED, "can_snapshot", "tls", "jpeg")
 
 
-def _camera_paragraph(page: Path) -> str:
-    lines = page.read_text(encoding="utf-8").splitlines()
-    start = next(i for i, line in enumerate(lines) if line.startswith("**Camera.**"))
-    taken = []
-    for line in lines[start:]:
-        if not line.strip() or line.startswith("<"):
-            break
-        taken.append(line.strip())
-    return " ".join(taken)
+def _beside_kiln(*parts: str) -> Path:
+    """A file of the repository outside ``kiln/``; a copy of ``kiln/`` alone has none."""
+    path = _ROOT.joinpath(*parts)
+    if not path.is_file():
+        pytest.skip(f"{'/'.join(parts)} is not in this copy")
+    return path
+
+
+def _camera_lines(page: Path) -> list[str]:
+    lines = _beside_kiln(*page.relative_to(_ROOT).parts).read_text(encoding="utf-8").splitlines()
+    return [re.sub(r"`[^`]*`", "", line) for line in lines if "camera" in line.lower()]
 
 
 class TestTheFrontPages:
-    def test_both_say_the_same_thing(self):
-        assert _camera_paragraph(_PAGES[0]) == _camera_paragraph(_PAGES[1])
+    """Kiln tells an owner when their own camera needs the add-on.  A front
+    page never carries the list of which model needs what."""
 
     @pytest.mark.parametrize("page", _PAGES, ids=lambda p: p.relative_to(_ROOT).as_posix())
     def test_a_page_says_what_never_how(self, page):
-        said = re.sub(r"`[^`]*`", "", _camera_paragraph(page)).lower()
-        for word in _NOT_ON_A_PAGE:
-            assert word not in said, (page, word)
+        for line in _camera_lines(page):
+            for word in _NOT_ON_A_PAGE:
+                assert word not in line.lower(), (page, word)
 
     @pytest.mark.parametrize("page", _PAGES, ids=lambda p: p.relative_to(_ROOT).as_posix())
-    def test_a_page_names_the_models_the_code_names(self, page):
+    def test_a_page_never_lists_which_cameras_need_what(self, page):
         from kiln.printers import bambu
 
-        sentences = re.split(r"(?<=\.)\s+", _camera_paragraph(page))
-        live = next(s for s in sentences if "live" in s).lower()
-        addon = next(s for s in sentences if "need a free camera add-on" in s)
-        for family in bambu._PORT6000_FAMILIES:
-            assert family.replace("_", " ") in live, family
-        for family in bambu._RTSPS_FAMILIES:
-            series = "H" if family.startswith("h") else family[:2].upper()
-            assert re.search(rf"\b{series}\b", addon), family
+        for line in _camera_lines(page):
+            for family in bambu._PORT6000_FAMILIES | bambu._RTSPS_FAMILIES:
+                model = family.replace("_", " ")
+                assert not re.search(rf"\b{model}\b", line, re.I), (page, model)
 
 
 # --- Kiln's own launchers --------------------------------------------------------
@@ -442,9 +440,9 @@ def _launchers() -> dict[str, tuple[str, str]]:
     """Each launcher's (program that starts Kiln, the Kiln it asks for)."""
     import tomllib
 
-    hermes = json.loads((_ROOT / "plugins" / "hermes" / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]["kiln"]
-    bundle = json.loads((_ROOT / "mcpb" / "manifest.json").read_text(encoding="utf-8"))["server"]["mcp_config"]
-    wrapper = tomllib.loads((_ROOT / "mcpb" / "pyproject.toml").read_text(encoding="utf-8"))
+    hermes = json.loads(_beside_kiln("plugins", "hermes", "mcp.json").read_text(encoding="utf-8"))["mcpServers"]["kiln"]
+    bundle = json.loads(_beside_kiln("mcpb", "manifest.json").read_text(encoding="utf-8"))["server"]["mcp_config"]
+    wrapper = tomllib.loads(_beside_kiln("mcpb", "pyproject.toml").read_text(encoding="utf-8"))
     (bundle_requirement,) = wrapper["project"]["dependencies"]
     return {"hermes": (hermes["command"], hermes["args"][1]), "bundle": (bundle["command"], bundle_requirement)}
 

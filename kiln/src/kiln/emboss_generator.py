@@ -1462,6 +1462,38 @@ def _resolve_placement_offsets(
     return (offset_x_mm + px, offset_y_mm + py)
 
 
+_IN_PLANE_TURN = re.compile(r"rotate\(\[\s*0\s*,\s*0\s*,\s*(-?\d+(?:\.\d+)?)\s*\]\)")
+
+
+def _quarter_turned(transform: str) -> bool:
+    """Whether *transform* turns the content an odd number of quarter turns
+    in its own plane, so its width lies along the carve's second axis."""
+    turn = _IN_PLANE_TURN.search(transform or "")
+    if not turn:
+        return False
+    return abs(float(turn.group(1)) % 180.0 - 90.0) < 1.0
+
+
+def _room_along_carve_axes(
+    normal: list[float] | tuple[float, ...], face_w: float, face_h: float,
+) -> tuple[float, float]:
+    """The face's extent along the carve's first and second axes.
+
+    ``width_mm`` and ``height_mm`` are measured along the face's own axes;
+    where the carve's first axis runs along the face's height instead, the
+    two are handed back the other way round.
+    """
+    from kiln.surface_intelligence import _build_face_axes
+
+    unit = tuple(_vec.normalize(list(normal)))
+    width_axis, _height_axis = _build_face_axes(unit)
+    first_axis = _apply_rotation(_rotation_matrix_for_normal(list(unit)), (1.0, 0.0, 0.0))
+    along_width = abs(sum(a * b for a, b in zip(first_axis, width_axis, strict=True)))
+    if along_width < math.sqrt(0.5):
+        return face_h, face_w
+    return face_w, face_h
+
+
 def generate_emboss_scad(
     *,
     model_path: str,
@@ -1658,10 +1690,22 @@ def generate_emboss_scad(
     # face.  The clamp runs AFTER the content branch below, against the
     # content's real dimensions (text by its measured glyph run), so a
     # multi-line layout keeps its line offsets.
+    # Offsets move the content along the carve's own two axes.  On some
+    # faces those lie a quarter turn from the face's width and height, and
+    # a caller may turn the content a quarter turn in its plane; the room
+    # each way is measured along the axis the offset moves on.
+    room_x, room_y = _room_along_carve_axes(normal, face_w, face_h)
+    lies_turned = _quarter_turned(additional_pre_text_transform)
+
+    def _as_it_lies(content_w: float, content_h: float) -> tuple[float, float]:
+        """The content's extent along the carve's first and second axes."""
+        return (content_h, content_w) if lies_turned else (content_w, content_h)
+
     def _clamp_offsets(content_w: float, content_h: float) -> None:
         nonlocal final_offset_x, final_offset_y
-        max_off_x = max((face_w - content_w) / 2.0, 0.0)
-        max_off_y = max((face_h - content_h) / 2.0, 0.0)
+        content_w, content_h = _as_it_lies(content_w, content_h)
+        max_off_x = max((room_x - content_w) / 2.0, 0.0)
+        max_off_y = max((room_y - content_h) / 2.0, 0.0)
         if abs(final_offset_x) > max_off_x or abs(final_offset_y) > max_off_y:
             clamped_x = max(-max_off_x, min(max_off_x, final_offset_x))
             clamped_y = max(-max_off_y, min(max_off_y, final_offset_y))
@@ -1684,7 +1728,7 @@ def generate_emboss_scad(
     def _material_coverage(content_w: float, content_h: float) -> dict[str, Any]:
         return footprint_material_coverage(
             model_path, face, (cx, cy, cz),
-            content_w, content_h, final_offset_x, final_offset_y,
+            *_as_it_lies(content_w, content_h), final_offset_x, final_offset_y,
             carves=carve_footprint,
         )
 
@@ -1731,7 +1775,7 @@ def generate_emboss_scad(
         cut = depth_mm + reach_extra
         under = material_under_footprint(
             model_path, face, (cx, cy, cz),
-            content_w, content_h, final_offset_x, final_offset_y,
+            *_as_it_lies(content_w, content_h), final_offset_x, final_offset_y,
             carves=carve_footprint,
         )
         columns = under["columns"]
@@ -1813,7 +1857,7 @@ def generate_emboss_scad(
         nonlocal tx, ty, tz, depth_mm, surface_lift_mm, surface_deepen_mm
         found = footprint_surface_rise(
             model_path, face, (cx, cy, cz),
-            content_w, content_h, final_offset_x, final_offset_y,
+            *_as_it_lies(content_w, content_h), final_offset_x, final_offset_y,
             carves=carve_footprint,
         )
         if not found["checked"] or found["rise"] <= _SURFACE_RISE_EPS_MM:
@@ -1859,6 +1903,9 @@ def generate_emboss_scad(
 
     # Build the content-specific extrusion block
     if content_type == "svg":
+        from kiln import _pro_decorate_bridge
+
+        content_info = _pro_decorate_bridge.drawing_at_size(content_info, target_w, target_h)
         # Use content bounds if available, otherwise fall back to viewBox
         svg_w = content_info.get("content_width") or content_info.get("width", 100)
         svg_h = content_info.get("content_height") or content_info.get("height", 100)
@@ -1995,6 +2042,7 @@ def generate_emboss_scad(
             and placement == "center"
             and not offset_x_mm
             and not offset_y_mm
+            and not lies_turned
             and text_w_mm > 0
             and text_h_mm > 0
         ):

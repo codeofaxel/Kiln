@@ -27,6 +27,16 @@ from kiln.printability import judge_supports, support_verdict  # noqa: E402
 LIBRARIES = Path(__file__).resolve().parents[1] / "src" / "kiln" / "data" / "scad_libraries"
 
 
+@pytest.fixture(autouse=True)
+def stands(monkeypatch):
+    """Kiln's servers' answer to whether each part stays put on the plate:
+    yes, unless said otherwise here or by a test (``stands.say``)."""
+    from tests import _stands_answers as answers
+
+    served = answers.ByFile(monkeypatch)
+    return served
+
+
 def _openscad() -> str | None:
     exe = shutil.which("openscad")
     if exe:

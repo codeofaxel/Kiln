@@ -16,3 +16,31 @@ Byte-for-byte copies. Nothing here is shipped to a printer.
   cube.
 
 BambuStudio, OrcaSlicer and PrusaSlicer are AGPL-3.0, as is Kiln.
+
+- `material_safety_floor_snapshot.json` — every material's fume, burn and dust
+  warning and food-contact word as the public materials file states them, so a
+  change to the file that drops or rewords one fails
+  (`tests/test_ventilation_safety_floor.py`).
+
+- `bambu_tool_rack_idle_report.json` — one idle status report of a Bambu
+  printer with a tool rack and its own AMS, trimmed to the sections the
+  adapter's readers use, with made-up identifiers and address
+  (`tests/test_bambu_report_readings.py`).
+
+- `bambu_tool_rack_loaded_report.json`, `bambu_tool_rack_printing_report.json`
+  — the same kind of printer with filament loaded in slot 1 and no tool on the
+  head, and printing from that slot; trimmed the same way, with made-up
+  identifiers and address (`tests/test_bambu_one_color_start_by_slot.py`).
+
+- `bambu_five_tool_start_up_reports.json` — the start of one print with five
+  tools, as `[seconds since the start, the fields that changed]`, from
+  "preparing" to the second minute of its first layer.  Only state, step,
+  layer, progress, temperature and error fields are kept; nothing in it names
+  a printer or a file (`tests/test_start_up_is_not_a_stall.py`,
+  `tests/test_an_open_door_is_a_pause.py`).
+
+- `bambu_tool_change_reports.json` — the same print changing tools twice, as
+  `[seconds, report]`, with two idle reports: one while filament is loaded
+  through a tool on the head, one with every tool parked.  Trimmed to state,
+  step, layer, progress and the temperature records
+  (`tests/test_the_nozzle_shown_is_the_tool_in_use.py`).

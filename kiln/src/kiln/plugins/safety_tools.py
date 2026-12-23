@@ -153,10 +153,13 @@ def _limits_read_off_the_printer(printer_model: str, printer_name: str) -> dict:
     try:
         proposal = adapter.read_machine_limits()
     except PrinterError as exc:
-        return _srv._error_dict(
-            f"Kiln couldn't ask {adapter.name} for its settings ({_plain_words.said(exc)}). Try again when it is "
-            "reachable, " + or_say_profile,
-            code="PRINTER_UNREACHABLE", retryable=True,
+        return _srv._printer_failure(
+            exc,
+            f"ask {adapter.name} for its settings",
+            printer_name=printer_name or None,
+            otherwise="Try again when it is reachable, " + or_say_profile,
+            code="PRINTER_UNREACHABLE",
+            retryable=True,
         )
     if proposal is None:
         return _srv._error_dict(
@@ -839,16 +842,23 @@ class _SafetyToolsPlugin:
                     "approved": {
                         "file": issued.file_name, "printer": issued.printer_name or "default",
                         "choice": rec.choice, "typed_duration": rec.typed_duration,
+                        # What to call it when telling the person; the file
+                        # name is for the call that starts the print.
+                        **({"say_to_the_person": issued.named} if issued.named else {}),
                     },
                     "next": (
                         "Call add_safety_profile again with the same limits; this yes covers them."
                         if issued.tool == screen_code.LIMITS_TOOL
                         else "Call set_printer_model again with the same arguments; this yes covers it."
                         if issued.tool == screen_code.MODEL_TOOL
+                        else "Call firmware_resume_print again with the same arguments; this yes covers it."
+                        if issued.tool == screen_code.STOP_TOOL
                         else f"Call the tool that starts the print again ({issued.tool}); this yes covers it."
                     ),
                 }
-                for_a_print = issued.tool not in (screen_code.LIMITS_TOOL, screen_code.MODEL_TOOL)
+                for_a_print = issued.tool not in (
+                    screen_code.LIMITS_TOOL, screen_code.MODEL_TOOL, screen_code.STOP_TOOL,
+                )
                 if for_a_print and rec.answer.opens_window:
                     # The window opens where the dialog's does: when the print
                     # starts, in the wrapper — never from a tool.
@@ -899,6 +909,12 @@ class _SafetyToolsPlugin:
                     f"opened at a terminal (`{kiln_command('consent window --for 2h --fleet')}`) "
                     "or on the account page.",
                     code="NOT_HERE",
+                )
+            if out.get("one_yes") and out.get("tool") == screen_code.STOP_TOOL:
+                return _srv._error_dict(
+                    "That code says one thing: the person looked, and the part matches Kiln's notes. If they mean "
+                    "yes, pass the four-digit code alone. If they said anything else, do not go on with the resume.",
+                    code="VALIDATION_ERROR",
                 )
             if out.get("one_yes"):
                 return _srv._error_dict(

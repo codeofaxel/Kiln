@@ -718,15 +718,12 @@ class TestUploadFile:
     """Tests for upload_file() SD write protocol."""
 
     def test_successful_upload(self):
-        mock_ser = _make_mock_serial(readline_responses=[
-            # M28 response
-            b"Writing to file: TEST.GCO\n",
-            b"ok\n",
-            # M29 response
-            b"Done saving file.\n",
-            b"ok\n",
-        ])
-        adapter = _build_adapter(mock_ser)
+        """The full write against a printer that answers as Marlin does
+        (the protocol itself: ``tests/test_usb_upload_to_the_card.py``)."""
+        from tests._marlin_stand_in import MarlinStandIn
+
+        printer = MarlinStandIn()
+        adapter = _build_adapter(printer)
 
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".gcode", delete=False,
@@ -742,6 +739,7 @@ class TestUploadFile:
             result = adapter.upload_file(temp_path)
             assert isinstance(result, UploadResult)
             assert result.success is True
+            assert printer.files[result.file_name] == b"G28\r\nG1 X10 Y10 Z5 F1200\r\nM104 S200\r\n"
         finally:
             os.unlink(temp_path)
 
@@ -752,13 +750,10 @@ class TestUploadFile:
             adapter.upload_file("/nonexistent/path/test.gcode")
 
     def test_upload_truncates_long_filename(self):
-        """Filenames longer than 8.3 are truncated for SD card compatibility."""
-        mock_ser = _make_mock_serial(readline_responses=[
-            b"Writing to file\n",
-            b"ok\n",
-            b"ok\n",
-        ])
-        adapter = _build_adapter(mock_ser)
+        """Filenames longer than 8.3 are shortened for the card."""
+        from tests._marlin_stand_in import MarlinStandIn
+
+        adapter = _build_adapter(MarlinStandIn())
 
         with tempfile.NamedTemporaryFile(
             mode="w",
@@ -911,17 +906,23 @@ class TestEmergencyStop:
         assert adapter._current_file is None
         assert adapter._connected is False
 
-    def test_emergency_stop_succeeds_even_on_read_error(self):
-        """M112 is fire-and-forget; even serial errors don't prevent success."""
+    def test_a_stop_that_could_not_be_written_did_not_go_out(self):
+        """M112 is written without reading an answer, so a failure from the
+        send is a stop that did not go out: it raises, never answers success,
+        and the print it would have stopped keeps its file."""
         mock_ser = _make_mock_serial()
         adapter = _build_adapter(mock_ser)
+        adapter._current_file = "BENCHY.GCO"
 
         with patch.object(
             adapter, "_send_command",
-            side_effect=PrinterError("read fail"),
-        ):
-            result = adapter.emergency_stop()
-            assert result.success is True
+            side_effect=PrinterError("write fail"),
+        ), pytest.raises(PrinterError) as raised:
+            adapter.emergency_stop()
+
+        assert raised.value.code == "EMERGENCY_STOP_NOT_SENT"
+        assert "could not send the emergency stop" in str(raised.value)
+        assert adapter._current_file == "BENCHY.GCO"
 
 
 # ---------------------------------------------------------------------------
@@ -1144,6 +1145,26 @@ class TestFirmwareResumePrint:
                 bed_temp_c=60.0,
                 file_name="test.gco",
             )
+
+    @pytest.mark.parametrize("ask", [
+        {"flow_rate_pct": 1e9}, {"fan_speed_pct": -1e9}, {"prime_length_mm": 1e9}, {"z_height_mm": 1e9},
+    ])
+    def test_a_number_past_its_bound_is_refused_and_nothing_is_written(self, ask):
+        adapter = self._make_resume_adapter()
+        with pytest.raises(PrinterError, match="so Kiln did not resume the print"):
+            adapter.firmware_resume_print(
+                **{"z_height_mm": 5.0, "hotend_temp_c": 200.0, "bed_temp_c": 60.0, "file_name": "test.gco", **ask},
+            )
+        adapter._serial.write.assert_not_called()
+
+    def test_a_height_above_what_the_printer_reports_is_refused_and_nothing_is_written(self, monkeypatch):
+        from types import SimpleNamespace
+
+        adapter = self._make_resume_adapter()
+        monkeypatch.setattr(adapter, "motion_facts", lambda: SimpleNamespace(z_travel_limit_mm=180.0))
+        with pytest.raises(PrinterError, match="can raise its nozzle to 180 mm at most"):
+            adapter.firmware_resume_print(z_height_mm=190.0, hotend_temp_c=200.0, bed_temp_c=60.0, file_name="test.gco")
+        adapter._serial.write.assert_not_called()
 
     def test_negative_z_height_raises(self):
         adapter = self._make_resume_adapter()
@@ -1621,35 +1642,27 @@ class TestUploadEdgeCases:
         try:
             # Mock open to raise PermissionError.
             with patch("builtins.open", side_effect=PermissionError("denied")):
-                with pytest.raises(PrinterError, match="Permission denied"):
+                with pytest.raises(PrinterError, match="couldn't read the file"):
                     adapter.upload_file(temp_path)
         finally:
             os.unlink(temp_path)
 
     def test_upload_m28_failure_raises(self):
-        """Failure on M28 (start SD write) raises PrinterError."""
-        mock_ser = _make_mock_serial()
-        adapter = _build_adapter(mock_ser)
+        """A printer that does not start writing (no card) gets a refusal."""
+        from tests._marlin_stand_in import MarlinStandIn
 
-        call_count = [0]
+        adapter = _build_adapter(MarlinStandIn(card=False))
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".gcode", delete=False,
+        ) as f:
+            f.write("G28\n")
+            temp_path = f.name
 
-        def _fail_m28(cmd, timeout_val, wait):
-            call_count[0] += 1
-            raise PrinterError("M28 failed")
-
-        adapter._ensure_connected()
-        with patch.object(adapter, "_send_command_locked", side_effect=_fail_m28):
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".gcode", delete=False,
-            ) as f:
-                f.write("G28\n")
-                temp_path = f.name
-
-            try:
-                with pytest.raises(PrinterError, match="couldn't start writing"):
-                    adapter.upload_file(temp_path)
-            finally:
-                os.unlink(temp_path)
+        try:
+            with pytest.raises(PrinterError, match="did not start saving"):
+                adapter.upload_file(temp_path)
+        finally:
+            os.unlink(temp_path)
 
 
 # ---------------------------------------------------------------------------
@@ -1692,11 +1705,9 @@ class TestReturnTypes:
         assert all(isinstance(f, PrinterFile) for f in result)
 
     def test_upload_file_returns_upload_result(self):
-        mock_ser = _make_mock_serial(readline_responses=[
-            b"ok\n",
-            b"ok\n",
-        ])
-        adapter = _build_adapter(mock_ser)
+        from tests._marlin_stand_in import MarlinStandIn
+
+        adapter = _build_adapter(MarlinStandIn())
 
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".gcode", delete=False,

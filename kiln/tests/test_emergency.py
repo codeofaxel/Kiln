@@ -758,7 +758,7 @@ class TestSendEmergencyGcode:
         from kiln.printers.base import PrinterError
 
         with mock.patch.dict("sys.modules", {"kiln.server": fake_server}):
-            with pytest.raises(PrinterError, match="Partial G-code delivery"):
+            with pytest.raises(PrinterError, match="could not send every emergency stop command"):
                 coord._send_emergency_gcode("voron")
 
         # Earlier commands were still attempted

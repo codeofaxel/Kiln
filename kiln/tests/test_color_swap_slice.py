@@ -120,6 +120,16 @@ def _stops(text: str) -> list[tuple[float, float]]:
 
 
 @needs_prusa
+def test_a_one_spool_printer_is_told_its_spool_not_to_install_a_slicer(tmp_path, monkeypatch) -> None:
+    """A one-spool printer's owner is told the swap plan, not to install another slicer."""
+    _serving(monkeypatch, _plan())
+    result = _slice(tmp_path, one_feed=True)
+    assert "This printer holds one spool, so Kiln sliced it for one filament." in result.message
+    assert "OrcaSlicer" not in result.message and "Bambu Studio" not in result.message
+    assert "One spool can print this in three colors" in result.message
+
+
+@needs_prusa
 def test_a_one_color_slice_for_a_one_spool_printer_carries_the_plans_question(tmp_path, monkeypatch) -> None:
     asked = _serving(monkeypatch, _plan())
     result = _slice(tmp_path, one_feed=True)

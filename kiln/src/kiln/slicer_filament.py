@@ -56,6 +56,9 @@ logger = logging.getLogger(__name__)
 #: Where a slice's density came from, in ladder order.
 SOURCE_DECLARED = "declared"
 SOURCE_LOADED = "loaded"
+#: The kept version the sliced file is was saved in that filament
+#: (:func:`kiln.recorded_version.of_file`).
+SOURCE_RECORD = "version_record"
 SOURCE_PROFILE = "profile"
 SOURCE_DEFAULT = "default"
 
@@ -123,6 +126,11 @@ class SliceFilament:
     #: words: ``maker`` or ``general`` when Kiln hands it, ``""`` when Kiln
     #: hands none and the profile's own stands.
     figure: str = GENERAL
+    #: The filament as the caller or the printer named it (``"WOOD PLA"``),
+    #: where ``material`` is the row it was weighed by (``"PLA"``) and
+    #: ``filament_type`` the type the slicer is handed.  ``""`` where no word
+    #: was matched to the table.
+    as_named: str = ""
 
     def __post_init__(self) -> None:
         if not self.filament_type:
@@ -247,6 +255,7 @@ def resolve_slice_filament(
     loaded_type: str | None = None,
     loaded_determined_by: str = LOADED_OBSERVED,
     settings: dict[str, str] | None = None,
+    recorded: str | None = None,
 ) -> SliceFilament:
     """Decide the filament a slice is told about.  Never raises.
 
@@ -263,6 +272,10 @@ def resolve_slice_filament(
             rung: a stated positive ``filament_density`` is taken as stated,
             else a stated ``filament_type`` is looked up.  A stated
             ``filament_diameter`` is kept whatever the density source.
+        recorded: The filament the kept version being sliced was saved in
+            (:func:`kiln.recorded_version.of_file`): the rung after the
+            printer's spool and before the profile's own, so a saved part is
+            never sliced in a profile's default while its record names one.
     """
     settings = settings or {}
     from kiln.cost_estimator import BUILTIN_MATERIALS
@@ -275,6 +288,7 @@ def resolve_slice_filament(
     ).strip()
     material = str(material).strip() if material is not None else ""
     loaded_type = str(loaded_type).strip() if loaded_type is not None else ""
+    recorded = str(recorded).strip() if recorded is not None else ""
     determined_by = str(loaded_determined_by or "").strip().lower()
     loaded_note = _LOADED_NOTES.get(determined_by, _LOADED_NOTE_FALLBACK)
 
@@ -302,12 +316,15 @@ def resolve_slice_filament(
             filament_type=slicer_type_name(as_given) or as_given,
             determined_by=(determined_by or None) if source == SOURCE_LOADED else None,
             figure=MAKER if makers else GENERAL,
+            as_named=as_given,
         )
 
-    # Rungs one and two: the caller, then the printer.
+    # Rungs one and two: the caller, then the printer; then what the kept
+    # version being sliced was saved in.
     answer = (
         _from_table(material, SOURCE_DECLARED, "the material declared for this slice")
         or _from_table(loaded_type, SOURCE_LOADED, loaded_note)
+        or _from_table(recorded, SOURCE_RECORD, "no filament was named, and this version was saved in it")
     )
     if answer is not None:
         return answer
@@ -435,6 +452,8 @@ def ensure_profile_filament(
     material: str | None = None,
     loaded_type: str | None = None,
     loaded_determined_by: str = LOADED_OBSERVED,
+    slicer: Any = None,
+    recorded: str | None = None,
 ) -> tuple[str | None, SliceFilament]:
     """Return a profile path that CARRIES the filament identity, and the identity.
 
@@ -449,12 +468,17 @@ def ensure_profile_filament(
     A path that names no file is returned as given: the slicer runners
     raise the "Profile file not found" error where they always did, and a
     derived profile here would have hidden it.
+
+    *slicer* is the installed slicer the slice is made with: when the
+    material's printing temperatures are not in hand, Kiln's own profile
+    takes them from that slicer's own preset for the filament
+    (:func:`kiln.slicer_material.with_slicer_preset`).
     """
     import os
 
     if profile and not os.path.isfile(profile):
         return profile, resolve_slice_filament(
-            material, loaded_type=loaded_type, loaded_determined_by=loaded_determined_by,
+            material, loaded_type=loaded_type, loaded_determined_by=loaded_determined_by, recorded=recorded,
         )
 
     settings: dict[str, str] = {}
@@ -469,7 +493,7 @@ def ensure_profile_filament(
             # was not given the density, rather than claiming it was.
             logger.debug("Profile %s could not be read; handed on untouched", profile, exc_info=True)
             filament = resolve_slice_filament(
-                material, loaded_type=loaded_type, loaded_determined_by=loaded_determined_by,
+                material, loaded_type=loaded_type, loaded_determined_by=loaded_determined_by, recorded=recorded,
             )
             return profile, replace(
                 filament,
@@ -483,9 +507,10 @@ def ensure_profile_filament(
         loaded_type=loaded_type,
         loaded_determined_by=loaded_determined_by,
         settings=settings,
+        recorded=recorded,
     )
     material_overrides, report = _material_settings(
-        filament, settings, profile, material=material, loaded_type=loaded_type,
+        filament, settings, profile, material=material, loaded_type=loaded_type, slicer=slicer,
     )
     filament = replace(filament, settings=report)
     overrides = {**_identity_overrides(filament, settings), **material_overrides}
@@ -535,6 +560,7 @@ def _material_settings(
     *,
     material: str | None,
     loaded_type: str | None,
+    slicer: Any = None,
 ) -> tuple[dict[str, str], MaterialReport]:
     """The keys the material sets on this profile, and the report of it.
 
@@ -544,9 +570,12 @@ def _material_settings(
     profiles are written to (leaving every key a caller stated); a profile
     that is the caller's own file is only compared.  Raises
     :class:`kiln.slicer_material.MaterialRefused` when the printer cannot
-    melt the material at all.
+    melt the material at all, and when its printing temperatures are not in
+    hand, the printer profile's own do not stand for it
+    (:func:`kiln.slicer_material.profile_tuning_stands`), and *slicer* keeps
+    no preset of its own for it.
     """
-    from kiln.slicer_material import PROFILE, PROFILE_MATERIAL
+    from kiln.slicer_material import PROFILE, PROFILE_MATERIAL, profile_tuning_stands, with_slicer_preset
     from kiln.slicer_profiles import ProfileOrigin, profile_origin
 
     if filament.source == SOURCE_PROFILE:
@@ -559,6 +588,8 @@ def _material_settings(
         word = material
     elif filament.source == SOURCE_LOADED:
         word = loaded_type
+    elif filament.source == SOURCE_RECORD:
+        word = filament.as_named or filament.material
     else:
         word = material or loaded_type or PROFILE_MATERIAL
     # No profile at all is an overrides-only file Kiln writes: Kiln's, with
@@ -578,6 +609,18 @@ def _material_settings(
         raise MaterialRefused(needs.refusal)
     if not origin.kiln:
         return {}, compare_material_needs(settings, needs)
+    if needs.missing and not profile_tuning_stands(settings, needs):
+        from kiln.slicer_profiles import roster_display_name
+
+        printer_id = origin.standing_in_for or origin.printer_id
+        needs = with_slicer_preset(
+            needs,
+            slicer=slicer,
+            printer_id=origin.printer_id,
+            printer_name=roster_display_name(printer_id) if printer_id else None,
+            filament_type=filament.filament_type,
+            stated=origin.stated,
+        )
     work = dict(settings)
     report = apply_material_needs(work, needs, stated=origin.stated)
     return {k: v for k, v in work.items() if settings.get(k) != v}, report

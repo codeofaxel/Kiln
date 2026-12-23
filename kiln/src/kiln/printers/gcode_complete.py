@@ -769,6 +769,27 @@ def _insert_thumbnails(text: str, blocks: str) -> str:
     return "".join(lines[:at]) + blocks + "".join(lines[at:])
 
 
+#: The run of blocks :func:`_insert_thumbnails` puts under a file's first line.
+_ADDED_BLOCKS = re.compile(
+    rb"(?:\n;\n; (thumbnail(?:_QOI)?) begin \d+x\d+ \d+\n(?:; [A-Za-z0-9+/=]+\n)+; \1 end\n;\n)+"
+)
+
+
+def sha256_before_previews(path: str | os.PathLike[str]) -> str | None:
+    """The sha256 the G-code file at *path* had before Kiln put its previews
+    under the first line; ``None`` for a file with none there."""
+    import hashlib
+
+    data = Path(path).read_bytes()
+    first = data.find(b"\n") + 1
+    added = _ADDED_BLOCKS.match(data, first)
+    if added is None:
+        return None
+    digest = hashlib.sha256(data[:first])
+    digest.update(data[added.end():])
+    return digest.hexdigest()
+
+
 def _format_numbers(values: tuple[float, ...] | list[float]) -> str:
     return ", ".join(f"{v:.2f}" for v in values) or "0.00"
 

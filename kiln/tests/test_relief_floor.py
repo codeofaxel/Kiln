@@ -169,6 +169,25 @@ class TestTheEngineIsPreferred:
         # pixel is now the one UNcarved value, in the mirrored row.
         assert rows[4, 5] == pytest.approx(0.0) and rows[5, 5] == pytest.approx(1.0)
 
+    def test_the_persons_words_go_with_their_photo(self, photo, tmp_path, monkeypatch):
+        """"Just the dog", said where the photo was asked for, reaches the relief."""
+        import kiln.server as srv
+        from kiln import served_makes, tool_context
+
+        monkeypatch.setitem(sys.modules, "kiln_pro", None)
+        monkeypatch.setattr(srv, "_served_bearer", lambda: ("token", None))
+        monkeypatch.setattr(served_makes, "send_inputs", lambda tool, kwargs, inputs, trip=None: (dict(kwargs, image_token="t"), None))
+        asked: list[dict] = []
+        monkeypatch.setattr(srv, "_pro_api_call", lambda tool, **kwargs: asked.append(kwargs) if tool == "photo_relief" else {})
+        for said in ("just  the dog", ""):
+            call = tool_context.enter_tool("decorate_surface", {"mark_color": said})
+            try:
+                its.prepare_image_for_emboss(photo, str(tmp_path / "w"), style="coin", max_resolution=100)
+            finally:
+                tool_context.leave_tool(call)
+        assert asked[0]["words"] == "just the dog"
+        assert "words" not in asked[1], "nothing said is nothing sent"
+
     def test_a_served_miss_is_worded_once_in_the_answer(self, photo, tmp_path, monkeypatch):
         import kiln._pro_relief_bridge as bridge
         from kiln.served_answer import Miss

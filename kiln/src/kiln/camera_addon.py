@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import importlib.util
 import os
 import shlex
 import shutil
@@ -37,6 +38,32 @@ RESULT_KEY = "camera_addon"
 
 PIP_PACKAGE = "imageio-ffmpeg"
 PIP_REQUIREMENT = f"{PIP_PACKAGE}>=0.6,<1"
+
+#: The add-on's two parts: the one that cuts a picture from a video stream,
+#: and the one that receives a camera sending video the way a video call does.
+STILLS = "stills"
+RECEIVER = "receiver"
+PARTS = (STILLS, RECEIVER)
+
+#: Everything the receiver part loads, each package named because Kiln's
+#: installer adds no dependencies of its own accord.  Kiln's own environment
+#: already carries the rest (cryptography, cffi, typing-extensions).
+RECEIVER_REQUIREMENT = "aiortc>=1.17,<2"
+RECEIVER_REQUIREMENTS: tuple[str, ...] = (
+    RECEIVER_REQUIREMENT,
+    "av>=14,<20",
+    "aioice>=0.15.1,<1",
+    "pylibsrtp>=0.10,<2",
+    "pyee>=13,<17",
+    "google-crc32c>=1.1,<2",
+    "pyopenssl>=25,<27",
+    "dnspython>=2,<3",
+    "ifaddr>=0.2,<1",
+)
+#: The modules a working receiver part loads.
+_RECEIVER_MODULES = ("aiortc", "av")
+#: Saved printer types whose camera may need the receiver part.
+RECEIVER_PRINTER_TYPES = frozenset({"creality"})
 
 MOMENTS = ("snapshot", "setup", "health")
 
@@ -107,12 +134,18 @@ WORDS: Mapping[str, str] = MappingProxyType(
             "this printer's camera. Install the free program FFmpeg from that "
             "computer's software center, then try again."
         ),
+        "receiver_no_build": (
+            "Kiln's camera add-on doesn't come in a version for the computer connected "
+            "to your printer, so Kiln can't show this printer's camera from there."
+        ),
     }
 )
 
 _MODULE = "imageio_ffmpeg"
 _SYSTEM_PLACES = ("/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg")
 _CHECK_TIMEOUT_S = 10
+# Loading the receiver the first time takes longer: its video library is large.
+_RECEIVER_CHECK_TIMEOUT_S = 60
 # The stream these cameras send is encrypted, so the program must open one.
 _SECURE_PROTOCOL = "tls"
 
@@ -131,13 +164,20 @@ _OS_RELEASE_FILES = (Path("/etc/os-release"), Path("/usr/lib/os-release"))
 # a program file's answer to the secure-stream check, and the no-build word.
 _LEARNED: dict[tuple[str, ...], bool] = {}
 _NO_BUILD = ("no_build",)
+_RECEIVER_NO_BUILD = ("no_build", RECEIVER)
 
 _INSTALL_TOOL = {"tool": "upgrade_kiln", "arguments": {"addon": ADDON, "confirm": True}}
 
 _NOTE_FOR_AGENT_ONLY = (
     "For you, not the person: the add-on is a bundled ffmpeg kept in Kiln's own "
-    "folder; an ffmpeg already on the computer works too once it can open a secure "
-    "stream. Never say those names to them."
+    "folder (an ffmpeg already on the computer works too once it can open a secure "
+    "stream), plus a WebRTC receiver for cameras that send video only as a video "
+    "call. Never say those names to them."
+)
+_NOTE_RECEIVER_NO_BUILD = (
+    "Say `message` as written. Kiln's camera add-on has no build of its receiver for this "
+    "computer, so do not offer it again or call upgrade_kiln for it, and hand the person "
+    "no command: nothing they can install stands in for it."
 )
 _NOTE_NEEDED = (
     "Say `message`, then ask `ask`. Only after the person says yes, call "
@@ -190,6 +230,47 @@ def health() -> dict[str, Any]:
     """``{"installed", "source"}`` for a health report; callers add who needs it."""
     where = source()
     return {"installed": where is not None, "source": where}
+
+
+def receiver_dir() -> Path:
+    """The folder the receiver part lives in once Kiln has added it.  Never created here."""
+    return addon_dir().with_name(f"{ADDON}-{RECEIVER}")
+
+
+def receiver_ready() -> bool:
+    """Whether the receiver part can be loaded: from Kiln's environment, else its own folder.
+
+    Read fresh on every call, and nothing is loaded to answer it.
+    """
+    _join_receiver_folder()
+    importlib.invalidate_caches()
+    try:
+        return all(importlib.util.find_spec(name) is not None for name in _RECEIVER_MODULES)
+    except (ImportError, ValueError):
+        return False
+
+
+def receiver_modules() -> Any:
+    """The receiver part's classes Kiln uses; raises :func:`refusal` when it cannot be loaded."""
+    _join_receiver_folder()
+    importlib.invalidate_caches()
+    try:
+        import aiortc
+    except Exception as exc:  # noqa: BLE001 -- absent or broken both mean "not here"
+        raise refusal(part=RECEIVER) from exc
+    return aiortc
+
+
+def _join_receiver_folder() -> None:
+    # Joined last, as the stills part's folder is, so it never stands in front
+    # of anything Kiln's environment provides.
+    folder = receiver_dir()
+    if folder.is_dir() and str(folder) not in sys.path:
+        sys.path.append(str(folder))
+
+
+def _part_present(part: str) -> bool:
+    return ffmpeg_path() is not None if part == STILLS else receiver_ready()
 
 
 def _resolve() -> tuple[str, str] | None:
@@ -311,15 +392,46 @@ def _adapter_says_so(adapter: Any) -> bool:
         return False
 
 
+def parts_needed(adapter: Any) -> tuple[str, ...]:
+    """The add-on parts *adapter*'s camera needs: its own word, else the stills part."""
+    if not _adapter_says_so(adapter):
+        return ()
+    ask = getattr(adapter, "camera_addon_parts", None)
+    try:
+        named = tuple(part for part in (ask() if callable(ask) else ()) if part in PARTS)
+    except Exception:  # noqa: BLE001 -- an adapter that cannot say needs what most do
+        named = ()
+    return named or (STILLS,)
+
+
+def _waiting_on(part: str) -> bool:
+    if part == RECEIVER and _LEARNED.get(_RECEIVER_NO_BUILD, False):
+        return False
+    return not _part_present(part)
+
+
 def needed_by(adapter: Any) -> bool:
-    """Whether *adapter*'s camera needs the add-on and this computer lacks it."""
-    return _adapter_says_so(adapter) and ffmpeg_path() is None
+    """Whether *adapter*'s camera needs a part of the add-on this computer lacks."""
+    return any(_waiting_on(part) for part in parts_needed(adapter))
 
 
 def printers_needing(adapters: Mapping[str, Any]) -> list[str]:
     """The names in *adapters* whose camera is waiting on the add-on, in order."""
-    waiting = [name for name, adapter in adapters.items() if _adapter_says_so(adapter)]
-    return waiting if waiting and ffmpeg_path() is None else []
+    return [name for name, adapter in adapters.items() if needed_by(adapter)]
+
+
+def parts_wanted(adapters: Mapping[str, Any]) -> tuple[str, ...]:
+    """Every add-on part the cameras in *adapters* need, in :data:`PARTS` order; the stills part when none do."""
+    needed = {part for adapter in adapters.values() for part in parts_needed(adapter)}
+    return tuple(part for part in PARTS if part in needed) or (STILLS,)
+
+
+def parts_for_printer_types(types: Any) -> tuple[str, ...]:
+    """The add-on parts saved printers of *types* may need: the stills part, and the receiver for its types."""
+    wanted = {STILLS}
+    if any(str(kind).strip().lower() in RECEIVER_PRINTER_TYPES for kind in types):
+        wanted.add(RECEIVER)
+    return tuple(part for part in PARTS if part in wanted)
 
 
 def _camera_needs(camera: ExternalCamera | None) -> bool:
@@ -340,15 +452,17 @@ def command() -> str:
     return kiln_command("install-camera")
 
 
-def refusal(*, yours: bool = False) -> CameraStreamError:
-    """The refusal a camera door raises when the add-on is missing.
+def refusal(*, yours: bool = False, part: str = STILLS) -> CameraStreamError:
+    """The refusal a camera door raises when a part of the add-on is missing.
 
     Its message is the sentence for the person (``yours`` for a camera they
     registered themselves; the no-build sentence once this process has heard
-    the add-on has no build for this computer) and its code is
+    the add-on has no build of *part* for this computer) and its code is
     :data:`REFUSAL_CODE`.
     """
-    if _no_build_heard():
+    if part == RECEIVER and _LEARNED.get(_RECEIVER_NO_BUILD, False):
+        message = WORDS["receiver_no_build"]
+    elif part != RECEIVER and _no_build_heard():
         message = _no_build_words(system_cannot=not yours and _system_cannot())[0]
     else:
         message = WORDS["needed_yours" if yours else "needed"]
@@ -486,30 +600,31 @@ def _line(door: str, *, yours: bool = False) -> str:
 def install(
     *,
     confirm: bool,
+    parts: Any = None,
     runner: Callable[..., Any] | None = None,
     find_spec: Callable[[str], object] | None = None,
     which: Callable[[str], str | None] | None = None,
 ) -> dict[str, Any]:
-    """Add the camera add-on to Kiln's own folder and say what happened.
+    """Add the camera add-on's *parts* to Kiln's own folder and say what happened.
 
-    Nothing runs unless *confirm* is true, this is a person's own computer,
-    and the add-on is not already found.  Kiln's own files and environment
-    are never written, so it is safe while a print runs and on a copy of
-    Kiln another program keeps up to date.  The folder appears only once the
-    program in it has been run and shown to open a secure stream; a failed or
-    interrupted install leaves nothing behind.
+    *parts* defaults to the stills part (:data:`STILLS`); :func:`parts_wanted`
+    names what a computer's printers need.  Nothing runs unless *confirm* is
+    true, this is a person's own computer, and a part asked for is missing.
+    Kiln's own files and environment are never written, so it is safe while a
+    print runs and on a copy of Kiln another program keeps up to date.  Each
+    part's folder appears only once what is in it has been run and shown to
+    work; a failed or interrupted install leaves nothing behind.
 
     ``status``: ``not_here`` | ``already_installed`` | ``needs_confirmation``
     | ``offline`` | ``no_build`` | ``failed`` | ``installed``.  ``no_build``
-    is the installer's word that no build of the add-on fits this computer:
-    ``command``, when the system is known, installs the camera program from
-    the system's own packages (Kiln never runs it), and this process stops
-    offering the add-on until an install succeeds.  Every result carries
-    ``ok``, ``message`` (for the person), ``agent_note`` and
-    ``restart_required`` (always false).  *runner*, *find_spec* and *which*
-    are injected in tests.
+    is the installer's word that no build of a part fits this computer: for
+    the stills part, ``command``, when the system is known, installs the
+    camera program from the system's own packages (Kiln never runs it), and
+    this process stops offering that part until an install succeeds; the
+    receiver part has no stand-in.  Every result carries ``ok``, ``message``
+    (for the person), ``agent_note`` and ``restart_required`` (always false).
+    *runner*, *find_spec* and *which* are injected in tests.
     """
-    from kiln import self_update
     from kiln.update_nudge import _hosted_multitenant
 
     if _hosted_multitenant():
@@ -519,7 +634,9 @@ def install(
             "This runs only on the person's own computer, never on Kiln's servers. "
             "Say `message`.",
         )
-    if ffmpeg_path() is not None:
+    wanted = tuple(part for part in PARTS if part in set(parts or (STILLS,)))
+    missing = [part for part in wanted if not _part_present(part)]
+    if not missing:
         return _result(
             "already_installed",
             WORDS["already"],
@@ -533,23 +650,49 @@ def install(
             "Nothing was changed. Say `message`; only after the person says yes, call "
             'upgrade_kiln(addon="camera", confirm=true).',
         )
+    added: list[str] = []
+    for part in missing:
+        failure = _add_part(part, runner=runner, find_spec=find_spec, which=which)
+        if failure is not None:
+            return {**failure, "part": part, "added_parts": added}
+        added.append(part)
+    return _result(
+        "installed",
+        WORDS["added"],
+        "Say `message`, then take the snapshot again now and show the picture. "
+        "No restart is needed.",
+        ok=True,
+    )
 
-    final = addon_dir()
+
+def _add_part(
+    part: str,
+    *,
+    runner: Callable[..., Any] | None,
+    find_spec: Callable[[str], object] | None,
+    which: Callable[[str], str | None] | None,
+) -> dict[str, Any] | None:
+    """Stage, check and place one part; the failure to say, or ``None`` once it is in."""
+    from kiln import self_update
+
+    final = addon_dir() if part == STILLS else receiver_dir()
+    requirements: tuple[str, ...] = (PIP_REQUIREMENT,) if part == STILLS else RECEIVER_REQUIREMENTS
     staging = final.with_name(f"{final.name}.staging-{os.getpid()}")
     argvs = self_update.installer_argvs(
-        PIP_REQUIREMENT, target=staging, find_spec=find_spec, which=which,
+        requirements if part == RECEIVER else PIP_REQUIREMENT,
+        target=staging, find_spec=find_spec, which=which,
     )
     if not argvs:
         return _failed("This copy of Kiln has no installer it can run.")
     try:
-        return _stage_and_place(argvs, staging=staging, final=final, runner=runner)
+        return _stage_and_place(argvs, part=part, staging=staging, final=final, runner=runner)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
 
 def _stage_and_place(
-    argvs: list[list[str]], *, staging: Path, final: Path, runner: Callable[..., Any] | None,
-) -> dict[str, Any]:
+    argvs: list[list[str]], *, part: str, staging: Path, final: Path, runner: Callable[..., Any] | None,
+) -> dict[str, Any] | None:
     from kiln import self_update
 
     shutil.rmtree(staging, ignore_errors=True)
@@ -569,6 +712,12 @@ def _stage_and_place(
                 detail=run.tail,
                 installer=installer,
             )
+        if run.no_build and part == RECEIVER:
+            _LEARNED[_RECEIVER_NO_BUILD] = True
+            return _result(
+                "no_build", WORDS["receiver_no_build"], _NOTE_RECEIVER_NO_BUILD,
+                detail=run.tail, installer=installer,
+            )
         if run.no_build:
             _LEARNED[_NO_BUILD] = True
             message, line = _no_build_words()
@@ -577,27 +726,37 @@ def _stage_and_place(
             )
         return _failed(run.tail, installer=installer)
 
-    problem = _staged_problem(staging, runner=runner)
+    problem = (
+        _staged_problem(staging, runner=runner) if part == STILLS else _staged_receiver_problem(staging, runner=runner)
+    )
     if problem:
         return _failed(problem, installer=installer)
     try:
-        # One rename, so another look finds the whole add-on or none of it.
+        # One rename, so another look finds the whole part or none of it.
         if final.exists():
             shutil.rmtree(final)
         os.replace(staging, final)
     except OSError as exc:
         return _failed(str(exc), installer=installer)
-    if ffmpeg_path() is None:
+    if not _part_present(part):
         shutil.rmtree(final, ignore_errors=True)
         return _failed("The add-on was placed but Kiln could not load it.", installer=installer)
-    _LEARNED.pop(_NO_BUILD, None)
-    return _result(
-        "installed",
-        WORDS["added"],
-        "Say `message`, then take the snapshot again now and show the picture. "
-        "No restart is needed.",
-        ok=True,
-    )
+    _LEARNED.pop(_NO_BUILD if part == STILLS else _RECEIVER_NO_BUILD, None)
+    return None
+
+
+def _staged_receiver_problem(staging: Path, *, runner: Callable[..., Any] | None) -> str:
+    """Why the staged receiver part cannot be loaded, or ``""`` when it loads beside Kiln's own packages."""
+    probe = f"import sys; sys.path.append({str(staging)!r}); import " + ", ".join(_RECEIVER_MODULES)
+    try:
+        proc = (runner or subprocess.run)(
+            [sys.executable, "-c", probe], capture_output=True, text=True, timeout=_RECEIVER_CHECK_TIMEOUT_S,
+        )
+    except Exception as exc:  # noqa: BLE001 -- a check that cannot start is the finding
+        return f"The receiver could not be checked on this computer ({_plain_words.said(exc)})."
+    if proc.returncode != 0:
+        return "The receiver did not load on this computer."
+    return ""
 
 
 def _staged_problem(staging: Path, *, runner: Callable[..., Any] | None) -> str:

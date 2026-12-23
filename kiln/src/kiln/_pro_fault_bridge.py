@@ -284,7 +284,8 @@ def _fetch(key: tuple[str, str], code: str, kind: str) -> dict[str, Any] | None:
         import kiln.server as _srv
 
         answer = _srv._pro_api_call(
-            WIRE_TOOL, _timeout=CONSULT_TIMEOUT_S, _asked_by_user=False, code=str(code), kind=str(kind or ""),
+            WIRE_TOOL, _timeout=CONSULT_TIMEOUT_S, _asked_by_user=False,
+            code=_as_sent(code, kind), kind=str(kind or ""),
         )
     except Exception as exc:  # noqa: BLE001 -- the network is a miss to word, never a traceback
         logger.debug("%s request failed", WIRE_TOOL, exc_info=True)
@@ -368,6 +369,17 @@ def _key(code: str, kind: str | None) -> tuple[str, str]:
     head = str(code or "").split()
     digits = "".join(c for c in (head[0].upper() if head else "") if c in _HEX)
     return digits, str(kind or "")
+
+
+def _as_sent(code: str, kind: str | None) -> str:
+    """*code* as it is asked about: a sixteen-digit health code as its digits
+    alone, anything else as it was given.
+
+    The ask passes through :mod:`kiln.outbound_guard`, and the code arrives
+    whole.  Pinned by ``tests/test_a_fault_code_reaches_the_servers_whole.py``.
+    """
+    digits = _key(code, "")[0]
+    return digits if str(kind or "") in ("", "hms") and len(digits) == 16 else str(code)
 
 
 def _inferred_kind(code: str) -> str:

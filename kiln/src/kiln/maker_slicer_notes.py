@@ -299,6 +299,28 @@ def after_file_routines(result: Any, *, printer: str | None, miss: Any, made_wit
     return result
 
 
+#: Said of a print in more than one color on a printer whose record says
+#: its tool changes have not been proven on the printer itself.
+TOOL_CHANGES_UNPROVEN = (
+    "Tool changes on this printer have not been tried on a real one through Kiln yet: "
+    "watch the first print through its first tool change."
+)
+
+
+def after_several_filaments(result: Any, nozzles: Any) -> Any:
+    """*result*, a print of more than one filament the maker's slicer wrote
+    whole for the printer whose record is *nozzles*: when the record says the
+    printer is not proven on hardware, the message says so once and
+    ``tool_changes`` carries the same.  Never raises."""
+    try:
+        if isinstance(nozzles, Mapping) and nozzles.get("hardware_unverified") is True:
+            result.tool_changes = {"hardware_unverified": True, "said": TOOL_CHANGES_UNPROVEN}
+            result.message = f"{result.message} {TOOL_CHANGES_UNPROVEN}".strip()
+    except Exception:  # noqa: BLE001 -- a note never costs a slice
+        logger.debug("tool change note not said", exc_info=True)
+    return result
+
+
 def _time_lapse_words(miss: Any, made_with: Any) -> tuple[str, dict[str, Any]]:
     """The sentence for a print made without the printer's own per-layer
     routines because of *miss*, and the fields an answer carries."""

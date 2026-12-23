@@ -9,8 +9,8 @@ location inside.
 
 The doors are found from the code, never listed by hand: every picture input
 of every tool this install sends to Kiln's servers (the bundled manifest),
-the note kept beside a carved part, the picture sent to Gemini, and a census
-of every function here that sends a file's bytes off this computer.
+the note kept beside a carved part, and a census of every function here that
+sends a file's bytes off this computer.
 """
 
 from __future__ import annotations
@@ -545,29 +545,6 @@ def test_a_carve_sent_to_kilns_servers_is_refused_not_sent(servers, tmp_path, mo
 
 
 # ---------------------------------------------------------------------------
-# Sent to Gemini, with the person's own key
-# ---------------------------------------------------------------------------
-
-
-def test_gemini_is_never_sent_a_picture_it_cannot_clean(uncleanable):
-    from kiln.generation import GenerationError
-    from kiln.generation.gemini import _encode_image_file
-
-    with pytest.raises(GenerationError) as refused:
-        _encode_image_file(str(uncleanable))
-    assert refused.value.code == "PICTURE_NOT_CLEANED" and "JPEG or PNG" in str(refused.value)
-
-
-def test_gemini_is_sent_a_photo_without_where_it_was_taken(tmp_path):
-    from kiln.generation.gemini import _encode_image_file
-
-    photo = tmp_path / "dog.jpg"
-    photo.write_bytes(_jpeg_with_location())
-    part = _encode_image_file(str(photo))
-    assert MARKER not in base64.b64decode(part["inlineData"]["data"])
-
-
-# ---------------------------------------------------------------------------
 # The census: every function here that sends a file's bytes off this computer
 # ---------------------------------------------------------------------------
 
@@ -579,9 +556,6 @@ NEVER_A_PERSONS_PICTURE = {
     "_pro_order_bridge.py::quote": "a model file for a print quote, refused unless it is a model kind",
     "cli/served_commands.py::_verify_file": "a released file checked byte for byte against its release, not kept",
     "generation/meshy.py::retexture": "a model sent to be textured",
-    "generation/stability.py::generate": "a text prompt, no file",
-    "generation/stability.py::_request": "what generate builds: a text prompt",
-    "generation/visual_verify.py::_score_image": "Kiln's own render of a model",
     "history_courier.py::_carry_models": "the models of this computer's design history",
     "history_vault.py::bundle": "the models of this computer's design history",
     "history_vault.py::sync_from_library": "the models of this computer's design library",
@@ -594,7 +568,7 @@ NEVER_A_PERSONS_PICTURE = {
     "printers/moonraker.py::_post": "a print file sent to the person's own printer",
     "printers/octoprint.py::_request": "a print file sent to the person's own printer",
     "printers/octoprint.py::_post": "a print file sent to the person's own printer",
-    "stage_link.py::_upload": "a model for the 3D view",
+    "stage_link.py::_post_upload": "a model for the 3D view",
 }
 
 _SENDS = {"post", "put", "patch", "request", "_request", "_ask"}
@@ -647,7 +621,9 @@ def _file_senders() -> dict[str, bool]:
 
 def test_every_function_that_sends_a_file_cleans_a_picture_or_says_why_not():
     senders = _file_senders()
-    assert len(senders) >= 20, "the census found too few senders to be reading the code"
+    # Every row below must be found (the stale check), and at least one sender
+    # that cleans: together they show the census reads both kinds of sender.
+    assert any(senders.values()), "the census found no sender that cleans a picture, so it is not reading the code"
     unasked = sorted(k for k, cleans in senders.items() if not cleans and k not in NEVER_A_PERSONS_PICTURE)
     assert not unasked, (
         f"these send a file's bytes off this computer without kiln.photo_privacy: {unasked}. "

@@ -133,7 +133,8 @@ class TestThePreFlightAsksAboutThePlate:
         assert result["ready"] is False
         assert seen == [(False, "next.gcode", None)], "the pre-flight asks the start door's own gate"
 
-    def test_an_unrecorded_plate_passes_and_says_a_look_would_settle_it(self, quiet_preflight, monkeypatch):
+    @pytest.mark.parametrize(("camera", "said"), [("printer", "look_at_plate"), (None, "has no camera to look at it with")])
+    def test_an_unrecorded_plate_passes_and_says_what_settles_it(self, quiet_preflight, monkeypatch, camera, said):
         from kiln import plate_state
 
         unknown = MagicMock()
@@ -141,11 +142,12 @@ class TestThePreFlightAsksAboutThePlate:
         unknown.to_dict.return_value = {"status": "unknown"}
         monkeypatch.setattr(plate_state, "read", lambda adapter: unknown)
         monkeypatch.setattr(plate_state, "start_refusal", lambda adapter, **kw: None)
+        monkeypatch.setattr(plate_state, "camera_of", lambda adapter: camera)
         from kiln.server import preflight_check
 
         result = preflight_check()
         check = next(c for c in result["checks"] if c["name"] == "plate_clear")
-        assert check["passed"] is True and "look_at_plate" in check["message"]
+        assert check["passed"] is True and said in check["message"]
         assert result["ready"] is True
 
 

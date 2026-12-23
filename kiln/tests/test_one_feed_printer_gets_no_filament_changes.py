@@ -53,17 +53,28 @@ def _held(printer: _Printer, path: str) -> dict | None:
     return contextvars.copy_context().run(print_gate._no_changer_verdict, printer, path, Path(path).name)
 
 
-@pytest.mark.parametrize("status", [
-    none_status("test printer:reported"),
-    none_status("test printer:no_multi_material_path"),
-    unknown_status("test printer:probe_failed", "not read"),
+@pytest.mark.parametrize("status, changer", [
+    (none_status("test printer:reported"), "Kiln sees no filament changer on it"),
+    (
+        none_status("test printer:no_multi_material_path"),
+        "Kiln does not read a filament changer on this kind of printer connection",
+    ),
+    (
+        unknown_status("test printer:probe_failed", "not read"),
+        "Kiln could not read whether it has a filament changer",
+    ),
 ])
-def test_a_file_that_changes_filament_is_held_where_no_changer_is_seen(tmp_path: Path, status) -> None:
+def test_a_file_that_changes_filament_is_held_where_no_changer_is_seen(tmp_path: Path, status, changer) -> None:
     held = _held(_Printer(status), _file(tmp_path, TWO_FILAMENTS))
     assert held is not None and held["blocked"] is True
     assert held["code"] == print_gate.FILAMENT_CHANGER_CODE
     assert held["filaments"] == 2
-    assert "one spool" in held["reason"] and "`use_ams`" in held["reason"]
+    # What was and was not read is said as such: a connection Kiln never
+    # asks about a changer is not reported as having none.
+    assert held["reason"].startswith("part.gcode uses 2 filaments, ")
+    assert changer in held["reason"]
+    assert "`set_nozzle_state`" in held["reason"] and "`feeds`" in held["reason"]
+    assert "`use_ams`" in held["reason"]
 
 
 def test_a_printer_with_a_changer_is_not_held(tmp_path: Path) -> None:
@@ -87,6 +98,19 @@ def test_a_printer_with_two_nozzles_is_not_held_and_is_not_read_as_one_feed(tmp_
     # The same reading with one nozzle on record is still a one-feed printer.
     one = _Printer(none_status("test printer:reported"))
     assert _held(one, _file(tmp_path, TWO_FILAMENTS)) is not None
+
+
+def test_a_nozzle_record_in_hand_outranks_the_bundled_count(monkeypatch) -> None:
+    from kiln import slicer_profiles
+
+    monkeypatch.setattr(slicer_profiles, "printer_nozzles", lambda printer_id: None)
+    monkeypatch.setattr(slicer_profiles, "_nozzle_block", lambda profile_id: None)
+    # No record in hand: the bundled row's count answers.
+    assert slicer_profiles.prints_with_several_nozzles("bambu_x2d") is True
+    assert slicer_profiles.prints_with_several_nozzles("bambu_p1s") is False
+    # A record in hand that slices one nozzle answers instead.
+    monkeypatch.setattr(slicer_profiles, "_nozzle_block", lambda profile_id: {"kind": "fixed_pair", "sliced_as": 1})
+    assert slicer_profiles.prints_with_several_nozzles("bambu_x2d") is False
 
 
 def test_a_file_that_prints_with_one_filament_is_not_held(tmp_path: Path) -> None:

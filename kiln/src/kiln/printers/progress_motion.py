@@ -41,6 +41,12 @@ def observation_key(adapter: Any) -> str:
 
 _DEFAULT_STALL_MINUTES: float = 15.0
 
+#: The time, in seconds, one start-up step is given.
+STARTUP_STEP_SECONDS: float = 30 * 60.0
+
+#: The change, in degrees, used by :func:`_warming`.
+_WARMING_DEGREES: float = 5.0
+
 _ENV_STALL_MINUTES = "KILN_STALL_WARN_MINUTES"
 
 
@@ -63,6 +69,23 @@ def stall_threshold_seconds() -> float:
 
 # The only status in which frozen progress is evidence of anything
 _SHOULD_BE_MOVING: frozenset[str] = frozenset({"printing"})
+
+
+#: The wait, in seconds, used by the camera check on a running print.
+COUNTERS_STILL_SECONDS: float = 5 * 60.0
+
+#: The states a watcher with a clock of its own judges.
+_WATCHED: frozenset[str] = frozenset({"printing", "busy", "stale", "unknown"})
+_SAYS_NOTHING_NEW: frozenset[str] = frozenset({"stale", "unknown"})
+
+# Reasons a verdict carries.
+STEP_CHANGED = "step changed"
+WARMING = "heater on its way"
+ETA_FELL = "eta still moving"
+#: The printer is in its own start-up.
+STARTING_UP = "in its own start-up"
+_WORK_REASONS: frozenset[str] = frozenset({STEP_CHANGED, WARMING, ETA_FELL})
+_NEW_QUESTION: frozenset[str] = frozenset({"job changed", "state changed"})
 
 
 class Motion(enum.Enum):
@@ -90,9 +113,30 @@ class ProgressSample:
     status: str = "unknown"
     job_result: str | None = None
     at: float = 0.0
+    #: The step the printer states it is on, as its own number.
+    step: int | None = None
+    #: Whether that step is one the printer listed for this job.
+    step_planned: bool = False
+    #: ``(actual, target)`` for each heater, in one fixed order.
+    heaters: tuple[tuple[float | None, float | None], ...] = ()
 
     def primaries(self) -> tuple[int | None, float | None]:
         return (self.layer, self.percent)
+
+    @property
+    def nothing_printed(self) -> bool:
+        """No layer is down and no percent is counted, as far as the printer says."""
+        return not self.layer and not self.percent
+
+    @property
+    def starting_up(self) -> bool:
+        """On a step the printer listed for this job, with no layer down yet."""
+        return self.step_planned and (self.layer == 0 or (self.layer is None and not self.percent))
+
+    @property
+    def before_first_layer(self) -> bool:
+        """Nothing of this print is down yet, as far as the printer says."""
+        return self.starting_up or self.nothing_printed or (self.status == "busy" and not self.percent)
 
 
 @dataclass(frozen=True)
@@ -106,30 +150,51 @@ class MotionVerdict:
     layer: int | None = None
     percent: float | None = None
     status: str = "unknown"
+    #: Whether the printer was on a step of its own start-up.
+    starting_up: bool = False
 
     @property
     def stalled(self) -> bool:
         return self.motion is Motion.STALLED
+
+    @property
+    def working(self) -> bool:
+        """The printer showed work since the last look."""
+        return self.motion is Motion.MOVING or self.reason in _WORK_REASONS
+
+    @property
+    def restarts_the_clock(self) -> bool:
+        return self.working or self.reason in _NEW_QUESTION
+
+    @property
+    def quiet_for_seconds(self) -> float:
+        """How long nothing has shown work; ``0`` inside a start-up step's own time."""
+        return 0.0 if self.reason == STARTING_UP else float(self.frozen_for_seconds or 0.0)
+
+    def stuck_at(self) -> str:
+        """Where the print stands, in words."""
+        if self.starting_up:
+            return "the same step of the printer's own start-up, before the first layer"
+        where = []
+        if self.layer is not None:
+            where.append(f"layer {self.layer}")
+        if self.percent is not None:
+            where.append(f"{self.percent:.0f}%")
+        return " and ".join(where) if where else "the same place"
 
     def note(self) -> str | None:
         """One plain-English sentence, or ``None`` when there is nothing to say."""
         if self.motion is not Motion.STALLED:
             return None
         minutes = int((self.frozen_for_seconds or 0) // 60)
-        where = []
-        if self.layer is not None:
-            where.append(f"layer {self.layer}")
-        if self.percent is not None:
-            where.append(f"{self.percent:.0f}%")
-        stuck_at = " and ".join(where) if where else "the same place"
         return (
             f"The printer says {self.status.upper()} and its telemetry is "
             f"current, but it has not actually moved in {minutes} minutes — "
-            f"still {stuck_at}. Fresh readings are not proof of motion; a "
-            f"paused machine keeps sending them. Look at the printer's own "
-            f"screen. If it is paused or stopped, resume_print(force=True) "
-            f"sends a resume even though Kiln has been told the printer is "
-            f"running, and cancel_print ends the job."
+            f"still {self.stuck_at()}. Fresh readings are not proof of motion; a "
+            f"paused machine keeps sending them. Look at the printer and its own "
+            f"screen before doing anything else. If the screen says it is paused "
+            f"or stopped, resume_print(force=True) sends a resume even though "
+            f"Kiln has been told the printer is running."
         )
 
 
@@ -189,6 +254,41 @@ def _as_int(value: Any) -> int | None:
         return None
 
 
+def _degrees(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+#: Each heater's reading and setting on a state.
+_HEATER_FIELDS: tuple[tuple[str, str], ...] = (
+    ("reported_nozzle_temp_actual", "reported_nozzle_temp_target"),
+    ("tool_temp_actual", "tool_temp_target"),
+    ("bed_temp_actual", "bed_temp_target"),
+    ("chamber_temp_actual", "chamber_temp_target"),
+)
+
+
+def in_own_start_up(state: Any, job: Any) -> bool:
+    """Whether the printer states it is on a step of its own start-up for
+    this job, before its first layer."""
+    stage = state.get("reported_stage") if isinstance(state, dict) else getattr(state, "reported_stage", None)
+    step, planned = _step_of(stage)
+    layer = job.get("current_layer") if isinstance(job, dict) else getattr(job, "current_layer", None)
+    return bool(step) and planned and not (isinstance(layer, int) and layer >= 1)
+
+
+def _step_of(stage: Any) -> tuple[int | None, bool]:
+    """``(step number, listed for this job)`` from a state's ``reported_stage``."""
+    if not isinstance(stage, dict):
+        return None, False
+    number = stage.get("number")
+    if not isinstance(number, int) or isinstance(number, bool):
+        return None, False
+    plan = stage.get("plan")
+    return number, isinstance(plan, (list, tuple)) and number in plan
+
+
 def sample_from(state: Any, job: Any, *, now: float | None = None) -> ProgressSample:
     """Build a sample from whatever a caller is already holding."""
     def _get(obj: Any, key: str) -> Any:
@@ -202,30 +302,70 @@ def sample_from(state: Any, job: Any, *, now: float | None = None) -> ProgressSa
     status_value = getattr(status, "value", status)
     result = _get(state, "last_job_result")
     result_value = getattr(result, "value", result)
+    step, planned = _step_of(_get(state, "reported_stage"))
+    label = _get(job, "file_name")
 
     return ProgressSample(
         layer=_as_int(_get(job, "current_layer")),
         percent=_round_percent(_get(job, "completion")),
         remaining_minutes=_whole_minutes(_get(job, "print_time_left_seconds")),
-        job_label=(str(_get(job, "file_name")) if _get(job, "file_name") else None),
+        job_label=label if isinstance(label, str) and label else None,
         status=str(status_value).lower() if status_value else "unknown",
         job_result=str(result_value).lower() if result_value else None,
         at=time.monotonic() if now is None else now,
+        step=step,
+        step_planned=planned,
+        heaters=tuple((_degrees(_get(state, a)), _degrees(_get(state, t))) for a, t in _HEATER_FIELDS),
     )
 
 
-def _verdict(anchor: ProgressSample, current: ProgressSample) -> MotionVerdict:
-    """Judge one pair of samples."""
+def _warming(anchor: ProgressSample, current: ProgressSample) -> bool:
+    """Is a heater on its way since *anchor*?"""
+    for (before, _), (actual, target) in zip(anchor.heaters, current.heaters, strict=False):
+        if before is None or actual is None or not target or target <= 0:
+            continue
+        if abs(target - before) - abs(target - actual) >= _WARMING_DEGREES:
+            return True
+    return False
+
+
+def _work_shown(anchor: ProgressSample, current: ProgressSample) -> str | None:
+    """The work *current* shows that layer and percent do not, or ``None``."""
+    if current.step is not None and current.step != anchor.step:
+        return STEP_CHANGED
+    if _warming(anchor, current):
+        return WARMING
+    if (
+        current.remaining_minutes is not None
+        and anchor.remaining_minutes is not None
+        and current.remaining_minutes < anchor.remaining_minutes
+    ):
+        return ETA_FELL
+    return None
+
+
+def _verdict(
+    anchor: ProgressSample,
+    current: ProgressSample,
+    *,
+    window: float | None = None,
+    judged: frozenset[str] = _SHOULD_BE_MOVING,
+) -> MotionVerdict:
+    """Judge one pair of samples; *window* is the time without work that is a stall."""
     common = {
         "layer": current.layer,
         "percent": current.percent,
         "status": current.status,
+        "starting_up": current.starting_up,
     }
+    limit = stall_threshold_seconds() if window is None else window
 
     # A different job, or a different machine state, is a different question
     if current.job_label != anchor.job_label:
         return MotionVerdict(Motion.UNKNOWN, None, "job changed", **common)
-    if current.status != anchor.status:
+    if current.status != anchor.status and not (
+        judged is _WATCHED and _SAYS_NOTHING_NEW & {current.status, anchor.status}
+    ):
         return MotionVerdict(Motion.UNKNOWN, None, "state changed", **common)
 
     if current.primaries() != anchor.primaries():
@@ -234,28 +374,25 @@ def _verdict(anchor: ProgressSample, current: ProgressSample) -> MotionVerdict:
 
     frozen_for = max(0.0, current.at - anchor.at)
 
-    if current.status not in _SHOULD_BE_MOVING:
+    if current.status not in judged:
         return MotionVerdict(
             Motion.UNKNOWN, frozen_for, f"{current.status} is not expected to advance",
             **common,
         )
 
+    work = _work_shown(anchor, current)
+    if work is not None:
+        return MotionVerdict(Motion.UNKNOWN, 0.0, work, **common)
+
     if current.layer is None and current.percent is None:
         # Nothing to be frozen
         return MotionVerdict(Motion.UNKNOWN, frozen_for, "no progress fields", **common)
 
-    if frozen_for < stall_threshold_seconds():
-        return MotionVerdict(Motion.UNKNOWN, frozen_for, "within threshold", **common)
+    if current.starting_up and frozen_for < STARTUP_STEP_SECONDS:
+        return MotionVerdict(Motion.UNKNOWN, frozen_for, STARTING_UP, **common)
 
-    # The ETA guard
-    if (
-        current.remaining_minutes is not None
-        and anchor.remaining_minutes is not None
-        and current.remaining_minutes != anchor.remaining_minutes
-    ):
-        return MotionVerdict(
-            Motion.UNKNOWN, frozen_for, "eta still moving", **common,
-        )
+    if frozen_for < limit:
+        return MotionVerdict(Motion.UNKNOWN, frozen_for, "within threshold", **common)
 
     return MotionVerdict(Motion.STALLED, frozen_for, "frozen past threshold", **common)
 
@@ -290,9 +427,7 @@ def observe_progress(
                     status=current.status,
                 )
             verdict = _verdict(anchor, current)
-            if verdict.motion is Motion.MOVING or verdict.reason in (
-                "job changed", "state changed",
-            ):
+            if verdict.restarts_the_clock:
                 _anchors[key] = current
             edge = _stall_edge(key, verdict)
         if edge is not None:
@@ -312,10 +447,10 @@ def _stall_edge(key: str, verdict: MotionVerdict) -> str | None:
         return "stalled"
     if key not in _stalled_keys:
         return None
-    if verdict.motion is Motion.MOVING:
+    if verdict.working:
         _stalled_keys.discard(key)
         return "cleared"
-    if verdict.reason in ("job changed", "state changed"):
+    if verdict.reason in _NEW_QUESTION:
         _stalled_keys.discard(key)
     return None
 
@@ -353,6 +488,30 @@ def _announce_stall_edge(edge: str, adapter: Any, verdict: MotionVerdict, sample
         )
     except Exception:  # noqa: BLE001 — an announcement must never break the detector
         logger.debug("stall edge not published", exc_info=True)
+
+
+class ProgressClock:
+    """One watcher's own clock over a print, for a watcher with a window of
+    its own.  It judges by the rule :func:`observe_progress` uses, keeps its
+    own history and announces nothing."""
+
+    def __init__(self) -> None:
+        self._anchor: ProgressSample | None = None
+
+    def judge(self, current: ProgressSample, *, window: float) -> MotionVerdict:
+        """What *current* says; *window* seconds without work is a stall, ``0`` never."""
+        if self._anchor is None:
+            self._anchor = current
+            return MotionVerdict(
+                Motion.UNKNOWN, 0.0, "first observation", layer=current.layer,
+                percent=current.percent, status=current.status, starting_up=current.starting_up,
+            )
+        verdict = _verdict(
+            self._anchor, current, window=window if window > 0 else float("inf"), judged=_WATCHED,
+        )
+        if verdict.restarts_the_clock:
+            self._anchor = current
+        return verdict
 
 
 def progress_stall_note(

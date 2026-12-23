@@ -65,6 +65,18 @@ print(json.dumps(out))
 
 #: (file under kiln/src/kiln, "kiln <command>") -> (how many, why it stays literal).
 ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
+    ("server.py", "kiln generate-and-print"): (
+        1,
+        "_FED_IN_FILE_ORDER names the start doors as the approval records them; a key, never shown or typed",
+    ),
+    ("server.py", "kiln print"): (
+        1,
+        "_FED_IN_FILE_ORDER names the start doors as the approval records them; a key, never shown or typed",
+    ),
+    ("server.py", "kiln slice"): (
+        1,
+        "_FED_IN_FILE_ORDER names the start doors as the approval records them; a key, never shown or typed",
+    ),
     ("filament_change.py", "kiln filament"): (
         1,
         "_MARK is the comment line Kiln writes into a print's G-code to open a filament change, "
@@ -94,6 +106,10 @@ ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "the audit log's name for the door a window was opened through, not an instruction",
     ),
+    ("plugins/homing_tools.py", "kiln plate"): (
+        1,
+        "the plate record's note of the door the plate was cleared through, not an instruction",
+    ),
     ("outbound_guard.py", "kiln manual"): (
         1,
         "describes what a CLI sender sends, in the senders roster; nobody is asked to run it",
@@ -119,6 +135,10 @@ ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "said by Kiln's hosted server about the person's own computer, whose command "
         "line that process cannot know",
+    ),
+    ("shown_color.py", "kiln print"): (
+        1,
+        "Start names the door a preview is for, the key _FED_IN_FILE_ORDER uses; never shown or typed",
     ),
 }
 

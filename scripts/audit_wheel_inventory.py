@@ -107,12 +107,12 @@ class GroupExpectation:
 # gate goes stale.
 EXPECTED_GROUPS: list[GroupExpectation] = [
     # design_knowledge/ catalogs feed design_intelligence.py,
-    # printability.py, assembly.py.  9 today; floor stays at 9.
+    # printability.py, assembly.py.  7 today; floor stays at 7.
     GroupExpectation(
         name="design_knowledge",
         glob="kiln/data/design_knowledge/*.json",
         mode="min_count",
-        min_count=9,
+        min_count=7,
         why="design_intelligence.py + printability.py read these at startup",
     ),
     # BOSL2 — third-party OpenSCAD library.  Resolved at runtime when
@@ -178,6 +178,20 @@ EXPECTED_GROUPS: list[GroupExpectation] = [
         glob="kiln/data/notifier/Kiln.app/Contents/_CodeSignature/CodeResources",
         mode="exact_file",
         why="a Mac refuses to run the helper with its signature missing",
+        release_built=True,
+    ),
+    GroupExpectation(
+        name="mac_notifier_icon",
+        glob="kiln/data/notifier/Kiln.app/Contents/Resources/Kiln.icns",
+        mode="exact_file",
+        why="print codes on a Mac show a blank square where Kiln's icon goes",
+        release_built=True,
+    ),
+    GroupExpectation(
+        name="mac_notifier_info",
+        glob="kiln/data/notifier/Kiln.app/Contents/Info.plist",
+        mode="exact_file",
+        why="a Mac does not know the helper is Kiln, so it posts under no name and no icon",
         release_built=True,
     ),
     # The agent skill file.  skill_manifest.get_skill_definition_path() looks

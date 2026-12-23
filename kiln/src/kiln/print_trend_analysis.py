@@ -34,6 +34,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from kiln.printers.base import ENDING_UNKNOWN
+
 _MIN_PRINTS = int(os.environ.get("KILN_TREND_MIN_PRINTS", "5"))
 _LOOKBACK_DAYS = int(os.environ.get("KILN_TREND_LOOKBACK_DAYS", "30"))
 
@@ -71,6 +73,7 @@ class TrendReport:
     :param printer_name: Which printer was analyzed.
     :param health_score: 0.0 (poor) to 1.0 (excellent) overall health.
     :param total_prints: Number of prints in the analysis window.
+    :param settled_prints: How many of those have a known ending.
     :param success_rate: Overall success rate in the window.
     :param failure_rate_trend: ``"improving"``, ``"stable"``, or ``"worsening"``.
     :param avg_duration_seconds: Mean print duration.
@@ -92,12 +95,14 @@ class TrendReport:
     material_reliability: dict[str, dict[str, Any]]
     alerts: list[TrendAlert] = field(default_factory=list)
     analysis_window_days: int = _LOOKBACK_DAYS
+    settled_prints: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "printer_name": self.printer_name,
             "health_score": round(self.health_score, 2),
             "total_prints": self.total_prints,
+            "settled_prints": self.settled_prints,
             "success_rate": round(self.success_rate, 4),
             "failure_rate_trend": self.failure_rate_trend,
             "avg_duration_seconds": (
@@ -124,6 +129,11 @@ def _split_halves(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
         return records, records
     mid = len(records) // 2
     return records[:mid], records[mid:]
+
+
+def _settled(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*records* whose ending is known."""
+    return [r for r in records if ENDING_UNKNOWN not in (r.get("outcome"), r.get("status"))]
 
 
 def _success_rate(records: list[dict[str, Any]]) -> float:
@@ -211,8 +221,7 @@ def _material_stats(outcomes: list[dict[str, Any]]) -> dict[str, dict[str, Any]]
 
 
 def _about_the_print(outcomes: list[dict[str, Any]], db: Any) -> list[dict[str, Any]]:
-    """*outcomes* less the bad prints made while their printer stood marked
-    as needing repair.  A store that cannot say gives them all back."""
+    """The *outcomes* the trends are read from."""
     from kiln.failure_vocabulary import excused_by_repair
 
     try:
@@ -290,14 +299,15 @@ def analyze_printer_trends(
     history.reverse()
 
     # Fetch outcome records (returned newest-first; reverse to chronological)
-    # The printer's own record: a bad print made while it needed repair is part of it.
     outcomes = db.list_print_outcomes(printer_name=printer_name, limit=500, count_repair_excused=True)
     outcomes = [r for r in outcomes if r.get("created_at", 0) >= cutoff]
     outcomes.reverse()
 
-    # Use whichever dataset has more records for rate/trend analysis
-    records = outcomes if len(outcomes) >= len(history) else history
-    total = len(records)
+    # The records the rates and trends are read from
+    source = max(outcomes, history, key=lambda rows: (len(_settled(rows)), len(rows)))
+    total = len(source)
+    records = _settled(source)
+    settled = len(records)
 
     # Overall success rate
     rate = _success_rate(records)
@@ -318,24 +328,28 @@ def analyze_printer_trends(
     # Failure modes (from outcomes — has failure_mode)
     top_failures = _failure_mode_counts(outcomes)
 
-    # Material reliability: about the print, so a bad print the repair record
-    # sets aside is left out (kiln.failure_vocabulary.excused_by_repair).
+    # Material reliability
     mat_stats = _material_stats(_about_the_print(outcomes, db))
 
     # Health score
-    health = _compute_health_score(rate, failure_trend, dur_trend, total)
+    health = _compute_health_score(rate, failure_trend, dur_trend, settled)
 
     # Generate alerts
     alerts: list[TrendAlert] = []
 
-    if total < _MIN_PRINTS:
+    if settled < _MIN_PRINTS:
+        unnamed = total - settled
         alerts.append(TrendAlert(
             severity="info",
             category="sample_size",
-            message=f"Only {total} prints in the last {window} days — trends may not be meaningful yet.",
+            message=(
+                f"Only {total} prints in the last {window} days — trends may not be meaningful yet." if not unnamed
+                else f"Kiln knows how {settled} of the {total} prints in the last {window} days ended, too few to "
+                "say how often this printer succeeds. The printer did not say how the others ended."
+            ),
         ))
 
-    if failure_trend == "worsening" and total >= _MIN_PRINTS:
+    if failure_trend == "worsening" and settled >= _MIN_PRINTS:
         alerts.append(TrendAlert(
             severity="warning",
             category="failure_rate",
@@ -374,8 +388,9 @@ def analyze_printer_trends(
 
     # What the printer's prints did, in prints; the health score stays in
     # the report for comparing printers and weeks.
-    if health < 0.5 and total >= _MIN_PRINTS:
-        why = [f"only {rate:.0%} of its {total} prints in the last {window} days succeeded"]
+    if health < 0.5 and settled >= _MIN_PRINTS:
+        known = f"{settled} prints" if settled == total else f"{settled} prints with a known ending"
+        why = [f"only {rate:.0%} of its {known} in the last {window} days succeeded"]
         if failure_trend == "worsening":
             why.append("the newer ones fail more often than the older ones")
         if dur_trend == "increasing":
@@ -402,4 +417,5 @@ def analyze_printer_trends(
         material_reliability=mat_stats,
         alerts=alerts,
         analysis_window_days=window,
+        settled_prints=settled,
     )

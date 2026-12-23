@@ -6,6 +6,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from kiln.gcode import GCODE_NUMBER, axis_value
 from kiln.gcode_objects import is_object_end as _is_object_end
@@ -26,7 +27,7 @@ _OCCUPANCY_MAX_LINES = 5_000_000
 _LIFT_FEEDRATE = 600  # mm/min — deliberate, not a travel move
 _TRAVEL_FEEDRATE = 6000
 
-_G28_RE = re.compile(r"^\s*G28(?!\d)(?P<rest>[^;]*)", re.IGNORECASE)
+_G28_RE = re.compile(r"^\s*(?:N\d+\s*)?G\s*0*28(?!\d)(?P<rest>[^;*]*)", re.IGNORECASE)
 
 
 def homes_z(command: str) -> bool:
@@ -1014,6 +1015,94 @@ def build_park_moves(
     ]
     moves[-1] += "  ; park clear of the part"
     return moves
+
+
+#: The most a firmware resume sends for each number it is handed, on every
+#: computer, offline or not; a prime is held to the purge limit
+#: (:data:`kiln.printers.base.MAX_PURGE_LENGTH_MM`).
+RESUME_FLOW_PCT: tuple[float, float] = (10.0, 300.0)
+RESUME_FAN_PCT: tuple[float, float] = (0.0, 100.0)
+RESUME_HEIGHT_MM: tuple[float, float] = (0.0, 2000.0)
+
+
+def _figure(value: float) -> str:
+    return f"{value:g}" if abs(value) < 1e6 else f"{value:,.0f}"
+
+
+def _held_for_resume(value: Any, span: tuple[float, float], what: str, unit: str) -> None:
+    """Raise :class:`~kiln.printers.base.PrinterError` with one sentence
+    naming what Kiln sends unless *value* is a number inside *span*."""
+    from kiln.printers.base import PrinterError
+
+    low, high = span
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise PrinterError(f"{what} must be a number, so Kiln did not resume the print.") from None
+    if not low <= number <= high:
+        raise PrinterError(
+            f"{what} can be {_figure(low)} to {_figure(high)}{unit}, so Kiln did not resume the print "
+            f"with {_figure(number)}{unit}."
+        )
+
+
+def resume_height_limit(adapter: Any) -> float | None:
+    """This printer's own height limit, in millimeters, where Kiln knows it:
+    its model's motion record, settled by what the machine reports about
+    itself (``adapter.motion_facts()``); ``None`` when neither says."""
+    try:
+        facts = adapter.motion_facts()
+    except Exception:  # noqa: BLE001 -- a limit Kiln cannot read leaves the general bound
+        return None
+    value = getattr(facts, "z_travel_limit_mm", None)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+        return None
+    return float(value)
+
+
+def resume_height_line(z_height_mm: float, z_clearance_mm: float) -> str:
+    """The line a resume's reply leads with: the height Kiln set on the printer
+    (the resume height plus the lift above it)."""
+    z, lift = float(z_height_mm), float(z_clearance_mm)
+    return (
+        f"Kiln set the printer's height to {_figure(z + lift)} mm, {_figure(lift)} mm above the resume "
+        f"height of {_figure(z)} mm."
+    )
+
+
+def firmware_resume_commands(
+    *,
+    z_height_mm: float,
+    hotend_temp_c: float,
+    bed_temp_c: float,
+    fan_speed_pct: float,
+    flow_rate_pct: float,
+    prime_length_mm: float,
+    z_clearance_mm: float,
+    height_limit_mm: float | None = None,
+) -> list[str]:
+    """The firmware resume's positioning sequence, once each number handed to
+    it is one a printer takes: a flow, fan, prime or height past its bound
+    (or above *height_limit_mm*, this printer's own limit where Kiln knows it)
+    raises :class:`~kiln.printers.base.PrinterError` and nothing is built.
+    Both resume doors build through this; ``tests/test_firmware_resume.py``.
+    """
+    from kiln.printers.base import MAX_PURGE_LENGTH_MM, PrinterError
+
+    _held_for_resume(flow_rate_pct, RESUME_FLOW_PCT, "A flow rate", "%")
+    _held_for_resume(fan_speed_pct, RESUME_FAN_PCT, "A fan speed", "%")
+    _held_for_resume(prime_length_mm, (0.0, float(MAX_PURGE_LENGTH_MM)), "A prime", " mm")
+    _held_for_resume(z_height_mm, RESUME_HEIGHT_MM, "A resume height", " mm")
+    if height_limit_mm is not None and float(z_height_mm) > float(height_limit_mm):
+        raise PrinterError(
+            f"This printer can raise its nozzle to {_figure(float(height_limit_mm))} mm at most, so Kiln did "
+            f"not resume the print at {_figure(float(z_height_mm))} mm."
+        )
+    return build_firmware_resume_positioning(
+        z_height_mm=z_height_mm, hotend_temp_c=hotend_temp_c, bed_temp_c=bed_temp_c,
+        fan_pwm=int(fan_speed_pct * 2.55), flow_rate_pct=flow_rate_pct,
+        prime_length_mm=prime_length_mm, z_clearance_mm=z_clearance_mm,
+    )
 
 
 def build_firmware_resume_positioning(

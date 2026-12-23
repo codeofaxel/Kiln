@@ -321,6 +321,20 @@ class ColorPart:
     x: float = 0.0
     y: float = 0.0
     z: float = 0.0
+    #: The name was read from a model file, so its author wrote it: a
+    #: sentence that carries it fences it (:mod:`kiln.quoted_text`).
+    name_from_file: bool = False
+    #: Whether someone chose this place: ``False`` when nobody did, ``None``
+    #: when it was not said (a part at ``x`` 0 and ``y`` 0 is then not placed).
+    placed: bool | None = None
+
+    def said(self) -> str:
+        """The part as one of Kiln's sentences names it."""
+        if self.name and self.name_from_file:
+            from kiln.quoted_text import fence
+
+            return fence(self.name)
+        return f"'{self.name or self.stl_path}'"
 
 
 # ---------------------------------------------------------------------------
@@ -843,6 +857,34 @@ def _plate_translation(
     return (0.0 + tx, 0.0 + ty, 0.0 + tz)
 
 
+def _middle_translation(
+    min_x: float, max_x: float,
+    min_y: float, max_y: float,
+    min_z: float,
+    plate_width: float, plate_depth: float,
+) -> tuple[float, float, float]:
+    """The translation that puts one object nobody placed in the middle of
+    the plate, as a slicer puts a loose STL.  Its height is kept, unless it
+    reaches below the plate."""
+    tx = plate_width / 2.0 - (min_x + max_x) / 2.0
+    ty = plate_depth / 2.0 - (min_y + max_y) / 2.0
+    tz = -min_z if min_z < -_BED_EPSILON_MM else 0.0
+    if abs(tx) <= _BED_EPSILON_MM and abs(ty) <= _BED_EPSILON_MM and tz == 0.0:
+        return (0.0, 0.0, 0.0)
+    return (0.0 + tx, 0.0 + ty, 0.0 + tz)
+
+
+def _nobody_placed(parts: list[ColorPart], objects: int) -> bool:
+    """Whether *parts* print as one object that nobody placed: one part with
+    no position, or parts that touch, each said to have none."""
+    if objects != 1:
+        return False
+    if len(parts) == 1:
+        part = parts[0]
+        return part.placed is False or (part.placed is None and part.x == 0.0 and part.y == 0.0)
+    return all(part.placed is False for part in parts)
+
+
 # ---------------------------------------------------------------------------
 # Bounding box helper
 # ---------------------------------------------------------------------------
@@ -946,6 +988,7 @@ def auto_arrange_parts(
             x=px,
             y=py,
             z=float(spec.get("z", 0.0)),
+            placed=True,
         ))
     return result
 
@@ -1032,13 +1075,14 @@ def compose_multicolor_3mf(
     plate_depth: float = 256.0,
     printer_id: str | None = None,
     color_only: bool = False,
+    design_name: str = "",
 ) -> dict[str, Any]:
     """Compose a multi-color / multi-material .3mf from multiple STL files.
 
-    *color_only* is the caller's word that the parts' colors ARE the look
-    (a mark set flush, a color picture split into pieces, color bands):
-    the file then says so (:mod:`kiln.color_only`), with extruder 1 as the
-    part, and a print that would put it in one filament is held."""
+    Parts printing as one object with no position given (:func:`_nobody_placed`) go
+    mid-plate; any other layout that fits is kept.  With no *output_path* it is saved in
+    Kiln's folder under *design_name*, and the message says where.  *color_only* says the
+    colors ARE the look (:mod:`kiln.color_only`): a print in one filament is held."""
     if not parts:
         return {"success": False, "error": "No parts provided — need at least one ColorPart."}
 
@@ -1098,7 +1142,7 @@ def compose_multicolor_3mf(
             if not triangles:
                 return {
                     "success": False,
-                    "error": f"STL for part '{part.name or part.stl_path}' contains no triangles.",
+                    "error": f"STL for part {part.said()} contains no triangles.",
                 }
             kept = [t for t in triangles if len(set(t)) == 3]
             part_degenerate = len(triangles) - len(kept)
@@ -1113,7 +1157,7 @@ def compose_multicolor_3mf(
                 return {
                     "success": False,
                     "error": (
-                        f"STL for part '{part.name or part.stl_path}' "
+                        f"STL for part {part.said()} "
                         "contains only degenerate triangles."
                     ),
                 }
@@ -1128,7 +1172,7 @@ def compose_multicolor_3mf(
         except Exception as exc:
             return {
                 "success": False,
-                "error": f"Kiln couldn't read the STL for part '{part.name or part.stl_path}': {_plain_words.said(exc)}.",
+                "error": f"Kiln couldn't read the STL for part {part.said()}: {_plain_words.said(exc)}.",
                 **_plain_words.detail_field(exc),
             }
 
@@ -1147,7 +1191,9 @@ def compose_multicolor_3mf(
         g_max_y = max(g_max_y, max(v[1] for v in vertices) + part.y)
         g_min_z = min(g_min_z, min(v[2] for v in vertices) + part.z)
         g_max_z = max(g_max_z, max(v[2] for v in vertices) + part.z)
-    bed_tx, bed_ty, bed_tz = _plate_translation(
+    groups = _touching_groups(parsed)
+    to_the_bed = _middle_translation if _nobody_placed([p for p, _, _ in parsed], len(groups)) else _plate_translation
+    bed_tx, bed_ty, bed_tz = to_the_bed(
         g_min_x, g_max_x, g_min_y, g_max_y, g_min_z, plate_w, plate_d,
     )
     from kiln.printers.bed_fit import plate_fit
@@ -1179,9 +1225,11 @@ def compose_multicolor_3mf(
     # -----------------------------------------------------------------------
     # Resolve output path
     # -----------------------------------------------------------------------
+    place_picked = output_path is None
     if output_path is None:
-        fd, output_path = tempfile.mkstemp(suffix=".3mf", prefix="kiln_multicolor_")
-        os.close(fd)
+        from kiln.output_paths import new_file_named_for
+
+        output_path = new_file_named_for(design_name or Path(parts[0].stl_path).stem, "kiln_multicolor", ".3mf")
 
     # -----------------------------------------------------------------------
     # Generate plate thumbnail (best-effort, non-blocking)
@@ -1191,7 +1239,6 @@ def compose_multicolor_3mf(
     # -----------------------------------------------------------------------
     # Build and write the 3MF ZIP archive
     # -----------------------------------------------------------------------
-    groups = _touching_groups(parsed)
     members: list[tuple[str, str | bytes]] = [
         ("[Content_Types].xml",             _CONTENT_TYPES),
         ("_rels/.rels",                     _RELS),
@@ -1213,6 +1260,9 @@ def compose_multicolor_3mf(
                 ))
                 _write_archive(output_path, members)
     except Exception as exc:
+        if place_picked:
+            with contextlib.suppress(OSError):
+                os.unlink(output_path)
         return {"success": False, "error": f"Kiln couldn't write the 3MF archive: {_plain_words.said(exc)}.", **_plain_words.detail_field(exc)}
 
     total_v = sum(len(v) for _, v, _ in parsed)
@@ -1281,6 +1331,10 @@ def compose_multicolor_3mf(
             f" {pieces} parts touch, so they print as {objects}; where two "
             "overlap, the smaller one is printed in the space they share."
         )
+    saved_note = (
+        f" Saved at {output_path}, a temporary folder: pass `output_path` to keep it somewhere of your own."
+        if place_picked else ""
+    )
     colors = len(slot_lines)
     result["message"] = (
         f"Created a {colors}-color 3MF ({total_t:,} triangles): "
@@ -1288,6 +1342,7 @@ def compose_multicolor_3mf(
         f"Compatible with BambuStudio (AMS), PrusaSlicer (MMU), and Cura."
         + (" Flush matrix embedded for purge tower sizing." if flush_matrix_str else "")
         + safety_note
+        + saved_note
         + next_step
     )
     if color_only:
@@ -1321,16 +1376,24 @@ _NAME_NUMBERING_RE = re.compile(r"(?:[ ._-]*\d+|\s*\(\d+\))$")
 def _slot_label(parts: list[ColorPart], names: list[str]) -> str:
     """How one extruder slot's parts are named to a person."""
     materials = {(p.material or "").strip() for p in parts}
+    quote = _fence_names if any(p.name_from_file for p in parts) else str
     if len(materials) == 1 and "" not in materials:
         label = materials.pop()
     elif len(names) == 1:
-        return names[0]
+        return quote(names[0])
     else:
         stems = {_NAME_NUMBERING_RE.sub("", n).strip() for n in names}
         if len(stems) != 1 or not next(iter(stems)):
-            return f"{names[0]} and {len(names) - 1} more"
-        label = stems.pop()
+            return f"{quote(names[0])} and {len(names) - 1} more"
+        label = quote(stems.pop())
     return label if len(parts) == 1 else f"{label} ({len(parts)} pieces)"
+
+
+def _fence_names(name: str) -> str:
+    """A part name its file's author wrote, as a sentence carries it."""
+    from kiln.quoted_text import fence
+
+    return fence(name)
 
 
 def _slot_summary(parsed: list[_ParsedPart]) -> list[str]:
@@ -1892,7 +1955,8 @@ def compose_painted_3mf(
     printer_id: str | None = None,
     color_only: bool = False,
 ) -> dict[str, Any]:
-    """Compose a 3MF of ONE object whose colors vary per triangle.
+    """Compose a 3MF of ONE object whose colors vary per triangle, in the
+    middle of the plate.
 
     *color_only* is the caller's word that the colors ARE the look (a
     picture or regions painted on, not a carved mark's faces): the file then
@@ -1942,12 +2006,12 @@ def compose_painted_3mf(
             palette.append(rgb_hex)
         tri_pindex.append(palette.index(rgb_hex))
 
-    # Place the object ON the plate
+    # Place the object in the middle of the plate
     plate_width, plate_depth = _resolve_plate(plate_width, plate_depth, printer_id)
     xs = [v[0] for v in vertices]
     ys = [v[1] for v in vertices]
     zs = [v[2] for v in vertices]
-    tx, ty, tz = _plate_translation(
+    tx, ty, tz = _middle_translation(
         min(xs), max(xs), min(ys), max(ys), min(zs), plate_width, plate_depth,
     )
 
@@ -2230,6 +2294,98 @@ def stated_slot_colors(input_path: str) -> list[str | None]:
     ]
 
 
+#: Where a sliced print archive keeps a plate's G-code (Bambu Studio,
+#: OrcaSlicer): an archive holding one is a print file, not a project.
+_PLATE_GCODE_RE = re.compile(r"metadata/plate_\d+\.gcode", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class PrintFileColors:
+    """The color each printed part of a sliced print archive is shown in.
+    ``colors`` is keyed by part as the stage keys it, and is empty for a file
+    that is no print file, prints in one filament, or leaves a part's color
+    unstated; ``said`` says so when several filaments are shown in one."""
+
+    colors: dict[str, tuple[int, int, int]]
+    said: str | None = None
+
+
+def print_file_part_colors(input_path: str) -> PrintFileColors:
+    """The filament color each part of the sliced print archive at
+    *input_path* prints in, as the file states it.  Only a file whose parts
+    print in two or more filaments, each with a stated color, is answered;
+    any other file gets no colors.  Never raises."""
+    try:
+        return _print_file_part_colors(input_path)
+    except Exception:  # noqa: BLE001 -- a file that cannot be read states no color
+        logger.debug("print file colors of %s not read", input_path, exc_info=True)
+        return PrintFileColors({})
+
+
+def _print_file_part_colors(input_path: str) -> PrintFileColors:
+    from kiln import threemf_parser as tp
+    from kiln.untrusted_zip import open_untrusted_zip
+
+    with open_untrusted_zip(input_path) as zf:
+        if not any(_PLATE_GCODE_RE.fullmatch(n) for n in zf.namelist()):
+            return PrintFileColors({})
+        settings = _sidecar_root(zf, _BAMBU_CONFIG)
+        if settings is None or settings is _REFUSED:
+            return PrintFileColors({})
+        # A slot of 0, or none, is the object's own (a part) or none at all.
+        object_slot: dict[int, int] = {}
+        part_slot: dict[tuple[int, int], int] = {}
+        for obj in settings.iter("object"):
+            oid = _int_value(obj.get("id"))
+            if oid is None:
+                continue
+            for md in obj.findall("metadata"):
+                slot = _int_value(md.get("value")) if md.get("key") == "extruder" else None
+                if slot:
+                    object_slot[oid] = slot
+            for part_el in obj.findall("part"):
+                pid = _int_value(part_el.get("id"))
+                for md in part_el.findall("metadata"):
+                    slot = _int_value(md.get("value")) if md.get("key") == "extruder" else None
+                    if slot and pid is not None:
+                        part_slot[(oid, pid)] = slot
+        slots = set(object_slot.values()) | set(part_slot.values())
+        if len(slots) < 2:
+            return PrintFileColors({})
+        stated = stated_slot_colors(input_path)
+        unsaid = PrintFileColors(
+            {}, said=(
+                f"it prints in {len(slots)} filaments, but the file does not say "
+                "the color of every part, so it is shown in one color"
+            ),
+        )
+        archive = tp._ModelArchive(zf, [])
+        colors: dict[str, tuple[int, int, int]] = {}
+        for placed in archive.placements():
+            if archive.mesh(placed) is None or not archive.prints(placed):
+                continue
+            # Object settings name a part by its own id under the object the
+            # build places (the convention :meth:`_ModelArchive.prints` reads).
+            root_id = placed.ancestry[0][1] if placed.ancestry else placed.object_id
+            slot = part_slot.get((root_id, placed.object_id)) or object_slot.get(root_id)
+            hex_color = stated[slot - 1] if slot and 1 <= slot <= len(stated) else None
+            rgb = tp._parse_hex_color(hex_color, fallback=None)
+            if rgb is None or colors.get(placed.key, rgb) != rgb:
+                return unsaid
+            colors[placed.key] = rgb
+        return PrintFileColors(colors) if colors else unsaid
+
+
+def print_file_colors_sentence(input_path: str) -> str | None:
+    """What a picture of the print file at *input_path* says about its
+    colors: each part in its filament's color, or why it is in one color.
+    ``None`` for a file that prints in one filament or is not a print file."""
+    printed = print_file_part_colors(input_path)
+    if printed.colors:
+        return "each part is drawn in the color of the filament that prints it"
+    return printed.said
+
+
 #: Most triangles of one object read for its color: enough to tell its main
 #: color, and a bound on the scan for a very large mesh.
 _OBJECT_TRIANGLES_READ = 50_000
@@ -2429,6 +2585,23 @@ _MAX_FILAMENT_SLOTS = PAINTED_STATE_MAX
 
 def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
     """Cheap structural scan: does this 3MF ask for more than one filament?"""
+    return _filament_evidence(input_path)
+
+
+def one_filament_color(input_path: str) -> str | None:
+    """The ``#RRGGBB`` a 3MF printed in one filament states for it, or
+    ``None`` when it states none.  Never raises."""
+    evidence = _filament_evidence(input_path, one_filament=True)
+    if evidence is None:
+        return None
+    slot = min(evidence.get("filament_numbers") or [1])
+    colors = multicolor_filament_colors(evidence, max(slot, 1))
+    return colors[-1] if colors else None
+
+
+def _filament_evidence(input_path: str, *, one_filament: bool = False) -> dict[str, Any] | None:
+    """What a 3MF says of its filaments; ``None`` for a file of one filament
+    unless *one_filament* asks for that too."""
     try:
         from kiln.threemf_parser import _decode_paint_states
 
@@ -2490,7 +2663,7 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
             evidence["paint_filaments"] = paint_filaments
         if palette_colors >= 2:
             evidence["palette_colors"] = palette_colors
-        if not evidence:
+        if not evidence and not one_filament:
             return None
 
         if palette:
@@ -2508,6 +2681,13 @@ def detect_3mf_multicolor(input_path: str) -> dict[str, Any] | None:
             palette_colors,
         )
         evidence["filament_slots_needed"] = min(slots, _MAX_FILAMENT_SLOTS)
+        # The filaments the parts and the painting print in, counted once each.
+        used = extruders | {state for state in paint_states if state > 0}
+        if one_filament:
+            evidence["filament_numbers"] = sorted(used)
+        elif len(used) >= 2:
+            evidence["filaments_used"] = len(used)
+            evidence["filament_numbers"] = sorted(used)
         return evidence
     except Exception:  # noqa: BLE001 — advisory only, never break slicing
         return None

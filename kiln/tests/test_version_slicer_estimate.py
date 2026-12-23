@@ -59,12 +59,15 @@ class _Mcp:
 
 @pytest.fixture
 def tools(monkeypatch, tmp_path) -> dict[str, Any]:
-    """The version tools, against a library in *tmp_path*, on an install
-    without kiln-pro (so what is asserted is public's own answer)."""
+    """The version tools, against a library and a design history in
+    *tmp_path*, on an install without kiln-pro (so what is asserted is
+    public's own answer).  A version's number counts every version of its
+    design on record, so each test keeps its own history."""
     from kiln.plugins.version_tools import _VersionToolsPlugin
 
     monkeypatch.setitem(sys.modules, "kiln_pro", None)
     monkeypatch.setattr("kiln.plugins.version_tools._DESIGNS_ROOT", str(tmp_path / "designs"))
+    monkeypatch.setattr("kiln.history_vault._kiln_home", lambda: tmp_path / ".kiln")
     mcp = _Mcp()
     _VersionToolsPlugin().register(mcp)
     return mcp.tools

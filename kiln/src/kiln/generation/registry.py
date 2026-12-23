@@ -1,8 +1,7 @@
 """Universal generation provider registry.
 
-Normalizes output from any AI text-to-3D backend (Meshy, Google Deep Think,
-OpenAI Shap-E, Stability AI, Tripo3D) into Kiln's generation pipeline.
-Auto-discovers providers from env vars.
+Normalizes output from any AI text-to-3D backend (Meshy, Tripo3D) into
+Kiln's generation pipeline.  Auto-discovers providers from env vars.
 """
 
 from __future__ import annotations
@@ -19,8 +18,6 @@ logger = logging.getLogger(__name__)
 _ENV_PROVIDER_MAP: dict[str, tuple[str, str]] = {
     "KILN_MESHY_API_KEY": ("kiln.generation.meshy", "MeshyProvider"),
     "KILN_TRIPO3D_API_KEY": ("kiln.generation.tripo3d", "Tripo3DProvider"),
-    "KILN_STABILITY_API_KEY": ("kiln.generation.stability", "StabilityProvider"),
-    "KILN_GEMINI_API_KEY": ("kiln.generation.gemini", "GeminiDeepThinkProvider"),
 }
 
 
@@ -79,10 +76,9 @@ class GenerationRegistry:
     def auto_discover(self) -> list[str]:
         """Auto-register providers whose API key env vars are set.
 
-        Checks ``KILN_MESHY_API_KEY``, ``KILN_TRIPO3D_API_KEY``,
-        ``KILN_STABILITY_API_KEY``, and ``KILN_GEMINI_API_KEY``.
-        For each env var that has a non-empty
-        value, the corresponding provider class is imported and instantiated.
+        Checks ``KILN_MESHY_API_KEY`` and ``KILN_TRIPO3D_API_KEY``.  For each
+        env var that has a non-empty value, the corresponding provider class is
+        imported and instantiated.
 
         :returns: List of provider names that were successfully registered.
         """

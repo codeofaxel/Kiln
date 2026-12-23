@@ -419,8 +419,8 @@ def _install_with(installer: FakeInstaller):
     """The real install, handed a stand-in installer in place of a real one."""
     real = camera_addon.install
 
-    def install(*, confirm: bool) -> dict[str, Any]:
-        return real(confirm=confirm, runner=installer, find_spec=has_pip, which=lambda _name: None)
+    def install(*, confirm: bool, parts: Any = None) -> dict[str, Any]:
+        return real(confirm=confirm, parts=parts, runner=installer, find_spec=has_pip, which=lambda _name: None)
 
     return install
 
@@ -484,7 +484,9 @@ class TestUpgradeKilnAddsTheCameraAddon:
     def test_the_word_is_read_the_way_it_is_typed(self, upgrade, monkeypatch):
         asked: list[bool] = []
         monkeypatch.setattr(
-            camera_addon, "install", lambda *, confirm: asked.append(confirm) or {"ok": True, "status": "already_installed"}
+            camera_addon,
+            "install",
+            lambda *, confirm, parts=None: asked.append(confirm) or {"ok": True, "status": "already_installed"},
         )
         assert upgrade(addon=" Camera ")["status"] == "already_installed"
         assert asked == [False]
@@ -512,7 +514,9 @@ class TestUpgradeKilnAddsTheCameraAddon:
         monkeypatch.setattr(server, "_check_auth", lambda *_a, **_k: None)
         asked: list[bool] = []
         monkeypatch.setattr(
-            camera_addon, "install", lambda *, confirm: asked.append(confirm) or {"ok": True, "status": "already_installed"}
+            camera_addon,
+            "install",
+            lambda *, confirm, parts=None: asked.append(confirm) or {"ok": True, "status": "already_installed"},
         )
         anyio.run(call_registered_tool, server.mcp, "upgrade_kiln", {"addon": "camera"})
         anyio.run(call_registered_tool, server.mcp, "upgrade_kiln", {"addon": "camera", "confirm": True})
@@ -625,6 +629,9 @@ SNAPSHOT_DOORS: dict[tuple[str, str], str] = {
     ("local_monitor.py", "_camera_frame"): "the panel's sentence; the payload carries camera_addon",
     ("plate_state.py", "look"): "the refusal's own sentence, inside the look's reason",
     ("print_monitor.py", "FirstLayerMonitor._capture_snapshot"): "logged; the snapshot is missing",
+    ("print_videos.py", "Capture.take"): (
+        "a missed picture, tried again at the next look; asking to film tells the servers the add-on is needed"
+    ),
     (
         "plugins/gcode_validation_tools.py",
         "_GcodeValidationToolsPlugin.register.validate_print_quality",

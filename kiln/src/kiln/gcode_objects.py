@@ -25,6 +25,7 @@ the same markers for each object's footprint, through the matchers here.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -46,6 +47,9 @@ _END_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^;\s*stop printing object\b", re.IGNORECASE),
     re.compile(r"^M486\s+S-1\b", re.IGNORECASE),
 )
+#: A command that only names objects and says where each one's moves are.  One
+#: that cancels an object is not among them.
+_LABEL_COMMAND = re.compile(rb"EXCLUDE_OBJECT_(?:DEFINE|START|END)\b|M486\s+[AST]", re.IGNORECASE)
 #: A PrusaSlicer object line names the model and which copy of it this is:
 #: ``cube.stl id:0 copy 1``, read from the right so the model name needs no
 #: backtracking.
@@ -226,10 +230,28 @@ def read_object_blocks_from_path(path: str, *, plate_number: int = 1) -> Objects
         return None
 
 
+def commands_sha256(path: str | None) -> str | None:
+    """The sha256 of the commands in the G-code file at *path*, its object
+    labels, comments and blank lines left out: one answer for a file and for
+    the copy a printer keeps of it with only the labels put in.  ``None`` when
+    it cannot be read."""
+    digest = hashlib.sha256()
+    try:
+        with open(path or "", "rb") as fh:
+            for line in fh:
+                command = line.strip()
+                if command and not command.startswith(b";") and not _LABEL_COMMAND.match(command):
+                    digest.update(command + b"\n")
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
 __all__ = [
     "MAX_LINES",
     "ObjectBlock",
     "ObjectsScan",
+    "commands_sha256",
     "is_object_end",
     "layer_marker",
     "match_object_start",

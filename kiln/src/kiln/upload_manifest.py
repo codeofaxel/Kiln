@@ -15,6 +15,10 @@ This module is that table:
   ``~/.kiln/upload_manifest.json`` after a successful upload.
 - :func:`resolve_source_path` reads back the most recent source path
   recorded for a given printer file name.
+- :func:`record_sent` and :func:`last_sent` say which bytes a name on one
+  machine holds and where the file is on this computer, for every Kiln
+  running here: the file is read as those bytes only after it is compared
+  with them (:func:`kiln.resume_provenance.sent_file`).
 
 The manifest is a bounded ring (default 500 entries) so it doesn't
 grow without limit; oldest entries are dropped first.  Storage layout
@@ -120,6 +124,59 @@ def record_upload(
         return False
 
 
+def _same_name(a: Any, b: Any) -> bool:
+    """Whether two printer-side names are one file name."""
+    return _leaf(a) == _leaf(b)
+
+
+def _leaf(name: Any) -> str:
+    text = str(name or "").strip().replace("\\", "/")
+    return (text.rsplit("/", 1)[-1] or text).lower()
+
+
+def record_sent(
+    machine: str, printer_file_name: str | None, *, sha256: str = "", path: str = "",
+    manifest_path: Path | str | None = None,
+) -> float:
+    """Kiln put the bytes *sha256* names on *machine* as *printer_file_name*,
+    from the file at *path*.  An empty *sha256* says Kiln no longer knows
+    what the name holds (every name on the machine, for ``None``).  When it
+    was written; ``0.0`` when it was not.  Never raises."""
+    try:
+        target = _manifest_path(manifest_path)
+        entries = _load_entries(target)
+        if not sha256 and not any(e.get("machine") == machine and e.get("sha256") for e in entries):
+            return 0.0  # nothing on record to untie
+        now = time.time()
+        entries.append({
+            "printer_file_name": printer_file_name or "", "machine": machine, "sha256": sha256,
+            **({"sent_path": os.path.abspath(path)} if path else {}), "ts": now,
+        })
+        _atomic_write(target, json.dumps(entries[-_MAX_ENTRIES:], separators=(",", ":")))
+        return now
+    except Exception:  # noqa: BLE001 -- bookkeeping never blocks an upload
+        logger.debug("upload_manifest: record_sent failed", exc_info=True)
+        return 0.0
+
+
+def last_sent(
+    machine: str, printer_file_name: str, *, manifest_path: Path | str | None = None,
+) -> dict[str, Any] | None:
+    """The newest word on what *printer_file_name* holds on *machine*:
+    ``{"sha256", "sent_path", "ts"}``, with an empty ``sha256`` when Kiln no
+    longer knows; ``None`` when nothing was ever recorded."""
+    for entry in reversed(_load_entries(manifest_path)):
+        if entry.get("machine") != machine or "sha256" not in entry:
+            continue
+        if entry.get("printer_file_name") and not _same_name(entry["printer_file_name"], printer_file_name):
+            continue
+        return {
+            "sha256": str(entry.get("sha256") or ""), "sent_path": str(entry.get("sent_path") or ""),
+            "ts": float(entry.get("ts") or 0.0),
+        }
+    return None
+
+
 def resolve_source_path(
     printer_file_name: str,
     *,
@@ -143,4 +200,4 @@ def resolve_source_path(
     return None
 
 
-__all__ = ["record_upload", "resolve_source_path"]
+__all__ = ["last_sent", "record_sent", "record_upload", "resolve_source_path"]

@@ -269,10 +269,12 @@ class TestConcurrentQueueMoment:
 
 
 class TestNudgesStayOffSafetyAndControl:
-    def test_a_physical_block_carries_no_upgrade_copy(self):
+    def test_a_physical_block_carries_no_upgrade_copy(self, material_records):
         """A hotend that cannot reach the material is a fact about the world.
         Selling into it would put a price next to a warning."""
         from kiln.printers.print_gate import check_material_temp
+
+        material_records("peek", print_temp_range_c=[999, 1000])  # made up, above every hotend
 
         verdict = check_material_temp("bambu_a1", "peek")
 

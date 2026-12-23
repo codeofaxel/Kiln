@@ -310,6 +310,8 @@ class TestServerDoors:
         from kiln.server import send_gcode
 
         adapter = _connected()
+        # Homing goes only to a printer Kiln has read as idle.
+        _push(adapter, gcode_state="IDLE")
         get_adapter.return_value = adapter
 
         result = send_gcode("G28")
@@ -321,6 +323,7 @@ class TestServerDoors:
 
     @mock.patch("kiln.server._get_adapter")
     def test_disconnected_client_surfaces_as_an_error(self, get_adapter: mock.MagicMock) -> None:
+        from kiln.printer_reach import DID_NOT_ANSWER
         from kiln.server import set_temperature
 
         get_adapter.return_value = _connected(rc=mqtt.MQTT_ERR_NO_CONN)
@@ -331,8 +334,10 @@ class TestServerDoors:
         # _ensure_mqtt tries to reconnect and, with no printer, fails: either
         # message is the truth, and neither is "accepted".
         assert result["success"] is False
-        msg = result["error"]["message"]
-        assert "was not sent" in msg or "Couldn't reach the printer" in msg
+        error = result["error"]
+        assert "was not sent" in error["message"] or (
+            error["code"] == DID_NOT_ANSWER and "didn't answer" in error["message"]
+        )
         assert "tool" not in result
 
 

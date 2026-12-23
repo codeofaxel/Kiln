@@ -1046,7 +1046,30 @@ class TestCli:
         with p1, p2, p3:
             result = runner.invoke(cli, ["print", str(gcode), "--use-ams", "--json"])
         assert result.exit_code == 1
-        assert "no multi-material unit" in result.output
+        assert "does not read a filament changer on this kind of printer connection" in result.output
+        assert "single feed" not in result.output
+        # The tool it names is one an AI assistant calls, and it says so.
+        assert "through your AI assistant (`set_nozzle_state` with `feeds`)" in result.output
+
+    def test_use_ams_at_a_printer_that_prints_several_filaments_by_itself_says_so(self, runner, tmp_path):
+        """A four-head printer with no changer is not told it has one feed."""
+        from kiln.cli.main import cli
+        from kiln.multi_material import none_status
+
+        class _FourHeads(_PlainPrinter):
+            model = "snapmaker_u1"
+
+            def get_multi_material_status(self):
+                return none_status("moonraker:no_mmu_object")
+
+        gcode = tmp_path / "part.gcode"
+        gcode.write_text("G28\n")
+        p1, p2, p3 = self._patches(_FourHeads())
+        with p1, p2, p3:
+            result = runner.invoke(cli, ["print", str(gcode), "--use-ams", "--json"])
+        assert result.exit_code == 1
+        assert "It prints up to 4 filaments by itself, so drop the flags" in result.output
+        assert "single feed" not in result.output
 
     def test_print_without_the_flags_is_untouched(self, runner, tmp_path):
         from kiln.cli.main import cli
@@ -1325,3 +1348,40 @@ class TestUnreadMaterialIsNotADisagreement:
         plan = plan_ams_mapping([Filament(hex6="FF0000", material="PLA")], trays)
         assert plan.ok
         assert any("matched on material only" in w for w in plan.warnings)
+
+
+class TestKlipperPrinterWithSeveralHeads:
+    def _heads(self, record: dict | None = None):
+        from kiln.multi_material import from_klipper_toolheads
+
+        return from_klipper_toolheads(
+            ["extruder", "extruder1", "extruder2", "extruder3", "heater_bed"], "extruder2", record,
+        )
+
+    def test_one_head_is_not_a_multi_material_printer(self) -> None:
+        from kiln.multi_material import from_klipper_toolheads
+
+        assert from_klipper_toolheads(["extruder", "heater_bed"], "extruder", None) is None
+
+    def test_each_loaded_head_is_read_with_its_material_and_color(self) -> None:
+        status = self._heads({
+            "filament_exist": [True, False, True, True],
+            "filament_type": ["PLA", "", "NONE", "PETG"],
+            "filament_color_rgba": ["FF0000FF", "", "", "00FF00FF"],
+        })
+        assert status.num_slots == 4
+        assert status.feeding == (0, 2)
+        by_head = {t.slot: t for t in status.slots}
+        assert set(by_head) == {0, 2, 3}
+        assert (by_head[0].material, by_head[0].hex6) == ("PLA", "FF0000")
+        assert by_head[3].material == "PETG"
+        from kiln.ams_routing import UNREAD_MATERIAL
+
+        assert by_head[2].material == UNREAD_MATERIAL
+        assert by_head[2].hex6 is None
+        assert not status.driven_by_kiln
+
+    def test_with_no_record_the_reading_says_so(self) -> None:
+        status = self._heads(None)
+        assert status.slots == ()
+        assert status.warnings == ["The printer does not report which filament each head holds."]

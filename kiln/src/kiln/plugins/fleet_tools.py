@@ -247,7 +247,13 @@ def _with_runs_in_fleet(answer: Any, candidates: list[dict[str, Any]], material:
     """*answer*, with ``runs_in_fleet`` when it refuses the print because no
     printer can melt *material*: per printer, the filaments its stock hotend
     runs (``runs_here``, the start gate's own list, read on this computer).
-    Any other answer is returned as it is."""
+    Any answer also carries ``hotend_unchecked`` when the hotend check could
+    not be made for want of the material's printing temperatures."""
+    from kiln.routing_candidates import hotend_unchecked
+
+    unchecked = hotend_unchecked(candidates, material)
+    if unchecked and isinstance(answer, dict):
+        answer["hotend_unchecked"] = unchecked
     error = answer.get("error") if isinstance(answer, dict) else None
     if not isinstance(error, dict) or error.get("code") != _HOTEND_CODE:
         return answer
@@ -339,6 +345,21 @@ def _queue_figures(queue: Any) -> dict[str, int] | None:
     }
 
 
+def _queue_ironing() -> dict[str, Any] | None:
+    """What ironing adds across the queued jobs, for the fleet report; ``None``
+    for an empty queue or a block that could not be built.  Never raises."""
+    try:
+        import kiln.server as _srv
+        from kiln import _pro_ironing_bridge
+        from kiln.queue import JobStatus
+
+        queued = _srv._get_queue().list_jobs(status=JobStatus.QUEUED, limit=10_000)
+        return _pro_ironing_bridge.queue_ironing(queued)
+    except Exception:  # noqa: BLE001 -- the ironing block never fails the fleet report
+        _logger.debug("queue ironing block not built", exc_info=True)
+        return None
+
+
 class _FleetToolsPlugin:
     """Fleet analytics, site grouping, routing, and orchestration tools.
 
@@ -376,7 +397,10 @@ class _FleetToolsPlugin:
             For live printer status (current state/temps), use ``fleet_status``.
             Returns statistics for every registered printer including total prints,
             success rate, average print duration, and total print hours.  Also
-            includes fleet-wide aggregate metrics.
+            includes fleet-wide aggregate metrics.  When jobs are queued,
+            ``queue_ironing`` says what ironing adds across them: read the
+            sentences in it to the person as written, and name the jobs it
+            lists as not read.  Nothing in the queue is changed.
 
             Requires Business license.
             """
@@ -401,7 +425,7 @@ class _FleetToolsPlugin:
                     printer_stats.append(stats)
                     total_prints += stats["total_prints"]
                     total_hours += stats["total_print_hours"]
-                    if stats["total_prints"] > 0:
+                    if stats.get("settled_prints", stats["total_prints"]) > 0:
                         success_sum += stats["success_rate"]
                         printers_with_data += 1
 
@@ -410,7 +434,7 @@ class _FleetToolsPlugin:
                 # Queue stats
                 queue_counts = _srv._get_queue().summary()
 
-                return {
+                report = {
                     "success": True,
                     "printers": printer_stats,
                     "fleet_totals": {
@@ -421,6 +445,10 @@ class _FleetToolsPlugin:
                     },
                     "queue": queue_counts,
                 }
+                ironing = _queue_ironing()
+                if ironing is not None:
+                    report["queue_ironing"] = ironing
+                return report
             except Exception as exc:
                 _logger.exception("Unexpected error in fleet_analytics")
                 return _srv._error_dict(f"Kiln couldn't put together the fleet report: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
@@ -482,7 +510,10 @@ class _FleetToolsPlugin:
             ``MATERIAL_EXCEEDS_HOTEND`` when no printer can melt the material
             (with ``runs_in_fleet``, the filaments each printer runs on its
             stock hotend, the closest filaments the fleet can melt and a
-            route planned for the first), else ``NO_ROOM``.
+            route planned for the first), else ``NO_ROOM``.  When Kiln could
+            not check the hotends for want of the material's printing
+            temperatures, the answer says so in ``hotend_unchecked`` and no
+            machine is left out for it.
 
             Args:
                 file_path: Path to the file to print.
@@ -555,6 +586,13 @@ class _FleetToolsPlugin:
                 from kiln.auto_record_hook import version_of_print_file
 
                 version = (version_id or "").strip() or version_of_print_file(file_path)
+                # The filament routed for is the one named.  When this
+                # version's record names another, the reply says so
+                # (kiln.recorded_version).
+                from kiln import recorded_version as _recorded
+
+                made_of = _recorded.settle_material(material, _recorded.of_version(version_id=version))
+                routed_for = str(made_of.material or material).strip()
 
                 # Same candidate builder the CLI's routing path uses —
                 # one engine, two doors — fed from the live registry
@@ -562,7 +600,7 @@ class _FleetToolsPlugin:
                 adapters = {name: registry.get(name) for name in names}
                 candidates = collect_routing_candidates(
                     adapters=adapters,
-                    material=material,
+                    material=routed_for,
                     pending_counts=pending,
                     file_extension=os.path.splitext(file_path)[1],
                     version_id=version,
@@ -584,11 +622,11 @@ class _FleetToolsPlugin:
 
                 if not engine_here:
                     answer = _served_route(
-                        file_path, material.strip(), candidates, adapters,
+                        file_path, routed_for, candidates, adapters,
                         quality_priority=quality_priority, speed_priority=speed_priority,
                         version_id=version,
                     )
-                    return _with_runs_in_fleet(answer, candidates, material.strip())
+                    return _recorded.say(_with_runs_in_fleet(answer, candidates, routed_for), made_of)
 
                 # Each candidate's plate, as it stands: the fleet survey is
                 # kiln-pro's, and the router reads the block it writes.
@@ -607,7 +645,8 @@ class _FleetToolsPlugin:
                     **_version_criteria(RoutingCriteria, version),
                 )
                 result = get_job_router().route_job(criteria, candidates)
-                return {"success": True, "routing": result.to_dict()}
+                return _recorded.say(
+                    _with_runs_in_fleet({"success": True, "routing": result.to_dict()}, candidates, routed_for), made_of)
             except RoutingValidationError as exc:
                 # A recommendation the engine cannot back with scores is
                 # not downgraded to a guess — the refusal carries why.  No

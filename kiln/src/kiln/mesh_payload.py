@@ -31,6 +31,9 @@ platform-endian, which is LE on every client Kiln targets)::
       "decimated_from": N,             # only when a decimation backend ran
       "kept_runs": [[f, n, f2, n2]],   # only when simplified run by run: the
                                        # file's triangles f..f+n are now f2..f2+n2
+      "bodies": [{"body_id": 0, "name": "lid", "start": f, "count": n}],
+                                       # optional: a file of several objects,
+                                       # each one's run of the triangles here
       "source": {"filename": "<basename only>", "format": "stl"},
       "plate": {...},                  # optional — see THE PLATE below
       "cad": {...},                    # optional — see THE CAD BLOCK below
@@ -126,7 +129,8 @@ VERTEX COLORS
 mesh whose visual carries them (PLY/OBJ), or a multi-part Scene whose parts
 do.  A multicolor 3MF is the Scene case, and trimesh does not carry its part
 colors, so the Scene is flattened HERE, with per-part colors baked to
-per-vertex RGBA (3MF part colors via :func:`kiln.threemf_parser.object_display_colors`).
+per-vertex RGBA (3MF part colors via :func:`kiln.threemf_parser.object_display_colors`
+and :func:`kiln.multicolor_3mf.print_file_part_colors`).
 A PAINTED 3MF — objects whose color varies per triangle, whether written
 as core-spec per-triangle references (``compose_painted_3mf``) or as the
 slicer ``paint_color`` / ``slic3rpe:mmu_segmentation`` attribute — has
@@ -134,10 +138,10 @@ no honest per-part color, so it is rebuilt as a per-face-colored
 triangle soup from :func:`kiln.threemf_parser.parse_colored_3mf`
 instead, guarded to the files whose soup provably matches the loaded
 mesh: whole-mesh count+bbox agreement for a single object, per-object
-name-matched ``ColoredMesh.segments`` for several.  Decimation rebuilds
-the vertex set, so colors cross it by nearest-original-vertex transfer —
-nearest face centroid for a painted soup, whose coincident boundary
-copies would otherwise speckle — or are dropped when scipy is missing,
+name-matched ``ColoredMesh.segments`` for several.
+
+A file of two or more colors keeps them sharp when it is simplified
+(:func:`_simplify_in_color`).  Colors that cannot be carried are dropped,
 never guessed.
 
 READING 3MF
@@ -252,6 +256,13 @@ def _part_rgba(part: Any, sidecar_rgb: tuple[int, int, int] | None) -> tuple[Any
     import numpy as np
 
     n = len(part.vertices)
+    # A glTF part's colors as shown, which its reader worked out from the
+    # file's linear-light ones (kiln.mesh_frame).
+    from kiln.mesh_frame import DISPLAY_COLORS
+
+    shown = part.vertex_attributes.get(DISPLAY_COLORS)
+    if shown is not None and np.shape(shown) == (n, 4):
+        return np.asarray(shown, dtype=np.uint8), True
     kind = getattr(part.visual, "kind", None)
     if kind in ("vertex", "face"):
         rgba = np.asarray(part.visual.vertex_colors, dtype=np.uint8)
@@ -305,9 +316,11 @@ def _scene_to_single_mesh(scene: Any, path: Path) -> Any:
 
     sidecar: dict[str, tuple[int, int, int]] = {}
     if path.suffix.lower() == ".3mf":
+        from kiln.multicolor_3mf import print_file_part_colors
         from kiln.threemf_parser import object_display_colors
 
-        sidecar = object_display_colors(str(path))
+        # The file's part colors.
+        sidecar = object_display_colors(str(path)) or print_file_part_colors(str(path)).colors
 
     parts: list[Any] = []
     part_rgba: list[Any] = []
@@ -317,10 +330,11 @@ def _scene_to_single_mesh(scene: Any, path: Path) -> Any:
         geom = scene.geometry.get(geom_name)
         if not isinstance(geom, trimesh.Trimesh) or len(geom.faces) == 0:
             continue
-        part = geom.copy()
+        rgba, explicit = _part_rgba(geom, sidecar.get(geom_name))
+        # The shape alone, without its picture.
+        part = trimesh.Trimesh(vertices=geom.vertices.copy(), faces=geom.faces.copy(), process=False)
         if transform is not None:
             part.apply_transform(transform)
-        rgba, explicit = _part_rgba(part, sidecar.get(geom_name))
         parts.append(part)
         part_rgba.append(rgba)
         any_explicit = any_explicit or explicit
@@ -343,6 +357,34 @@ def _scene_to_single_mesh(scene: Any, path: Path) -> Any:
             mesh=combined, vertex_colors=np.vstack(part_rgba)
         )
     return combined
+
+
+#: A file of more objects than this is shown without naming them.
+_MOST_BODIES = 256
+#: An object's name is sent no longer than this.
+_BODY_NAME_MAX = 120
+
+
+def _scene_body_runs(scene: Any) -> list[tuple[int, int, str]] | None:
+    """Each object of a multi-object file as ``(first, count, name)`` over the
+    triangles :func:`_scene_to_single_mesh` makes of it, in that order; or
+    ``None`` for a file of one object, or of more than the stage names."""
+    import trimesh
+
+    runs: list[tuple[int, int, str]] = []
+    at = 0
+    for node_name in scene.graph.nodes_geometry:
+        _transform, geom_name = scene.graph[node_name]
+        geom = scene.geometry.get(geom_name)
+        if not isinstance(geom, trimesh.Trimesh) or len(geom.faces) == 0:
+            continue
+        count = int(len(geom.faces))
+        name = " ".join(str(geom_name).split())[:_BODY_NAME_MAX] or f"Part {len(runs) + 1}"
+        runs.append((at, count, name))
+        at += count
+    if not 2 <= len(runs) <= _MOST_BODIES:
+        return None
+    return runs
 
 
 def _transfer_vertex_colors(
@@ -874,6 +916,8 @@ def mesh_to_viewer_payload(
     orig_tris = int(len(mesh.faces))
     orig_verts = int(len(mesh.vertices))
     bbox = _bbox_dict(mesh.bounds)
+    # A file of several objects names them, so the stage can tell them apart.
+    body_runs = _scene_body_runs(loaded) if isinstance(loaded, trimesh.Scene) else None
     source = {
         "filename": path.name,  # basename only — never leak the full path
         "format": path.suffix.lstrip(".").lower(),
@@ -898,6 +942,8 @@ def mesh_to_viewer_payload(
             painted_soup = True
             orig_tris = int(len(mesh.faces))
             orig_verts = int(len(mesh.vertices))
+    if body_runs and not _runs_cover([(first, count) for first, count, _name in body_runs], orig_tris):
+        body_runs = None
 
     # Vertex colors ride along only when the visual explicitly carries them
     # (trimesh reports kind == "vertex") — read straight from a single mesh's
@@ -945,14 +991,37 @@ def mesh_to_viewer_payload(
                 # Soup colors are per-face; they transfer by face centroid.
                 pre_faces = np.asarray(mesh.faces, dtype=np.int64)
         by_run = None
-        if keep_runs and not has_colors and _runs_cover(keep_runs, orig_tris):
+        by_body = None
+        callers_runs = bool(keep_runs) and _runs_cover(keep_runs, orig_tris)
+        bodies = [(first, count, "") for first, count in sorted(keep_runs)] if callers_runs else body_runs
+        if callers_runs and not has_colors:
             by_run = _simplify_by_runs(mesh, sorted(keep_runs), target)
+        else:
+            if has_colors:
+                by_body = _simplify_in_color(mesh, bodies, target, pre_rgba)
+            if by_body is None and bodies:
+                by_body = _simplify_bodies(
+                    mesh, bodies, target, rgba=pre_rgba, painted_soup=painted_soup
+                )
+                if by_body is None and has_colors:
+                    # Too many small objects to simplify one at a time.
+                    by_body = _simplify_in_color(mesh, None, target, pre_rgba)
+        body_runs = None
         if by_run is not None:
             mesh, kept_runs = by_run
+        elif by_body is not None:
+            mesh, now, has_colors = by_body
+            if not callers_runs:
+                body_runs = [run for run in now or () if run[1]]
+            elif now:
+                kept_runs = [
+                    [int(first), int(count), at, n]
+                    for (first, count, _name), (at, n, _same) in zip(bodies, now, strict=True)
+                ]
         else:
-            mesh = mesh.simplify_quadric_decimation(face_count=target)
+            mesh = _corners_shared(mesh).simplify_quadric_decimation(face_count=target)
         decimated_from = orig_tris
-        if has_colors:
+        if has_colors and by_body is None:
             # The backend rebuilds the vertex set without attributes, so the
             # colors are carried across by nearest-original-vertex transfer
             # (nearest face centroid for a painted soup) — or dropped when
@@ -1015,6 +1084,11 @@ def mesh_to_viewer_payload(
         payload["decimated_from"] = decimated_from
         if kept_runs is not None:
             payload["kept_runs"] = kept_runs
+    if body_runs:
+        payload["bodies"] = [
+            {"body_id": i, "name": name, "start": int(first), "count": int(count)}
+            for i, (first, count, name) in enumerate(body_runs)
+        ]
     return payload
 
 
@@ -1045,6 +1119,70 @@ def _simplify_by_runs(mesh: Any, runs: list[tuple[int, int]], target: int) -> tu
     share of *target*, and where each run now sits (``[first, count,
     new_first, new_count]``); ``None`` when that cannot be done within the
     target, so the caller simplifies the mesh whole."""
+    import trimesh
+
+    out = _simplify_runs_apart(mesh, runs, target)
+    if out is None:
+        return None
+    parts, moved = out
+    try:
+        return trimesh.util.concatenate(parts), moved
+    except Exception:  # noqa: BLE001 -- the whole-mesh path still stands
+        return None
+
+
+def _simplify_bodies(
+    mesh: Any, bodies: list[tuple[int, int, str]], target: int, *, rgba: Any, painted_soup: bool
+) -> tuple[Any, list[tuple[int, int, str]], bool] | None:
+    """*mesh* simplified one object at a time, so each stays its own run of
+    triangles and keeps its own colors.  Returns the mesh, the objects' runs
+    over it, and whether the colors came through; ``None`` when it cannot be
+    done within *target*, so the caller simplifies the mesh whole."""
+    import numpy as np
+    import trimesh
+
+    out = _simplify_runs_apart(mesh, [(first, count) for first, count, _name in bodies], target)
+    if out is None:
+        return None
+    parts, moved = out
+    try:
+        colors: list[Any] | None = [] if rgba is not None else None
+        if colors is not None:
+            vertices = np.asarray(mesh.vertices, dtype=np.float32)
+            faces = np.asarray(mesh.faces, dtype=np.int64)
+            for part, (first, count, _at, _n) in zip(parts, moved, strict=True):
+                run = faces[first:first + count]
+                to = np.asarray(part.vertices, dtype=np.float32)
+                if painted_soup:
+                    got = _transfer_vertex_colors(vertices, rgba, to, src_faces=run)
+                else:
+                    own = np.unique(run)
+                    got = _transfer_vertex_colors(vertices[own], rgba[own], to)
+                if got is None:
+                    colors = None
+                    break
+                colors.append(got)
+        combined = trimesh.Trimesh(
+            vertices=np.vstack([np.asarray(p.vertices, dtype=np.float64) for p in parts]),
+            faces=np.vstack(
+                [
+                    np.asarray(p.faces, dtype=np.int64) + off
+                    for p, off in zip(parts, np.cumsum([0] + [len(p.vertices) for p in parts])[:-1], strict=True)
+                ]
+            ),
+            process=False,
+        )
+        if colors is not None:
+            combined.visual = trimesh.visual.ColorVisuals(mesh=combined, vertex_colors=np.vstack(colors))
+        now = [(int(at), int(n), name) for (_f, _c, at, n), (_first, _count, name) in zip(moved, bodies, strict=True)]
+        return combined, now, colors is not None
+    except Exception:  # noqa: BLE001 -- the whole-mesh path still stands
+        return None
+
+
+def _simplify_runs_apart(mesh: Any, runs: list[tuple[int, int]], target: int) -> tuple[list[Any], list[list[int]]] | None:
+    """Each run of *mesh* as its own mesh, simplified to its share of
+    *target*, and where each run sits once they are put end to end."""
     import numpy as np
     import trimesh
 
@@ -1065,16 +1203,118 @@ def _simplify_by_runs(mesh: Any, runs: list[tuple[int, int]], target: int) -> tu
             part = trimesh.Trimesh(vertices=mesh.vertices, faces=faces[first:first + count], process=False)
             part.remove_unreferenced_vertices()
             if count > share:
-                smaller = part.simplify_quadric_decimation(face_count=share)
+                smaller = _corners_shared(part).simplify_quadric_decimation(face_count=share)
                 if len(smaller.faces) > 0:
                     part = smaller
             parts.append(part)
             moved.append([int(first), int(count), at, int(len(part.faces))])
             at += int(len(part.faces))
-        if at > target:
+        if at > target or any(len(part.faces) == 0 for part in parts):
             return None
-        return trimesh.util.concatenate(parts), moved
+        return parts, moved
     except Exception:  # noqa: BLE001 -- the whole-mesh path still stands
+        return None
+
+
+def _corners_shared(mesh: Any) -> Any:
+    """*mesh* with triangles that meet at a point sharing it."""
+    import trimesh
+
+    return trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces, process=True)
+
+
+def _sides(corners: Any, points: int) -> tuple[Any, Any]:
+    """Every side of every triangle: a number naming its two corners, the same
+    from either end, and the triangle it belongs to."""
+    import numpy as np
+
+    ends = np.sort(corners[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    return ends[:, 0] * points + ends[:, 1], np.repeat(np.arange(len(corners)), 3)
+
+
+def _simplify_in_color(
+    mesh: Any, bodies: list[tuple[int, int, str]] | None, target: int, rgba: Any
+) -> tuple[Any, list[tuple[int, int, str]] | None, bool] | None:
+    """*mesh* simplified with its colors kept sharp.
+
+    The objects of *bodies* stay their own runs.  Returns the mesh, the
+    objects' runs over it, and ``True`` for its colors; ``None`` when the
+    caller should simplify it another way.
+    """
+    import numpy as np
+    import trimesh
+
+    try:
+        import fast_simplification
+
+        faces = np.asarray(mesh.faces, dtype=np.int64)
+        color = np.ascontiguousarray(rgba).view("<u4").reshape(-1)[faces]
+        if (color != color[:, :1]).any() or (color == color[0, 0]).all():
+            return None
+        runs = bodies or [(0, len(faces), "")]
+        body = np.repeat(np.arange(len(runs)), [count for _first, count, _name in runs])
+        shades, shade = np.unique(body * (1 << 32) + color[:, 0].astype(np.int64), return_inverse=True)
+
+        points = np.asarray(mesh.vertices, dtype=np.float64)
+        spot = np.asarray(trimesh.grouping.unique_rows(points, digits=4)[1]).reshape(-1)[faces]
+        if len(runs) > 1:
+            side, of = _sides(spot, len(points))
+            owned, times = np.unique(side * len(runs) + body[of], return_counts=True)
+            rim, whose = np.divmod(owned[times % 2 == 1], len(runs))
+            both = np.flatnonzero(rim[1:] == rim[:-1])
+            sheets = whose[np.r_[both, both + 1]]
+            if not len(sheets) and len(shades) == len(runs):
+                return None
+            spot = spot * (len(runs) + 1) + np.where(np.isin(body, sheets), 0, body + 1)[:, None]
+        _, at, spot = np.unique(spot, return_index=True, return_inverse=True)
+        points, spot = points[faces.reshape(-1)[at]], spot.reshape(-1, 3)
+        whole = (spot != np.roll(spot, 1, axis=1)).all(axis=1)
+        spot, body, shade = spot[whole], body[whole], shade.reshape(-1)[whole]
+
+        side, of = _sides(spot, len(points))
+        order = np.argsort(side, kind="stable")
+        side, of = side[order], of[order]
+        meet = np.flatnonzero((side[1:] == side[:-1]) & (shade[of[1:]] != shade[of[:-1]]))
+        for held in (meet, meet[:0]):
+            a, b = np.divmod(side[held], len(points))
+            p, q, r = points[spot[of[held]]].transpose(1, 0, 2)
+            up = np.cross(q - p, r - p)
+            size = np.linalg.norm(up, axis=1)
+            a, b, up = a[size > 0], b[size > 0], up[size > 0] / size[size > 0, None]
+            tips = (points[a] + points[b]) / 2 + up * np.linalg.norm(points[a] - points[b], axis=1)[:, None]
+            stands = np.stack([len(points) + np.arange(len(a)), a, b], axis=1)
+            given = np.vstack([stands, spot])
+            left, triangles, joined = fast_simplification.simplify(
+                np.vstack([points, tips]), given, target_count=min(target, len(given)), return_collapses=True
+            )
+            joined = np.asarray(joined).reshape(-1, 2)
+            into = np.arange(len(points) + len(tips))
+            into[joined[:, 1]] = joined[:, 0]
+            for _ in range(int(len(into)).bit_length()):
+                into = into[into]
+            given = into[given]
+            stays = (given != np.roll(given, 1, axis=1)).all(axis=1)
+            used = np.unique(given[stays])
+            if len(used) != len(left) or int(stays.sum()) != len(triangles):
+                return None  # not the simplifier this reads
+            stays[:len(stands)] = False
+            kept = np.flatnonzero(stays) - len(stands)
+            if len(kept) <= target:
+                break
+        if not len(kept):
+            return None
+
+        corner = np.searchsorted(used, given[stays]) * len(shades) + shade[kept][:, None]
+        each, corner = np.unique(corner, return_inverse=True)
+        at, shade = np.divmod(each, len(shades))
+        colors = (shades[shade] & 0xFFFFFFFF).astype("<u4").view(np.uint8).reshape(-1, 4)
+        out = trimesh.Trimesh(vertices=left[at], faces=corner.reshape(-1, 3), process=False)
+        out.visual = trimesh.visual.ColorVisuals(mesh=out, vertex_colors=colors)
+        counts = np.bincount(body[kept], minlength=len(runs))
+        starts = np.cumsum(counts) - counts
+        now = [(int(f), int(n), name) for f, n, (_f, _c, name) in zip(starts, counts, runs, strict=True)]
+        return out, now if bodies else None, True
+    except Exception:  # noqa: BLE001 -- the other ways to simplify still stand
         return None
 
 

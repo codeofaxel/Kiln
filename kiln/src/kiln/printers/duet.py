@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import time
 import zlib
+from collections.abc import Iterator
 from datetime import datetime, timezone
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 
 import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
@@ -21,6 +24,7 @@ from kiln.printers.base import (
     DEFAULT_UNLOAD_LENGTH_MM,
     FilamentOpPlan,
     FilamentOpResult,
+    FolderEntry,
     JobProgress,
     MachineIdentity,
     PrinterAdapter,
@@ -30,9 +34,17 @@ from kiln.printers.base import (
     PrinterState,
     PrinterStatus,
     PrintResult,
+    StatedFilament,
     UploadResult,
+    answered_with,
+    head_of,
     may_send_again,
     not_sent_again,
+    nothing_sent_yet,
+    over_cap,
+    reported_bytes,
+    where_parts,
+    write_capped,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -53,6 +65,12 @@ _GCODE_DIR: str = "0:/gcodes"
 
 # How much of a print file one read from the board's answer takes
 _READ_CHUNK_BYTES: int = 64 * 1024
+
+# A path on one of the board's volumes, and an object-model key
+_VOLUME = re.compile(r"(\d+):/")
+_MODEL_KEY = re.compile(r"[A-Za-z]\w*(?:\[\d+\])?(?:\.[A-Za-z]\w*(?:\[\d+\])?)*")
+# The most pages of one folder listing read
+_MAX_LISTING_PAGES: int = 1000
 
 # How long cancel_print waits for a pause to take effect before giving up
 _PAUSE_SETTLE_TIMEOUT_S: float = 15.0
@@ -355,9 +373,7 @@ class DuetAdapter(PrinterAdapter):
                         )
                     else:
                         said = "The Duet board didn't complete the request. Check `printer_status`, then try again."
-                    error = PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}")
-                    error.status_code = sc  # type: ignore[attr-defined]
-                    raise error
+                    raise answered_with(PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}"), response)
 
                 # Retryable HTTP status -- fall through to backoff
                 response.close()
@@ -433,7 +449,7 @@ class DuetAdapter(PrinterAdapter):
         """True when *exc* means "could not reach or authenticate", not "absent"."""
         if isinstance(exc.cause, (ReqConnectionError, Timeout)):
             return True
-        return getattr(exc, "status_code", None) == 401
+        return exc.http_status == 401
 
     def _generation(self) -> int:
         """Return the firmware generation (``3`` or ``2``), detecting it once."""
@@ -601,27 +617,55 @@ class DuetAdapter(PrinterAdapter):
         bed_idx = self._first_index(heat, "bedHeaters", len(heaters))
         chamber_idx = self._first_index(heat, "chamberHeaters", len(heaters))
 
-        tool_idx: int | None = None
-        for index in range(len(heaters)):
-            if index not in (bed_idx, chamber_idx):
-                tool_idx = index
-                break
+        tool_heaters = [index for index in range(len(heaters)) if index not in (bed_idx, chamber_idx)]
+        tool_idx = tool_heaters[0] if tool_heaters else None
+        active_tool: int | None = None
+        if len(tool_heaters) > 1:
+            selected = self._selected_tool_heater(tool_heaters)
+            if selected is not None:
+                active_tool, tool_idx = selected
 
         def _heater(index: int | None, field: str) -> float | None:
             if index is None or not isinstance(heaters[index], dict):
                 return None
             return _as_float(heaters[index].get(field))
 
+        def _setting(index: int | None) -> float | None:
+            """The temperature the heater is held at: none when off, its standby one in standby."""
+            if index is None or not isinstance(heaters[index], dict):
+                return None
+            held = heaters[index].get("state")
+            if held == "off":
+                return 0.0
+            return _heater(index, "standby" if held == "standby" else "active")
+
         return PrinterState(
             connected=True,
             state=state,
+            active_tool=active_tool,
             tool_temp_actual=_heater(tool_idx, "current"),
-            tool_temp_target=_heater(tool_idx, "active"),
+            tool_temp_target=_setting(tool_idx),
             bed_temp_actual=_heater(bed_idx, "current"),
-            bed_temp_target=_heater(bed_idx, "active"),
+            bed_temp_target=_setting(bed_idx),
             chamber_temp_actual=_heater(chamber_idx, "current"),
-            chamber_temp_target=_heater(chamber_idx, "active"),
+            chamber_temp_target=_setting(chamber_idx),
         )
+
+    def _selected_tool_heater(self, tool_heaters: list[int]) -> tuple[int, int] | None:
+        """``(tool number, heater index)`` of the selected tool, or ``None`` when the board names none that can be read."""
+        try:
+            number = self._model("state.currentTool")
+            tools = self._model("tools") if isinstance(number, int) and number >= 0 else None
+        except PrinterError:
+            return None
+        if not isinstance(tools, list) or isinstance(number, bool):
+            return None
+        for tool in tools:
+            if isinstance(tool, dict) and tool.get("number") == number:
+                own = tool.get("heaters")
+                if isinstance(own, list) and own and own[0] in tool_heaters:
+                    return number, own[0]
+        return None
 
     @staticmethod
     def _first_index(heat: Any, key: str, heater_count: int) -> int | None:
@@ -723,6 +767,8 @@ class DuetAdapter(PrinterAdapter):
             print_time_left_seconds=int(remaining) if remaining is not None else None,
             current_layer=layer if isinstance(layer, int) else None,
             total_layers=num_layers if isinstance(num_layers, int) else None,
+            file_position=reported_bytes(position),
+            file_size=reported_bytes(size),
         )
 
     def _job_rrf2(self) -> JobProgress:
@@ -763,6 +809,18 @@ class DuetAdapter(PrinterAdapter):
             current_layer=layer if isinstance(layer, int) else None,
             total_layers=total_layers,
         )
+
+    def stated_filament(self, file_name: str | None) -> StatedFilament | None:
+        """The length per extruder the board read from the file of its job."""
+        try:
+            if self._generation() == 3:
+                job = self._model("job")
+                found = job.get("file") if isinstance(job, dict) else None
+            else:
+                found = self._get_json("/rr_fileinfo")
+        except PrinterError:
+            return None
+        return StatedFilament.of(mm=found.get("filament")) if isinstance(found, dict) else None
 
     def list_files(self) -> list[PrinterFile]:
         """Return the G-code files stored on the printer's SD volume."""
@@ -908,7 +966,7 @@ class DuetAdapter(PrinterAdapter):
         try:
             response = self._request("GET", "/rr_download", params={"name": target}, stream=True)
         except PrinterError as exc:
-            if getattr(exc, "status_code", None) == 404:
+            if exc.http_status == 404:
                 raise read_back.read_failed(file_name, f"the printer has no file at {target}") from exc
             raise read_back.read_failed(file_name, exc) from exc
         try:
@@ -944,13 +1002,115 @@ class DuetAdapter(PrinterAdapter):
         return size, stamp
 
     # ------------------------------------------------------------------
+    # PrinterAdapter -- copying the printer's own files (read-only)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _fetch_path(where: dict[str, Any]) -> str:
+        """The board path *where* names (``0:/folder/file``), made plain."""
+        raw = where.get("path") if isinstance(where, dict) else None
+        found = _VOLUME.match(raw) if isinstance(raw, str) else None
+        if found is None:
+            raise PrinterError("the place it names on the printer is not a plain path", code="FETCH_PATH_REFUSED")
+        return f"{found.group(1)}:/" + "/".join(where_parts(raw[found.end():]))
+
+    def list_folder(self, where: dict[str, Any]) -> list[FolderEntry] | None:
+        """The entries of a folder on the board, from ``rr_filelist``."""
+        folder = self._fetch_path(where)
+        entries: list[FolderEntry] = []
+        first = 0
+        for _ in range(_MAX_LISTING_PAGES):
+            body = self._get_json("/rr_filelist", params={"dir": folder, "first": first})
+            if body.get("err") == 1:
+                raise PrinterError("Kiln couldn't list that folder: the printer's SD card is not mounted.")
+            if body.get("err"):
+                raise PrinterError("Kiln couldn't list that folder: the printer has no folder there.")
+            for item in body.get("files") or []:
+                if not isinstance(item, dict) or not item.get("name"):
+                    continue
+                name, size = str(item["name"]), item.get("size")
+                size = size if isinstance(size, int) and not isinstance(size, bool) else None
+                entries.append(FolderEntry(name, size, item.get("type") == "d", {"path": f"{folder.rstrip('/')}/{name}"}))
+            following = body.get("next")
+            if not isinstance(following, int) or following <= first:
+                break
+            first = following
+        return entries
+
+    def _download(self, where: dict[str, Any]) -> requests.Response:
+        """The streamed answer to ``rr_download`` for the file *where* names."""
+        path = self._fetch_path(where)
+        try:
+            return self._request("GET", "/rr_download", params={"name": path}, stream=True)
+        except PrinterError as exc:
+            if exc.http_status == 404:
+                raise PrinterError("Kiln couldn't read that file: the printer has no file there.", cause=exc) from exc
+            raise
+
+    def _file_chunks(self, response: requests.Response, chunk_size: int) -> Iterator[bytes]:
+        """The downloaded file in pieces; the board's error reply in its place raises."""
+        pieces = response.iter_content(chunk_size=chunk_size)
+        first = next(pieces, b"")
+        if self._is_error_reply(response, first):
+            raise PrinterError("Kiln couldn't read that file: the printer has no file there.")
+        if first:
+            yield first
+        yield from pieces
+
+    @staticmethod
+    def _is_error_reply(response: requests.Response, first: bytes) -> bool:
+        """Whether the board answered a download with its own error reply instead of the file."""
+        if "json" not in response.headers.get("Content-Type", "").lower() or len(first) > 64:
+            return False
+        try:
+            body = json.loads(first)
+        except ValueError:
+            return False
+        return isinstance(body, dict) and set(body) == {"err"}
+
+    def read_small_file(self, where: dict[str, Any], max_bytes: int) -> bytes | None:
+        """The first *max_bytes* of a file on the board."""
+        response = self._download(where)
+        try:
+            return head_of(self._file_chunks(response, max(1, min(max_bytes, _READ_CHUNK_BYTES))), max_bytes)
+        except RequestException as exc:
+            raise PrinterError("Kiln couldn't read that file: the download from the board broke off.", cause=exc) from exc
+        finally:
+            response.close()
+
+    def fetch_file(self, where: dict[str, Any], out: BinaryIO, max_bytes: int) -> int | None:
+        """Write a file on the board to *out*."""
+        response = self._download(where)
+        try:
+            declared = str(response.headers.get("Content-Length") or "")
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise over_cap()
+            return write_capped(self._file_chunks(response, _READ_CHUNK_BYTES), out, max_bytes)
+        except RequestException as exc:
+            raise PrinterError("Kiln couldn't copy that file: the download from the board broke off.", cause=exc) from exc
+        finally:
+            response.close()
+
+    def read_status_value(self, where: dict[str, Any]) -> str | None:
+        """One object-model value the board reports, from ``rr_model``; ``None`` on firmware without one."""
+        key = where.get("key") if isinstance(where, dict) else None
+        if not isinstance(key, str) or not _MODEL_KEY.fullmatch(key):
+            raise PrinterError("the value it names is not one Kiln reads", code="FETCH_PATH_REFUSED")
+        if self._generation() != 3:
+            return None
+        value = self._model(key)
+        return value if isinstance(value, str) else json.dumps(value)
+
+    # ------------------------------------------------------------------
     # PrinterAdapter -- print control
     # ------------------------------------------------------------------
 
     def _start_print_impl(self, file_name: str, **_kwargs: Any) -> PrintResult:
         """Begin printing a file that already exists on the printer."""
         target = _qualify(file_name)
-        self._run_gcode(f'M32 "{_escape_rrf_string(target)}"')
+        with nothing_sent_yet():
+            quoted = _escape_rrf_string(target)
+        self._run_gcode(f'M32 "{quoted}"')
         return PrintResult(success=True, message=f"Started printing {target}.")
 
     def pause_print(self) -> PrintResult:

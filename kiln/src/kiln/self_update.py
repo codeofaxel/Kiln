@@ -25,13 +25,14 @@ Three things it gets right:
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -116,13 +117,13 @@ class InstallRun:
 
 
 def installer_argvs(
-    requirement: str,
+    requirement: str | Sequence[str],
     *,
     target: Path,
     find_spec: Callable[[str], object] | None = None,
     which: Callable[[str], str | None] | None = None,
 ) -> list[list[str]]:
-    """The commands that can put *requirement* into the folder *target*, best first.
+    """The commands that can put *requirement* (one, or several) into the folder *target*, best first.
 
     Only installers this computer has are listed: this interpreter's own pip,
     then uv (the one that started Kiln, else one on PATH).  Each writes into
@@ -133,6 +134,7 @@ def installer_argvs(
     """
     find_spec = find_spec or importlib.util.find_spec
     which = which or shutil.which
+    wanted = [requirement] if isinstance(requirement, str) else list(requirement)
     argvs: list[list[str]] = []
     try:
         has_pip = find_spec("pip") is not None
@@ -141,13 +143,13 @@ def installer_argvs(
     if has_pip:
         argvs.append(
             [sys.executable, "-m", "pip", "install", "--upgrade", "--no-deps",
-             "--only-binary", ":all:", "--target", str(target), requirement]
+             "--only-binary", ":all:", "--target", str(target), *wanted]
         )
     uv = os.environ.get(UV_ENV, "").strip() or which("uv")
     if uv:
         argvs.append(
             [uv, "pip", "install", "--no-deps", "--only-binary", ":all:",
-             "--target", str(target), "--python", sys.executable, requirement]
+             "--target", str(target), "--python", sys.executable, *wanted]
         )
     return argvs
 
@@ -325,9 +327,10 @@ def perform_upgrade(
     default to :func:`subprocess.run` and a best-effort printer-state probe.
 
     Returns a structured result with a ``status`` of:
-      ``managed`` | ``deferred_active_print`` | ``updated`` |
+      ``managed`` | ``deferred_active_print`` | ``busy`` | ``updated`` |
       ``already_latest`` | ``failed`` — each carrying a ``message`` written
-      for the user.  ``managed`` means another program keeps this install up
+      for the user.  ``busy`` means another Kiln process on this computer
+      is running the installer; nothing is run.  ``managed`` means another program keeps this install up
       to date (:func:`managed_update_command`); nothing is run.
     """
     before = current_version()
@@ -365,75 +368,106 @@ def perform_upgrade(
                 ),
             }
 
-    kind = install_kind()
-    line = update_line(kind)
-    argvs = update_argvs(kind=kind)
-    if not argvs:
-        return {
-            "ok": False,
-            "status": "failed",
-            "current": before,
-            "restart_required": False,
-            "command": line,
-            "message": f"This computer has nothing Kiln can update itself with. Update it with: {line}",
-        }
-    run = run_installer(argvs, runner=runner, timeout=timeout)
-    if run.error:
-        return {
-            "ok": False,
-            "status": "failed",
-            "current": before,
-            "restart_required": False,
-            "command": line,
-            "message": (
-                f"I couldn't run the update here ({run.error}). You can do it in one "
-                f"line: {line}"
-            ),
-        }
+    with _install_lock() as got:
+        if got == "busy":
+            return {
+                "ok": False,
+                "status": "busy",
+                "current": before,
+                "restart_required": False,
+                "message": "Another Kiln on this computer is updating it right now, so this one did not start a second update.",
+            }
+        kind = install_kind()
+        line = update_line(kind)
+        argvs = update_argvs(kind=kind)
+        if not argvs:
+            return {
+                "ok": False,
+                "status": "failed",
+                "current": before,
+                "restart_required": False,
+                "command": line,
+                "message": f"This computer has nothing Kiln can update itself with. Update it with: {line}",
+            }
+        run = run_installer(argvs, runner=runner, timeout=timeout)
+        if run.error:
+            return {
+                "ok": False,
+                "status": "failed",
+                "current": before,
+                "restart_required": False,
+                "command": line,
+                "message": (
+                    f"I couldn't run the update here ({run.error}). You can do it in one "
+                    f"line: {line}"
+                ),
+            }
 
-    if not run.ok:
-        return {
-            "ok": False,
-            "status": "failed",
-            "current": before,
-            "restart_required": False,
-            "command": line,
-            "detail": run.tail,
-            "message": (
-                "I couldn't update automatically"
-                + (", because this computer couldn't reach the internet" if run.offline else "")
-                + f". Run this and you're set: {line}"
-            ),
-        }
+        if not run.ok:
+            return {
+                "ok": False,
+                "status": "failed",
+                "current": before,
+                "restart_required": False,
+                "command": line,
+                "detail": run.tail,
+                "message": (
+                    "I couldn't update automatically"
+                    + (", because this computer couldn't reach the internet" if run.offline else "")
+                    + f". Run this and you're set: {line}"
+                ),
+            }
 
-    installed = _parse_installed_version(run.stdout)
-    if installed is None:
-        # The installer may name nothing it installed; the copy on disk says.
-        from kiln.version_check import installed_version
+        installed = _parse_installed_version(run.stdout)
+        if installed is None:
+            # The installer may name nothing it installed; the copy on disk says.
+            from kiln.version_check import installed_version
 
-        on_disk = installed_version()
-        if on_disk and on_disk != before:
-            installed = on_disk
-    if installed is not None and installed == before:
-        # An installer that reinstalls names the version it put back.
-        installed = None
-    if installed is None:
-        # The installer ran clean and changed nothing → already current.
+            on_disk = installed_version()
+            if on_disk and on_disk != before:
+                installed = on_disk
+        if installed is not None and installed == before:
+            # An installer that reinstalls names the version it put back.
+            installed = None
+        if installed is None:
+            # The installer ran clean and changed nothing → already current.
+            return {
+                "ok": True,
+                "status": "already_latest",
+                "current": before,
+                "restart_required": False,
+                "message": f"You're already on the latest Kiln ({before}). Nothing to do.",
+            }
         return {
             "ok": True,
-            "status": "already_latest",
+            "status": "updated",
             "current": before,
-            "restart_required": False,
-            "message": f"You're already on the latest Kiln ({before}). Nothing to do.",
+            "installed": installed,
+            "restart_required": True,
+            "message": f"Updated Kiln {before} → {installed}. {RESTART_NOTE}{_bridge_clause()}",
         }
-    return {
-        "ok": True,
-        "status": "updated",
-        "current": before,
-        "installed": installed,
-        "restart_required": True,
-        "message": f"Updated Kiln {before} → {installed}. {RESTART_NOTE}{_bridge_clause()}",
-    }
+
+
+@contextlib.contextmanager
+def _install_lock() -> Iterator[str]:
+    """One update at a time on this computer: ``"held"`` for this process,
+    ``"busy"`` when another Kiln is updating it, ``"unsupported"`` when no
+    lock can be taken here (the update then goes ahead).  The lock file sits
+    in Kiln's home folder, which every Kiln process on the computer shares."""
+    from kiln.file_lock import UNSUPPORTED, try_exclusive_file_lock
+
+    home = Path(os.environ.get("KILN_HOME", "").strip() or (Path.home() / ".kiln"))
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        handle = open(home / "update.lock", "a+b")  # noqa: SIM115 -- closed below, after the lock is let go
+    except OSError:
+        yield UNSUPPORTED
+        return
+    try:
+        with try_exclusive_file_lock(handle) as got:
+            yield got
+    finally:
+        handle.close()
 
 
 def _bridge_clause() -> str:

@@ -32,6 +32,13 @@ UNGATED_METHODS: dict[str, str] = {
     "get_identity_channels": "identity, read to register the printer",
     "read_machine_identity": "identity, read to register the printer",
     "read_machine_limits": "setup: the limits a printer states for itself, for a person to confirm",
+    # The daily status report: built from what the printer already said.
+    "status_report": "the daily status report: what the printer last said, already held; asks the printer nothing",
+    "complete_status_report": (
+        "the daily status report: only when the day's report is about to go, off any tool call, reads what it has "
+        "not heard yet (a version, the printer's settings, or the firmware line in OctoPrint's system information); "
+        "never a command"
+    ),
     # Setup: asked once by every door that saves a printer
     "camera_handshake": "setup: whether the camera answers, no frame read",
     # Facts about the model, from the catalog.  No machine is asked.
@@ -40,8 +47,10 @@ UNGATED_METHODS: dict[str, str] = {
     "camera_catalog_model": "catalog facts about the model",
     "stream_capability": "what the camera can carry, from the model",
     "camera_needs_addon": "whether the camera needs Kiln's camera add-on, from the model",
+    "camera_addon_parts": "which part of Kiln's camera add-on the camera needs, a fact about the camera",
     "homed_axes_field": "a field name, not a reading",
     "purge_station": "where the model purges, from the catalog",
+    "firmware_resume_lines": "the lines a firmware resume would send, worked out here; no machine is asked",
     # Kiln's own plumbing: connections, credentials, local settings and files.
     "connect": "Kiln's own connection",
     "disconnect": "Kiln's own connection",
@@ -52,6 +61,7 @@ UNGATED_METHODS: dict[str, str] = {
     "enable_push_monitoring": "Kiln's own connection",
     "disable_push_monitoring": "Kiln's own connection",
     "wrap_gcode_as_3mf": "a file on this computer; the color it asks the machine for is gated",
+    "name_on_printer": "a name Kiln kept when it sent a file; no machine is asked",
     # Only through gated methods.
     "async_start_print": "calls start_print",
     "get_status": "calls get_state and get_job",
@@ -75,8 +85,15 @@ GATED_ACTIONS = frozenset(
         "get_speed_profile",
         # Reads what the machine holds and how it is set.
         "list_files",
+        "file_list_note",
         "read_print_file",
         "print_file_identity",
+        "print_history",
+        "stated_filament",
+        "list_folder",
+        "read_small_file",
+        "read_status_value",
+        "fetch_file",
         "get_filament_status",
         "get_ams_status",
         "get_cfs_status",
@@ -91,8 +108,11 @@ GATED_ACTIONS = frozenset(
         "homed_axes_now",
         "reported_firmware_version",
         "get_firmware_status",
+        "tool_slot_approval",
+        "keeps_job_inside",
         # Acts on the machine
         "start_print",
+        "will_record",  # a step of start_print, judged as the start is
         "upload_file",
         "delete_file",
         "pause_print",
@@ -950,8 +970,15 @@ def take_announcement() -> dict[str, Any] | None:
 _READ_ACTIONS = frozenset(
     {
         "list_files",
+        "file_list_note",
         "read_print_file",
         "print_file_identity",
+        "print_history",
+        "stated_filament",
+        "list_folder",
+        "read_small_file",
+        "read_status_value",
+        "fetch_file",
         "get_filament_status",
         "get_ams_status",
         "get_cfs_status",
@@ -966,6 +993,8 @@ _READ_ACTIONS = frozenset(
         "homed_axes_now",
         "reported_firmware_version",
         "get_firmware_status",
+        "tool_slot_approval",
+        "keeps_job_inside",
     }
 )
 

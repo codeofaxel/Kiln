@@ -107,6 +107,10 @@ _PERSONS_OWN_ASK = {
         "runs only when the person presses a photo into a part in a photo style; "
         "the sculpted relief is the decoration they asked for"
     ),
+    "_pro_fetch_bridge": (
+        "runs only when the person asks fetch_from_printer to copy a printer's files; "
+        "which files to copy is the answer they reached for"
+    ),
 }
 
 
@@ -118,6 +122,10 @@ _PERSONS_OWN_ASK = {
 #: name, never a default, so the AST check below still sees who said it.
 _CALLER_DECIDES = {
     "_pro_decoration_bridge": "asked_by_user",
+    # The material record bridge carries a lookup the person made of one
+    # material (True: get_material_properties, the comparison) and a read on
+    # the way to something else (False: the gluing word in a recommendation).
+    "_pro_material_properties_bridge": "asked_by_user",
     # The fleet fill bridge carries the person's own plan of copies across
     # their printers (True, from plan_multi_copy_split) and the queue's
     # question about a plate of that run that failed (False, from the
@@ -135,6 +143,15 @@ _CALLER_DECIDES = {
     # get_post_processing_guide for (True) and the strengthening tips the
     # diagnostic fetches on its own (False).
     "_pro_finishing_bridge": "asked_by_user",
+    # The spool swap bridge carries a slice the person asked to swap spools
+    # in (True) and the plan a one-color slice for a one-spool printer
+    # fetches on its own (False).
+    "_pro_color_swap_bridge": "asked_by_person",
+    # The on-the-plate bridge carries a check a door asks directly (True: the
+    # structural analysis, the design check, the stability check) and the
+    # brief ask the printability report and the print pipeline make on the
+    # way to a slice or a print (False).
+    "_pro_stands_bridge": "asked_by_user",
 }
 
 #: Bridges with more than one served call where the calls answer differently,

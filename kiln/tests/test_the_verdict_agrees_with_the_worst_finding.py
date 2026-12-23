@@ -20,6 +20,17 @@ from tests import _real_exports as rx  # noqa: E402
 BED = {"bed_x_mm": 256.0, "bed_y_mm": 256.0, "bed_z_mm": 256.0}
 
 
+@pytest.fixture(autouse=True)
+def stands(monkeypatch):
+    """Kiln's servers' answer to whether each part stays put on the plate:
+    yes, unless said otherwise here or by a test (``stands.say``)."""
+    from tests import _stands_answers as answers
+
+    served = answers.ByFile(monkeypatch)
+    served.say_named("pillar", answers.LIKELY)
+    return served
+
+
 def _save(mesh, tmp_path, name: str) -> str:
     path = tmp_path / name
     mesh.export(path)
@@ -75,8 +86,8 @@ def test_a_part_expected_to_come_off_the_bed_is_not_called_ready(tmp_path):
     assert report["adhesion_force"]["will_detach"] is True, "control: Kiln expects it to come off"
     assert reply["verdict"] == "check", reply["message"]
     assert reply["message"].startswith(
-        "Check before printing: It is tall for what it stands on and is likely to come off the bed "
-        "before it finishes, so print it with an 8 mm brim."
+        "Check before printing: It is tall for what it stands on and is likely to get knocked over "
+        "before it finishes; print it with an 8 mm brim."
     ), reply["message"]
     assert report["printable"] is False
     assert _says_ready(reply) == []

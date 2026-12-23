@@ -148,14 +148,6 @@ class TestGenerationRegistryAutoDiscover:
         discovered = reg.auto_discover()
         assert "tripo3d" in discovered
 
-    @patch.dict("os.environ", {"KILN_STABILITY_API_KEY": "test-stab-key"})
-    @patch("kiln.generation.stability.StabilityProvider.__init__", return_value=None)
-    @patch("kiln.generation.stability.StabilityProvider.name", new_callable=lambda: property(lambda self: "stability"))
-    def test_auto_discover_stability(self, mock_name, mock_init):
-        reg = GenerationRegistry()
-        discovered = reg.auto_discover()
-        assert "stability" in discovered
-
     @patch.dict("os.environ", {"KILN_MESHY_API_KEY": "key"})
     @patch("kiln.generation.meshy.MeshyProvider.__init__", return_value=None)
     @patch("kiln.generation.meshy.MeshyProvider.name", new_callable=lambda: property(lambda self: "meshy"))

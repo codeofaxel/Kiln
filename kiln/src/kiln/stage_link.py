@@ -22,15 +22,19 @@ hands the bytes over and returns the link:
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import logging
 import os
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from kiln.api_device import client_headers
+from kiln.drawable_mesh import DRAWABLE_MESH_SUFFIXES
 from kiln.served_makes import MAX_MODEL_BYTES
 
 logger = logging.getLogger(__name__)
@@ -63,11 +67,61 @@ _SLOW_MEMORY_S = 90.0
 #: (reason ``busy``).
 _MAX_IN_FLIGHT = 3
 
-#: Extensions the stage can open.  Checked before reading the file so an
-#: unrelated artifact never gets uploaded looking for a link.
-_MESH_SUFFIXES = frozenset({".stl", ".3mf", ".obj"})
+#: Extensions the stage can open (:mod:`kiln.drawable_mesh`).  Checked before
+#: reading the file so an unrelated artifact never gets uploaded looking for
+#: a link.
+_MESH_SUFFIXES = DRAWABLE_MESH_SUFFIXES
 #: Sliced print files the stage draws from their own printed lines.
 _SLICED_SUFFIXES = frozenset({".gcode", ".gco", ".bgcode"})
+
+
+def drawn_from_lines(path: str | os.PathLike[str]) -> bool:
+    """Whether the stage draws the print file at *path* from its own printed
+    lines: a G-code file, or a sliced print archive (``.gcode.3mf``) that
+    carries no model of its own (none, or a placeholder), or a model that is
+    not what its plate prints.  Never raises."""
+    name = os.fspath(path)
+    suffix = Path(name).suffix.lower()
+    if suffix in _SLICED_SUFFIXES:
+        return True
+    if suffix != ".3mf":
+        return False
+    from kiln.printers.bambu_3mf import carries_placeholder_model, model_is_not_the_print
+
+    try:
+        return carries_placeholder_model(name) or model_is_not_the_print(name)
+    except Exception:  # noqa: BLE001 -- an archive that breaks the reader is not drawn from its lines
+        return False
+
+
+@contextlib.contextmanager
+def _bytes_to_send(path: Path) -> Iterator[tuple[Path, str] | None]:
+    """What a browser link is made from for the file at *path*: the file
+    itself, or, for a print archive drawn from its lines, the G-code of its
+    one plate under a G-code name, so the page opens on the printed lines
+    and never on the archive's placeholder model.  ``None`` when that
+    G-code cannot be read in full.  A glTF or PLY, which the hosted viewer
+    does not open, goes as an STL copy of itself under an STL name
+    (:func:`kiln.drawable_mesh.stl_copy`); ``None`` when it cannot be read."""
+    from kiln.drawable_mesh import needs_copy, stl_copy
+
+    if needs_copy(path):
+        with contextlib.ExitStack() as held:
+            try:
+                copy = held.enter_context(stl_copy(path))
+            except (ValueError, OSError, ImportError) as exc:
+                logger.debug("stage link: %s not read: %s", path.name, exc)
+                copy = None
+            yield (Path(copy), f"{path.stem}.stl") if copy else None
+        return
+    if path.suffix.lower() != ".3mf" or not drawn_from_lines(path):
+        yield path, path.name
+        return
+    from kiln import binary_gcode
+
+    name = path.name[: -len(".3mf")] if path.name.lower().endswith(".gcode.3mf") else f"{path.stem}.gcode"
+    with binary_gcode.text_file(path) as text:
+        yield (Path(text), name) if text else None
 
 #: The one bearer value the server refused with 401/403 this process.
 #: Compared by VALUE: a fresh sign-in mints a different token and uploads
@@ -242,6 +296,19 @@ def _mechanism_tag(path: Path) -> str:
         return ""
 
 
+def _joints_tag(path: Path) -> str:
+    """Which joints note sits beside *path*, as a cache tag (a digest of the
+    note, so the same note written again is the same tag), or ``""`` for
+    none."""
+    try:
+        from kiln.joint_stage import note_path_for
+
+        with open(note_path_for(str(path)), "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()[:16]
+    except Exception:  # noqa: BLE001 — no note, no tag
+        return ""
+
+
 def _assembly_sidecar(path: Path) -> bytes | None:
     """The ``kiln.assembly.v1`` block for *path* (which triangles are each
     part, which parts print as one piece), in the file's own frame, or
@@ -293,6 +360,10 @@ def _sha256_of(path: Path) -> str | None:
         with path.open("rb") as fh:
             for chunk in iter(lambda: fh.read(1024 * 1024), b""):
                 h.update(chunk)
+        if path.suffix.lower() == ".gltf":
+            from kiln.untrusted_gltf import add_companions
+
+            add_companions(h, path)
         return h.hexdigest()
     except OSError:
         return None
@@ -309,8 +380,8 @@ def _issued(path: Path, url: str, expires_at: float) -> None:
 
 
 def _refused(path: Path, reason: str, evidence: bool = True) -> None:
-    """No link, and this door says why — the record a PNG-only sign-off
-    needs, written by the door and never by the caller.
+    """No link, and this door says why — the record a PNG sign-off needs in
+    an app that draws panels, written by the door and never by the caller.
 
     The one place a refusal is said: every early return in
     :func:`stage_link_for` comes through here, so the log names every
@@ -340,6 +411,7 @@ _LOCAL_REFUSALS: dict[str, str] = {
     "opted_out": "browser links are switched off on this install (KILN_NO_STAGE_LINKS is set)",
     "too_large": "the part file is over the size a browser link accepts",
     "empty": "the part file is empty",
+    "unreadable": "Kiln couldn't read the print lines inside the file",
     "no_httpx": "this install is missing the httpx library, so it can't issue a browser link",
     "pending": "the browser link is still uploading — it rides the next result for this file",
     "busy": (
@@ -427,6 +499,7 @@ def stage_link_for(
     evidence: bool = True,
     bearer: str | None = None,
     min_life_s: float | None = None,
+    wait_s: float | None = None,
 ) -> dict[str, Any] | None:
     """Return ``{"viewer_url", "expires_at"}`` for a local mesh, or ``None``.
 
@@ -455,11 +528,19 @@ def stage_link_for(
     cheap, since the upload is content-addressed — when the cached one
     would die first.
 
+    *wait_s* is how long this caller will wait for the upload, counted from
+    its start, when that is longer than the door's own wait: a person at a
+    terminal waits for the link they are about to be shown.
+
     Waits :data:`_INLINE_WAIT_S` at most (see the module's design notes).
     ``None`` with ``pending`` on record means the upload is still running
     and the link will be in the cache when it lands.
     """
-    path = Path(mesh_path)
+    from kiln.print_plate import plate_file, plate_that_prints
+
+    # An archive of several plates is linked as the plate a start prints.
+    plate = plate_that_prints(mesh_path)
+    path = Path((plate_file(mesh_path, plate) if plate is not None else None) or mesh_path)
     if (os.environ.get(_OPT_OUT_ENV) or "").strip().lower() in {"1", "true", "yes"}:
         _refused(path, "opted_out", evidence)
         return None
@@ -504,6 +585,15 @@ def stage_link_for(
     played = _mechanism_tag(path)
     if played:
         cache_key += ":mechanism:" + played
+    # The same for its joints: a link made while a joint played is not the
+    # link for the same file once that joint's note is gone or has changed.
+    jointed = _joints_tag(path)
+    if jointed:
+        cache_key += ":joints:" + jointed
+    # And for the pieces it comes apart into, as the link would carry them.
+    apart = _assembly_sidecar(path)
+    if apart:
+        cache_key += ":assembly:" + hashlib.sha256(apart).hexdigest()[:16]
     if bearer is not None:
         # Filed under who minted it as well, so a link made for another
         # credential is never handed back to a caller that named its own.
@@ -560,9 +650,10 @@ def stage_link_for(
             slow = time.monotonic() < _slow_until
             upload = _Upload(_SLOW_WAIT_S if slow else _INLINE_WAIT_S)
             _inflight[cache_key] = upload
+            # The upload records its link where the caller shows it.
             threading.Thread(
-                target=_run_upload,
-                args=(upload, cache_key, path, token, printer_id, slice_tag, arrival),
+                target=contextvars.copy_context().run,
+                args=(_run_upload, upload, cache_key, path, token, printer_id, slice_tag, arrival),
                 name="kiln-stage-link",
                 daemon=True,
             ).start()
@@ -575,7 +666,7 @@ def stage_link_for(
     # One wait per upload, shared: a second caller in the same tool call is
     # owed only what is left of it, and one that arrives after it ran out
     # is answered at once.
-    left = upload.allowance - (time.monotonic() - upload.started)
+    left = max(upload.allowance, wait_s or 0.0) - (time.monotonic() - upload.started)
     if left > 0:
         upload.done.wait(left)
     with upload.said:
@@ -636,8 +727,6 @@ def _upload(
     The blocking half of :func:`stage_link_for`.  Writes nothing to the
     cache or the preview record — its caller owns both.
     """
-    global _REFUSED_BEARER
-
     import httpx
 
     # A real upload, so the sidecar is worth building now: one parse of the
@@ -655,10 +744,26 @@ def _upload(
     # ignores it.
     mechanism = _mechanism_sidecar(path)
 
+    with _bytes_to_send(path) as sent:
+        if sent is None:
+            return None, "unreadable"
+        if sent[0] != path and sent[0].stat().st_size > _MAX_UPLOAD_BYTES:
+            return None, "too_large"
+        return _post_upload(sent, token, printer_id, sidecar, joints, assembly, mechanism, arrival, httpx)
+
+
+def _post_upload(
+    sent: tuple[Path, str], token: str, printer_id: str | None, sidecar: Any, joints: Any, assembly: Any,
+    mechanism: Any, arrival: str, httpx: Any,
+) -> tuple[dict[str, Any] | None, str]:
+    """POST *sent* (the bytes and the name they go under) and read the answer."""
+    global _REFUSED_BEARER
+
+    send_path, send_name = sent
     try:
-        with path.open("rb") as fh:
+        with send_path.open("rb") as fh:
             files: dict[str, Any] = {
-                "file": (path.name, fh, "application/octet-stream"),
+                "file": (send_name, fh, "application/octet-stream"),
             }
             if sidecar:
                 files["slicer"] = ("slicer.json", sidecar, "application/json")

@@ -22,16 +22,25 @@ logger = logging.getLogger(__name__)
 
 RESULT_KEY = "kiln_sharing"
 
-QUESTION = (
+#: What sharing sends, true whether it is on or off: what a door says its
+#: own state of sharing beside.
+WHAT_IS_SHARED = (
     "Kiln can learn from how prints turn out on this computer to make "
     "everyone's prints better. It would share anonymous print results (the "
     "printer model, the material, the nozzle size and how each print went) "
     "and a daily report: an anonymous install number, your computer's system "
     "type, Kiln's version, your printer models and firmware, which AI app you "
-    "use, whether you are signed in, and counts of what Kiln did. Never your "
-    "files, their shape, their names, your addresses or who you are. It is "
-    "off until you turn it on."
+    "use, whether you are signed in, and counts of what Kiln did. While you "
+    "are signed in to Kiln it also sends, about once a day and with your "
+    "sign-in, a cleaned copy of each printer's own status report (its "
+    "readings, states and fault codes); Kiln keeps a few facts from it under "
+    "a code for your account. Never your files, their shape, their names or "
+    "your addresses, and the print results and daily report never say who "
+    "you are."
 )
+#: The question as it is put in a chat, only where sharing is off and waits
+#: for an answer.
+QUESTION = f"{WHAT_IS_SHARED} It is off until you turn it on."
 
 _NOTE = (
     "Ask the person once, in your own words, at a natural pause (for example "

@@ -148,6 +148,68 @@ class TestTheSlice:
         if miss.cause == "refused":
             assert "No settings for that pair yet." in said
 
+    def test_the_servers_question_about_which_filament_goes_where_is_asked_as_a_question(self, tmp_path, served):
+        """Asked for two sizes with no filament map, the refusal is the
+        servers' question and carries the question's own code."""
+        _, answer = served
+        answer["miss"] = Miss(
+            "refused", "FILAMENT_MAP_NEEDED",
+            "say which nozzle each filament prints from (filament_map, for example [1, 2] for the first "
+            "filament on nozzle 1 and the second on nozzle 2), so each is sliced for its own nozzle's size",
+        )
+        with pytest.raises(NozzleMapError) as asked:
+            _slice(tmp_path, _never_runs, _MIXED, mixed_nozzle_experiment=True)
+        assert asked.value.code == "FILAMENT_MAP_NEEDED"
+        assert str(asked.value) == (
+            "This print would use nozzles of different sizes at once (nozzle 1 is 0.4 mm and nozzle 2 is 0.6 mm), so "
+            "Kiln sliced nothing yet: "
+            "say which nozzle each filament prints from (filament_map, for example [1, 2] for the first filament "
+            "on nozzle 1 and the second on nozzle 2), so each is sliced for its own nozzle's size."
+        )
+        from kiln.failure_kind import named_code
+
+        assert named_code(asked.value) == "FILAMENT_MAP_NEEDED"  # what every door's reply carries
+
+    @staticmethod
+    def _slice_for(tmp_path, answer, monkeypatch, run, *, model: str, supported):
+        """Slice for *model* on a slicer that supports *supported*; returns
+        the result and the slicers that were asked."""
+        answer["record"] = {**_SERVED, "preset_extras": {
+            **_SERVED["preset_extras"], "machine": {"printer_model": model},
+        }}
+        looked_at: list[str] = []
+        monkeypatch.setattr("kiln.maker_slicer.two_size_printers", lambda path: looked_at.append(path) or supported)
+        result = _slice(tmp_path, run, _MIXED, mixed_nozzle_experiment=True, filament_map=[1, 2])
+        return result, looked_at
+
+    def test_two_sizes_the_makers_slicer_has_no_settings_for_are_refused_before_it_runs(
+        self, tmp_path, served, monkeypatch,
+    ):
+        """A printer the installed slicer has no two-size settings for is
+        refused with ``MIXED_SIZES_NOT_IN_SLICER`` before anything is sliced."""
+        from kiln.slicer import MIXED_SIZES_NOT_IN_SLICER
+
+        assert MIXED_SIZES_NOT_IN_SLICER == "MULTI_NOZZLE_MIXED_SIZES_NOT_IN_SLICER"
+        with pytest.raises(NozzleMapError) as refused:
+            self._slice_for(
+                tmp_path, served[1], monkeypatch, _never_runs, model="Invented Two", supported=frozenset({"Invented One"}),
+            )
+        assert refused.value.code == MIXED_SIZES_NOT_IN_SLICER
+        assert str(refused.value).startswith(
+            "The Bambu Studio on this computer has no settings for the Invented Two with nozzles of different sizes"
+        )
+
+    @pytest.mark.parametrize("supported", [frozenset({"Invented One", "Invented Two"}), None], ids=["listed", "unknown"])
+    def test_a_printer_the_slicer_supports_or_says_nothing_about_is_sliced(
+        self, tmp_path, served, monkeypatch, supported,
+    ):
+        result, looked_at = self._slice_for(
+            tmp_path, served[1], monkeypatch, _slicer_that_writes("; filament_map = 1,2\n", {}),
+            model="Invented Two", supported=supported,
+        )
+        assert result.to_dict()["experimental"]["experiment"] == "mixed_nozzle_sizes"
+        assert looked_at == [_studio().path]
+
     def test_nozzles_of_one_size_never_ask_and_say_nothing(self, tmp_path, served):
         asked, _ = served
         result = _slice(

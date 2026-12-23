@@ -234,16 +234,20 @@ class TestABasicAnswer:
         assert "Kiln can't give its pairing verdict for PLA and ABS right now because" in out["caution"]
         assert fix in out["caution"]
 
-    def test_ranges_that_do_not_overlap_cannot_share_a_nozzle_temperature(self, monkeypatch):
+    def test_ranges_that_do_not_overlap_cannot_share_a_nozzle_temperature(self, monkeypatch, material_records):
+        material_records("pla", filament_change_nozzle_range_c=[101.0, 112.0])
+        material_records("polycarbonate", filament_change_nozzle_range_c=[123.0, 134.0])
         _served(monkeypatch, {"status": "error", "code": "KILN_ACCOUNT_NOT_PAIRED", "why": "signed_out"})
         out = _door()("pla", "pc")
         assert out["notes"].startswith("These two can't share one nozzle temperature")
-        assert "PLA (180-220 °C)" in out["notes"] and "PC (260-310 °C)" in out["notes"]
+        assert "PLA (101-112 °C)" in out["notes"] and "PC (123-134 °C)" in out["notes"]
 
-    def test_ranges_that_overlap_judge_nothing_about_the_bond(self, monkeypatch):
+    def test_ranges_that_overlap_judge_nothing_about_the_bond(self, monkeypatch, material_records):
+        material_records("polycarbonate", filament_change_nozzle_range_c=[123.0, 145.0])
+        material_records("nylon", filament_change_nozzle_range_c=[134.0, 156.0])
         _served(monkeypatch, {"status": "error", "code": "KILN_ACCOUNT_NOT_PAIRED", "why": "signed_out"})
         out = _door()("polycarbonate", "nylon")
-        assert out["notes"].startswith("The nozzle ranges of PC (260-310 °C) and Nylon (240-280 °C) overlap.")
+        assert out["notes"].startswith("The nozzle ranges of PC (123-145 °C) and Nylon (134-156 °C) overlap.")
         assert out["compatible"] is None
 
     def test_a_material_the_nozzle_table_lacks_is_said(self, monkeypatch):

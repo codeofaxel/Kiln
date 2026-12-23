@@ -90,8 +90,8 @@ def _write_stl(tmpdir: str, triangles: list[tuple], name: str) -> str:
 
 
 class _StubGenerationProvider:
-    name = "gemini"
-    display_name = "Gemini Deep Think"
+    name = "meshy"
+    display_name = "Meshy"
 
     def __init__(self, paths: list[str]) -> None:
         self._paths = paths
@@ -178,9 +178,9 @@ class TestGenerateOriginalDesign:
             with patch(
                 "kiln.original_design._resolve_original_design_provider",
                 return_value=(
-                    "gemini",
+                    "meshy",
                     provider,
-                    "Gemini is preferred for original printable designs.",
+                    "Meshy selected as the best available cloud text-to-3D fallback.",
                 ),
             ):
                 session = generate_original_design(
