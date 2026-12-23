@@ -342,6 +342,15 @@ def test_a_word_the_card_would_drop_holds_the_question(shop, monkeypatch):
     assert _code(shop.ask(soft_nozzle_confirmed=True)) == plate_yes.NOT_ASKED_CODE and shop.account.asks == []
 
 
+def test_the_part_is_checked_for_the_printer_and_plastic_asked_for(shop, monkeypatch):
+    judged: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "kiln.plugins.validation_pipeline_tools.check_before_printing", lambda _path, **named: judged.append(named),
+    )
+    assert _code(shop.ask(material="PLA")) == plate_yes.NEEDED_CODE
+    assert {"printer_id": "bambu_p3c", "material": "PLA"} in judged
+
+
 def test_the_owners_own_words_are_on_the_card(shop):
     shop.ask(soft_nozzle_confirmed=True, mixed_nozzle_experiment=True)
     assert set(shop.account.asks[0]["owner_words"]) == {"soft_nozzle_confirmed", "mixed_nozzle_experiment"}

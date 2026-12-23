@@ -411,7 +411,7 @@ def put(asking: Asking, adapter: Any, sliced_path: str, *, mapping: Any, reply: 
     kept = None
     scratch = tempfile.mkdtemp(prefix="kiln-plate-still-")
     try:
-        card = _card(asking, kept_path)
+        card = _card(asking, kept_path, printer_id=str(reply.get("printer_id") or ""))
         if card is None:
             return _not_asked()
         picture = _picture(kept_path, mapping, binding, scratch)
@@ -497,7 +497,7 @@ def _picture(sliced_path: str, mapping: list[int], binding: Mapping[str, Any], s
     return made[0] if made else None
 
 
-def _card(asking: Asking, sliced_path: str) -> Any:
+def _card(asking: Asking, sliced_path: str, *, printer_id: str = "") -> Any:
     """What the person's card says beside the plate, its spools and picture.
     Every word of the owner's own the plate was sliced on is on it, or there
     is no card: ``None``."""
@@ -508,7 +508,10 @@ def _card(asking: Asking, sliced_path: str) -> Any:
     figures = server._figures_for_ask(sliced_path, 1)
     states: dict[str, Any] = {}
     with contextlib.suppress(Exception):  # the rows below hold the ask; these make it fuller
-        states = what_the_print_states(sliced_path, sliced_path)
+        states = what_the_print_states(
+            sliced_path, sliced_path, printer_id=printer_id,
+            material=str(asking.choices["material"] or ""),
+        )
     try:
         words = {
             **asked_facts(

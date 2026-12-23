@@ -1570,6 +1570,10 @@ _STANDS_IN_FOR_A_PERSON = {
     ),
     ("server.py::_consent_from_account", _CARRIED): "the account's approval or delegation, confirmed for this start",
     ("bridge_client.py::handle_relay_request", _CARRIED): "the account's approval or delegation the relay carried",
+    ("plate_yes.py::_ask_now", _CARRIED): "no consent at all: the one held is cleared while the person is asked",
+    ("plate_yes.py::_run_kept", _CARRIED): (
+        "the account's approval of this very plate, checked against its picture, file, printer and end time, used once"
+    ),
     ("cli/main.py::generate_and_print_cmd", _CARRIED): "the clearance the terminal's gate just granted, aimed at the slice",
     ("scheduler.py::tick", _CARRIED): "the yes the job stored when its door queued it",
     ("pipelines.py::_start_print", _CARRIED): "the yes a pipeline stored when its door started it",
