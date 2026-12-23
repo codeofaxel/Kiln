@@ -17,6 +17,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from kiln import maker_slicer, maker_slicer_notes, slicer_profiles
 from kiln.maker_slicer import FILE_KEYS, slicer_for_file_routines, with_file_routines
 from kiln.slicer import ini_to_settings, slice_file
@@ -137,6 +139,23 @@ class TestTheRecord:
         assert read.routines == {"start_gcode": _MAKERS_START}
         with patch("kiln.maker_slicer._find", return_value=None):
             assert slicer_for_file_routines(only_several, _orca(), profile=profile) is None
+
+
+    @pytest.mark.parametrize("filaments", [1, 2])
+    def test_the_list_under_its_other_name_is_read_the_same(self, tmp_path, filaments):
+        """A record may name its list so that an earlier version of Kiln does not read it."""
+        named = {**_ONE["maker_slicer"]["routines"], maker_slicer.SEVERAL_FILAMENTS: {FILE_KEYS: ["end_gcode"]}}
+        other = {maker_slicer.OWN_FILE_KEYS if key == FILE_KEYS else key: value for key, value in named.items()}
+        assert FILE_KEYS not in other
+        read = []
+        for routines in (named, other):
+            record = {**_ONE, "maker_slicer": {**_ONE["maker_slicer"], "routines": routines}}
+            with patch("kiln.maker_slicer._vendor_files", return_value=[_bundle(tmp_path / "app")]):
+                read.append(slicer_for_file_routines(
+                    record, _prusa(), profile=_profile(tmp_path, record), filaments=filaments,
+                ).routines)
+            assert maker_slicer.maker_writes_whole_file(record, "prusaslicer", filaments=filaments) is True
+        assert read[0] == read[1] and read[0]
 
 
 class TestTheSettingsFile:

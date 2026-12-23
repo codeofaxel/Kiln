@@ -427,6 +427,11 @@ def slicer_for_layer_routines(
 #: carries when its maker's slicer writes the whole file.
 FILE_KEYS = "file_keys"
 
+#: The same list, for a printer whose print files earlier versions of Kiln
+#: open and end with routines of their own: those versions do not read this
+#: name, and go on as they were.
+OWN_FILE_KEYS = "own_file_keys"
+
 #: The record's key for the filament settings the maker's routines read: a
 #: file the maker's slicer writes whole is handed them as the maker states
 #: them for that filament on that printer.
@@ -457,10 +462,13 @@ def _whole_file_asked(nozzles: Any, filaments: int = 1) -> Mapping[str, Any] | N
     each list of :data:`SEVERAL_FILAMENTS` added to the list of its name.  A
     record may name :data:`FILE_KEYS` there alone: that printer's maker's
     slicer writes the whole file only for a print of several filaments.
+    A list under :data:`OWN_FILE_KEYS` comes back under :data:`FILE_KEYS`.
     ``None`` when the record names no routines, or none for that many
     filaments."""
     raw = nozzles.get("maker_slicer") if isinstance(nozzles, Mapping) else None
     asked = raw.get("routines") if isinstance(raw, Mapping) else None
+    if isinstance(asked, Mapping) and asked.get(FILE_KEYS) is None and asked.get(OWN_FILE_KEYS) is not None:
+        asked = {**asked, FILE_KEYS: asked[OWN_FILE_KEYS]}
     if not isinstance(asked, Mapping) or filaments < 2:
         return asked if isinstance(asked, Mapping) else None
     more = asked.get(SEVERAL_FILAMENTS)
