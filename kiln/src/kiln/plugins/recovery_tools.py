@@ -15,6 +15,7 @@ import threading
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln import slicer_choice
 from kiln.plain_words import listed as _listed
 from kiln.tool_annotations import creates, destructive, read_only
 
@@ -71,8 +72,12 @@ _MESH_EXTENSIONS = (".stl", ".3mf", ".obj")
 
 def _plan_fill(
     file_path: str, copies: int, material: str, *, quality: str | None, priority: str | None, share: str = "soonest",
+    slicer: str | None = None,
 ) -> dict:
-    """Ask for the copies plan over every registered printer, keep it, draw it."""
+    """Ask for the copies plan over every registered printer, keep it, draw it.
+
+    *slicer* is the slicer the person named: the plan's times come from it,
+    and its plates are sliced with it when their turn comes."""
     import os
 
     import kiln.server as _srv
@@ -113,6 +118,7 @@ def _plan_fill(
         return _srv._error_dict("No registered printer can accept this file type.", code="NO_ELIGIBLE_PRINTERS")
     times, per_model, model_of = _printer_times(
         file_path, [str(c["printer_id"]) for c in candidates], adapters, str(material).strip(),
+        **slicer_choice.named_again(slicer),
     )
     answer = fleet_fill.ask(
         file_path, copies, material=str(material).strip(), candidates=candidates, adapters=adapters,
@@ -131,7 +137,7 @@ def _plan_fill(
         state = plate_state.read(adapter)
         if state.occupied:
             seen[name] = plate_state.fingerprint(state)
-    plan_id = save_fill_plan(file_path, copies, str(material).strip(), plan, plates=seen)
+    plan_id = save_fill_plan(file_path, copies, str(material).strip(), plan, plates=seen, slicer=slicer)
     picture = None
     try:
         picture = _draw_fill(plan, file_path, adapters, placement, finish)
@@ -142,8 +148,10 @@ def _plan_fill(
         "and submit=True."
         if plan.get("now") or plan.get("later") else "Nothing can be queued as the plates stand."
     )
+    choice = _plates_choice(slicer)
     return {
         **({_recorded.REPLY_KEY: made_of.block()} if made_of.sentence else {}),
+        **({"slicer_choice": choice} if choice else {}),
         "success": True,
         "plan_id": plan_id,
         "plan": plan,
@@ -153,16 +161,34 @@ def _plan_fill(
             part for part in (
                 str(plan.get("summary") or ""),
                 finish["sentence"] if finish else _untimed_sentence(plan, model_of, set(times), asked=share),
+                choice["said"] if choice and (plan.get("now") or plan.get("later")) else "",
                 go,
             ) if part
         ),
     }
 
 
+def _plates_choice(slicer: str | None) -> dict[str, Any] | None:
+    """Which slicer the plates of a copies run are sliced with, for the
+    replies that plan it and queue it: the slice's own ``slicer_choice``,
+    said as what will happen, because each plate is sliced when its turn
+    comes.  ``None`` with no slicer here."""
+    from kiln.slicer import SlicerNotFoundError
+
+    try:
+        choice = slicer_choice.choose(slicer)
+    except SlicerNotFoundError:
+        return None
+    said = f"Each plate is sliced with {choice.clause}, when its turn comes. {choice.note}".strip()
+    return {**choice.to_dict(), "said": said}
+
+
 def _printer_times(
-    file_path: str, names: list[str], adapters: dict, material: str | None,
+    file_path: str, names: list[str], adapters: dict, material: str | None, *, slicer: str | None = None,
 ) -> tuple[dict[str, dict[str, float]], dict[str, tuple[float, float]], dict[str, str]]:
-    """Each printer's estimated time for the part, used by the copies plan.
+    """Each printer's estimated time for the part, used by the copies plan,
+    from the slicer its plates are sliced with (*slicer*, as the person named
+    it, else their default).
 
     Returns ``(times per printer, times per model, each printer's model)``;
     a printer whose model could not be sliced here, or that has no model
@@ -181,7 +207,7 @@ def _printer_times(
     for name, model in model_of.items():
         if model:
             first_of.setdefault(model, name)
-    per_model = _model_times(file_path, first_of, material)
+    per_model = _model_times(file_path, first_of, material, **slicer_choice.named_again(slicer))
     times: dict[str, dict[str, float]] = {}
     for name, model in model_of.items():
         if model not in per_model:
@@ -327,16 +353,19 @@ def _share_trade(plan: dict, finish: dict) -> str:
 _SLICE_WORKERS = 4
 
 #: Slicer times already worked out, keyed by the part's own bytes, the model,
-#: the printer whose profile sliced it and the material, so asking again for
-#: the same run (shared the other way, say) does not slice it again.  Kept for
-#: ten minutes, so a profile changed since is read afresh; the oldest go first.
+#: the printer whose profile sliced it, the material and the slicer, so asking
+#: again for the same run (shared the other way, say) does not slice it again.
+#: Kept for ten minutes, so a profile changed since is read afresh; the oldest
+#: go first.
 _TIMES_KEPT_SECONDS = 600
 _TIMES_KEPT_MAX = 64
-_model_time_cache: dict[tuple[str, str, str, str], tuple[float, tuple[float, float] | None]] = {}
+_model_time_cache: dict[tuple[str, str, str, str, str], tuple[float, tuple[float, float] | None]] = {}
 _model_time_lock = threading.Lock()
 
 
-def _model_times(file_path: str, model_printer: dict[str, str], material: str | None) -> dict[str, tuple]:
+def _model_times(
+    file_path: str, model_printer: dict[str, str], material: str | None, *, slicer: str | None = None,
+) -> dict[str, tuple]:
     """``{model: (seconds each copy adds, seconds each plate costs once,
     grams each copy adds, grams each plate costs once)}`` from the slicer,
     using the model's own profile for one printer of that model.  The grams
@@ -346,15 +375,16 @@ def _model_times(file_path: str, model_printer: dict[str, str], material: str | 
     from concurrent.futures import ThreadPoolExecutor
 
     digest = _file_digest(file_path)
+    made_with = slicer or slicer_choice.default() or ""
 
     def one(item: tuple[str, str]) -> tuple[str, tuple[float, float] | None]:
         model, printer = item
-        key = (digest or "", model, printer, material or "")
+        key = (digest or "", model, printer, material or "", made_with)
         with _model_time_lock:
             kept = _model_time_cache.get(key)
         if digest and kept and time.monotonic() - kept[0] < _TIMES_KEPT_SECONDS:
             return model, kept[1]
-        result = _sliced_model_time(file_path, model, printer, material)
+        result = _sliced_model_time(file_path, model, printer, material, **slicer_choice.named_again(slicer))
         if digest:
             with _model_time_lock:
                 _model_time_cache[key] = (time.monotonic(), result)
@@ -367,13 +397,14 @@ def _model_times(file_path: str, model_printer: dict[str, str], material: str | 
 
 
 def _sliced_model_time(
-    file_path: str, model: str, printer: str, material: str | None,
+    file_path: str, model: str, printer: str, material: str | None, *, slicer: str | None = None,
 ) -> tuple[float, float, float | None, float | None] | None:
     """``(seconds each copy adds, seconds each plate costs once, grams each
     copy adds, grams each plate costs once)`` for one model, or ``None`` when
     the slicer could not do the part for it.  The grams are ``None`` unless
     both slices state their filament weight."""
-    single = _sliced_reading(file_path, model, printer, material)
+    named = slicer_choice.named_again(slicer)
+    single = _sliced_reading(file_path, model, printer, material, **named)
     if single is None:
         return None
     pair = None
@@ -384,7 +415,7 @@ def _sliced_model_time(
         bed = printer_bed_volume(model)
         if bed:
             pair_path = duplicate_stl_on_plate(file_path, 2, bed_width_mm=float(bed[0]), bed_depth_mm=float(bed[1]))
-            pair = _sliced_reading(pair_path, model, printer, material)
+            pair = _sliced_reading(pair_path, model, printer, material, **named)
     except Exception:  # noqa: BLE001 -- two copies that will not lay out leave the one-copy time
         pair = None
     seconds = _per_copy_and_plate(single[0], pair[0] if pair else None)
@@ -408,7 +439,9 @@ def _sliced_seconds(file_path: str, model: str, printer: str, material: str | No
     return reading[0] if reading else None
 
 
-def _sliced_reading(file_path: str, model: str, printer: str, material: str | None) -> tuple[float, float | None] | None:
+def _sliced_reading(
+    file_path: str, model: str, printer: str, material: str | None, *, slicer: str | None = None,
+) -> tuple[float, float | None] | None:
     """The slicer's own time for *file_path* on *model* and the grams of
     filament it says the plate uses (``None`` when it wrote none), or
     ``None`` when it could not slice the part."""
@@ -428,6 +461,7 @@ def _sliced_reading(file_path: str, model: str, printer: str, material: str | No
         result, err, _info = _estimate_slice(
             file_path, effective_printer_id=printer_id, printer_name=printer, placement=None,
             profile_path=profile, auto_center=True, material=material or None, output_dir=out_dir,
+            slicer_path=slicer,
         )
         if err is not None or result is None or not getattr(result, "output_path", None):
             return None
@@ -489,7 +523,7 @@ def _same_file(a: str, b: str) -> bool:
 
 def _submit_fill(
     file_path: str, plan_id: str, *, asks: dict | None = None, keep_record: bool | None = None,
-    speed_by_height: Any = None,
+    speed_by_height: Any = None, slicer: str | None = None,
 ) -> dict:
     """Queue a kept copies plan.  The door took the person's yes for the part
     (the preview gate) before calling this.  *asks* is the owner's word to
@@ -499,7 +533,10 @@ def _submit_fill(
     the person's own ranges as given (refused here, whole, when they cannot
     be sliced), or ``"kiln"`` as an ask carrying the plan's material and
     every printer the plan gives copies to, so each printer's slice asks
-    for its own speeds as one of the run."""
+    for its own speeds as one of the run.
+
+    *slicer*, the slicer the person named, goes on every job; with none, the
+    one named when the plan was made does."""
     import os
 
     import kiln.server as _srv
@@ -510,6 +547,7 @@ def _submit_fill(
     if found is None:
         return _srv._error_dict(f"No copies plan {plan_id!r} on this computer; plan the copies first.", code="NOT_FOUND")
     kept, record, _status = found
+    slicer = slicer or record.get("slicer")
     # The yes is asked for the part given here, and the plan prints the part
     # it kept: they must be the same part, byte for byte.
     if not _same_file(file_path, kept):
@@ -544,7 +582,9 @@ def _submit_fill(
         # each job as a yes for exactly this run's printers, so the queue
         # refuses any other at the start.
         signoff = {**signoff, "scope": names}
-    out = submit_fill_plan(plan_id, signoff, asks=asks, keep_record=keep_record)
+    out = submit_fill_plan(
+        plan_id, signoff, asks=asks, keep_record=keep_record, **slicer_choice.named_again(slicer),
+    )
     if out.get("already"):
         out["message"] = f"This plan was already {out['already']}; nothing was queued again."
         return out
@@ -552,10 +592,14 @@ def _submit_fill(
         return {**_srv._error_dict("Kiln could not queue this plan: " + "; ".join(out.get("errors") or []), code="QUEUE_ERROR"), **out}
     total = sum(int(q["copies"]) for q in out["queued"])
     printers = len(out["queued"])
+    choice = _plates_choice(slicer)
+    if choice:
+        out["slicer_choice"] = choice
     out["message"] = (
         f"Queued {total} copies on {printers} printer{'s' if printers != 1 else ''}. Each starts on its own once its "
         "plate is clear, and later plates follow on the same printer as each plate is cleared. "
-        f"`split_plan_status({plan_id!r})` follows the run; `cancel_split_plan` stops it."
+        + (f"{choice['said']} " if choice else "")
+        + f"`split_plan_status({plan_id!r})` follows the run; `cancel_split_plan` stops it."
     )
     return out
 
@@ -906,6 +950,7 @@ class _RecoveryToolsPlugin:
             filament_map: list[int] | None = None,
             keep_record: bool | None = None,
             speed_by_height: list[dict] | str | None = None,
+            slicer: str | None = None,
         ) -> dict:
             """Plan many copies of one part across your printers, wherever there is safe room.
 
@@ -968,6 +1013,9 @@ class _RecoveryToolsPlugin:
                     slice made of every range under ``speed_by_height``.  A printer whose
                     slice cannot use the wish is not printed, and its job says why under
                     ``speed_by_height_refused``; the other printers go on.
+                slicer: The slicer the person named for this run, by name (``"Bambu Studio"``).  Left out,
+                    their default.  The plan keeps it for its plates; name another when submitting to
+                    change it.
             """
             import os
 
@@ -975,6 +1023,11 @@ class _RecoveryToolsPlugin:
 
             if err := _srv._check_auth("queue"):
                 return err
+            from kiln.job_splitter import plan_slicer
+
+            slicer, gone = _srv._resolve_slicer(slicer or (plan_slicer(plan_id) if submit else None))
+            if gone:
+                return gone
             if isinstance(copies, bool) or not isinstance(copies, int) or copies < 1:
                 return _srv._error_dict("copies must be a whole number of at least 1", code="VALIDATION_ERROR")
             if share not in ("soonest", "even"):
@@ -994,9 +1047,12 @@ class _RecoveryToolsPlugin:
                 asks = owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment)
                 return _submit_fill(
                     file_path, plan_id, asks=asks, keep_record=keep_record, speed_by_height=speed_by_height,
+                    slicer=slicer,
                 )
             try:
-                return _plan_fill(file_path, copies, material, quality=quality, priority=priority, share=share)
+                return _plan_fill(
+                    file_path, copies, material, quality=quality, priority=priority, share=share, slicer=slicer,
+                )
             except Exception as exc:
                 _logger.exception("Unexpected error in plan_multi_copy_split")
                 return _srv._error_dict(f"Kiln couldn't plan the copies: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")

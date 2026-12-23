@@ -158,7 +158,7 @@
       "level": "safe"
     },
     "find_slicer": {
-      "level": "safe"
+      "level": "guarded"
     },
     "slice_model": {
       "level": "guarded"

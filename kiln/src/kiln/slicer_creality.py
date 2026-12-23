@@ -88,13 +88,17 @@ _APPLICATION_TAG = re.compile(rb"""<metadata\b[^>]*\bname\s*=\s*["']Application[
 #: reads as a project, whatever :func:`is_project_3mf` concluded.
 PROJECT_REFUSAL = "cannot be used when slicing a 3MF project"
 
+#: Why a project file is not sliced with Kiln's settings by Creality Print.
+PROJECT_WHY_SAID = (
+    "This 3MF is a project file saved by another slicer, with that slicer's settings inside. "
+    "Creality Print slices a project only with those settings, not with Kiln's settings for your "
+    "printer, so nothing was sliced."
+)
 #: The sentence a person is told when a project file cannot be sliced with
 #: Kiln's settings on this computer.
 PROJECT_REFUSED_SAID = (
-    "This 3MF is a project file saved by another slicer, with that slicer's settings inside. "
-    "Creality Print slices a project only with those settings, not with Kiln's settings for your "
-    "printer, so nothing was sliced. Install OrcaSlicer or Bambu Studio and Kiln will slice it with "
-    "that, or export the parts as STL files and slice those."
+    f"{PROJECT_WHY_SAID} Install OrcaSlicer or Bambu Studio and ask for this slice again with that one, "
+    "or export the parts as STL files and slice those."
 )
 
 #: How far the printed parts may sit from where the plate placed them before

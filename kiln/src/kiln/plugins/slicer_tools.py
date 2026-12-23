@@ -25,7 +25,7 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln import plate_state as _plate_state
-from kiln import print_keeping
+from kiln import print_keeping, slicer_choice
 from kiln.plate_state import pretty_job_name as _pretty_job_name
 from kiln.preview_evidence import name_stage_file
 from kiln.print_start_verdict import resolve_print_start
@@ -3181,6 +3181,7 @@ class _SlicerToolsPlugin:
             mixed_nozzle_experiment: bool = False,
             speed_by_height: list[dict[str, Any]] | str | None = None,
             swap_spools: bool = False,
+            slicer: str | None = None,
         ) -> dict:
             """Slice a 3D model (STL/3MF/STEP/GLB) to G-code using PrusaSlicer or OrcaSlicer.
 
@@ -3299,6 +3300,11 @@ class _SlicerToolsPlugin:
                 profile: Path to a slicer profile/config file (.ini or .json).
                 printer_id: Optional printer model ID for bundled profile
                     auto-selection (e.g. ``"prusa_mini"``).
+                slicer: The slicer the person named for this one, by name
+                    (``"Bambu Studio"``).  Left out, their default.  The
+                    result's ``slicer_choice`` says which one made it and
+                    why; one that isn't on this computer is refused
+                    (``SLICER_NOT_FOUND``) with the ones that are.
                 slicer_path: Explicit path to the slicer binary.  Auto-detected
                     if omitted.  A print for a printer whose maker's slicer
                     runs its own routines within a print carries them only
@@ -3361,6 +3367,9 @@ class _SlicerToolsPlugin:
             (``BRIM_PAST_BED``) with the width that fits.
             """
             if err := _srv._check_auth("slicer"):
+                return err
+            slicer_path, err = _srv._resolve_slicer(slicer, slicer_path)
+            if err:
                 return err
             if err := _srv._refuse_unknown_printer(printer_name, "slice for"):
                 return err
@@ -3559,6 +3568,7 @@ class _SlicerToolsPlugin:
             mixed_nozzle_experiment: bool = False,
             filament_map: list[int] | None = None,
             swap_spools: bool = False,
+            slicer: str | None = None,
         ) -> dict[str, Any]:
             """Reslice a 3D model with custom slicer parameter overrides.
 
@@ -3619,6 +3629,8 @@ class _SlicerToolsPlugin:
                     string form (e.g. ``{"brim_width": "8", "fill_density": "25%"}``).
                 output_dir: Directory for the output G-code.  Defaults to the
                     system temp directory.
+                slicer: The slicer the person named for this one, by name
+                    (``"Bambu Studio"``).  Left out, their default.
                 slicer_path: Explicit path to the slicer binary.  Auto-detected
                     if omitted.
                 printer_name: Registered printer this reslice is FOR.  Omit
@@ -3647,6 +3659,9 @@ class _SlicerToolsPlugin:
                     file places it.
             """
             if err := _srv._check_auth("slicer"):
+                return err
+            slicer_path, err = _srv._resolve_slicer(slicer, slicer_path)
+            if err:
                 return err
             if err := _srv._refuse_unknown_printer(printer_name, "slice for"):
                 return err
@@ -3926,29 +3941,68 @@ class _SlicerToolsPlugin:
         # find_slicer
         # ------------------------------------------------------------------
 
-        @mcp.tool(annotations=read_only("Find a slicer"), name="find_slicer")
-        def find_slicer_tool() -> dict:
-            """Check if a slicer (PrusaSlicer/OrcaSlicer) is available on the system.
+        @mcp.tool(annotations=creates("See or set the slicer Kiln uses"), name="find_slicer")
+        def find_slicer_tool(set_default: str | None = None) -> dict:
+            """Which slicer Kiln uses, the slicers on this computer, and the person's default slicer.
 
-            Returns the slicer path, name, and version if found.
+            Call it when they ask "which slicer are you using?", and with
+            *set_default* when they say "use OrcaSlicer from now on", "make
+            Bambu Studio my default slicer" or "always slice with PrusaSlicer".
+            Kiln slices with PrusaSlicer, OrcaSlicer, Bambu Studio and Creality
+            Print.
+
+            A slicer asked for once ("slice this one with Orca") is not a
+            default: name it on the tool that slices, as its ``slicer``.
+
+            Args:
+                set_default: The slicer to use from now on, by name ("Bambu
+                    Studio").  "none" goes back to Kiln picking one.  Left
+                    out, nothing changes.
+
+            Tell the person ``message``.  With it: the slicer Kiln uses when
+            none is named (``path``, ``name``, ``version``, and ``why``:
+            "default" or "picked"), their ``default`` (empty when they have
+            none), and every slicer here (``installed``).  A slicer that isn't
+            on this computer is refused, with the ones that are, and the
+            default stays as it was.  When a print can't be made with the
+            default, Kiln uses one that can, and that slice's reply says so.
             """
-            try:
-                from kiln.slicer import SlicerNotFoundError
-                from kiln.slicer import find_slicer as _find_slicer
+            from kiln import slicer_choice
+            from kiln.runtime_env import is_hosted_multitenant
+            from kiln.slicer import SlicerNotFoundError
 
-                info = _find_slicer()
-                return {
-                    "success": True,
-                    **info.to_dict(),
-                }
+            asked = str(set_default or "").strip()
+            if asked:
+                if err := _srv._check_auth("config"):
+                    return err
+                if is_hosted_multitenant():
+                    return _srv._error_dict(
+                        "A default slicer is kept by the Kiln on your own computer, so it can't be set here. "
+                        "Nothing was changed.",
+                        code="LOCAL_ONLY",
+                    )
+            try:
+                said = slicer_choice.set_default(asked)["said"] if asked else None
+                now = slicer_choice.state()
             except SlicerNotFoundError as exc:
                 return _srv._error_dict(
-                    f"Kiln couldn't find the slicer: {_plain_words.said(exc)}",
-                    code="SLICER_NOT_FOUND",
+                    _plain_words.sentence(exc), code="SLICER_NOT_FOUND",
+                    extra={"agent_hint": slicer_choice.kept_elsewhere()},
                 )
+            except ValueError as exc:
+                return _srv._error_dict(_plain_words.sentence(exc), code="NOT_SAVED")
             except Exception as exc:
                 _logger.exception("Unexpected error in find_slicer_tool")
                 return _srv._error_dict(f"Kiln couldn't look for a slicer: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
+            if said is None and now["path"] is None:
+                return _srv._error_dict(
+                    now["message"], code="SLICER_NOT_FOUND",
+                    extra={
+                        "default": now["default"], "installed": now["installed"],
+                        "agent_hint": slicer_choice.kept_elsewhere(),
+                    },
+                )
+            return {"success": True, **now, **({"message": said} if said else {})}
 
         # ------------------------------------------------------------------
         # slice_and_print
@@ -3979,6 +4033,7 @@ class _SlicerToolsPlugin:
             keep_record: bool | None = None,
             speed_by_height: list[dict[str, Any]] | str | None = None,
             swap_spools: bool = False,
+            slicer: str | None = None,
         ) -> dict:
             """Slice a 3D model (STL/3MF/GLB) + upload + print in one step (basic pipeline).
 
@@ -4059,6 +4114,8 @@ class _SlicerToolsPlugin:
                 input_path: Path to the 3D model file (STL, 3MF, STEP, etc.).
                 printer_name: Target printer name.  Omit for the default printer.
                 profile: Path to a slicer profile/config file.
+                slicer: The slicer the person named for this one, by name
+                    (``"Bambu Studio"``).  Left out, their default.
                 printer_id: Optional printer model ID for bundled profile
                     auto-selection (e.g. ``"prusa_mini"``).
                 material: Filament material (e.g. ``"PLA"``, ``"ABS"``).  It
@@ -4159,6 +4216,9 @@ class _SlicerToolsPlugin:
             """
             if err := _srv._check_auth("print"):
                 return err
+            slicer, err = _srv._resolve_slicer(slicer)
+            if err:
+                return err
             if err := _srv._refuse_unknown_printer(printer_name, "slice and print on"):
                 return err
             if err := several_plates_refusal(input_path):
@@ -4242,14 +4302,13 @@ class _SlicerToolsPlugin:
                 parsed_overrides: dict[str, str] = {}
                 cal_used = None
                 if effective_printer_id:
-                    # This tool takes no explicit slicer path, so the
-                    # identity comes from the same auto-detection
-                    # slice_file performs further down.
+                    # The slicer the slice below is made with, so the values
+                    # laid over it are that slicer's own.
                     parsed_overrides, cal_used = _maybe_overlay_calibration(
                         parsed_overrides, effective_printer_id,
                         material=material,
                         input_path=input_path,
-                        slicer_name=_resolve_slicer_name(),
+                        slicer_name=_resolve_slicer_name(slicer),
                     )
                     if parsed_overrides:
                         try:
@@ -4429,7 +4488,7 @@ class _SlicerToolsPlugin:
                     input_path, effective_printer_id=effective_printer_id,
                     printer_name=printer_name, placement=placement,
                     profile_path=effective_profile, auto_center=auto_center,
-                    material_id=material, material=declared_material,
+                    slicer_path=slicer, material_id=material, material=declared_material,
                     loaded_material=loaded_material,
                     **_owner_asks(
                         soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
@@ -4551,6 +4610,7 @@ class _SlicerToolsPlugin:
                         print_from=lambda o: {"tool": "run_reslice_and_print", "arguments": {
                             "model_path": _multicolor_source, **({"material": material} if material else {}),
                             "ams_mapping": o["mapping"], **({"printer_name": printer_name} if printer_name else {}),
+                            **slicer_choice.named_again(slicer),
                         }} if o.get("mapping") else None,
                     ), made_of)
                 upload = adapter.upload_file(upload_path)
@@ -4607,21 +4667,22 @@ class _SlicerToolsPlugin:
                 )
                 ams_routing_warnings = list(ams_decision.get("warnings") or [])
                 if ams_decision.get("blocked"):
-                    _here = {"input_path": _multicolor_source, **({"printer_name": printer_name} if printer_name else {})}
+                    _on = {
+                        **({"printer_name": printer_name} if printer_name else {}), **slicer_choice.named_again(slicer),
+                    }
                     _mat = {"material": material} if material else {}
                     # A held color is its own refusal: the person is asked.
                     return _recorded.say(_srv._spool_refusal(
                         ams_decision, prefix="",
                         print_from=lambda o: (
                             {"tool": "run_reslice_and_print", "arguments": {
-                                "model_path": _multicolor_source, **_mat, "ams_mapping": o["mapping"],
-                                **({"printer_name": printer_name} if printer_name else {})}}
+                                "model_path": _multicolor_source, **_mat, "ams_mapping": o["mapping"], **_on}}
                             if o.get("mapping") else
-                            {"tool": "slice_and_print", "arguments": {**_here, **_mat, "color": o["hex"]}}
+                            {"tool": "slice_and_print", "arguments": {
+                                "input_path": _multicolor_source, **_on, **_mat, "color": o["hex"]}}
                         ),
                         reslice=lambda o, asked: _srv._swap_call(
-                            o, asked, file_path=_multicolor_source,
-                            here={"printer_name": printer_name} if printer_name else None,
+                            o, asked, file_path=_multicolor_source, here=_on,
                             ids={"version_id": version_id, "design_id": design_id, "branch_id": branch_id},
                         ),
                     ), made_of)
@@ -4730,6 +4791,7 @@ class _SlicerToolsPlugin:
                     "message": outer_message,
                     **print_keeping.reply_fields(print_result),
                 }
+                slicer_choice.on_reply(resp, getattr(result, "slicer_choice", None))
                 if verdict.error is not None:
                     # A start that did not happen carries its code and its
                     # sentence where every reader of a refusal looks for

@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from kiln import plain_words as _plain_words
+from kiln import slicer_choice
 from kiln.print_signoff import grant_from_record
 from kiln.print_start_verdict import resolve_print_start
 from kiln.printers.base import PrinterEngagementError
@@ -142,11 +143,21 @@ class PipelineResult:
             if used:
                 d["material_used"] = used
                 break
+        # Which slicer made the file, and why, the same way.
+        for step in self.steps:
+            choice = (step.data or {}).get("slicer_choice")
+            if choice:
+                slicer_choice.on_reply(d, choice)
+                break
+        # A refusal answered whole in its own sentence has its code beside it.
+        stopped = (self.steps[-1].data or {}).get("code") if self.steps and not self.success else None
+        if stopped in _SAID_WHOLE_CODES:
+            d["code"] = stopped
         return d
 
 
-#: Start refusals whose own sentence is the whole answer: it says what was made, where it is, and how to start it.
-_SAID_WHOLE_CODES = frozenset({APPROVAL_CODE, CHANGED_CODE})
+#: Refusals whose own sentence is the whole answer: it says what was made, if anything, and what to do next.
+_SAID_WHOLE_CODES = frozenset({APPROVAL_CODE, CHANGED_CODE, slicer_choice.NOT_HERE})
 
 
 def _start_print_step_message(verdict: Any, remote_name: str) -> str:
@@ -480,13 +491,16 @@ def _owner_asks(
 
 
 def _slice_step_data(result: Any) -> dict[str, Any]:
-    """What a slice step records: the file, the slicer, the filament it was
-    weighed with, the nozzle it was sliced for, whether it carries supports,
+    """What a slice step records: the file, the slicer and why it was that
+    one, the filament it was weighed with, the nozzle it was sliced for, whether it carries supports,
     the colors a multicolor file asked for that the slice prints in fewer
     filaments (its sentence is in the step's message too), the spool swaps
     the print stops for or the plan offered, where each filament's color
     came from, and Kiln's notes on a slice that irons."""
     data: dict[str, Any] = {"output_path": result.output_path, "slicer": result.slicer}
+    choice = getattr(result, "slicer_choice", None)
+    if isinstance(choice, dict):
+        data["slicer_choice"] = choice
     ironing = getattr(result, "ironing", None)
     if ironing is not None:
         data["ironing"] = ironing
@@ -527,9 +541,16 @@ def _failed_slice_step(exc: Exception, step_start: float) -> PipelineStep:
     """The slice step when the slicer raised.  A speed-by-height wish that
     could not be planned or applied keeps its code and ranges in the data,
     so a caller can say which wish was refused; nothing is sliced without
-    it."""
+    it.  A slicer that is not on this computer is the whole answer, in its
+    own sentence and under its own code."""
+    from kiln.slicer import SlicerNotFoundError
     from kiln.speed_by_height import SpeedByHeightError
 
+    if isinstance(exc, SlicerNotFoundError):
+        return PipelineStep(
+            name="slice", success=False, message=_plain_words.sentence(exc), data={"code": exc.code},
+            duration_seconds=time.time() - step_start,
+        )
     data: dict[str, Any] | None = None
     if isinstance(exc, SpeedByHeightError):
         data = {"code": exc.code, "error": str(exc)}
@@ -563,26 +584,27 @@ def _refused_step(name: str, err: dict[str, Any], step_start: float) -> Pipeline
 def _spool_step(
     decision: dict[str, Any], step_start: float, *, model_path: str,
     printer_name: str | None, material: str | None, identity: dict[str, str] | None = None,
+    slicer: str | None = None,
 ) -> PipelineStep:
     """The start step for a print the loaded spools cannot supply: the gate's
     sentence, and its choices carried out by ``run_reslice_and_print`` (a
-    slot) and ``reprint_with_material`` (another plastic, with *identity*)."""
-    from kiln.server import _mapping_of, _spool_calls, _swap_call
+    slot) and ``reprint_with_material`` (another plastic, with *identity*),
+    each with the *slicer* the person named for this print."""
+    from kiln.server import _mapping_of, _slicer_again, _spool_calls, _swap_call
 
     said = list(decision.get("warnings") or [])
     data: dict[str, Any] = {"ams_plan": decision.get("plan"), "ams_warnings": said}
     if decision.get("code"):
         data["code"] = decision.get("code")
     if decision.get("options"):
-        here = {"model_path": model_path, **({"printer_name": printer_name} if printer_name else {})}
+        here = {"printer_name": printer_name} if printer_name else {}
         data["options"] = _spool_calls(
             decision["options"],
             print_from=lambda o: {"tool": "run_reslice_and_print", "arguments": {
-                **here, **({"material": material} if material else {}), "ams_mapping": _mapping_of(o)}},
+                "model_path": model_path, **here, **_slicer_again("run_reslice_and_print", slicer),
+                **({"material": material} if material else {}), "ams_mapping": _mapping_of(o)}},
             reslice=lambda o, asked: _swap_call(
-                o, asked, file_path=model_path,
-                here={"printer_name": printer_name} if printer_name else None, ids=identity,
-            ),
+                o, asked, file_path=model_path, here={**here, **slicer_choice.named_again(slicer)}, ids=identity),
         )
     return PipelineStep(
         name="start_print",
@@ -596,6 +618,7 @@ def _spool_step(
 def _held_by_its_slots(
     adapter: Any, sliced_path: str, step_start: float, *, model_path: str, printer_name: str | None,
     material: str | None, use_ams: bool | None, ams_mapping: list[int] | None, identity: dict[str, str] | None = None,
+    slicer: str | None = None,
 ) -> PipelineStep | None:
     """The start step of a print its loaded slots cannot feed, answered
     before the file is sent (:func:`kiln.server._tool_slots_first`); ``None``
@@ -607,6 +630,7 @@ def _held_by_its_slots(
         return None
     return _spool_step(
         held, step_start, model_path=model_path, printer_name=printer_name, material=material, identity=identity,
+        slicer=slicer,
     )
 
 
@@ -877,7 +901,8 @@ def quick_print(
             and safety validation. E.g. ``"ender3"``, ``"bambu_x1c"``.
         profile_path: Explicit slicer profile path. If omitted and
             ``printer_id`` is given, the bundled profile is used.
-        slicer_path: Explicit slicer binary path.
+        slicer_path: The slicer the person named for this print; with none,
+            their default (:mod:`kiln.slicer_choice`).
         pause_after_step: Auto-pause after completing step N (0-indexed).
             When ``None``, the pipeline runs to completion synchronously.
         skip_validation: Bypass the pre-print validation step.  Defaults
@@ -1029,7 +1054,7 @@ def quick_print(
                 upload_path, wrapped = _prepare(adapter)
             if held := _held_by_its_slots(
                 adapter, upload_path, step_start, model_path=model_path, printer_name=printer_name,
-                material=material, use_ams=use_ams, ams_mapping=ams_mapping,
+                material=material, use_ams=use_ams, ams_mapping=ams_mapping, slicer=slicer_path,
             ):
                 return held
             upload_result = adapter.upload_file(upload_path)
@@ -1126,6 +1151,7 @@ def quick_print(
             if ams_decision.get("blocked"):
                 return _spool_step(
                     ams_decision, step_start, model_path=model_path, printer_name=printer_name, material=material,
+                    slicer=slicer_path,
                 )
             ams_selection = None
             if ams_decision.get("use_ams"):
@@ -1315,7 +1341,8 @@ def reslice_and_print(
         printer_id: Printer model ID for base profile selection.
         overrides: Dict of PrusaSlicer INI key-value overrides.
         profile_path: Explicit profile path (overrides printer_id resolution).
-        slicer_path: Explicit path to slicer binary.
+        slicer_path: The slicer the person named for this print, as in
+            :func:`quick_print`.
         extra_args: Additional CLI arguments to pass to the slicer.
         pause_after_step: Auto-pause after completing step N (0-indexed).
         skip_validation: Bypass the pre-print validation step.  Defaults
@@ -1519,6 +1546,7 @@ def reslice_and_print(
             if held := _held_by_its_slots(
                 adapter, upload_path, step_start, model_path=model_path, printer_name=printer_name,
                 material=material, use_ams=use_ams, ams_mapping=ams_mapping, identity=ctx.get("identity"),
+                slicer=slicer_path,
             ):
                 return held
             upload_result = adapter.upload_file(upload_path)
@@ -1656,7 +1684,7 @@ def reslice_and_print(
                 if ams_decision.get("blocked"):
                     return _spool_step(
                         ams_decision, step_start, model_path=model_path, printer_name=printer_name,
-                        material=material, identity=ctx.get("identity"),
+                        material=material, identity=ctx.get("identity"), slicer=slicer_path,
                     )
                 if defer_multi_material_3mf and not ams_decision.get("plan"):
                     ams_decision = {"use_ams": False, "warnings": ams_warnings}
@@ -1950,6 +1978,7 @@ def benchmark(
     printer_id: str | None = None,
     model_path: str | None = None,
     profile_path: str | None = None,
+    slicer_path: str | None = None,
     skip_validation: bool = False,
     soft_nozzle_confirmed: bool = False,
     mixed_nozzle_experiment: bool = False,
@@ -1975,6 +2004,8 @@ def benchmark(
         printer_id: Printer model for profile selection.
         model_path: Path to benchmark model. Uses a simple cube if omitted.
         profile_path: Explicit slicer profile path.
+        slicer_path: The slicer the person named for it, as in
+            :func:`quick_print`.
         skip_validation: Bypass the pre-print mesh validation step.
             Defaults to False — user-supplied benchmark meshes are
             pre-tested for printability before slicing.  Set to True
@@ -2077,6 +2108,7 @@ def benchmark(
             placement="auto",
             profile=effective_profile,
             step_start=step_start,
+            slicer_path=slicer_path,
             **_owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
         )
         steps.append(step)
@@ -2089,18 +2121,13 @@ def benchmark(
                 total_duration_seconds=time.time() - start,
             )
     except Exception as exc:
-        steps.append(
-            PipelineStep(
-                name="slice",
-                success=False,
-                message=f"The slicing didn't finish: {_plain_words.said(exc)}.",
-                duration_seconds=time.time() - step_start,
-            )
-        )
+        failed = _failed_slice_step(exc, step_start)
+        steps.append(failed)
+        said_whole = (failed.data or {}).get("code") in _SAID_WHOLE_CODES
         return PipelineResult(
             pipeline="benchmark",
             success=False,
-            message=f"The benchmark stopped at slicing: {_plain_words.said(exc)}.",
+            message=failed.message if said_whole else f"The benchmark stopped at slicing: {_plain_words.said(exc)}.",
             steps=steps,
             total_duration_seconds=time.time() - start,
         )

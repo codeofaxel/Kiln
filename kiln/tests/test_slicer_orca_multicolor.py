@@ -581,7 +581,10 @@ class TestPrusaAutoSwitch:
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         with (
-            patch("kiln.slicer._find_bambu_dialect_slicer") as probe,
+            patch(
+                "kiln.slicer._find_bambu_dialect_slicer",
+                return_value=SlicerInfo(path="/Applications/OrcaSlicer", name="orcaslicer"),
+            ),
             patch("kiln.slicer._run_slicer_with_startup_retry", fake_run),
         ):
             result = slice_file(
@@ -590,8 +593,8 @@ class TestPrusaAutoSwitch:
                 profile=_profile_ini(tmp_path),
                 slicer_path=str(fake_prusa),
             )
-        probe.assert_not_called()
         assert result.success
+        assert result.slicer_choice["name"] == "PrusaSlicer" and result.slicer_choice["why"] == "named"
 
     def test_multi_slot_profile_keeps_prusa(self, tmp_path):
         """A profile that already expresses the colors (MMU) is not
@@ -1263,7 +1266,7 @@ class TestNoPlaceForATowerIsSaid:
         block = result.to_dict()["prime_tower"]
         assert {k: block[k] for k in ("placed", "why")} == {"placed": False, "why": "no_clear_place"}
         said = block["said"]
-        assert result.message.endswith(said)
+        assert said in result.message
         assert said.startswith("This print was sliced with no prime tower: the bed has no clear place for one")
         assert "change of filament or tool" in said and "put fewer parts on the plate" in said
 

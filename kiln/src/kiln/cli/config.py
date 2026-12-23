@@ -272,8 +272,9 @@ def _validate_config_schema(data: dict[str, Any], path: Path) -> None:
             ", ".join(sorted(_KNOWN_KEYS)),
         )
 
-    # Warn on missing recommended keys
-    if "printers" not in data:
+    # Warn on missing recommended keys.  A file of settings alone is a person
+    # who set one before adding a printer.
+    if "printers" not in data and set(data) != {"settings"}:
         logger.warning(
             "Config file %s is missing 'printers' section -- "
             "run 'kiln setup' for guided setup or 'kiln auth' to add a printer",
@@ -1068,39 +1069,66 @@ def set_printer_camera(
 REPORT_PICTURES = ("every_report", "key_moments")
 
 
-def report_pictures(*, config_path: Path | None = None) -> str:
-    """The person's choice in :data:`REPORT_PICTURES`; the first when none is saved or readable."""
+def saved_setting(name: str, *, config_path: Path | None = None) -> Any:
+    """What the person saved for *name* under ``settings`` in the config file; ``None`` when nothing is saved
+    or it cannot be read, and always on Kiln's hosted server (one file for every account)."""
     from kiln.runtime_env import is_hosted_multitenant
 
     if is_hosted_multitenant():
-        return REPORT_PICTURES[0]
+        return None
     try:
         settings = _read_config_file(config_path or get_config_path()).get("settings")
-    except Exception:  # noqa: BLE001 -- a setting that cannot be read never costs a report its picture
-        logger.debug("report pictures setting not read", exc_info=True)
-        return REPORT_PICTURES[0]
-    choice = settings.get("report_pictures") if isinstance(settings, dict) else None
+    except Exception:  # noqa: BLE001 -- a setting that cannot be read never fails what asked for it
+        logger.debug("%s setting not read", name, exc_info=True)
+        return None
+    return settings.get(name) if isinstance(settings, dict) else None
+
+
+def settings_unreadable(*, config_path: Path | None = None) -> bool:
+    """Whether the config file is there and Kiln cannot read it: what the person saved in it is not known, and
+    nothing may be written over it.  Never on Kiln's hosted server, where nobody's settings are kept in it."""
+    from kiln.runtime_env import is_hosted_multitenant
+
+    if is_hosted_multitenant():
+        return False
+    path = config_path or get_config_path()
+    try:
+        return path.exists() and not isinstance(yaml.safe_load(path.read_text(encoding="utf-8")) or {}, dict)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return True
+
+
+def report_pictures(*, config_path: Path | None = None) -> str:
+    """The person's choice in :data:`REPORT_PICTURES`; the first when none is saved or readable."""
+    choice = saved_setting("report_pictures", config_path=config_path)
     return choice if choice in REPORT_PICTURES else REPORT_PICTURES[0]
 
 
 def set_report_pictures(choice: str, *, config_path: Path | None = None) -> bool:
-    """Save *choice* and change nothing else.  ``False``, with nothing written, for an unknown choice, on
-    Kiln's hosted server (one file for every account), and when the file cannot be read or written."""
+    """Save *choice* (:func:`save_setting`); ``False``, with nothing written, for an unknown choice."""
+    return choice in REPORT_PICTURES and save_setting("report_pictures", choice, config_path=config_path)
+
+
+def save_setting(name: str, value: Any, *, config_path: Path | None = None) -> bool:
+    """Save *value* for *name* under ``settings`` and change nothing else; ``None`` takes the setting away.
+    ``False``, with nothing written, on Kiln's hosted server (one file for every account), and when the file
+    cannot be read or written."""
     from kiln.runtime_env import is_hosted_multitenant
 
-    if choice not in REPORT_PICTURES or is_hosted_multitenant():
+    if is_hosted_multitenant():
         return False
     path = config_path or get_config_path()
     try:
-        raw = _read_config_file(path)
-        if not raw and path.exists() and path.read_text(encoding="utf-8").strip() not in ("", "{}"):
-            # The file holds something Kiln could not read: writing now would lose the saved printers.
+        if settings_unreadable(config_path=path):
+            # Writing now would lose what the file holds, the saved printers among it.
             return False
+        raw = _read_config_file(path)
         settings = raw.get("settings")
-        raw["settings"] = {**(settings if isinstance(settings, dict) else {}), "report_pictures": choice}
+        kept = {key: held for key, held in (settings if isinstance(settings, dict) else {}).items() if key != name}
+        raw["settings"] = kept if value is None else {**kept, name: value}
         _write_config_file(path, raw)
     except (OSError, UnicodeDecodeError):
-        logger.warning("Could not save the report pictures setting", exc_info=True)
+        logger.warning("Could not save the %s setting", name, exc_info=True)
         return False
     return True
 
