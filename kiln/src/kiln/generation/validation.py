@@ -934,8 +934,8 @@ def _is_bed_supported_triangle(
 
     This is the single definition of "on the plate" in Kiln.  Every door
     that judges overhangs or supports calls it: in this module
-    ``analyze_mesh``, ``estimate_support_volume``, ``predict_print_failures``
-    and ``optimize_orientation``; ``printability`` and ``support_assessment``
+    ``analyze_mesh``, ``estimate_support_volume`` and
+    ``predict_print_failures``; ``printability`` and ``support_assessment``
     import it for theirs.  Keep it that way — the bug it fixes came from
     one door growing its own answer.
     """
