@@ -137,11 +137,10 @@ def installer_argvs(
     """The commands that can put *requirement* (one, or several) into the folder *target*, best first.
 
     Only installers this computer has are listed: this interpreter's own pip,
-    then uv (the one that started Kiln, else one on PATH).  Each writes into
-    *target* alone, from a prebuilt package only, and never into the
-    environment Kiln runs from, so a computer no build fits gets the
-    installer's refusal rather than something built from source.  An empty
-    list means there is nothing to run.
+    then uv.  Each writes into *target* alone, from a prebuilt package only,
+    and never into the environment Kiln runs from, so a computer no build fits
+    gets the installer's refusal rather than something built from source.  An
+    empty list means there is nothing to run.
     """
     find_spec = find_spec or importlib.util.find_spec
     which = which or shutil.which
@@ -157,7 +156,7 @@ def installer_argvs(
             [sys.executable, "-m", "pip", "install", "--upgrade", "--no-deps",
              "--only-binary", ":all:", "--target", str(target), *wanted]
         )
-    uv = os.environ.get(UV_ENV, "").strip() or which("uv")
+    uv = _uv(which)
     if uv:
         argvs.append(
             [uv, "pip", "install", "--no-deps", "--only-binary", ":all:",
@@ -248,10 +247,16 @@ def install_kind(prefix: str | os.PathLike[str] | None = None) -> str:
     return PIP
 
 
+def _full_path(program: str | None) -> str | None:
+    """*program* when it is a full path.  A lookup can also answer with one
+    lying in the folder that is open, and that one is never run."""
+    return program if program and os.path.isabs(program) else None
+
+
 def _uv(which: Callable[[str], str | None]) -> str | None:
     """A uv to run: the one that started Kiln, one on PATH, or the one
     Kiln's installer puts in ``~/.local/bin``."""
-    named = os.environ.get(UV_ENV, "").strip() or which("uv")
+    named = _full_path(os.environ.get(UV_ENV, "").strip()) or _full_path(which("uv"))
     if named:
         return named
     local = Path.home() / ".local" / "bin" / ("uv.exe" if os.name == "nt" else "uv")
@@ -419,7 +424,7 @@ def update_argvs(
         return [[*base, *carried, PACKAGE_NAME] for carried in ((along, []) if along else ([],))]
     argvs = []
     if kind == PIPX:
-        pipx = which("pipx")
+        pipx = _full_path(which("pipx"))
         if pipx:
             argvs.append([pipx, "upgrade", PACKAGE_NAME])
     try:

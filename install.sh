@@ -196,7 +196,7 @@ install() {
     # A copy that is here already is replaced only once everything is
     # downloaded.  Its optional parts of Kiln come along: the release being
     # installed says which those are.
-    OLD="$("$UV" tool dir)/$PKG"
+    OLD="$("$UV" tool dir)/$PKG" || die "uv couldn't name the folder it keeps programs in"
     set --
     missed=""
     if [ -d "$OLD" ]; then

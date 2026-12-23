@@ -12,6 +12,8 @@ records and a recording runner: nothing is installed.
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -446,6 +448,41 @@ def test_every_installer_starts_in_kilns_own_folder(copy, no_pip, opened, monkey
     assert installer.started_in == [str(Path.home() / ".kiln")]
 
 
+@pytest.fixture
+def looked_up(no_pip, monkeypatch, tmp_path):
+    """Programs are looked up for real, on a computer that has none on PATH."""
+    monkeypatch.delenv(self_update.UV_ENV, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+
+
+def _every_command(tmp_path) -> list[list[str]]:
+    return [
+        *self_update.update_argvs(kind=self_update.UV_TOOL),
+        *self_update.update_argvs(kind=self_update.PIPX),
+        *self_update.add_argvs("kiln3d[step]"),
+        *self_update.installer_argvs("a-part", target=tmp_path / "into"),
+    ]
+
+
+def test_a_program_lying_in_the_folder_that_is_open_is_never_the_installer(looked_up, opened, monkeypatch, tmp_path):
+    for name in ("uv", "pipx"):
+        (opened / name).write_text("#!/bin/sh\n", encoding="utf-8")
+        (opened / name).chmod(0o755)
+    monkeypatch.setenv("PATH", os.curdir)
+
+    assert _every_command(tmp_path) == []
+
+
+def test_every_command_finds_the_uv_that_kilns_installer_put_there(looked_up, tmp_path):
+    """An AI app can start Kiln with a PATH that leaves that folder out."""
+    uv = Path.home() / ".local" / "bin" / ("uv.exe" if os.name == "nt" else "uv")
+    uv.parent.mkdir(parents=True, exist_ok=True)
+    uv.write_text("", encoding="utf-8")
+
+    assert [argv[0] for argv in _every_command(tmp_path)] == [str(uv)] * 4
+
+
 # ---------------------------------------------------------------------------
 # Elegoo and USB printers: in every install
 # ---------------------------------------------------------------------------
@@ -454,7 +491,7 @@ def test_every_installer_starts_in_kilns_own_folder(copy, no_pip, opened, monkey
 def test_elegoo_and_usb_support_is_in_every_install():
     tomllib = pytest.importorskip("tomllib")
     project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    names = {self_update._REQUIREMENT_RE.match(line)[1] for line in project["dependencies"]}
+    names = {re.split(r"[^A-Za-z0-9._-]", line, maxsplit=1)[0] for line in project["dependencies"]}
 
     assert {"websocket-client", "pyserial"} <= names
     # The names stay, so an install line that uses one still works.
