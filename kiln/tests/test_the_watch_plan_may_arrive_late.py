@@ -97,7 +97,7 @@ def asks(monkeypatch: pytest.MonkeyPatch) -> Any:
 def adopted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, dict[str, Any]]]:
     """What the print's clock was handed."""
     got: list[tuple[Any, dict[str, Any]]] = []
-    monkeypatch.setattr(report_clock, "adopt", lambda printer, plan: got.append((printer, plan)) or True, raising=False)
+    monkeypatch.setattr(report_clock, "adopt", lambda printer, plan: got.append((printer, plan)) or True)
     return got
 
 
@@ -184,7 +184,7 @@ def test_a_late_plan_waits_for_the_starts_own_clock(asks, monkeypatch) -> None:
         order.append("the clock began")
 
     monkeypatch.setattr(report_clock, "begin", _begin)
-    monkeypatch.setattr(report_clock, "adopt", lambda *_a: order.append("the plan was handed over"), raising=False)
+    monkeypatch.setattr(report_clock, "adopt", lambda *_a: order.append("the plan was handed over"))
     started = PrintResult(success=True, message="started")
     out = resolve_print_start(_Printer(), started, sent_at=time.monotonic(), file_name="tag.stl").to_dict()
     assert out["success"] is True
@@ -192,20 +192,19 @@ def test_a_late_plan_waits_for_the_starts_own_clock(asks, monkeypatch) -> None:
     assert order == ["the clock began", "the plan was handed over"]
 
 
-@pytest.mark.parametrize("clock", ["fails", "takes no late plan"])
-def test_a_clock_that_cannot_take_the_plan_costs_nothing(asks, raised, monkeypatch, clock) -> None:
+def test_a_clock_that_cannot_take_the_plan_costs_nothing(asks, raised, monkeypatch) -> None:
     tried: list[Any] = []
 
     def _broken(*_a: Any) -> bool:
         tried.append(1)
         raise RuntimeError("the clock broke")
 
-    monkeypatch.setattr(report_clock, "adopt", _broken if clock == "fails" else None, raising=False)
+    monkeypatch.setattr(report_clock, "adopt", _broken)
     basic, ask = _start(asks, _Printer(), _plan(), late=True)
     assert basic["basic_plan"]["said"] == COMING
     ask.go.set()
     _workers_done()
-    assert raised == [] and len(tried) == (clock == "fails")
+    assert raised == [] and len(tried) == 1
 
 
 def test_running_out_of_our_own_time_is_not_the_servers_being_silent(asks, adopted) -> None:

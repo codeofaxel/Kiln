@@ -188,9 +188,8 @@ def _hand_over(adapter: Any, start: object, floor: dict[str, Any], answer: Any, 
         from kiln import report_clock
 
         watch = _carried(floor, plan, answer, estimated_s)
-        adopt = getattr(report_clock, "adopt", None)
-        if "key_moments" in watch and callable(adopt):
-            adopt(adapter, {**watch, "say_once": _opening(plan)})
+        if "key_moments" in watch:
+            report_clock.adopt(adapter, {**watch, "say_once": _opening(plan)})
     except Exception:  # noqa: BLE001 -- the basic plan stands
         logger.debug("late watch plan not handed over", exc_info=True)
 
