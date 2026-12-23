@@ -101,7 +101,7 @@ def test_a_report_that_does_not_say_is_not_read_as_another_nozzle(tmp_path, monk
 
 
 def test_the_last_jobs_layer_is_not_this_ones(tmp_path, monkeypatch):
-    """A report that still carries the last job's layer is not read as this job's."""
+    """A layer counts as this job's only once the printer reports this job's own layers."""
     printing = _Printing(tmp_path, monkeypatch, layer_before=54)
     printing.says(54, ON_LEFT, 19)
     printing.says(54, ON_RIGHT, 19)
