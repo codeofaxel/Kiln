@@ -19167,10 +19167,18 @@ def printer_snapshot(
             extra={**camera_addon.refusal_fields(exc), **_snapshot_detail(exc)},
         )
     except (PrinterError, RuntimeError) as exc:
+        from kiln import failure_kind
+
+        # The door's own code for a failure that names none, so a reader can
+        # always tell which refusal this is.
+        unnamed = {"code": "CAMERA_NO_PICTURE", "retryable": failure_kind.retryable(exc) is not False}
         if _snapshot_detail(exc) and _printer_reach.miss_of(exc) is None:
             # A camera that gave no picture, already said in the person's words.
-            return _error_dict(_plain_words.sentence(exc), extra=_snapshot_detail(exc))
-        return _printer_failure(exc, "take a picture", printer_name=printer_name, otherwise="Check that the printer has a webcam set up.")
+            return _error_dict(_plain_words.sentence(exc), extra=_snapshot_detail(exc), **unnamed)
+        return _printer_failure(
+            exc, "take a picture", printer_name=printer_name,
+            otherwise="Check that the printer has a webcam set up.", **unnamed,
+        )
     except Exception as exc:
         logger.exception("Unexpected error in printer_snapshot")
         return _error_dict(f"Kiln couldn't take a picture with the printer's camera: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")

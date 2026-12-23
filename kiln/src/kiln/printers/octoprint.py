@@ -16,15 +16,18 @@ from urllib.parse import quote, urlparse
 
 import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
-from requests.exceptions import RequestException, Timeout
+from requests.exceptions import ReadTimeout, RequestException, Timeout
 
 from kiln import plain_words as _plain_words
 from kiln.printer_backends import REQUEST_OFFERS, backend_for
 from kiln.printers import read_back
 from kiln.printers.base import (
+    CAMERA_REFUSED,
+    CAMERA_UNREACHABLE,
     DEFAULT_LOAD_LENGTH_MM,
     DEFAULT_PURGE_LENGTH_MM,
     DEFAULT_UNLOAD_LENGTH_MM,
+    CameraStreamError,
     FilamentOpPlan,
     FilamentOpResult,
     FirmwareComponent,
@@ -1589,7 +1592,12 @@ class OctoPrintAdapter(PrinterAdapter):
     # ------------------------------------------------------------------
 
     def get_snapshot(self) -> bytes | None:
-        """Capture a webcam snapshot from OctoPrint."""
+        """Capture a webcam snapshot from OctoPrint.
+
+        The camera is read at OctoPrint's own address, so a connection that
+        cannot be made is the printer not answering; an answer with no
+        picture, or none in time, is the camera's own failure.
+        """
         try:
             response = self._session.get(
                 self._url("/webcam/?action=snapshot"),
@@ -1598,14 +1606,21 @@ class OctoPrintAdapter(PrinterAdapter):
             if response.ok and response.content:
                 return response.content
             if not response.ok:
-                raise PrinterError(
-                    f"Webcam snapshot failed (HTTP {response.status_code}). "
-                    f"Check that mjpg-streamer is running and the webcam is "
-                    f"configured in OctoPrint."
+                raise CameraStreamError(
+                    "The printer's camera answered, but gave no picture. Check that the camera is running "
+                    "in OctoPrint, then try again.",
+                    code=CAMERA_REFUSED,
+                    detail=f"HTTP {response.status_code} on GET /webcam/?action=snapshot",
                 )
             return None
         except PrinterError:
             raise
+        except ReadTimeout as exc:
+            raise CameraStreamError(
+                "The printer's camera didn't answer in time. Check that the camera is connected, then try again.",
+                code=CAMERA_UNREACHABLE,
+                detail="no answer within 10s on GET /webcam/?action=snapshot",
+            ) from exc
         except Timeout as exc:
             raise PrinterError(
                 "Webcam snapshot timed out after 10s. Check that the webcam is connected and mjpg-streamer is running."

@@ -2522,8 +2522,9 @@ def capture_rtsp_frame(
 ) -> bytes:
     """One JPEG frame cut from a camera stream by the program at *ffmpeg*.
 
-    A failure names *who* and says *then*, the one thing to do; the address
-    (credentials masked) and what the program did go in ``detail``.
+    A failure is ``CAMERA_UNREACHABLE``: it names *who* and says *then*, the
+    one thing to do; the address (credentials masked) and what the program
+    did go in ``detail``.
     """
     said = f"{who[:1].upper()}{who[1:]}"
     shown = redact_url_credentials(stream_url)
@@ -2542,19 +2543,22 @@ def capture_rtsp_frame(
             timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
-        raise PrinterError(
+        raise CameraStreamError(
             f"{said} didn't send a picture in time. {then}",
+            code=CAMERA_UNREACHABLE,
             detail=f"{shown}: ffmpeg timed out after {timeout:g}s",
         ) from exc
     except Exception as exc:
-        raise PrinterError(
+        raise CameraStreamError(
             f"Kiln couldn't read {who} this time. Try again in a moment.",
+            code=CAMERA_UNREACHABLE,
             detail=f"{shown}: ffmpeg did not start ({exc.__class__.__name__}: {exc})",
         ) from exc
     if result.returncode == 0 and result.stdout and len(result.stdout) > 100:
         return result.stdout
-    raise PrinterError(
+    raise CameraStreamError(
         f"{said} didn't send a picture. {then}",
+        code=CAMERA_UNREACHABLE,
         detail=f"{shown}: ffmpeg exit {result.returncode}, {len(result.stdout or b'')} bytes",
     )
 
@@ -2607,7 +2611,7 @@ def camera_request(url: str, session: Any = None) -> CameraRequest:
 
     The machine judged is the machine reached: callers send ``request`` as
     it is.  *session* adds its own headers.  An address that cannot be
-    prepared raises :class:`PrinterError`.
+    prepared raises :class:`CameraStreamError`.
     """
     import requests
     from urllib3.util import parse_url
@@ -2617,8 +2621,9 @@ def camera_request(url: str, session: Any = None) -> CameraRequest:
         prepared = session.prepare_request(draft) if session is not None else draft.prepare()
         parts = parse_url(prepared.url)
     except ValueError as exc:
-        raise PrinterError(
+        raise CameraStreamError(
             "Kiln couldn't read the camera's address. Check the camera's address in the printer's settings.",
+            code=CAMERA_UNREACHABLE,
             detail=f"{shown_address(url)}: {exc.__class__.__name__}",
         ) from exc
     scheme = (parts.scheme or "").lower()
@@ -2679,10 +2684,10 @@ def _cut_from_stream(camera: ExternalCamera) -> bool:
 
 
 def fetch_external_snapshot(camera: ExternalCamera, *, timeout: float = 10.0) -> bytes:
-    """One frame from a user-supplied camera; raises :class:`PrinterError`."""
+    """One frame from a user-supplied camera; raises :class:`CameraStreamError`."""
     url = camera.snapshot_url or camera.stream_url
     if not url:
-        raise PrinterError("No camera URL is registered for this printer.")
+        raise CameraStreamError("No camera URL is registered for this printer.", code=NO_WEBCAM)
     shown = redact_url_credentials(url)
 
     if _cut_from_stream(camera):
@@ -2693,6 +2698,7 @@ def fetch_external_snapshot(camera: ExternalCamera, *, timeout: float = 10.0) ->
             raise camera_addon.refusal(yours=True)
         return capture_rtsp_frame(url, ffmpeg=ffmpeg, who="your camera")
 
+    import urllib.error
     import urllib.request
 
     try:
@@ -2703,23 +2709,32 @@ def fetch_external_snapshot(camera: ExternalCamera, *, timeout: float = 10.0) ->
                 if content_type.startswith("multipart"):
                     data = _first_jpeg([data]) or b""
                 if not data:
-                    raise PrinterError(
+                    raise CameraStreamError(
                         f"Your camera sent an empty answer. {_SNAPSHOT_ADDRESS}",
+                        code=NOT_A_PICTURE,
                         detail=f"{shown} answered with no data",
                     )
                 return require_picture(data, who="Your camera", hint=_SNAPSHOT_ADDRESS, where=shown or "")
             frame = _first_jpeg(iter(lambda: resp.read(8192), b""))
     except PrinterError:
         raise
+    except urllib.error.HTTPError as exc:
+        raise CameraStreamError(
+            f"Your camera answered, but gave no picture. {_SNAPSHOT_ADDRESS}",
+            code=CAMERA_REFUSED,
+            detail=f"{shown} answered HTTP {exc.code}",
+        ) from exc
     except Exception as exc:
-        raise PrinterError(
+        raise CameraStreamError(
             f"Your camera didn't answer. {_CHECK_IT_IS_ON}",
+            code=CAMERA_UNREACHABLE,
             detail=f"{shown}: {exc.__class__.__name__}: {exc}",
         ) from exc
     if not frame:
-        raise PrinterError(
+        raise CameraStreamError(
             "Your camera's live video sent no picture. "
             "Check the address you gave Kiln is its video address, not a web page.",
+            code=NOT_A_PICTURE,
             detail=f"{shown} sent a stream with no JPEG frame",
         )
     return frame
@@ -2737,13 +2752,25 @@ def _external_stream_url(camera: ExternalCamera | None, printer_stream_url: str 
 
 
 class CameraStreamError(PrinterError):
-    """A camera gave no picture: the reason in words for a person, the specifics in ``detail``."""
+    """A camera gave no picture: the reason in words for a person, the specifics in ``detail``.
+
+    Every way a camera gives no picture is raised as this, with the code that
+    says which, so a reader (the web Monitor, an AI app) can say why, and a
+    camera that is off is never read as a printer that is off.
+    """
 
     def __init__(self, message: str, *, code: str, detail: str = "") -> None:
         super().__init__(message, detail=detail, code=code)
 
 
+#: The camera sent something that is not a picture.
 NOT_A_PICTURE = "CAMERA_NOT_A_PICTURE"
+#: Nothing answered at the camera's address, or no picture came in time.
+CAMERA_UNREACHABLE = "CAMERA_UNREACHABLE"
+#: The camera's address answered, and gave no picture.
+CAMERA_REFUSED = "CAMERA_REFUSED"
+#: The printer has no camera Kiln can use.
+NO_WEBCAM = "NO_WEBCAM"
 
 _CHECK_CAMERA_SETTINGS = "Check the printer's camera settings, then try again."
 

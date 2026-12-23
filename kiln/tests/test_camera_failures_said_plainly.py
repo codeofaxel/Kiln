@@ -5,9 +5,11 @@ fake printer camera, a fake web camera, a scripted camera socket, a stubbed
 stream program) and checks what a person reads: no program, protocol, port or
 address, no tool call, one or two sentences.  The specifics an agent needs
 (which address, what answered, the exit code, the exception) ride in
-``detail``, and the error's code is the one it always was.  Then the doors:
-``printer_snapshot`` hands ``detail`` beside ``error``, and live video says
-why it cannot start in the same plain words.
+``detail``.  Every failure names a code: a reader that gets none (the web
+Monitor) cannot say why there is no picture, and one read from the printer's
+own failure says the printer is switched off when only its camera is.  Then
+the doors: ``printer_snapshot`` hands ``detail`` beside ``error``, and live
+video says why it cannot start in the same plain words.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
 import pytest
+import requests
 
 from kiln.printers import bambu as bambu_mod
 from kiln.printers import base as base_mod
@@ -36,6 +39,10 @@ from kiln.printers.base import (
     PrinterError,
     fetch_external_snapshot,
 )
+from kiln.printers.creality import CrealityAdapter
+from kiln.printers.elegoo import ElegooAdapter
+from kiln.printers.moonraker import MoonrakerAdapter
+from kiln.printers.octoprint import OctoPrintAdapter
 from tests._fake_bambu_camera import FakeBambuCamera, make_jpeg
 from tests.test_camera_addon import BANNED
 
@@ -122,12 +129,12 @@ def _closed_port() -> int:
 
 
 @contextlib.contextmanager
-def _web_camera(body: bytes, content_type: str) -> Iterator[str]:
+def _web_camera(body: bytes, content_type: str, *, status: int = 200) -> Iterator[str]:
     """A camera on this computer that answers every request with *body*; yields its address."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -173,6 +180,76 @@ def _registered_video_with_no_picture() -> PrinterError:
 def _registered_snapshot_nobody_answers() -> PrinterError:
     url = f"http://127.0.0.1:{_closed_port()}/camera"
     return _raised(lambda: fetch_external_snapshot(ExternalCamera(snapshot_url=url)))
+
+
+def _registered_snapshot_refused() -> PrinterError:
+    with _web_camera(b"", "text/html", status=401) as url:
+        return _raised(lambda: fetch_external_snapshot(ExternalCamera(snapshot_url=url)))
+
+
+# --- the camera of a printer that is on and answering ---------------------------
+
+
+def _klipper(cameras: list[dict[str, str]]) -> MoonrakerAdapter:
+    """A Klipper printer that answers, listing *cameras*."""
+    adapter = MoonrakerAdapter(host="http://192.0.2.7:7125", timeout=2)
+
+    def answered(path: str, **_kwargs: object) -> dict[str, object]:
+        if path == "/server/webcams/list":
+            return {"result": {"webcams": cameras}}
+        raise PrinterError("not served here")
+
+    adapter._get_json = answered  # type: ignore[method-assign]
+    return adapter
+
+
+def _k2(cameras: list[dict[str, str]]) -> CrealityAdapter:
+    """A Creality printer that answers through the same reader, and takes no video call."""
+    ok = mock.MagicMock(ok=True, status_code=200)
+    ok.json.return_value = {"result": {"klippy_state": "ready"}}
+    with mock.patch("kiln.printers.creality.requests.get", return_value=ok):
+        adapter = CrealityAdapter("192.0.2.9", timeout=2, retries=1, model="k2")
+    adapter._backend._get_json = _klipper(cameras)._get_json  # type: ignore[method-assign]
+    adapter._backend._unlisted_camera = None
+    adapter._video_call_camera = lambda: False  # type: ignore[method-assign]
+    return adapter
+
+
+def _octoprint(url: str) -> OctoPrintAdapter:
+    return OctoPrintAdapter(host=url, api_key="k", timeout=2, retries=1)
+
+
+def _elegoo(video_url: str) -> ElegooAdapter:
+    """An Elegoo printer that answers, naming *video_url* for its camera."""
+    adapter = ElegooAdapter(host="127.0.0.1", mainboard_id="ABCD1234ABCD1234", timeout=2)
+    adapter._last_status = {"CameraStatus": 1, "Capabilities": ["VIDEO_STREAM"]}
+    adapter._send_command = lambda *_a, **_k: {"Data": {"Ack": 0, "VideoUrl": video_url}}  # type: ignore[method-assign]
+    return adapter
+
+
+def _nobody_there() -> str:
+    return f"http://127.0.0.1:{_closed_port()}/camera"
+
+
+def _at(make: Callable[[str], PrinterAdapter], *, status: int = 200, body: bytes = b"") -> PrinterError:
+    """The failure of the printer *make* builds around a camera answering *status*."""
+    with _web_camera(body, "text/html", status=status) as url:
+        return _raised(make(url).get_snapshot)
+
+
+def _too_slow(make: Callable[[str], PrinterAdapter]) -> PrinterError:
+    """The same, for a camera that takes the request and never answers it."""
+    adapter = make("http://127.0.0.1:9/camera")
+    asked = mock.Mock(side_effect=requests.exceptions.ReadTimeout("read timed out"))
+    session = next(s for s in (
+        getattr(getattr(adapter, "_backend", adapter), "_camera_session", None), getattr(adapter, "_session", None),
+    ) if s is not None)
+    with mock.patch.object(session, "send", asked):
+        return _raised(adapter.get_snapshot)
+
+
+def _listed(make: Callable[[list[dict[str, str]]], PrinterAdapter]) -> Callable[[str], PrinterAdapter]:
+    return lambda url: make([{"name": "bed", "snapshot_url": url}])
 
 
 # --- a Bambu printer's own camera -----------------------------------------------
@@ -238,20 +315,44 @@ def _unplaced_no_addon_not_pictures() -> PrinterError:
 
 #: (case, the code it always had, specifics its detail carries).
 CASES: list[tuple[str, Callable[[], PrinterError], str | None, tuple[str, ...]]] = [
-    ("registered-stream-no-picture", lambda: _registered_stream(mock.Mock(return_value=REFUSED)), None,
-     ("exit 1", "192.0.2.7:554")),
+    ("registered-stream-no-picture", lambda: _registered_stream(mock.Mock(return_value=REFUSED)),
+     "CAMERA_UNREACHABLE", ("exit 1", "192.0.2.7:554")),
     ("registered-stream-too-slow",
-     lambda: _registered_stream(mock.Mock(side_effect=subprocess.TimeoutExpired("ffmpeg", 5))), None,
-     ("timed out", "192.0.2.7:554")),
+     lambda: _registered_stream(mock.Mock(side_effect=subprocess.TimeoutExpired("ffmpeg", 5))),
+     "CAMERA_UNREACHABLE", ("timed out", "192.0.2.7:554")),
     ("registered-stream-program-did-not-start",
-     lambda: _registered_stream(mock.Mock(side_effect=FileNotFoundError(2, "No such file"))), None,
-     ("FileNotFoundError",)),
-    ("registered-snapshot-empty", lambda: _registered_snapshot(b""), None, ("127.0.0.1:", "no data")),
+     lambda: _registered_stream(mock.Mock(side_effect=FileNotFoundError(2, "No such file"))),
+     "CAMERA_UNREACHABLE", ("FileNotFoundError",)),
+    ("registered-snapshot-empty", lambda: _registered_snapshot(b""), "CAMERA_NOT_A_PICTURE",
+     ("127.0.0.1:", "no data")),
     ("registered-snapshot-web-page", lambda: _registered_snapshot(b"<html>log in</html>", "text/html"),
      "CAMERA_NOT_A_PICTURE", ("127.0.0.1:", "19 bytes")),
-    ("registered-snapshot-nobody-answers", _registered_snapshot_nobody_answers, None,
+    ("registered-snapshot-nobody-answers", _registered_snapshot_nobody_answers, "CAMERA_UNREACHABLE",
      ("127.0.0.1:", "URLError")),
-    ("registered-video-no-picture", _registered_video_with_no_picture, None, ("127.0.0.1:", "no JPEG frame")),
+    ("registered-snapshot-refused", _registered_snapshot_refused, "CAMERA_REFUSED", ("127.0.0.1:", "HTTP 401")),
+    ("registered-video-no-picture", _registered_video_with_no_picture, "CAMERA_NOT_A_PICTURE",
+     ("127.0.0.1:", "no JPEG frame")),
+    ("klipper-none-listed", lambda: _raised(_klipper([]).get_snapshot), "NO_WEBCAM", ()),
+    ("klipper-listed-with-no-address", lambda: _raised(_klipper([{"name": "bed"}]).get_snapshot),
+     "CAMERA_UNREACHABLE", ("no snapshot or stream address",)),
+    ("klipper-nobody-answers", lambda: _raised(_listed(_klipper)(_nobody_there()).get_snapshot),
+     "CAMERA_UNREACHABLE", ("ConnectionError",)),
+    ("klipper-too-slow", lambda: _too_slow(_listed(_klipper)), "CAMERA_UNREACHABLE", ("ReadTimeout",)),
+    ("klipper-camera-program-down", lambda: _at(_listed(_klipper), status=502), "CAMERA_REFUSED",
+     ("HTTP 502",)),
+    ("k2-none-listed", lambda: _raised(_k2([]).get_snapshot), "NO_WEBCAM", ()),
+    ("k2-nobody-answers", lambda: _raised(_listed(_k2)(_nobody_there()).get_snapshot),
+     "CAMERA_UNREACHABLE", ("ConnectionError",)),
+    ("k2-too-slow", lambda: _too_slow(_listed(_k2)), "CAMERA_UNREACHABLE", ("ReadTimeout",)),
+    ("k2-camera-program-down", lambda: _at(_listed(_k2), status=502), "CAMERA_REFUSED", ("HTTP 502",)),
+    ("octoprint-camera-program-down", lambda: _at(_octoprint, status=503), "CAMERA_REFUSED", ("HTTP 503",)),
+    ("octoprint-too-slow", lambda: _too_slow(_octoprint), "CAMERA_UNREACHABLE", ("10s",)),
+    ("elegoo-no-address", lambda: _raised(_elegoo("").get_snapshot), "CAMERA_UNREACHABLE", ()),
+    ("elegoo-form-kiln-does-not-read", lambda: _raised(_elegoo("rtsp://127.0.0.1/live").get_snapshot),
+     "CAMERA_NOT_A_PICTURE", ("rtsp://",)),
+    ("elegoo-nobody-answers", lambda: _raised(_elegoo(_nobody_there()).get_snapshot), "CAMERA_UNREACHABLE",
+     ("ConnectionError",)),
+    ("elegoo-refused", lambda: _at(_elegoo, status=403), "CAMERA_REFUSED", ("HTTP 403",)),
     ("own-camera-eight-bytes", lambda: _raised(_Camera(NOT_A_PICTURE).get_snapshot), "CAMERA_NOT_A_PICTURE",
      ("8 bytes",)),
     ("own-camera-empty", lambda: _raised(_Camera(b"").get_snapshot), "CAMERA_NOT_A_PICTURE", ("0 bytes",)),
@@ -294,7 +395,7 @@ CASES: list[tuple[str, Callable[[], PrinterError], str | None, tuple[str, ...]]]
 def test_every_camera_failure_is_said_plainly_with_its_specifics_apart(make, code, specifics):
     exc = make()
     _plain(str(exc))
-    assert getattr(exc, "code", None) == code
+    assert isinstance(exc, CameraStreamError) and exc.code == code
     for specific in specifics:
         assert specific in exc.detail, (specific, exc.detail)
     assert "hunter2" not in exc.detail and ACCESS_CODE not in exc.detail, exc.detail
@@ -329,10 +430,106 @@ def test_a_registered_camera_that_fails_is_said_as_itself_not_as_a_missing_webca
     ):
         result = server.printer_snapshot()
     assert result["success"] is False, result
-    assert result["error"]["code"] == "ERROR"
+    assert result["error"]["code"] == "CAMERA_UNREACHABLE"
     _plain(result["error"]["message"])
     assert "exit 1" in result["detail"]
     assert "hunter2" not in json.dumps(result)
+
+
+#: One failure of each kind, per printer type that reads its own camera over
+#: the web, as the picture tool is asked it.
+_CAMERA_OFF: dict[str, tuple[Callable[[str], PrinterAdapter], tuple[str, ...]]] = {
+    "klipper": (_listed(_klipper), ("nobody", "slow", "502")),
+    "k2": (_listed(_k2), ("nobody", "slow", "502")),
+    "octoprint": (_octoprint, ("slow", "502")),  # its camera is at the printer's own address
+    "elegoo": (_elegoo, ("nobody", "slow", "502")),
+}
+
+
+@pytest.mark.parametrize(("printer", "how"), [(p, h) for p, (_m, hows) in _CAMERA_OFF.items() for h in hows])
+def test_a_camera_that_is_off_is_never_said_as_a_printer_that_is_off(monkeypatch, printer, how):
+    """The printer answered a moment ago; only its camera did not.  The reply
+    is about the camera, by a code a page can read, and never sends the
+    person to check a printer that is on."""
+    from kiln import server
+
+    make = _CAMERA_OFF[printer][0]
+    asked: list[dict[str, object]] = []
+
+    def through_the_tool(adapter: PrinterAdapter) -> PrinterAdapter:
+        monkeypatch.setattr(server, "_get_adapter", lambda: adapter)
+
+        class Asked:
+            def get_snapshot(self) -> None:
+                asked.append(server.printer_snapshot())
+                raise CameraStreamError("asked through the tool", code="ASKED")
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(adapter, name)
+
+        return Asked()  # type: ignore[return-value]
+
+    if how == "nobody":
+        _raised(through_the_tool(make(_nobody_there())).get_snapshot)
+    elif how == "slow":
+        _too_slow(lambda url: through_the_tool(make(url)))
+    else:
+        _at(lambda url: through_the_tool(make(url)), status=502)
+
+    result = asked[0]
+    assert result["error"]["code"] in ("CAMERA_UNREACHABLE", "CAMERA_REFUSED"), result
+    assert "camera" in _plain(result["error"]["message"]).lower()
+    said = json.dumps(result).lower()
+    assert "switched off" not in said and "cause" not in result, result
+
+
+@pytest.mark.parametrize("make", [_listed(_klipper), _listed(_k2)], ids=["klipper", "k2"])
+def test_a_camera_that_refuses_does_not_have_its_address_repeated(make):
+    """The address a printer lists can be one on the internet, and can carry a
+    key: the number the camera answered is said, and where it is is not."""
+    exc = _at(lambda url: make(f"{url}?token=s3cr3t"), status=502)
+    assert "HTTP 502" in exc.detail
+    assert "127.0.0.1" not in exc.detail and "s3cr3t" not in exc.detail
+
+
+@pytest.mark.parametrize("make", [
+    lambda url: MoonrakerAdapter(host=url, timeout=1, retries=1), _octoprint,
+], ids=["klipper", "octoprint"])
+def test_a_printer_that_is_off_is_still_said_as_that(monkeypatch, make):
+    from kiln import server
+
+    monkeypatch.setattr(server, "_get_adapter", lambda: make(f"http://127.0.0.1:{_closed_port()}"))
+    result = server.printer_snapshot()
+    assert result["error"]["code"] == "PRINTER_DID_NOT_ANSWER", result
+
+
+def test_a_picture_the_tool_cannot_get_always_has_a_code_a_reader_can_use(monkeypatch):
+    """A failure that names no code of its own (here a printer that will not
+    give its list of cameras) is answered with the tool's own."""
+    from kiln import server
+
+    printer = _klipper([])
+    printer._get_json = mock.Mock(side_effect=PrinterError("the list of cameras could not be read"))  # type: ignore[method-assign]
+    monkeypatch.setattr(server, "_get_adapter", lambda: printer)
+    assert server.printer_snapshot()["error"]["code"] == "CAMERA_NO_PICTURE"
+
+
+def test_every_printer_type_that_reads_a_camera_has_its_failures_here():
+    """A printer type added later is asked for its own cases: found from the
+    package's public roster, by whether it reads a camera itself."""
+    import inspect
+
+    import kiln.printers as printers
+
+    reads = {
+        name for name in printers.__all__
+        if inspect.isclass(cls := getattr(printers, name)) and issubclass(cls, PrinterAdapter)
+        and cls is not PrinterAdapter and "get_snapshot" in cls.__dict__
+    }
+    assert reads == {
+        "MoonrakerAdapter", "CrealityAdapter", "OctoPrintAdapter", "ElegooAdapter", "BambuAdapter",
+        "PrusaLinkAdapter",  # tests/test_prusalink.py, each failure with its code
+    }
 
 
 def test_live_video_says_why_it_cannot_start_in_plain_words(monkeypatch):
