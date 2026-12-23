@@ -569,7 +569,7 @@ def start(kept: WaitingPlate, *, printer_name: str | None, call: Mapping[str, An
         return _not_ready(adapter, kept.path, kept.mapping)
     if now["slots"] != kept.binding["slots"]:
         return _changed_answer(SPOOLS_CHANGED, _spools_changed(kept.binding["slots"], now["slots"]))
-    if block := plate_state.start_refusal(adapter):
+    if block := plate_state.start_refusal(adapter, local_path=kept.path):
         return block
     if block := server._no_yes_before_sending("slice_and_print", kept.path, None, printer_name=printer_name):
         return block

@@ -68,6 +68,7 @@ class TestAnnotatePrint:
         from kiln.server import annotate_print
 
         mock_db.return_value.get_print_record.return_value = None
+        mock_db.return_value.get_print_outcome.return_value = None
 
         result = annotate_print(job_id="bad", notes="anything")
 

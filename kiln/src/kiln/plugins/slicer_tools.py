@@ -4646,10 +4646,8 @@ class _SlicerToolsPlugin:
                 # A placed slice with a plan is not refused here: the file it
                 # becomes carries the plan, and the start gate judges it
                 # against the printer at the moment of the start.
-                if (
-                    quiet_plan is None and not plate_yes.asks_about_the_bed(printer_name)
-                    and (block := _plate_state.start_refusal(adapter))
-                ):
+                asks_bed = plate_yes.asks_about_the_bed(printer_name)
+                if quiet_plan is None and not asks_bed and (block := _plate_state.start_refusal(adapter)):
                     block["slice"] = result.to_dict()
                     _attach_placement(block, place_info)
                     return block

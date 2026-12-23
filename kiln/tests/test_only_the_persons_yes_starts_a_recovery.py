@@ -163,6 +163,11 @@ WRITES: dict[str, list[tuple[str, object]]] = {
     "hand_over_frame": [("a frame is handed over", _frame_handed_over)],
     "_remember_frame": [("the bed is looked at before the person is asked", plate_state.look_before_asking)],
     "mark_person_says_not_clear": [("a person says it is not clear", plate_state.mark_person_says_not_clear)],
+    "take_answer_from_away": [
+        ("their answer from their phone that the bed is empty", lambda m: plate_state.take_answer_from_away(
+            m, plate_state.question_ref(plate_state.read(m)),
+        )),
+    ],
     "mark_clear_passed_on": [("their word that it is clear is passed on", plate_state.mark_clear_passed_on)],
 }
 

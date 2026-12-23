@@ -71,7 +71,7 @@ _ADAPTER_READ_PREFIXES = (
     "snapshot_", "reported_", "declared_",
 )
 _ADAPTER_READ_NAMES = frozenset({
-    "capabilities", "name", "motion_facts", "purge_station", "homing_commanded",
+    "capabilities", "name", "motion_facts", "purge_station", "keeps_a_hotend_rack", "homing_commanded",
     "external_camera", "frame_source", "disconnect", "head_position",
     # These configure Kiln's own adapter object when it is built; nothing is
     # sent to the printer.
