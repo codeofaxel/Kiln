@@ -347,11 +347,12 @@ STALLED_WAY_OUT = (
 #: and ``visualize_model`` carry this same sentence, so an agent reading
 #: either learns the browser link IS the stage today, and why.
 PANEL_FETCH_FALLBACK_NOTE = (
-    "Kiln's inline 3D panel is not fetching geometry on this connection (the "
-    "host may be holding a tool list it cached before a restart_server), so "
-    "the viewer_url IS the 3D stage for now: hand it to the user. Reconnecting "
-    "the Kiln MCP server in the host, or opening a new chat, brings the panel "
-    "back."
+    "Kiln's inline 3D panel did not load in this chat, so the viewer_url IS "
+    "the 3D stage for now: hand it to the user. A chat open in a web browser "
+    "may not be able to draw the panel of a Kiln that runs on the person's "
+    "own computer, while the same chat opened in the app on that computer "
+    "can. In that app, reconnecting the Kiln MCP server, or opening a new "
+    "chat, brings back a panel that stopped loading."
 )
 
 
@@ -638,9 +639,10 @@ def panel_fetches_stalled() -> bool:
     if unfetched and not was:
         logger.warning(
             "inline stage: the panel's fetch for %s never arrived within %.0fs — "
-            "results carry the browser stage link until a fetch lands; the host "
-            "may be holding a tool list cached before a restart_server, so "
-            "reconnect the Kiln MCP server in the host or open a new chat",
+            "results carry the browser stage link until a fetch lands; a chat "
+            "open in a web browser may not draw the panel of a Kiln on this "
+            "computer, and a host holding a tool list cached before a "
+            "restart_server needs the Kiln MCP server reconnected or a new chat",
             Path(unfetched[0]).name,
             _FETCH_GRACE_S,
         )

@@ -2035,15 +2035,20 @@ class _MeshToolsPlugin:
             # A file that arrived from a generator or a marketplace says
             # where it came from (kiln.arrival).
             announce(result, file_path)
-            if staged.lower().endswith(".gcode.3mf") and not drawn_from_lines(staged):
-                # A print file in several filaments is drawn in theirs, or
-                # says why it is drawn in one.
+            from kiln.runtime_env import is_hosted_multitenant
+
+            # A print file in several filaments is drawn in theirs, or says
+            # why it is drawn in one.  So is a 3MF nobody sliced, where this
+            # computer holds the file and what was kept beside it.
+            in_filaments = staged.lower().endswith(".gcode.3mf") or (
+                staged.lower().endswith(".3mf") and not is_hosted_multitenant()
+            )
+            if in_filaments and not drawn_from_lines(staged):
                 from kiln.multicolor_3mf import print_file_colors_sentence
 
                 said = print_file_colors_sentence(staged)
                 if said:
                     result["colors"] = said
-            from kiln.runtime_env import is_hosted_multitenant
 
             if not is_hosted_multitenant():
                 # With no panel and no browser link, the answer carries still
