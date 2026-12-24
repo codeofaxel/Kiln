@@ -623,12 +623,9 @@ def _at_rest(adapter: Any) -> bool:
     printer at work, one showing a fault with its job still there, or one that
     does not say, is asked nothing about its bed and has no answer about it
     taken: what is on the bed may be that job."""
-    from kiln.printers.base import PrinterStatus, confirmed_state_of
+    from kiln.printers.base import reading_is_at_rest
 
-    reading = adapter.get_state()
-    # A connection that has carried no reading yet says nothing.
-    heard = reading.tool_temp_actual is not None or reading.state_age_seconds is not None
-    return heard and confirmed_state_of(reading) in (PrinterStatus.IDLE, PrinterStatus.ERROR)
+    return reading_is_at_rest(adapter.get_state())
 
 
 def bed_to_ask_about(printer_name: Any) -> dict[str, Any] | None:

@@ -11,7 +11,9 @@ WHAT THIS PINS
   with the words kept;
 * several parts, a part nobody named, or no part on record: nothing is
   recorded as clear and the reply asks one question;
-* a print in progress there: the words are about another print;
+* they clear it only when the printer itself says no job is on it.  With one
+  in progress the words are about another print, and a printer that does not
+  say, for whatever reason, leaves the question to the person;
 * the person's own "it is not clear" stands until they answer Kiln
   themselves;
 * an app that can draw a dialog asks the person, in words that say what
@@ -24,6 +26,7 @@ Everything is asked of the registered tool, the way a connected app calls it.
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 
@@ -31,6 +34,7 @@ from kiln import plate_state, server
 from kiln.plate_state import PlateJob
 from kiln.printers.base import PrinterStatus
 from tests._approval_bench import PRINTER, open_shop, refusal_code, reset
+from tests.test_bridge_carries_the_bed_answer import NOT_AT_REST, _reading
 
 JAR = PlateJob(file="jar_v2.gcode", max_z_mm=42.0)
 COASTER = PlateJob(file="coaster.gcode", max_z_mm=4.0)
@@ -161,17 +165,6 @@ class TestOnePartOnRecord:
         _tell(shop, "I took it off")
         assert plate_state.start_refusal(shop.printer, file_name="tag.gcode") is None
 
-    def test_a_print_in_progress_there_is_not_the_one_they_took_off(self, shop):
-        """The record holds a print from its start: the part on it is still being printed."""
-        _holds(shop, JAR)
-        for status in (PrinterStatus.PRINTING, PrinterStatus.PAUSED):
-            shop.printer.status = status
-            out = _tell(shop, "I took it off")
-            assert refusal_code(out) == "PLATE_PRINT_IN_PROGRESS", out
-            assert plate_state.read(shop.printer).occupied
-        shop.printer.status = PrinterStatus.IDLE
-        assert _tell(shop, "I took it off")["success"] is True and plate_state.read(shop.printer).clear
-
     def test_a_print_that_ended_unseen_is_noted_before_their_word_is(self, shop, monkeypatch):
         """The status read that finds the printer idle is what notes the
         ending, and an ending puts the part back on record."""
@@ -186,31 +179,82 @@ class TestOnePartOnRecord:
         assert _tell(shop, "I took it off")["success"] is True
         assert plate_state.read(shop.printer).clear
 
-    def test_a_printer_that_does_not_answer_holds_nobody_up(self, shop, monkeypatch):
-        """Switched off after the print, it cannot say; the person was there."""
+
+def _asks(out: dict) -> str:
+    """The reply records nothing and asks the one question."""
+    message = out["error"]["message"]
+    assert refusal_code(out) == "PLATE_ASK_IF_EMPTY", out
+    assert QUESTION in message and message.count("?") == 1, message
+    assert "nothing was recorded as clear" in message
+    return message
+
+
+AT_WORK = ("printing", "paused", "busy", "cancelling", "a fault shown over a running job")
+
+
+class TestOnlyAPrinterThatSaysItIsAtRest:
+    """The record holds a print from the moment it starts, so the part on it
+    may still be printing.  At rest is what the bridge calls at rest."""
+
+    @pytest.fixture
+    def says(self, shop, monkeypatch):
+        """Set what the printer answers a status read with."""
         _holds(shop, JAR)
+
+        def _set(answer) -> None:
+            def _get_state():
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer() if callable(answer) else answer
+
+            monkeypatch.setattr(shop.printer, "get_state", _get_state)
+
+        return _set
+
+    @pytest.mark.parametrize("now", [PrinterStatus.IDLE, PrinterStatus.ERROR], ids=["idle", "its last print failed"])
+    def test_at_rest_the_words_clear_the_bed(self, shop, says, now):
+        says(_reading(now))
+        assert _tell(shop, "I took it off")["success"] is True
+        assert plate_state.read(shop.printer).clear
+
+    @pytest.mark.parametrize("now", AT_WORK)
+    def test_with_a_job_in_progress_they_took_off_another_print(self, shop, says, now):
+        says(NOT_AT_REST[now])
+        out = _tell(shop, "I took it off")
+        assert refusal_code(out) == "PLATE_PRINT_IN_PROGRESS", out
+        assert "has a print or another job in progress" in out["error"]["message"]
+        assert plate_state.read(shop.printer).occupied
+
+    @pytest.mark.parametrize("now", [n for n in NOT_AT_REST if n not in AT_WORK])
+    def test_a_printer_that_does_not_say_clears_nothing_and_the_person_is_asked(self, shop, says, now):
+        says(NOT_AT_REST[now])
+        assert f"Kiln could not reach {PRINTER} to check" in _asks(_tell(shop, "I took it off"))
+        assert plate_state.read(shop.printer).occupied
+        # Their flat word needs nothing from the printer.
+        assert _tell(shop, "it's empty")["success"] is True and plate_state.read(shop.printer).clear
+
+    def test_a_printer_that_never_answers_is_not_waited_for(self, shop, says, monkeypatch):
         never = threading.Event()
         monkeypatch.setattr(plate_state, "PRINTING_ANSWER_WAIT_S", 0.05)
-        monkeypatch.setattr(shop.printer, "get_state", lambda: never.wait(30))
+        says(lambda: never.wait(30))
+        asked_at = time.monotonic()
         try:
-            assert _tell(shop, "I took it off")["success"] is True
+            assert f"Kiln could not reach {PRINTER} to check" in _asks(_tell(shop, "I took it off"))
         finally:
             never.set()
-        assert plate_state.read(shop.printer).clear
+        assert time.monotonic() - asked_at < 15 and plate_state.read(shop.printer).occupied
+
+    @pytest.mark.parametrize("now", NOT_AT_REST)
+    def test_a_bed_they_say_is_clear_needs_nothing_from_the_printer(self, shop, says, now):
+        says(NOT_AT_REST[now])
+        assert _tell(shop, "bed clear")["success"] is True and plate_state.read(shop.printer).clear
 
 
 class TestTheRecordCannotSayThatWasAll:
-    def _asks(self, out: dict) -> str:
-        message = out["error"]["message"]
-        assert refusal_code(out) == "PLATE_ASK_IF_EMPTY", out
-        assert QUESTION in message and message.count("?") == 1, message
-        assert "nothing was recorded as clear" in message
-        return message
-
     @pytest.mark.parametrize("words", ["I took it off", "removed it", "it's off the printer"])
     def test_several_parts_on_record_clear_nothing_and_the_reply_asks(self, shop, words):
         _holds(shop, JAR, COASTER)
-        assert "jar v2 and coaster" in self._asks(_tell(shop, words))
+        assert "jar v2 and coaster" in _asks(_tell(shop, words))
         state = plate_state.read(shop.printer)
         assert state.occupied and [j.file for j in state.jobs] == ["jar_v2.gcode", "coaster.gcode"]
         # The answer to that question is what settles it.
@@ -218,11 +262,11 @@ class TestTheRecordCannotSayThatWasAll:
 
     def test_a_part_nobody_named_asks(self, shop):
         plate_state.mark_occupied(shop.printer, None, source="print_ended")
-        self._asks(_tell(shop, "I took it off"))
+        _asks(_tell(shop, "I took it off"))
         assert plate_state.read(shop.printer).occupied
 
     def test_no_record_at_all_asks(self, shop):
-        self._asks(_tell(shop, "I took it off"))
+        _asks(_tell(shop, "I took it off"))
         assert plate_state.read(shop.printer).status == "unknown"
 
     def test_a_bed_already_on_record_as_clear_stays_as_it_was(self, shop):
@@ -269,11 +313,12 @@ class TestAnAppThatCanAskThem:
         assert _tell(shop, "bed clear")["success"] is True
         assert asked == [server.bed_question(PRINTER)] and "you told it the bed is clear" in asked[0]
 
-    @pytest.mark.parametrize("why", ["several parts", "a print in progress", "not about the print"])
+    @pytest.mark.parametrize("why", ["several parts", "a print in progress", "no answer from the printer", "not about the print"])
     def test_nobody_is_asked_about_words_that_do_not_settle_it(self, shop, monkeypatch, why):
         _holds(shop, JAR, *([COASTER] if why == "several parts" else []))
-        if why == "a print in progress":
-            shop.printer.status = PrinterStatus.PRINTING
+        shop.printer.status = {
+            "a print in progress": PrinterStatus.PRINTING, "no answer from the printer": PrinterStatus.OFFLINE,
+        }.get(why, PrinterStatus.IDLE)
         asked = _an_app_with_a_dialog(monkeypatch, "yes")
         out = _tell(shop, "took the supports off" if why == "not about the print" else "I took it off")
         assert out.get("success") is not True and asked == []

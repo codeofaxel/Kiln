@@ -1290,9 +1290,11 @@ def says_plate_is_not_clear(words: str | None) -> bool:
 SAYS_CLEAR = "clear"
 #: A print was taken off, and the record cannot say that was all.
 SAYS_TAKEN_OFF = "taken_off"
-#: A print was taken off, and one is in progress there: it is another print.
+#: A print was taken off, and a job is in progress there: it is another print.
 SAYS_TAKEN_OFF_MID_PRINT = "taken_off_mid_print"
-#: How long a printer is given to say whether a print is in progress on it.
+#: A print was taken off, and the printer did not say whether a job is on it.
+SAYS_TAKEN_OFF_UNCHECKED = "taken_off_unchecked"
+#: How long a printer is given to say whether a job is in progress on it.
 PRINTING_ANSWER_WAIT_S = 3.0
 
 
@@ -1301,42 +1303,52 @@ def their_words_on(adapter: Any, words: str | None) -> str:
     reading every door that takes them goes by.
 
     :data:`SAYS_CLEAR` when they say it is empty (:func:`says_plate_is_clear`),
-    and when they say the print was taken off (:func:`says_print_was_taken_off`)
-    over a record that holds exactly one part.  With several parts on
-    record, or none, something may be left: :data:`SAYS_TAKEN_OFF`, and the
-    person is asked.  With a print in progress, paused or not, they mean
-    another one: :data:`SAYS_TAKEN_OFF_MID_PRINT`.  ``""`` when they say
-    neither.  Writes nothing."""
+    whatever the printer says.  Words that say the print was taken off
+    (:func:`says_print_was_taken_off`) are that only over a record that
+    holds exactly one part, on a printer that says it is at rest: the record
+    holds a print from its start.  With a job in progress they mean another
+    print (:data:`SAYS_TAKEN_OFF_MID_PRINT`).  With several parts on record,
+    or none (:data:`SAYS_TAKEN_OFF`), or a printer that does not say
+    (:data:`SAYS_TAKEN_OFF_UNCHECKED`), the person is asked.  ``""`` when
+    they say neither.  Writes nothing."""
     if says_plate_is_clear(words):
         return SAYS_CLEAR
     if not says_print_was_taken_off(words):
         return ""
     # Asked before the record is read: a status read is what notes a print
     # that has ended.
-    if _print_in_progress(adapter):
+    at_rest = _says_it_is_at_rest(adapter)
+    if at_rest is False:
         return SAYS_TAKEN_OFF_MID_PRINT
     state = read(adapter)
-    return SAYS_CLEAR if state.occupied and len(state.jobs) == 1 else SAYS_TAKEN_OFF
+    if not state.occupied or len(state.jobs) != 1:
+        return SAYS_TAKEN_OFF
+    return SAYS_CLEAR if at_rest else SAYS_TAKEN_OFF_UNCHECKED
 
 
-def _print_in_progress(adapter: Any) -> bool:
+def _says_it_is_at_rest(adapter: Any) -> bool | None:
     """Whether the printer says, within :data:`PRINTING_ANSWER_WAIT_S`, that
-    a print is in progress on it, paused or not.  Kiln's own read; no answer
-    is no print.  Never raises."""
+    no job is on it (:func:`kiln.printers.base.reading_is_at_rest`).
+    ``False`` when it says one is, paused or not; ``None`` for no answer, or
+    one that says neither.  Kiln's own read.  Never raises."""
     said: list[bool] = []
 
     def _ask() -> None:
         with contextlib.suppress(Exception):
+            from kiln.printers.base import BUSY_STATES, confirmed_state_of, reading_is_at_rest
             from kiln.printers.engagement import internal_read
-            from kiln.printers.routine_ledger import machine_is_printing
 
             with internal_read():
-                said.append(machine_is_printing(adapter))
+                reading = adapter.get_state()
+            if reading_is_at_rest(reading):
+                said.append(True)
+            elif confirmed_state_of(reading) in BUSY_STATES:
+                said.append(False)
 
-    asking = threading.Thread(target=_ask, name="kiln-plate-printing", daemon=True)
+    asking = threading.Thread(target=_ask, name="kiln-plate-at-rest", daemon=True)
     asking.start()
     asking.join(PRINTING_ANSWER_WAIT_S)
-    return bool(said and said[0])
+    return said[0] if said else None
 
 
 def mark_person_says_not_clear(adapter: Any, *, note: str = "") -> None:

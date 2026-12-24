@@ -747,16 +747,16 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
 
 def _a_print_came_off(target_name: str, state: Any, said: str) -> dict[str, Any]:
     """The answer to words that say a print was taken off and do not settle
-    the bed: nothing is recorded.  A print in progress there is another
-    print; a bed already on record as clear stays so; otherwise the one
-    question that does settle it, for the person."""
+    the bed: nothing is recorded.  With a job in progress there it was
+    another print; a bed already on record as clear stays so; otherwise the
+    one question that does settle it, for the person."""
     import kiln.server as _srv
     from kiln import plate_state
 
     if said == plate_state.SAYS_TAKEN_OFF_MID_PRINT:
         return _srv._error_dict(
-            f"{target_name} has a print in progress, so what they took off is another print, and nothing was "
-            "recorded. If it is that print they took off, cancel it first, then pass their words again.",
+            f"{target_name} has a print or another job in progress, so what they took off is another print, and "
+            "nothing was recorded. If it is that print they took off, cancel it first, then pass their words again.",
             code="PLATE_PRINT_IN_PROGRESS", extra={"plate": state.to_dict()},
         )
     if state.clear:
@@ -764,16 +764,18 @@ def _a_print_came_off(target_name: str, state: Any, said: str) -> dict[str, Any]
             "success": True, "printer_name": target_name, "plate": state.to_dict(),
             "recorded_as": "nothing new: the bed was already on record as clear",
         }
-    if state.jobs:
-        holds = f"has more than one part on {target_name}'s bed ({state.parts_named()})"
+    if said == plate_state.SAYS_TAKEN_OFF_UNCHECKED:
+        why = f"Kiln could not reach {target_name} to check that no print is running on it"
+    elif state.jobs:
+        why = f"Kiln's record has more than one part on {target_name}'s bed ({state.parts_named()})"
     elif state.occupied:
-        holds = f"says something is on {target_name}'s bed, but not what"
+        why = f"Kiln's record says something is on {target_name}'s bed, but not what"
     else:
-        holds = f"has no part on {target_name}'s bed"
+        why = f"Kiln's record has no part on {target_name}'s bed"
     return _srv._error_dict(
-        f"Kiln's record {holds}, so taking a print off does not say the bed is empty, and nothing was recorded as "
-        'clear. Ask the person: "Is the bed empty now?" Then pass exactly what they type as `person_says`. A bare '
-        '"yes" is not enough: it has to say so, like "it\'s empty".',
+        f"{why}, so taking a print off does not say the bed is empty, and nothing was recorded as clear. Ask the "
+        'person: "Is the bed empty now?" Then pass exactly what they type as `person_says`. A bare "yes" is not '
+        'enough: it has to say so, like "it\'s empty".',
         code="PLATE_ASK_IF_EMPTY", extra={"plate": state.to_dict()},
     )
 

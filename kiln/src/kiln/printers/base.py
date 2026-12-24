@@ -433,6 +433,13 @@ def confirmed_state_of(reading: Any) -> PrinterStatus | None:
     return _state_attr(reading, "confirmed_state")
 
 
+def reading_is_at_rest(reading: Any) -> bool:
+    """Whether *reading*, one the printer really gave, says no job is on it: idle, or an error with none."""
+    # A connection that has carried no reading yet says nothing.
+    heard = reading.tool_temp_actual is not None or reading.state_age_seconds is not None
+    return heard and confirmed_state_of(reading) in (PrinterStatus.IDLE, PrinterStatus.ERROR)
+
+
 def _state_attr(reading: Any, name: str) -> Any:
     """*name* off *reading* when it is a real status, else its ``state``."""
     value = getattr(reading, name, None)
