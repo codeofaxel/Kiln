@@ -195,11 +195,11 @@ def test_a_print_made_under_this_computer_only_is_never_sent(desk):
     from kiln import print_keeping
 
     desk.computer.sign_in("mine")
-    desk.account.keeps_prints_on = "computer"
+    desk.account.keeps_prints_on["mine"] = "computer"
     assert print_keeping.refresh_account_choice(fresh=True) == "computer"
     desk.prints("failed")
     assert desk.push() == []
-    desk.account.keeps_prints_on = "account"
+    desk.account.keeps_prints_on["mine"] = "account"
     assert print_keeping.refresh_account_choice(fresh=True) == "account"
     assert desk.push() == []
     assert len(get_db().list_print_outcomes(include_all=True)) == 1, "it is in the history here"
@@ -224,32 +224,504 @@ def test_a_print_of_a_design_locked_to_this_computer_waits_here(desk):
     assert len(desk.push()) == 1
 
 
-@pytest.mark.parametrize("locked", [True, False], ids=["locked", "not locked"])
-def test_a_file_known_only_by_its_name_is_held_for_the_design_it_was_sliced_from(desk, monkeypatch, locked):
-    """The printer cannot hand the file back, so its bytes are not known; by
-    its name it was last sliced from a design, which may be locked."""
-    import kiln.history_vault as history_vault
-    from kiln import print_lineage
-    from tests.test_every_reader_sees_every_saved_design import _library_only, cube
+class ByName:
+    """A file started by its name, on a printer that cannot hand it back: its
+    bytes are not known, and the designs saved here are ``mug`` and ``jar``."""
 
-    monkeypatch.setenv("HOME", str(desk.folder))
-    monkeypatch.setattr(history_vault, "_kiln_home", lambda: desk.folder / ".kiln")
-    model = cube(desk.folder / "part.stl")
-    _library_only(desk.folder, model)
-    (desk.folder / FILE).write_text("; Kiln's own slice of it\n")
-    print_lineage.record_slice(str(model), str(desk.folder / FILE))
-    print_lineage.flush()
-    if locked:
-        vault = history_vault.HistoryVault()
-        vault.set_locked("mug", True)
+    def __init__(self, desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+        import kiln.history_vault as history_vault
+        from tests.test_every_reader_sees_every_saved_design import _file_in_library, cube
+
+        monkeypatch.setenv("HOME", str(desk.folder))
+        monkeypatch.setattr(history_vault, "_kiln_home", lambda: desk.folder / ".kiln")
+        monkeypatch.setattr(desk.printer, "read_print_file", lambda _name: None)
+        self.desk, self.monkeypatch = desk, monkeypatch
+        self.models = {name: cube(desk.folder / f"{name}.stl", at=n * 3.0) for n, name in enumerate(("mug", "jar", "loose"))}
+        for name in ("mug", "jar"):
+            _file_in_library(desk.folder, self.models[name], version_id=f"v-{name}", design=name)
+        self.sliced("mug")
+        desk.computer.sign_in("mine")
+
+    def sliced(self, name: str, file: str = FILE) -> None:
+        """Kiln slices that model, under the one file name unless told."""
+        from kiln import print_lineage
+
+        (self.desk.folder / file).write_text(f"; Kiln's own slice of the {name}\n")
+        print_lineage.record_slice(str(self.models[name]), str(self.desk.folder / file))
+        print_lineage.flush()
+
+    def lock(self, name: str, locked: bool = True) -> None:
+        from kiln.history_vault import HistoryVault
+
+        vault = HistoryVault()
+        vault.set_locked(name, locked)
         vault.close()
-    monkeypatch.setattr(desk.printer, "read_print_file", lambda _name: None)
-    desk.computer.sign_in("mine")
-    desk.prints("failed", by_hand=True)
 
-    (kept,) = get_db().list_print_outcomes(include_all=True)
-    assert (kept["version_id"], kept["design_id"]) == (None, None), "a name alone names no version"
-    assert len(desk.push()) == (0 if locked else 1)
+    def prints(self, **how: Any) -> None:
+        self.desk.prints("failed", by_hand=True, **how)
+        kept = get_db().list_print_outcomes(include_all=True)[0]
+        assert (kept["version_id"], kept["design_id"], kept["lineage_id"]) == (None, None, None), "a name alone"
+
+    def prints_one_it_can_read(self, file: str = FILE) -> dict[str, Any]:
+        """The printer hands *file* back, so its bytes are known; its row."""
+        printer = self.desk.printer
+        self.monkeypatch.setattr(printer, "read_print_file", type(printer).read_print_file.__get__(printer))
+        printer.held[file] = (self.desk.folder / file).read_bytes()
+        printer.status = PrinterStatus.IDLE
+        plate_state.mark_clear(printer, "test")
+        printer.get_state()
+        assert printer.start_print(file).success
+        self.desk.ends("failed")
+        self.monkeypatch.setattr(printer, "read_print_file", lambda _name: None)
+        return get_db().list_print_outcomes(include_all=True)[0]
+
+    def owed(self) -> list[dict[str, Any]]:
+        """Every row any sign-in here could be owed."""
+        from kiln.auth_session import account_code_on_file
+
+        return get_db().outcomes_owed_to_account(account=account_code_on_file()) + get_db().outcomes_owed_to_account()
+
+
+@pytest.fixture
+def by_name(desk, monkeypatch) -> ByName:
+    return ByName(desk, monkeypatch)
+
+
+@pytest.mark.parametrize("signed_in", [True, False], ids=["signed in", "signed out as it started"])
+@pytest.mark.parametrize("on_record", [None, EVT], ids=["no start on record", "a start on record"])
+def test_a_locked_designs_file_printed_by_its_name_is_never_owed(desk, by_name, on_record, signed_in):
+    """That it was locked is written on the print, so nothing about the print,
+    a start the account has a record of included, reads as free to send."""
+    by_name.lock("mug")
+    if not signed_in:
+        desk.computer.sign_out()
+    by_name.prints(on_record=on_record)
+    desk.computer.sign_in("mine")
+    assert by_name.owed() == [] and desk.push() == []
+    by_name.lock("mug", False)
+    assert by_name.owed() == [] and desk.push() == [], "it was locked when it printed"
+
+
+def test_a_file_known_by_its_name_goes_when_every_slice_of_that_name_was_of_an_unlocked_design(desk, by_name):
+    by_name.lock("jar")
+    by_name.prints()
+    assert len(desk.push()) == 1
+
+
+def test_a_name_two_designs_were_sliced_under_is_held_for_the_locked_one(desk, by_name):
+    """The printer may hold either file."""
+    by_name.lock("mug")
+    by_name.sliced("jar")
+    by_name.prints(on_record=EVT)
+    assert by_name.owed() == [] and desk.push() == []
+
+
+def test_a_design_locked_after_its_print_started_holds_it(desk, by_name):
+    by_name.lock("jar")
+    by_name.prints()
+    by_name.lock("mug")
+    assert desk.push() == []
+    by_name.lock("mug", False)
+    assert len(desk.push()) == 1
+
+
+def test_a_model_two_designs_hold_is_held_for_the_locked_one(desk, by_name):
+    """Which of the two it was printed from is not known, so its row names
+    neither."""
+    from tests.test_every_reader_sees_every_saved_design import _file_in_library
+
+    _file_in_library(desk.folder, by_name.models["mug"], version_id="v-copy", design="copy")
+    by_name.lock("copy")
+    by_name.prints(on_record=EVT)
+    assert by_name.owed() == [] and desk.push() == []
+
+
+def _the_slice_records(monkeypatch, _desk) -> None:
+    from kiln import print_lineage
+
+    monkeypatch.setattr(print_lineage, "store_path", lambda: Path("/dev/null/print_lineage.json"))
+
+
+def _slice_records_cut_short(monkeypatch, desk) -> None:
+    from kiln import print_lineage
+
+    cut = desk.folder / "cut_short.json"
+    cut.write_text(print_lineage.store_path().read_text()[:40])
+    monkeypatch.setattr(print_lineage, "store_path", lambda: cut)
+
+
+def _the_monitors_list_of_slices(monkeypatch, _desk) -> None:
+    from kiln import monitor_twin
+
+    monkeypatch.setattr(monitor_twin, "_SLICES_FILE", Path("/dev/null/slices.json"))
+
+
+def _the_design_library(monkeypatch, _desk) -> None:
+    from kiln import history_vault
+
+    monkeypatch.setattr(history_vault, "_designs_root", lambda: Path("/dev/null/designs"))
+
+
+def _the_design_history(monkeypatch, _desk) -> None:
+    import sqlite3
+
+    from kiln.history_vault import HistoryVault
+
+    def _fails(self, *_a: Any) -> list[dict[str, Any]]:
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(HistoryVault, "versions_with_mesh", _fails)
+
+
+def _the_locks(monkeypatch, _desk) -> None:
+    import sqlite3
+
+    from kiln.history_vault import HistoryVault
+
+    def _fails(self) -> list[str]:
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(HistoryVault, "locked_designs", _fails)
+
+
+def _the_locked_designs_folder(monkeypatch, desk) -> None:
+    from kiln import held_versions
+
+    scan = held_versions.os.scandir
+
+    def _refused(folder: Any) -> Any:
+        if Path(folder).name == "jar":
+            raise PermissionError(13, "Permission denied", str(folder))
+        return scan(folder)
+
+    monkeypatch.setattr(held_versions.os, "scandir", _refused)
+
+
+def _the_locked_designs_model(monkeypatch, desk) -> None:
+    """Kept under a name that does not say its hash, so it has to be read."""
+    from kiln import held_versions
+
+    folder = desk.folder / ".kiln" / "designs" / "jar"
+    if not (folder / "model.stl").exists():
+        (filed,) = folder.glob("mesh.*.stl")
+        filed.rename(folder / "model.stl")
+        for recipe in folder.glob(".kiln_recipe*.json"):
+            recipe.write_text(recipe.read_text().replace(filed.name, "model.stl"))
+    digest = held_versions.file_sha256
+
+    def _refused(path: Any) -> str:
+        if Path(path).name == "model.stl":
+            raise PermissionError(13, "Permission denied", str(path))
+        return digest(path)
+
+    monkeypatch.setattr(held_versions, "file_sha256", _refused)
+
+
+def _the_locked_designs_file(monkeypatch, desk) -> None:
+    """A link that leads back to itself."""
+    record = desk.folder / ".kiln" / "designs" / "jar" / ".kiln_recipe.v2.json"
+    record.symlink_to(record)
+    monkeypatch.setattr(desk, "push", _then(desk.push, record.unlink))
+
+
+def _then(push: Any, mend: Any) -> Any:
+    """The second push while it is broken is the last: it is mended after."""
+    left = [2]
+
+    def _pushed(**limit: int) -> list[dict[str, Any]]:
+        sent = push(**limit)
+        left[0] -= 1
+        if not left[0]:
+            mend()
+        return sent
+
+    return _pushed
+
+
+def _anything_else_about_the_library(monkeypatch, _desk) -> None:
+    from kiln import held_versions
+
+    def _fails(*_a: Any, **_k: Any) -> list[Any]:
+        raise RuntimeError("something nobody thought of")
+
+    monkeypatch.setattr(held_versions, "in_library", _fails)
+
+
+UNREAD = [
+    _the_slice_records, _slice_records_cut_short, _the_monitors_list_of_slices, _the_design_library,
+    _the_design_history, _the_locks,
+    _the_locked_designs_folder, _the_locked_designs_model, _the_locked_designs_file, _anything_else_about_the_library,
+]
+
+
+@pytest.mark.parametrize("on_record", [None, EVT], ids=["no start on record", "a start on record"])
+@pytest.mark.parametrize("unread", UNREAD, ids=lambda f: f.__name__.strip("_"))
+def test_a_design_that_cannot_be_looked_up_keeps_the_ending_here_until_it_can(desk, by_name, monkeypatch, unread, on_record):
+    """Something is locked here, and whether this print is of it cannot be
+    read: that is not the same as knowing it is not."""
+    by_name.lock("jar")
+    with monkeypatch.context() as while_it_fails:
+        unread(while_it_fails, desk)
+        by_name.prints(on_record=on_record)
+        assert desk.push() == [] and desk.push() == []
+    assert len(desk.push()) == 1, "read again, and it is of a design that is not locked"
+
+
+def test_the_same_holds_for_a_file_kiln_knows_whose_design_could_not_be_read(desk, by_name, monkeypatch):
+    """Its bytes are a slice Kiln made of the locked design's model; as it
+    started, no record could say so."""
+    by_name.lock("mug")
+    with monkeypatch.context() as while_it_fails:
+        _the_design_library(while_it_fails, desk)
+        _the_design_history(while_it_fails, desk)
+        kept = by_name.prints_one_it_can_read()
+        assert kept["lineage_id"] and not kept["design_id"], "the slice is known, and its design is not"
+        assert desk.push() == []
+    assert desk.push() == [], "and once it can be read, it is the locked design's"
+
+
+def test_a_print_file_saved_as_a_locked_design_is_that_design(desk, by_name, monkeypatch):
+    """Kiln did not slice it, and the design's own model is the file."""
+    from tests.test_every_reader_sees_every_saved_design import _file_in_library
+
+    (desk.folder / "from_a_friend.gcode").write_text("; sliced by somebody else\nG1 X1\n")
+    _file_in_library(desk.folder, desk.folder / "from_a_friend.gcode", version_id="v-friend", design="friend")
+    by_name.lock("friend")
+    with monkeypatch.context() as while_it_fails:
+        _the_design_library(while_it_fails, desk)
+        kept = by_name.prints_one_it_can_read("from_a_friend.gcode")
+        assert kept["lineage_id"] and not kept["design_id"], "the file is known, and its design is not"
+    assert desk.push() == []
+    by_name.prints(file="from_a_friend.gcode", on_record=EVT)
+    assert [row["job_id"] for row in by_name.owed()] == [kept["job_id"]], "the second is never owed"
+    assert desk.push() == []
+
+
+def test_a_name_the_printer_gave_the_file_is_joined_back_to_its_slice(desk, by_name):
+    """A USB printer keeps a file under a short name of its own."""
+    from kiln import monitor_twin
+
+    monitor_twin.note_sliced(str(by_name.models["mug"]), str(desk.folder / FILE))
+    monitor_twin.note_uploaded(str(desk.folder / FILE), "SECRET~1.GCO")
+    by_name.lock("jar")
+    by_name.prints(file="SECRET~1.GCO")
+    assert len(desk.push()) == 1, "a slice of a design that is not locked"
+    by_name.lock("mug")
+    by_name.prints(file="SECRET~1.GCO", on_record=EVT)
+    assert by_name.owed() == [] and desk.push() == []
+
+
+def test_the_name_a_slice_was_last_started_under_is_one_of_its_names(desk, by_name):
+    from kiln import print_lineage
+
+    data = print_lineage._load()
+    print_lineage.note_print_started("PLATE_7.gcode", data["records"][-1]["id"])
+    row = {"file_name": "PLATE_7.gcode"}
+    by_name.lock("mug")
+    assert outcome_courier.locked_here(row) is True
+    print_lineage._save({**print_lineage._load(), "records": []})
+    assert outcome_courier.locked_here(row) is None, "the slice it named is no longer on record"
+
+
+def test_a_changed_copy_of_a_locked_design_is_of_that_design(desk, by_name):
+    from kiln import made_from
+
+    made_from.note(str(by_name.models["mug"]), str(by_name.models["loose"]), how="rescaled", same=False)
+    by_name.sliced("loose", "rescaled.gcode")
+    by_name.lock("jar")
+    by_name.prints(file="rescaled.gcode")
+    assert len(desk.push()) == 1
+    by_name.lock("mug")
+    by_name.prints(file="rescaled.gcode", on_record=EVT)
+    assert by_name.owed() == [] and desk.push() == []
+
+
+def _the_version_store(monkeypatch, _desk) -> None:
+    import sqlite3
+
+    def _fails() -> Any:
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr("kiln.history_vault._open_version_store", _fails)
+
+
+@pytest.mark.parametrize("version", ["v-mug", "v-from-the-web"])
+def test_a_version_whose_design_cannot_be_read_waits_too(desk, by_name, monkeypatch, version):
+    """One saved here, and one no place on this computer knows."""
+    by_name.lock("jar")
+    with monkeypatch.context() as while_it_fails:
+        (_the_design_library if version == "v-mug" else _the_version_store)(while_it_fails, desk)
+        desk.prints("failed", version_id=version)
+        assert desk.push() == []
+    (row,) = desk.push()
+    assert row["version_id"] == version
+
+
+def test_a_print_is_told_to_nobody_when_whose_it_is_cannot_be_settled(desk, monkeypatch):
+    def _fails(*_a: Any, **_k: Any) -> bool:
+        raise RuntimeError("something nobody thought of")
+
+    desk.computer.sign_in("mine")
+    with monkeypatch.context() as as_it_starts:
+        as_it_starts.setattr(outcome_courier, "locked_here", _fails)
+        desk.starts(on_record=EVT)
+    desk.ends("failed")
+    assert len(get_db().list_print_outcomes(outcome="failed")) == 1
+    assert get_db().outcomes_owed_to_account() == [] and desk.push() == []
+
+
+@pytest.mark.parametrize("what", ["a slice with no model hash", "a slice older than its record", "a record since dropped",
+                                  "no file name"])
+def test_a_slice_that_cannot_be_told_is_in_doubt_while_something_is_locked(desk, by_name, what):
+    from kiln import monitor_twin, print_lineage
+
+    row: dict[str, Any] = {"file_name": FILE}
+    data = print_lineage._load()
+    if what == "a slice with no model hash":
+        for record in data["records"]:
+            record["model"] = {}
+        print_lineage._save(data)
+    elif what == "a slice older than its record":
+        print_lineage._save({**data, "records": []})
+        monitor_twin.note_sliced(str(by_name.models["mug"]), str(desk.folder / FILE))
+    elif what == "a record since dropped":
+        row["lineage_id"] = data["records"][-1]["id"]
+        print_lineage._save({**data, "records": []})
+    else:
+        row["file_name"] = None
+    assert outcome_courier.locked_here(row) is False, "nothing is locked here"
+    by_name.lock("jar")
+    assert outcome_courier.locked_here(row) is None
+
+
+def test_a_file_kiln_never_sliced_is_no_design_of_theirs(desk, by_name):
+    by_name.lock("jar")
+    assert outcome_courier.locked_here({"file_name": "downloaded.gcode"}) is False
+
+
+def test_a_model_no_design_here_holds_is_nobodys_secret(desk, by_name):
+    by_name.sliced("loose")
+    by_name.lock("jar")
+    (desk.folder / ".kiln" / "designs" / "mug").rename(desk.folder / "mug_moved_away")
+    by_name.prints()
+    assert len(desk.push()) == 1
+
+
+def test_a_record_that_cannot_be_read_counts_only_for_its_own_design(desk, by_name):
+    """A damaged file in an unlocked design's folder says nothing of a locked
+    one; the locked one's own leaves it in doubt."""
+    by_name.sliced("loose")
+    by_name.lock("jar")
+    (desk.folder / ".kiln" / "designs" / "mug").rename(desk.folder / "mug_moved_away")
+    other = desk.folder / ".kiln" / "designs" / "other"
+    other.mkdir()
+    (other / ".kiln_recipe.v1.json").write_text('{"name": "Oth')
+    by_name.prints()
+    assert len(desk.push()) == 1
+    for recipe in (desk.folder / ".kiln" / "designs" / "jar").glob(".kiln_recipe*.json"):
+        recipe.write_text('{"name": "Ja')
+    by_name.prints()
+    assert desk.push() == []
+
+
+def test_with_nothing_locked_here_no_lookup_holds_a_print(desk, by_name, monkeypatch):
+    _the_design_library(monkeypatch, desk)
+    _the_slice_records(monkeypatch, desk)
+    by_name.prints()
+    assert len(desk.push()) == 1
+
+
+# ---------------------------------------------------------------------------
+# One sign-in for the whole send
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("then", ["theirs", None], ids=["another account signs in", "they sign out"])
+def test_a_sign_in_that_changes_before_the_send_sends_nothing_and_marks_nothing(desk, monkeypatch, then):
+    desk.computer.sign_in("mine")
+    desk.prints("failed")
+    db = get_db()
+    chosen = type(db).outcomes_owed_to_account
+
+    def _chosen_and_then(self: Any, *args: Any, **how: Any) -> list[dict[str, Any]]:
+        rows = chosen(self, *args, **how)
+        desk.computer.sign_in(then) if then else desk.computer.sign_out()
+        return rows
+
+    with monkeypatch.context() as while_it_changes:
+        while_it_changes.setattr(type(db), "outcomes_owed_to_account", _chosen_and_then)
+        assert desk.push() == []
+    desk.computer.sign_in("mine")
+    outcome_courier.push_owed(db=db)
+    assert desk.account.sent_as() == ["mine"] and len(desk.account.sent()) == 1, "still owed, to its own account"
+
+
+def test_the_send_is_made_as_the_account_the_rows_were_chosen_for(desk, monkeypatch):
+    """The sign-in changes in the last instant, once the send is under way."""
+    import kiln.history_courier as history_courier
+
+    desk.computer.sign_in("mine")
+    desk.prints("failed")
+    send = history_courier._request
+
+    def _changed_as_it_goes(tool: str, method: str, path: str, *args: Any, **how: Any) -> dict[str, Any]:
+        if path == _account_bench.PUSH:
+            desk.computer.sign_in("theirs")
+        return send(tool, method, path, *args, **how)
+
+    monkeypatch.setattr(history_courier, "_request", _changed_as_it_goes)
+    outcome_courier.push_owed(db=get_db())
+    assert desk.account.sent_as() == ["mine"]
+
+
+def test_where_prints_are_kept_is_asked_of_the_account_they_go_to(desk):
+    """One account's answer is remembered for a minute, and is no answer for
+    the next account to sign in."""
+    desk.account.keeps_prints_on["theirs"] = "computer"
+    desk.computer.sign_in("mine")
+    desk.prints("failed", "mine.gcode")
+    assert len(desk.push()) == 1
+    desk.computer.sign_in("theirs")
+    desk.prints("failed", "theirs.gcode")
+    assert desk.push() == []
+
+
+def test_where_prints_are_kept_is_not_answered_by_whoever_signs_in_meanwhile(desk, monkeypatch):
+    import kiln.history_courier as history_courier
+    from kiln import print_keeping
+
+    desk.account.keeps_prints_on["mine"] = "computer"
+    desk.computer.sign_in("mine")
+    ask = history_courier._request
+
+    def _changed_as_it_is_asked(tool: str, method: str, path: str, *args: Any, **how: Any) -> dict[str, Any]:
+        desk.computer.sign_in("theirs")
+        return ask(tool, method, path, *args, **how)
+
+    from kiln.auth_session import resolve_api_bearer
+
+    with monkeypatch.context() as while_it_changes:
+        while_it_changes.setattr(history_courier, "_request", _changed_as_it_is_asked)
+        assert print_keeping.refresh_account_choice(fresh=True, bearer=resolve_api_bearer()) == "computer"
+    assert print_keeping.refresh_account_choice() == "account", "their own answer, not the last account's"
+    assert desk.account.asked == ["mine", "theirs"]
+
+
+def test_a_push_asks_as_the_account_it_is_for(desk, monkeypatch):
+    from kiln import print_keeping
+
+    desk.computer.sign_in("mine")
+    desk.prints("failed")
+    ask = print_keeping.refresh_account_choice
+    desk.account.asked.clear()
+
+    def _changed_before_it_is_asked(**how: Any) -> str | None:
+        desk.computer.sign_in("theirs")
+        return ask(fresh=True, **how)
+
+    monkeypatch.setattr(print_keeping, "refresh_account_choice", _changed_before_it_is_asked)
+    assert desk.push() == []
+    assert desk.account.asked == ["mine"]
 
 
 # ---------------------------------------------------------------------------

@@ -225,6 +225,9 @@ class _Vault:
     def is_locked(self, design_id):
         return design_id in self.locked
 
+    def locked_designs(self):
+        return sorted(self.locked)
+
     def close(self):
         return None
 

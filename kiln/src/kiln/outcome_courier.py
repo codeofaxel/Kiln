@@ -46,9 +46,11 @@ Not sent: a print started with nobody signed in, one from before this
 computer kept whose account a print is for, and one Kiln did not start, unless
 the row names a kept version or a start Kiln's servers recorded; a print still
 ``pending``; a print kept on this computer only (:mod:`kiln.print_keeping`) or
-of a design locked to it; anything at all when nobody is signed in, and
-anything on Kiln's own servers.  Switched off with
-``KILN_OUTCOME_COURIER=0``; quiet under a test run or a sandbox unless
+of a design locked to it; while any design is locked to it, a print whose own
+design could not be read (:func:`locked_here`), until it can be; anything at
+all when nobody is signed in, or when the sign-in changes before a push is
+sent (:func:`push_owed`); and anything on Kiln's own servers.  Switched off
+with ``KILN_OUTCOME_COURIER=0``; quiet under a test run or a sandbox unless
 ``KILN_OUTCOME_COURIER_IN_TESTS=1``.
 
 :func:`push_soon` is called by ``KilnDB.save_print_outcome`` after every
@@ -346,18 +348,12 @@ def note_change(row_out: dict[str, Any], pushed_state: str | None, state: str) -
 
 
 def _kept_here(rows: list[dict[str, Any]]) -> set[int]:
-    """The ids of *rows* whose design is locked to this computer.
-
-    A row's design is every design it names: its own ``design_id``, and the
-    designs this computer's records say its version and branch belong to, so a
-    row that carries only a version id is judged by its design too.  Records
-    that exist but cannot be read hold every row back, as
-    :func:`kiln.history_vault.design_locked` does for a push: the courier waits
-    rather than send a print of a design the person may have kept here.
-    """
+    """The ids of *rows* that stay on this computer: a print of a design
+    locked to it, and one whose design could not be read, which is asked again
+    at the next push (:func:`locked_here`).  With the locks themselves unread,
+    every row."""
     import sqlite3
 
-    from kiln import held_versions
     from kiln.history_vault import HistoryVault, _kiln_home
 
     if not (_kiln_home() / "history_vault.db").is_file():
@@ -368,27 +364,62 @@ def _kept_here(rows: list[dict[str, Any]]) -> set[int]:
         logger.warning("outcome courier: this computer's records could not be read; nothing was sent")
         return {r["id"] for r in rows}
     try:
-        held: set[int] = set()
-        for row in rows:
+        judged = {row["id"]: locked_here(row, vault) for row in rows}
+    finally:
+        vault.close()
+    if None in judged.values():
+        logger.warning("outcome courier: the design of a print could not be read; its ending stays here for now")
+    return {row_id for row_id, locked in judged.items() if locked is not False}
+
+
+def locked_here(row: dict[str, Any], vault: Any = None) -> bool | None:
+    """Whether the print *row* is of a design locked to this computer.
+
+    ``None`` when that could not be read, which is never ``False``: a print
+    that may be of a locked design is treated as one until it is known not to
+    be.  With nothing locked here, nothing is in doubt.
+
+    A row's design is every design it names: its own ``design_id``, and the
+    ones this computer's records say its version and branch belong to.  A row
+    that names none is judged by every design behind the slices it may be of
+    (:func:`kiln.print_lineage.models_behind`).  Never raises.
+    """
+    from kiln import held_versions, print_lineage, unread_records
+    from kiln.history_vault import HistoryVault, _kiln_home
+
+    own = None
+    try:
+        if vault is None:
+            if not (_kiln_home() / "history_vault.db").is_file():
+                return False
+            own = vault = HistoryVault()
+        if not vault.locked_designs():
+            return False
+        with unread_records.noticed() as unread:
             designs = {row.get("design_id")}
             if row.get("version_id"):
-                # The history first: unread, it raises and holds the row back.
-                # A version it never took in is looked for everywhere else a
-                # design is kept.
+                # A version the history never took in is looked for everywhere
+                # else a design is kept.
                 designs.add(
-                    vault.design_of_version(row["version_id"])
-                    or held_versions.design_of(row["version_id"])
+                    vault.design_of_version(row["version_id"]) or held_versions.design_of(row["version_id"])
                 )
             if row.get("branch_id"):
                 designs.add(vault.design_of_branch(row["branch_id"]))
-            if any(d and vault.is_locked(d) for d in designs):
-                held.add(row["id"])
-        return held
-    except sqlite3.Error:
-        logger.warning("outcome courier: this computer's records could not be read; nothing was sent")
-        return {r["id"] for r in rows}
+            designs.discard(None)
+            if not designs:
+                for hashes in print_lineage.models_behind(row.get("lineage_id"), row.get("file_name")):
+                    designs |= held_versions.designs_behind(hashes)
+        if any(vault.is_locked(design_id) for design_id in designs):
+            return True
+        # A record of another design that cannot be read says nothing of a
+        # locked one.
+        return None if any(not of or vault.is_locked(of) for _what, of in unread) else False
+    except Exception:  # noqa: BLE001 -- not read is not known to be free to send
+        logger.debug("design of a print not read", exc_info=True)
+        return None
     finally:
-        vault.close()
+        if own is not None:
+            own.close()
 
 
 def forget_owed(*, db: Any = None, wait: float = _WAIT_S) -> dict[str, Any]:
@@ -398,7 +429,8 @@ def forget_owed(*, db: Any = None, wait: float = _WAIT_S) -> dict[str, Any]:
     raises for the network."""
     from kiln.auth_session import resolve_api_bearer
 
-    if not resolve_api_bearer().token:
+    bearer = resolve_api_bearer()
+    if not bearer.token:
         return {"forgotten": 0, "why": "signed_out"}
     if db is None:
         from kiln.persistence import get_db
@@ -410,7 +442,7 @@ def forget_owed(*, db: Any = None, wait: float = _WAIT_S) -> dict[str, Any]:
     from kiln.history_courier import _request
 
     answer = _request(TOOL, "POST", FORGET_PATH, {"ids": owed["ids"], "design_ids": owed["designs"]},
-                      timeout=wait)
+                      timeout=wait, bearer=bearer)
     if answer.get("success") is False or answer.get("status") == "error":
         return {"forgotten": 0, "why": "not_taken", "code": answer.get("code")}
     db.forget_taken(owed["ids"], owed["designs"])
@@ -420,24 +452,30 @@ def forget_owed(*, db: Any = None, wait: float = _WAIT_S) -> dict[str, Any]:
 def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -> dict[str, Any]:
     """Send every settled row the account has not taken yet.  Returns what
     happened, in words a caller can show; never raises for the network.
-    *wait* is the longest the push waits on Kiln's servers."""
-    from kiln.auth_session import account_code_of, resolve_api_bearer
+    *wait* is the longest the push waits on Kiln's servers.
+
+    One sign-in for all of it: where its prints are kept, which rows are its
+    own and the send.  When this computer is no longer signed in to that
+    account by the time they would go, nothing is sent and every row stays
+    owed."""
+    from kiln.auth_session import account_code_of, account_code_on_file, resolve_api_bearer
 
     bearer = resolve_api_bearer()
     if not bearer.token:
         return {"sent": 0, "why": "signed_out"}
+    account = account_code_of(bearer.token)
     from kiln import print_keeping
 
     # This computer only: nothing goes up, and an unread choice sends nothing
     # until it is read (kiln.print_keeping).
-    choice = print_keeping.refresh_account_choice()
+    choice = print_keeping.refresh_account_choice(bearer=bearer)
     if choice != print_keeping.ACCOUNT:
         return {"sent": 0, "why": "kept_on_this_computer" if choice else "choice_unread"}
     if db is None:
         from kiln.persistence import get_db
 
         db = get_db()
-    owed = db.outcomes_owed_to_account(limit=limit, account=account_code_of(bearer.token))
+    owed = db.outcomes_owed_to_account(limit=limit, account=account)
     if not owed:
         return {"sent": 0, "why": "nothing_owed"}
     # A locked design's prints stay here.  Not marked as sent: unlocking the
@@ -466,7 +504,9 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
     # came out owes the person; the account's answer carries one when it
     # does (kiln.after_print_question).
     body = {"rows": scrub(payload, version_keys=VERSION_FIELDS[SENDER]), after_print_question.REQUEST_KEY: True}
-    answer = _request(TOOL, "POST", PUSH_PATH, body, timeout=wait)
+    if account_code_on_file() != account:
+        return {"sent": 0, "why": "sign_in_changed", "owed": len(payload)}
+    answer = _request(TOOL, "POST", PUSH_PATH, body, timeout=wait, bearer=bearer)
     if answer.get("success") is False or answer.get("status") == "error":
         return {"sent": 0, "why": "not_taken", "code": answer.get("code"), "owed": len(payload)}
     # Taken, held (a surer answer is already there) and, for a row that names

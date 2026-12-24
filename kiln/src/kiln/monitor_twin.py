@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln import unread_records
 from kiln.api_device import client_headers
 from kiln.cli_command import kiln_command
 from kiln.served_makes import MAX_MODEL_BYTES
@@ -96,7 +97,8 @@ def _now_iso() -> str:
 def _read_json(path: Path, default: Any) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 — a corrupt ledger is an empty ledger
+    except Exception as exc:  # noqa: BLE001 — a corrupt ledger is an empty ledger
+        unread_records.note(path, exc)
         return default
 
 

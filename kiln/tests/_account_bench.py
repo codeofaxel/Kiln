@@ -1,8 +1,8 @@
 """This computer signed in to a Kiln account, and what the account is sent.
 
 The sign-in is the file ``kiln signin`` writes, read by the real code; only
-the network is stood in for, by an account that answers the way Kiln's
-servers do.
+the network is stood in for, by servers that answer the way Kiln's do and
+know whose a request is the way they do: by the sign-in it carries.
 """
 
 from __future__ import annotations
@@ -14,10 +14,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 PREFS = "/api/cloud/user/prefs"
 PUSH = "/api/cloud/outcomes/push"
+#: A port on this computer that nothing listens on.
+NOWHERE = "http://127.0.0.1:9"
 
 
 def token_of(account: str) -> str:
@@ -26,6 +29,12 @@ def token_of(account: str) -> str:
         return base64.urlsafe_b64encode(json.dumps(body).encode()).rstrip(b"=").decode()
 
     return f"{part({'alg': 'none'})}.{part({'sub': account, 'exp': time.time() + 86400})}.sig"
+
+
+def account_of(headers: dict[str, str]) -> str:
+    """The account a request is made as."""
+    claims = headers["Authorization"].removeprefix("Bearer ").split(".")[1]
+    return str(json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))["sub"])
 
 
 class Computer:
@@ -57,43 +66,60 @@ def names_a_version_or_a_start(row: dict[str, Any]) -> bool:
 
 
 class Account:
-    """The account's side of a push: every row sent to it, and its answer.
+    """The servers' side of a push: every row sent, whose it was sent as, and
+    their answer.
 
-    ``takes`` says which rows it keeps.  One it does not is counted refused
+    ``takes`` says which rows they keep.  One they do not is counted refused
     and named nowhere in the answer, as Kiln's servers do.
     """
 
     def __init__(self) -> None:
-        self.rows: list[dict[str, Any]] = []
+        #: Each row sent, with the account it was sent as.
+        self.rows: list[tuple[str, dict[str, Any]]] = []
         self.takes: Callable[[dict[str, Any]], bool] = lambda _row: True
-        self.keeps_prints_on = "account"
+        #: Where each account keeps its print history: on the account, unless
+        #: said here to be on the ``computer``.
+        self.keeps_prints_on: dict[str, str] = {}
+        #: The accounts that was asked of, in order.
+        self.asked: list[str] = []
 
-    def answer(self, _tool: str, _method: str, path: str, body: dict[str, Any] | None = None, **_kw: Any) -> dict[str, Any]:
+    def answer(self, _method: str, url: str, *, headers: dict[str, str], json: Any = None, **_kw: Any) -> httpx.Response:
+        path = url.removeprefix(NOWHERE)
+        if path not in (PREFS, PUSH):
+            raise httpx.ConnectError("nobody is there")
+        whose = account_of(headers)
         if path == PREFS:
-            return {"status": "success", "print_history": self.keeps_prints_on}
-        rows = (body or {}).get("rows") or []
-        assert path != PUSH or len(rows) <= 200
-        self.rows.extend(rows)
+            self.asked.append(whose)
+            return httpx.Response(200, json={
+                "status": "success", "print_history": self.keeps_prints_on.get(whose, "account"),
+            })
+        rows = json["rows"]
+        assert len(rows) <= 200
+        self.rows.extend((whose, row) for row in rows)
         taken = [r["source_job_id"] for r in rows if self.takes(r)]
-        return {"status": "success", "success": True, "kept": taken, "held": [], "refused": len(rows) - len(taken)}
+        return httpx.Response(200, json={
+            "status": "success", "success": True, "kept": taken, "held": [], "refused": len(rows) - len(taken),
+        })
+
+    def sent_as(self) -> list[str]:
+        """The accounts the rows since :meth:`sent` was last asked were sent as."""
+        return [whose for whose, _row in self.rows]
 
     def sent(self) -> list[dict[str, Any]]:
-        """What it was sent since this was last asked."""
+        """What was sent since this was last asked."""
         rows, self.rows = self.rows, []
-        return rows
+        return [row for _whose, row in rows]
 
 
 def here(monkeypatch: pytest.MonkeyPatch, folder: Path) -> tuple[Computer, Account]:
-    """This computer, signed out, and an account that answers its pushes.
-
-    Anything else a signed-in Kiln would ask of a server finds nobody there:
-    each address is a port on this computer that nothing listens on."""
-    import kiln.history_courier as history_courier
-
+    """This computer, signed out and remembering nothing of any account, and
+    the servers that answer its pushes.  Anything else a signed-in Kiln would
+    ask of them finds nobody there."""
     monkeypatch.setenv("KILN_AUTH_HOME", str(folder))
+    monkeypatch.setattr("kiln.sharing_consent.store_path", lambda: folder / ".kiln" / "sharing.json")
     for address in ("KILN_API_URL", "KILN_CLOUD_API_URL"):
-        monkeypatch.setenv(address, "http://127.0.0.1:9")
+        monkeypatch.setenv(address, NOWHERE)
     monkeypatch.setenv("KILN_NO_UPDATE_CHECK", "1")
     account = Account()
-    monkeypatch.setattr(history_courier, "_request", account.answer)
+    monkeypatch.setattr(httpx, "request", account.answer)
     return Computer(folder), account

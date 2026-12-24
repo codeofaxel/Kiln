@@ -3126,7 +3126,8 @@ class KilnDB:
     #: Kiln started the print, as a one-way code
     #: (:func:`kiln.auth_session.account_code_on_file`), written once at the
     #: start; NULL for a print started with nobody signed in, one Kiln did not
-    #: start, and one from before this column.  Kept on this computer.
+    #: start, and one from before this column; :data:`TOLD_TO_NOBODY` for one no
+    #: account is ever told of.  Kept on this computer.
     START_KEY_COLUMNS = {
         "start_event_id": "TEXT",
         "reached_plastic": "INTEGER",
@@ -3826,9 +3827,15 @@ class KilnDB:
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
 
+    #: ``account_at_start`` of a print that stays on this computer whatever
+    #: else its row names: no account's code, and not the blank of a print
+    #: nobody was signed in for.
+    TOLD_TO_NOBODY = "nobody"
+
     def set_outcome_account(self, job_id: str, account: str) -> bool:
         """Write whose account hears how the print *job_id* names ended
-        (``account_at_start``), once.  Returns whether a row took it."""
+        (``account_at_start``), or :data:`TOLD_TO_NOBODY`, once.  Returns
+        whether a row took it."""
         if not job_id or not isinstance(account, str) or not account:
             return False
         with self._write_lock:
@@ -4396,10 +4403,11 @@ class KilnDB:
         ``account_at_start`` keeps it) has not taken.
 
         A print Kiln started while this computer was signed in goes to the
-        account it was signed in to, and to no other.  A row with no such
-        account goes only when it names a kept version or a start left on
-        Kiln's servers.  A ``pending`` row waits until it settles or goes
-        ``unknown``; an ``unknown`` row goes as ``unknown``.
+        account it was signed in to, and to no other; one marked
+        :data:`TOLD_TO_NOBODY` goes to none.  A row with no account goes only
+        when it names a kept version or a start left on Kiln's servers.  A
+        ``pending`` row waits until it settles or goes ``unknown``; an
+        ``unknown`` row goes as ``unknown``.
 
         The rows that name a version or a start come first, oldest first,
         then the rest, newest first: a print the account does not take yet

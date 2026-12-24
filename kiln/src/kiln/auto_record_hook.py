@@ -921,24 +921,26 @@ def open_pending_outcome(
 def _account_told(file_name: str | None, identity: dict[str, Any] | None) -> str:
     """The account the print starting now reports its ending to, as the code
     its row keeps (:func:`kiln.auth_session.account_code_on_file`): the one
-    this computer is signed in to.  ``""`` when nobody is, and for a file
-    known by its name alone when that name was last sliced from a design
-    locked to this computer.  A design the row names is judged when the row
-    is sent (:mod:`kiln.outcome_courier`).  Never raises."""
+    this computer is signed in to, or ``""`` when nobody is.
+
+    :data:`kiln.persistence.KilnDB.TOLD_TO_NOBODY` for a print of a design
+    locked to this computer whose row does not name the design, so nothing
+    later mistakes it for a print of no design.  One whose row names it, and
+    one whose design could not be read just now, are judged when the row is
+    sent (:mod:`kiln.outcome_courier`).  Never raises."""
+    from kiln.persistence import KilnDB
+
     try:
         from kiln.auth_session import account_code_on_file
+        from kiln.outcome_courier import locked_here
 
-        account = account_code_on_file()
-        if account and not any((identity or {}).get(key) for key in ("version_id", "design_id", "lineage_id")):
-            from kiln.history_vault import design_locked
-
-            design_id = saved_version_of_print_file(file_name, by_name=True).get("design_id")
-            if design_id and design_locked(design_id):
-                return ""
-        return account
+        row = {**(identity or {}), "file_name": file_name}
+        if not (row.get("version_id") or row.get("design_id")) and locked_here(row):
+            return KilnDB.TOLD_TO_NOBODY
+        return account_code_on_file()
     except Exception:  # noqa: BLE001 -- a print is told to nobody rather than to a guess
         _logger.debug("the account a print reports to was not read", exc_info=True)
-        return ""
+        return KilnDB.TOLD_TO_NOBODY
 
 
 def _saved_version_of(file_name: str | None, part: dict[str, Any], *, by_name: bool = False) -> dict[str, Any]:

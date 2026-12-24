@@ -46,6 +46,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from kiln import unread_records
+
 logger = logging.getLogger(__name__)
 
 RECIPE_HEAD = ".kiln_recipe.json"
@@ -141,7 +143,8 @@ def _folders() -> list[Path]:
     root = history_vault._designs_root()
     try:
         return sorted(p for p in root.iterdir() if p.is_dir())
-    except OSError:
+    except OSError as exc:
+        unread_records.note(root, exc)
         return []
 
 
@@ -176,12 +179,14 @@ def _outline(folder: Path) -> list[HeldVersion]:
     found: list[HeldVersion] = []
     try:
         entries = [e for e in os.scandir(folder) if e.name.startswith(".kiln_recipe") and e.name.endswith(".json")]
-    except OSError:
+    except OSError as exc:
+        unread_records.note(folder, exc, design_id=folder.name)
         return found
     for entry in entries:
         try:
             stat = entry.stat()
-        except OSError:
+        except OSError as exc:
+            unread_records.note(entry.path, exc, design_id=folder.name)
             continue
         known = _outlines.get(entry.path)
         if known is None or known[:2] != (stat.st_size, stat.st_mtime_ns):
@@ -192,6 +197,8 @@ def _outline(folder: Path) -> list[HeldVersion]:
             _outlines[entry.path] = known
         if known[2] is not None:
             found.append(known[2])
+        else:
+            unread_records.note(entry.path, design_id=folder.name)
     return sorted(found, key=lambda v: (v.is_head, v.number))
 
 
@@ -306,7 +313,8 @@ def in_library(shas: Iterable[str], *, size: int | None = None) -> list[HeldVers
             try:
                 if path is None or not _could_be(path, wanted, size) or file_sha256(path) not in wanted:
                     continue
-            except OSError:
+            except OSError as exc:
+                unread_records.note(path, exc, design_id=held.design_id)
                 continue
             twin = next((i for i, k in enumerate(kept) if held.is_head and k.number == held.number), None)
             if twin is None:
@@ -426,13 +434,15 @@ def holding(shas: Iterable[str], *, size: int | None = None) -> list[HeldVersion
             if not held.version_id:
                 held = replace(held, version_id=id_on_record(held.design_id, held.recipe) or "")
             found[held.key] = held
-    except Exception:  # noqa: BLE001 -- one place unread never hides the other
+    except Exception as exc:  # noqa: BLE001 -- one place unread never hides the other
+        unread_records.note("the design library", exc)
         logger.debug("design library not read", exc_info=True)
     try:
         for held in _in_history(wanted):
             found.pop((held.design_id, f"v{held.number}"), None)
             found.setdefault(held.key, held)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        unread_records.note("the design history", exc)
         logger.debug("design history not read", exc_info=True)
     return list(found.values())
 
@@ -528,6 +538,25 @@ def traced(
     return {"design_id": first["design_id"]} if changed else {}
 
 
+def designs_behind(shas: Iterable[str]) -> set[str]:
+    """Every design on this computer a file with one of *shas* may be of: each
+    one that holds that model, and each that holds a file it was made from
+    (:mod:`kiln.made_from`).  For a question about any of them; which one it
+    is, is :func:`traced`'s."""
+    from kiln.made_from import parents
+
+    designs: set[str] = set()
+    step = _wanted(shas)
+    seen = set(step)
+    for _step in range(_MAX_STEPS):
+        if not step or not _here():
+            break
+        designs |= {held.design_id for held in holding(step)}
+        step = _wanted(parent for sha in step for parent in (parents(sha) or {}).get("from", ())) - seen
+        seen |= step
+    return designs
+
+
 def _settle(design_id: str) -> bool:
     """Record *design_id*'s library versions in its history, which gives each
     one without an id its id.  ``False`` when nothing was added."""
@@ -566,7 +595,8 @@ def version(version_id: Any) -> HeldVersion | None:
                 if held.version_id == wanted:
                     return _whole(held)
         return _from_version_store(wanted)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        unread_records.note("the design library", exc)
         logger.debug("design library not read", exc_info=True)
         return None
 
