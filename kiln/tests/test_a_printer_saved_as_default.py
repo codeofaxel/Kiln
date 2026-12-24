@@ -13,7 +13,8 @@ WHAT THIS PINS
   shows it, marked as needing a name, with the sentence that says how;
 * a call that names ``default`` there is about the active printer, and the
   model read for it is the active printer's;
-* a printer saved as ``default`` that is the only one is left as it is;
+* a printer saved as ``default`` that is the only one is left as it is while
+  nobody is signed in (signed in: ``test_the_only_printer_saved_as_default``);
 * the summary an agent reads at start counts printers, never their names.
 
 Printers here are saved entries at addresses nothing answers on; nothing

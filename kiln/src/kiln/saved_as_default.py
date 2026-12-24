@@ -17,10 +17,15 @@ name it.  This module is the one place that case is read and settled:
   with the sentence that says so; and, once on each surface, the sentence
   that says Kiln named one.
 
-A printer saved as ``default`` that IS the active printer is left as it is,
-and nothing here speaks of it: its rename carries its records and can close
-a standing permission, which is the person's to choose
-(:mod:`kiln.printer_rename`).
+A printer saved as ``default`` that is the only saved printer IS the active
+one, and everything filed under the word is its own.  At start it is given a
+name of its own too (:func:`alone`, :func:`name_it_at_start`), through the
+same door, and only when the door finds that every standing permission that
+names it comes with it and nothing is left behind.  When always allow on the
+person's Kiln account names it, it keeps the word, and every list of
+printers says why with the sentence :func:`kept_for_always_allow_sentence`
+gives.  Anything else that holds the name is looked at again at the next
+start, and nothing is said of it.
 """
 
 from __future__ import annotations
@@ -37,12 +42,23 @@ from kiln.printer_names import RESERVED_NAME
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["hidden", "listing", "name_it_at_start", "needs_a_name_sentence", "row_for"]
+__all__ = [
+    "alone",
+    "hidden",
+    "kept_for_always_allow_sentence",
+    "listing",
+    "name_it_at_start",
+    "needs_a_name_sentence",
+    "row_for",
+]
 
 #: Where the one-time sentence about a printer Kiln named waits, beside the
 #: saved printers, and the lock that guards the naming.
 _SAID_FILE = "printer_named.json"
 _LOCK_FILE = "config.yaml.lock"
+#: Where a start notes that the only saved printer kept the word because
+#: always allow on the person's Kiln account names it.
+_KEPT_FILE = "printer_keeps_default.json"
 
 #: The surfaces that each say the one-time sentence once.
 SURFACES = ("reply", "terminal")
@@ -88,6 +104,25 @@ def hidden(*, config_path: Path | None = None) -> dict[str, Any] | None:
         return None
 
 
+def alone(*, config_path: Path | None = None) -> dict[str, Any] | None:
+    """The saved entry named ``default`` when it is the only saved printer
+    and no other machine is reached under the word here; ``None`` otherwise.
+    Never on Kiln's servers.  Never raises."""
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        if is_hosted_multitenant():
+            return None
+        path = config_path or _config_path()
+        entry = _saved(path).get(RESERVED_NAME)
+        if not isinstance(entry, dict) or _the_door_moves_only_the_entry(entry, path):
+            return None
+        return dict(entry)
+    except Exception:  # noqa: BLE001 -- a printer that cannot be read is not judged
+        logger.debug("the printer saved as %r was not read", RESERVED_NAME, exc_info=True)
+        return None
+
+
 def _model_said(entry: dict[str, Any]) -> str:
     """The saved model as a person reads it, else ``printer``."""
     model = str(entry.get("printer_model") or "").strip()
@@ -125,6 +160,20 @@ def needs_a_name_sentence(entry: dict[str, Any], *, config_path: Path | None = N
         f"Your {_model_said(entry)} is saved here under the name `{RESERVED_NAME}`. `{RESERVED_NAME}` is Kiln's "
         f"word for whichever printer is active, so this printer needs a name of its own: run `{command}`, "
         "with any name you like in place of the last word."
+    )
+
+
+def kept_for_always_allow_sentence(entry: dict[str, Any], *, config_path: Path | None = None) -> str:
+    """What a person is told about their only printer, still saved under the
+    word because always allow on their Kiln account names it."""
+    taken = {str(n).lower() for n in _saved(config_path or _config_path())}
+    command = kiln_command("rename-printer", RESERVED_NAME, suggested_name(entry, taken))
+    return (
+        f"Your {_model_said(entry)} is saved here under the name `{RESERVED_NAME}`. `{RESERVED_NAME}` is Kiln's "
+        "word for whichever printer is active, so this printer needs a name of its own. Kiln did not rename it "
+        "for you, because always allow is on for it on your Kiln account and renaming it turns that off; you "
+        f"can turn it on again for the new name on your account page. To rename it, run `{command}`, with any "
+        "name you like in place of the last word."
     )
 
 
@@ -166,6 +215,13 @@ def listing(surface: str = "reply", *, config_path: Path | None = None) -> dict[
             row = row_for(entry, config_path=path)
             out["rows"].append(row)
             out["notes"].append(row["note"])
+        elif _kept_for_always_allow(path):
+            only = alone(config_path=path)
+            if only is not None:
+                row = row_for(only, config_path=path)
+                row["note"] = kept_for_always_allow_sentence(only, config_path=path)
+                out["rows"].append(row)
+                out["notes"].append(row["note"])
         said = _say_once(path, surface)
         if said:
             out["notes"].append(said[1])
@@ -202,6 +258,22 @@ def _write_said(path: Path, note: dict[str, Any]) -> None:
     target = path.with_name(_SAID_FILE)
     beside = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     beside.write_text(json.dumps(note), encoding="utf-8")
+    os.replace(beside, target)
+
+
+def _kept_for_always_allow(path: Path) -> bool:
+    return path.with_name(_KEPT_FILE).exists()
+
+
+def _note_kept(path: Path, kept: bool) -> None:
+    """Write, or take away, the note that the only saved printer keeps the
+    word for always allow."""
+    target = path.with_name(_KEPT_FILE)
+    if not kept:
+        target.unlink(missing_ok=True)
+        return
+    beside = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    beside.write_text(json.dumps({"why": "account_always_allow"}), encoding="utf-8")
     os.replace(beside, target)
 
 
@@ -257,7 +329,7 @@ def _a_stop_stands_under_the_word() -> bool:
 
 
 def name_it_at_start(*, config_path: Path | None = None) -> dict[str, Any] | None:
-    """Give the printer :func:`hidden` finds a name of its own, once.
+    """Give the printer saved under the word a name of its own, once.
 
     Runs under the naming lock, and reads the saved printers again once it
     holds it: a process that finds the printer already named does nothing.
@@ -265,48 +337,100 @@ def name_it_at_start(*, config_path: Path | None = None) -> dict[str, Any] | Non
     the name :func:`suggested_name` gives and, when the door finds that name
     taken, the next numbered one.  The door's report on success, with
     ``said`` waiting for :func:`listing`; ``None`` when there was nothing to
-    name or the door refused, in which case nothing was changed and
-    :func:`listing` goes on showing the printer as needing a name.  While an
+    name or the door refused, in which case nothing was changed.  While an
     emergency stop stands under the word, or the stop record cannot be read,
     the door is not asked at all.  Never raises.
+
+    For the printer :func:`hidden` finds, the saved entry alone moves, and
+    :func:`listing` goes on showing it as needing a name while the door
+    refuses.  For the one :func:`alone` finds, everything filed under the
+    word moves with it, and the door is asked to turn off and leave behind
+    nothing (``closes_nothing``): when it refuses because always allow on
+    the person's Kiln account names the printer, :func:`listing` says so;
+    any other refusal is asked again at the next start.
     """
     try:
         path = config_path or _config_path()
-        if str(path) in _asked_here or hidden(config_path=path) is None:
+        if str(path) in _asked_here:
+            return None
+        beside_another = hidden(config_path=path) is not None
+        if not beside_another and alone(config_path=path) is None:
             return None
         # Once for each process: a door that refused is asked again at the
         # next start, never on every refresh of a running one.
         _asked_here.add(str(path))
-        from kiln.printer_rename import RenameRefused, rename_printer
         from kiln.printers.engagement import internal_read
 
         # The door asks the printer whether it is printing.  That is Kiln's
         # own read at a start, never a person pointing Kiln at that printer,
         # so it is made as one and takes up nothing of what Kiln works with.
         with _locked(path), internal_read():
-            entry = hidden(config_path=path)
-            if entry is None or not _the_door_moves_only_the_entry(entry, path):
-                return None
+            if beside_another:
+                entry = hidden(config_path=path)
+                if entry is None or not _the_door_moves_only_the_entry(entry, path):
+                    return None
+            else:
+                entry = alone(config_path=path)
+                if entry is None or not _the_account_answers():
+                    return None
             if _a_stop_stands_under_the_word():
                 # A stop filed under the word may be about this printer, and
                 # stays under the word; a new name would step out from under it.
                 logger.info("the printer saved as %r keeps that name: a stop stands under it, or may", RESERVED_NAME)
                 return None
-            taken = _taken_names(path)
-            for _ in range(_NAMES_TRIED):
-                name = suggested_name(entry, taken)
-                try:
-                    report = rename_printer(RESERVED_NAME, name, source="agent", config_path=path)
-                except RenameRefused as refused:
-                    if refused.code not in ("NAME_TAKEN", "NAME_FORMER"):
-                        logger.info("the printer saved as %r keeps that name for now: %s", RESERVED_NAME, refused.message)
-                        return None
-                    taken.add(name.lower())
-                    continue
-                _write_said(path, {"name": name, "model": _model_said(entry), "said": []})
-                logger.info("the printer saved as %r is now %r", RESERVED_NAME, name)
-                return report
-            return None
+            return _ask_the_door(entry, path, everything_moves=not beside_another)
     except Exception:  # noqa: BLE001 -- a start never fails over a name
         logger.warning("naming the printer saved as %r did not finish", RESERVED_NAME, exc_info=True)
         return None
+
+
+def _the_account_answers() -> bool:
+    """Whether this computer is signed in to a Kiln account that answers
+    now: asked first, so a start that is signed out or offline asks the
+    printer and the door nothing."""
+    from kiln.bridge_client import account_signed_out, always_allow_grants
+
+    return not account_signed_out() and always_allow_grants() is not None
+
+
+def _ask_the_door(entry: dict[str, Any], path: Path, *, everything_moves: bool) -> dict[str, Any] | None:
+    """Ask the rename door for a name of its own for *entry*, under the lock
+    the caller holds.  With *everything_moves* the printer is the only saved
+    one: the door is asked to turn off nothing, the word goes on reaching
+    the printer in this process afterwards, and a refusal over always allow
+    on the account is noted for :func:`listing`."""
+    from kiln.printer_rename import AT_STAKE_ACCOUNT_ALWAYS, RenameRefused, rename_printer
+
+    taken = _taken_names(path)
+    for _ in range(_NAMES_TRIED):
+        name = suggested_name(entry, taken)
+        try:
+            report = rename_printer(
+                RESERVED_NAME, name, source="agent", config_path=path, closes_nothing=everything_moves,
+            )
+        except RenameRefused as refused:
+            if refused.code in ("NAME_TAKEN", "NAME_FORMER"):
+                taken.add(name.lower())
+                continue
+            if everything_moves and refused.code == "WOULD_TURN_OFF":
+                _note_kept(path, AT_STAKE_ACCOUNT_ALWAYS in (refused.extra.get("at_stake") or ()))
+            logger.info("the printer saved as %r keeps that name for now: %s", RESERVED_NAME, refused.message)
+            return None
+        if everything_moves:
+            _note_kept(path, False)
+            _the_word_still_reaches_it(name)
+        _write_said(path, {"name": name, "model": _model_said(entry), "said": []})
+        logger.info("the printer saved as %r is now %r", RESERVED_NAME, name)
+        return report
+    return None
+
+
+def _the_word_still_reaches_it(name: str) -> None:
+    """In this process, keep the active printer reachable under the word
+    after its saved name moved, as a fresh start leaves it."""
+    with contextlib.suppress(Exception):
+        from kiln import server as _srv
+
+        registry = _srv._get_registry()
+        if RESERVED_NAME not in registry and name in registry:
+            registry.register(RESERVED_NAME, registry.get(name))

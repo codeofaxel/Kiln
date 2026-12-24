@@ -70,6 +70,7 @@ __all__ = [
     "Carried",
     "RenameRefused",
     "register_carrier",
+    "permissions_at_stake",
     "rename_on_account_only",
     "rename_printer",
 ]
@@ -168,6 +169,7 @@ def rename_printer(
     check_busy: bool = True,
     busy: Callable[[str], str | None] | None = None,
     after: Callable[[str, str], None] | None = None,
+    closes_nothing: bool = False,
 ) -> dict[str, Any]:
     """Rename the printer *old_name* to *new_name* everywhere on this
     computer.  Returns the report (``success``, what was carried, which
@@ -178,6 +180,12 @@ def rename_printer(
     tool), kept on the ledger row.  *busy* is the door's own check for a
     print in flight it can see (a live watch in this process); *after* runs
     once everything moved, for state only the door holds.
+
+    With *closes_nothing* the rename is one nobody asked for, and it goes
+    ahead only when every standing permission that names the printer comes
+    with it and nothing of it is left behind (:func:`permissions_at_stake`):
+    otherwise :class:`RenameRefused` with code ``WOULD_TURN_OFF``, whose
+    ``at_stake`` names each kind, and nothing is changed.
     """
     old = str(old_name or "").strip()
     new = str(new_name or "").strip()
@@ -363,6 +371,16 @@ def rename_printer(
             make_active=unnamed_active, warnings=[stop_left] if stop_left else [],
         )
 
+    if closes_nothing:
+        at_stake = permissions_at_stake(old, machine)
+        if at_stake:
+            raise RenameRefused(
+                "WOULD_TURN_OFF",
+                f"Renaming {old!r} would turn off or leave behind {_listed_words(at_stake)}, so Kiln did not "
+                "rename it without being asked.",
+                at_stake=[kind for kind, _words in at_stake],
+            )
+
     context = RenameContext(machine=machine, entry=dict(entry or {}))
     carried: list[Carried] = []
     undo: list[tuple[str, Callable[[], None]]] = []
@@ -394,7 +412,7 @@ def rename_printer(
         _step("account", lambda: _carry_account(old, new, warnings))
         # Last: a window closed on the account cannot be reopened by Kiln.
         attempting["store"] = "standing permissions"
-        permissions = _carry_windows(old, new, machine)
+        permissions = _carry_windows(old, new, machine, closes_nothing=closes_nothing)
     except Exception as exc:
         failed_at = attempting["store"]
         _put_back(undo, warnings)
@@ -656,6 +674,65 @@ def _account_always_allow(name: str) -> list[str] | None:
     if grants is None:
         return None
     return [g["id"] for g in grants if str(g.get("printer") or "").strip().lower() == name.lower()]
+
+
+#: The kinds :func:`permissions_at_stake` names.
+AT_STAKE_ACCOUNT_ALWAYS = "account_always_allow"
+AT_STAKE_ALWAYS = "always_allow"
+AT_STAKE_WINDOW = "standing_window"
+AT_STAKE_DELEGATION = "account_delegation"
+AT_STAKE_SIGNED_OUT = "signed_out"
+AT_STAKE_ACCOUNT_UNREAD = "account_unread"
+
+
+def _local_permissions_at_stake(old: str, machine: str) -> list[tuple[str, str]]:
+    """The standing permissions on this computer that name *old* and would
+    not come with a rename whole.  An unreadable store is one at stake."""
+    try:
+        from kiln.consent_windows import _norm, live_windows
+
+        naming = [w for w in live_windows() if isinstance(w.scope, tuple) and _norm(old) in {_norm(s) for s in w.scope}]
+    except Exception:  # noqa: BLE001 -- unread is not the same as none
+        return [(AT_STAKE_WINDOW, "a standing permission Kiln could not read")]
+    found: list[tuple[str, str]] = []
+    for w in naming:
+        if w.always and w.account_grant:
+            found.append((AT_STAKE_ACCOUNT_ALWAYS, "always allow turned on from your Kiln account page"))
+        elif w.always and not (machine and w.machine == machine):
+            found.append((AT_STAKE_ALWAYS, "always allow turned on at a terminal"))
+        elif not w.always and old.lower() == DEFAULT_ALIAS:
+            # It would name the new name, and a print that names no printer
+            # is matched on the word.
+            found.append((AT_STAKE_WINDOW, "a standing window that is still open"))
+    return found
+
+
+def permissions_at_stake(old_name: str, machine: str) -> list[tuple[str, str]]:
+    """What a rename of *old_name* would turn off or leave behind:
+    ``(kind, words)`` for each, empty when everything comes with the printer.
+
+    A standing permission on this computer that names it and cannot follow;
+    always allow or a delegation on the signed-in Kiln account that names
+    it; and, since neither can be ruled out without the account, being
+    signed out or an account that did not answer.  *machine* is the machine
+    under the old name (serial, else address), or ``""``.  Never raises.
+    """
+    found = _local_permissions_at_stake(old_name, machine)
+    if _signed_out():
+        return [*found, (AT_STAKE_SIGNED_OUT, "anything a Kiln account keeps for it (nobody is signed in)")]
+    always, delegations = _account_always_allow(old_name), _account_delegations(old_name)
+    if always is None or delegations is None:
+        return [*found, (AT_STAKE_ACCOUNT_UNREAD, "anything your Kiln account keeps for it (the account did not answer)")]
+    if always and not any(kind == AT_STAKE_ACCOUNT_ALWAYS for kind, _words in found):
+        found.append((AT_STAKE_ACCOUNT_ALWAYS, "always allow turned on from your Kiln account page"))
+    if delegations:
+        found.append((AT_STAKE_DELEGATION, _delegations_said(delegations)))
+    return found
+
+
+def _listed_words(at_stake: list[tuple[str, str]]) -> str:
+    words = list(dict.fromkeys(words for _kind, words in at_stake))
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
 def _delegations_said(rows: list[dict[str, Any]]) -> str:
@@ -957,9 +1034,15 @@ def _carry_registry(registry: Any, old: str, new: str) -> tuple[int, Callable[[]
     return 1, lambda: registry.rename(new, old)
 
 
-def _carry_windows(old: str, new: str, machine: str) -> dict[str, Any]:
+def _carry_windows(old: str, new: str, machine: str, *, closes_nothing: bool = False) -> dict[str, Any]:
     from kiln.consent_windows import rename_printer as _rename_windows
 
+    if closes_nothing:
+        # Asked again where the closing is done: a permission turned on since
+        # the door first looked is not closed either.
+        at_stake = _local_permissions_at_stake(old, machine)
+        if at_stake:
+            raise RuntimeError(f"it would turn off {_listed_words(at_stake)}")
     permissions = _rename_windows(old, new, machine=machine)
     # The account's delegations name printers by name and are the
     # person's to grant, on the account page; the most this computer can

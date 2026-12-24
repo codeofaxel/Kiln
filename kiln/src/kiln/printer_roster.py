@@ -56,7 +56,8 @@ def known_printers(registry: Any) -> list[dict[str, Any]]:
     whose name gives the machine away has ``name_withheld`` in place of
     ``name``.  A printer saved under Kiln's word for the active printer,
     which the registry cannot hold, is listed too, with ``needs_a_name``
-    and the sentence that says so as ``note``; a printer Kiln named carries
+    and the sentence that says so as ``note``, and the only saved printer
+    carries both on its own row while it keeps the word; a printer Kiln named carries
     the sentence that says that as ``note``, once
     (:func:`kiln.saved_as_default.listing`).  Raises what the registry
     raises: the caller decides whether a list is worth a reading.
@@ -87,7 +88,13 @@ def known_printers(registry: Any) -> list[dict[str, Any]]:
     from kiln.saved_as_default import listing
 
     more = listing("reply")
-    rows.extend(more["rows"])
+    for unnamed in more["rows"]:
+        # The only saved printer is in the registry under the word already.
+        listed = next((r for r in rows if r.get("name") == unnamed.get("name")), None)
+        if listed is None:
+            rows.append(unnamed)
+        else:
+            listed.update(unnamed)
     named = more["named"]
     if named:
         row = next((r for r in rows if r.get("name") == named["name"]), None)
