@@ -886,8 +886,9 @@ def _unname_plate(names: set[str]) -> None:
 def reply_fields(result: Any) -> dict[str, Any]:
     """What a print door's answer carries about how the print is kept, read
     off the start's own result: ``print_kept`` (the level), ``kept_note``
-    (the one line to show, when there is one) and, for a start a team's
-    rule held, ``code``."""
+    (the one line to show, when there is one), ``kept_design`` (the design
+    its file was kept as, :mod:`kiln.kept_on_print`) and, for a start a
+    team's rule held, ``code``."""
     out: dict[str, Any] = {}
     level = getattr(result, "print_kept", None)
     if level in LEVELS:
@@ -895,6 +896,9 @@ def reply_fields(result: Any) -> dict[str, Any]:
     said = getattr(result, "print_kept_said", None)
     if isinstance(said, str) and said:
         out["kept_note"] = said
+    design = getattr(result, "kept_design", None)
+    if isinstance(design, dict) and design:
+        out["kept_design"] = design
     if getattr(result, "code", "") == TEAM_HOLD_CODE:
         out["code"] = TEAM_HOLD_CODE
     return out

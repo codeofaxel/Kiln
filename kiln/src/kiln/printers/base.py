@@ -1752,6 +1752,8 @@ class PrintResult:
     #: One line on the spool a started print in one filament is sent from;
     #: ``spool`` in a reply, as every door names it.
     spool_said: str | None = None
+    #: The design a started print's file was kept as (:mod:`kiln.kept_on_print`).
+    kept_design: dict[str, Any] | None = None
     #: A bed leveling's answer: ``leveled``, ``not_leveled`` or ``unconfirmed``.
     verdict: str | None = None
 
@@ -1763,7 +1765,7 @@ class PrintResult:
         out.pop("start_withheld", None)
         if said := out.pop("spool_said"):
             out["spool"] = said
-        for key in ("print_kept", "print_kept_said", "verdict"):
+        for key in ("print_kept", "print_kept_said", "kept_design", "verdict"):
             if out.get(key) is None:
                 out.pop(key, None)
         return out
@@ -3806,6 +3808,15 @@ class PrinterAdapter(ABC):
                         "goal filament note failed", exc_info=True
                     )
             _fire_print_started_hooks(self, file_name)
+            if not not_kept:
+                try:
+                    from kiln import kept_on_print
+
+                    result.kept_design = kept_on_print.keep(file_name, identity, kwargs)
+                    if result.kept_design:
+                        result.message = f"{result.message} {result.kept_design['said']}".strip()
+                except Exception:  # noqa: BLE001 — keeping the file never affects a print
+                    pass
         elif getattr(result, "success", False):
             try:
                 from kiln import ran_as_sliced
