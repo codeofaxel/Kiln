@@ -4245,9 +4245,14 @@ async def _ask_for_a_run(tool_name: str, arguments: dict[str, Any], ctx: Any):
     return None
 
 
-def bed_question(printer: str) -> str:
+def bed_question(printer: str, *, taken_off: bool = False) -> str:
     """What the person is asked when their assistant passes on that they
-    said the bed is clear."""
+    said the bed is clear or, with *taken_off*, that they took the print off."""
+    if taken_off:
+        return (
+            f"Is the bed on {printer} empty right now?\n\n"
+            "Your assistant says you told it you took the print off. Say yes only if nothing is on the bed."
+        )
     return (
         f"Is the bed on {printer} empty right now?\n\n"
         "Your assistant says you told it the bed is clear. Kiln could not tell from the camera, "
@@ -4265,16 +4270,20 @@ async def _ask_the_person_about_the_bed(tool_name: str, arguments: dict | None, 
     Where no dialog can be drawn -- a chat app, a host whose own hooks
     answer its dialogs, the question failing -- nothing is noted, and the
     tool records the words as passed on, which is what they are.  Asked
-    only for words that say the bed is clear, about a plate the record
-    says holds a part: anything else the tool refuses without troubling
-    anyone.  Never raises.
+    only for words that settle a plate the record says holds a part
+    (:func:`kiln.plate_state.their_words_on`): anything else the tool
+    answers without troubling anyone.  Never raises.
     """
     from kiln import plate_state
     from kiln.mcp_compat import ASKED_NO, ASKED_YES, ask_user_yes_or_no
 
     plate_state.note_plate_word_answer("")
     args = arguments if isinstance(arguments, dict) else {}
-    if tool_name != "look_at_plate" or ctx is None or not plate_state.says_plate_is_clear(args.get("person_says")):
+    if tool_name != "look_at_plate" or ctx is None:
+        return
+    words = args.get("person_says")
+    taken_off = not plate_state.says_plate_is_clear(words)
+    if taken_off and not plate_state.says_print_was_taken_off(words):
         return
     try:
         if _hosted_now():
@@ -4284,8 +4293,10 @@ async def _ask_the_person_about_the_bed(tool_name: str, arguments: dict | None, 
             return
         if not host_can_ask_the_user(mcp, ctx) or screen_code.host_dialog_hook(_host_client_name(ctx)):
             return
+        if await asyncio.to_thread(plate_state.their_words_on, adapter, words) != plate_state.SAYS_CLEAR:
+            return
         answer = await ask_user_yes_or_no(
-            ctx, bed_question(_printer_label_for_a_person(target_name)),
+            ctx, bed_question(_printer_label_for_a_person(target_name), taken_off=taken_off),
             title="IsTheBedClear", yes="Yes, the bed is empty", no="No, or I'm not sure",
         )
     except Exception:  # noqa: BLE001 -- a question that could not be put is not an answer

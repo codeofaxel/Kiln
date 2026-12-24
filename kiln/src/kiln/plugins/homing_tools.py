@@ -466,9 +466,13 @@ def look_at_plate(
     it; no answer here does.  ``seen="clear"`` there says the part is gone,
     and the recovery is dropped: the print starts over from the beginning.
 
-    When the PERSON tells you the bed is clear -- typed to you in a chat --
-    pass their words exactly as ``person_says``.  They have to say it flatly
-    ("bed clear", "the plate is empty"); a hedge or a question is not that.
+    When the PERSON tells you the bed is clear, or that they took the print
+    off -- typed to you in a chat, even in passing -- pass their words
+    exactly as ``person_says`` then; do not wait for a refusal.  They have
+    to say it flatly ("bed clear", "the plate is empty", "I took it off"); a
+    hedge or a question is not that.  A photo of the finished part is not a
+    picture of the bed and clears nothing: ask them once, "Is the bed empty
+    now?", and pass their answer on.
     Over a part on record, where this app can show a dialog, Kiln asks the
     person itself and records their answer; otherwise the words are recorded
     as passed on by you, kept on the record, and the question about the
@@ -496,8 +500,9 @@ def look_at_plate(
             ``"as_recorded"`` when the plate record names parts and they
             are all that is on it; ``"cannot_tell"`` when the picture does
             not show whether it is empty.
-        person_says: The person's own words that the bed is clear, or that
-            it is not, exactly as they typed them.  Not with ``seen``.
+        person_says: The person's own words that the bed is clear, that
+            they took the print off, or that it is not clear, exactly as
+            they typed them.  Not with ``seen``.
         because: With ``seen="cannot_tell"``, what stopped you: ``dark``,
             ``blurred``, ``blocked``, ``out_of_frame``, ``other_printer``,
             ``old``, ``no_eyes`` (you cannot see pictures here) or
@@ -632,12 +637,14 @@ def look_at_plate(
 
 
 def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str, Any]:
-    """The plate record's door for a person's "the bed is clear", typed in
-    a chat.  Three refusals, then one write: words that do not say it; a
-    plate with no part on record while prints start there with nobody asked
-    (that one is settled by looking); and a person who, asked directly by
-    their app, said no.  Words that say it is NOT clear, and that no, are
-    recorded as theirs, and only their word changes them."""
+    """The plate record's door for a person's "the bed is clear" or "I took
+    it off", typed in a chat and read by :func:`kiln.plate_state.their_words_on`.
+    Four refusals, then one write: words that do not say it; a plate with no
+    part on record while prints start there with nobody asked (that one is
+    settled by looking); a print taken off when that may not be all, or was
+    another one (:func:`_a_print_came_off`); and a person who, asked
+    directly by their app, said no.  Words that say it is NOT clear, and
+    that no, are recorded as theirs, and only their word changes them."""
     import kiln.server as _srv
     from kiln import consent_windows, plate_state
     from kiln.cli_command import kiln_command
@@ -656,11 +663,12 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
                 "words as person_says."
             ),
         }
-    if not plate_state.says_plate_is_clear(words):
+    said = plate_state.their_words_on(adapter, words)
+    if not said:
         return _srv._error_dict(
             "Those words do not say the bed is clear, so nothing was recorded. Pass exactly what the "
-            'person typed; it has to say it flatly, like "bed clear" or "the plate is empty". If they '
-            "are not sure, the bed stays as recorded.",
+            'person typed; it has to say it flatly, like "bed clear", "the plate is empty" or "I took it off", '
+            'not just "yes". If they are not sure, the bed stays as recorded.',
             code="INVALID_INPUT",
         )
     state = plate_state.read(adapter)
@@ -671,6 +679,8 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
             "`look_at_plate` with no arguments, look at the picture, and say what you see.",
             code="PLATE_NOTHING_TO_SETTLE", extra={"plate": state.to_dict()},
         )
+    if said != plate_state.SAYS_CLEAR:
+        return _a_print_came_off(target_name, state, said)
     answered = plate_state.plate_word_answer()
     if answered == plate_state.WORD_DECLINED:
         plate_state.mark_person_says_not_clear(adapter, note="asked in their app, the person did not say it is empty")
@@ -733,6 +743,39 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
         up_line = f" {answer['next_up']['sentence']} Tell the person; do not start it again." if "next_up" in answer else ""
         answer["next"] = plate_state.recoveries_dropped_sentence(dropped, before) + up_line
     return answer
+
+
+def _a_print_came_off(target_name: str, state: Any, said: str) -> dict[str, Any]:
+    """The answer to words that say a print was taken off and do not settle
+    the bed: nothing is recorded.  A print in progress there is another
+    print; a bed already on record as clear stays so; otherwise the one
+    question that does settle it, for the person."""
+    import kiln.server as _srv
+    from kiln import plate_state
+
+    if said == plate_state.SAYS_TAKEN_OFF_MID_PRINT:
+        return _srv._error_dict(
+            f"{target_name} has a print in progress, so what they took off is another print, and nothing was "
+            "recorded. If it is that print they took off, cancel it first, then pass their words again.",
+            code="PLATE_PRINT_IN_PROGRESS", extra={"plate": state.to_dict()},
+        )
+    if state.clear:
+        return {
+            "success": True, "printer_name": target_name, "plate": state.to_dict(),
+            "recorded_as": "nothing new: the bed was already on record as clear",
+        }
+    if state.jobs:
+        holds = f"has more than one part on {target_name}'s bed ({state.parts_named()})"
+    elif state.occupied:
+        holds = f"says something is on {target_name}'s bed, but not what"
+    else:
+        holds = f"has no part on {target_name}'s bed"
+    return _srv._error_dict(
+        f"Kiln's record {holds}, so taking a print off does not say the bed is empty, and nothing was recorded as "
+        'clear. Ask the person: "Is the bed empty now?" Then pass exactly what they type as `person_says`. A bare '
+        '"yes" is not enough: it has to say so, like "it\'s empty".',
+        code="PLATE_ASK_IF_EMPTY", extra={"plate": state.to_dict()},
+    )
 
 
 def _not_taken(adapter: Any, target_name: str, why: str, when: str) -> dict[str, Any]:

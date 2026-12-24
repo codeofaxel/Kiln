@@ -43,6 +43,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import time
 import zipfile
 from collections.abc import Callable
@@ -1182,6 +1183,8 @@ _NOT_A_CLEAR = re.compile(
     r"(to|and|then) (clear|empty)|(clear|empty) (the|my|it|off|out|this|that))\b"
 )
 _A_CLEAR = re.compile(r"\b(clear|cleared|empty|emptied|nothing on)\b")
+#: The longest message read as a person's word about a plate.
+_LONGEST_WORD = 200
 
 
 def says_plate_is_clear(words: str | None) -> bool:
@@ -1194,9 +1197,70 @@ def says_plate_is_clear(words: str | None) -> bool:
     because they are what is kept on the record.
     """
     text = " ".join(str(words or "").lower().split())
-    if not text or len(text) > 200:
+    if not text or len(text) > _LONGEST_WORD:
         return False
     return bool(_A_CLEAR.search(text)) and not _NOT_A_CLEAR.search(text)
+
+
+#: "I took it off", piece by piece.  The print or the part, as the one that
+#: was printed: never a support, the plate itself, or one of several.
+_THE = r"(?:(?:the|that|this|my) )?(?:last |finished |old )?"
+_PART = rf"{_THE}(?:print|part)"
+_PRINT = rf"(?:it|{_PART})"
+#: The bed or the printer it came off, and no other place.
+_BED = r"(?:the |my |its )?(?:(?:(?:print|printer|build|heat|heated|hot) ?)?(?:bed|plate|platform)|printer|machine)"
+_WE = r"(?:(?:i|we)(?:'?ve| have)? )?(?:just |already |now |finally )?"
+_BEEN = r"(?:(?: is| was)|(?: has|'?s)(?: just| already| now)? been)(?: just| already| now)?"
+_TAKEN_OFF = (
+    # "took it off", "popped the part off the plate", "took off the print"
+    rf"(?:{_WE}(?:took|taken|popped|peeled|lifted|pried|picked|grabbed|got) (?:{_PRINT}|{_THE}model)(?: up)? off"
+    rf"(?: (?:of |from )?{_BED})?|{_WE}(?:took|taken) off {_PART}(?: from {_BED})?"
+    # "pulled the part off", "pulled it off the bed"
+    rf"|{_WE}pulled (?:{_PART} off(?: {_BED})?|it off {_BED})"
+    # "took it out of the printer"
+    rf"|{_WE}(?:took|taken|pulled|lifted|grabbed|got) {_PRINT} out of {_BED}"
+    # "removed it", "removed the print from the bed"
+    rf"|{_WE}removed {_PRINT}(?: (?:from|off) {_BED})?"
+    # "it's off the printer"
+    rf"|(?:{_PRINT}|{_THE}model)(?:'?s| is)(?: already| now)? (?:off|out)(?: of)? {_BED}"
+    # "print removed", "it's been removed from the bed", "the print was taken off"
+    rf"|(?:{_PART}|{_PRINT}(?:{_BEEN}|'?s)) removed(?: (?:from|off) {_BED})?"
+    rf"|(?:{_PART}|{_PRINT}{_BEEN}) taken off(?: {_BED})?"
+    r")(?: already| just now| now)?"
+)
+#: What may stand beside it and changes nothing: a yes, a thanks, how the
+#: print came out, a go-ahead.
+_BESIDE_IT = (
+    r"(?:yes|yep|yeah|yup|ok|okay|alright|sure|(?:all )?done|i did|hey|hi|btw|by the way|thanks|thank you"
+    r"|(?:i )?(?:just )?(?:grabbed|got) it"
+    r"|(?:it )?(?:looks|came out|turned out) (?:really |so )?(?:good|great|nice|perfect|fine|clean|amazing|awesome)"
+    r"|all (?:good|set)|(?:good|ready)(?: to go| for the next(?: one| print)?)?|go(?: ahead)?"
+    r"|(?:you can )?(?:start|print|run|do) (?:it|another(?: one| print)?|one more|the next(?: one| print| part)))"
+)
+_BETWEEN = r"(?:[\s.,;:!()\"\u201c\u201d\u2013\u2014-]|\b(?:and|then|so)\b)"
+_SAYS_TAKEN_OFF = re.compile(
+    rf"{_BETWEEN}*(?:(?:no|nope|nah){_BETWEEN}+)?(?:{_BESIDE_IT}{_BETWEEN}+)*{_TAKEN_OFF}"
+    rf"(?:{_BETWEEN}+(?:{_BESIDE_IT}|{_TAKEN_OFF}))*{_BETWEEN}*"
+)
+
+
+def says_print_was_taken_off(words: str | None) -> bool:
+    """Whether a person's typed words say, flatly, that they took the print
+    off the plate: "I took it off", "removed the print", "it's off the
+    printer".
+
+    Read whole: the message says the print is already off the bed or the
+    printer, and holds nothing else but what changes nothing beside it (a
+    yes, a thanks, a go-ahead).  Anything more and it says nothing here: a
+    support, the plate or a spool, "it came off", one of several, a time
+    gone by, and all that :func:`says_plate_is_clear` takes for a question,
+    a hedge, a request or a plan.  Whether the bed is empty then is settled
+    with the record (:func:`their_words_on`).
+    """
+    text = str(words or "").lower().replace("\u2019", "'").strip()
+    if len(" ".join(text.split())) > _LONGEST_WORD or _NOT_A_CLEAR.search(text):
+        return False
+    return _SAYS_TAKEN_OFF.fullmatch(text) is not None
 
 
 #: Words that say, flatly, that the plate is NOT empty.
@@ -1210,7 +1274,61 @@ def says_plate_is_not_clear(words: str | None) -> bool:
     """Whether a person's typed words say the plate is NOT empty: "not
     clear", "the last part is still on it".  A question says nothing."""
     text = " ".join(str(words or "").lower().split())
-    return bool(text) and len(text) <= 200 and "?" not in text and bool(_SAYS_NOT_CLEAR.search(text))
+    return bool(text) and len(text) <= _LONGEST_WORD and "?" not in text and bool(_SAYS_NOT_CLEAR.search(text))
+
+
+#: What a person's typed words say about a plate, read with its record
+#: (:func:`their_words_on`).
+SAYS_CLEAR = "clear"
+#: A print was taken off, and the record cannot say that was all.
+SAYS_TAKEN_OFF = "taken_off"
+#: A print was taken off, and one is in progress there: it is another print.
+SAYS_TAKEN_OFF_MID_PRINT = "taken_off_mid_print"
+#: How long a printer is given to say whether a print is in progress on it.
+PRINTING_ANSWER_WAIT_S = 3.0
+
+
+def their_words_on(adapter: Any, words: str | None) -> str:
+    """What a person's typed words say about *adapter*'s plate: the one
+    reading every door that takes them goes by.
+
+    :data:`SAYS_CLEAR` when they say it is empty (:func:`says_plate_is_clear`),
+    and when they say the print was taken off (:func:`says_print_was_taken_off`)
+    over a record that holds exactly one part.  With several parts on
+    record, or none, something may be left: :data:`SAYS_TAKEN_OFF`, and the
+    person is asked.  With a print in progress, paused or not, they mean
+    another one: :data:`SAYS_TAKEN_OFF_MID_PRINT`.  ``""`` when they say
+    neither.  Writes nothing."""
+    if says_plate_is_clear(words):
+        return SAYS_CLEAR
+    if not says_print_was_taken_off(words):
+        return ""
+    # Asked before the record is read: a status read is what notes a print
+    # that has ended.
+    if _print_in_progress(adapter):
+        return SAYS_TAKEN_OFF_MID_PRINT
+    state = read(adapter)
+    return SAYS_CLEAR if state.occupied and len(state.jobs) == 1 else SAYS_TAKEN_OFF
+
+
+def _print_in_progress(adapter: Any) -> bool:
+    """Whether the printer says, within :data:`PRINTING_ANSWER_WAIT_S`, that
+    a print is in progress on it, paused or not.  Kiln's own read; no answer
+    is no print.  Never raises."""
+    said: list[bool] = []
+
+    def _ask() -> None:
+        with contextlib.suppress(Exception):
+            from kiln.printers.engagement import internal_read
+            from kiln.printers.routine_ledger import machine_is_printing
+
+            with internal_read():
+                said.append(machine_is_printing(adapter))
+
+    asking = threading.Thread(target=_ask, name="kiln-plate-printing", daemon=True)
+    asking.start()
+    asking.join(PRINTING_ANSWER_WAIT_S)
+    return bool(said and said[0])
 
 
 def mark_person_says_not_clear(adapter: Any, *, note: str = "") -> None:
