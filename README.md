@@ -1,6 +1,9 @@
 <!-- mcp-name: io.github.codeofaxel/kiln -->
 <p align="center">
-  <img src="docs/assets/kiln-in-directories.svg" alt="Kiln is in ChatGPT's plugin directory and Claude's connector directory. The open-source MCP server for 3D printing." width="100%">
+  <picture>
+    <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/codeofaxel/Kiln/main/docs/assets/kiln-hero-phone.webp">
+    <img src="docs/assets/kiln-hero.webp" alt="Kiln is in ChatGPT's plugin directory and Claude's connector directory. The open-source MCP server for 3D printing." width="100%">
+  </picture>
 </p>
 
 <p align="center">
