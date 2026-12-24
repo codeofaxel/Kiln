@@ -883,6 +883,14 @@ def _build_instructions() -> str:
                     "driving them together, is a Business feature (the "
                     "fleet tools)."
                 )
+        # A printer saved under the word "default" beside the active printer
+        # is not among the names counted above.
+        from kiln.saved_as_default import hidden as _saved_as_default
+        from kiln.saved_as_default import needs_a_name_sentence
+
+        _unnamed = _saved_as_default()
+        if _unnamed is not None:
+            parts.append(f"PRINTER WITHOUT A NAME: {needs_a_name_sentence(_unnamed)}")
 
         # --- Model marketplaces ---
         if has_marketplace:
@@ -2455,6 +2463,14 @@ def _resolve_printer_model_live(printer_name: str | None = None) -> str:
     never touches.  Naming the default printer explicitly resolves
     exactly as omitting the name does.
     """
+    if printer_name == "default":
+        # The word reaches the active printer.  A printer saved under it
+        # that is another machine is not the one this call is about, so its
+        # saved model is never read for the word.
+        from kiln.saved_as_default import hidden
+
+        if hidden() is not None:
+            printer_name = None
     try:
         from kiln.printer_model_resolver import resolve_printer_model_for
         live = resolve_printer_model_for(printer_name)
@@ -17337,6 +17353,17 @@ def _several_printers_read(
             "busy_printers": [n for n in busy_printers if n],
             "needs_repair_printers": needs_repair_printers,
         }
+        if wanted is None:
+            # A printer saved under the word "default" beside the active one
+            # is in no registry row; it is listed here, and what Kiln named
+            # is said once.
+            from kiln.saved_as_default import listing
+
+            more = listing("reply")
+            if more["rows"]:
+                result["needs_a_name"] = more["rows"]
+            if more["named"]:
+                result["printer_named"] = more["named"]
         if by_site:
             _attach_sites(result, status, asked_through=asked_through)
         return result
@@ -17647,7 +17674,14 @@ def register_printer(
         # anything is asked, built or saved, with a clean name offered.  The
         # person chooses; Kiln never renames.  A printer already saved under
         # the name is being updated, not named, and is not held.
-        from kiln.printer_names import saved_name
+        from kiln.printer_names import RESERVED_CODE, reserved_name_said, saved_name
+
+        # Kiln's word for the active printer is never a new printer's name,
+        # with or without keep_name.  A printer already saved under it is
+        # updated as any other.
+        reserved = None if saved_name(name) else reserved_name_said(name)
+        if reserved:
+            return _error_dict(f"{reserved} Nothing was saved.", code=RESERVED_CODE)
 
         if not keep_name and not saved_name(name) and name not in _get_registry():
             from kiln.printer_names import identifiers_of, name_advice
@@ -26612,6 +26646,11 @@ def register_configured_printers() -> None:
     # fatal — _resolve_adapter() still lazy-loads on miss — but
     # eagerly registering them makes fleet_status and similar
     # directory-style queries correct out of the box.
+    # A printer saved under the word "default" beside another active printer
+    # is given a name of its own first, so the loop below registers it.
+    from kiln.saved_as_default import name_it_at_start
+
+    name_it_at_start()
     _config_printers = _read_config_printers()
     for _name, _entry in _config_printers.items():
         if _name in _registry:

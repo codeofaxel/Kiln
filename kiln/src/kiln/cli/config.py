@@ -18,6 +18,7 @@ import os
 import re
 import stat
 import sys
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -316,11 +317,21 @@ def _write_config_file(path: Path, data: dict[str, Any]) -> None:
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     _check_dir_permissions(path.parent)
-    with path.open("w", encoding="utf-8") as fh:
-        yaml.safe_dump(data, fh, default_flow_style=False, sort_keys=False)
-    if sys.platform != "win32":
+    # All or nothing: written whole beside the file, then put in its place,
+    # so a reader never meets half a file and a write that fails leaves the
+    # saved one as it was.  A linked config keeps its link.
+    target = path.resolve() if path.is_symlink() else path
+    beside = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with beside.open("w", encoding="utf-8") as fh:
+            yaml.safe_dump(data, fh, default_flow_style=False, sort_keys=False)
+        if sys.platform != "win32":
+            with contextlib.suppress(OSError):
+                beside.chmod(0o600)
+        os.replace(beside, target)
+    finally:
         with contextlib.suppress(OSError):
-            path.chmod(0o600)
+            beside.unlink()
 
 
 def _resolve_printer_name(printer_name: str | None, raw: dict[str, Any], printers: dict[str, Any]) -> str:
@@ -471,6 +482,18 @@ _CAMERA_KEYS: tuple[str, ...] = ("camera_snapshot_url", "camera_stream_url")
 #: yes (:mod:`kiln.camera_find`).  It describes that one camera, so a save
 #: that replaces the camera takes it away.
 CAMERA_KEPT_FIELD = "camera_kept"
+
+
+class PrinterNameReserved(ValueError):
+    """A save would put a new printer under Kiln's own word for the active
+    printer (:func:`kiln.printer_names.reserved_name_said`).  Raised before
+    anything is written; ``code`` is the rename door's code for the same rule."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        from kiln.printer_names import RESERVED_CODE
+
+        self.code = RESERVED_CODE
 
 
 class PrinterNameTaken(ValueError):
@@ -947,6 +970,14 @@ def save_printer(
     printers = raw.setdefault("printers", {})
     if not isinstance(printers, dict):
         raw["printers"] = printers = {}
+    if name not in printers:
+        # A new name is never Kiln's word for the active printer; a printer
+        # already saved under it is updated as any other.
+        from kiln.printer_names import reserved_name_said
+
+        reserved = reserved_name_said(name)
+        if reserved:
+            raise PrinterNameReserved(reserved)
 
     # The address is asked first, so a reader is handed an address that
     # answers; the name is judged after, by the id that read reports.

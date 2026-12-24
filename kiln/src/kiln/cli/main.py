@@ -2874,6 +2874,11 @@ def auth(
         raise click.UsageError(f"{needs_sentence(printer_type, gaps)} Pass it with {flags}.")
     # A new name holding the printer's address or serial goes wherever the
     # name goes; it is held before anything is saved, with a clean one offered.
+    from kiln.printer_names import reserved_name_said
+
+    reserved = None if saved_name(name) else reserved_name_said(name)
+    if reserved:
+        raise click.UsageError(f"{reserved} Nothing was saved.")
     advice = None if keep_name or saved_name(name) else name_advice(
         name,
         printer_model=printer_model,
@@ -5520,6 +5525,11 @@ def printers(json_mode: bool) -> None:
     """List configured printers."""
     result = _list_printers()
     click.echo(format_printers(result, json_mode=json_mode))
+    if not json_mode:
+        from kiln.saved_as_default import listing
+
+        for note in listing("terminal")["notes"]:
+            click.echo(note)
 
 
 @cli.command()
@@ -10894,6 +10904,12 @@ def setup(skip_discovery: bool, discovery_timeout: float) -> None:
     name = click.prompt("  Friendly name for this printer", default=suggested_name)
     # Sanitize: lowercase, no spaces
     name = name.strip().lower().replace(" ", "-")
+    from kiln.printer_names import reserved_name_said
+
+    while not saved_name(name) and reserved_name_said(name):
+        click.echo(click.style(f"  {reserved_name_said(name)}", fg="yellow"))
+        name = click.prompt("  Friendly name for this printer", default=suggested_name)
+        name = name.strip().lower().replace(" ", "-")
     # A new name holding the printer's address or serial is said once, with
     # a clean one offered; typing their own name again keeps it.
     advice = None if saved_name(name) else name_advice(
@@ -13581,6 +13597,12 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
         checks.append({"name": "config", "ok": False, "detail": str(exc)})
     except Exception as exc:
         checks.append({"name": "config", "ok": False, "detail": str(exc)})
+    # A printer saved under the word "default" beside the active printer, or
+    # one Kiln gave a name of its own (kiln.saved_as_default, the one reader).
+    from kiln.saved_as_default import listing as _default_word_listing
+
+    for _note in _default_word_listing("terminal")["notes"]:
+        checks.append({"name": "printer_names", "ok": True, "warn": True, "detail": _note})
 
     # 5b. Printer names: a saved name holding a printer's address or serial
     # goes wherever the name goes.  A checkup says so on every run.

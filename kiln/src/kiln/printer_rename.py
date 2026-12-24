@@ -193,11 +193,11 @@ def rename_printer(
         )
     if old == new:
         raise RenameRefused("NOTHING_TO_DO", f"{old!r} is already this printer's name.")
-    if new.lower() == DEFAULT_ALIAS:
-        raise RenameRefused(
-            "NAME_RESERVED",
-            f"{DEFAULT_ALIAS!r} is the name Kiln uses for whichever printer is active; pick a name of your own.",
-        )
+    from kiln.printer_names import RESERVED_CODE, reserved_name_said
+
+    reserved = reserved_name_said(new)
+    if reserved:
+        raise RenameRefused(RESERVED_CODE, reserved)
 
     from kiln.cli.config import _read_config_file, get_config_path
 
