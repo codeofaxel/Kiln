@@ -12,7 +12,9 @@ design saved on this computer is kept as that design's next version, the
 same way, and the version records that an edit made it and whether a person
 or their agent did.  Every other edit (of an older version, of a part two
 designs share, of a file no design holds) is not kept, and its
-``saved_version`` block says so in one line with the call that keeps it.
+``saved_version`` block says so in one line with the call that keeps it.  A
+file the person named a design for is kept there whatever it was made from
+(:func:`keep_next`).
 Which tools are edits, and the words, are the bundled manifest's
 ``edit_lineage`` block (:func:`load`), written by kiln-pro.
 
@@ -417,6 +419,7 @@ def _keep(pending: Pending, output: str) -> dict[str, Any]:
 
     # Held from taking the version's number until its file is written, so a
     # pull never lands between the two.
+    named = pending.decision == "named"
     with numbers_lock(folder):
         head = load_recipe(str(head_path))
         recipe = create_new_version(head, str(head_path), changes={"mesh": pending.says}, notes=pending.says)
@@ -433,6 +436,13 @@ def _keep(pending: Pending, output: str) -> dict[str, Any]:
             "summary": pending.says,
         }
         recipe.provenance = provenance
+        if named:
+            if (same := _already(pending)) is not None:
+                return same
+            # The person's own file: how the last version was made says nothing
+            # of this one, and what the design itself is stays with it.
+            recipe.source_scad, recipe.parameters, recipe.parts = "", {}, []
+            recipe.provenance = {k: provenance[k] for k in _OF_THE_DESIGN if k in provenance} or None
         save_recipe(recipe, str(folder))
     extra = after_local_save(parent.design_id)
     from kiln.print_links import link_soon
@@ -462,7 +472,7 @@ def _keep(pending: Pending, output: str) -> dict[str, Any]:
         "forked": False,
         "tool": pending.tool,
         "by": pending.by,
-        "found_by": "content",
+        "found_by": "named" if named else "content",
         "note": _notes.get("kept", "").format(
             change=pending.says, version=recipe.version, name=recipe.name or parent.name,
             parent=parent.version, branch=branch,
@@ -471,6 +481,58 @@ def _keep(pending: Pending, output: str) -> dict[str, Any]:
     if extra:
         block["after_save"] = extra
     return block
+
+
+#: What a version's record says of the design and not of one version's file.
+_OF_THE_DESIGN = ("material", "safety_notes", "source_attribution")
+
+
+def keep_next(design_id: str, path: str | None, *, tool: str, says: str) -> dict[str, Any]:
+    """Keep the model at *path* as the next version of the design the person
+    said it is a new version of; the ``saved_version`` block.  A file that
+    design already holds is the version it is.  With no model (*path*
+    ``None``), or when it could not be kept, the block says so.  Never raises."""
+    from kiln.design_names import shown_as
+    from kiln.held_versions import versions_of
+
+    name = design_id
+    try:
+        versions = [v for v in versions_of(design_id) if v.recipe_path is not None]
+        last = max(versions, key=lambda v: (v.is_head, v.number))
+        name = shown_as(last.name, design_id)
+        if path is None:
+            return {**unkept("no_model", name), "design_id": design_id}
+        parent = _Held(design_id, last.number, last.version_id, name, last.recipe_path, is_head=True)
+        pending = Pending(tool, says, "agent", path, _sha256(path), "named", parent)
+        block = _already(pending) or _keep(pending, path)
+        if block["recorded"] and last.recipe.get("archived") is True:  # a design somebody adds to is not archived
+            block["note"] += " " + _notes.get("came_back", "")
+        return block
+    except Exception:  # noqa: BLE001 -- said, and the step goes on
+        logger.warning("%s was not kept in %s", path, design_id, exc_info=True)
+        return {**unkept("not_kept", name), "design_id": design_id}
+
+
+def unkept(why: str, name: str) -> dict[str, Any]:
+    """The block for a file that was not kept in the design called *name*."""
+    return {"recorded": False, "name": name, "note": _notes.get(why, "").format(name=name)}
+
+
+def _already(pending: Pending) -> dict[str, Any] | None:
+    """The block for a file its design holds already, or ``None``."""
+    from kiln.held_versions import holding
+
+    assert pending.parent is not None
+    design_id, name = pending.parent.design_id, pending.parent.name
+    ours = [v for v in holding([pending.sha]) if v.design_id == design_id]
+    if not ours:
+        return None
+    same = max(ours, key=lambda v: (v.is_head, v.number))
+    return {
+        "recorded": False, "already": True, "store": "local", "design_id": design_id, "name": name,
+        "version": same.number, "version_id": same.version_id, "found_by": "named",
+        "note": _notes.get("already", "").format(version=same.number, name=name),
+    }
 
 
 # ---------------------------------------------------------------------------
