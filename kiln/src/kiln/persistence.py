@@ -1510,6 +1510,7 @@ class KilnDB:
                     kind    TEXT NOT NULL,
                     item_id TEXT NOT NULL,
                     account TEXT NOT NULL,
+                    nonce   TEXT NOT NULL,
                     PRIMARY KEY (kind, item_id, account)
                 );
                 """
@@ -4323,9 +4324,22 @@ class KilnDB:
 
     def _owe_forgets(self, owed: Iterable[tuple[str, str, str]]) -> None:
         """Write down each ``(kind, id, account)`` as owed a delete, in the
-        caller's own transaction."""
-        for one in owed:
-            self._conn.execute("INSERT OR IGNORE INTO account_forgets (kind, item_id, account) VALUES (?, ?, ?)", one)
+        caller's own transaction.  Each time it is owed it has a new nonce,
+        so the answer to an ask that was made before settles nothing
+        (:meth:`forget_taken`); one for any account is asked of every one
+        again."""
+        import uuid
+
+        for kind, item, account in owed:
+            self._conn.execute(
+                "DELETE FROM account_forgets WHERE kind = ? AND item_id = ? AND account = ?", (kind, item, account),
+            )
+            if not account:
+                self._conn.execute("DELETE FROM account_forgets WHERE kind = 'asked' AND item_id = ?", (item,))
+            self._conn.execute(
+                "INSERT INTO account_forgets (kind, item_id, account, nonce) VALUES (?, ?, ?, ?)",
+                (kind, item, account, uuid.uuid4().hex),
+            )
 
     def forget_prints(self, *, job_id: str | None = None, design_id: str | None = None, account: str = "") -> int:
         """Delete prints from this computer's history: the one *job_id*
@@ -4366,39 +4380,44 @@ class KilnDB:
         went = set((sent_to or "").split())
         return {""} if not went or print_accounts.SOMEWHERE in went else went
 
-    def forget_owed(self, account: str, limit: int = 200) -> dict[str, list[str]]:
+    def forget_owed(self, account: str, limit: int = 200) -> dict[str, dict[str, str]]:
         """What to ask *account* (its code) to forget now, at most *limit* of
-        each: ``{"ids": [...], "designs": [...]}``.  The deletes it owes, and
-        each print whose account is not on record that it was not asked about
-        before.  Nothing for a sign-in that names no account."""
+        each: ``{"ids": {...}, "designs": {...}}``, each id with the nonce it
+        is owed under, which :meth:`forget_taken` is handed back.  The deletes
+        it owes, and each print whose account is not on record that it was not
+        asked about before.  Nothing for a sign-in that names no account."""
         if not account:
-            return {"ids": [], "designs": []}
+            return {"ids": {}, "designs": {}}
         ids = self._conn.execute(
-            "SELECT item_id FROM account_forgets AS owed WHERE kind = 'print' AND (account = ? OR (account = '' "
+            "SELECT item_id, nonce FROM account_forgets AS owed WHERE kind = 'print' AND (account = ? OR (account = '' "
             "AND NOT EXISTS (SELECT 1 FROM account_forgets AS was WHERE was.kind = 'asked' "
             "AND was.item_id = owed.item_id AND was.account = ?))) ORDER BY item_id LIMIT ?",
             (account, account, limit),
         ).fetchall()
         designs = self._conn.execute(
-            "SELECT item_id FROM account_forgets WHERE kind = 'design' AND account = ? ORDER BY item_id LIMIT ?",
+            "SELECT item_id, nonce FROM account_forgets WHERE kind = 'design' AND account = ? ORDER BY item_id LIMIT ?",
             (account, limit),
         ).fetchall()
-        return {"ids": [r[0] for r in ids], "designs": [r[0] for r in designs]}
+        return {"ids": {r[0]: r[1] for r in ids}, "designs": {r[0]: r[1] for r in designs}}
 
-    def forget_taken(self, account: str, ids: list[str], designs: list[str]) -> None:
-        """*account* answered for these: what it owed it owes no longer, and
-        a print whose account is not on record is not asked of it again."""
+    def forget_taken(self, account: str, ids: dict[str, str], designs: dict[str, str]) -> None:
+        """*account* answered for these, as :meth:`forget_owed` gave them:
+        what it owed it owes no longer, and a print whose account is not on
+        record is not asked of it again.  One owed again since it was asked
+        for has another nonce, and stays owed."""
         with self._write_lock:
-            for item in ids:
+            for item, nonce in ids.items():
                 self._conn.execute(
-                    "INSERT OR IGNORE INTO account_forgets (kind, item_id, account) "
-                    "SELECT 'asked', item_id, ? FROM account_forgets WHERE kind = 'print' AND item_id = ? AND account = ''",
-                    (account, item),
+                    "INSERT OR IGNORE INTO account_forgets (kind, item_id, account, nonce) "
+                    "SELECT 'asked', item_id, ?, nonce FROM account_forgets "
+                    "WHERE kind = 'print' AND item_id = ? AND account = '' AND nonce = ?",
+                    (account, item, nonce),
                 )
             for kind, items in (("print", ids), ("design", designs)):
-                for item in items:
+                for item, nonce in items.items():
                     self._conn.execute(
-                        "DELETE FROM account_forgets WHERE kind = ? AND item_id = ? AND account = ?", (kind, item, account),
+                        "DELETE FROM account_forgets WHERE kind = ? AND item_id = ? AND account = ? AND nonce = ?",
+                        (kind, item, account, nonce),
                     )
             self._conn.commit()
 
@@ -4560,15 +4579,15 @@ class KilnDB:
         whose each print is, and where each one sent by then went: to the
         account its row names, or somewhere nobody wrote down.
 
-        One that has ended and has an id counts as sent, taken or not.  One
-        still running was not, whatever id its start gave it: no print is
-        sent before it ends."""
+        One that has an id counts as sent, taken or not and ended or not: an
+        account may have handed its start that id, and keep the print under
+        it."""
         if self.get_setting(print_accounts.SINCE_SETTING) is not None:
             return
         with self._write_lock:
             sent = self._conn.execute(
                 "SELECT id, account_at_start FROM print_outcomes WHERE account_sent_to IS NULL AND "
-                "(account_pushed_state IS NOT NULL OR (account_sync_id IS NOT NULL AND outcome <> 'pending'))"
+                "(account_pushed_state IS NOT NULL OR account_sync_id IS NOT NULL)"
             ).fetchall()
             for row_id, whose in sent:
                 self._conn.execute(

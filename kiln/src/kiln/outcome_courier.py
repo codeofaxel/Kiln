@@ -482,7 +482,7 @@ def forget_owed(*, db: Any = None, wait: float = _WAIT_S) -> dict[str, Any]:
             break
         if account_code_on_file() != account:
             return {"asked": asked, "why": "sign_in_changed"}
-        answer = _request(TOOL, "POST", FORGET_PATH, {"ids": owed["ids"], "design_ids": owed["designs"]},
+        answer = _request(TOOL, "POST", FORGET_PATH, {"ids": list(owed["ids"]), "design_ids": list(owed["designs"])},
                           timeout=left, bearer=bearer)
         if answer.get("success") is False or answer.get("status") == "error":
             return {"asked": asked, "why": "not_taken", "code": answer.get("code")}

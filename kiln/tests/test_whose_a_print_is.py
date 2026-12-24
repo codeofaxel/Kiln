@@ -281,16 +281,35 @@ def old_and_sent_a_start_on_record(bench: Bench) -> None:
 
 
 def old_and_nothing_says_it_was_sent(bench: Bench) -> None:
-    """It has the id a start gives a kept version, and may have gone up
-    without an answer."""
+    """It has an id, and may have gone up without an answer."""
     signed_in_a_kept_version(bench)
     bench.updated()
 
 
-def old_and_still_running(bench: Bench) -> None:
-    """It has that id too, and no Kiln sends a print before it ends."""
+def old_still_running_and_has_an_id(bench: Bench) -> None:
+    """The one a start gives a kept version, made on this computer."""
     bench.sign_in(A)
     bench.desk.starts(FILE, on_record=EVT, **MUG)
+    assert bench.row()["account_sync_id"]
+    bench.updated()
+    bench.desk.ends("failed")
+
+
+def old_still_running_and_the_account_has_it(bench: Bench) -> None:
+    """The account handed the start its id, and keeps the print under it.
+    The row looks the same."""
+    handed = "c" * 32
+    bench.sign_in(A)
+    bench.desk.starts(FILE, account_sync_id=handed, **MUG)
+    bench.account.holds[A] = {handed: None}
+    bench.updated()
+    bench.desk.ends("failed")
+
+
+def old_still_running_and_has_none(bench: Bench) -> None:
+    bench.sign_in(A)
+    bench.desk.starts(FILE, on_record=EVT)
+    assert bench.row()["account_sync_id"] is None
     bench.updated()
     bench.desk.ends("failed")
 
@@ -363,7 +382,9 @@ TABLE = {
     old_and_sent_a_kept_version: (NEVER, NEVER, ASKED_OF_EACH),
     old_and_sent_a_start_on_record: (NEVER, NEVER, ASKED_OF_EACH),
     old_and_nothing_says_it_was_sent: (NEVER, NEVER, ASKED_OF_EACH),
-    old_and_still_running: (TO_WHOEVER, TO_ITS_OWN, TO_ITS_OWN),
+    old_still_running_and_has_an_id: (NEVER, NEVER, ASKED_OF_EACH),
+    old_still_running_and_the_account_has_it: (NEVER, NEVER, ASKED_OF_EACH),
+    old_still_running_and_has_none: (TO_WHOEVER, TO_ITS_OWN, TO_ITS_OWN),
     old_and_never_given_an_id: (TO_WHOEVER, TO_ITS_OWN, TO_ITS_OWN),
     old_and_names_neither: (NEVER, NEVER, NEVER),
     sent_and_whose_it_is_known_but_not_where_it_went: (NEVER, TO_ITS_OWN, TO_ITS_OWN),
@@ -439,7 +460,9 @@ WRITTEN = {
     old_and_sent_a_kept_version: (None, SOMEWHERE),
     old_and_sent_a_start_on_record: (None, SOMEWHERE),
     old_and_nothing_says_it_was_sent: (None, SOMEWHERE),
-    old_and_still_running: (None, None),
+    old_still_running_and_has_an_id: (None, SOMEWHERE),
+    old_still_running_and_the_account_has_it: (None, SOMEWHERE),
+    old_still_running_and_has_none: (None, None),
     old_and_never_given_an_id: (None, None),
     old_and_names_neither: (None, None),
     sent_and_whose_it_is_known_but_not_where_it_went: (_code(A), _code(A)),
@@ -481,7 +504,8 @@ def test_what_a_start_asks_is_asked_for_its_own_account_alone(bench, made):
     person keeps the print here, or while its design may be locked."""
     made(bench)
     asks = made in {
-        signed_in_a_kept_version, old_and_sent_a_kept_version, old_and_nothing_says_it_was_sent, old_and_still_running,
+        signed_in_a_kept_version, old_and_sent_a_kept_version, old_and_nothing_says_it_was_sent,
+        old_still_running_and_has_an_id, old_still_running_and_the_account_has_it,
         sent_and_whose_it_is_known_but_not_where_it_went,
     }
     assert bench.account.questions == ([(A, "v-mug")] if asks else [])
@@ -510,14 +534,26 @@ def test_a_print_that_never_went_anywhere_is_asked_of_nobody(bench, made):
     assert bench.wire() == []
 
 
-@pytest.mark.parametrize("made", [signed_in_a_kept_version, old_and_still_running], ids=lambda f: f.__name__)
-def test_a_print_with_an_id_and_no_word_of_where_it_went_is_asked_of_everybody(bench, made):
+def test_a_print_with_an_id_and_no_word_of_where_it_went_is_asked_of_everybody(bench):
     """An older Kiln still running beside this one may have sent it."""
-    made(bench)
+    signed_in_a_kept_version(bench)
     print_id = _forget(bench)
     assert print_id and bench.owe_a_delete() == {A, B}
     bench.everybody_signs_in()
     assert bench.wire() == [(B, ([print_id], [])), (A, ([print_id], []))], "once each"
+
+
+@pytest.mark.parametrize("ended", [False, True], ids=["still running", "ended, and somebody else signed in"])
+def test_an_old_print_the_account_has_is_forgotten_there_whoever_has_signed_in_since(bench, ended):
+    old_still_running_and_the_account_has_it(bench)
+    if not ended:
+        get_db()._conn.execute("UPDATE print_outcomes SET outcome = 'pending', failure_mode = NULL")
+        get_db()._conn.commit()
+    bench.courier(B)
+    assert bench.wire() == [] and bench.holders() == {A}
+    _forget(bench)
+    bench.everybody_signs_in()
+    assert bench.holders() == set()
 
 
 def test_a_print_an_older_kiln_beside_this_one_sent_is_asked_of_everybody(bench):
@@ -664,6 +700,73 @@ def test_a_print_forgotten_on_its_way_is_owed_a_delete_whatever_came_of_the_send
 
 
 @SENT
+def test_a_delete_owed_again_while_the_first_is_answered_still_goes(bench, made):
+    """Another Kiln has sent the print, and it lands once the account has
+    been asked to forget it: that Kiln owes the delete again before the
+    answer to the first is back."""
+    made(bench)
+    job_id, other = bench.row()["job_id"], bench.another_kiln()
+    left, lands = threading.Event(), threading.Event()
+    sends = threading.Thread(target=outcome_courier.push_owed, kwargs={"db": other})
+
+    def _on_its_way(path: str, _whose: str, _what: Any) -> None:
+        if path == _account_bench.PUSH:
+            left.set()
+            assert lands.wait(20)
+
+    def _landed_before_the_answer(path: str, _whose: str, _what: Any) -> None:
+        if path == _account_bench.FORGET and not lands.is_set():
+            lands.set()
+            sends.join(20)
+
+    bench.account.as_it_arrives.append(_on_its_way)
+    bench.account.once_it_is_done.append(_landed_before_the_answer)
+    bench.sign_in(A)
+    sends.start()
+    assert left.wait(20)
+    assert get_db().forget_prints(job_id=job_id) == 1
+    outcome_courier.forget_owed(db=get_db())
+    assert lands.is_set() and not sends.is_alive()
+    other.close()
+    # Asked for twice in all, whichever step asks the second time.
+    bench.everybody_signs_in()
+    assert [whose for whose, _ids, _designs in bench.account.forgets] == [A, A]
+    assert bench.holders() == set() == bench.owe_a_delete()
+
+
+def test_every_print_of_a_design_asked_for_again_while_the_first_is_answered_still_goes(bench):
+    signed_in_a_kept_version(bench)
+    bench.courier(A)
+    bench.wire()
+
+    def _again(path: str, _whose: str, _what: Any) -> None:
+        if path == _account_bench.FORGET:
+            bench.account.once_it_is_done.remove(_again)
+            get_db().forget_prints(design_id="mug", account=_code(A))
+
+    bench.account.once_it_is_done.append(_again)
+    assert record_print_outcome("all", "failed", design_id="mug", forget=True)["forgotten"] == 1
+    for _run in range(3):
+        bench.courier(A)
+    assert [designs for _whose, (_ids, designs) in bench.wire()] == [["mug"], ["mug"]], "and no more than that"
+
+
+def test_an_answer_for_everybody_settles_only_what_it_was_asked(bench):
+    """The same for a print nobody wrote down the account of."""
+    db = get_db()
+    db._owe_forgets([("print", "d" * 32, "")])
+    first = db.forget_owed(_code(A))
+    db._owe_forgets([("print", "d" * 32, "")])
+    db.forget_taken(_code(A), first["ids"], first["designs"])
+    assert bench.owe_a_delete() == {A, B}
+    again = db.forget_owed(_code(A))
+    db.forget_taken(_code(A), again["ids"], again["designs"])
+    assert bench.owe_a_delete() == {B}
+    db._owe_forgets([("print", "d" * 32, "")])
+    assert bench.owe_a_delete() == {A, B}, "owed again, it is asked of everybody again"
+
+
+@SENT
 def test_two_programs_at_once_one_forgetting_and_one_sending(bench, made):
     """The other sends between this one's look at the print and its delete."""
     made(bench)
@@ -702,7 +805,7 @@ def test_an_old_print_two_accounts_would_take_goes_to_one(bench):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("made", [old_and_never_given_an_id, old_and_still_running], ids=lambda f: f.__name__)
+@pytest.mark.parametrize("made", [old_and_never_given_an_id, old_still_running_and_has_none], ids=lambda f: f.__name__)
 def test_with_the_day_unread_no_print_from_before_it_goes_anywhere(bench, made):
     made(bench)
     get_db().set_setting("print_accounts_since", "not a time")
