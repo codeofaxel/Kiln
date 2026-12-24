@@ -5666,6 +5666,7 @@ def _covered_by_approval(
             file_sha256=_sha256_if_local(derived_file),
             approval_id=outer.approval_id,
             spool=outer.spool,
+            start_event_id=outer.start_event_id,
         )
     )
     try:
@@ -6262,6 +6263,7 @@ def _preview_gate_error(
         tool_slot_approval=getattr(granted, "tool_slot_approval", None),
         spool=getattr(granted, "spool", None),
         plate_number=plate_number, copies=copies,
+        start_event_id=getattr(granted, "start_event_id", "") or "",
     )
     # The door the person saw the print through rides the audit line — a
     # PNG-only sign-off is distinguishable from a stage sign-off after
