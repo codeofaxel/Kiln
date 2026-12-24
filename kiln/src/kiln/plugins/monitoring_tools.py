@@ -1773,7 +1773,7 @@ class _MonitoringToolsPlugin:
                         f"{lead}. The printer has the job, so do not start it again. "
                         "The first-layer monitor could not start; see warning."
                     )
-                return response
+                return print_keeping.say_kept(response)
             except PrinterNotFoundError:
                 return _srv._error_dict(
                     f"Printer {printer_name!r} not found.", code="NOT_FOUND"

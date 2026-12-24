@@ -653,6 +653,63 @@ class TestEveryDoorSaysIt:
         assert resolve_print_start(adapter, result, sent_at=0.0).to_dict()["kept_design"] == result.kept_design
         assert reply_fields(result)["kept_design"] == result.kept_design
 
+    @pytest.fixture
+    def _workshop(self, home, monkeypatch):
+        """The server as a print door meets it, with one printer that talks to nothing."""
+        from kiln import server
+        from kiln.registry import PrinterRegistry
+        from tests import test_watchdog_attached_to_every_print as doors
+
+        registry = PrinterRegistry()
+        registry.register("shop-x1", bench := doors._Bench())
+        bench.declared_printer_model = lambda: "Prusa MK4"
+        monkeypatch.setattr(server, "_registry", registry)
+        monkeypatch.setattr(server, "_print_watchdogs", {})
+        monkeypatch.setattr("kiln.print_watchdog.PrintWatchdog.start", lambda self: None)
+        monkeypatch.setattr(server, "_first_layer_monitors", {})
+        monkeypatch.setattr(server, "preflight_check", doors._ready)
+        return doors
+
+    def test_slice_and_print_says_it_in_its_own_message(self, home, monkeypatch, _workshop):
+        from kiln import server
+        from kiln.plugins import slicer_tools
+        from kiln.slicer import SliceResult
+
+        def sliced(path: str, **_kwargs: Any) -> Any:
+            return SliceResult(success=True, output_path=str(_slice(home, path)), slicer="bench", message="sliced")
+
+        monkeypatch.setattr(server, "_resolve_slice_profile_context", lambda **_k: (None, None))
+        monkeypatch.setattr(slicer_tools, "_apply_bed_fit_gate", lambda path, *_a, **_k: (path, None, {}))
+        monkeypatch.setattr(
+            "kiln.slicer_profiles.start_gcode_override_from_printer", lambda *_a, **_k: (None, "declined: bench"),
+        )
+        monkeypatch.setattr("kiln.slicer.slice_file", sliced)
+        reply = _workshop._plugin_tools(slicer_tools)["slice_and_print"](
+            input_path=str(_download(home)), printer_name="shop-x1", material="PLA", skip_validation=True,
+        )
+        assert reply["success"] is True, reply
+        said = reply["kept_design"]["said"]
+        assert reply["message"].endswith(said) and reply["message"].count(said) == 1
+
+    def test_start_monitored_print_says_it_in_its_own_message(self, home, monkeypatch, _workshop):
+        from kiln.plugins import monitoring_tools
+
+        out = _slice(home, _download(home))
+        reply = _workshop._plugin_tools(monitoring_tools)["start_monitored_print"](
+            file_name=str(out), printer_name="shop-x1",
+        )
+        assert reply["success"] is True, reply
+        said = reply["kept_design"]["said"]
+        assert reply["message"].endswith(said) and reply["message"].count(said) == 1
+
+    def test_a_message_that_says_it_already_or_kept_nothing_is_left_alone(self):
+        from kiln.print_keeping import say_kept
+
+        said = kept_on_print.SAID_WITHOUT_NAME
+        once = {"message": f"Started. {said}", "kept_design": {"said": said}}
+        assert say_kept(dict(once)) == once
+        assert say_kept({"message": "Started."}) == {"message": "Started."}
+
     def test_the_terminal(self, home):
         from kiln.cli.output import format_action
 

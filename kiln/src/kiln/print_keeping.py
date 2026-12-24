@@ -904,6 +904,17 @@ def reply_fields(result: Any) -> dict[str, Any]:
     return out
 
 
+def say_kept(reply: dict[str, Any]) -> dict[str, Any]:
+    """*reply*, its ``message`` ending with the one line on the design the
+    print's file was kept as (``kept_design``), once; as it is when nothing
+    was kept.  For a door that words its own message."""
+    said = (reply.get("kept_design") or {}).get("said")
+    message = str(reply.get("message") or "")
+    if said and said not in message:
+        reply["message"] = f"{message} {said}".strip()
+    return reply
+
+
 # ---------------------------------------------------------------------------
 # A print door's call about a print not kept
 # ---------------------------------------------------------------------------
