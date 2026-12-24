@@ -631,6 +631,33 @@ def test_with_nothing_locked_here_no_lookup_holds_a_print(desk, by_name, monkeyp
     assert len(desk.push()) == 1
 
 
+def test_prints_that_stay_here_hold_back_no_other(desk, by_name):
+    """More of them than one push carries, and all older than the ones that
+    may go."""
+    by_name.lock("mug")
+    for n in range(5):
+        desk.prints("failed", f"mug_{n}.gcode", version_id="v-mug", design_id="mug")
+    for n in range(3):
+        desk.prints("failed", f"jar_{n}.gcode", version_id="v-jar", design_id="jar")
+    assert [row["design_id"] for row in desk.push(limit=2)] == ["jar", "jar"]
+    assert [row["design_id"] for row in desk.push(limit=2)] == ["jar"]
+    assert desk.push(limit=2) == []
+    by_name.lock("mug", False)
+    assert len(desk.push()) == 5
+
+
+def test_one_push_looks_a_file_up_once_however_often_it_printed(desk, by_name, monkeypatch):
+    from kiln import print_lineage
+
+    by_name.lock("jar")
+    for _ in range(4):
+        by_name.prints()
+    looked, look = [], print_lineage.models_behind
+    monkeypatch.setattr(print_lineage, "models_behind", lambda *a: looked.append(a) or look(*a))
+    assert len(desk.push()) == 4
+    assert len(looked) == 1
+
+
 # ---------------------------------------------------------------------------
 # One sign-in for the whole send
 # ---------------------------------------------------------------------------

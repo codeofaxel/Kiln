@@ -347,6 +347,27 @@ def note_change(row_out: dict[str, Any], pushed_state: str | None, state: str) -
     return out
 
 
+def _rows_that_may_go(db: Any, account: str, limit: int) -> tuple[list[dict[str, Any]], int]:
+    """Up to *limit* rows to send *account* now, and how many were passed over
+    because they stay here (:func:`_kept_here`): those hold back no other."""
+    going: list[dict[str, Any]] = []
+    staying: set[int] = set()
+    while len(going) < limit:
+        rows = db.outcomes_owed_to_account(
+            limit=limit, account=account, leaving_out=[*staying, *(row["id"] for row in going)],
+        )
+        here = _kept_here(rows) if rows else set()
+        staying |= here
+        going += [row for row in rows if row["id"] not in here]
+        if len(rows) < limit:
+            break
+    return going[:limit], len(staying)
+
+
+#: What of a row says which design it is of (:func:`locked_here`).
+_SAYS_ITS_DESIGN = ("design_id", "version_id", "branch_id", "lineage_id", "file_name")
+
+
 def _kept_here(rows: list[dict[str, Any]]) -> set[int]:
     """The ids of *rows* that stay on this computer: a print of a design
     locked to it, and one whose design could not be read, which is asked again
@@ -363,13 +384,20 @@ def _kept_here(rows: list[dict[str, Any]]) -> set[int]:
     except sqlite3.Error:
         logger.warning("outcome courier: this computer's records could not be read; nothing was sent")
         return {r["id"] for r in rows}
+    judged: dict[tuple[Any, ...], bool | None] = {}
+    here: set[int] = set()
     try:
-        judged = {row["id"]: locked_here(row, vault) for row in rows}
+        for row in rows:
+            which = tuple(row.get(key) for key in _SAYS_ITS_DESIGN)
+            if which not in judged:
+                judged[which] = locked_here(row, vault)
+                if judged[which] is None:
+                    logger.warning("outcome courier: the design of a print could not be read; its ending stays here for now")
+            if judged[which] is not False:
+                here.add(row["id"])
     finally:
         vault.close()
-    if None in judged.values():
-        logger.warning("outcome courier: the design of a print could not be read; its ending stays here for now")
-    return {row_id for row_id, locked in judged.items() if locked is not False}
+    return here
 
 
 def locked_here(row: dict[str, Any], vault: Any = None) -> bool | None:
@@ -475,16 +503,14 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
         from kiln.persistence import get_db
 
         db = get_db()
-    owed = db.outcomes_owed_to_account(limit=limit, account=account)
-    if not owed:
-        return {"sent": 0, "why": "nothing_owed"}
-    # A locked design's prints stay here.  Not marked as sent: unlocking the
-    # design later lets them go up, and a vault that could not be read now
-    # may be readable on the next ending.
-    held = _kept_here(owed)
-    sendable = [r for r in owed if r["id"] not in held]
+    # The ones that stay here are not marked as sent: unlocking the design
+    # later lets them go up, and records that could not be read now may be
+    # readable on the next ending.
+    sendable, kept_here = _rows_that_may_go(db, account, limit)
+    if not sendable and kept_here:
+        return {"sent": 0, "why": "locked_to_this_computer", "kept_here": kept_here}
     if not sendable:
-        return {"sent": 0, "why": "locked_to_this_computer", "kept_here": len(owed)}
+        return {"sent": 0, "why": "nothing_owed"}
 
     from kiln.history_courier import _request
     from kiln.outbound_guard import VERSION_FIELDS, scrub

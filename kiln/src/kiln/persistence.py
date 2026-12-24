@@ -35,7 +35,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -4398,9 +4398,12 @@ class KilnDB:
     #: version, or a start left on Kiln's servers.
     _NAMES_A_VERSION_OR_A_START = "(COALESCE(version_id, '') <> '' OR COALESCE(start_event_id, '') <> '')"
 
-    def outcomes_owed_to_account(self, limit: int = 200, *, account: str = "") -> list[dict[str, Any]]:
+    def outcomes_owed_to_account(
+        self, limit: int = 200, *, account: str = "", leaving_out: Iterable[int] = (),
+    ) -> list[dict[str, Any]]:
         """Rows whose current ending *account* (its code, as
-        ``account_at_start`` keeps it) has not taken.
+        ``account_at_start`` keeps it) has not taken, less the ids in
+        *leaving_out*.
 
         A print Kiln started while this computer was signed in goes to the
         account it was signed in to, and to no other; one marked
@@ -4414,10 +4417,11 @@ class KilnDB:
         (:func:`kiln.outcome_courier.push_owed`) holds back no other.
         """
         named = self._NAMES_A_VERSION_OR_A_START
+        out = ",".join(str(int(row_id)) for row_id in leaving_out)
         rows = self._conn.execute(
             "SELECT * FROM print_outcomes "
             f"WHERE (account_at_start = ? OR (account_at_start IS NULL AND {named})) AND outcome <> 'pending' "
-            "AND (kept IS NULL OR kept <> 'local') "
+            f"AND (kept IS NULL OR kept <> 'local') AND id NOT IN ({out}) "
             "AND (account_pushed_state IS NULL OR account_pushed_state <> "
             "outcome || '|' || COALESCE(determined_by, '') || CASE WHEN note_by IS NULL THEN '' "
             "ELSE '|' || note_by || '|' || COALESCE(notes, '') END) "
