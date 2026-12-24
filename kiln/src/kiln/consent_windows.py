@@ -142,6 +142,7 @@ __all__ = [
     "NotAPerson",
     "NotTheFleetTier",
     "NotTheProTier",
+    "WouldTurnOff",
     "Window",
     "WindowStore",
     "account_confirms",
@@ -223,9 +224,10 @@ REASON_REPLACED = "replaced"
 #: longer holds it: the person turned it off on their account page.
 REASON_OFF_ON_ACCOUNT = "turned_off_on_account"
 #: An always-allow entry closed because the printer it was turned on for
-#: was renamed and the entry could not follow: the account's own record
-#: names the old name (the person turns it on again under the new one), or
-#: Kiln could not confirm the same machine sits under the new name.
+#: was renamed and the entry could not follow: the account did not carry
+#: its own record to the new name (the person turns it on again under the
+#: new one), or Kiln could not confirm the same machine sits under the new
+#: name.
 REASON_PRINTER_RENAMED = "printer_renamed"
 #: What an always-allow entry records about the bed (``Window.bed_check``).
 BED_CAMERA = "camera"
@@ -397,6 +399,8 @@ class Window:
     account_grant: str = ""
     #: A copy closed here whose closing the account has not been told yet.
     account_owed: bool = False
+    #: A copy whose machine the account has on record for its own grant.
+    account_bound: bool = False
     #: What the person was told about the bed when always allow was turned
     #: on: :data:`BED_CAMERA` (Kiln looks before each print, and asks when
     #: it cannot see) or :data:`BED_NO_CAMERA` (no picture could be had, the
@@ -437,6 +441,8 @@ class Window:
         if self.account_grant:
             row["account_grant"] = self.account_grant
             row["account_owed"] = self.account_owed
+            if self.account_bound:
+                row["account_bound"] = True
         return row
 
     @classmethod
@@ -481,6 +487,7 @@ class Window:
                 revoked_reason=str(raw.get("revoked_reason") or ""),
                 account_grant=account_grant if always else "",
                 account_owed=bool(raw.get("account_owed")) if always else False,
+                account_bound=raw.get("account_bound") is True if always and account_grant else False,
                 bed_check=bed_check if always and bed_check in (BED_CAMERA, BED_NO_CAMERA) else "",
             )
         except Exception:  # noqa: BLE001 — an unreadable record covers nothing
@@ -1244,7 +1251,7 @@ def mirror_account_always(*, grant_id: str, printer_name: str, set_by: str, set_
     if existing is not None:
         if existing.revoked_at is not None and existing.account_owed:
             return _tell_the_account(existing)
-        return existing
+        return _say_which_printer(existing)
     machine = machine_under(name)
     if not machine:
         return None
@@ -1267,7 +1274,60 @@ def mirror_account_always(*, grant_id: str, printer_name: str, set_by: str, set_
         {"window_id": entry.id, "printer": name, "machine": machine, "by": entry.set_by,
          "at": entry.set_at, "source": entry.source, "account_grant": grant},
     )
-    return entry
+    return _say_which_printer(entry)
+
+
+#: How long a copy the account did not take the machine of waits before
+#: the account is told again.
+_SAY_AGAIN_AFTER_SECONDS = 600.0
+_said_at: dict[str, float] = {}
+
+
+def _code_of(w: Window) -> str:
+    """The one-way code the account knows this copy's machine by, or ``""``."""
+    try:
+        from kiln.outbound_guard import machine_code
+
+        return machine_code(w.machine) or ""
+    except Exception:  # noqa: BLE001 -- a machine with no code is told to nobody
+        return ""
+
+
+def _say_which_printer(w: Window, *, now_whatever: bool = False) -> Window:
+    """Tell the account which printer its always-allow record is for, as
+    this copy holds it and while the copy's name still reaches that
+    machine: once the account has it down, the copy says so
+    (``account_bound``) and nothing more is sent.  A copy the account did not
+    take is told again no sooner than :data:`_SAY_AGAIN_AFTER_SECONDS` later,
+    unless *now_whatever*.  The copy as it stands afterwards.  Never raises."""
+    if not w.account_grant or w.account_bound or w.revoked_at is not None or not w.scope:
+        return w
+    code = _code_of(w)
+    if not code or machine_under(w.scope[0]) != w.machine:
+        # Said only for the machine the copy's name still reaches.
+        return w
+    if not now_whatever and _now() - _said_at.get(w.id, 0.0) < _SAY_AGAIN_AFTER_SECONDS:
+        return w
+    _said_at[w.id] = _now()
+    try:
+        from kiln import bridge_client
+
+        taken = bridge_client.bind_on_account(w.account_grant, machine_code=code, printer_name=w.scope[0])
+    except Exception:  # noqa: BLE001 -- not taken is said again later
+        taken = False
+    if not taken:
+        return w
+    try:
+        with _lock:
+            windows = _read()
+            for i, each in enumerate(windows):
+                if each.id == w.id and each.revoked_at is None and each.machine == w.machine:
+                    windows[i] = dataclasses.replace(each, account_bound=True)
+                    _write(windows)
+                    return windows[i]
+    except OSError:
+        logger.debug("the copy %s was not marked as known to the account", w.id, exc_info=True)
+    return w
 
 
 def settle_copy_bed_check(window_id: str, printer_name: str | None) -> Window | None:
@@ -1357,7 +1417,68 @@ def sync_account_always() -> None:
         )
 
 
-def rename_printer(old_name: str, new_name: str, *, machine: str) -> dict[str, Any]:
+class WouldTurnOff(RuntimeError):
+    """A rename asked to turn off nothing would have turned off a standing
+    permission.  Nothing was changed.  ``kinds`` names what was at stake."""
+
+    def __init__(self, message: str, kinds: tuple[str, ...]) -> None:
+        super().__init__(message)
+        self.kinds = kinds
+
+
+#: What :class:`WouldTurnOff` names.
+AT_STAKE_ACCOUNT_ALWAYS = "account_always_allow"
+AT_STAKE_ALWAYS = "always_allow"
+
+
+def _carry_on_the_account(w: Window, old_name: str, new_name: str) -> int | None:
+    """Ask the account to carry its always-allow record, which the copy *w*
+    stands for, to the printer's new name.  The count of renames the record
+    had followed before this one when the account carried it; ``None`` when
+    it did not, for any reason, and then the record is as it was.
+
+    The account is asked only for a record it has down for this copy's own
+    machine, and is first told which machine that is when it has none down.
+    Never raises."""
+    code = _code_of(w)
+    if not code:
+        return None
+    try:
+        from kiln import bridge_client
+
+        grants = bridge_client.always_allow_grants()
+        grant = next((g for g in grants or () if g["id"] == w.account_grant), None)
+        if grant is None or _norm(grant["printer"]) != _norm(old_name):
+            return None
+        if not grant["machine_code"]:
+            if not bridge_client.bind_on_account(w.account_grant, machine_code=code, printer_name=old_name):
+                return None
+        elif grant["machine_code"] != code:
+            return None
+        seq = int(grant["seq"])
+        carried = bridge_client.follow_rename_on_account(
+            w.account_grant, machine_code=code, old_name=old_name, new_name=new_name, seq=seq,
+        )
+    except Exception:  # noqa: BLE001 -- not carried
+        logger.debug("the account did not carry always allow %s", w.id, exc_info=True)
+        return None
+    return seq if carried else None
+
+
+def _carry_back_on_the_account(w: Window, old_name: str, new_name: str, seq: int) -> bool:
+    """Undo :func:`_carry_on_the_account`: the account's record goes by the
+    old name again.  Whether the account did so.  Never raises."""
+    try:
+        from kiln import bridge_client
+
+        return bool(bridge_client.follow_rename_on_account(
+            w.account_grant, machine_code=_code_of(w), old_name=new_name, new_name=old_name, seq=seq + 1,
+        ))
+    except Exception:  # noqa: BLE001 -- not put back
+        return False
+
+
+def rename_printer(old_name: str, new_name: str, *, machine: str, closes_nothing: bool = False) -> dict[str, Any]:
     """A saved printer was renamed: the standing permissions on this
     computer that name it follow the name, except where following would
     move a permission Kiln cannot vouch for.
@@ -1368,12 +1489,20 @@ def rename_printer(old_name: str, new_name: str, *, machine: str) -> dict[str, A
       *machine* -- the machine found under the new name -- is the machine
       the entry was turned on for; otherwise it is closed, with
       :data:`REASON_PRINTER_RENAMED` on the record.
-    * A copy of the account's always allow is closed and the account told
-      (:data:`REASON_PRINTER_RENAMED`): the account's record names the old
-      name and is turned on again, under the new one, by the person.
+    * A copy of the account's always allow follows when it is for *machine*
+      and the account carries its own record to the new name
+      (:func:`_carry_on_the_account`); otherwise it is closed and the
+      account told (:data:`REASON_PRINTER_RENAMED`), and the person turns it
+      on again under the new name.
 
-    Returns ``{"followed": [...ids], "closed": [...ids]}``.  Nothing here
-    on the hosted server, whose windows are the account's.
+    Returns ``{"followed": [...ids], "closed": [...ids]}``, with
+    ``"carried": [...ids]`` for the copies the account carried.  With
+    *closes_nothing*, anything that would be closed raises
+    :class:`WouldTurnOff` instead, and nothing on this computer or the
+    account is changed.  When the entries cannot be written after the
+    account carried, the account is asked to carry back and the fault is
+    raised.  Nothing here on the hosted server, whose windows are the
+    account's.
     """
     if not old_name or not new_name or old_name == new_name:
         raise ValueError("a rename needs two different names")
@@ -1384,31 +1513,80 @@ def rename_printer(old_name: str, new_name: str, *, machine: str) -> dict[str, A
     def _names_old(w: Window) -> bool:
         return w.revoked_at is None and isinstance(w.scope, tuple) and _norm(old_name) in {_norm(s) for s in w.scope}
 
-    def _cannot_follow(w: Window) -> bool:
-        return bool(w.always and (w.account_grant or not machine or w.machine != machine))
+    def _this_machine(w: Window) -> bool:
+        return bool(machine and w.machine == machine)
+
+    naming = [w for w in live_windows(now) if _names_old(w)]
+    copies = [w for w in naming if w.always and w.account_grant and _this_machine(w)]
+    closing = [w for w in naming if w.always and not _this_machine(w)]
+    if closes_nothing and closing:
+        raise WouldTurnOff(
+            "always allow for this printer would be turned off",
+            tuple(AT_STAKE_ACCOUNT_ALWAYS if w.account_grant else AT_STAKE_ALWAYS for w in closing),
+        )
 
     # Close first: a closing that fails (the file, the account) leaves
     # nothing re-scoped, so the door's undo has nothing of ours to miss.
     closed: list[str] = []
-    for w in [w for w in live_windows(now) if _names_old(w) and _cannot_follow(w)]:
+    for w in closing:
         with contextlib.suppress(KeyError):
             revoke_window(w.id, reason=REASON_PRINTER_RENAMED)
             closed.append(w.id)
-    followed: list[str] = []
-    with _lock:
-        windows = _read()
-        for i, w in enumerate(windows):
-            if not _names_old(w) or _cannot_follow(w):
-                continue
-            windows[i] = dataclasses.replace(
-                w, scope=tuple(new_name if _norm(s) == _norm(old_name) else s for s in w.scope),
+    carried: dict[str, int] = {}
+
+    def _put_back() -> list[str]:
+        return [
+            w.id for w in copies
+            if w.id in carried and not _carry_back_on_the_account(w, old_name, new_name, carried[w.id])
+        ]
+
+    for w in copies:
+        seq = _carry_on_the_account(w, old_name, new_name)
+        if seq is not None:
+            carried[w.id] = seq
+            continue
+        if closes_nothing:
+            left = _put_back()
+            raise WouldTurnOff(
+                "always allow on the Kiln account did not follow the rename"
+                + (f" (and the account still has {len(left)} under the new name)" if left else ""),
+                (AT_STAKE_ACCOUNT_ALWAYS,),
             )
-            followed.append(w.id)
-        if followed:
-            _write(windows)
+        with contextlib.suppress(KeyError):
+            revoke_window(w.id, reason=REASON_PRINTER_RENAMED)
+            closed.append(w.id)
+
+    followed: list[str] = []
+    try:
+        with _lock:
+            windows = _read()
+            for i, w in enumerate(windows):
+                if not _names_old(w) or (w.always and (not _this_machine(w) or (w.account_grant and w.id not in carried))):
+                    continue
+                windows[i] = dataclasses.replace(
+                    w, scope=tuple(new_name if _norm(s) == _norm(old_name) else s for s in w.scope),
+                    account_bound=w.account_bound or w.id in carried,
+                )
+                followed.append(w.id)
+            if followed:
+                _write(windows)
+    except Exception:
+        left = _put_back()
+        if left:
+            logger.error(
+                "always allow on the account names %r and this computer still says %r: %s", new_name, old_name, left,
+            )
+        raise
     for wid in followed:
-        _audit("window_followed_rename", {"window_id": wid, "from": old_name, "to": new_name, "at": now})
-    return {"followed": followed, "closed": closed}
+        _audit(
+            "window_followed_rename",
+            {"window_id": wid, "from": old_name, "to": new_name, "at": now,
+             **({"carried_on_account": True} if wid in carried else {})},
+        )
+    report: dict[str, Any] = {"followed": [wid for wid in followed if wid not in carried], "closed": closed}
+    if carried:
+        report["carried"] = [wid for wid in followed if wid in carried]
+    return report
 
 
 def revoke_all() -> list[Window]:

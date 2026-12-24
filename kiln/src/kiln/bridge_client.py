@@ -2547,8 +2547,23 @@ def withdraw_ask(file_sha256: str, printer_name: str) -> tuple[str, bool] | None
     return ask.id, True
 
 
+def printer_code(printer_name: str | None) -> str:
+    """The one-way code of the machine this computer reaches under
+    *printer_name* (:func:`kiln.outbound_guard.machine_code` of the machine
+    a start there would reach), or ``""`` when the machine cannot be told.
+    Never raises."""
+    try:
+        from kiln.consent_windows import machine_under
+        from kiln.outbound_guard import machine_code
+
+        return machine_code(machine_under(printer_name)) or ""
+    except Exception:  # noqa: BLE001 -- a machine that cannot be told has no code
+        return ""
+
+
 def read_the_account(*, file_sha256: str, printer_name: str) -> AccountAnswer | None:
-    """``GET /api/print-authority/may-i-print?printer_name=&file_hash=``.
+    """``GET /api/print-authority/may-i-print?printer_name=&file_hash=&machine_code=``.
+    ``machine_code`` is :func:`printer_code` of the printer.
 
     Reads ``allowed``; ``authority.kind``, ``.id``, ``.grantor``,
     ``.expires_at`` and ``.via``; and ``pending.id`` / ``pending.state``.
@@ -2561,7 +2576,10 @@ def read_the_account(*, file_sha256: str, printer_name: str) -> AccountAnswer | 
         return None
     answered = _account_call(
         "GET", "/may-i-print", bearer,
-        params={"printer_name": printer_name, "file_hash": str(file_sha256).lower()},
+        params={
+            "printer_name": printer_name, "file_hash": str(file_sha256).lower(),
+            "machine_code": printer_code(printer_name),
+        },
     )
     if answered is None:
         return None
@@ -2600,9 +2618,9 @@ KIND_MACHINE_ALWAYS = "machine_always"
 
 
 def read_always_allow(printer_name: str) -> AccountAnswer | None:
-    """``GET /api/print-authority/may-i-print?printer_name=`` with no file:
-    whether the account holds a standing yes for this machine on this
-    printer.  Reads the same fields :func:`read_the_account` reads.
+    """``GET /api/print-authority/may-i-print?printer_name=&machine_code=``
+    with no file: whether the account holds a standing yes for this machine
+    on this printer.  Reads the same fields :func:`read_the_account` reads.
     ``None`` when not signed in or the server did not answer.  Never
     raises."""
     if not printer_name:
@@ -2610,7 +2628,10 @@ def read_always_allow(printer_name: str) -> AccountAnswer | None:
     bearer = account_bearer()
     if not bearer:
         return None
-    answered = _account_call("GET", "/may-i-print", bearer, params={"printer_name": printer_name})
+    answered = _account_call(
+        "GET", "/may-i-print", bearer,
+        params={"printer_name": printer_name, "machine_code": printer_code(printer_name)},
+    )
     if answered is None:
         return None
     status, data = answered
@@ -2630,10 +2651,13 @@ def read_always_allow(printer_name: str) -> AccountAnswer | None:
 def always_allow_grants() -> list[dict[str, Any]] | None:
     """``GET /api/print-authority/delegations``, kept to the live
     always-allow grants made to THIS machine: each ``{"id", "printer",
-    "grantor", "issued_at"}``.  Reads ``delegations[].id``, ``.always``,
-    ``.live``, ``.grantee``, ``.printers``, ``.grantor`` and
-    ``.issued_at_epoch``.  ``None`` when not signed in or the server did
-    not answer — which is not the same as an empty list.  Never raises."""
+    "grantor", "issued_at", "machine_code", "seq"}``.  Reads
+    ``delegations[].id``, ``.always``, ``.live``, ``.grantee``,
+    ``.printers``, ``.grantor``, ``.issued_at_epoch``, ``.machine_code``
+    (the printer the account has the grant down for, ``""`` when it has
+    none) and ``.renames`` (``seq`` is how many it lists).  ``None`` when
+    not signed in or the server did not answer — which is not the same as
+    an empty list.  Never raises."""
     bearer = account_bearer()
     machine = _machine_id()
     if not bearer or not machine:
@@ -2659,8 +2683,66 @@ def always_allow_grants() -> list[dict[str, Any]] | None:
             "id": str(row.get("id") or ""), "printer": str(printers[0]).strip(),
             "grantor": str(row.get("grantor") or ""),
             "issued_at": float(issued) if isinstance(issued, (int, float)) else None,
+            "machine_code": str(row.get("machine_code") or ""),
+            "seq": len(row["renames"]) if isinstance(row.get("renames"), list) else 0,
         })
     return [g for g in mine if g["id"]]
+
+
+def _grant_answered(answered: tuple[int, dict[str, Any]] | None) -> dict[str, Any] | None:
+    """The grant a bind or a rename call answered with, or ``None`` for
+    anything but a yes that carries one."""
+    if answered is None:
+        return None
+    status, data = answered
+    grant = data.get("delegation")
+    return grant if 200 <= status < 300 and isinstance(grant, dict) else None
+
+
+def bind_on_account(grant_id: str, *, machine_code: str, printer_name: str) -> bool:
+    """``POST /api/print-authority/delegations/{id}/bind`` with
+    ``machine_code`` and ``printer_name``: tell the account which printer
+    its always-allow grant is for, as this computer finds it.  True only
+    when the account answers with the grant down for exactly this code.
+    Never raises."""
+    bearer = account_bearer()
+    if not grant_id or not machine_code or not bearer:
+        return False
+    from urllib.parse import quote
+
+    grant = _grant_answered(_account_call(
+        "POST", f"/delegations/{quote(str(grant_id), safe='')}/bind", bearer,
+        json={"machine_code": machine_code, "printer_name": printer_name},
+    ))
+    return grant is not None and grant.get("machine_code") == machine_code
+
+
+def follow_rename_on_account(
+    grant_id: str, *, machine_code: str, old_name: str, new_name: str, seq: int,
+) -> bool:
+    """``POST /api/print-authority/delegations/{id}/renamed`` with
+    ``machine_code``, ``old_name``, ``new_name`` and ``seq``: this
+    computer renamed the printer the grant is for.  True only when the
+    account answers with the grant still on, down for this code, and named
+    *new_name*.  Anything else (a refusal, a server that does not know the
+    call, no answer) is False, and the grant is as it was.  Never raises."""
+    bearer = account_bearer()
+    if not grant_id or not machine_code or not bearer:
+        return False
+    from urllib.parse import quote
+
+    grant = _grant_answered(_account_call(
+        "POST", f"/delegations/{quote(str(grant_id), safe='')}/renamed", bearer,
+        json={"machine_code": machine_code, "old_name": old_name, "new_name": new_name, "seq": int(seq)},
+    ))
+    if grant is None:
+        return False
+    printers = grant.get("printers")
+    return bool(
+        grant.get("live") is True and grant.get("always") is True and grant.get("machine_code") == machine_code
+        and isinstance(printers, list) and len(printers) == 1
+        and str(printers[0]).strip().lower() == str(new_name).strip().lower()
+    )
 
 
 def delegations_naming(printer_name: str) -> list[dict[str, Any]] | None:
@@ -2753,7 +2835,8 @@ def revoke_on_account(grant_id: str, *, reason: str = "") -> bool:
 
 def record_start(*, authority_id: str, kind: str, file_sha256: str, printer_name: str) -> bool | str:
     """``POST /api/print-authority/record-start`` with ``authority_id``,
-    ``kind``, ``file_sha256`` and ``printer_name``: this machine is starting
+    ``kind``, ``file_sha256``, ``printer_name`` and ``machine_code``
+    (:func:`printer_code`): this machine is starting
     the print that answer covers.  Truthy only when the server said so (a 2xx
     carrying ``event``): the id of the start record it made when the answer
     names a well-formed one (:func:`kiln.print_consent.as_start_event_id`),
@@ -2768,6 +2851,7 @@ def record_start(*, authority_id: str, kind: str, file_sha256: str, printer_name
         json={
             "authority_id": authority_id, "kind": kind,
             "file_sha256": str(file_sha256).lower(), "printer_name": printer_name,
+            "machine_code": printer_code(printer_name),
         },
     )
     if answered is None:

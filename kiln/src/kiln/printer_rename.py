@@ -15,7 +15,10 @@ rename goes through, so every store that keys by the name moves together:
 * ``~/.kiln/queue.db``     -- queued and finished jobs aimed at the name.
 * the emergency-stop latch, the retained print (``monitor_twin``), the
   engagement and reservation labels, and the standing windows
-  (:func:`kiln.consent_windows.rename_printer` says which follow).
+  (:func:`kiln.consent_windows.rename_printer` says which follow).  Always
+  allow turned on from the person's Kiln account page follows when the
+  account carries its own record to the new name, and is turned off, as
+  the report says, when it does not.
 * the live registry, in this process (:meth:`PrinterRegistry.rename`).
 * any carrier another package registered (:func:`register_carrier`, or the
   ``kiln.printer_rename`` entry-point group).
@@ -381,6 +384,7 @@ def rename_printer(
                 at_stake=[kind for kind, _words in at_stake],
             )
 
+    _copy_the_accounts_always_allow()
     context = RenameContext(machine=machine, entry=dict(entry or {}))
     carried: list[Carried] = []
     undo: list[tuple[str, Callable[[], None]]] = []
@@ -417,6 +421,14 @@ def rename_printer(
         failed_at = attempting["store"]
         _put_back(undo, warnings)
         logger.warning("rename %r -> %r failed at %s: %s", old, new, failed_at, exc, exc_info=True)
+        at_stake = _kinds_at_stake(exc)
+        if at_stake and not warnings:
+            raise RenameRefused(
+                "WOULD_TURN_OFF",
+                f"Renaming {old!r} would turn off always allow for it, so Kiln did not rename it without being "
+                f"asked. Everything was put back, so it is still {old!r}.",
+                at_stake=at_stake,
+            ) from exc
         raise RenameRefused(
             "RENAME_FAILED",
             f"Kiln could not rename {old!r}: {_plain_words.said(exc)}. "
@@ -662,6 +674,20 @@ def _signed_out() -> bool:
         return True
 
 
+def _copy_the_accounts_always_allow() -> None:
+    """Before a rename: bring this computer's copies of the account's always
+    allow in line with the account, while the printer still answers to its
+    old name, so a record the account holds for it has its copy here to
+    follow the rename with.  Signed out or unreachable, nothing changes.
+    Never raises."""
+    if _signed_out():
+        return
+    with contextlib.suppress(Exception):
+        from kiln.consent_windows import sync_account_always
+
+        sync_account_always()
+
+
 def _account_always_allow(name: str) -> list[str] | None:
     """Ids of the account's live always-allow grants for a printer named
     *name*, in any case; ``None`` when the account cannot be read."""
@@ -728,6 +754,16 @@ def permissions_at_stake(old_name: str, machine: str) -> list[tuple[str, str]]:
     if delegations:
         found.append((AT_STAKE_DELEGATION, _delegations_said(delegations)))
     return found
+
+
+def _kinds_at_stake(exc: Exception) -> list[str]:
+    """What a rename asked to turn off nothing stopped for, when *exc* is
+    that; ``[]`` for any other fault."""
+    try:
+        from kiln.consent_windows import WouldTurnOff
+    except ImportError:
+        return []
+    return list(exc.kinds) if isinstance(exc, WouldTurnOff) else []
 
 
 def _listed_words(at_stake: list[tuple[str, str]]) -> str:
@@ -1043,7 +1079,7 @@ def _carry_windows(old: str, new: str, machine: str, *, closes_nothing: bool = F
         at_stake = _local_permissions_at_stake(old, machine)
         if at_stake:
             raise RuntimeError(f"it would turn off {_listed_words(at_stake)}")
-    permissions = _rename_windows(old, new, machine=machine)
+    permissions = _rename_windows(old, new, machine=machine, **({"closes_nothing": True} if closes_nothing else {}))
     # The account's delegations name printers by name and are the
     # person's to grant, on the account page; the most this computer can
     # do is read them and say exactly which no longer cover the printer.
@@ -1116,6 +1152,8 @@ def _message(old: str, new: str, carried: list[Carried], permissions: dict[str, 
     if moved:
         parts.append("Its " + ", ".join(moved) + " came with it.")
     followed, closed = permissions.get("followed") or [], permissions.get("closed") or []
+    if permissions.get("carried"):
+        parts.append(f"Always allow, turned on from your Kiln account page, now names {new!r}.")
     if followed:
         parts.append(
             f"{len(followed)} standing permission{'s' if len(followed) != 1 else ''} on this computer now name {new!r}."

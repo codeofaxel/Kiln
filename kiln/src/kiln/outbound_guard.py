@@ -621,7 +621,9 @@ SENDERS: dict[str, tuple[str, str]] = {
     "kiln/bridge_client.py": (
         "scrubbed",
         "the answers of tools the person's own web session ran on their own printers, "
-        "relayed to that session through scrub_relayed",
+        "relayed to that session through scrub_relayed; and, with what it asks the person's "
+        "account about a print or about always allow, the printer the question is about as "
+        "machine_code() -- never its serial or its address",
     ),
     "kiln/monitor_twin.py": ("person's_own", "the sliced file of the print the person is watching on the web"),
     "kiln/_pro_order_bridge.py": (
