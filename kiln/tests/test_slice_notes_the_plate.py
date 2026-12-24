@@ -14,7 +14,10 @@ file passes it true, and then, with no ``placement`` named:
 * with no printer named, the record read is the one of the printer the
   slice is for: when the printer in hand is another model, the one saved
   printer of the slice's model, named in the note; with none or several,
-  no plate is read and ``plate_note`` says why.
+  no plate is read and ``plate_note`` says why;
+* a saved printer that is not open is read by who its settings say it is.
+  No slice opens it, waits for it, or changes which printers this process
+  has open or which one Kiln is working with.
 
 A door that goes on to start a print passes it false and refuses on the
 same record, and every call of the shared step states which it is.
@@ -40,6 +43,20 @@ from kiln.plate_state import PlateJob, mark_clear, mark_occupied
 from kiln.printers.bed_fit import compute_mesh_bbox
 
 from .test_plate_placement_doors import _Bridge, _cube, _fake_slice, _machine, _occupy, _slicer_tools, _verdict
+
+
+def _build(name: str, entry: dict[str, Any]) -> Any:
+    return _REAL_BUILDER(name, entry)
+
+
+def _real_builder() -> Any:
+    import kiln.server as srv
+
+    return srv._build_adapter_from_config_entry
+
+
+#: The builder every door opens a saved printer with, before a test stands in for it.
+_REAL_BUILDER = _real_builder()
 
 #: What follows the record's own sentence in the note.
 _REST_OF_THE_NOTE = (
@@ -102,7 +119,13 @@ def _printers(
     monkeypatch.setattr(srv, "_resolve_adapter", resolve)
     models = settings or {name: machine._printer_model for name, machine in saved.items()}
     monkeypatch.setattr(
-        srv, "_read_config_printers", lambda: {name: {"type": "bambu", "printer_model": model} for name, model in models.items()},
+        srv, "_read_config_printers", lambda: {
+            name: {
+                "type": "bambu", "host": "192.0.2.10", "printer_model": model,
+                "serial": saved[name].serial if name in saved else "",
+            }
+            for name, model in models.items()
+        },
     )
 
 
@@ -236,18 +259,6 @@ class TestThePrinterTheSliceIsFor:
         assert resp["success"] is True and resp["message"] == "Sliced"
         assert "plate_note" not in resp and "plate" not in resp
 
-    def test_a_saved_printer_of_that_model_not_yet_open_is_opened_by_its_name(self, tmp_path, monkeypatch):
-        a1 = _printer("bambu_a1", "A1SERIAL01")
-        ender = _printer("ender3", "ENDER0001")
-        _printers(monkeypatch, a1, saved={"desk": a1, "garage": ender}, not_open=("garage",))
-        _occupy(a1)
-        mark_occupied(ender, PlateJob(file="bracket.gcode", footprint_mm=[90, 90, 160, 160], max_z_mm=12.0, printer_id="ender3"))
-        _never_asked(monkeypatch)
-        spy, _ = _fake_slice(tmp_path)
-        with patch("kiln.slicer.slice_file", spy):
-            resp = _slicer_tools()["slice_model"](printer_id="ender3", input_path=_cube(tmp_path / "part.stl", off=(10.0, 10.0, 0.0)))
-        assert resp["plate_note"] == _note_for(ender, printer="garage") and resp["plate"]["job"]["file"] == "bracket.gcode"
-
     def test_a_name_another_machine_holds_is_never_read_as_the_printer_the_settings_give_it(self, tmp_path, monkeypatch):
         """The settings give the name ``default`` to a printer of the
         slice's model, and this process has the active printer, another
@@ -272,6 +283,19 @@ class TestThePrinterTheSliceIsFor:
             "Kiln checked no bed for this slice: it could not read the bed record of the printer you set up as "
             "Creality Ender 3 / Ender 3 Pro. It checks the bed of the printer a print starts on, before the print starts."
         )
+
+    def test_a_machine_open_under_another_name_goes_by_what_is_open_not_by_the_settings(self, tmp_path, monkeypatch):
+        """The settings call the printer in hand an Ender under its saved
+        name; it is open here as what it was opened as."""
+        a1 = _printer("bambu_a1", "A1SERIAL01")
+        _printers(monkeypatch, a1, saved={"desk": a1}, not_open=("desk",), settings={"desk": "ender3"})
+        _occupy(a1)
+        _never_asked(monkeypatch)
+        spy, _ = _fake_slice(tmp_path)
+        with patch("kiln.slicer.slice_file", spy):
+            resp = _slicer_tools()["slice_model"](printer_id="ender3", input_path=_cube(tmp_path / "part.stl", off=(10.0, 10.0, 0.0)))
+        assert resp["success"] is True and resp["message"] == "Sliced" and "plate" not in resp, resp
+        assert "it could not read the bed record of the printer you set up as Creality Ender 3" in resp["plate_note"]
 
     def test_several_saved_printers_of_that_model_read_no_plate_and_say_so(self, tmp_path, monkeypatch):
         a1 = _printer("bambu_a1", "A1SERIAL01")
@@ -303,6 +327,130 @@ class TestThePrinterTheSliceIsFor:
             )
         assert resp["success"] is True, resp
         assert resp["plate_note"] == _note_for(a1) and resp["plate"]["job"]["file"] == "jar_v2.gcode.3mf"
+
+
+#: A saved printer of every kind Kiln drives, as its settings hold it, at an
+#: address nothing answers on.
+_SAVED = {
+    "bambu": {"type": "bambu", "host": "192.0.2.20", "access_code": "12345678", "serial": " 01P00B000000002 "},
+    "octoprint": {"type": "octoprint", "host": "http://192.0.2.21/", "api_key": "k", "serial": "not-read-for-this-kind"},
+    "moonraker": {"type": "moonraker", "host": "HTTP://192.0.2.22:7125"},
+    "duet": {"type": "duet", "host": "http://192.0.2.23"},
+    "creality": {"type": "creality", "host": " 192.0.2.24 "},
+    "elegoo": {"type": "elegoo", "host": "192.0.2.25"},
+    "prusalink": {"type": "prusalink", "host": "http://192.0.2.26", "api_key": "k"},
+    "usb": {"type": "serial", "host": "/dev/cu.usbserial-10", "baudrate": 250000},
+}
+
+
+class TestASavedPrinterThatIsNotOpen:
+    """Read by who its settings say it is, and never opened: one that is
+    switched off costs a slice nothing."""
+
+    def _setup(self, monkeypatch, kind: str) -> tuple[Any, list[str]]:
+        """The active printer, another model, is open; the slice's printer is
+        saved and not open.  Opening it takes longer than anyone waits and
+        then fails, as a printer that is switched off does."""
+        import time
+
+        import kiln.server as srv
+        from kiln.registry import PrinterRegistry
+
+        a1 = _printer("bambu_a1", "A1SERIAL01")
+        registry = PrinterRegistry()
+        registry.register("default", a1)
+        opened: list[str] = []
+
+        def _switched_off(name: str, entry: dict[str, Any]) -> Any:
+            opened.append(name)
+            time.sleep(8)
+            raise RuntimeError("the printer does not answer")
+
+        monkeypatch.setattr(srv, "_get_registry", lambda: registry)
+        monkeypatch.setattr(srv, "_adapter", a1)
+        monkeypatch.setattr(srv, "_build_adapter_from_config_entry", _switched_off)
+        monkeypatch.setattr(srv, "_read_config_printers", lambda: {"garage": {**_SAVED[kind], "printer_model": "Ender 3"}})
+        _never_asked(monkeypatch)
+        return registry, opened
+
+    @pytest.mark.parametrize("kind", _SAVED)
+    def test_its_record_is_read_and_it_is_never_opened(self, kind, tmp_path, monkeypatch):
+        import time
+
+        import kiln.server as srv
+        from kiln import plate_state
+        from kiln.printers import engagement
+
+        registry, opened = self._setup(monkeypatch, kind)
+        # The print that left the part was started on it while it was open.
+        with monkeypatch.context() as while_open:
+            _nothing_is_reached(while_open)
+            there = _opened(kind)
+        mark_occupied(there, PlateJob(file="bracket.gcode", footprint_mm=[90, 90, 160, 160], max_z_mm=12.0, printer_id="ender3"))
+        engagement.engage(registry.get("default"), None, reason="commanded")
+        working_with, open_before = engagement.current(), registry.list_all()
+
+        spy, _ = _fake_slice(tmp_path)
+        asked_at = time.monotonic()
+        with patch("kiln.slicer.slice_file", spy):
+            resp = _slicer_tools()["slice_model"](printer_id="ender3", input_path=_cube(tmp_path / "part.stl", off=(10.0, 10.0, 0.0)))
+        assert opened == [] and time.monotonic() - asked_at < 6, "a slice waits for no printer"
+
+        assert resp["success"] is True, resp
+        assert resp["plate_note"] == _note_for(there, printer="garage"), resp
+        assert resp["plate"]["job"]["file"] == "bracket.gcode"
+        assert registry.list_all() == open_before and engagement.current() == working_with
+        assert plate_state.read(there).occupied and srv._adapter is registry.get("default")
+
+    def test_with_nothing_on_its_record_nothing_is_said(self, tmp_path, monkeypatch):
+        _registry, opened = self._setup(monkeypatch, "creality")
+        spy, _ = _fake_slice(tmp_path)
+        with patch("kiln.slicer.slice_file", spy):
+            resp = _slicer_tools()["slice_model"](printer_id="ender3", input_path=_cube(tmp_path / "part.stl", off=(10.0, 10.0, 0.0)))
+        assert resp["success"] is True and resp["message"] == "Sliced" and opened == []
+        assert "plate_note" not in resp and "plate" not in resp
+
+    @pytest.mark.parametrize("entry", [{"type": "creality"}, {"host": "192.0.2.24"}], ids=["no address", "no kind"])
+    def test_settings_that_do_not_say_which_machine_it_is_read_no_plate_and_say_so(self, entry, tmp_path, monkeypatch):
+        import kiln.server as srv
+
+        _registry, opened = self._setup(monkeypatch, "creality")
+        monkeypatch.setattr(srv, "_read_config_printers", lambda: {"garage": {**entry, "printer_model": "ender3"}})
+        spy, _ = _fake_slice(tmp_path)
+        with patch("kiln.slicer.slice_file", spy):
+            resp = _slicer_tools()["slice_model"](printer_id="ender3", input_path=_cube(tmp_path / "part.stl", off=(10.0, 10.0, 0.0)))
+        assert resp["success"] is True and opened == []
+        assert resp["plate_note"].startswith(
+            "Kiln checked no bed for this slice: it could not read the bed record of the printer you set up as Creality Ender 3"
+        )
+
+    def test_every_kind_of_printer_kiln_drives_is_told_apart_without_opening_it(self, monkeypatch):
+        """Who a saved printer is, read from its settings, is who its open
+        connection says it is: the key its record is kept under."""
+        import kiln.server as srv
+        from kiln.cli.config import _normalize_printer_type
+        from kiln.plate_state import machine_id
+        from kiln.printer_backends import PRINTER_TYPES
+
+        assert {_normalize_printer_type(e["type"]) for e in _SAVED.values()} == set(PRINTER_TYPES), "a kind is missing here"
+        _nothing_is_reached(monkeypatch)
+        for kind, entry in _SAVED.items():
+            known = machine_id(_opened(kind))
+            assert known and machine_id(srv._saved_entry_machine(entry)) == known, kind
+
+
+def _nothing_is_reached(monkeypatch) -> None:
+    """The two kinds that reach the printer when they are opened are kept from it."""
+    from kiln.printers.creality import CrealityAdapter
+    from kiln.printers.serial_adapter import SerialPrinterAdapter
+
+    monkeypatch.setattr(CrealityAdapter, "_resolve_moonraker_url", lambda self: "http://192.0.2.24:7125")
+    monkeypatch.setattr(SerialPrinterAdapter, "connect", lambda self: None)
+
+
+def _opened(kind: str) -> Any:
+    """The connection Kiln makes for a saved printer, by its own builder."""
+    return _build(kind, _SAVED[kind])
 
 
 class TestTheTerminal:

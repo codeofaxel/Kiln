@@ -331,7 +331,7 @@ from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.engagement import refusal_in_flight as engagement_refusal_in_flight
 from kiln.printers.engagement import refusal_words as engagement_refusal_words
 from kiln.queue import JobNotFoundError, JobStatus, PrintQueue
-from kiln.registry import PrinterNotFoundError, PrinterRegistry
+from kiln.registry import PrinterNotFoundError, PrinterRegistry, SavedMachine
 from kiln.safety_profiles import export_profile as _export_profile
 from kiln.scheduler import JobScheduler
 from kiln.slicer import owner_asks as _owner_asks
@@ -2685,19 +2685,47 @@ def _usb_port_and_baudrate(entry: dict[str, Any], host: str) -> tuple[str, int]:
     return port, baudrate
 
 
-def _saved_entry_machine_key(entry: dict[str, Any]) -> str:
-    """The machine a saved printer's entry points at
-    (:func:`kiln.registry.saved_machine_key`): a USB printer's port, else its
-    host.  Empty for an entry with neither."""
-    from kiln.registry import saved_machine_key
-
+def _saved_entry_kind_and_address(entry: dict[str, Any]) -> tuple[str, str]:
+    """The kind of printer a saved entry is and where it is reached: a USB
+    printer's port, else its host.  Either is empty when the entry has none."""
     host = str(entry.get("host") or "").strip()
     printer_type = _normalize_printer_type(
         str(entry.get("type") or entry.get("printer_type") or "").strip().lower()
     )
     if printer_type == "usb":
         host = _usb_port_and_baudrate(entry, host)[0]
-    return saved_machine_key(printer_type, host)
+    return printer_type, host
+
+
+def _saved_entry_machine_key(entry: dict[str, Any]) -> str:
+    """The machine a saved printer's entry points at
+    (:func:`kiln.registry.saved_machine_key`).  Empty for an entry with no
+    address."""
+    from kiln.registry import saved_machine_key
+
+    return saved_machine_key(*_saved_entry_kind_and_address(entry))
+
+
+def _saved_entry_machine(entry: dict[str, Any]) -> SavedMachine | None:
+    """The machine a saved printer's entry points at, known without opening
+    it (:class:`kiln.registry.SavedMachine`), or ``None`` when the entry does
+    not say which it is.
+
+    For a door that only reads what Kiln has on record about a printer, and
+    must neither wait on it nor touch it.  Its identity is the one the
+    adapter :func:`_build_adapter_from_config_entry` makes from the same
+    entry has, for every kind of printer
+    (``tests/test_slice_notes_the_plate.py``)."""
+    kind, address = _saved_entry_kind_and_address(entry)
+    if not kind or not address:
+        return None
+    return SavedMachine(
+        name="serial" if kind == "usb" else kind,
+        host=address,
+        # Only a Bambu printer is opened with its serial number.
+        serial=str(entry.get("serial") or "").strip() if kind == "bambu" else "",
+        printer_model=str(entry.get("printer_model") or "").strip(),
+    )
 
 
 def _default_machine_key() -> str:

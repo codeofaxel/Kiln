@@ -903,18 +903,18 @@ _CHECKED_AT_THE_START = "It checks the bed of the printer a print starts on, bef
 
 
 def _machines_set_up_as(model_row: str) -> tuple[list[tuple[str, Any]], bool]:
-    """``([(name, adapter)], claimed)``: one entry for each machine whose
-    adapter is itself declared as the catalog row *model_row*, and whether
-    any saved printer's settings name that model.
+    """``([(name, machine)], claimed)``: one entry for each machine set up as
+    the catalog row *model_row*, and whether any saved printer's settings
+    name that model.
 
-    A machine is counted by its adapter's own declared model
-    (:func:`kiln.plate_state.declared_model_of`) and once, by its identity
-    (:func:`kiln.plate_state.machine_id`), never by a name or by what the
-    settings say of a name: a name can be held by another machine.  The
-    machines read are the ones this process has open, under the name their
-    owner chose, and each saved printer the settings give that model that is
-    not open under its name.  Raises whatever the registry or the settings
-    raise.
+    The machines read are the ones this process has open, under the name
+    their owner chose and by the adapter's own declared model
+    (:func:`kiln.plate_state.declared_model_of`), and each saved printer the
+    settings give that model whose machine and name are not open here, read
+    from its settings alone (:class:`kiln.registry.SavedMachine`).  Each
+    counts once, by its identity (:func:`kiln.plate_state.machine_id`): a
+    name can be held by another machine.  No printer is opened, asked or
+    waited for.  Raises whatever the registry or the settings raise.
     """
     import kiln.server as _srv
     from kiln import plate_state
@@ -922,29 +922,34 @@ def _machines_set_up_as(model_row: str) -> tuple[list[tuple[str, Any]], bool]:
 
     registry = _srv._get_registry()
     open_now = registry.list_all()
-    claimed = [
-        str(name) for name, entry in (_srv._read_config_printers() or {}).items()
-        if catalog_printer_id(str(entry.get("printer_model") or ""), typos=False) == model_row
-    ]
     machines: dict[str, tuple[str, Any]] = {}
-    for name in [*registry.list_machines(), *(name for name in claimed if name not in open_now)]:
-        try:
-            held = open_now[name] if name in open_now else _srv._resolve_adapter(name)
-        except Exception:  # noqa: BLE001 -- a printer that cannot be opened has no record to read
-            _logger.debug("a saved printer could not be opened to read its plate record", exc_info=True)
+    open_here: set[str] = set()
+    for name in registry.list_machines():
+        held = open_now.get(name)
+        identity = plate_state.machine_id(held) if held is not None else ""
+        if not identity:
             continue
+        open_here.add(identity)
         declared = plate_state.declared_model_of(held)
-        identity = plate_state.machine_id(held)
-        if identity and declared and catalog_printer_id(declared, typos=False) == model_row:
+        if declared and catalog_printer_id(declared, typos=False) == model_row:
             machines.setdefault(identity, (name, held))
-    return list(machines.values()), bool(claimed)
+    claimed = False
+    for name, entry in (_srv._read_config_printers() or {}).items():
+        if catalog_printer_id(str(entry.get("printer_model") or ""), typos=False) != model_row:
+            continue
+        claimed = True
+        saved = _srv._saved_entry_machine(entry) if str(name) not in open_now else None
+        identity = plate_state.machine_id(saved) if saved is not None else ""
+        if identity and identity not in open_here:
+            machines.setdefault(identity, (str(name), saved))
+    return list(machines.values()), claimed
 
 
 def _printer_the_slice_is_for(
     adapter: Any, effective_printer_id: str | None,
 ) -> tuple[Any | None, str | None, str | None]:
-    """``(adapter, saved name, why not)`` for a slice that names no printer:
-    the printer whose plate is the slice's.
+    """``(printer, saved name, why not)`` for a slice that names no printer:
+    the one whose plate is the slice's, for its record to be read by.
 
     *adapter*, the printer in hand, with no name, unless it is declared as
     another model than the slice is for -- both spelling a catalog row
