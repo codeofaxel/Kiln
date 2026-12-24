@@ -215,12 +215,13 @@ HISTORY_OFFER = (
 
 
 #: What a free account does with a print result.  A design's history shows the
-#: prints of the versions kept in it, and the mark says how the print ended,
-#: never which version is better.
+#: prints of the versions kept in it that start while the person is signed in
+#: (:mod:`kiln.print_accounts`), and the mark says how the print ended, never
+#: which version is better.
 OUTCOME_OFFER = (
     "Recorded on this computer. Sign in to a free Kiln account and each print "
-    "of a design you keep in Kiln shows on that design's history on the web: "
-    "came out, failed, or not known."
+    "you make from then on of a design you keep in Kiln shows on that design's "
+    "history on the web: came out, failed, or not known."
 )
 
 

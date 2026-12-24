@@ -521,6 +521,18 @@ def test_a_start_asks_nothing_for_somebody_who_signs_in_after_it(bench):
     assert bench.account.questions == [] and bench.row()["account_sync_id"] is None
 
 
+def test_what_somebody_signed_out_is_told_is_what_happens_once_they_sign_in(bench):
+    """The prints they make from then on are on the account, and the one they
+    were told it about is not."""
+    said = record_print_outcome("by-hand", "success", printer_name="garage", file_name=FILE, **MUG)
+    assert "each print you make from then on of a design you keep in Kiln shows on" in said["signin_offer"]["message"]
+    bench.courier(A)
+    assert bench.wire() == []
+    bench.desk.prints("failed", "next.gcode", **MUG)
+    bench.courier(A)
+    assert [(whose, sent["ending"]) for whose, sent in bench.wire()] == [(A, "failed")]
+
+
 # ---------------------------------------------------------------------------
 # What a person takes back
 # ---------------------------------------------------------------------------
