@@ -340,29 +340,101 @@ class TestAPrinterSavedUnderTheWordAlone:
 
 class TestAStopUnderTheWordHoldsTheName:
     """An emergency stop filed under ``default`` may be about the printer
-    saved under it.  While one stands, or the stop record cannot be read,
-    Kiln gives that printer no name by itself: the stop keeps covering the
-    name it was filed under, and the printer lists as needing a name."""
+    saved under it.  While one stands, or the stops saved on this computer
+    cannot be read, Kiln gives that printer no name by itself: the stop keeps
+    covering the name it was filed under, and the printer lists as needing a
+    name.  Read by the real coordinator, from this test's own store."""
 
-    @pytest.mark.parametrize("record", ["stopped", "unreadable"])
-    def test_nothing_is_renamed_and_it_lists_as_needing_a_name(self, home, monkeypatch, record):
+    @pytest.fixture(autouse=True)
+    def _a_process_that_holds_no_stop(self, monkeypatch):
+        from kiln import emergency
+
+        monkeypatch.setenv("KILN_EMERGENCY_PERSIST", "1")
+        monkeypatch.setattr(emergency, "_coordinator", None)
+
+    @staticmethod
+    def _another_process_stops(name: str, *, then_clears: bool = False) -> None:
+        """Another Kiln process on this computer saves a stop of *name*."""
+        from kiln.emergency import EmergencyCoordinator
+
+        theirs = EmergencyCoordinator()
+        theirs._send_emergency_gcode = lambda printer_id: ([], [])  # type: ignore[method-assign]
+        theirs.emergency_stop(name)
+        assert theirs.is_stopped(name)
+        if then_clears:
+            assert theirs.clear_stop(name)
+
+    @staticmethod
+    def _a_start_names_nothing(path: Path, before: bytes) -> None:
         import kiln.server as srv
 
-        class _Stops:
-            def is_stopped(self, name: str) -> bool:
-                if record == "unreadable":
-                    raise OSError("the stop record is not readable")
-                return name == "default"
-
-        path = _save(home, BESIDE_ANOTHER, monkeypatch)
-        before = path.read_bytes()
-        monkeypatch.setattr("kiln.emergency.get_emergency_coordinator", lambda: _Stops())
         srv.register_configured_printers()
-
-        assert path.read_bytes() == before, "a stop under the word leaves the saved printers byte for byte"
+        assert path.read_bytes() == before, "the saved printers are left byte for byte"
         assert srv._get_registry().list_machines() == ["x"]
         rows = _rows(_status())
         assert set(rows) == {"x", "default"} and rows["default"]["needs_a_name"] is True
+
+    def test_a_stop_another_process_saved_holds_the_name(self, home, monkeypatch):
+        path = _save(home, BESIDE_ANOTHER, monkeypatch)
+        self._another_process_stops("default")
+        self._a_start_names_nothing(path, path.read_bytes())
+
+    @pytest.mark.parametrize("why", ["locked", "not a database"])
+    def test_a_store_that_cannot_be_read_holds_the_name(self, home, monkeypatch, why):
+        import sqlite3
+
+        from kiln import persistence
+
+        path = _save(home, BESIDE_ANOTHER, monkeypatch)
+        self._another_process_stops("default")
+        if why == "locked":
+            def _locked(self, key, default=None):
+                raise sqlite3.OperationalError("database is locked")
+
+            monkeypatch.setattr(persistence.KilnDB, "get_setting", _locked)
+        else:
+            (home / "unreadable.db").write_bytes(b"this is not a database\n" * 64)
+            monkeypatch.setenv("KILN_DB_PATH", str(home / "unreadable.db"))
+        self._a_start_names_nothing(path, path.read_bytes())
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "stopped: default",
+            '["default"]',
+            "{}",
+            '{"version": 1, "stopped_printers": "default", "latches": {}}',
+            '{"version": 1, "stopped_printers": [{"name": "default"}], "latches": {}}',
+            '{"version": 1, "stopped_printers": [], "latches": ["default"]}',
+            '{"version": 1, "stopped_printers": [], "latches": {"default": "stopped"}}',
+            '{"version": 1, "stopped_printers": [], "latches": {"default": {"state": "stopped"}}}',
+        ],
+    )
+    def test_a_saved_record_of_another_shape_holds_the_name(self, home, monkeypatch, text):
+        from kiln import emergency
+        from kiln.persistence import get_db
+
+        path = _save(home, BESIDE_ANOTHER, monkeypatch)
+        get_db().set_setting(emergency._PERSIST_SETTING_KEY, text)
+        self._a_start_names_nothing(path, path.read_bytes())
+
+    @pytest.mark.parametrize("record", ["nothing saved", "a stop since cleared", "another printer's stop", "saving is off"])
+    def test_a_record_that_reads_and_holds_no_stop_lets_it_be_named(self, home, monkeypatch, record):
+        import kiln.server as srv
+        from kiln import emergency
+        from kiln.persistence import get_db
+
+        path = _save(home, BESIDE_ANOTHER, monkeypatch)
+        if record == "a stop since cleared":
+            self._another_process_stops("default", then_clears=True)
+        elif record == "another printer's stop":
+            self._another_process_stops("garage")
+        elif record == "saving is off":
+            get_db().set_setting(emergency._PERSIST_SETTING_KEY, "not read while saving is off")
+            monkeypatch.setenv("KILN_EMERGENCY_PERSIST", "0")
+        srv.register_configured_printers()
+        assert list(yaml.safe_load(path.read_text())["printers"]) == ["creality-ender3", "x"]
+        assert srv._get_registry().list_machines() == ["creality-ender3", "x"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="file modes are POSIX")

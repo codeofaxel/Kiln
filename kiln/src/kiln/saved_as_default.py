@@ -249,9 +249,9 @@ def _a_stop_stands_under_the_word() -> bool:
     """Whether an emergency stop is in force under :data:`RESERVED_NAME`.
     A stop record that cannot be read counts as one standing."""
     try:
-        from kiln.emergency import get_emergency_coordinator
+        from kiln.emergency import StopReading, get_emergency_coordinator
 
-        return bool(get_emergency_coordinator().is_stopped(RESERVED_NAME))
+        return get_emergency_coordinator().read_stop(RESERVED_NAME) is not StopReading.NOT_STOPPED
     except Exception:  # noqa: BLE001 -- unread is not the same as clear
         return True
 
@@ -290,7 +290,7 @@ def name_it_at_start(*, config_path: Path | None = None) -> dict[str, Any] | Non
             if _a_stop_stands_under_the_word():
                 # A stop filed under the word may be about this printer, and
                 # stays under the word; a new name would step out from under it.
-                logger.info("the printer saved as %r keeps that name while a stop stands under it", RESERVED_NAME)
+                logger.info("the printer saved as %r keeps that name: a stop stands under it, or may", RESERVED_NAME)
                 return None
             taken = _taken_names(path)
             for _ in range(_NAMES_TRIED):
