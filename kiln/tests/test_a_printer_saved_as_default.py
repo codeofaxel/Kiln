@@ -13,7 +13,8 @@ WHAT THIS PINS
   shows it, marked as needing a name, with the sentence that says how;
 * a call that names ``default`` there is about the active printer, and the
   model read for it is the active printer's;
-* a printer saved as ``default`` that is the only one is left as it is.
+* a printer saved as ``default`` that is the only one is left as it is;
+* the summary an agent reads at start counts printers, never their names.
 
 Printers here are saved entries at addresses nothing answers on; nothing
 talks to a printer or the network.
@@ -336,6 +337,33 @@ class TestAPrinterSavedUnderTheWordAlone:
         saved = save_printer("default", "octoprint", "http://127.0.0.1:9", api_key="k2", config_path=path, probe=False)
         assert saved.outcome == "updated"
         assert yaml.safe_load(path.read_text())["printers"]["default"]["api_key"] == "k2"
+
+
+class TestTheStartSummaryCountsPrinters:
+    """The summary an agent reads at start says how many printers there are.
+    The active one is open under its saved name and under ``default``, and
+    is one printer."""
+
+    @staticmethod
+    def _said(home: Path, config: dict[str, Any], monkeypatch) -> str:
+        import kiln.server as srv
+
+        _save(home, config, monkeypatch)
+        srv.register_configured_printers()
+        told = [line for line in srv._build_instructions().split("\n\n") if line.startswith(("PRINTER: ", "PRINTERS: "))]
+        assert len(told) == 1, told
+        return told[0]
+
+    def test_one_saved_printer_is_one_and_is_called_by_its_name(self, home, monkeypatch):
+        said = self._said(home, {"active_printer": "shop", "printers": {"shop": _entry(9, "ender3")}}, monkeypatch)
+        assert said == 'PRINTER: 1 octoprint printer registered ("shop"). Use `printer_status` to check it.'
+
+    def test_two_saved_printers_are_two(self, home, monkeypatch):
+        config = {"active_printer": "shop", "printers": {"shop": _entry(9, "ender3"), "den": _entry(19, "prusa_mk4")}}
+        assert self._said(home, config, monkeypatch).startswith("PRINTERS: 2 registered. ")
+
+    def test_a_printer_saved_under_the_word_alone_is_one(self, home, monkeypatch):
+        assert self._said(home, ALONE, monkeypatch).startswith('PRINTER: 1 octoprint printer registered ("default"). ')
 
 
 class TestAStopUnderTheWordHoldsTheName:

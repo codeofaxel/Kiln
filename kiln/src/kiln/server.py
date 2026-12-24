@@ -759,9 +759,10 @@ def _build_instructions() -> str:
     agent through a conversational first-time setup so normie users never
     need to touch env vars or config files.
     """
-    printer_names = _get_registry().list_names()
+    # One row for each machine, under the name its owner chose.
+    printers = _get_registry().list_machines()
     sources = _marketplace_registry.connected
-    has_printer = len(printer_names) > 0
+    has_printer = len(printers) > 0
     has_marketplace = len(sources) > 0
     is_fresh = not has_printer and not has_marketplace
 
@@ -870,13 +871,13 @@ def _build_instructions() -> str:
         # --- Printer status ---
         if has_printer:
             ptype = _PRINTER_TYPE or "octoprint"
-            if len(printer_names) == 1:
+            if len(printers) == 1:
                 parts.append(
-                    f'PRINTER: 1 {ptype} printer registered ("{printer_names[0]}"). Use `printer_status` to check it.'
+                    f'PRINTER: 1 {ptype} printer registered ("{printers[0]}"). Use `printer_status` to check it.'
                 )
             else:
                 parts.append(
-                    f"PRINTERS: {len(printer_names)} registered. "
+                    f"PRINTERS: {len(printers)} registered. "
                     "`printer_status` lists them and reads one at a "
                     "time (`printer_name=...`). Several printers' live "
                     "state in one answer (`printer_names=...`), and "
@@ -884,7 +885,7 @@ def _build_instructions() -> str:
                     "fleet tools)."
                 )
         # A printer saved under the word "default" beside the active printer
-        # is not among the names counted above.
+        # is not among the printers counted above.
         from kiln.saved_as_default import hidden as _saved_as_default
         from kiln.saved_as_default import needs_a_name_sentence
 
