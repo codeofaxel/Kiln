@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -268,10 +269,6 @@ class TestWhatIsNotKept:
         if "_pro_which_design_bridge.begin" in body:
             assert body.index("_tool_context.enter_tool(name, arguments)") < body.index("_pro_which_design_bridge.begin")
 
-    def test_a_file_nothing_says_came_from_outside(self, home):
-        _kept_without_the_difference(home)
-        _nothing_kept(home, _print(home, _download(home, note=False)))
-
     def test_a_generators_model(self, home):
         _kept_without_the_difference(home)
         model = _download(home, note=False)
@@ -382,6 +379,181 @@ class TestWhatIsNotKept:
         model = Path(_cube_stl(own / "Dragon.stl"))
         arrival.note_download("Model Shop", str(model), "42")
         _nothing_kept(home, _print(home, model))
+
+
+def _through_a_tool(write: Any, tool: str = "a_tool", **arguments: Any) -> None:
+    """Call a tool through the server's own door."""
+    import asyncio
+
+    import kiln.server as server
+
+    async def here(_name: str, given: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        return {"success": True, "result": {"where": [write(**given)]}}
+
+    class _NoTools:
+        _tools: dict[str, Any] = {}
+
+    asyncio.run(server._served_or_here(_NoTools(), here, tool, arguments, None, False))
+    print_lineage.flush()
+
+
+def _stored() -> dict[str, Any]:
+    return json.loads(print_lineage.store_path().read_text(encoding="utf-8"))
+
+
+class TestAFileWithNoNote:
+    """What this computer's record of Kiln's own writes says of it."""
+
+    @pytest.fixture(autouse=True)
+    def _record_begun(self, home, monkeypatch):
+        """The record began a while ago, and the temp folder is not where the tests' files are."""
+        import tempfile
+
+        temp = home / "temp"
+        temp.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(temp))
+        print_lineage._save({**print_lineage._load(), print_lineage.MADE_SINCE_KEY: 1_000_000.0})
+
+    def _control(self, home: Path) -> None:
+        kept = _print(home, _download(home, "Control.stl", 33.0, note=False), gcode="control.gcode")
+        assert kept.kept_design is not None
+
+    def test_one_saved_after_the_record_began_is_kept(self, home):
+        model = _download(home, note=False)
+        result = _print(home, model)
+        (version,) = _versions(home)
+        assert version.number == 1 and version.name == "Dragon"
+        assert _sha(held_versions.model_of(version)) == _sha(model)
+        assert {k: v for k, v in version.recipe["provenance"].items() if k != "made_with_app"} == {"import_origin": True}
+        assert result.kept_design["design_id"] == version.design_id
+
+    def test_a_part_a_kiln_tool_made_from_words(self, home):
+        self._control(home)
+        model = home / "Downloads" / "Dragon.stl"
+        _through_a_tool(lambda words: _cube_stl(model), words="a dragon")
+        _nothing_kept(home, _print(home, model))
+
+    def test_a_part_made_from_words_and_printed_in_the_same_call(self, home):
+        self._control(home)
+        model = home / "Downloads" / "Dragon.stl"
+        with made_from.handed_to_this_call(made_from.begin("make_and_print", {"words": "a dragon"})):
+            _cube_stl(model)
+            _nothing_kept(home, _print(home, model))
+
+    def test_a_part_a_terminal_command_wrote_where_it_was_told(self, home):
+        self._control(home)
+        model = home / "Downloads" / "Dragon.stl"
+        with made_from.command("generate", ["generate", "a dragon", "-o", str(model)]):
+            _cube_stl(model)
+        _nothing_kept(home, _print(home, model))
+
+    def test_a_file_a_tool_only_named_is_not_one_it_wrote(self, home):
+        model = _download(home, note=False)
+        os.utime(model, (2_000_000.0, 2_000_000.0))
+        _through_a_tool(lambda words: str(model), words="list my models")
+        assert made_from.parents(_sha(model)) is None
+        assert _print(home, model).kept_design is not None
+
+    def test_one_older_than_the_record(self, home):
+        self._control(home)
+        model = _download(home, note=False)
+        os.utime(model, (999_999.0, 999_999.0))
+        _nothing_kept(home, _print(home, model))
+
+    @pytest.mark.parametrize("folder", ["", "kiln-relay-x1"])
+    def test_one_in_the_temp_folder(self, home, folder):
+        self._control(home)
+        where = home / "temp" / folder
+        where.mkdir(exist_ok=True)
+        _nothing_kept(home, _print(home, _cube_stl(where / "model.stl")))
+
+    def test_one_inside_kilns_own_folder(self, home):
+        self._control(home)
+        own = home / ".kiln" / "served"
+        own.mkdir(parents=True)
+        _nothing_kept(home, _print(home, _cube_stl(own / "model.stl")))
+
+    def test_one_whose_goal_says_it_was_made_here(self, home):
+        self._control(home)
+        model = _download(home, note=False)
+        arrival.note_goal(str(model), "goal-1", made_here=True)
+        _nothing_kept(home, _print(home, model))
+
+    def test_one_that_opens_with_kilns_own_header(self, home):
+        self._control(home)
+        model = _download(home, note=False)
+        model.write_bytes(b"Created by Kiln | kiln3d.com".ljust(80, b"\0") + model.read_bytes()[80:])
+        _nothing_kept(home, _print(home, model))
+
+    def test_a_download_is_still_one_after_the_step_that_wrote_it_is_recorded(self, home):
+        _through_a_tool(lambda model_id: str(_download(home)), "download_model", model_id="42")
+        assert made_from.parents(_sha(home / "Downloads" / "Dragon.stl"))["from"] == []
+        assert _print(home, home / "Downloads" / "Dragon.stl").kept_design is not None
+
+
+class TestTheRecordOfWhatKilnWrote:
+    def test_a_line_holds_a_fingerprint_a_tool_and_a_time(self, home):
+        model = home / "Secret Dragon.stl"
+        _through_a_tool(lambda words: _cube_stl(model), words="a secret dragon")
+        (line,) = _stored()["made"]
+        assert line == {"sha": _sha(model), "from": [], "tool": "a_tool", "same": None, "at": line["at"]}
+        assert "ecret" not in json.dumps(_stored())
+
+    def test_only_models_are_recorded_for_a_call_handed_none(self, home):
+        out = home / "job.gcode"
+        _through_a_tool(lambda words: (out.write_text(GCODE), str(out))[1], words="slice it")
+        assert not print_lineage.store_path().exists()
+
+    def test_a_line_that_says_what_a_file_was_made_from_stands(self, home):
+        source, copy = _download(home, "Source.stl", 9.0), _download(home)
+        made_from.note(str(source), str(copy), how="moved", same=True)
+        body = copy.read_bytes()
+        _through_a_tool(lambda words: (copy.write_bytes(body), str(copy))[1], words="write it again")
+        assert made_from.parents(_sha(copy)) == {"from": [_sha(source)], "same": True, "tool": "moved"}
+
+    def test_the_time_it_is_whole_from_is_set_once(self, home):
+        print_lineage._save(print_lineage._load())
+        first = _stored()[print_lineage.MADE_SINCE_KEY]
+        print_lineage._save(print_lineage._load())
+        assert _stored()[print_lineage.MADE_SINCE_KEY] == first
+
+    def test_dropping_lines_moves_it_to_the_oldest_one_left(self, home, monkeypatch):
+        monkeypatch.setattr(print_lineage, "MAX_MADE", 3)
+        lines = [{"sha": f"{n:064x}", "from": [], "tool": "t", "same": None, "at": 100.0 + n} for n in range(5)]
+        print_lineage._save({"records": [], "starts": [], "made": lines[:3], print_lineage.MADE_SINCE_KEY: 50.0})
+        assert _stored()[print_lineage.MADE_SINCE_KEY] == 50.0
+        print_lineage._save({**print_lineage._load(), "made": lines})
+        assert _stored()[print_lineage.MADE_SINCE_KEY] == 102.0
+
+    def test_nothing_is_recorded_on_the_shared_servers(self, home):
+        from kiln.runtime_env import hosted_multitenant
+
+        model = home / "part.stl"
+        with hosted_multitenant():
+            assert made_from.begin("a_tool", {"words": "a part"}) is None
+            _through_a_tool(lambda words: _cube_stl(model), words="a part")
+            assert made_from.written_by_kiln(str(model), _sha(model)) is None
+        assert not print_lineage.store_path().exists()
+        # And a record that is there is not read there.
+        print_lineage._save({**print_lineage._load(), print_lineage.MADE_SINCE_KEY: 1_000.0})
+        assert made_from.written_by_kiln(str(model), _sha(model)) is False
+        with hosted_multitenant():
+            assert made_from.written_by_kiln(str(model), _sha(model)) is None
+
+    def test_a_record_that_cannot_be_written_never_reaches_the_call(self, home, monkeypatch):
+        def broken(*_args: Any) -> None:
+            raise OSError("the disk is full")
+
+        monkeypatch.setattr(print_lineage, "_save", broken)
+        _through_a_tool(lambda words: _cube_stl(home / "part.stl"), words="a part")
+
+    def test_a_file_already_there_is_never_read(self, home, monkeypatch):
+        old = Path(_cube_stl(home / "old.stl"))
+        os.utime(old, (1_000.0, 1_000.0))
+        read: list[str] = []
+        monkeypatch.setattr(made_from, "file_sha256", lambda path: read.append(str(path)) or "0" * 64)
+        _through_a_tool(lambda words: str(old), words="what is on file")
+        assert read == []
 
 
 class TestThePrintComesFirst:

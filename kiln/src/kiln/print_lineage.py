@@ -105,6 +105,9 @@ SHARE_SLICE_SIGNATURES = False
 
 #: How one file was made from others kept, newest last (:mod:`kiln.made_from`).
 MAX_MADE = 4000
+#: When the record of the models Kiln wrote became whole: every model a Kiln
+#: call wrote since then has a line in ``made``.
+MADE_SINCE_KEY = "made_complete_since"
 #: The files one record names: the slice's own, then the newest.
 MAX_FILES = 24
 #: The most files looked at to find the slice a print file was made from.
@@ -171,7 +174,9 @@ def _load() -> dict[str, Any]:
     records = data.get("records")
     starts = data.get("starts")
     made = data.get("made")
+    since = _number(data.get(MADE_SINCE_KEY))
     return {
+        **({MADE_SINCE_KEY: since} if since is not None else {}),
         "records": [r for r in records if isinstance(r, dict)] if isinstance(records, list) else [],
         "starts": [s for s in starts if isinstance(s, dict)] if isinstance(starts, list) else [],
         "made": [m for m in made if isinstance(m, dict)] if isinstance(made, list) else [],
@@ -181,7 +186,14 @@ def _load() -> dict[str, Any]:
 def _save(data: dict[str, Any]) -> None:
     path = store_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    since = data.get(MADE_SINCE_KEY)
+    if since is None:
+        since = time.time()
+    elif len(data["made"]) > MAX_MADE:
+        # Lines are dropped below: the record is whole from the oldest one left.
+        since = max(since, _number(data["made"][-MAX_MADE].get("at")) or time.time())
     data = {
+        MADE_SINCE_KEY: since,
         "records": data["records"][-MAX_RECORDS:],
         "starts": data["starts"][-MAX_STARTS:],
         "made": data["made"][-MAX_MADE:],

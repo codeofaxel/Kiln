@@ -123,17 +123,35 @@ def _fits_the_history(path: str) -> bool:
 def _came_from_outside(path: str, sha: str) -> bool:
     """Whether this computer's records say the file at *path* was brought in
     from outside, and is not one Kiln made, resized or converted.  The one
-    place this is decided; no record is no."""
+    place this is decided; a record that cannot say is no."""
     from kiln import arrival, made_from
 
     noted = arrival.read(path)
+    if _may_be_converted(Path(path)):
+        return False
+    if noted is None:
+        return (
+            not arrival.noted_goal(path)  # only a model made here has a goal and no source
+            and not _in_the_temp_folder(path)
+            and made_from.written_by_kiln(path, sha) is False
+        )
+    # The download step writes the file itself; made from another file, it is changed.
+    made = made_from.parents(sha)
     return (
-        noted is not None
-        and noted.kind == arrival.DOWNLOADED
+        noted.kind == arrival.DOWNLOADED
         and noted.real_size is None  # a size chosen in Kiln is a change
-        and made_from.parents(sha) is None
-        and not _may_be_converted(Path(path))
+        and not (made and made["from"])
     )
+
+
+def _in_the_temp_folder(path: str) -> bool:
+    """Whether *path* is where Kiln writes what nobody named a place for."""
+    import tempfile
+
+    from kiln.found_models import _inside
+    from kiln.output_paths import kiln_temp_dir
+
+    return any(_inside(path, Path(folder)) for folder in (kiln_temp_dir(), tempfile.gettempdir()))
 
 
 def _may_be_converted(path: Path) -> bool:
