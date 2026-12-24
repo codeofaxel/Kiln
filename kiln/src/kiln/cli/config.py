@@ -323,7 +323,9 @@ def _write_config_file(path: Path, data: dict[str, Any]) -> None:
     target = path.resolve() if path.is_symlink() else path
     beside = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        with beside.open("w", encoding="utf-8") as fh:
+        # Private from the moment it exists: the file holds printer codes.
+        opened = os.open(beside, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(opened, "w", encoding="utf-8") as fh:
             yaml.safe_dump(data, fh, default_flow_style=False, sort_keys=False)
         if sys.platform != "win32":
             with contextlib.suppress(OSError):

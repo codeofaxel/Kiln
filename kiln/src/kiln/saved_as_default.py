@@ -245,6 +245,17 @@ def _the_door_moves_only_the_entry(entry: dict[str, Any], path: Path) -> bool:
     return _another_machine_holds_the_word(entry)
 
 
+def _a_stop_stands_under_the_word() -> bool:
+    """Whether an emergency stop is in force under :data:`RESERVED_NAME`.
+    A stop record that cannot be read counts as one standing."""
+    try:
+        from kiln.emergency import get_emergency_coordinator
+
+        return bool(get_emergency_coordinator().is_stopped(RESERVED_NAME))
+    except Exception:  # noqa: BLE001 -- unread is not the same as clear
+        return True
+
+
 def name_it_at_start(*, config_path: Path | None = None) -> dict[str, Any] | None:
     """Give the printer :func:`hidden` finds a name of its own, once.
 
@@ -255,8 +266,9 @@ def name_it_at_start(*, config_path: Path | None = None) -> dict[str, Any] | Non
     taken, the next numbered one.  The door's report on success, with
     ``said`` waiting for :func:`listing`; ``None`` when there was nothing to
     name or the door refused, in which case nothing was changed and
-    :func:`listing` goes on showing the printer as needing a name.  Never
-    raises.
+    :func:`listing` goes on showing the printer as needing a name.  While an
+    emergency stop stands under the word, or the stop record cannot be read,
+    the door is not asked at all.  Never raises.
     """
     try:
         path = config_path or _config_path()
@@ -274,6 +286,11 @@ def name_it_at_start(*, config_path: Path | None = None) -> dict[str, Any] | Non
         with _locked(path), internal_read():
             entry = hidden(config_path=path)
             if entry is None or not _the_door_moves_only_the_entry(entry, path):
+                return None
+            if _a_stop_stands_under_the_word():
+                # A stop filed under the word may be about this printer, and
+                # stays under the word; a new name would step out from under it.
+                logger.info("the printer saved as %r keeps that name while a stop stands under it", RESERVED_NAME)
                 return None
             taken = _taken_names(path)
             for _ in range(_NAMES_TRIED):

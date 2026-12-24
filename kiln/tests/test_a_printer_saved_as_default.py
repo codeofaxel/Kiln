@@ -336,3 +336,58 @@ class TestAPrinterSavedUnderTheWordAlone:
         saved = save_printer("default", "octoprint", "http://127.0.0.1:9", api_key="k2", config_path=path, probe=False)
         assert saved.outcome == "updated"
         assert yaml.safe_load(path.read_text())["printers"]["default"]["api_key"] == "k2"
+
+
+class TestAStopUnderTheWordHoldsTheName:
+    """An emergency stop filed under ``default`` may be about the printer
+    saved under it.  While one stands, or the stop record cannot be read,
+    Kiln gives that printer no name by itself: the stop keeps covering the
+    name it was filed under, and the printer lists as needing a name."""
+
+    @pytest.mark.parametrize("record", ["stopped", "unreadable"])
+    def test_nothing_is_renamed_and_it_lists_as_needing_a_name(self, home, monkeypatch, record):
+        import kiln.server as srv
+
+        class _Stops:
+            def is_stopped(self, name: str) -> bool:
+                if record == "unreadable":
+                    raise OSError("the stop record is not readable")
+                return name == "default"
+
+        path = _save(home, BESIDE_ANOTHER, monkeypatch)
+        before = path.read_bytes()
+        monkeypatch.setattr("kiln.emergency.get_emergency_coordinator", lambda: _Stops())
+        srv.register_configured_printers()
+
+        assert path.read_bytes() == before, "a stop under the word leaves the saved printers byte for byte"
+        assert srv._get_registry().list_machines() == ["x"]
+        rows = _rows(_status())
+        assert set(rows) == {"x", "default"} and rows["default"]["needs_a_name"] is True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="file modes are POSIX")
+def test_the_saved_printers_file_is_never_readable_by_others_while_it_is_written(tmp_path, monkeypatch):
+    """The file holds printer codes.  It is private from the moment it is
+    created, not only once it is in place."""
+    from kiln.cli import config as cfg
+
+    seen: list[int] = []
+    real_dump = cfg.yaml.safe_dump
+
+    def _dump(data, fh, **kwargs):
+        seen.append(os.fstat(fh.fileno()).st_mode & 0o777)
+        return real_dump(data, fh, **kwargs)
+
+    (tmp_path / ".kiln").mkdir(mode=0o700)
+    path = tmp_path / ".kiln" / "config.yaml"
+    monkeypatch.setattr(cfg.yaml, "safe_dump", _dump)
+    old = os.umask(0o022)
+    try:
+        cfg._write_config_file(path, {"printers": {"x": _entry(19, "prusa_mk4")}})
+    finally:
+        os.umask(old)
+
+    assert seen == [0o600], [oct(mode) for mode in seen]
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert yaml.safe_load(path.read_text())["printers"]["x"]["printer_model"] == "prusa_mk4"
+    assert [p.name for p in path.parent.iterdir()] == ["config.yaml"], "nothing is left beside the file"
