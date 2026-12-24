@@ -135,6 +135,33 @@ def test_a_file_that_states_its_own_colors_is_left_to_them(tmp_path: Path) -> No
     assert answer.colors == {} and answer.said is None
 
 
+def test_a_file_whose_parts_state_their_own_colors_is_never_called_colorless(tmp_path: Path) -> None:
+    toy = _numbered_file(tmp_path / "toy.3mf")
+    with zipfile.ZipFile(toy) as zf:
+        model = zf.read("3D/3dmodel.model").decode()
+        settings = zf.read("Metadata/model_settings.config")
+    model = model.replace(
+        "<resources>",
+        '<resources><basematerials id="90"><base name="one" displaycolor="#FFA500"/>'
+        '<base name="two" displaycolor="#FFFFFF"/></basematerials>',
+    )
+    for index, (name, filament, _x) in enumerate(_PARTS, start=2):
+        model = model.replace(
+            f'<object id="{index}" name="{name}" type="model">',
+            f'<object id="{index}" name="{name}" type="model" pid="90" pindex="{filament - 1}">',
+        )
+    own = tmp_path / "own.3mf"
+    with zipfile.ZipFile(own, "w") as zf:
+        zf.writestr("3D/3dmodel.model", model)
+        zf.writestr("Metadata/model_settings.config", settings)
+    answer = print_file_part_colors(str(own))
+    assert answer.colors == {} and answer.said is None
+    sc = _show(str(own))
+    assert "colors" not in sc
+    # Drawn from the file's own colors, as before.
+    assert _colors_by_part(_panel_fetches(sc)) == [{WHITE}, {ORANGE}, {ORANGE}, {WHITE}]
+
+
 def test_the_browser_links_upload_carries_the_kept_colors(tmp_path: Path, monkeypatch) -> None:
     toy = _numbered_file(tmp_path / "toy.3mf")
     assert stage_link._filament_colors_sidecar(Path(toy)) is None

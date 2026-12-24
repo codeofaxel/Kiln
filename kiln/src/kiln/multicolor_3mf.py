@@ -2624,6 +2624,11 @@ def _print_file_part_colors(input_path: str) -> PrintFileColors:
         if sliced:
             stated = stated_slot_colors(input_path)
         else:
+            # Colors the file states on its own parts stand, and are drawn
+            # from the file.
+            own = _filament_evidence(input_path) or {}
+            if own.get("slot_colors_by_part") or own.get("palette"):
+                return PrintFileColors({})
             from kiln.declared_color import read_several
 
             stated = list(read_several(input_path))
