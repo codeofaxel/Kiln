@@ -15,7 +15,8 @@ WHAT THIS PINS
 * the person's own "it is not clear" stands until they answer Kiln
   themselves;
 * an app that can draw a dialog asks the person, in words that say what
-  their assistant passed on.
+  their assistant passed on;
+* the apostrophe a phone types reads as the one a keyboard does.
 
 Everything is asked of the registered tool, the way a connected app calls it.
 """
@@ -277,6 +278,35 @@ class TestAnAppThatCanAskThem:
         out = _tell(shop, "took the supports off" if why == "not about the print" else "I took it off")
         assert out.get("success") is not True and asked == []
         assert plate_state.read(shop.printer).occupied
+
+
+class TestTheApostropheAPhoneTypes:
+    """A phone types a curly apostrophe.  Words with one read exactly as
+    they do with a straight one, at every door that reads them."""
+
+    @pytest.mark.parametrize("words", ["the bed isn\u2019t clear", "it isn\u2019t empty yet", "it ain\u2019t clear"])
+    def test_not_clear_is_recorded_as_not_clear(self, shop, words):
+        _holds(shop, JAR)
+        out = _tell(shop, words)
+        state = plate_state.read(shop.printer)
+        assert state.occupied and state.person_not_clear, (words, out)
+
+    @pytest.mark.parametrize(
+        "words", ["it\u2019ll be empty", "it wasn\u2019t cleared", "the plate doesn\u2019t look clear", "I can\u2019t say it\u2019s clear"],
+    )
+    def test_words_that_do_not_say_it_clear_nothing(self, shop, words):
+        _holds(shop, JAR)
+        assert refusal_code(_tell(shop, words)) == "INVALID_INPUT"
+        assert plate_state.read(shop.printer).occupied
+
+    def test_no_word_reads_one_way_from_a_phone_and_another_from_a_keyboard(self):
+        said = [*TAKEN_OFF, *(w for group in NOT_TAKEN_OFF.values() for w in group)]
+        said += ["the bed isn't clear", "it's clear", "bed's empty now", "it won't be clear", "I don't think it's empty", "it's not clear"]
+        read = (plate_state.says_plate_is_clear, plate_state.says_plate_is_not_clear, plate_state.says_print_was_taken_off)
+        for words in said:
+            straight = words.replace("\u2019", "'")
+            for reader in read:
+                assert reader(straight) == reader(straight.replace("'", "\u2019")), (reader.__name__, words)
 
 
 def test_the_tool_tells_an_agent_when_to_pass_it_on_and_what_a_photo_is_not():

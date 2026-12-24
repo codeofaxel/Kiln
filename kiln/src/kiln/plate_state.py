@@ -1185,6 +1185,14 @@ _NOT_A_CLEAR = re.compile(
 _A_CLEAR = re.compile(r"\b(clear|cleared|empty|emptied|nothing on)\b")
 #: The longest message read as a person's word about a plate.
 _LONGEST_WORD = 200
+#: The marks a phone or a word processor types for an apostrophe.
+_APOSTROPHES = str.maketrans(dict.fromkeys("\u2018\u2019\u02bc\u2032\u00b4`", "'"))
+
+
+def _typed(words: str | None) -> str:
+    """A person's words as every reader here reads them: lower case, single
+    spaces, and one apostrophe, so "isn\u2019t" says what "isn't" says."""
+    return " ".join(str(words or "").lower().translate(_APOSTROPHES).split())
 
 
 def says_plate_is_clear(words: str | None) -> bool:
@@ -1196,7 +1204,7 @@ def says_plate_is_clear(words: str | None) -> bool:
     neither is a bare "yes" -- the words have to carry it themselves,
     because they are what is kept on the record.
     """
-    text = " ".join(str(words or "").lower().split())
+    text = _typed(words)
     if not text or len(text) > _LONGEST_WORD:
         return False
     return bool(_A_CLEAR.search(text)) and not _NOT_A_CLEAR.search(text)
@@ -1257,8 +1265,8 @@ def says_print_was_taken_off(words: str | None) -> bool:
     a hedge, a request or a plan.  Whether the bed is empty then is settled
     with the record (:func:`their_words_on`).
     """
-    text = str(words or "").lower().replace("\u2019", "'").strip()
-    if len(" ".join(text.split())) > _LONGEST_WORD or _NOT_A_CLEAR.search(text):
+    text = _typed(words)
+    if len(text) > _LONGEST_WORD or _NOT_A_CLEAR.search(text):
         return False
     return _SAYS_TAKEN_OFF.fullmatch(text) is not None
 
@@ -1273,7 +1281,7 @@ _SAYS_NOT_CLEAR = re.compile(
 def says_plate_is_not_clear(words: str | None) -> bool:
     """Whether a person's typed words say the plate is NOT empty: "not
     clear", "the last part is still on it".  A question says nothing."""
-    text = " ".join(str(words or "").lower().split())
+    text = _typed(words)
     return bool(text) and len(text) <= _LONGEST_WORD and "?" not in text and bool(_SAYS_NOT_CLEAR.search(text))
 
 
