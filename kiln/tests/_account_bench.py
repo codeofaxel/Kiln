@@ -19,6 +19,9 @@ import pytest
 
 PREFS = "/api/cloud/user/prefs"
 PUSH = "/api/cloud/outcomes/push"
+FORGET = "/api/cloud/outcomes/forget"
+#: The most rows, ids or designs the servers take in one call.
+MOST = 200
 #: A port on this computer that nothing listens on.
 NOWHERE = "http://127.0.0.1:9"
 
@@ -82,19 +85,35 @@ class Account:
         self.keeps_prints_on: dict[str, str] = {}
         #: The accounts that was asked of, in order.
         self.asked: list[str] = []
+        #: Each call to forget prints: the account it was made as, the
+        #: prints' ids and the designs.
+        self.forgets: list[tuple[str, list[str], list[str]]] = []
+        #: Whether such a call gets through.
+        self.answers_forgets = True
 
     def answer(self, _method: str, url: str, *, headers: dict[str, str], json: Any = None, **_kw: Any) -> httpx.Response:
         path = url.removeprefix(NOWHERE)
-        if path not in (PREFS, PUSH):
+        if path not in (PREFS, PUSH, FORGET) or (path == FORGET and not self.answers_forgets):
             raise httpx.ConnectError("nobody is there")
         whose = account_of(headers)
+        if path == FORGET:
+            ids, designs = json["ids"], json["design_ids"]
+            if max(len(ids), len(designs)) > MOST:
+                return httpx.Response(400, json={
+                    "status": "error", "success": False, "code": "INVALID_INPUT", "error": f"At most {MOST} a call.",
+                })
+            self.forgets.append((whose, ids, designs))
+            assert len(self.forgets) < 100, "asked without end"
+            # The count is of prints of kept versions alone, so it says
+            # nothing about the others.
+            return httpx.Response(200, json={"status": "success", "success": True, "forgotten": 0})
         if path == PREFS:
             self.asked.append(whose)
             return httpx.Response(200, json={
                 "status": "success", "print_history": self.keeps_prints_on.get(whose, "account"),
             })
         rows = json["rows"]
-        assert len(rows) <= 200
+        assert len(rows) <= MOST
         self.rows.extend((whose, row) for row in rows)
         taken = [r["source_job_id"] for r in rows if self.takes(r)]
         return httpx.Response(200, json={

@@ -86,6 +86,9 @@ SWITCH_ENV = "KILN_OUTCOME_COURIER"
 TEST_OPT_IN_ENV = "KILN_OUTCOME_COURIER_IN_TESTS"
 #: The most rows one push carries, matching what the server takes.
 MAX_ROWS = 200
+#: The most calls one push makes to have prints forgotten; what is left
+#: goes with the next.
+_FORGET_CALLS = 20
 #: How long a burst of endings is gathered before it goes up (seconds).
 _GATHER_S = 3.0
 #: The longest one push waits on Kiln's servers (seconds).
@@ -451,30 +454,43 @@ def locked_here(row: dict[str, Any], vault: Any = None) -> bool | None:
 
 
 def forget_owed(*, db: Any = None, wait: float = _WAIT_S) -> dict[str, Any]:
-    """Ask the account to forget the prints forgotten on this computer:
-    their account ids (random, minted here) and the designs whose every
-    print was forgotten.  Kept owed until the account takes them; never
-    raises for the network."""
-    from kiln.auth_session import resolve_api_bearer
+    """Ask the account signed in here to forget the prints of its own that
+    were forgotten on this computer, by their account ids (random, minted
+    here), and every print of a design it was asked to forget.
+
+    What another account owes waits until it signs in here again.  A print
+    whose account is not on record is asked of each account that signs in
+    here, once: its id says nothing to one that does not have it.  Owed until
+    the account has answered, and nothing is asked once the sign-in changes.
+    *wait* is the longest all of it waits on Kiln's servers; never raises for
+    the network."""
+    from kiln.auth_session import account_code_of, account_code_on_file, resolve_api_bearer
+    from kiln.history_courier import _request
 
     bearer = resolve_api_bearer()
     if not bearer.token:
-        return {"forgotten": 0, "why": "signed_out"}
+        return {"asked": 0, "why": "signed_out"}
+    account = account_code_of(bearer.token)
     if db is None:
         from kiln.persistence import get_db
 
         db = get_db()
-    owed = db.forget_owed()
-    if not owed["ids"] and not owed["designs"]:
-        return {"forgotten": 0, "why": "nothing_owed"}
-    from kiln.history_courier import _request
-
-    answer = _request(TOOL, "POST", FORGET_PATH, {"ids": owed["ids"], "design_ids": owed["designs"]},
-                      timeout=wait, bearer=bearer)
-    if answer.get("success") is False or answer.get("status") == "error":
-        return {"forgotten": 0, "why": "not_taken", "code": answer.get("code")}
-    db.forget_taken(owed["ids"], owed["designs"])
-    return {"forgotten": int(answer.get("forgotten") or 0)}
+    asked, until = 0, time.monotonic() + wait
+    for _call in range(_FORGET_CALLS):
+        if (left := until - time.monotonic()) <= 0:
+            return {"asked": asked, "why": "out_of_time"}
+        owed = db.forget_owed(account, limit=MAX_ROWS)
+        if not owed["ids"] and not owed["designs"]:
+            break
+        if account_code_on_file() != account:
+            return {"asked": asked, "why": "sign_in_changed"}
+        answer = _request(TOOL, "POST", FORGET_PATH, {"ids": owed["ids"], "design_ids": owed["designs"]},
+                          timeout=left, bearer=bearer)
+        if answer.get("success") is False or answer.get("status") == "error":
+            return {"asked": asked, "why": "not_taken", "code": answer.get("code")}
+        db.forget_taken(account, owed["ids"], owed["designs"])
+        asked += len(owed["ids"]) + len(owed["designs"])
+    return {"asked": asked} if asked else {"asked": 0, "why": "nothing_owed"}
 
 
 def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -> dict[str, Any]:
@@ -532,6 +548,7 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
     body = {"rows": scrub(payload, version_keys=VERSION_FIELDS[SENDER]), after_print_question.REQUEST_KEY: True}
     if account_code_on_file() != account:
         return {"sent": 0, "why": "sign_in_changed", "owed": len(payload)}
+    db.tie_outcomes_to_account([row_id for row_id, _state, _failure_mode in states], account)
     answer = _request(TOOL, "POST", PUSH_PATH, body, timeout=wait, bearer=bearer)
     if answer.get("success") is False or answer.get("status") == "error":
         return {"sent": 0, "why": "not_taken", "code": answer.get("code"), "owed": len(payload)}
