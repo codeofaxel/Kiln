@@ -203,7 +203,7 @@ def ask_now(row_id: Any, version_id: str, material: Any = None, *, db: Any = Non
     person keeps print history on this computer only."""
     if not _local():
         return {"asked": False, "why": "local_only"}
-    from kiln.auth_session import account_code_of, resolve_api_bearer
+    from kiln.auth_session import resolve_api_bearer
 
     bearer = resolve_api_bearer()
     if not bearer.token:
@@ -217,7 +217,7 @@ def ask_now(row_id: Any, version_id: str, material: Any = None, *, db: Any = Non
         from kiln.persistence import get_db
 
         store = get_db()
-    sync_id = store.claim_account_sync_id(int(row_id), account_code_of(bearer.token))
+    sync_id = store.claim_account_sync_id(int(row_id))
     from kiln.history_courier import _request
     from kiln.outbound_guard import scrub
 

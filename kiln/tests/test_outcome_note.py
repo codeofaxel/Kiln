@@ -21,9 +21,10 @@ from __future__ import annotations
 
 import pytest
 
-from kiln import auth_session, outcome_courier
+from kiln import outcome_courier
 from kiln.outcome_note import NOTE_MAX_CHARS, clean_note
 from kiln.persistence import KilnDB
+from tests import _account_bench
 
 
 @pytest.fixture
@@ -112,11 +113,8 @@ def test_a_system_string_never_replaces_a_labelled_note(db):
 # --- the courier -----------------------------------------------------------
 
 @pytest.fixture
-def signed_in(monkeypatch):
-    monkeypatch.setattr(
-        auth_session, "resolve_api_bearer",
-        lambda *a, **k: auth_session.ApiBearer(token="tok", state="license"),
-    )
+def signed_in(monkeypatch, tmp_path):
+    return _account_bench.signed_in(monkeypatch, tmp_path)
 
 
 @pytest.fixture

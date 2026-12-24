@@ -39,6 +39,7 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
+from kiln import print_accounts
 from kiln.failure_vocabulary import (
     ABOUT_THE_MACHINE,
     FAILED_OUTCOMES,
@@ -627,6 +628,7 @@ class KilnDB:
         self._migrate_spools()
         self._migrate_machine_repairs()
         self._migrate_account_forgets()
+        self._migrate_print_accounts()
         self._enforce_permissions()
 
     # ------------------------------------------------------------------
@@ -1211,7 +1213,8 @@ class KilnDB:
                     experiment          TEXT DEFAULT NULL,
                     start_event_id      TEXT DEFAULT NULL,
                     reached_plastic     INTEGER DEFAULT NULL,
-                    account_at_start    TEXT DEFAULT NULL
+                    account_at_start    TEXT DEFAULT NULL,
+                    account_sent_to     TEXT DEFAULT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_print_outcomes_printer
                     ON print_outcomes(printer_name);
@@ -3130,17 +3133,15 @@ class KilnDB:
     #: once at the start and held by one row only; the ending sent to the
     #: account names it.  ``reached_plastic``: 1 when plastic was laid before
     #: the print ended, 0 when it ended before any was, NULL when not known.
-    #: ``account_at_start``: the account this print's ending goes to, as a
-    #: one-way code (:func:`kiln.auth_session.account_code_on_file`): the one
-    #: this computer was signed in to when Kiln started it, written once at the
-    #: start; :data:`TOLD_TO_NOBODY` for one no account is ever told of; NULL
-    #: for a print started with nobody signed in, one Kiln did not start, and
-    #: one from before this column, until it is first given an id for an
-    #: account (:meth:`claim_account_sync_id`).  Kept on this computer.
+    #: ``account_at_start``: whose the print is, written as the row is made
+    #: and never changed; ``account_sent_to``: the accounts the row was sent
+    #: to, apart by spaces.  Both are :mod:`kiln.print_accounts`' and are kept
+    #: on this computer.
     START_KEY_COLUMNS = {
         "start_event_id": "TEXT",
         "reached_plastic": "INTEGER",
         "account_at_start": "TEXT",
+        "account_sent_to": "TEXT",
     }
     #: How much plastic a print used (:mod:`kiln.material_used`): the grams,
     #: where the figure came from, the filament it is for, and a JSON list
@@ -3268,6 +3269,10 @@ class KilnDB:
         outcome = dict(outcome)
         outcome["notes"] = clean_note(outcome.get("notes"))
         outcome["note_by"] = note_by_word(outcome.get("note_by")) if outcome["notes"] else None
+        # Read before the lock: it looks a locked design up.  Only a row made
+        # below takes it, and it is the one place a row is made.
+        whose = print_accounts.whose(outcome, started=outcome_val == "pending")
+        already_with = print_accounts.already_with(outcome)
 
         with self._write_lock:
             existing = self._conn.execute(
@@ -3339,9 +3344,9 @@ class KilnDB:
                         notes, agent_id, determined_by, print_error, created_at,
                         version_id, design_id, branch_id, machine_fingerprint,
                         printer_model, nozzle_diameter_mm, ended_at, account_sync_id,
-                        note_by, kept)
+                        note_by, kept, account_at_start, account_sent_to)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         outcome["job_id"],
                         outcome["printer_name"],
@@ -3361,6 +3366,8 @@ class KilnDB:
                         *identity,
                         outcome.get("note_by"),
                         outcome.get("kept") if outcome.get("kept") == "local" else None,
+                        whose,
+                        already_with,
                     ),
                 )
                 self._conn.commit()
@@ -3587,8 +3594,9 @@ class KilnDB:
         *identity* carries what is known at the start and never again
         this cheaply: the version and design being printed (when the
         caller named them), the machine's fingerprint and model, and the
-        nozzle in it.  Keys outside ``PRINT_OUTCOME_IDENTITY_COLUMNS`` are
-        ignored.
+        nozzle in it.  Its ``lineage_id``, the slice being printed, helps say
+        whose the print is (:func:`kiln.print_accounts.whose`).  Any other key
+        is ignored.
         """
         row: dict[str, Any] = {
             "job_id": job_id,
@@ -3599,7 +3607,7 @@ class KilnDB:
             "agent_id": "auto",
             "notes": "opened at print start; outcome not yet known",
         }
-        for name in self.PRINT_OUTCOME_IDENTITY_COLUMNS:
+        for name in (*self.PRINT_OUTCOME_IDENTITY_COLUMNS, "lineage_id"):
             if identity and identity.get(name) not in (None, ""):
                 row[name] = identity[name]
         try:
@@ -3836,24 +3844,20 @@ class KilnDB:
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
 
-    #: ``account_at_start`` of a print that stays on this computer whatever
-    #: else its row names: no account's code, and not the blank of a print
-    #: nobody was signed in for.
-    TOLD_TO_NOBODY = "nobody"
-
-    def set_outcome_account(self, job_id: str, account: str) -> bool:
-        """Write whose account hears how the print *job_id* names ended
-        (``account_at_start``), or :data:`TOLD_TO_NOBODY`, once.  Returns
-        whether a row took it."""
-        if not job_id or not isinstance(account, str) or not account:
-            return False
+    def note_sent_to_account(self, row_ids: Iterable[int], account: str) -> None:
+        """Write that the rows *row_ids* are being sent to *account* (its
+        code), as they go: whatever comes of the send, that account may have
+        them from now on (:mod:`kiln.print_accounts`)."""
+        if not account:
+            account = print_accounts.SOMEWHERE
         with self._write_lock:
-            cur = self._conn.execute(
-                "UPDATE print_outcomes SET account_at_start = ? WHERE job_id = ? AND account_at_start IS NULL",
-                (account, job_id),
-            )
+            for row_id in row_ids:
+                self._conn.execute(
+                    "UPDATE print_outcomes SET account_sent_to = TRIM(COALESCE(account_sent_to, '') || ' ' || ?) "
+                    "WHERE id = ? AND (' ' || COALESCE(account_sent_to, '') || ' ') NOT LIKE ?",
+                    (account, row_id, f"% {account} %"),
+                )
             self._conn.commit()
-            return bool(getattr(cur, "rowcount", 0))
 
     def record_reached_plastic(
         self, printer_name: str, job_label: str | None, reached: bool, *, settled: bool = False,
@@ -4342,20 +4346,21 @@ class KilnDB:
         """Delete prints from this computer's history: the one *job_id*
         names, or every print of *design_id*.  Returns how many rows went.
 
-        What the person's account then owes is written down in the same step
+        What is then owed is written down in the same step
         (:meth:`forget_owed`): each deleted print, by its random account id,
-        to the one account its ending goes to, or to none when that is not on
-        record.  *account* is the one signed in here as the person asks (its
-        code): it alone is asked to forget every print of *design_id*,
-        wherever they were printed."""
+        by every account it was sent to, or by any account when nobody wrote
+        down which (:mod:`kiln.print_accounts`).  *account* is the one signed
+        in here as the person asks (its code): it alone is asked to forget
+        every print of *design_id*, wherever they were printed."""
         if not job_id and not design_id:
             return 0
         where, args = ("job_id = ?", (job_id,)) if job_id else ("design_id = ?", (design_id,))
         with self._write_lock:
             rows = self._conn.execute(
-                f"SELECT account_sync_id, account_at_start FROM print_outcomes WHERE {where}", args,
+                "SELECT account_sync_id, account_sent_to, account_at_start, account_pushed_state "
+                f"FROM print_outcomes WHERE {where}", args,
             ).fetchall()
-            owed = [("print", r[0], "" if r[1] in (None, self.TOLD_TO_NOBODY) else r[1]) for r in rows if r[0]]
+            owed = [("print", r[0], went_to) for r in rows if r[0] for went_to in self._went_to(r[1], r[2], r[3])]
             if design_id and account:
                 owed.append(("design", design_id, account))
             self._conn.execute(f"DELETE FROM print_outcomes WHERE {where}", args)
@@ -4364,6 +4369,18 @@ class KilnDB:
             self._owe_forgets(owed)
             self._conn.commit()
         return len(rows)
+
+    @staticmethod
+    def _went_to(sent_to: str | None, whose: str | None, taken: str | None) -> set[str]:
+        """The accounts a print with an id went to, from its row's
+        ``account_sent_to``, ``account_at_start`` and
+        ``account_pushed_state``; ``""`` stands for any account: the row says
+        it went and not where, or is one this computer never wrote down
+        whose it is."""
+        went = set((sent_to or "").split())
+        if print_accounts.SOMEWHERE in went or (not went and (taken or whose is None)):
+            return {""}
+        return went
 
     def forget_owed(self, account: str, limit: int = 200) -> dict[str, list[str]]:
         """What to ask *account* (its code) to forget now, at most *limit* of
@@ -4454,16 +4471,15 @@ class KilnDB:
     def outcomes_owed_to_account(
         self, limit: int = 200, *, account: str = "", leaving_out: Iterable[int] = (),
     ) -> list[dict[str, Any]]:
-        """Rows whose current ending *account* (its code, as
-        ``account_at_start`` keeps it) has not taken, less the ids in
-        *leaving_out*.
+        """Rows whose current ending *account* (its code) has coming and has
+        not taken, less the ids in *leaving_out*.
 
-        A print Kiln started while this computer was signed in goes to the
-        account it was signed in to, and to no other; one marked
-        :data:`TOLD_TO_NOBODY` goes to none.  A row with no account goes only
-        when it names a kept version or a start left on Kiln's servers.  A
-        ``pending`` row waits until it settles or goes ``unknown``; an
-        ``unknown`` row goes as ``unknown``.
+        The account's own prints (:mod:`kiln.print_accounts`): each one Kiln
+        started while it was signed in here, and each it did not start that
+        names a kept version or a start left on Kiln's servers.  Of the prints
+        from before this computer wrote down whose each is, every one that
+        names either.  A ``pending`` row waits until it settles or goes
+        ``unknown``; an ``unknown`` row goes as ``unknown``.
 
         The rows that name a version or a start come first, oldest first,
         then the rest, newest first: a print the account does not take yet
@@ -4473,26 +4489,50 @@ class KilnDB:
         out = ",".join(str(int(row_id)) for row_id in leaving_out) or "-1"
         rows = self._conn.execute(
             "SELECT * FROM print_outcomes "
-            f"WHERE (account_at_start = ? OR (account_at_start IS NULL AND {named})) AND outcome <> 'pending' "
+            f"WHERE (account_at_start = ? OR ({named} AND (account_at_start = ? "
+            "OR (account_at_start IS NULL AND created_at < ?)))) AND outcome <> 'pending' "
             f"AND (kept IS NULL OR kept <> 'local') AND id NOT IN ({out}) "
             "AND (account_pushed_state IS NULL OR account_pushed_state <> "
             "outcome || '|' || COALESCE(determined_by, '') || CASE WHEN note_by IS NULL THEN '' "
             "ELSE '|' || note_by || '|' || COALESCE(notes, '') END) "
             f"ORDER BY CASE WHEN {named} THEN 0 ELSE 1 END, "
             f"CASE WHEN {named} THEN created_at ELSE -created_at END LIMIT ?",
-            (account, limit),
+            (account, print_accounts.NOT_STARTED_HERE + account, self._print_accounts_since(), limit),
         ).fetchall()
         return [self._outcome_row_to_dict(r) for r in rows]
 
-    def claim_account_sync_id(self, row_id: int, account: str) -> str:
-        """The row's id on the account: kept if the start was handed one,
-        minted once otherwise, and never changed after.
+    def _print_accounts_since(self) -> float:
+        """When this computer began to write down whose each print is; a time
+        before every print when that cannot be read, so no print is taken for
+        an older one."""
+        try:
+            return float(self.get_setting(print_accounts.SINCE_SETTING) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
 
-        A row that names no account is given *account* (its code), the one the
-        id is for, in the same step as its first id: every later word about
-        the print, and its delete, then goes there and nowhere else.  One that
-        already has an id, or was already taken, went to an account nobody
-        wrote down, so it goes on naming none (:meth:`forget_owed`).
+    def _migrate_print_accounts(self) -> None:
+        """The first time only: write down when this computer began to say
+        whose each print is, and that every row already sent by then went
+        somewhere nobody wrote down."""
+        if self.get_setting(print_accounts.SINCE_SETTING) is not None:
+            return
+        with self._write_lock:
+            self._conn.execute(
+                "UPDATE print_outcomes SET account_sent_to = ? WHERE account_at_start IS NULL "
+                "AND account_sent_to IS NULL AND (account_sync_id IS NOT NULL OR account_pushed_state IS NOT NULL)",
+                (print_accounts.SOMEWHERE,),
+            )
+            self._conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                (print_accounts.SINCE_SETTING, repr(time.time())),
+            )
+            self._conn.commit()
+
+    def claim_account_sync_id(self, row_id: int) -> str:
+        """The row's id on the account: kept if the start was handed one,
+        minted once otherwise, and never changed after.  Having one says
+        nothing about whose the print is or where it went
+        (:mod:`kiln.print_accounts`).
 
         Not the job id: that starts as a placeholder and is swapped for the
         printer's own label (often the file's name) when the firmware reports
@@ -4508,10 +4548,9 @@ class KilnDB:
                 return str(row[0])
             sync_id = uuid.uuid4().hex
             self._conn.execute(
-                "UPDATE print_outcomes SET account_sync_id = ?, account_at_start = CASE "
-                "WHEN account_pushed_state IS NULL THEN COALESCE(account_at_start, ?) ELSE account_at_start END "
+                "UPDATE print_outcomes SET account_sync_id = ? "
                 "WHERE id = ? AND account_sync_id IS NULL",
-                (sync_id, account or None, row_id),
+                (sync_id, row_id),
             )
             self._conn.commit()
             got = self._conn.execute(
@@ -5403,11 +5442,12 @@ class KilnDB:
         return [self._outcome_row_to_dict(r) for r in rows]
 
     def _outcome_row_to_dict(self, row) -> dict[str, Any]:
-        """Convert a print_outcomes row to a dictionary.  Whose account hears
-        of the print (``account_at_start``) is read by this store alone
-        (:meth:`outcomes_owed_to_account`), so no reader is handed it."""
+        """Convert a print_outcomes row to a dictionary.  Whose the print is
+        and where it was sent (:mod:`kiln.print_accounts`) are read by this
+        store alone, so no reader is handed them."""
         d = dict(row)
         d.pop("account_at_start", None)
+        d.pop("account_sent_to", None)
         if d.get("settings"):
             d["settings"] = json.loads(d["settings"])
         if d.get("environment"):

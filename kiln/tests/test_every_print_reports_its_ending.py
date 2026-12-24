@@ -131,12 +131,18 @@ def test_a_sign_in_that_has_run_out_is_still_that_persons(desk):
     assert len(desk.push()) == 1
 
 
-def test_whose_print_it_is_is_settled_at_its_start(desk):
+def test_a_word_given_while_somebody_else_is_signed_in_does_not_make_it_theirs(desk):
     desk.computer.sign_in("mine")
     desk.prints("failed")
-    job = get_db().list_print_outcomes(include_all=True)[0]["job_id"]
-    assert get_db().set_outcome_account(job, "another") is False
-    assert len(desk.push()) == 1
+    desk.computer.sign_in("theirs")
+    (row,) = get_db().list_print_outcomes(include_all=True)
+    get_db().save_print_outcome({
+        "job_id": row["job_id"], "printer_name": row["printer_name"], "outcome": "success",
+        "determined_by": "user_reported",
+    })
+    assert desk.push() == []
+    desk.computer.sign_in("mine")
+    assert [sent["ending"] for sent in desk.push()] == ["success"]
 
 
 def test_whose_print_it_is_stays_with_the_store(desk):
@@ -151,25 +157,6 @@ def test_whose_print_it_is_stays_with_the_store(desk):
     code = account_code_on_file()
     assert len(code) == 32 and code not in json.dumps(told, default=str)
     assert len(desk.push()) == 1
-
-
-def test_a_kept_versions_print_started_signed_out_goes_as_it_always_has(desk):
-    desk.prints("failed", version_id="v-1", design_id="d-1")
-    desk.computer.sign_in("mine")
-    (row,) = desk.push()
-    assert (row["version_id"], row["ending"]) == ("v-1", "failed")
-
-
-def test_a_print_from_before_kiln_noted_the_account_is_never_sent(desk):
-    """A computer that is updated holds every print it ever recorded, and the
-    person was told of none of them going anywhere."""
-    db = get_db()
-    desk.computer.sign_in("mine")
-    db.open_pending_outcome(job_id="start:garage:1", printer_name="garage", file_name="old.gcode")
-    for job, ending in (("start:garage:1", "failed"), ("reported", "success")):
-        db.save_print_outcome({"job_id": job, "printer_name": "garage", "outcome": ending, "determined_by": "observed"})
-    assert len(db.list_print_outcomes(include_all=True)) == 2
-    assert desk.push() == []
 
 
 def test_a_job_the_printer_ran_by_itself_is_not_sent(desk):
@@ -211,13 +198,14 @@ def test_a_print_they_asked_not_to_keep_is_never_sent(desk):
     assert desk.push() == []
 
 
-def test_a_print_of_a_design_locked_to_this_computer_waits_here(desk):
+def test_a_print_whose_design_is_locked_while_it_runs_waits_here(desk):
     from kiln.history_vault import HistoryVault
 
     desk.computer.sign_in("mine")
+    desk.starts(design_id="d-1")
     vault = HistoryVault()
     vault.set_locked("d-1", True)
-    desk.prints("failed", design_id="d-1")
+    desk.ends("failed")
     assert desk.push() == []
     vault.set_locked("d-1", False)
     vault.close()
@@ -722,9 +710,9 @@ def test_with_nothing_locked_here_no_lookup_holds_a_print(desk, by_name, monkeyp
 def test_prints_that_stay_here_hold_back_no_other(desk, by_name):
     """More of them than one push carries, and all older than the ones that
     may go."""
-    by_name.lock("mug")
     for n in range(5):
         desk.prints("failed", f"mug_{n}.gcode", version_id="v-mug", design_id="mug")
+    by_name.lock("mug")
     for n in range(3):
         desk.prints("failed", f"jar_{n}.gcode", version_id="v-jar", design_id="jar")
     assert [row["design_id"] for row in desk.push(limit=2)] == ["jar", "jar"]

@@ -832,6 +832,22 @@ DECIDED: dict[str, str] = {
         "door opens the store first, and changes no outcome, note or answer; "
         "a row the person answered for is never matched."
     ),
+    "_migrate_account_forgets: SQL write DELETE": (
+        "the first opening of the store by a Kiln that keeps each owed delete "
+        "with its account takes the old list over; the list is Kiln's own, of "
+        "random ids, and every delete on it is still owed."
+    ),
+    "_migrate_account_forgets: SQL write INSERT": (
+        "the same first opening: the old list's deletes, each as a row of its own."
+    ),
+    "_migrate_print_accounts: SQL write INSERT": (
+        "the first opening of the store by a Kiln that writes down whose each "
+        "print is notes when that was, once."
+    ),
+    "_migrate_print_accounts: SQL write UPDATE": (
+        "the same first opening notes, on prints already sent, that nobody "
+        "wrote down to which account; no outcome, note or answer changes."
+    ),
     "kiln._pro_order_bridge.remember_quote: SQL write INSERT": (
         "keeps the quote Kiln's servers gave in this computer's quote cache, "
         "so an order placed from it is the one the person was shown; nothing "

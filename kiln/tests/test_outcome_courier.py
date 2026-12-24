@@ -22,6 +22,8 @@ import pytest
 
 from kiln import auth_session, outcome_courier
 from kiln.persistence import KilnDB
+from tests import _account_bench
+from tests._account_bench import owed_here
 
 
 @pytest.fixture
@@ -32,11 +34,8 @@ def db(tmp_path):
 
 
 @pytest.fixture
-def signed_in(monkeypatch):
-    monkeypatch.setattr(
-        auth_session, "resolve_api_bearer",
-        lambda *a, **k: auth_session.ApiBearer(token="tok", state="license"),
-    )
+def signed_in(monkeypatch, tmp_path):
+    return _account_bench.signed_in(monkeypatch, tmp_path)
 
 
 @pytest.fixture
@@ -138,7 +137,7 @@ def test_what_is_never_sent(db, signed_in, sent, monkeypatch):
     _print(db, job="start:a1:3")
     out = outcome_courier.push_owed(db=db)
     assert out["why"] == "locked_to_this_computer" and sent == []
-    assert len(db.outcomes_owed_to_account()) == 1
+    assert len(owed_here(db)) == 1
 
 
 def test_a_signed_out_computer_sends_nothing(db, sent, monkeypatch):
@@ -163,7 +162,7 @@ def test_a_refused_push_stays_owed(db, signed_in, monkeypatch):
     monkeypatch.setattr(outcome_courier, "_kept_here", lambda rows: set())
     _print(db)
     assert outcome_courier.push_owed(db=db)["why"] == "not_taken"
-    assert len(db.outcomes_owed_to_account()) == 1
+    assert len(owed_here(db)) == 1
 
 
 def test_every_settled_write_offers_itself(db, monkeypatch):
@@ -243,47 +242,48 @@ def vault(tmp_path, monkeypatch):
     return _Vault
 
 
-def test_a_row_naming_only_its_version_is_judged_by_its_design(db, vault):
+def test_a_row_naming_only_its_version_is_judged_by_its_design(db, vault, signed_in):
     """A print row may carry a version id and no design id; the design the
     records say that version belongs to decides, and a locked one stays here."""
     vault.versions = {"v-only": "secret-design"}
-    vault.locked = {"secret-design"}
     db.open_pending_outcome(job_id="j", printer_name="Shop A1", identity={"version_id": "v-only"})
     db.save_print_outcome({"job_id": "j", "printer_name": "Shop A1", "outcome": "success",
                            "determined_by": "observed"})
-    rows = db.outcomes_owed_to_account()
+    vault.locked = {"secret-design"}
+    rows = owed_here(db)
     assert outcome_courier._kept_here(rows) == {rows[0]["id"]}
     vault.locked = set()
     assert outcome_courier._kept_here(rows) == set()
 
 
-def test_a_version_only_the_library_has_is_judged_by_its_design(db, vault, monkeypatch):
+def test_a_version_only_the_library_has_is_judged_by_its_design(db, vault, signed_in, monkeypatch):
     """The history never took this version in; the library names its design,
     and the design is locked."""
     from kiln import held_versions
 
     monkeypatch.setattr(held_versions, "design_of", {"v-library": "secret-design"}.get)
-    vault.locked = {"secret-design"}
     db.open_pending_outcome(job_id="j", printer_name="Shop A1", identity={"version_id": "v-library"})
     db.save_print_outcome({"job_id": "j", "printer_name": "Shop A1", "outcome": "success",
                            "determined_by": "observed"})
-    rows = db.outcomes_owed_to_account()
+    vault.locked = {"secret-design"}
+    rows = owed_here(db)
     assert outcome_courier._kept_here(rows) == {rows[0]["id"]}
 
 
-def test_records_that_cannot_be_read_hold_everything_back(db, vault):
+def test_records_that_cannot_be_read_hold_everything_back(db, vault, signed_in):
     vault.broken = True
     _print(db)
-    rows = db.outcomes_owed_to_account()
-    assert outcome_courier._kept_here(rows) == {r["id"] for r in rows}
+    (row,) = owed_here(db)
+    assert outcome_courier._kept_here([row]) == {row["id"]}
 
 
-def test_no_records_at_all_holds_nothing_back(db, tmp_path, monkeypatch):
+def test_no_records_at_all_holds_nothing_back(db, signed_in, tmp_path, monkeypatch):
     import kiln.history_vault as hv
 
     monkeypatch.setattr(hv, "_kiln_home", lambda: tmp_path / "nowhere")
     _print(db)
-    assert outcome_courier._kept_here(db.outcomes_owed_to_account()) == set()
+    (row,) = owed_here(db)
+    assert outcome_courier._kept_here([row]) == set()
 
 
 # ---------------------------------------------------------------------------
@@ -331,11 +331,10 @@ def test_a_process_that_exits_at_once_still_sends_its_ending(tmp_path):
     marker = tmp_path / "sent.json"
     child = f"""
 import json, os
-from kiln import auth_session, outcome_courier
+from kiln import outcome_courier
 import kiln.history_courier as hc
 from kiln.persistence import get_db
 
-auth_session.resolve_api_bearer = lambda *a, **k: auth_session.ApiBearer(token="tok", state="license")
 def fake_request(tool, method, path, body=None, **kw):
     with open({str(marker)!r}, "w") as fh:
         json.dump(body, fh)
@@ -348,10 +347,13 @@ db.open_pending_outcome(job_id="start:a1:1", printer_name="Shop A1", file_name="
 db.save_print_outcome({{"job_id": "start:a1:1", "printer_name": "Shop A1", "outcome": "success",
                        "determined_by": "observed"}})
 """
+    _account_bench.Computer(tmp_path).sign_in("me")
     env = {
         **os.environ,
         "PYTHONPATH": str(pathlib.Path(kiln.__file__).parent.parent),
         "HOME": str(tmp_path),
+        "KILN_AUTH_HOME": str(tmp_path),
+        "KILN_API_URL": _account_bench.NOWHERE,
         "KILN_DB_PATH": str(tmp_path / "kiln.db"),
         "KILN_SANDBOX": "1",
         outcome_courier.TEST_OPT_IN_ENV: "1",
@@ -382,7 +384,7 @@ def test_an_account_choice_that_cannot_be_read_sends_nothing(db, signed_in, monk
     _print(db)
     assert outcome_courier.push_owed(db=db)["why"] == "choice_unread"
     assert outcome_courier.PUSH_PATH not in sent
-    assert len(db.outcomes_owed_to_account()) == 1
+    assert len(owed_here(db)) == 1
 
 
 def _wait_for(done, seconds=5.0):

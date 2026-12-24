@@ -25,6 +25,8 @@ from kiln import ending_question, failure_vocabulary, outcome_courier
 from kiln import persistence as store
 from kiln._pro_fault_bridge import failure_mode_of as _the_real_one
 from kiln._pro_fault_bridge import served_reading
+from tests import _account_bench
+from tests._account_bench import owed_here
 
 CODE = 0x0F00_0001
 SHOWN = "0F00-0001"
@@ -194,22 +196,26 @@ def _owed_row(job: str = "job-1") -> int:
     })
 
 
-def test_the_account_is_sent_the_name_after_it_took_the_row(servers: _Servers) -> None:
+def test_the_account_is_sent_the_name_after_it_took_the_row(servers: _Servers, monkeypatch, tmp_path) -> None:
+    _account_bench.signed_in(monkeypatch, tmp_path)
     db = store.get_db()
     row_id = _owed_row()
     db.mark_pushed_to_account(row_id, db.account_push_state(_row()), "other")
-    assert db.outcomes_owed_to_account() == []
+    assert owed_here(db) == []
     assert not db.name_failure(row_id, "filament_runout", print_error=CODE + 1), "another code's name"
-    assert db.outcomes_owed_to_account() == []
+    assert owed_here(db) == []
     assert db.name_failure(row_id, "filament_runout", print_error=CODE)
-    (owed,) = db.outcomes_owed_to_account()
+    (owed,) = owed_here(db)
     assert outcome_courier.account_row(owed, "0" * 32)["failure_mode"] == "filament_runout"
 
 
-def test_a_row_named_while_it_was_on_its_way_is_sent_again(servers: _Servers, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_row_named_while_it_was_on_its_way_is_sent_again(
+    servers: _Servers, monkeypatch: pytest.MonkeyPatch, tmp_path,
+) -> None:
     import kiln.history_courier as history_courier
-    from kiln import auth_session, print_keeping
+    from kiln import print_keeping
 
+    _account_bench.signed_in(monkeypatch, tmp_path)
     db = store.get_db()
     row_id = _owed_row()
     sent: list[str] = []
@@ -221,7 +227,6 @@ def test_a_row_named_while_it_was_on_its_way_is_sent_again(servers: _Servers, mo
         return {"success": True, "kept": [], "held": [], "refused": 0}
 
     monkeypatch.setattr(history_courier, "_request", _account)
-    monkeypatch.setattr(auth_session, "resolve_api_bearer", lambda *a, **k: auth_session.ApiBearer(token="t", state="license"))
     monkeypatch.setattr(print_keeping, "refresh_account_choice", lambda *a, **k: print_keeping.ACCOUNT)
     outcome_courier.push_owed()
     outcome_courier.push_owed()

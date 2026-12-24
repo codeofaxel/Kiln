@@ -2,15 +2,13 @@
 
 Every print Kiln starts is one row on this computer (``print_outcomes`` in
 ``kiln.persistence``): which version, which machine, which nozzle, how it
-ended and who said so.  When a print Kiln started while the person was signed
-in settles, whatever its ending, its row is copied to the account this
-computer was signed in to at the start, and to no other: the workshop's
-version row can then show the mark, the start on the account gets its ending,
-and they can answer "did it come out?" from a phone.  A print that names no
-account is the first one's it is sent to from then on.  An ending nobody could
-name goes up as ``unknown``, never as a success.  The account keeps the same
-rule this computer does: a weaker source never changes an ending a stronger
-one settled.
+ended and who said so.  Whose it is is written on it as it starts
+(:mod:`kiln.print_accounts`).  When it settles, whatever its ending, its row is
+copied to that account and to no other: the workshop's version row can then
+show the mark, the start on the account gets its ending, and they can answer
+"did it come out?" from a phone.  An ending nobody could name goes up as
+``unknown``, never as a success.  The account keeps the same rule this computer
+does: a weaker source never changes an ending a stronger one settled.
 
 What goes up for every print, and all that goes up for a print of no kept
 version: the row's own account id (random, minted here once; never the job
@@ -43,14 +41,13 @@ No printer name, serial, address, file name, settings, spool id, spool name or
 color; a system string in ``notes`` with no label (a hook's "auto-recorded
 ...") stays here.
 
-Not sent: a print started with nobody signed in, one from before this
-computer kept whose account a print is for, and one Kiln did not start, unless
-the row names a kept version or a start Kiln's servers recorded; a print still
-``pending``; a print kept on this computer only (:mod:`kiln.print_keeping`) or
-of a design locked to it; while any design is locked to it, a print whose own
-design could not be read (:func:`locked_here`), until it can be; anything at
-all when nobody is signed in, or when the sign-in changes before a push is
-sent (:func:`push_owed`); and anything on Kiln's own servers.  Switched off
+Not sent: a print that is not the signed-in account's own, and one that is
+nobody's (:mod:`kiln.print_accounts`); a print still ``pending``; one kept on
+this computer only (:mod:`kiln.print_keeping`); one of a design that is locked
+to it now, and, while any design is, one whose own design could not be read
+(:func:`locked_here`), until it can be; anything at all when nobody is signed
+in, or when the sign-in changes before a push is sent (:func:`push_owed`); and
+anything on Kiln's own servers.  Switched off
 with ``KILN_OUTCOME_COURIER=0``; quiet under a test run or a sandbox unless
 ``KILN_OUTCOME_COURIER_IN_TESTS=1``.
 
@@ -535,7 +532,7 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
     payload: list[dict[str, Any]] = []
     states: list[tuple[int, str, str]] = []
     for row in sendable:
-        sync_id = db.claim_account_sync_id(row["id"], account)
+        sync_id = db.claim_account_sync_id(row["id"])
         if not _SYNC_ID.match(sync_id):
             continue
         state = db.account_push_state(row)
@@ -549,6 +546,7 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
     body = {"rows": scrub(payload, version_keys=VERSION_FIELDS[SENDER]), after_print_question.REQUEST_KEY: True}
     if account_code_on_file() != account:
         return {"sent": 0, "why": "sign_in_changed", "owed": len(payload)}
+    db.note_sent_to_account([row_id for row_id, _state, _failure_mode in states], account)
     answer = _request(TOOL, "POST", PUSH_PATH, body, timeout=wait, bearer=bearer)
     if answer.get("success") is False or answer.get("status") == "error":
         return {"sent": 0, "why": "not_taken", "code": answer.get("code"), "owed": len(payload)}

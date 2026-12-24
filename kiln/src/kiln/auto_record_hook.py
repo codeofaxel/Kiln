@@ -904,8 +904,6 @@ def open_pending_outcome(
             get_db().set_outcome_part(job_id, identity.get("lineage_id"), identity.get("part_source"))
         if row_id is not None and identity and identity.get("start_event_id"):
             get_db().set_outcome_start_event(job_id, identity["start_event_id"])
-        if row_id is not None and (account := _account_told(file_name, identity)):
-            get_db().set_outcome_account(job_id, account)
         if row_id is not None and identity and identity.get("version_id"):
             # What this print will owe the person once it comes out, asked
             # now so it is in hand the moment it finishes.
@@ -916,31 +914,6 @@ def open_pending_outcome(
     except Exception as exc:
         _logger.debug("open_pending_outcome failed (non-fatal): %s", exc)
         return None
-
-
-def _account_told(file_name: str | None, identity: dict[str, Any] | None) -> str:
-    """The account the print starting now reports its ending to, as the code
-    its row keeps (:func:`kiln.auth_session.account_code_on_file`): the one
-    this computer is signed in to, or ``""`` when nobody is.
-
-    :data:`kiln.persistence.KilnDB.TOLD_TO_NOBODY` for a print of a design
-    locked to this computer whose row does not name the design, so nothing
-    later mistakes it for a print of no design.  One whose row names it, and
-    one whose design could not be read just now, are judged when the row is
-    sent (:mod:`kiln.outcome_courier`).  Never raises."""
-    from kiln.persistence import KilnDB
-
-    try:
-        from kiln.auth_session import account_code_on_file
-        from kiln.outcome_courier import locked_here
-
-        row = {**(identity or {}), "file_name": file_name}
-        if not (row.get("version_id") or row.get("design_id")) and locked_here(row):
-            return KilnDB.TOLD_TO_NOBODY
-        return account_code_on_file()
-    except Exception:  # noqa: BLE001 -- a print is told to nobody rather than to a guess
-        _logger.debug("the account a print reports to was not read", exc_info=True)
-        return KilnDB.TOLD_TO_NOBODY
 
 
 def _saved_version_of(file_name: str | None, part: dict[str, Any], *, by_name: bool = False) -> dict[str, Any]:

@@ -130,15 +130,36 @@ class Account:
         return [row for _whose, row in rows]
 
 
-def here(monkeypatch: pytest.MonkeyPatch, folder: Path) -> tuple[Computer, Account]:
-    """This computer, signed out and remembering nothing of any account, and
-    the servers that answer its pushes.  Anything else a signed-in Kiln would
-    ask of them finds nobody there."""
+def _signed_out(monkeypatch: pytest.MonkeyPatch, folder: Path) -> Computer:
     monkeypatch.setenv("KILN_AUTH_HOME", str(folder))
     monkeypatch.setattr("kiln.sharing_consent.store_path", lambda: folder / ".kiln" / "sharing.json")
     for address in ("KILN_API_URL", "KILN_CLOUD_API_URL"):
         monkeypatch.setenv(address, NOWHERE)
     monkeypatch.setenv("KILN_NO_UPDATE_CHECK", "1")
+    return Computer(folder)
+
+
+def signed_in(monkeypatch: pytest.MonkeyPatch, folder: Path, who: str = "me") -> Computer:
+    """This computer, signed in to *who*'s account the way ``kiln signin``
+    leaves it, for a test that answers for the servers itself.  A print made
+    from now on is *who*'s (:mod:`kiln.print_accounts`)."""
+    computer = _signed_out(monkeypatch, folder)
+    computer.sign_in(who)
+    return computer
+
+
+def owed_here(db: Any) -> list[dict[str, Any]]:
+    """The rows the account this computer is signed in to has coming."""
+    from kiln.auth_session import account_code_on_file
+
+    return db.outcomes_owed_to_account(account=account_code_on_file())
+
+
+def here(monkeypatch: pytest.MonkeyPatch, folder: Path) -> tuple[Computer, Account]:
+    """This computer, signed out and remembering nothing of any account, and
+    the servers that answer its pushes.  Anything else a signed-in Kiln would
+    ask of them finds nobody there."""
+    computer = _signed_out(monkeypatch, folder)
     account = Account()
     monkeypatch.setattr(httpx, "request", account.answer)
-    return Computer(folder), account
+    return computer, account
