@@ -65,40 +65,12 @@ class Account:
         self.revoked: list[tuple[str, str]] = []
         self.answers = True
         self.asked: list[str] = []
-        #: Whether the account knows how to be told which printer always
-        #: allow is for, and that the printer was renamed.
-        self.carries = False
-        #: A refusal it gives a rename, in its own word.
-        self.refuses_the_rename = ""
-        self.said: list[tuple[str, dict[str, Any]]] = []
 
     def always_allow(self, printer: str, grant: str = "dlg_1") -> None:
         self.delegations.append({
             "id": grant, "always": True, "live": True, "grantee": self.computer, "printers": [printer],
-            "grantor": "account:me", "issued_at_epoch": 1.0, "machine_code": "", "renames": [],
+            "grantor": "account:me", "issued_at_epoch": 1.0,
         })
-
-    def _carry(self, path: str, body: dict[str, Any]) -> _Answer:
-        grant = next((d for d in self.delegations if f"/delegations/{d['id']}/" in path and d["always"]), None)
-        if grant is None or not grant["live"]:
-            return _Answer(404, {"success": False, "error": "delegation_unknown"})
-        self.said.append((path.rsplit("/", 1)[-1], dict(body)))
-        if path.endswith("/bind"):
-            if grant["machine_code"] not in ("", body["machine_code"]):
-                return _Answer(409, {"success": False, "error": "bound_to_another"})
-            grant["machine_code"] = body["machine_code"]
-            return _Answer(200, {"success": True, "delegation": dict(grant)})
-        if self.refuses_the_rename:
-            return _Answer(409, {"success": False, "error": self.refuses_the_rename})
-        if (
-            grant["machine_code"] != body["machine_code"] or body["seq"] != len(grant["renames"])
-            or body["old_name"].lower() != grant["printers"][0].lower()
-        ):
-            return _Answer(409, {"success": False, "error": "stale"})
-        grant["printers"] = [body["new_name"]]
-        grant["renames"] = [*grant["renames"], {"old_name": body["old_name"], "new_name": body["new_name"]}]
-        grant["answers_to_default"] = True
-        return _Answer(200, {"success": True, "delegation": dict(grant)})
 
     def delegation(self, printer: str) -> None:
         self.delegations.append({
@@ -121,19 +93,6 @@ class Account:
             body = kw["json"]
             self.renames.append((body["old_name"], body["new_name"]))
             return _Answer(200, {"success": True})
-        if self.carries and method == "POST" and path.endswith(("/bind", "/renamed")):
-            return self._carry(path, kw["json"])
-        if (method, path) == ("GET", f"{ROUTE}/may-i-print"):
-            asked = kw["params"]
-            grant = next((
-                d for d in self.delegations
-                if d["always"] and d["live"] and d.get("machine_code") in ("", asked.get("machine_code"))
-                and asked["printer_name"].lower() in (
-                    d["printers"][0].lower(), "default" if d.get("answers_to_default") else d["printers"][0].lower(),
-                )
-            ), None)
-            authority = {"kind": "machine_always", "id": grant["id"], "grantor": "account:me"} if grant else None
-            return _Answer(200, {"success": True, "allowed": grant is not None, "authority": authority})
         raise ConnectionError(f"nothing here answers {method} {path}")
 
     def post(self, url: str, **kw: Any) -> _Answer:
@@ -438,75 +397,6 @@ class TestItKeepsTheWordWhileAnythingWouldBeTurnedOff:
         [copy] = consent_windows.live_windows()
         assert copy.id == "w_copy" and copy.revoked_at is None and here["account"].revoked == []
         assert here["account"].renames == [("default", NEW), (NEW, "default")]
-
-
-class TestAlwaysAllowOnTheAccountComesWithIt:
-    """With an account that carries its own always allow to the printer's
-    new name, the printer is named and always allow stays on."""
-
-    @pytest.mark.parametrize("copy_here", [True, False], ids=["its copy is here", "no copy here yet"])
-    def test_the_account_carries_it_and_the_printer_is_named(self, here, copy_here):
-        import kiln.server as srv
-        from kiln import bridge_client, consent_windows
-        from kiln.outbound_guard import machine_code
-
-        account = here["account"]
-        account.carries = True
-        account.always_allow("default")
-        machine = consent_windows.machine_under("default")
-        if copy_here:
-            _copy_of_the_accounts()
-        _start()
-
-        assert list(yaml.safe_load(here["path"].read_text())["printers"]) == [NEW]
-        assert _records(here, NEW) == EVERYTHING and _records(here, "default") == NOTHING
-        [grant] = account.delegations
-        assert grant["live"] is True and grant["printers"] == [NEW] and account.revoked == []
-        assert grant["machine_code"] == machine_code(machine)
-        assert [kind for kind, _body in account.said] == ["bind", "renamed"]
-        assert account.said[-1][1] == {
-            "machine_code": machine_code(machine), "old_name": "default", "new_name": NEW, "seq": 0,
-        }
-        [copy] = consent_windows.live_windows()
-        assert copy.account_grant == "dlg_1" and copy.scope == (NEW,) and copy.machine == machine
-        # A print that names no printer is aimed at the word, and one that
-        # names the printer at its name: both are still covered, on this machine.
-        assert srv._resolve_effective_printer_name(None) == "default"
-        for aimed in ("default", NEW):
-            assert consent_windows._always_stands(copy, aimed), aimed
-            assert consent_windows.account_confirms(copy, aimed), aimed
-            assert bridge_client.read_always_allow(aimed).id == "dlg_1"
-        rows = _rows(_status())
-        assert set(rows) == {NEW} and "needs_a_name" not in rows[NEW]
-
-    def test_an_account_that_refuses_at_the_last_step_leaves_everything_as_it_was(self, here):
-        from kiln import consent_windows
-
-        account = here["account"]
-        account.carries, account.refuses_the_rename = True, "name_taken"
-        account.always_allow("default")
-        _copy_of_the_accounts()
-        before = here["path"].read_bytes()
-        _start()
-        _left_as_it_was(here, before)
-        [copy] = consent_windows.live_windows()
-        assert copy.scope == ("default",) and copy.revoked_at is None
-        assert account.delegations[0]["printers"] == ["default"] and account.delegations[0]["live"] is True
-        assert account.renames in ([], [("default", NEW), (NEW, "default")])
-        assert _rows(_status())["default"]["note"] == KEPT
-
-    def test_a_copy_for_another_machine_is_never_carried(self, here):
-        from kiln import consent_windows
-
-        account = here["account"]
-        account.carries = True
-        account.always_allow("default")
-        _copy_of_the_accounts(machine="octoprint:serial:zzz999")
-        before = here["path"].read_bytes()
-        _start()
-        assert here["path"].read_bytes() == before and account.said == []
-        assert account.delegations[0]["printers"] == ["default"]
-        assert all(w.scope == ("default",) for w in consent_windows.all_windows())
 
 
 class TestItKeepsTheWordWhenTheAccountCannotBeRead:

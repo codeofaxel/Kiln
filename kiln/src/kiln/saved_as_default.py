@@ -21,12 +21,11 @@ A printer saved as ``default`` that is the only saved printer IS the active
 one, and everything filed under the word is its own.  At start it is given a
 name of its own too (:func:`alone`, :func:`name_it_at_start`), through the
 same door, and only when the door finds that every standing permission that
-names it comes with it and nothing is left behind.  Always allow on the
-person's Kiln account comes with it when the account carries its own record
-to the new name; when the account cannot, the printer keeps the word, and
-every list of printers says why with the sentence
-:func:`kept_for_always_allow_sentence` gives.  Anything else that holds the
-name is looked at again at the next start, and nothing is said of it.
+names it comes with it and nothing is left behind.  When always allow on the
+person's Kiln account names it, it keeps the word, and every list of
+printers says why with the sentence :func:`kept_for_always_allow_sentence`
+gives.  Anything else that holds the name is looked at again at the next
+start, and nothing is said of it.
 """
 
 from __future__ import annotations
@@ -347,9 +346,8 @@ def name_it_at_start(*, config_path: Path | None = None) -> dict[str, Any] | Non
     refuses.  For the one :func:`alone` finds, everything filed under the
     word moves with it, and the door is asked to turn off and leave behind
     nothing (``closes_nothing``): when it refuses because always allow on
-    the person's Kiln account names the printer and the account did not
-    carry it, :func:`listing` says so; any other refusal is asked again at
-    the next start.
+    the person's Kiln account names the printer, :func:`listing` says so;
+    any other refusal is asked again at the next start.
     """
     try:
         path = config_path or _config_path()
