@@ -1,0 +1,32 @@
+{
+  "name": "kiln-3d-printing",
+  "displayName": "Kiln for 3D printing",
+  "version": "1.0.0",
+  "description": "3D printing from Claude: design a part, check it, and print it on your own 3D printer, then monitor, pause or cancel it. Version control for every design you save. Works with Bambu Lab, Creality, Prusa, Elegoo, Klipper and OctoPrint printers. No printer? No problem. Get a real price to have it printed and mailed to you.",
+  "author": {
+    "name": "Hadron Labs Inc.",
+    "url": "https://www.kiln3d.com"
+  },
+  "homepage": "https://www.kiln3d.com/claude",
+  "repository": "https://github.com/codeofaxel/Kiln",
+  "license": "AGPL-3.0-or-later",
+  "icon": ".claude-plugin/icon.png",
+  "keywords": [
+    "3d-printing",
+    "3d-printer",
+    "3d-print",
+    "printer-control",
+    "bambu-lab",
+    "creality",
+    "prusa",
+    "elegoo",
+    "klipper",
+    "octoprint",
+    "slicer",
+    "cad",
+    "stl",
+    "version-control",
+    "filament"
+  ],
+  "privacyPolicyUrl": "https://www.kiln3d.com/privacy"
+}
