@@ -1,6 +1,6 @@
 ---
 name: make-a-3d-printable-part
-description: Design a real object to 3D print and check that it will print. Use when the user wants to make, replace or personalize a physical thing, such as a hook, bracket, stand, box, lid, knob, adapter, coaster or keychain, wants a 3D model or an STL or 3MF file to print, or asks whether a part will print.
+description: Design a real object to 3D print and check that it will print. Use when the user wants to make, replace or personalize a physical thing, such as a hanger, bracket, stand, box, lid, knob, adapter, coaster or keychain, wants a 3D model or an STL or 3MF file to print, or asks whether a part will print.
 ---
 
 # Make a 3D-printable part

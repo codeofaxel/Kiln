@@ -8,7 +8,7 @@ Ask Claude for a real object and get one. Kiln lets Claude design a part, open i
 
 ## What you can ask
 
-- "Make me a headphone hook that screws under my desk."
+- "Make me a headphone hanger that screws under my desk."
 - "Will this bracket print? What should I change?"
 - "Print it on my printer."
 - "How's my print going?"
@@ -20,13 +20,13 @@ Ask Claude for a real object and get one. Kiln lets Claude design a part, open i
 
 ## What you need
 
-- A free Kiln account. Claude opens the sign-in when you connect Kiln. Some tools have a monthly allowance or need a paid Kiln plan.
-- To use your own printer, Kiln installed on the computer next to it: https://www.kiln3d.com/install. It works with Bambu Lab, Creality, Prusa, Elegoo, and most Klipper and OctoPrint printers.
+- A free Kiln account. You make one when you connect Kiln. Some tools have a monthly allowance or need a paid Kiln plan.
+- To use your own printer, Kiln running on the computer next to it. Kiln's website shows how to set it up. It works with Bambu Lab, Creality, Prusa, Elegoo, and most Klipper and OctoPrint printers.
 - No printer is needed to design, check or price a part.
 
 ## What it connects to
 
-This plugin has one connector, Kiln's own server at `https://api.kiln3d.com/mcp`, and four skills that tell Claude how to use it. It installs nothing and runs nothing on your computer.
+This plugin has one connector, Kiln's own server , and four skills that tell Claude how to use it. The plugin runs nothing on your computer.
 
 - Designs you save go in your Kiln account, with every version. A free account keeps 3 designs at a time. You can share one or make it public, and take either back.
 - A print goes to your printer through Kiln on your own computer. It starts only when you approve it, or under a standing permission you set up yourself and can turn off.

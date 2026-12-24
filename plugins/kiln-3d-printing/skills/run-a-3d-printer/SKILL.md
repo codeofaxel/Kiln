@@ -7,7 +7,7 @@ description: Print on the user's own 3D printer and look after the print. Use wh
 
 Kiln reaches the printer through the computer next to it.
 
-1. **See if it is connected** with `monitor_printer`. If there is no computer or printer, say which one is missing and point to https://www.kiln3d.com/install. Stop there: no other tool can reach the printer.
+1. **See if it is connected** with `monitor_printer`. If there is no computer or printer, say which one is missing and say that Kiln's website shows how to set it up. Stop there: no other tool can reach the printer.
 2. **Print a design with `print_design`.** Say which design, which printer and which plastic, so the user can catch a mix-up.
 3. **The user approves it.** Kiln asks them, and only they can answer. Tell them where to look, then wait. Never say a print has started until Kiln says so.
 4. **Watch when they ask** with `watch_printer`. Pass on what it reports as it is: progress, time left, and anything wrong.
