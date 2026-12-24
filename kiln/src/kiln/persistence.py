@@ -780,9 +780,9 @@ class KilnDB:
                 self._conn.execute(
                     f"ALTER TABLE print_outcomes ADD COLUMN {name} TEXT DEFAULT NULL"
                 )
-        # The start this print's ending ends, and whether any plastic was
-        # laid before it ended (:attr:`START_KEY_COLUMNS`): each NULL when
-        # not known.
+        # The start this print's ending ends, whether any plastic was laid
+        # before it ended, and whose account hears it
+        # (:attr:`START_KEY_COLUMNS`): each NULL when not known.
         for name, sql_type in self.START_KEY_COLUMNS.items():
             if name not in columns:
                 self._conn.execute(
@@ -1209,7 +1209,8 @@ class KilnDB:
                     firmware_version    TEXT DEFAULT NULL,
                     experiment          TEXT DEFAULT NULL,
                     start_event_id      TEXT DEFAULT NULL,
-                    reached_plastic     INTEGER DEFAULT NULL
+                    reached_plastic     INTEGER DEFAULT NULL,
+                    account_at_start    TEXT DEFAULT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_print_outcomes_printer
                     ON print_outcomes(printer_name);
@@ -3121,9 +3122,15 @@ class KilnDB:
     #: once at the start and held by one row only; the ending sent to the
     #: account names it.  ``reached_plastic``: 1 when plastic was laid before
     #: the print ended, 0 when it ended before any was, NULL when not known.
+    #: ``account_at_start``: the account this computer was signed in to when
+    #: Kiln started the print, as a one-way code
+    #: (:func:`kiln.auth_session.account_code_on_file`), written once at the
+    #: start; NULL for a print started with nobody signed in, one Kiln did not
+    #: start, and one from before this column.  Kept on this computer.
     START_KEY_COLUMNS = {
         "start_event_id": "TEXT",
         "reached_plastic": "INTEGER",
+        "account_at_start": "TEXT",
     }
     #: How much plastic a print used (:mod:`kiln.material_used`): the grams,
     #: where the figure came from, the filament it is for, and a JSON list
@@ -3819,6 +3826,19 @@ class KilnDB:
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
 
+    def set_outcome_account(self, job_id: str, account: str) -> bool:
+        """Write whose account hears how the print *job_id* names ended
+        (``account_at_start``), once.  Returns whether a row took it."""
+        if not job_id or not isinstance(account, str) or not account:
+            return False
+        with self._write_lock:
+            cur = self._conn.execute(
+                "UPDATE print_outcomes SET account_at_start = ? WHERE job_id = ? AND account_at_start IS NULL",
+                (account, job_id),
+            )
+            self._conn.commit()
+            return bool(getattr(cur, "rowcount", 0))
+
     def record_reached_plastic(
         self, printer_name: str, job_label: str | None, reached: bool, *, settled: bool = False,
     ) -> bool:
@@ -4367,25 +4387,35 @@ class KilnDB:
             state += f"|{row['note_by']}|{row.get('notes') or ''}"
         return state
 
-    def outcomes_owed_to_account(self, limit: int = 200) -> list[dict[str, Any]]:
-        """Rows whose current ending the account has not taken.
+    #: What an account can know a row by, beside the row's own id: a kept
+    #: version, or a start left on Kiln's servers.
+    _NAMES_A_VERSION_OR_A_START = "(COALESCE(version_id, '') <> '' OR COALESCE(start_event_id, '') <> '')"
 
-        A row goes when it is a print of a kept version, or when its start
-        left a record on Kiln's servers (``start_event_id``); a row with
-        neither names nothing the account holds.  A ``pending`` row waits
-        until it settles or goes ``unknown``; an ``unknown`` row goes as
-        ``unknown``.
+    def outcomes_owed_to_account(self, limit: int = 200, *, account: str = "") -> list[dict[str, Any]]:
+        """Rows whose current ending *account* (its code, as
+        ``account_at_start`` keeps it) has not taken.
+
+        A print Kiln started while this computer was signed in goes to the
+        account it was signed in to, and to no other.  A row with no such
+        account goes only when it names a kept version or a start left on
+        Kiln's servers.  A ``pending`` row waits until it settles or goes
+        ``unknown``; an ``unknown`` row goes as ``unknown``.
+
+        The rows that name a version or a start come first, oldest first,
+        then the rest, newest first: a print the account does not take yet
+        (:func:`kiln.outcome_courier.push_owed`) holds back no other.
         """
+        named = self._NAMES_A_VERSION_OR_A_START
         rows = self._conn.execute(
             "SELECT * FROM print_outcomes "
-            "WHERE ((version_id IS NOT NULL AND version_id <> '') "
-            "OR (start_event_id IS NOT NULL AND start_event_id <> '')) AND outcome <> 'pending' "
+            f"WHERE (account_at_start = ? OR (account_at_start IS NULL AND {named})) AND outcome <> 'pending' "
             "AND (kept IS NULL OR kept <> 'local') "
             "AND (account_pushed_state IS NULL OR account_pushed_state <> "
             "outcome || '|' || COALESCE(determined_by, '') || CASE WHEN note_by IS NULL THEN '' "
             "ELSE '|' || note_by || '|' || COALESCE(notes, '') END) "
-            "ORDER BY created_at ASC LIMIT ?",
-            (limit,),
+            f"ORDER BY CASE WHEN {named} THEN 0 ELSE 1 END, "
+            f"CASE WHEN {named} THEN created_at ELSE -created_at END LIMIT ?",
+            (account, limit),
         ).fetchall()
         return [self._outcome_row_to_dict(r) for r in rows]
 
@@ -5301,8 +5331,11 @@ class KilnDB:
         return [self._outcome_row_to_dict(r) for r in rows]
 
     def _outcome_row_to_dict(self, row) -> dict[str, Any]:
-        """Convert a print_outcomes row to a dictionary."""
+        """Convert a print_outcomes row to a dictionary.  Whose account hears
+        of the print (``account_at_start``) is read by this store alone
+        (:meth:`outcomes_owed_to_account`), so no reader is handed it."""
         d = dict(row)
+        d.pop("account_at_start", None)
         if d.get("settings"):
             d["settings"] = json.loads(d["settings"])
         if d.get("environment"):

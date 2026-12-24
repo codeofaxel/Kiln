@@ -2,45 +2,52 @@
 
 Every print Kiln starts is one row on this computer (``print_outcomes`` in
 ``kiln.persistence``): which version, which machine, which nozzle, how it
-ended and who said so.  When the person is signed in, a row is copied to
-their account once it settles if it is a print of a kept version, or if its
-start left a record on Kiln's servers: the workshop's version row can then
-show the mark, the start on the account gets its ending, and they can answer
-"did it come out?" from a phone.  An ending nobody could name goes up as
-``unknown``, never as a success.  The account keeps the same rule this
-computer does: a weaker source never changes an ending a stronger one
-settled.
+ended and who said so.  When a print Kiln started while the person was signed
+in settles, whatever its ending, its row is copied to the account this
+computer was signed in to at the start, and to no other: the workshop's
+version row can then show the mark, the start on the account gets its ending,
+and they can answer "did it come out?" from a phone.  An ending nobody could
+name goes up as ``unknown``, never as a success.  The account keeps the same
+rule this computer does: a weaker source never changes an ending a stronger
+one settled.
 
-What goes up, and nothing else: the row's own account id (random, minted here
-once; never the job id, which is often a file's name), the version, design and
-branch ids, the id of the start record Kiln's servers made for the print
-(theirs, handed to this computer at the start), whether any plastic was laid
-before the print ended (yes or no, left out when not known), the machine as a one-way code (:func:`kiln.outbound_guard.machine_code`,
-the same code for the same machine on this computer, meaningless anywhere
-else), the printer's model word, the material word, the nozzle size, the
-ending, who settled it, a failure-vocabulary word, the start and end times,
-a note the person or their agent wrote on how it came out, labelled with
-who wrote it (:mod:`kiln.outcome_note`), sent only when it changed here (a
-note deleted here goes up as a delete), and what the row holds of
-:mod:`kiln.print_evidence`: a one-way code of the settings the file was
-sliced with, how far the print got (a share and a layer number), the spool
-as a one-way code (:func:`kiln.outbound_guard.spool_code`) and the firmware
-version, only when it is a bare version
-(:func:`kiln.outbound_guard.version_text`); when the owner said to print
-an abrasive filament through a nozzle that is not wear-resistant, that word:
-the filaments' type words and each nozzle's position and material
-(:func:`kiln.print_lineage.soft_nozzle_of`); and, for a print that was an
-experiment (:mod:`kiln.experimental_print`), the word for which one and the
-nozzle sizes it used; and how much plastic it used
+What goes up for every print, and all that goes up for a print of no kept
+version: the row's own account id (random, minted here once; never the job
+id, which is often a file's name), the id of the start record Kiln's servers
+made for the print, when they made one (theirs, handed to this computer at
+the start), the ending, who settled it, a failure-vocabulary word, whether
+any plastic was laid before the print ended (yes or no, left out when not
+known), how far it got (a share and a layer number), the machine as a one-way
+code (:func:`kiln.outbound_guard.machine_code`, the same code for the same
+machine on this computer, meaningless anywhere else), the printer's model
+word, the material word, and the start and end times.
+
+For a print of a kept version, also: the version, design and branch ids, the
+nozzle size, a note the person or their agent wrote on how it came out,
+labelled with who wrote it (:mod:`kiln.outcome_note`), sent only when it
+changed here (a note deleted here goes up as a delete), and what the row
+holds of :mod:`kiln.print_evidence`: a one-way code of the settings the file
+was sliced with, the spool as a one-way code
+(:func:`kiln.outbound_guard.spool_code`) and the firmware version, only when
+it is a bare version (:func:`kiln.outbound_guard.version_text`); when the
+owner said to print an abrasive filament through a nozzle that is not
+wear-resistant, that word: the filaments' type words and each nozzle's
+position and material (:func:`kiln.print_lineage.soft_nozzle_of`); for a print
+that was an experiment (:mod:`kiln.experimental_print`), the word for which one
+and the nozzle sizes it used; and how much plastic it used
 (:func:`kiln.material_used.fields_of`: the grams, where the figure came from
-in one word, the filament's type words and grams per extruder).  No printer
-name, serial, address, file name, settings, spool
-id, spool name or color; a system string in ``notes`` with no label (a
-hook's "auto-recorded ...") stays here.
+in one word, the filament's type words and grams per extruder).
 
-Not sent: a print that is neither of a kept version nor of a start Kiln's
-servers recorded (nothing on the account to mark), a print still ``pending``, a design locked to this computer, anything at all when
-nobody is signed in, and anything on Kiln's own servers.  Switched off with
+No printer name, serial, address, file name, settings, spool id, spool name or
+color; a system string in ``notes`` with no label (a hook's "auto-recorded
+...") stays here.
+
+Not sent: a print started with nobody signed in, one from before this
+computer kept whose account a print is for, and one Kiln did not start, unless
+the row names a kept version or a start Kiln's servers recorded; a print still
+``pending``; a print kept on this computer only (:mod:`kiln.print_keeping`) or
+of a design locked to it; anything at all when nobody is signed in, and
+anything on Kiln's own servers.  Switched off with
 ``KILN_OUTCOME_COURIER=0``; quiet under a test run or a sandbox unless
 ``KILN_OUTCOME_COURIER_IN_TESTS=1``.
 
@@ -195,43 +202,52 @@ def flush(wait: float = _EXIT_WAIT_S) -> bool:
 
 
 def account_row(row: dict[str, Any], sync_id: str) -> dict[str, Any]:
-    """*row* as it goes to the account: the named fields, nothing else."""
+    """*row* as it goes to the account: the named fields, nothing else.  A
+    print of no kept version sends its ending alone."""
     from kiln.outbound_guard import machine_code, spool_code
     from kiln.outcome_note import NOTE_BY, clean_note
     from kiln.print_consent import as_start_event_id
     from kiln.print_evidence import wire_firmware
 
-    out: dict[str, Any] = {
-        "source_job_id": sync_id,
-        "version_id": row.get("version_id"),
-        "ending": row.get("outcome"),
-    }
-    # The start this ending ends.  A print of no kept version goes up under
-    # that start alone, and names no version.
+    out: dict[str, Any] = {"source_job_id": sync_id, "ending": row.get("outcome")}
+    # The start this ending ends, when Kiln's servers recorded one.
     event_id = as_start_event_id(row.get("start_event_id"))
     if event_id:
         out["print_event_id"] = event_id
-        if not out["version_id"]:
-            del out["version_id"]
     reached = row.get("reached_plastic")
     if reached in (0, 1):
         out["reached_plastic"] = bool(reached)
-    for key in ("design_id", "branch_id", "printer_model", "determined_by"):
-        value = row.get(key)
+    for key, src in (("printer_model", "printer_model"), ("determined_by", "determined_by"), ("material", "material_type")):
+        value = row.get(src)
         if isinstance(value, str) and value.strip():
             out[key] = value.strip()
     code = machine_code(row.get("machine_fingerprint")) if row.get("machine_fingerprint") else None
     if code:
         out["machine_code"] = code
-    material = row.get("material_type")
-    if isinstance(material, str) and material.strip():
-        out["material"] = material.strip()
-    nozzle = row.get("nozzle_diameter_mm")
-    if isinstance(nozzle, (int, float)) and not isinstance(nozzle, bool) and nozzle > 0:
-        out["nozzle_diameter_mm"] = float(nozzle)
     failure = row.get("failure_mode")
     if isinstance(failure, str) and _WORD.match(failure):
         out["failure_mode"] = failure
+    share = row.get("progress_at_end")
+    if isinstance(share, (int, float)) and not isinstance(share, bool) and 0.0 <= share <= 1.0:
+        out["progress_at_end"] = float(share)
+    layer = row.get("layer_at_end")
+    if isinstance(layer, int) and not isinstance(layer, bool) and layer >= 0:
+        out["layer_at_end"] = layer
+    for key, src in (("started_at", "created_at"), ("ended_at", "ended_at")):
+        when = row.get(src)
+        if isinstance(when, (int, float)) and not isinstance(when, bool) and when > 0:
+            out[key] = float(when)
+    if not row.get("version_id"):
+        return out
+
+    out["version_id"] = row["version_id"]
+    for key in ("design_id", "branch_id"):
+        value = row.get(key)
+        if isinstance(value, str) and value.strip():
+            out[key] = value.strip()
+    nozzle = row.get("nozzle_diameter_mm")
+    if isinstance(nozzle, (int, float)) and not isinstance(nozzle, bool) and nozzle > 0:
+        out["nozzle_diameter_mm"] = float(nozzle)
     if row.get("stop_reason_asked"):
         from kiln.failure_vocabulary import ending_wants_a_question
 
@@ -247,12 +263,6 @@ def account_row(row: dict[str, Any], sync_id: str) -> dict[str, Any]:
     settings = row.get("settings_code")
     if isinstance(settings, str) and _SETTINGS_CODE.fullmatch(settings):
         out["settings_code"] = settings
-    share = row.get("progress_at_end")
-    if isinstance(share, (int, float)) and not isinstance(share, bool) and 0.0 <= share <= 1.0:
-        out["progress_at_end"] = float(share)
-    layer = row.get("layer_at_end")
-    if isinstance(layer, int) and not isinstance(layer, bool) and layer >= 0:
-        out["layer_at_end"] = layer
     spool = spool_code(row.get("spool_id")) if isinstance(row.get("spool_id"), str) else None
     if spool:
         out["spool_code"] = spool
@@ -270,10 +280,6 @@ def account_row(row: dict[str, Any], sync_id: str) -> dict[str, Any]:
     from kiln.material_used import fields_of
 
     out.update(fields_of(row))
-    for key, src in (("started_at", "created_at"), ("ended_at", "ended_at")):
-        when = row.get(src)
-        if isinstance(when, (int, float)) and not isinstance(when, bool) and when > 0:
-            out[key] = float(when)
     return out
 
 
@@ -323,9 +329,12 @@ def note_change(row_out: dict[str, Any], pushed_state: str | None, state: str) -
     the note changed on this computer since the account last took the row,
     and a note deleted here sent as a delete.  An unchanged note is left out,
     so a later ending never sends this computer's stale copy over a note the
-    person changed or deleted on the web."""
+    person changed or deleted on the web.  A print of no kept version carries
+    no note, so it has none to take back."""
     before, now = _note_part(pushed_state), _note_part(state)
     out = dict(row_out)
+    if "version_id" not in out:
+        return out
     if before == now:
         out.pop("note", None)
         out.pop("note_by", None)
@@ -412,9 +421,10 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
     """Send every settled row the account has not taken yet.  Returns what
     happened, in words a caller can show; never raises for the network.
     *wait* is the longest the push waits on Kiln's servers."""
-    from kiln.auth_session import resolve_api_bearer
+    from kiln.auth_session import account_code_of, resolve_api_bearer
 
-    if not resolve_api_bearer().token:
+    bearer = resolve_api_bearer()
+    if not bearer.token:
         return {"sent": 0, "why": "signed_out"}
     from kiln import print_keeping
 
@@ -427,7 +437,7 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
         from kiln.persistence import get_db
 
         db = get_db()
-    owed = db.outcomes_owed_to_account(limit=limit)
+    owed = db.outcomes_owed_to_account(limit=limit, account=account_code_of(bearer.token))
     if not owed:
         return {"sent": 0, "why": "nothing_owed"}
     # A locked design's prints stay here.  Not marked as sent: unlocking the
@@ -459,10 +469,15 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
     answer = _request(TOOL, "POST", PUSH_PATH, body, timeout=wait)
     if answer.get("success") is False or answer.get("status") == "error":
         return {"sent": 0, "why": "not_taken", "code": answer.get("code"), "owed": len(payload)}
-    # Taken, held (a surer answer is already there) and refused (a row the
-    # account cannot keep) all mean "the account has seen this state".
-    for row_id, state, failure_mode in states:
-        db.mark_pushed_to_account(row_id, state, failure_mode)
+    # Taken, held (a surer answer is already there) and, for a row that names
+    # a version or a start, refused (one the account cannot keep) all mean "the
+    # account has seen this state".  A row that names neither is a print the
+    # account keeps by its own id alone: one it did not name back is a print it
+    # does not take yet, and stays owed.
+    named_back = {str(sync_id) for word in ("kept", "held") for sync_id in answer.get(word) or ()}
+    for (row_id, state, failure_mode), row in zip(states, payload, strict=True):
+        if row["source_job_id"] in named_back or "version_id" in row or "print_event_id" in row:
+            db.mark_pushed_to_account(row_id, state, failure_mode)
     after_print_question.keep(answer, db=db)
     return {
         "sent": len(payload),

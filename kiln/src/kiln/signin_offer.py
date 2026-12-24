@@ -214,9 +214,9 @@ HISTORY_OFFER = (
 )
 
 
-#: What a free account does with a print result.  Only prints of designs kept
-#: in Kiln reach the account, and the mark says how the print ended, never
-#: which version is better.
+#: What a free account does with a print result.  A design's history shows the
+#: prints of the versions kept in it, and the mark says how the print ended,
+#: never which version is better.
 OUTCOME_OFFER = (
     "Recorded on this computer. Sign in to a free Kiln account and each print "
     "of a design you keep in Kiln shows on that design's history on the web: "
