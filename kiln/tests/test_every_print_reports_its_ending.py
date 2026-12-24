@@ -417,6 +417,41 @@ def _the_locked_designs_model(monkeypatch, desk) -> None:
     monkeypatch.setattr(held_versions, "file_sha256", _refused)
 
 
+def _where_the_locked_designs_model_is(monkeypatch, _desk) -> None:
+    """The model is there, in a folder this computer may not look into."""
+    there = Path.is_file
+
+    def _refused(self: Path) -> bool:
+        if self.parent.name == "jar" and self.name.startswith("mesh."):
+            raise PermissionError(13, "Permission denied", str(self))
+        return there(self)
+
+    monkeypatch.setattr(Path, "is_file", _refused)
+
+
+def _the_locked_designs_model_gone(monkeypatch, desk) -> None:
+    (model,) = (desk.folder / ".kiln" / "designs" / "jar").glob("mesh.*.stl")
+    elsewhere = model.rename(desk.folder / "taken_out_of_its_folder.stl")
+    monkeypatch.setattr(desk, "push", _then(desk.push, lambda: elsewhere.rename(model)))
+
+
+def _the_locked_designs_model_written_over(monkeypatch, desk) -> None:
+    """Its record names a file outside the design's folder, which another
+    model has been written to since."""
+    folder = desk.folder / ".kiln" / "designs" / "jar"
+    records = {recipe: recipe.read_text() for recipe in folder.glob(".kiln_recipe*.json")}
+    (model,) = folder.glob("mesh.*.stl")
+    (desk.folder / "work.stl").write_bytes(b"solid something else\nendsolid\n")
+    for recipe, said in records.items():
+        recipe.write_text(said.replace(str(model), str(desk.folder / "work.stl")))
+
+    def _mended() -> None:
+        for recipe, said in records.items():
+            recipe.write_text(said)
+
+    monkeypatch.setattr(desk, "push", _then(desk.push, _mended))
+
+
 def _the_locked_designs_file(monkeypatch, desk) -> None:
     """A link that leads back to itself."""
     record = desk.folder / ".kiln" / "designs" / "jar" / ".kiln_recipe.v2.json"
@@ -451,6 +486,7 @@ UNREAD = [
     _the_slice_records, _slice_records_cut_short, _the_monitors_list_of_slices, _the_design_library,
     _the_design_history, _the_locks,
     _the_locked_designs_folder, _the_locked_designs_model, _the_locked_designs_file, _anything_else_about_the_library,
+    _where_the_locked_designs_model_is, _the_locked_designs_model_gone, _the_locked_designs_model_written_over,
 ]
 
 
@@ -622,6 +658,58 @@ def test_a_record_that_cannot_be_read_counts_only_for_its_own_design(desk, by_na
         recipe.write_text('{"name": "Ja')
     by_name.prints()
     assert desk.push() == []
+
+
+def _taken_into_the_history(desk: Desk) -> Path:
+    """The jar's versions, which carried no id, are taken into the history,
+    model and all.  The library's copy of the newest one still carries none."""
+    from kiln.history_vault import HistoryVault
+
+    folder = desk.folder / ".kiln" / "designs" / "jar"
+    for recipe in folder.glob(".kiln_recipe*.json"):
+        said = json.loads(recipe.read_text())
+        said.pop("version_id")
+        recipe.write_text(json.dumps(said))
+    vault = HistoryVault()
+    assert vault.sync_from_library("jar") == 1
+    vault.close()
+    return folder
+
+
+def test_a_model_that_is_gone_is_no_doubt_when_the_history_kept_its_hash(desk, by_name):
+    """A save keeps the model's hash in the history, so a file cleaned away
+    since leaves nothing to guess: the locked design's prints stay, and
+    everybody else's go."""
+    for model in _taken_into_the_history(desk).glob("mesh.*.stl"):
+        model.unlink()
+    by_name.lock("jar")
+    by_name.prints()
+    assert len(desk.push()) == 1
+    by_name.sliced("jar", "jar.gcode")
+    by_name.prints(file="jar.gcode", on_record=EVT)
+    assert by_name.owed() == [] and desk.push() == []
+
+
+def test_a_model_that_is_there_and_cannot_be_read_is_in_doubt_whatever_the_history_kept(desk, by_name, monkeypatch):
+    """What is in the file now may not be what the history knew."""
+    _taken_into_the_history(desk)
+    by_name.lock("jar")
+    with monkeypatch.context() as while_it_fails:
+        _where_the_locked_designs_model_is(while_it_fails, desk)
+        by_name.prints()
+        assert desk.push() == []
+    assert len(desk.push()) == 1
+
+
+def test_a_version_that_names_no_model_leaves_nothing_to_compare(desk, by_name):
+    folder = desk.folder / ".kiln" / "designs" / "jar"
+    for recipe in folder.glob(".kiln_recipe*.json"):
+        said = json.loads(recipe.read_text())
+        said.pop("stl_path")
+        recipe.write_text(json.dumps(said))
+    by_name.lock("jar")
+    by_name.prints()
+    assert len(desk.push()) == 1
 
 
 def test_with_nothing_locked_here_no_lookup_holds_a_print(desk, by_name, monkeypatch):

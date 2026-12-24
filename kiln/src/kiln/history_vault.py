@@ -793,6 +793,11 @@ class HistoryVault:
             self._conn.commit()
         return {"branches": len(branch_ids), "versions": max(versions, 0)}
 
+    def versions_with_a_hash(self) -> set[str]:
+        """The id of every version whose model's hash is on record."""
+        rows = self._conn.execute("SELECT version_id FROM versions WHERE COALESCE(mesh_sha256, '') <> ''").fetchall()
+        return {row["version_id"] for row in rows}
+
     def version_count(self, design_id: str) -> int:
         """How many versions of *design_id* this computer keeps."""
         row = self._conn.execute(

@@ -231,12 +231,17 @@ def library_versions(folder: Path) -> list[HeldVersion]:
     return sorted((v for v in found if v.recipe), key=lambda v: (v.is_head, v.number))
 
 
+def _names_a_model(held: HeldVersion) -> bool:
+    """Whether a library version's own record says it has a model."""
+    named = held.recipe.get("stl_path")
+    return held.recipe_path is not None and isinstance(named, str) and bool(named)
+
+
 def model_of(held: HeldVersion) -> Path | None:
     """The model file a library version names, or ``None`` when it is gone or no longer that model."""
-    named = held.recipe.get("stl_path")
-    if held.recipe_path is None or not isinstance(named, str) or not named:
+    if not _names_a_model(held):
         return None
-    folder = held.recipe_path.parent
+    named, folder = held.recipe["stl_path"], held.recipe_path.parent
     path = Path(named) if os.path.isabs(named) else folder / named
     try:
         if not path.is_file():
@@ -247,7 +252,8 @@ def model_of(held: HeldVersion) -> Path | None:
         # A second of slack: some file systems keep whole seconds.
         if outside and path.stat().st_mtime > held.created_at + 1.0:
             return None
-    except OSError:
+    except OSError as exc:
+        unread_records.note(path, exc, design_id=held.design_id)
         return None
     return path
 
@@ -306,10 +312,15 @@ def in_library(shas: Iterable[str], *, size: int | None = None) -> list[HeldVers
     out: list[HeldVersion] = []
     if not wanted or not _here():
         return out
+    gone: list[tuple[str, str]] = []
     for _folder, versions in _library():
         kept: list[HeldVersion] = []
         for held in versions:
             path = model_of(held)
+            if path is None and _names_a_model(held):
+                # A head copy may carry no id: the version it copies does.
+                own = held.version_id or next((h.version_id for h in versions if h.number == held.number and h.version_id), "")
+                gone.append((held.design_id, own))
             try:
                 if path is None or not _could_be(path, wanted, size) or file_sha256(path) not in wanted:
                     continue
@@ -322,7 +333,29 @@ def in_library(shas: Iterable[str], *, size: int | None = None) -> list[HeldVers
             else:
                 kept[twin] = replace(kept[twin], is_head=True)
         out.extend(kept)
+    _note_gone(gone)
     return out
+
+
+def _note_gone(gone: list[tuple[str, str]]) -> None:
+    """Say which of *gone*, the ``(design_id, version_id)`` of versions whose
+    own model is not there to compare, the history kept no hash of: such a
+    one may be of any model.  The history answers for the others."""
+    if not gone or not unread_records.asked():
+        return
+    kept: set[str] = set()
+    try:
+        vault = _history()
+        if vault is not None:
+            try:
+                kept = vault.versions_with_a_hash()
+            finally:
+                vault.close()
+    except Exception as exc:  # noqa: BLE001 -- unread, it answers for none of them
+        unread_records.note("the design history", exc)
+    for design_id, version_id in gone:
+        if version_id not in kept:
+            unread_records.note(f"the model of a version of {design_id}", design_id=design_id)
 
 
 def filed_as(start: str | None) -> list[str]:

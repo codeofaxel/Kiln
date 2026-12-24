@@ -31,6 +31,12 @@ def noticed() -> Iterator[list[tuple[str, str]]]:
         _missed.reset(token)
 
 
+def asked() -> bool:
+    """Whether anybody is asking, for a reader that would have to look
+    further to say."""
+    return _missed.get() is not None
+
+
 def note(what: Any, why: BaseException | None = None, *, design_id: str = "") -> None:
     """Say that *what* could not be read, because of *why*.  A file that is
     not there is no unread record.  Costs nothing when nobody is asking."""
