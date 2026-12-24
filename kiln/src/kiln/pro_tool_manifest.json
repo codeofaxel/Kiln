@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-23T04:19:59.544660+00:00",
+  "generated": "2026-12-24T16:10:00.906165+00:00",
   "tool_count": 422,
   "categories": {
     "product_generators": {
@@ -10041,6 +10041,11 @@
             ],
             "default": null,
             "description": "Caller-specific JSON blob."
+          },
+          "branch_name": {
+            "default": "main",
+            "type": "string",
+            "description": "Branch the version goes on, created if absent."
           }
         },
         "required": [
