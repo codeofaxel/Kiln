@@ -21,7 +21,7 @@ Ask Claude for a real object and get one. Kiln lets Claude design a part, open i
 ## What you need
 
 - A free Kiln account. You make one when you connect Kiln. Some tools have a monthly allowance or need a paid Kiln plan.
-- To use your own printer, Kiln running on the computer next to it. Kiln's website shows how to set it up. It works with Bambu Lab, Creality, Prusa, Elegoo, and most Klipper and OctoPrint printers.
+- To use your own printer, Kiln running on the computer next to it. Kiln's website shows how to set it up. It works with Bambu Lab, Creality, Prusa, QIDI, Sovol, Voron, Snapmaker, FlashForge, Artillery, AnkerMake, most Elegoo and some Anycubic printers, directly or through Klipper (Moonraker), OctoPrint or USB (Marlin).
 - No printer is needed to design, check or price a part.
 
 ## What it connects to

@@ -1,8 +1,8 @@
 {
   "name": "kiln-3d-printing",
   "displayName": "Kiln for 3D printing",
-  "version": "1.0.2",
-  "description": "3D printing from Claude: design a part, check it, and print it on your own 3D printer, then monitor, pause or cancel it. Version control for every design you save. Works with Bambu Lab, Creality, Prusa, Elegoo, Klipper and OctoPrint printers. No printer? No problem. Get a real price to have it printed and mailed to you.",
+  "version": "1.0.3",
+  "description": "3D printing from Claude: design a part, check it, and print it on your own 3D printer, then monitor, pause or cancel it. Version control for every design you save. Works with Bambu Lab, Creality, Prusa, QIDI, Sovol, Voron, Snapmaker, FlashForge, Artillery, AnkerMake, most Elegoo and some Anycubic printers, directly or through Klipper (Moonraker), OctoPrint or USB (Marlin). No printer? No problem. Get a real price to have it printed and mailed to you.",
   "author": {
     "name": "Hadron Labs Inc.",
     "url": "https://www.kiln3d.com"
@@ -22,6 +22,16 @@
     "elegoo",
     "klipper",
     "octoprint",
+    "qidi",
+    "sovol",
+    "voron",
+    "snapmaker",
+    "flashforge",
+    "anycubic",
+    "artillery",
+    "ankermake",
+    "moonraker",
+    "marlin",
     "slicer",
     "cad",
     "stl",

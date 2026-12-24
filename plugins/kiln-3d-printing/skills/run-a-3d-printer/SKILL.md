@@ -1,6 +1,6 @@
 ---
 name: run-a-3d-printer
-description: Print on the user's own 3D printer and look after the print. Use when the user asks to send or print a design on their 3D printer, start, watch, pause, resume or cancel a print, see the printer's camera, or know how long is left. Works with Bambu Lab, Creality, Prusa, Elegoo, Klipper and OctoPrint printers that have Kiln on a computer next to them.
+description: Print on the user's own 3D printer and look after the print. Use when the user asks to send or print a design on their 3D printer, start, watch, pause, resume or cancel a print, see the printer's camera, or know how long is left. Works with Bambu Lab, Creality, Prusa, QIDI, Sovol, Voron, Snapmaker, FlashForge, Artillery, AnkerMake, most Elegoo and some Anycubic printers, directly or through Klipper (Moonraker), OctoPrint or USB (Marlin), with Kiln on a computer next to the printer.
 ---
 
 # Run a 3D printer
