@@ -363,17 +363,19 @@ def _held_printer(job: Any, printers: list[str]) -> str | None:
 def repair_wait_sentence(job: Any, printers: list[str]) -> str:
     """What a job held off printers marked needs repair says: which ones, and
     what lets it go."""
+    from kiln.machine_repairs import MARKED
+
     name = _job_label(job)
     pinned = _held_printer(job, printers)
     if pinned:
         return (
-            f"{_cap(name)} {_verb(name, 'is', 'are')} for {pinned}, which is marked needs repair, so "
-            f"{_verb(name, 'it waits', 'they wait')} until {pinned} is marked repaired with `set_machine_repair`."
+            f"{_cap(name)} {_verb(name, 'is', 'are')} for {pinned}, which is marked as {MARKED}, so "
+            f"{_verb(name, 'it waits', 'they wait')} until {pinned} is marked `done` with `set_machine_repair`."
         )
     marked = _listed(printers)
     return (
-        f"{_cap(name)} did not start on {marked}, marked needs repair, and "
-        f"{_verb(name, 'waits', 'wait')} for another printer, or for {marked} to be marked repaired."
+        f"{_cap(name)} did not start on {marked}, marked as {MARKED}, and "
+        f"{_verb(name, 'waits', 'wait')} for another printer, or for {marked} to be back to normal."
     )
 
 

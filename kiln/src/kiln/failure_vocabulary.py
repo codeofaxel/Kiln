@@ -281,7 +281,7 @@ _PLAIN_FINGERPRINT = re.compile(r"[A-Za-z0-9_.:\-\[\]@ /]{1,256}")
 #: What a bad print set aside by the repair record is called, to the person
 #: whose print it was.
 REPAIR_EXCUSED_WORDS = (
-    "Bad print while this printer was marked needs repair: "
+    "Bad print while this printer was marked as out of use or needing repair: "
     "not counted against the design or the material"
 )
 

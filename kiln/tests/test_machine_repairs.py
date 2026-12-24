@@ -552,7 +552,7 @@ class TestTheStartDoor:
         assert result.success is True and not result.refused_before_send
         assert result.message.startswith("started ")
         warning = result.message[len("started "):]
-        assert warning.startswith("a1 is marked needs repair since ")
+        assert warning.startswith("a1 is marked as out of use or needing repair since ")
         assert "started as asked" in warning and "set_machine_repair" in warning
         assert warning.count(". ") == 1  # one sentence of warning, one of what to do next
 
@@ -564,7 +564,7 @@ class TestTheStartDoor:
     def test_the_warning_reads_the_one_engine(self, printer, db):
         assert pr.start_warning(printer, db=db) is None
         pr.mark(printer, "needed", db=db)
-        assert pr.start_warning(printer, db=db).startswith("a1 is marked needs repair since")
+        assert pr.start_warning(printer, db=db).startswith("a1 is marked as out of use or needing repair since")
         pr.mark(printer, "done", kind="other", db=db)
         assert pr.start_warning(printer, db=db) is None
 
