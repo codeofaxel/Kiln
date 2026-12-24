@@ -196,10 +196,7 @@ def remember_account_choice(choice: str) -> None:
     """Keep *choice* (``account`` / ``computer``) as this computer's reading."""
     if choice not in ACCOUNT_CHOICES:
         raise ValueError(f"print history is kept in the account or on this computer: {ACCOUNT_CHOICES}")
-    sharing = _sharing()
-    data = sharing._read()
-    data.update({_CHOICE_KEY: choice, _CHOICE_READ_KEY: time.time()})
-    sharing._write(data)
+    _sharing().keep(lambda data: data.update({_CHOICE_KEY: choice, _CHOICE_READ_KEY: time.time()}))
 
 
 def refresh_account_choice(*, fresh: bool = False) -> str | None:
@@ -291,10 +288,7 @@ def _ask_team_rules() -> dict[str, Any]:
     if not isinstance(answer.get("rules"), list):
         return {"status": "error", "success": False, "error": TEAM_RULE_UNREAD_SAID}
     rules = [r for r in (_clean_rule(raw) for raw in answer["rules"]) if r]
-    sharing = _sharing()
-    data = sharing._read()
-    data.update({_TEAM_RULES_KEY: rules, _TEAM_RULES_READ_KEY: time.time()})
-    sharing._write(data)
+    _sharing().keep(lambda data: data.update({_TEAM_RULES_KEY: rules, _TEAM_RULES_READ_KEY: time.time()}))
     return {"rules": rules}
 
 
@@ -556,14 +550,12 @@ def _told(org_id: str) -> bool:
 
 
 def _mark_told(org_id: str) -> None:
-    sharing = _sharing()
-    data = sharing._read()
-    told = data.get(_TEAM_TOLD_KEY)
-    told = [t for t in told if isinstance(t, str)] if isinstance(told, list) else []
-    if org_id not in told:
-        told.append(org_id)
-    data[_TEAM_TOLD_KEY] = told
-    sharing._write(data)
+    def tell(data: dict[str, Any]) -> None:
+        told = data.get(_TEAM_TOLD_KEY)
+        told = [t for t in told if isinstance(t, str)] if isinstance(told, list) else []
+        data[_TEAM_TOLD_KEY] = told if org_id in told else [*told, org_id]
+
+    _sharing().keep(tell)
 
 
 def team_sentence(rule: dict[str, Any], *, held: bool) -> str:
