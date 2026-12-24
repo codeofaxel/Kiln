@@ -99,8 +99,9 @@ __all__ = [
     "WALK_MOVE_WORDS",
     "OBSERVATION_FORMAT", "OFFER_DOORS", "OFFER_QUIET_S", "PUSH_MM", "PositionLog", "RECORD_BLOCKS", "RISE_MM",
     "TEACHABLE", "bed_of", "bench_dir", "blanks_for", "block_start", "can_log_positions", "count",
-    "draw_head_sketch", "draw_zones", "ended_block", "fingerprint_of", "firmware_of", "gain_sentence",
-    "head_observation", "hold_kind", "keep_observation", "lesson_for", "logged_block", "logs_positions", "may_offer",
+    "draw_head_sketch", "draw_zones", "drop_waiting_offer", "ended_block", "fingerprint_of", "firmware_of",
+    "gain_sentence", "head_observation", "hold_for_miss", "hold_kind", "keep_observation", "lesson_for",
+    "logged_block", "logs_positions", "may_offer",
     "note_learned", "note_offer", "observation", "observations_for_request", "observations_of", "offer",
     "offer_after_first_print", "offer_fields", "offer_for", "parse_lift", "parse_zone",
     "position_of", "position_reading", "print_footprint", "refusal_blanks", "send_after_heartbeat", "send_pending",
@@ -429,18 +430,20 @@ def blanks_for(adapter: Any, printer_id: str | None) -> tuple[list[str], dict[st
     placement service as a session: a probe request on a clear plate, with
     this unit's own settings and observations riding it, so a blank the
     machine or its owner already filled does not count.  ``(blanks,
-    verdict)``; an unknown printer is every blank; no verdict at all is
-    ``([], None)`` -- offline is not a reason to nag.  ``quiet_start`` is
-    added when the record says a start beside a part would not stand, since
-    the payoff line reads it."""
+    verdict)``; an unknown printer is every blank; no answer is no blanks and
+    a verdict that only holds the session and says why
+    (:func:`hold_for_miss`), so nobody is nagged for being offline.
+    ``quiet_start`` is added when the record says a start beside a part would
+    not stand, since the payoff line reads it."""
     try:
         from kiln import _pro_placement_bridge as bridge
 
-        verdict, _miss = bridge.ask(session_request(adapter, printer_id))
+        verdict, miss = bridge.ask(session_request(adapter, printer_id))
     except Exception:  # noqa: BLE001
         return [], None
     if not isinstance(verdict, dict):
-        return [], None
+        hold = hold_for_miss(miss)
+        return [], {"record": {"teach_hold": hold}} if hold else None
     refusals = verdict.get("refusals") or []
     if any(isinstance(r, dict) and r.get("code") == "PLACEMENT_UNKNOWN_PRINTER" for r in refusals):
         return list(RECORD_BLOCKS) + ["head"], verdict
@@ -455,6 +458,27 @@ def blanks_for(adapter: Any, printer_id: str | None) -> tuple[list[str], dict[st
         return blanks, verdict
     # A service that answers in the older words.
     return [b for b in (record.get("blanks") or []) if isinstance(b, str)], verdict
+
+
+def hold_for_miss(miss: Any) -> dict[str, Any] | None:
+    """Why a lesson cannot start when Kiln's servers gave no answer
+    (*miss*, a :class:`kiln.served_answer.Miss`), in the shape of the holds
+    they send themselves (:func:`session_hold`).  Somebody who never signed
+    in is told to in the servers' own words: that ask never leaves this
+    computer.  ``None`` when *miss* does not say why."""
+    from kiln import served_answer
+
+    if not isinstance(miss, served_answer.Miss):
+        return None
+    signed_out = miss.cause == "signed_out"
+    if served_answer.free_account_note(miss):
+        sentence = "Sign in to Kiln to teach it your printer. An account is free and takes a minute."
+    else:
+        sentence = served_answer.sentence(
+            miss, feature="servers", on_the_line="A lesson starts from what Kiln already knows about your printer",
+            cannot="look that up", wont="hasn't started one", then="ask again")
+    return {"code": "SESSION_ACCOUNT_REQUIRED" if signed_out else f"SESSION_{miss.cause.upper()}",
+            "sentence": sentence, "retryable": miss.no_answer, **({"tool": "kiln_signin"} if signed_out else {})}
 
 
 def session_hold(verdict: Any) -> dict[str, Any] | None:
@@ -857,9 +881,10 @@ def kept_for(unit: str | None) -> dict[str, dict[str, Any]]:
 def keep_served(unit: str | None, lines: Any) -> None:
     """Write the ledger lines Kiln's servers sent with an offer, as given:
     ``offered`` (the moment it was made), ``answer``, ``said`` (what each
-    answer is told) and ``call_back`` (the moment to ask the servers again,
-    by answer).  A line naming a lesson this ledger does not keep is
-    skipped.  Never raises."""
+    answer is told), ``call_back`` (the moment to ask the servers again, by
+    answer) and ``after_yes`` (what the person's AI app says after a yes
+    given in a terminal).  A line naming a lesson this ledger does not keep
+    is skipped.  Never raises."""
     try:
         for line in lines if isinstance(lines, list) else []:
             if not isinstance(line, dict) or line.get("lesson") not in _SERVED_LINES:
@@ -869,7 +894,8 @@ def keep_served(unit: str | None, lines: Any) -> None:
             answer = line.get("answer")
             note_offer(key, door=offered if isinstance(offered, str) else None,
                        answer=answer if isinstance(answer, str) else None)
-            extra = {field: line[field] for field in ("said", "call_back") if isinstance(line.get(field), dict)}
+            extra = {field: line[field] for field in ("said", "call_back", "after_yes")
+                     if isinstance(line.get(field), dict)}
             if extra and key:
                 _update_line(key, extra)
     except Exception:  # noqa: BLE001 -- a ledger write never touches the door that asked
@@ -938,6 +964,27 @@ def keep_for_next_reply(unit: str | None, served: dict[str, Any]) -> None:
                      {"unit": unit, "served": served, "at": _now()})
     except Exception:  # noqa: BLE001
         _logger.debug("bench: the served offer was not kept for the next reply", exc_info=True)
+
+
+def drop_waiting_offer(unit: str | None, lesson: str) -> None:
+    """The person has *lesson* in front of them, so an offer of it waiting
+    for their next reply is not said.  Never raises."""
+    try:
+        with _NEWS_LOCK:
+            pending = _read_pending()
+            left = [p for p in pending if p.get("unit") != unit or _waiting_lesson(p) != lesson]
+            if len(left) != len(pending):
+                _learned_path().write_text(json.dumps(left, indent=2), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        _logger.debug("bench: a waiting offer was not dropped", exc_info=True)
+
+
+def _waiting_lesson(entry: dict[str, Any]) -> str | None:
+    """The lesson a waiting *entry* offers, or ``None`` when it offers none."""
+    served = entry.get("served")
+    if isinstance(served, dict):
+        return str(served.get("lesson") or MOTION)
+    return lesson_for(entry.get("missing"))
 
 
 def _display_name(printer_id: str) -> str:

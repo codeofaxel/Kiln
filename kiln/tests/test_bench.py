@@ -28,8 +28,11 @@ from types import SimpleNamespace
 import pytest
 
 from kiln import bench
+from kiln.served_answer import Miss
 
 BED = (256.0, 256.0)
+#: The real question; the ``server`` fixture stands in for it.
+_BLANKS_FOR = bench.blanks_for
 
 
 class _Adapter:
@@ -982,6 +985,37 @@ class TestAHeldSession:
         assert "kiln_signin" in out["next"] and server.log == []
         unit = bench.unit_of(_Adapter())
         assert bench.may_offer(unit, "refusal") is True, "a held session is not a finished one"
+
+    def test_a_person_who_never_signed_in_is_told_to(self, server, funnel, monkeypatch, tmp_path):
+        """The ask never leaves a signed-out computer, so this computer says
+        what the servers would have said."""
+        monkeypatch.setenv("KILN_AUTH_HOME", str(tmp_path / "nobody"))
+        monkeypatch.setattr(bench, "blanks_for", _BLANKS_FOR)
+        out = _step(server)
+        assert out["step"] == "held" and out["hold"] == "SESSION_ACCOUNT_REQUIRED" and out["retryable"] is False
+        assert out["ask"] == "Sign in to Kiln to teach it your printer. An account is free and takes a minute."
+        assert "`kiln_signin`" in out["next"] and server.log == []
+        assert funnel() == {"held|motion|signin": 1}
+        bench.offer_after_first_print(server.machine, "a1")
+        assert bench.take_news()["offers"] == [], "nobody is nagged for being signed out"
+        assert bench.may_offer(bench.unit_of(server.machine), "first_print") is True, "and nothing is marked"
+
+    @pytest.mark.parametrize(("miss", "why", "fix"), [
+        (Miss("signed_out", "KILN_SESSION_EXPIRED"), "your Kiln session has expired", "Sign back in and ask again."),
+        (Miss("offline"), "this computer is offline", "Reconnect to the internet and ask again."),
+        (Miss("unanswered"), "Kiln's servers didn't answer", "Wait a minute and ask again."),
+        (Miss("refused", "UPDATE_REQUIRED", "This needs a newer Kiln."), "Kiln's servers said no",
+         "This needs a newer Kiln. Update Kiln and ask again."),
+    ])
+    def test_every_other_reason_is_said_with_its_own_fix(self, server, monkeypatch, miss, why, fix):
+        from kiln import _pro_placement_bridge as bridge
+
+        monkeypatch.setattr(bench, "blanks_for", _BLANKS_FOR)
+        monkeypatch.setattr(bridge, "ask", lambda request: (None, miss))
+        out = _step(server)
+        assert out["step"] == "held" and f"because {why}, so it hasn't started one." in out["ask"]
+        assert out["ask"].endswith(fix) and out["retryable"] is miss.no_answer
+        assert ("`kiln_signin`" in out["next"]) is (miss.cause == "signed_out")
 
     def test_a_held_session_is_not_offered_after_a_first_print_and_is_not_marked_done(self, monkeypatch):
         machine = _Adapter()

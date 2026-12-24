@@ -38,6 +38,9 @@ CHECK = {"tool": "printer_bench", "lesson": "status", "reading": "SERVED READING
                      "no": 'printer_bench(lesson="status", answer="no")'}}
 #: The stand-in servers ask to be asked again at a print start after "later".
 KEEP = [{"lesson": "motion", "offered": "printer_added", "said": SAID, "call_back": {"later": "before_print"}}]
+#: What they send for the person's AI app to say after a yes in a terminal.
+AFTER_YES = {**{k: LEARN[k] for k in ("tool", "lesson", "ask", "options", "answers", "note")},
+             "sentence": "SERVED AFTER A YES."}
 
 
 class _Served:
@@ -366,7 +369,7 @@ class TestTheTerminal:
     def test_yes_is_told_what_the_servers_said(self, served):
         _SAY["adapter"] = _Printer()
         out = CliRunner().invoke(_say, input="yes\n").output
-        assert "SERVED YES." in out and _line(_SAY["adapter"]).get("answer") is None
+        assert "SERVED YES." in out and _line(_SAY["adapter"])["answer"] == "yes"
 
     def test_the_status_question_is_asked_and_the_answer_kept(self, served):
         served.offer = {"learn": None, "status_check": dict(CHECK),
@@ -375,6 +378,59 @@ class TestTheTerminal:
         out = CliRunner().invoke(_say, input="n\n").output
         assert "SERVED READING." in out and "SERVED QUESTION?" in out and "SERVED DIFFERS." in out
         assert _line(_SAY["adapter"], "status")["answer"] == "differs"
+
+
+def _next_reply(tool: str = "printer_status") -> tuple[object, object]:
+    """What the person's next reply in their AI app carries: its data half, and its text half."""
+    from kiln import learned_notice
+
+    body = {"success": True, "status": "idle"}
+    reply = SimpleNamespace(structuredContent=dict(body), isError=False,
+                            content=[SimpleNamespace(type="text", text=json.dumps(body))])
+    learned_notice._attach(reply, None, tool)
+    text = json.loads(reply.content[0].text)
+    assert text["status"] == reply.structuredContent["status"] == "idle", "the reply it rides on is kept"
+    return reply.structuredContent.get(learned_notice.RESULT_KEY), text.get(learned_notice.RESULT_KEY)
+
+
+class TestAYesInTheTerminal:
+    """The lesson runs in the person's AI app, so a yes given in a terminal waits for them there."""
+
+    @staticmethod
+    def _say_yes(command, served, machine, **line) -> None:
+        served.offer = {"learn": dict(LEARN), "status_check": None, "keep": [{**KEEP[0], **line}]}
+        _SAY["adapter"] = machine
+        assert "SERVED YES." in CliRunner().invoke(command, input="yes\n").output
+
+    def test_it_is_brought_up_once_on_the_next_reply_in_both_halves(self, served):
+        self._say_yes(_say, served, _Printer(), after_yes=AFTER_YES)
+        data, text = _next_reply()
+        assert data["offers"] == [AFTER_YES] and text == data
+        assert _next_reply() == (None, None), "said once"
+
+    def test_a_yes_as_a_print_starts_waits_there_too(self, served):
+        machine = _Printer()
+        _due(machine)
+        self._say_yes(_say_at_print, served, machine, offered="before_print", call_back={}, after_yes=AFTER_YES)
+        assert _next_reply()[0]["offers"] == [AFTER_YES]
+
+    def test_with_no_words_sent_for_it_the_offer_itself_is_said(self, served):
+        self._say_yes(_say, served, _Printer())
+        assert _next_reply()[0]["offers"] == [LEARN]
+
+    def test_a_person_already_at_the_lesson_is_not_offered_it(self, served, server):
+        self._say_yes(_say, served, _Printer(), after_yes=AFTER_YES)
+        assert _next_reply("printer_bench") == (None, None), "never on the lesson's own replies"
+        assert _step(server)["step"] == "intro"
+        assert _next_reply() == (None, None)
+
+    def test_another_lesson_leaves_it_waiting(self, served):
+        machine = _Printer()
+        self._say_yes(_say, served, machine, after_yes=AFTER_YES)
+        for lesson in ("limits", "walk"):
+            bench.drop_waiting_offer(bench.unit_of(machine), lesson)
+        bench.drop_waiting_offer("another-printer", "motion")
+        assert _next_reply()[0]["offers"] == [AFTER_YES]
 
 
 class TestWhatTheServersSettle:
