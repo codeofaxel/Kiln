@@ -75,6 +75,7 @@ ChatGPT, Claude, Gemini, Grok, Cursor, Amp, Claude Duet, Dots and Hermes Agent c
 <summary><strong>Other ways to install</strong></summary>
 
 - **Claude Desktop, in one click.** [Download `kiln.mcpb`](https://github.com/codeofaxel/Kiln/releases/latest/download/kiln.mcpb) and double-click it. It needs [uv](https://docs.astral.sh/uv/getting-started/installation/), and you accept the terms once with `uvx --from kiln3d kiln accept-terms`.
+- **Claude, as a plugin.** Also in Claude's plugin directory as "Kiln for 3D printing": the connector plus four guides for making, printing, fixing and versioning parts.
 - **Claude Code, as a plugin.** `claude plugin marketplace add codeofaxel/Kiln`, then `claude plugin install kiln@kiln`. It needs uv too.
 - **Python 3.11 or newer.** `pip install kiln3d`, then `kiln accept-terms`, `kiln install-openscad` and `kiln install-mcp`.
 - **Any other MCP app.** `kiln install-mcp --print` gives you the lines to paste, or use these:
