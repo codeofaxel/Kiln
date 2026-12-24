@@ -6,7 +6,8 @@ ended and who said so.  When a print Kiln started while the person was signed
 in settles, whatever its ending, its row is copied to the account this
 computer was signed in to at the start, and to no other: the workshop's
 version row can then show the mark, the start on the account gets its ending,
-and they can answer "did it come out?" from a phone.  An ending nobody could
+and they can answer "did it come out?" from a phone.  A print that names no
+account is the first one's it is sent to from then on.  An ending nobody could
 name goes up as ``unknown``, never as a success.  The account keeps the same
 rule this computer does: a weaker source never changes an ending a stronger
 one settled.
@@ -534,7 +535,7 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
     payload: list[dict[str, Any]] = []
     states: list[tuple[int, str, str]] = []
     for row in sendable:
-        sync_id = db.claim_account_sync_id(row["id"])
+        sync_id = db.claim_account_sync_id(row["id"], account)
         if not _SYNC_ID.match(sync_id):
             continue
         state = db.account_push_state(row)
@@ -548,7 +549,6 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
     body = {"rows": scrub(payload, version_keys=VERSION_FIELDS[SENDER]), after_print_question.REQUEST_KEY: True}
     if account_code_on_file() != account:
         return {"sent": 0, "why": "sign_in_changed", "owed": len(payload)}
-    db.tie_outcomes_to_account([row_id for row_id, _state, _failure_mode in states], account)
     answer = _request(TOOL, "POST", PUSH_PATH, body, timeout=wait, bearer=bearer)
     if answer.get("success") is False or answer.get("status") == "error":
         return {"sent": 0, "why": "not_taken", "code": answer.get("code"), "owed": len(payload)}

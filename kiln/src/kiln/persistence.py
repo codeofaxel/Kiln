@@ -3135,8 +3135,8 @@ class KilnDB:
     #: this computer was signed in to when Kiln started it, written once at the
     #: start; :data:`TOLD_TO_NOBODY` for one no account is ever told of; NULL
     #: for a print started with nobody signed in, one Kiln did not start, and
-    #: one from before this column, until it is first sent to an account
-    #: (:meth:`tie_outcomes_to_account`).  Kept on this computer.
+    #: one from before this column, until it is first given an id for an
+    #: account (:meth:`claim_account_sync_id`).  Kept on this computer.
     START_KEY_COLUMNS = {
         "start_event_id": "TEXT",
         "reached_plastic": "INTEGER",
@@ -3855,20 +3855,6 @@ class KilnDB:
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
 
-    def tie_outcomes_to_account(self, row_ids: Iterable[int], account: str) -> None:
-        """Write *account* (its code) as the one the prints *row_ids* report
-        to, for those with none, as they are first sent to it: every later
-        word about them, and their delete, then goes there and nowhere else."""
-        if not account:
-            return
-        with self._write_lock:
-            for row_id in row_ids:
-                self._conn.execute(
-                    "UPDATE print_outcomes SET account_at_start = ? WHERE id = ? AND account_at_start IS NULL",
-                    (account, row_id),
-                )
-            self._conn.commit()
-
     def record_reached_plastic(
         self, printer_name: str, job_label: str | None, reached: bool, *, settled: bool = False,
     ) -> bool:
@@ -4498,9 +4484,15 @@ class KilnDB:
         ).fetchall()
         return [self._outcome_row_to_dict(r) for r in rows]
 
-    def claim_account_sync_id(self, row_id: int) -> str:
+    def claim_account_sync_id(self, row_id: int, account: str) -> str:
         """The row's id on the account: kept if the start was handed one,
         minted once otherwise, and never changed after.
+
+        A row that names no account is given *account* (its code), the one the
+        id is for, in the same step as its first id: every later word about
+        the print, and its delete, then goes there and nowhere else.  One that
+        already has an id, or was already taken, went to an account nobody
+        wrote down, so it goes on naming none (:meth:`forget_owed`).
 
         Not the job id: that starts as a placeholder and is swapped for the
         printer's own label (often the file's name) when the firmware reports
@@ -4516,9 +4508,10 @@ class KilnDB:
                 return str(row[0])
             sync_id = uuid.uuid4().hex
             self._conn.execute(
-                "UPDATE print_outcomes SET account_sync_id = ? "
+                "UPDATE print_outcomes SET account_sync_id = ?, account_at_start = CASE "
+                "WHEN account_pushed_state IS NULL THEN COALESCE(account_at_start, ?) ELSE account_at_start END "
                 "WHERE id = ? AND account_sync_id IS NULL",
-                (sync_id, row_id),
+                (sync_id, account or None, row_id),
             )
             self._conn.commit()
             got = self._conn.execute(

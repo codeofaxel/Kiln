@@ -203,9 +203,10 @@ def ask_now(row_id: Any, version_id: str, material: Any = None, *, db: Any = Non
     person keeps print history on this computer only."""
     if not _local():
         return {"asked": False, "why": "local_only"}
-    from kiln.auth_session import resolve_api_bearer
+    from kiln.auth_session import account_code_of, resolve_api_bearer
 
-    if not resolve_api_bearer().token:
+    bearer = resolve_api_bearer()
+    if not bearer.token:
         return {"asked": False, "why": "signed_out"}
     from kiln import print_keeping
 
@@ -216,14 +217,14 @@ def ask_now(row_id: Any, version_id: str, material: Any = None, *, db: Any = Non
         from kiln.persistence import get_db
 
         store = get_db()
-    sync_id = store.claim_account_sync_id(int(row_id))
+    sync_id = store.claim_account_sync_id(int(row_id), account_code_of(bearer.token))
     from kiln.history_courier import _request
     from kiln.outbound_guard import scrub
 
     body: dict[str, Any] = {"version_id": version_id}
     if isinstance(material, str) and material.strip():
         body["material"] = material.strip()[:40]
-    answer = _request(TOOL, "POST", OWED_PATH, scrub(body), timeout=wait)
+    answer = _request(TOOL, "POST", OWED_PATH, scrub(body), timeout=wait, bearer=bearer)
     if not isinstance(answer, dict) or answer.get("success") is False or answer.get("status") == "error":
         return {"asked": True, "why": "not_answered"}
     ask = answer.get(ANSWER_KEY)

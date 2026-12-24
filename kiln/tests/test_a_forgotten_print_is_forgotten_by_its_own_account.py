@@ -117,6 +117,76 @@ def test_a_print_whose_account_is_not_known_is_asked_of_each_once(desk, written)
     assert desk.asked() == []
 
 
+def _a_surer_word(desk: Forgetful, job_id: str) -> None:
+    get_db().save_print_outcome({
+        "job_id": job_id, "printer_name": "garage", "outcome": "success", "determined_by": "user_reported",
+    })
+
+
+def _asked_and_nothing_to_add(desk: Forgetful, job_id: str) -> None:
+    """Which owes the row to the account again, as if it had taken nothing."""
+    assert record_print_outcome(job_id, "failed", ending_asked=True)["success"]
+    (still,) = get_db()._conn.execute(
+        "SELECT account_pushed_state FROM print_outcomes WHERE job_id = ?", (job_id,)).fetchone()
+    assert still is None
+
+
+@pytest.mark.parametrize("since", [_a_surer_word, _asked_and_nothing_to_add], ids=["a surer word", "asked, nothing to add"])
+def test_a_print_sent_before_its_account_was_written_down_is_never_taken_for_the_next_ones(desk, since):
+    """It went to one account, and a later word about it goes to another: a
+    delete has to reach both, so neither answers for the other."""
+    mine = desk.reports("mine", "mine.gcode", **MUG)
+    get_db()._conn.execute("UPDATE print_outcomes SET account_at_start = NULL")
+    get_db()._conn.commit()
+    desk.computer.sign_in("theirs")
+    since(desk, desk.row("mine.gcode")["job_id"])
+    assert [row["source_job_id"] for row in desk.push()] == [mine]
+    desk.forget("mine.gcode")
+    assert desk.asked() == [("theirs", [mine], [])]
+    desk.computer.sign_in("mine")
+    assert desk.asked() == [("mine", [mine], [])], "the account it went to first"
+    assert desk.asked() == []
+
+
+def test_a_print_is_given_its_account_with_its_id_and_never_after(desk):
+    db = get_db()
+    files = ("new.gcode", "sent_before.gcode", "taken_before.gcode")
+    for file in files:
+        desk.prints("failed", file, **MUG)
+    row_of = {file: desk.row(file)["id"] for file in files}
+    db._conn.execute("UPDATE print_outcomes SET account_sync_id = ? WHERE id = ?", ("b" * 32, row_of["sent_before.gcode"]))
+    db._conn.execute("UPDATE print_outcomes SET account_pushed_state = 'failed|observed' WHERE id = ?", (row_of["taken_before.gcode"],))
+    db._conn.commit()
+
+    def kept(file: str) -> tuple[str | None, str | None]:
+        return tuple(db._conn.execute(
+            "SELECT account_sync_id, account_at_start FROM print_outcomes WHERE id = ?", (row_of[file],)).fetchone())
+
+    given = db.claim_account_sync_id(row_of["new.gcode"], "a-code")
+    assert kept("new.gcode") == (given, "a-code")
+    assert db.claim_account_sync_id(row_of["new.gcode"], "another") == given
+    assert kept("new.gcode") == (given, "a-code")
+    assert db.claim_account_sync_id(row_of["sent_before.gcode"], "a-code") == "b" * 32
+    assert kept("sent_before.gcode") == ("b" * 32, None), "whom it went to is not on record"
+    assert db.claim_account_sync_id(row_of["taken_before.gcode"], "a-code") == kept("taken_before.gcode")[0]
+    assert kept("taken_before.gcode")[1] is None
+
+
+def test_an_id_made_as_a_print_starts_carries_its_account_too(desk):
+    """What a print will owe the person is asked for as it starts, and that
+    makes the id it goes by."""
+    from kiln import after_print_question
+
+    desk.starts("mine.gcode", **MUG)
+    desk.computer.sign_in("mine")
+    after_print_question.ask_now(desk.row("mine.gcode")["id"], "v-mug", db=get_db())
+    desk.ends("failed")
+    desk.computer.sign_in("theirs")
+    assert desk.push() == []
+    desk.computer.sign_in("mine")
+    assert len(desk.push()) == 1
+
+
 def test_more_than_the_servers_take_in_one_call_go_in_several(desk):
     desk.forgets_450_prints()
     calls = desk.asked()
