@@ -582,6 +582,14 @@ class SliceResult:
     #: (:data:`_NO_TOWER_WHY`) and the sentence, also in :attr:`message`
     #: (:func:`_say_no_tower`).  ``None`` for every other slice.
     prime_tower: dict[str, Any] | None = None
+    #: Set by a slice that starts nothing and names no spot, when the plate
+    #: it is for was not judged: the sentence that says what Kiln's record
+    #: holds, or why no plate was read, and :attr:`plate_record`, that
+    #: record, when it holds a part
+    #: (:func:`kiln.plugins.slicer_tools._placed_slice`).  ``None`` for
+    #: every other slice.
+    plate_note: str | None = None
+    plate_record: dict[str, Any] | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -642,6 +650,10 @@ class SliceResult:
             d["handling"] = self.handling
         if self.prime_tower is not None:
             d["prime_tower"] = self.prime_tower
+        if self.plate_note:
+            d["plate_note"] = self.plate_note
+        if self.plate_record is not None:
+            d["plate"] = self.plate_record
         if self.stderr:
             d["stderr"] = self.stderr[:500]
         return d

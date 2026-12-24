@@ -497,6 +497,7 @@ def _cli_placed_slice(
     plan: dict[str, Any],
     placement: str | None,
     json_mode: bool,
+    starts_nothing: bool,
     slicer: Any | None = None,
     **slice_kwargs: Any,
 ) -> tuple[Any, dict[str, Any]]:
@@ -508,6 +509,10 @@ def _cli_placed_slice(
     Returns ``(result, placement_info)``.  No configured printer means no
     plate record, and the slice proceeds as it always did.  *slicer* lets
     the multi-color path slice its copies through the same gate.
+
+    Each command states *starts_nothing*: true when it makes a file and
+    stops, so a part on the plate record is said on the result and not
+    refused on; false when the command can go on to send or start the file.
     """
     from kiln.plugins.slicer_tools import _placed_slice
 
@@ -523,6 +528,7 @@ def _cli_placed_slice(
         profile_path=plan.get("profile_path"),
         adapter=adapter,
         slicer=slicer,
+        starts_nothing=starts_nothing,
         **slice_kwargs,
     )
     if err is not None:
@@ -5762,8 +5768,9 @@ def _echo_ironing_notes(result: Any) -> None:
     default=None,
     help=(
         "Where the part goes when the plate still holds the last print: '[x, y]' in mm, "
-        "a region such as front-left or center, or 'keep'. Omitted, an occupied plate refuses "
-        "and lists the spots that would work."
+        "a region such as front-left or center, or 'keep'. Omitted, the part is sliced for an "
+        "empty bed and the result says what Kiln's record of the plate holds; with --print-after, "
+        "an occupied plate refuses and lists the spots that would work."
     ),
 )
 @click.option(
@@ -5986,6 +5993,7 @@ def slice(
 
             result, placement_info = _cli_placed_slice(
                 ctx, input_file, plan=plan, placement=placement, json_mode=json_mode,
+                starts_nothing=not print_after,
                 slicer=lambda path, **kw: slice_multicolor_copies(path, copies, spacing_mm=spacing, **kw),
                 **owner_asks(soft_nozzle_confirmed),
                 slicer_path=slicer,
@@ -6027,6 +6035,7 @@ def slice(
             fill_kwargs: dict[str, Any] = {"copies": copies, "spacing_mm": spacing} if fill else {}
             result, placement_info = _cli_placed_slice(
                 ctx, actual_input, plan=plan, placement=placement, json_mode=json_mode,
+                starts_nothing=not print_after,
                 **fill_kwargs,
                 **owner_asks(
                     soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
@@ -6074,6 +6083,9 @@ def slice(
                 click.echo(_json.dumps({"status": "success", "data": payload}, indent=2))
             else:
                 click.echo(result.message)
+                plate_note = getattr(result, "plate_note", None)
+                if plate_note and plate_note not in (result.message or ""):
+                    click.echo(f"Plate: {plate_note}")
                 click.echo(f"Output: {result.output_path}")
                 click.echo(f"Material: {plan['material']}")
                 if placement_info.get("approval_note"):
@@ -12188,6 +12200,8 @@ def generate_and_print_cmd(
 
         slice_result, _placement_info = _cli_placed_slice(
             ctx, model_path, plan=plan, placement=placement, json_mode=json_mode,
+            # The file is sent to the printer here, and --auto-print starts it.
+            starts_nothing=False,
             **owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
             slicer_path=slicer,
             extra_args=plan["extra_args"] or None,

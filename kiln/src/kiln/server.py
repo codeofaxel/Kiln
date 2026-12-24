@@ -23142,8 +23142,9 @@ def design_to_gcode_pipeline(
     :returns: Dict with paths to SCAD, STL, G-code files, weight, risks.
     :param placement: Where the part goes when the plate still holds the last
         print: ``[x, y]`` in mm, a named region (``"front-left"``,
-        ``"center"``, …) or ``"keep"``.  Omitted, an occupied plate refuses at
-        the slice step and lists the spots that would work.
+        ``"center"``, …) or ``"keep"``.  Omitted, the part is sliced for an
+        empty bed, and ``plate_note`` says what Kiln's record of the plate
+        holds; the bed is checked before any print starts.
     """
     _check_auth("design:generate")
     slicer, err = _resolve_slicer(slicer)
@@ -23165,8 +23166,8 @@ def design_to_gcode_pipeline(
             printer_model=printer_model,
             infill_percent=infill_percent,
             # Where the part goes when the plate still holds the last print
-            # ([x, y] in mm, a named region, or "keep"); omitted, an occupied
-            # plate refuses the slice step.  Same gate as slice_model.
+            # ([x, y] in mm, a named region, or "keep"); omitted, the part is
+            # sliced for an empty bed.  Same gate as slice_model.
             placement=placement if placement is not None else "auto",
             slicer_path=slicer,
             slice_asks=_owner_asks(

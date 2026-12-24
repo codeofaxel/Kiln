@@ -338,6 +338,7 @@ class _SmartPrintToolsPlugin:
                 slice_result, slice_err, sinfo = _placed_slice(
                     model_path, effective_printer_id=effective_pid, printer_name=printer_name,
                     placement=placement, profile_path=effective_profile, adapter=adapter,
+                    starts_nothing=False,
                     slicer_path=slicer, material=material, loaded_material=material_detected,
                     **owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
                 )
