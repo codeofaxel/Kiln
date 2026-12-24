@@ -199,11 +199,13 @@ def ask_now(row_id: Any, version_id: str, material: Any = None, *, db: Any = Non
             wait: float = _WAIT_S) -> dict[str, Any]:
     """Ask now what a print of *version_id* will owe, and keep the answer on
     the print's row (*row_id*).  Returns ``{"asked": bool, "why": ...}``.
-    Nothing is sent from Kiln's shared servers, signed out, or when the
-    person keeps print history on this computer only."""
+    Nothing is sent from Kiln's shared servers, signed out, when the person
+    keeps print history on this computer only, for a print that is not the
+    signed-in account's own (:mod:`kiln.print_accounts`), or while its design
+    may be locked to this computer."""
     if not _local():
         return {"asked": False, "why": "local_only"}
-    from kiln.auth_session import resolve_api_bearer
+    from kiln.auth_session import account_code_of, resolve_api_bearer
 
     bearer = resolve_api_bearer()
     if not bearer.token:
@@ -217,6 +219,13 @@ def ask_now(row_id: Any, version_id: str, material: Any = None, *, db: Any = Non
         from kiln.persistence import get_db
 
         store = get_db()
+    from kiln.outcome_courier import locked_here
+
+    row = store.print_of_account(int(row_id), account_code_of(bearer.token))
+    if row is None:
+        return {"asked": False, "why": "not_this_accounts"}
+    if locked_here(row) is not False:
+        return {"asked": False, "why": "locked_to_this_computer"}
     sync_id = store.claim_account_sync_id(int(row_id))
     from kiln.history_courier import _request
     from kiln.outbound_guard import scrub

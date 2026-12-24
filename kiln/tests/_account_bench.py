@@ -20,6 +20,9 @@ import pytest
 PREFS = "/api/cloud/user/prefs"
 PUSH = "/api/cloud/outcomes/push"
 FORGET = "/api/cloud/outcomes/forget"
+#: The question asked as a print starts, and a note taken back by itself.
+QUESTION = "/api/cloud/outcomes/owed"
+NOTE = "/api/cloud/outcomes/note"
 #: The most rows, ids or designs the servers take in one call.
 MOST = 200
 #: A port on this computer that nothing listens on.
@@ -69,8 +72,8 @@ def names_a_version_or_a_start(row: dict[str, Any]) -> bool:
 
 
 class Account:
-    """The servers' side of a push: every row sent, whose it was sent as, and
-    their answer.
+    """The servers' side of a push: every row sent, whose it was sent as,
+    their answer, and what each account is left holding.
 
     ``takes`` says which rows they keep.  One they do not is counted refused
     and named nowhere in the answer, as Kiln's servers do.
@@ -90,12 +93,43 @@ class Account:
         self.forgets: list[tuple[str, list[str], list[str]]] = []
         #: Whether such a call gets through.
         self.answers_forgets = True
+        #: The prints each account holds, by their ids, and the note on each.
+        self.holds: dict[str, dict[str, str | None]] = {}
+        #: Each question asked as a print started: as whom, and the version.
+        self.questions: list[tuple[str, str]] = []
+        #: Each note taken back by itself: as whom, and the print's id.
+        self.notes: list[tuple[str, str]] = []
+        #: Told of each request, ``(path, whose, what)``: as it reaches the
+        #: servers and before they act on it, and once they have.
+        self.as_it_arrives: list[Callable[[str, str, Any], None]] = []
+        self.once_it_is_done: list[Callable[[str, str, Any], None]] = []
 
     def answer(self, _method: str, url: str, *, headers: dict[str, str], json: Any = None, **_kw: Any) -> httpx.Response:
         path = url.removeprefix(NOWHERE)
-        if path not in (PREFS, PUSH, FORGET) or (path == FORGET and not self.answers_forgets):
+        if path not in (PREFS, PUSH, FORGET, QUESTION, NOTE) or (path == FORGET and not self.answers_forgets):
             raise httpx.ConnectError("nobody is there")
         whose = account_of(headers)
+        for told in list(self.as_it_arrives):
+            told(path, whose, json)
+        answered = self._act(path, whose, json)
+        for told in list(self.once_it_is_done):
+            told(path, whose, json)
+        return answered
+
+    def _act(self, path: str, whose: str, json: Any) -> httpx.Response:
+        held = self.holds.setdefault(whose, {})
+        if path == QUESTION:
+            self.questions.append((whose, json["version_id"]))
+            return httpx.Response(200, json={"status": "success", "success": True})
+        if path == NOTE:
+            assert json["clear"] is True and set(json) == {"job_id", "clear"}
+            self.notes.append((whose, json["job_id"]))
+            if json["job_id"] not in held:
+                return httpx.Response(404, json={
+                    "status": "error", "success": False, "code": "PRINT_NOT_FOUND", "error": "Not on your account.",
+                })
+            held[json["job_id"]] = None
+            return httpx.Response(200, json={"status": "success", "success": True, "note_cleared": True})
         if path == FORGET:
             ids, designs = json["ids"], json["design_ids"]
             if max(len(ids), len(designs)) > MOST:
@@ -104,6 +138,8 @@ class Account:
                 })
             self.forgets.append((whose, ids, designs))
             assert len(self.forgets) < 100, "asked without end"
+            for forgotten in ids:
+                held.pop(forgotten, None)
             # The count is of prints of kept versions alone, so it says
             # nothing about the others.
             return httpx.Response(200, json={"status": "success", "success": True, "forgotten": 0})
@@ -116,6 +152,10 @@ class Account:
         assert len(rows) <= MOST
         self.rows.extend((whose, row) for row in rows)
         taken = [r["source_job_id"] for r in rows if self.takes(r)]
+        for row in rows:
+            if row["source_job_id"] in taken:
+                note = None if row.get("note_clear") else row.get("note") or held.get(row["source_job_id"])
+                held[row["source_job_id"]] = note
         return httpx.Response(200, json={
             "status": "success", "success": True, "kept": taken, "held": [], "refused": len(rows) - len(taken),
         })

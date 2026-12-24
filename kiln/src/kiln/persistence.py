@@ -3844,21 +3844,6 @@ class KilnDB:
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
 
-    def note_sent_to_account(self, row_ids: Iterable[int], account: str) -> None:
-        """Write that the rows *row_ids* are being sent to *account* (its
-        code), as they go: whatever comes of the send, that account may have
-        them from now on (:mod:`kiln.print_accounts`)."""
-        if not account:
-            account = print_accounts.SOMEWHERE
-        with self._write_lock:
-            for row_id in row_ids:
-                self._conn.execute(
-                    "UPDATE print_outcomes SET account_sent_to = TRIM(COALESCE(account_sent_to, '') || ' ' || ?) "
-                    "WHERE id = ? AND (' ' || COALESCE(account_sent_to, '') || ' ') NOT LIKE ?",
-                    (account, row_id, f"% {account} %"),
-                )
-            self._conn.commit()
-
     def record_reached_plastic(
         self, printer_name: str, job_label: str | None, reached: bool, *, settled: bool = False,
     ) -> bool:
@@ -4356,11 +4341,14 @@ class KilnDB:
             return 0
         where, args = ("job_id = ?", (job_id,)) if job_id else ("design_id = ?", (design_id,))
         with self._write_lock:
+            # Written to before they are read, so that until this step is
+            # done no other Kiln on this computer writes that one is going
+            # somewhere (going_to_account).
+            self._conn.execute(f"UPDATE print_outcomes SET account_sent_to = account_sent_to WHERE {where}", args)
             rows = self._conn.execute(
-                "SELECT account_sync_id, account_sent_to, account_at_start, account_pushed_state "
-                f"FROM print_outcomes WHERE {where}", args,
+                f"SELECT account_sync_id, account_sent_to FROM print_outcomes WHERE {where}", args,
             ).fetchall()
-            owed = [("print", r[0], went_to) for r in rows if r[0] for went_to in self._went_to(r[1], r[2], r[3])]
+            owed = [("print", r[0], went_to) for r in rows if r[0] for went_to in self._went_to(r[1])]
             if design_id and account:
                 owed.append(("design", design_id, account))
             self._conn.execute(f"DELETE FROM print_outcomes WHERE {where}", args)
@@ -4371,16 +4359,12 @@ class KilnDB:
         return len(rows)
 
     @staticmethod
-    def _went_to(sent_to: str | None, whose: str | None, taken: str | None) -> set[str]:
-        """The accounts a print with an id went to, from its row's
-        ``account_sent_to``, ``account_at_start`` and
-        ``account_pushed_state``; ``""`` stands for any account: the row says
-        it went and not where, or is one this computer never wrote down
-        whose it is."""
+    def _went_to(sent_to: str | None) -> set[str]:
+        """The accounts a print that has an id there went to, from its row's
+        ``account_sent_to``; ``""`` stands for any account: the row says that
+        it went and not where, or has an id and says neither."""
         went = set((sent_to or "").split())
-        if print_accounts.SOMEWHERE in went or (not went and (taken or whose is None)):
-            return {""}
-        return went
+        return {""} if not went or print_accounts.SOMEWHERE in went else went
 
     def forget_owed(self, account: str, limit: int = 200) -> dict[str, list[str]]:
         """What to ask *account* (its code) to forget now, at most *limit* of
@@ -4478,28 +4462,89 @@ class KilnDB:
         started while it was signed in here, and each it did not start that
         names a kept version or a start left on Kiln's servers.  Of the prints
         from before this computer wrote down whose each is, every one that
-        names either.  A ``pending`` row waits until it settles or goes
-        ``unknown``; an ``unknown`` row goes as ``unknown``.
+        names either and has gone to no account but this one.  A ``pending``
+        row waits until it settles or goes ``unknown``; an ``unknown`` row
+        goes as ``unknown``.  A sign-in that names no account has none coming.
 
         The rows that name a version or a start come first, oldest first,
         then the rest, newest first: a print the account does not take yet
         (:func:`kiln.outcome_courier.push_owed`) holds back no other.
         """
+        if not account:
+            return []
         named = self._NAMES_A_VERSION_OR_A_START
         out = ",".join(str(int(row_id)) for row_id in leaving_out) or "-1"
+        owed, values = self._owed_to(account)
         rows = self._conn.execute(
-            "SELECT * FROM print_outcomes "
-            f"WHERE (account_at_start = ? OR ({named} AND (account_at_start = ? "
-            "OR (account_at_start IS NULL AND created_at < ?)))) AND outcome <> 'pending' "
-            f"AND (kept IS NULL OR kept <> 'local') AND id NOT IN ({out}) "
-            "AND (account_pushed_state IS NULL OR account_pushed_state <> "
-            "outcome || '|' || COALESCE(determined_by, '') || CASE WHEN note_by IS NULL THEN '' "
-            "ELSE '|' || note_by || '|' || COALESCE(notes, '') END) "
+            f"SELECT * FROM print_outcomes WHERE {owed} AND id NOT IN ({out}) "
             f"ORDER BY CASE WHEN {named} THEN 0 ELSE 1 END, "
             f"CASE WHEN {named} THEN created_at ELSE -created_at END LIMIT ?",
-            (account, print_accounts.NOT_STARTED_HERE + account, self._print_accounts_since(), limit),
+            (*values, limit),
         ).fetchall()
         return [self._outcome_row_to_dict(r) for r in rows]
+
+    def _owed_to(self, account: str) -> tuple[str, tuple[Any, ...]]:
+        """What a row meets when *account* (its code) has its current ending
+        coming (:meth:`outcomes_owed_to_account`): the condition, and its
+        values."""
+        return (
+            f"(account_at_start = ? OR ({self._NAMES_A_VERSION_OR_A_START} AND (account_at_start = ? "
+            "OR (account_at_start IS NULL AND created_at < ? AND COALESCE(account_sent_to, ?) = ?)))) "
+            "AND outcome <> 'pending' AND (kept IS NULL OR kept <> 'local') "
+            "AND (account_pushed_state IS NULL OR account_pushed_state <> "
+            "outcome || '|' || COALESCE(determined_by, '') || CASE WHEN note_by IS NULL THEN '' "
+            "ELSE '|' || note_by || '|' || COALESCE(notes, '') END)",
+            (account, print_accounts.NOT_STARTED_HERE + account, self._print_accounts_since(), account, account),
+        )
+
+    def going_to_account(self, row_ids: Iterable[int], account: str) -> dict[int, str]:
+        """Write that the rows *row_ids* are being sent to *account* (its
+        code), as they go: whatever comes of the send, that account may have
+        them from now on (:mod:`kiln.print_accounts`).  Returns the id each is
+        kept under there, for the rows that are still here and still owed to
+        it (:meth:`outcomes_owed_to_account`); no other row may be sent.
+
+        The look and the writing are one step: a print forgotten before it
+        does not go, and one forgotten after it is owed a delete there
+        (:meth:`forget_prints`)."""
+        import uuid
+
+        owed, values = self._owed_to(account)
+        going: dict[int, str] = {}
+        with self._write_lock:
+            for row_id in row_ids:
+                marked = self._conn.execute(
+                    "UPDATE print_outcomes SET account_sync_id = COALESCE(NULLIF(account_sync_id, ''), ?), "
+                    "account_sent_to = CASE WHEN ' ' || COALESCE(account_sent_to, '') || ' ' LIKE ? "
+                    "THEN account_sent_to ELSE TRIM(COALESCE(account_sent_to, '') || ' ' || ?) END "
+                    f"WHERE id = ? AND {owed}",
+                    (uuid.uuid4().hex, f"% {account} %", account, row_id, *values),
+                )
+                if marked.rowcount:
+                    (going[row_id],) = self._conn.execute(
+                        "SELECT account_sync_id FROM print_outcomes WHERE id = ?", (row_id,)
+                    ).fetchone()
+            self._conn.commit()
+        return going
+
+    def owe_deletes_of_the_gone(self, sent: dict[int, str], account: str) -> None:
+        """Owe *account* a delete of each print in *sent* (the row's id, and
+        the id it is kept under there) that is no longer here: it was
+        forgotten while it was being sent, and the account may have been asked
+        to forget it before it had it."""
+        with self._write_lock:
+            for row_id, sync_id in sent.items():
+                if self._conn.execute("SELECT 1 FROM print_outcomes WHERE id = ?", (row_id,)).fetchone() is None:
+                    self._owe_forgets([("print", sync_id, account)])
+            self._conn.commit()
+
+    def print_of_account(self, row_id: int, account: str) -> dict[str, Any] | None:
+        """The row *row_id*, when it is a print Kiln started that is
+        *account*'s own (its code; :mod:`kiln.print_accounts`)."""
+        row = self._conn.execute(
+            "SELECT * FROM print_outcomes WHERE id = ? AND account_at_start = ?", (row_id, account or None),
+        ).fetchone()
+        return self._outcome_row_to_dict(row) if row is not None else None
 
     def _print_accounts_since(self) -> float:
         """When this computer began to write down whose each print is; a time
@@ -4512,16 +4557,24 @@ class KilnDB:
 
     def _migrate_print_accounts(self) -> None:
         """The first time only: write down when this computer began to say
-        whose each print is, and that every row already sent by then went
-        somewhere nobody wrote down."""
+        whose each print is, and where each one sent by then went: to the
+        account its row names, or somewhere nobody wrote down.
+
+        One that has ended and has an id counts as sent, taken or not.  One
+        still running was not, whatever id its start gave it: no print is
+        sent before it ends."""
         if self.get_setting(print_accounts.SINCE_SETTING) is not None:
             return
         with self._write_lock:
-            self._conn.execute(
-                "UPDATE print_outcomes SET account_sent_to = ? WHERE account_at_start IS NULL "
-                "AND account_sent_to IS NULL AND (account_sync_id IS NOT NULL OR account_pushed_state IS NOT NULL)",
-                (print_accounts.SOMEWHERE,),
-            )
+            sent = self._conn.execute(
+                "SELECT id, account_at_start FROM print_outcomes WHERE account_sent_to IS NULL AND "
+                "(account_pushed_state IS NOT NULL OR (account_sync_id IS NOT NULL AND outcome <> 'pending'))"
+            ).fetchall()
+            for row_id, whose in sent:
+                self._conn.execute(
+                    "UPDATE print_outcomes SET account_sent_to = ? WHERE id = ? AND account_sent_to IS NULL",
+                    (print_accounts.sent_unwritten(whose), row_id),
+                )
             self._conn.execute(
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
                 (print_accounts.SINCE_SETTING, repr(time.time())),

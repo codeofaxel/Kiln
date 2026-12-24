@@ -529,25 +529,34 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
     from kiln.history_courier import _request
     from kiln.outbound_guard import VERSION_FIELDS, scrub
 
+    if account_code_on_file() != account:
+        return {"sent": 0, "why": "sign_in_changed", "owed": len(sendable)}
+    # From here on the rows say that they go to this account.  One that was
+    # forgotten since it was picked is not among them, and does not go.
+    going = db.going_to_account([row["id"] for row in sendable], account)
     payload: list[dict[str, Any]] = []
     states: list[tuple[int, str, str]] = []
     for row in sendable:
-        sync_id = db.claim_account_sync_id(row["id"])
+        sync_id = going.get(row["id"], "")
         if not _SYNC_ID.match(sync_id):
             continue
         state = db.account_push_state(row)
         payload.append(note_change(account_row(row, sync_id), row.get("account_pushed_state"), state))
         states.append((row["id"], state, row.get("failure_mode") or ""))
+    if not payload:
+        return {"sent": 0, "why": "nothing_owed"}
     from kiln import after_print_question
 
     # The body also says this computer can show the question a print that
     # came out owes the person; the account's answer carries one when it
     # does (kiln.after_print_question).
     body = {"rows": scrub(payload, version_keys=VERSION_FIELDS[SENDER]), after_print_question.REQUEST_KEY: True}
-    if account_code_on_file() != account:
-        return {"sent": 0, "why": "sign_in_changed", "owed": len(payload)}
-    db.note_sent_to_account([row_id for row_id, _state, _failure_mode in states], account)
-    answer = _request(TOOL, "POST", PUSH_PATH, body, timeout=wait, bearer=bearer)
+    try:
+        answer = _request(TOOL, "POST", PUSH_PATH, body, timeout=wait, bearer=bearer)
+    finally:
+        # One forgotten on its way is owed a delete again, whatever came of
+        # the send: the account may have been asked before it had it.
+        db.owe_deletes_of_the_gone(going, account)
     if answer.get("success") is False or answer.get("status") == "error":
         return {"sent": 0, "why": "not_taken", "code": answer.get("code"), "owed": len(payload)}
     # Taken, held (a surer answer is already there) and, for a row that names

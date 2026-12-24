@@ -15,22 +15,24 @@ not start is written down the same way as Kiln first hears of it, marked with
 :data:`NOT_STARTED_HERE`, and goes only when it is of a kept version or names
 a start Kiln's servers recorded.
 
-A row that says nothing is from before the moment this computer began to write
-it down (:data:`SINCE_SETTING`).  Such a row goes to whichever account is
-signed in as it is sent, when it is of a kept version or names a start, and is
-never written an account.  One that says nothing and is no older than that
-goes nowhere.
-
 Which accounts a row was sent to is written down before each send, apart from
 whether it was taken (``account_sent_to``), so a print the person forgets is
 forgotten by every one of them
 (:meth:`kiln.persistence.KilnDB.forget_prints`).  :data:`SOMEWHERE` stands
-for one nobody wrote down.
+for one nobody wrote down, which is asked of every account.
+
+A row that says nothing of whose it is, is from before the moment this
+computer began to write it down (:data:`SINCE_SETTING`).  When it is of a kept
+version or names a start, it goes to the one account it has gone to; one that
+never went anywhere goes to whichever is signed in as it is first sent, and to
+that one alone from then on.  One that went :data:`SOMEWHERE` stays here, and
+so does one that says nothing and is no older than that.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -45,6 +47,9 @@ SOMEWHERE = "?"
 #: The setting that holds when this computer began to write down whose each
 #: print is (a time, in seconds).
 SINCE_SETTING = "print_accounts_since"
+
+#: An account's code, as :func:`kiln.auth_session.account_code_of` makes it.
+_CODE = re.compile(r"[0-9a-f]{32}")
 
 
 def whose(row: dict[str, Any], *, started: bool) -> str:
@@ -80,3 +85,11 @@ def already_with(row: dict[str, Any]) -> str | None:
     from kiln.auth_session import account_code_on_file
 
     return account_code_on_file() or SOMEWHERE
+
+
+def sent_unwritten(whose: str | None) -> str:
+    """Where a print went that was sent with nothing written down of where, as
+    ``account_sent_to`` keeps it: to the account its row says it is
+    (*whose*), or :data:`SOMEWHERE` when it names none."""
+    account = (whose or "").removeprefix(NOT_STARTED_HERE)
+    return account if _CODE.fullmatch(account) else SOMEWHERE
