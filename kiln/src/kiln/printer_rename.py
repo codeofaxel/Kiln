@@ -711,9 +711,11 @@ AT_STAKE_SIGNED_OUT = "signed_out"
 AT_STAKE_ACCOUNT_UNREAD = "account_unread"
 
 
-def _local_permissions_at_stake(old: str, machine: str) -> list[tuple[str, str]]:
+def _local_permissions_at_stake(old: str, machine: str, *, the_account_carries: frozenset[str] = frozenset()) -> list[tuple[str, str]]:
     """The standing permissions on this computer that name *old* and would
-    not come with a rename whole.  An unreadable store is one at stake."""
+    not come with a rename whole.  An unreadable store is one at stake.
+    *the_account_carries* names the account records whose copies here are
+    not at stake, because the account will carry them."""
     try:
         from kiln.consent_windows import _norm, live_windows
 
@@ -723,7 +725,8 @@ def _local_permissions_at_stake(old: str, machine: str) -> list[tuple[str, str]]
     found: list[tuple[str, str]] = []
     for w in naming:
         if w.always and w.account_grant:
-            found.append((AT_STAKE_ACCOUNT_ALWAYS, "always allow turned on from your Kiln account page"))
+            if w.account_grant not in the_account_carries:
+                found.append((AT_STAKE_ACCOUNT_ALWAYS, "always allow turned on from your Kiln account page"))
         elif w.always and not (machine and w.machine == machine):
             found.append((AT_STAKE_ALWAYS, "always allow turned on at a terminal"))
         elif not w.always and old.lower() == DEFAULT_ALIAS:
@@ -733,23 +736,65 @@ def _local_permissions_at_stake(old: str, machine: str) -> list[tuple[str, str]]
     return found
 
 
+def _the_account_will_carry(old_name: str, machine: str) -> tuple[frozenset[str], bool] | None:
+    """Which of the account's always-allow records for the printer *old_name*
+    the account can carry through a rename, and whether it holds any it
+    cannot: ``(ids it can, any it cannot)``; ``None`` when the account did
+    not answer.
+
+    A record can be carried when its copy is on this computer for *machine*,
+    the machine under the old name, and the account has that record down
+    for that same machine (it is told so here when it had none down).
+    Never raises."""
+    try:
+        from kiln.bridge_client import always_allow_grants
+        from kiln.consent_windows import _code_of, _norm, _say_which_printer, live_windows
+
+        _copy_the_accounts_always_allow()
+        grants = always_allow_grants()
+        if grants is None:
+            return None
+        naming = {g["id"]: g for g in grants if _norm(g["printer"]) == _norm(old_name)}
+        carried: set[str] = set()
+        for w in live_windows():
+            grant = naming.get(w.account_grant) if w.always and w.account_grant else None
+            if grant is None or not machine or w.machine != machine or tuple(_norm(s) for s in w.scope) != (_norm(old_name),):
+                continue
+            w = _say_which_printer(w, now_whatever=True)
+            if w.account_bound and grant["machine_code"] in ("", _code_of(w)):
+                carried.add(w.account_grant)
+        return frozenset(carried), bool(set(naming) - carried)
+    except Exception:  # noqa: BLE001 -- unread is not the same as none
+        logger.debug("the account's always allow for %r was not read", old_name, exc_info=True)
+        return None
+
+
 def permissions_at_stake(old_name: str, machine: str) -> list[tuple[str, str]]:
     """What a rename of *old_name* would turn off or leave behind:
     ``(kind, words)`` for each, empty when everything comes with the printer.
 
     A standing permission on this computer that names it and cannot follow;
-    always allow or a delegation on the signed-in Kiln account that names
-    it; and, since neither can be ruled out without the account, being
-    signed out or an account that did not answer.  *machine* is the machine
-    under the old name (serial, else address), or ``""``.  Never raises.
+    always allow on the signed-in Kiln account that names it and that the
+    account cannot carry to the new name (:func:`_the_account_will_carry`);
+    a delegation there that names it; and, since none of that can be ruled
+    out without the account, being signed out or an account that did not
+    answer.  *machine* is the machine under the old name (serial, else
+    address), or ``""``.  Never raises.
     """
-    found = _local_permissions_at_stake(old_name, machine)
     if _signed_out():
-        return [*found, (AT_STAKE_SIGNED_OUT, "anything a Kiln account keeps for it (nobody is signed in)")]
-    always, delegations = _account_always_allow(old_name), _account_delegations(old_name)
+        return [
+            *_local_permissions_at_stake(old_name, machine),
+            (AT_STAKE_SIGNED_OUT, "anything a Kiln account keeps for it (nobody is signed in)"),
+        ]
+    always, delegations = _the_account_will_carry(old_name, machine), _account_delegations(old_name)
     if always is None or delegations is None:
-        return [*found, (AT_STAKE_ACCOUNT_UNREAD, "anything your Kiln account keeps for it (the account did not answer)")]
-    if always and not any(kind == AT_STAKE_ACCOUNT_ALWAYS for kind, _words in found):
+        return [
+            *_local_permissions_at_stake(old_name, machine),
+            (AT_STAKE_ACCOUNT_UNREAD, "anything your Kiln account keeps for it (the account did not answer)"),
+        ]
+    carried, some_not = always
+    found = _local_permissions_at_stake(old_name, machine, the_account_carries=carried)
+    if some_not and not any(kind == AT_STAKE_ACCOUNT_ALWAYS for kind, _words in found):
         found.append((AT_STAKE_ACCOUNT_ALWAYS, "always allow turned on from your Kiln account page"))
     if delegations:
         found.append((AT_STAKE_DELEGATION, _delegations_said(delegations)))
@@ -1075,8 +1120,12 @@ def _carry_windows(old: str, new: str, machine: str, *, closes_nothing: bool = F
 
     if closes_nothing:
         # Asked again where the closing is done: a permission turned on since
-        # the door first looked is not closed either.
-        at_stake = _local_permissions_at_stake(old, machine)
+        # the door first looked is not closed either.  The account's own is
+        # the next step's to carry, or to refuse the rename over.
+        at_stake = [
+            (kind, words) for kind, words in _local_permissions_at_stake(old, machine)
+            if kind != AT_STAKE_ACCOUNT_ALWAYS
+        ]
         if at_stake:
             raise RuntimeError(f"it would turn off {_listed_words(at_stake)}")
     permissions = _rename_windows(old, new, machine=machine, **({"closes_nothing": True} if closes_nothing else {}))
