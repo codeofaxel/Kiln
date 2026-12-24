@@ -135,6 +135,52 @@ def _redirect_if_test_runner(path: str) -> str:
     )
     return _TEST_DB_PATH
 
+
+#: What setting Kiln up leaves in its folder before it has a database.
+#: Anything else there was written by using it.
+_SETUP_LEAVES = frozenset({
+    "config.yaml", "daily_stats.json", "installation_id", "logs", "bridge_restart.lock",
+    "update_check.json", "auth_tokens.json", "sharing.json",
+})
+_A_DAY_S = 24 * 60 * 60.0
+
+
+def _first_on_this_computer(db_path: str) -> bool:
+    """Whether the database about to be made at *db_path* is Kiln's first
+    here: there is none, and Kiln's folder holds nothing but what setting it
+    up leaves, all of it less than a day old.  ``False`` whenever that cannot
+    be told, for any database but Kiln's own, and on the shared servers."""
+    from kiln.runtime_env import is_hosted_multitenant
+
+    try:
+        if is_hosted_multitenant() or os.path.exists(db_path) or db_path in (_TEST_DB_PATH, ":memory:"):
+            return False
+        if db_path != _db_path_in_force():
+            return False
+        own = Path.home() / ".kiln"
+        oldest = time.time() - _A_DAY_S
+        return all(
+            path.relative_to(home).parts[0] in _SETUP_LEAVES and path.stat().st_mtime > oldest
+            for home in {own, Path(os.environ.get("KILN_HOME", "").strip() or own)}
+            for path in home.rglob("*") if not path.is_dir()
+        )
+    except Exception:  # noqa: BLE001 -- a folder that cannot be read is not a new one
+        return False
+
+
+def _begin_record_of_own_models() -> None:
+    """Kiln has written nothing on this computer yet, so its record of the
+    models it writes is whole from the beginning
+    (:data:`kiln.print_lineage.MADE_SINCE_KEY`).  Never raises."""
+    try:
+        from kiln import print_lineage
+
+        with print_lineage._lock:
+            print_lineage._save({**print_lineage._load(), print_lineage.MADE_SINCE_KEY: 0.0})
+    except Exception:  # noqa: BLE001 -- the record begins at its first line instead
+        logger.debug("the record of Kiln's own models was not begun", exc_info=True)
+
+
 # SQL parameter type accepted by both sqlite3 and typical DB-API adapters.
 _SqlParams = Sequence[Any] | dict[str, Any]
 
@@ -602,10 +648,13 @@ class KilnDB:
             self._is_postgres = True
             logger.info("KilnDB using PostgreSQL backend (from KILN_POSTGRES_DSN)")
         else:
+            first_here = _first_on_this_computer(self._db_path)
             # Ensure the parent directory exists for the SQLite file.
             os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
             self._conn = SQLiteBackend(self._db_path)
             logger.info("KilnDB using SQLite backend (%s)", self._db_path)
+            if first_here:
+                _begin_record_of_own_models()
 
         self._write_lock = threading.Lock()
         self._audit_hmac_key_cache: bytes | None = None

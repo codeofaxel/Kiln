@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -554,6 +555,114 @@ class TestTheRecordOfWhatKilnWrote:
         monkeypatch.setattr(made_from, "file_sha256", lambda path: read.append(str(path)) or "0" * 64)
         _through_a_tool(lambda words: str(old), words="what is on file")
         assert read == []
+
+
+class TestTheFirstDatabaseOnThisComputer:
+    """Made in a folder that holds nothing but what setting Kiln up leaves,
+    it begins the record of Kiln's own models whole."""
+
+    @pytest.fixture(autouse=True)
+    def _elsewhere_than_temp(self, home, monkeypatch):
+        import tempfile
+
+        temp = home / "temp"
+        temp.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(temp))
+
+    def _set_up(self, home: Path) -> None:
+        for name in ("config.yaml", "daily_stats.json", "installation_id", "logs/kiln.log", "bridge_restart.lock"):
+            path = home / ".kiln" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x", encoding="utf-8")
+
+    def _open_database(self) -> Any:
+        import kiln.persistence as persistence
+
+        persistence._db = None
+        return persistence.get_db()
+
+    def _since(self) -> Any:
+        return print_lineage._load().get(print_lineage.MADE_SINCE_KEY)
+
+    def _old_file(self, home: Path) -> Path:
+        model = _download(home, note=False)
+        os.utime(model, (1_600_000_000.0, 1_600_000_000.0))
+        return model
+
+    def test_a_new_install_keeps_an_older_file_printed_first(self, home):
+        self._set_up(home)
+        self._open_database()
+        assert self._since() == 0.0
+        result = _print(home, self._old_file(home))
+        assert result.kept_design["name"] == "Dragon"
+        assert len(_versions(home)) == 1
+
+    def test_an_install_that_updates_keeps_nothing_older_than_its_record(self, home):
+        self._set_up(home)
+        with pytest.MonkeyPatch.context() as before_this:
+            before_this.setattr("kiln.persistence._begin_record_of_own_models", lambda: None)
+            self._open_database()
+        assert self._since() is None
+        self._open_database()
+        assert self._since() is None
+        _nothing_kept(home, _print(home, self._old_file(home)), designs=0)
+        assert self._since() > 1_600_000_000.0
+
+    @pytest.mark.parametrize("left", [
+        "usage/ledger.sqlite", "designs/part-0/.kiln_recipe.json", "queue.db", "print_video_choices.json",
+    ])
+    def test_a_missing_database_among_other_records_is_not_a_new_install(self, home, left):
+        self._set_up(home)
+        path = home / ".kiln" / left
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+        self._open_database()
+        assert self._since() is None
+
+    def test_nor_is_one_set_up_before_today(self, home):
+        self._set_up(home)
+        then = time.time() - 2 * 24 * 60 * 60
+        os.utime(home / ".kiln" / "installation_id", (then, then))
+        self._open_database()
+        assert self._since() is None
+
+    def test_nor_one_whose_records_are_in_the_folder_the_environment_names(self, home, monkeypatch):
+        elsewhere = home / "kiln-home"
+        (elsewhere / "usage").mkdir(parents=True)
+        (elsewhere / "usage" / "ledger.sqlite").write_text("x", encoding="utf-8")
+        monkeypatch.setenv("KILN_HOME", str(elsewhere))
+        self._open_database()
+        assert self._since() is None
+
+    def test_a_part_kiln_draws_after_it_is_never_kept(self, home):
+        self._open_database()
+        assert self._since() == 0.0
+        model = home / "Downloads" / "Mine.stl"
+        model.parent.mkdir()
+        _through_a_tool(lambda words: _cube_stl(model, 20.0), words="a cube")
+        os.utime(model, (1_600_000_000.0, 1_600_000_000.0))
+        _nothing_kept(home, _print(home, model), designs=0)
+        assert _print(home, self._old_file(home), gcode="control.gcode").kept_design is not None
+
+    def test_a_database_of_somebody_elses_begins_nothing(self, home):
+        from kiln.persistence import KilnDB
+
+        KilnDB(db_path=str(home / "other.db"))
+        assert not print_lineage.store_path().exists()
+
+    def test_the_shared_servers_begin_nothing(self, home):
+        from kiln.runtime_env import hosted_multitenant
+
+        with hosted_multitenant():
+            self._open_database()
+        assert not print_lineage.store_path().exists()
+
+    def test_a_record_that_cannot_be_begun_never_stops_the_database(self, home, monkeypatch):
+        def broken(*_args: Any) -> None:
+            raise OSError("the disk is full")
+
+        monkeypatch.setattr(print_lineage, "_save", broken)
+        assert self._open_database().get_setting("nothing") is None
 
 
 class TestThePrintComesFirst:

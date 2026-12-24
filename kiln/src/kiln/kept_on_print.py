@@ -16,8 +16,9 @@ Contract
 
 Safety invariants
 -----------------
-* Nothing is sent, and nothing that sends is called.  The design's id carries
-  no part of the file's name.
+* The save sends nothing and calls nothing that sends.  Once kept, the file is
+  a saved design: the record of its print is handled as any saved design's is.
+* The design's id carries no part of the file's name.
 * A save never adds to an existing design: every one opens a design of its own.
 * Nothing is said to be kept unless it was: a save that fails is undone.
 * Nothing here raises, and nothing is kept on Kiln's shared servers.
