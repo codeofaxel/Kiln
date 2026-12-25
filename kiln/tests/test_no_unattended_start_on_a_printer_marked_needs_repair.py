@@ -208,7 +208,8 @@ class TestTheStart:
         assert result.code == pr.NEEDS_REPAIR_CODE
         assert result.message.startswith("a1 is marked as out of use or needing repair since ")
         assert f"did not start {fence('part.gcode')} on it without you" in result.message
-        assert "set_machine_repair" in result.message
+        # The sentence names no tool; what an assistant calls travels beside it.
+        assert "set_machine_repair" not in result.message and "say so and it can print again" in result.message
 
     def test_a_persons_yes_given_earlier_and_granted_again_is_refused(self, db):
         """A job queued with a person's yes yesterday starts tonight with
@@ -288,7 +289,7 @@ class TestTheQueue:
         note = waiting.metadata["waiting"]
         assert note["kind"] == "repair" and note["printers"] == ["a1"]
         assert "a1, which is marked as out of use or needing repair" in note["sentence"]
-        assert "set_machine_repair" in note["sentence"]
+        assert "set_machine_repair" not in note["sentence"] and "back to normal" in note["sentence"]
 
     def test_a_mark_made_after_the_pick_puts_the_job_back_in_line(self, tmp_path, db, monkeypatch):
         """The printer is marked between the queue's pick and the start: the

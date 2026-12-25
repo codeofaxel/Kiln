@@ -4968,6 +4968,7 @@ class KilnDB:
         self, machine_fingerprint: str, printer_name: str, status: str,
         *, kind: str | None = None, note: str | None = None, marked_at: float | None = None,
         origin: str = "here", account_source_id: str | None = None,
+        written_at: float | None = None,
     ) -> int:
         """Append one mark to a machine's repair record and return its row id.
         The engine (:mod:`kiln.machine_repairs`) decides what a mark may say;
@@ -4977,8 +4978,10 @@ class KilnDB:
         account took it, and a copy the account took back).  *origin* is
         ``here`` for a mark made on this computer (its account id is minted
         when it goes up) and ``account`` for one brought down from the
-        person's account, which carries the id it already has there."""
-        now = time.time()
+        person's account, which carries the id it already has there.
+        *written_at* is when the mark was written, when the caller knows
+        better than this computer's clock."""
+        now = time.time() if written_at is None else float(written_at)
         with self._write_lock:
             cur = self._conn.execute(
                 "INSERT INTO machine_repairs "

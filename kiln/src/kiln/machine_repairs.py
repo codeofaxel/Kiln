@@ -230,8 +230,12 @@ def mark(
     store = _db(db)
     import time as _time
 
-    now = _time.time()
     before = store.machine_condition(fingerprint)
+    # The latest mark is the printer's state, and one made elsewhere carries
+    # another clock's time: what is said now is never dated before it.
+    now = max([_time.time(), *(m["marked_at"] + 0.001 for m in before["marks"])])
+    # The same for when it is written, which is what a "works again" is read by.
+    written = max([_time.time(), *((m.get("created_at") or 0.0) + 0.001 for m in before["marks"])])
     out: dict[str, Any] = {"recorded": True, "printer": name, "status": status_word}
 
     if status_word == "clear":
@@ -239,12 +243,14 @@ def mark(
         if not standing:
             raise RepairRefused(CODE_NOTHING_TO_CLEAR, f"{name} has no repair mark to clear.")
         last = standing[-1]
-        store.add_machine_repair(fingerprint, name, "clear", marked_at=now)
+        store.add_machine_repair(fingerprint, name, "clear", marked_at=now, written_at=written)
         out["cleared"] = {"status": last["status"], "kind": last["kind"], "marked_at": _iso(last["marked_at"])}
         out["marked_at"] = _iso(now)
     else:
         ts = _parse_when(when, status_word, now)
-        store.add_machine_repair(fingerprint, name, status_word, kind=kind_word, note=note_text, marked_at=ts)
+        store.add_machine_repair(
+            fingerprint, name, status_word, kind=kind_word, note=note_text, marked_at=ts, written_at=written,
+        )
         out["kind"] = kind_word
         out["marked_at"] = _iso(ts)
         if status_word == "done":

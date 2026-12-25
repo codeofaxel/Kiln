@@ -1481,6 +1481,24 @@ class BridgeClient:
                 await asyncio.to_thread(self._sync_saved_printers)
                 await self._announce_if_changed(ws)
 
+    async def _ask_for_marks(self, ws) -> None:
+        """While this connection lives, ask the person's account for the marks
+        made on these printers elsewhere, on the website or at another
+        computer, so that one holds here with nobody at this computer: once
+        the printers are announced, again when the list changes, and every so
+        often (:func:`kiln.machine_repair_courier.ask`).  On a worker thread,
+        never on the receive loop."""
+        from kiln import machine_repair_courier
+
+        while getattr(self, "_ws", None) is ws:
+            if not getattr(self, "_announced", None):
+                await asyncio.sleep(1.0)
+                continue
+            asked_for = self._announced
+            again = time.monotonic() + await asyncio.to_thread(machine_repair_courier.ask)
+            while time.monotonic() < again and self._announced == asked_for and self._ws is ws:
+                await asyncio.sleep(1.0)
+
     async def _announce(self, ws, printers: tuple[str, ...]) -> None:
         """Tell the relay which printers are here, and that this computer
         has a screen a print's code can be shown on, when it has one, and
@@ -1666,6 +1684,7 @@ class BridgeClient:
                     # And any printer saved later, for as long as this
                     # connection lives.
                     watch = asyncio.create_task(self._watch_saved_printers(ws))
+                    asks = asyncio.create_task(self._ask_for_marks(ws))
                     backoff = 1.0
                     refusals = 0
                     probed = False
@@ -1683,6 +1702,7 @@ class BridgeClient:
                         self._ws = None
                         announce.cancel()
                         watch.cancel()
+                        asks.cancel()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

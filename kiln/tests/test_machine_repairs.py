@@ -553,7 +553,9 @@ class TestTheStartDoor:
         assert result.message.startswith("started ")
         warning = result.message[len("started "):]
         assert warning.startswith("a1 is marked as out of use or needing repair since ")
-        assert "started as asked" in warning and "set_machine_repair" in warning
+        # A sentence a person reads names no tool; what to call travels beside it.
+        assert "started as asked" in warning and "set_machine_repair" not in warning
+        assert warning.endswith("say so.")
         assert warning.count(". ") == 1  # one sentence of warning, one of what to do next
 
     def test_a_start_on_a_printer_in_good_standing_says_nothing_about_repairs(self, printer, db):
