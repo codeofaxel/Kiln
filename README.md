@@ -1,6 +1,9 @@
 <!-- mcp-name: io.github.codeofaxel/kiln -->
 <p align="center">
-  <img src="docs/assets/kiln-in-directories.svg" alt="Kiln is in ChatGPT's plugin directory and Claude's connector directory. The open-source MCP server for 3D printing." width="100%">
+  <picture>
+    <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/codeofaxel/Kiln/main/docs/assets/kiln-hero-phone.webp">
+    <img src="docs/assets/kiln-hero.webp" alt="Kiln is in ChatGPT's plugin directory and Claude's connector directory. The open-source MCP server for 3D printing." width="100%">
+  </picture>
 </p>
 
 <p align="center">
@@ -72,6 +75,7 @@ ChatGPT, Claude, Gemini, Grok, Cursor, Amp, Claude Duet, Dots and Hermes Agent c
 <summary><strong>Other ways to install</strong></summary>
 
 - **Claude Desktop, in one click.** [Download `kiln.mcpb`](https://github.com/codeofaxel/Kiln/releases/latest/download/kiln.mcpb) and double-click it. It needs [uv](https://docs.astral.sh/uv/getting-started/installation/), and you accept the terms once with `uvx --from kiln3d kiln accept-terms`.
+- **Claude, as a plugin.** Also in Claude's plugin directory as "Kiln for 3D printing": the connector plus four guides for making, printing, fixing and versioning parts.
 - **Claude Code, as a plugin.** `claude plugin marketplace add codeofaxel/Kiln`, then `claude plugin install kiln@kiln`. It needs uv too.
 - **Python 3.11 or newer.** `pip install kiln3d`, then `kiln accept-terms`, `kiln install-openscad` and `kiln install-mcp`.
 - **Any other MCP app.** `kiln install-mcp --print` gives you the lines to paste, or use these:
