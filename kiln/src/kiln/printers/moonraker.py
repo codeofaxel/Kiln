@@ -14,13 +14,14 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any, BinaryIO, ClassVar
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse, urlsplit
 
 import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
 from requests.exceptions import ConnectTimeout, RequestException, Timeout
 
 from kiln import plain_words as _plain_words
+from kiln.photo_privacy import picture_kind
 from kiln.printers import read_back as _read_back
 from kiln.printers.base import (
     CAMERA_REFUSED,
@@ -83,6 +84,9 @@ _RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({502, 503, 504})
 _HARMLESS_TWICE = re.compile(r"(M104|M109|M140|M190|M106|M220|M221) S\d+(\.\d+)?|M107|M117( .*)?|M118( .*)?|; .*")
 #: How much of Moonraker's record of received G-code Kiln reads (Moonraker keeps 1000 rows by default).
 _STORE_ROWS = 1000
+
+# What a webcam snapshot can be, as picture_kind names it.
+_SNAPSHOT_KINDS: frozenset[str] = frozenset({"jpeg", "png", "gif", "webp"})
 
 _STATE_MAP: dict[str, PrinterStatus] = {
     "ready": PrinterStatus.IDLE,
@@ -2333,6 +2337,27 @@ class MoonrakerAdapter(PrinterAdapter):
     # PrinterAdapter -- webcam snapshot
     # ------------------------------------------------------------------
 
+    def _frontend_origin(self) -> str:
+        """Scheme and hostname of the host without the Moonraker API port."""
+        parts = urlsplit(self._host)
+        hostname = parts.hostname or ""
+        if ":" in hostname:
+            hostname = f"[{hostname}]"
+        return f"{parts.scheme}://{hostname}"
+
+    def _frontend_picture(self, path: str) -> bytes | None:
+        """The picture the web frontend serves at *path*; ``None`` when it serves none.
+
+        Relative webcam addresses belong to the frontend, not to the
+        Moonraker API port.  Some frontends answer 200 with their HTML page.
+        """
+        try:
+            picture = self._picture_at(f"{self._frontend_origin()}{path}", timeout=10)
+        except (PrinterError, RequestException):
+            logger.debug("No picture at the web frontend", exc_info=True)
+            return None
+        return picture if picture and picture_kind(picture) in _SNAPSHOT_KINDS else None
+
     def get_snapshot(self) -> bytes | None:
         """A picture from the first camera in Moonraker's webcam list: its still
         address, else the first frame of its video.  With none listed: the
@@ -2371,6 +2396,10 @@ class MoonrakerAdapter(PrinterAdapter):
                 )
             address = str(address)
             if address.startswith("/"):
+                picture = self._frontend_picture(address)
+                if picture is not None:
+                    return picture
+                # Setups that serve the webcam through Moonraker's own port
                 address = f"{self._host}{address}"
             return self._picture_at(address, timeout=10)
         except PrinterError:
@@ -2548,7 +2577,7 @@ class MoonrakerAdapter(PrinterAdapter):
                 return None
 
             if stream_url.startswith("/"):
-                stream_url = f"{self._host}{stream_url}"
+                stream_url = f"{self._frontend_origin()}{stream_url}"
 
             return stream_url
         except Exception:
