@@ -310,9 +310,7 @@ def _note_filaments(
 
 
 def _told(now: _Printer) -> dict[int, dict[str, Any]]:
-    """What the person said each slot or tool holds, by its number: their
-    record of it, with the maker (and a color it leaves out) from the spool
-    they linked, else the one recorded spool that can be in that tray."""
+    """What the person said each slot or tool holds, by its number."""
     from kiln.loaded_plastic import loaded_rows
 
     said: dict[int, dict[str, Any] | None] = {
@@ -369,9 +367,8 @@ def _tray_per_filament(
 ) -> list[int] | None:
     """The tray id that prints each of the file's filaments, or ``None``.
 
-    The slots the start sent the printer (*named*), else the mapping it was
-    asked for; otherwise the plan the print gate makes from the same file
-    and the same trays.
+    The start's own mapping when it carries one; otherwise the plan the
+    print gate makes from the same file and the same trays.
     """
     given = named or kwargs.get("ams_mapping")
     if isinstance(given, (list, tuple)) and given:
