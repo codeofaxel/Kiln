@@ -2102,6 +2102,9 @@ class BambuAdapter(PrinterAdapter):
     _MODEL_REPORT_HOLDS_MOVES: ClassVar[bool] = True
     reports_filament_activity: ClassVar[bool] = True
     can_record_its_own_video: ClassVar[bool] = True
+    #: When this printer was last heard, and how long it went unheard.
+    _heard_at: float = 0.0
+    _unheard_s: float = 0.0
     #: The slots the running print's start named, on a printer that says which ones it took.
     _slots_asked: SlotsAsked | None = None
 
@@ -2885,8 +2888,9 @@ class BambuAdapter(PrinterAdapter):
                             self._last_status.get("print_error") or 0
                         )
                     prev_tray_now = _tray_now_of(self._last_status)
-                    # How long since we last KNEW what this printer was doing
-                    push_gap_seconds = self._gcode_state_age_locked()
+                    now = time.time()
+                    self._unheard_s = push_gap_seconds = max(self._unheard_s, now - self._heard_at)
+                    self._heard_at = now
                     _merge_push_status(self._last_status, print_data)
                     self._last_state_time = time.monotonic()
                     for key in print_data:
@@ -2902,6 +2906,7 @@ class BambuAdapter(PrinterAdapter):
                     # Stamp the vintage of the one key that decides the reported state
                     if "gcode_state" in print_data:
                         self._gcode_state_time = self._last_state_time
+                        self._unheard_s = 0.0
                         self._cadence.record(self._last_state_time)
                         full_status_answered, self._full_status_asked = self._full_status_asked, False
 
