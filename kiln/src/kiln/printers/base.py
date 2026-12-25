@@ -5654,6 +5654,17 @@ class PrinterAdapter(ABC):
         """Which slot the machine's multi-material unit is feeding, or ``None``."""
         return None
 
+    def slots_named_at_start(self) -> list[int] | None:
+        """The slot the last start named for each filament of its file, by the
+        printer's own numbers (-1 for one it does not use); empty for a start fed from
+        outside the unit, ``None`` when that start named none or the printer took others."""
+        return None
+
+    def spool_on_the_feed(self) -> dict[str, Any] | None:
+        """What the printer, or a spool tracker beside it, says of the spool on its one feed
+        outside a filament unit (:mod:`kiln.spool_said`); ``None`` when neither does."""
+        return None
+
     _slot_observer_native: bool = False
 
     def _kiln_is_driving(self) -> bool:
@@ -5707,6 +5718,10 @@ class PrinterAdapter(ABC):
     def get_multi_material_status(self) -> Any | None:
         """What multi-material unit this printer carries, read live."""
         return None
+
+    def filament_unit_as_reported(self) -> Any | None:
+        """The same from the printer's last report, asking nothing of one that reports by itself."""
+        return self.get_multi_material_status()
 
     # -- tool position (optional) -----------------------------------------
 

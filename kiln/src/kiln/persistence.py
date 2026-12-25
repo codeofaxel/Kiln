@@ -775,6 +775,14 @@ class KilnDB:
                 self._conn.execute(
                     f"ALTER TABLE print_outcomes ADD COLUMN {name} {sql_type} DEFAULT NULL"
                 )
+        # What was said of the spools the print used, and what it was made
+        # in (kiln.print_filaments): NULL for a print started before these
+        # columns, or one nothing was said of.
+        for name in self.SPOOL_COLUMNS:
+            if name not in columns:
+                self._conn.execute(
+                    f"ALTER TABLE print_outcomes ADD COLUMN {name} TEXT DEFAULT NULL"
+                )
         # Which part the printed file is a print of, as the start resolved
         # it (``kiln.print_lineage``): NULL for a print started before this
         # column, or a file Kiln could not see.  Kept on this computer.
@@ -3153,6 +3161,10 @@ class KilnDB:
         "material_label": "TEXT",
         "material_grams_by_extruder": "TEXT",
     }
+    #: What was said of the spools a print used, and what came back for it
+    #: (:mod:`kiln.print_filaments`), each as JSON.  The first is for the
+    #: person's account alone: no other read of a print's row has it.
+    SPOOL_COLUMNS = ("spools_said", "printed_with")
     #: How long after an ending a row with no open start still takes that
     #: ending's progress reading (seconds).
     PROGRESS_JUST_ENDED_S = 60.0
@@ -3914,6 +3926,73 @@ class KilnDB:
             self._conn.commit()
             return bool(getattr(cur, "rowcount", 0))
 
+    def set_outcome_spools(self, job_id: str, said: dict[str, Any], plastic: str | None = None) -> bool:
+        """Write what is said of the spools the print *job_id* names uses
+        (:func:`kiln.print_filaments.note_start`), once: a row that already
+        says keeps what it says.  *plastic* is the row's own when it has none.
+        Returns whether a row took it."""
+        with self._write_lock:
+            cur = self._conn.execute(
+                "UPDATE print_outcomes SET spools_said = ?, material_type = COALESCE(NULLIF(material_type, ''), ?) "
+                "WHERE job_id = ? AND spools_said IS NULL",
+                (json.dumps(said), plastic, job_id),
+            )
+            self._conn.commit()
+            return bool(getattr(cur, "rowcount", 0))
+
+    def clear_outcome_spools(self, row_id: int) -> None:
+        """Forget what was said of the spools the print with row id *row_id* uses."""
+        with self._write_lock:
+            self._conn.execute("UPDATE print_outcomes SET spools_said = NULL WHERE id = ?", (row_id,))
+            self._conn.commit()
+
+    def _spools_said(self, row_id: int) -> dict[str, Any]:
+        """What was said of the spools the print with row id *row_id* used."""
+        held = self._conn.execute("SELECT spools_said FROM print_outcomes WHERE id = ?", (row_id,)).fetchone()
+        return json.loads((held and held[0]) or "{}")
+
+    def add_outcome_words(self, row_id: int, words: str, *, at: float) -> None:
+        """Keep *words*, what the person says the print with row id *row_id*
+        was made in, beside what was said of it before, show them until they
+        are read (:func:`kiln.print_filaments.correct`), and owe the row to
+        their account again.  What the account holds of its note stays known."""
+        shown = {"said": words, "known_from": "what you said it was printed in"}
+        with self._write_lock:
+            said = self._spools_said(row_id)
+            said["corrected"] = [*said.get("corrected", ()), {"said": words, "at": at}]
+            self._conn.execute(
+                # A state no push was sent in, so one on its way settles nothing.
+                "UPDATE print_outcomes SET spools_said = ?, printed_with = ?, account_pushed_state = ? || "
+                "COALESCE(SUBSTR(account_pushed_state, INSTR(account_pushed_state, '|')), '') WHERE id = ?",
+                (json.dumps(said), json.dumps(shown), str(at), row_id),
+            )
+            self._conn.commit()
+
+    def keep_outcome_made_in(
+        self, row_id: int, made_in: dict[str, Any] | None, plastic: str | None, *, as_of: float, words_kept: bool,
+    ) -> None:
+        """Show *made_in*, what the print with row id *row_id* was made in
+        (:func:`kiln.print_filaments.keep`), with *plastic* as the row's own;
+        ``None`` shows nothing.  *as_of* is when the person last said what it
+        was as the row went up: without *words_kept* those words are taken off
+        the row, and any they said since are shown in place of this."""
+        with self._write_lock:
+            said = self._spools_said(row_id)
+            corrected = said.pop("corrected", [])
+            if not words_kept:
+                corrected = [one for one in corrected if one["at"] != as_of]
+                kept = {**said, "corrected": corrected} if corrected else said
+                self._conn.execute(
+                    "UPDATE print_outcomes SET spools_said = ? WHERE id = ?", (json.dumps(kept) if kept else None, row_id),
+                )
+            if not corrected or corrected[-1]["at"] <= as_of:
+                self._conn.execute(
+                    "UPDATE print_outcomes SET printed_with = ?, material_type = CASE WHEN ? THEN ? ELSE material_type END "
+                    "WHERE id = ?",
+                    (json.dumps(made_in) if made_in else None, made_in is not None, plastic, row_id),
+                )
+            self._conn.commit()
+
     def finished_filament_weights(self, printer_names: list[str], machine_fingerprint: str | None) -> list[str]:
         """What each filament used (``material_grams_by_extruder``, as stored)
         in one machine's finished prints, newest first, at most 200."""
@@ -3945,18 +4024,19 @@ class KilnDB:
 
     def material_used_for_prints(self, prints: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """The print row behind each history entry in *prints*, by the entry's
-        ``key``: its material-use columns (:mod:`kiln.material_used`), the
-        spool that fed it, its ending and how far it got.
+        ``key``: its material-use columns (:mod:`kiln.material_used`), what
+        it was made in (:mod:`kiln.print_filaments`), the spool that fed it,
+        its ending and how far it got.
 
         An entry names its own row by ``job_id`` when the row kept that id.
         Otherwise the row is the one on the entry's ``printer_name`` that
         opened between its ``started_at`` and its ``completed_at``, and that
-        says how much plastic it used; with several such rows, only the one
+        says something of its plastic; with several such rows, only the one
         whose file matches the entry's ``file_name`` is taken, and with no
         single match the entry gets none.  A row is given to one entry only.
         """
         columns = ", ".join(("id", "job_id", "printer_name", "file_name", "created_at", "outcome",
-                             "spool_id", "progress_at_end", *self.MATERIAL_USE_COLUMNS))
+                             "spool_id", "progress_at_end", *self.MATERIAL_USE_COLUMNS, "printed_with"))
         out: dict[str, dict[str, Any]] = {}
         taken: set[int] = set()
         by_id: dict[str, dict[str, Any]] = {}
@@ -3966,10 +4046,10 @@ class KilnDB:
             marks = ", ".join("?" for _ in chunk)
             for row in self._conn.execute(
                 f"SELECT {columns} FROM print_outcomes WHERE job_id IN ({marks}) "
-                "AND material_basis IS NOT NULL ORDER BY id ASC",
+                "AND (material_basis IS NOT NULL OR printed_with IS NOT NULL) ORDER BY id ASC",
                 chunk,
             ).fetchall():
-                by_id[str(row["job_id"])] = dict(row)
+                by_id[str(row["job_id"])] = self._outcome_row_to_dict(row)
         for entry in prints:
             key = entry.get("key")
             if not isinstance(key, str) or not key:
@@ -3996,8 +4076,9 @@ class KilnDB:
         last = float(ended) if isinstance(ended, (int, float)) and not isinstance(ended, bool) and ended >= began \
             else float(began) + self.PRINT_MATCH_OPEN_S
         rows = [
-            dict(r) for r in self._conn.execute(
-                f"SELECT {columns} FROM print_outcomes WHERE printer_name = ? AND material_basis IS NOT NULL "
+            self._outcome_row_to_dict(r) for r in self._conn.execute(
+                f"SELECT {columns} FROM print_outcomes WHERE printer_name = ? "
+                "AND (material_basis IS NOT NULL OR printed_with IS NOT NULL) "
                 "AND created_at BETWEEN ? AND ? ORDER BY created_at ASC",
                 (printer, float(began) - self.PRINT_MATCH_BEFORE_S, last),
             ).fetchall()
@@ -4500,7 +4581,7 @@ class KilnDB:
             f"CASE WHEN {named} THEN created_at ELSE -created_at END LIMIT ?",
             (*values, limit),
         ).fetchall()
-        return [self._outcome_row_to_dict(r) for r in rows]
+        return [{**self._outcome_row_to_dict(r), "spools_said": json.loads(r["spools_said"] or "null")} for r in rows]
 
     def _owed_to(self, account: str) -> tuple[str, tuple[Any, ...]]:
         """What a row meets when *account* (its code) has its current ending
@@ -4662,17 +4743,22 @@ class KilnDB:
         ).fetchall()
         return [self._outcome_row_to_dict(r) for r in rows]
 
-    def mark_pushed_to_account(self, row_id: int, state: str, failure_mode: str | None = None) -> None:
+    def mark_pushed_to_account(
+        self, row_id: int, state: str, failure_mode: str | None = None, was: str | None = None,
+    ) -> None:
         """Record that the account took *row_id* as it stood in *state*.
 
-        *failure_mode* is the row's own as it was sent (``""`` for none): a
-        row whose failure was named while it was on its way stays owed.
+        *failure_mode* is the row's own as it was sent (``""`` for none), and
+        *was* the state it was last taken in as it was read for that
+        (``""`` for never): a row whose failure was named, or that was owed
+        again, while it was on its way stays owed.
         """
         with self._write_lock:
             self._conn.execute(
                 "UPDATE print_outcomes SET account_pushed_state = ? "
-                "WHERE id = ? AND COALESCE(failure_mode, '') = COALESCE(?, failure_mode, '')",
-                (state, row_id, failure_mode),
+                "WHERE id = ? AND COALESCE(failure_mode, '') = COALESCE(?, failure_mode, '') "
+                "AND COALESCE(account_pushed_state, '') = COALESCE(?, account_pushed_state, '')",
+                (state, row_id, failure_mode, was),
             )
             self._conn.commit()
 
@@ -5524,11 +5610,13 @@ class KilnDB:
             d["settings"] = json.loads(d["settings"])
         if d.get("environment"):
             d["environment"] = json.loads(d["environment"])
-        if isinstance(d.get("material_grams_by_extruder"), str):
-            try:
-                d["material_grams_by_extruder"] = json.loads(d["material_grams_by_extruder"])
-            except ValueError:
-                d["material_grams_by_extruder"] = None
+        d.pop("spools_said", None)
+        for name in ("material_grams_by_extruder", "printed_with"):
+            if isinstance(d.get(name), str):
+                try:
+                    d[name] = json.loads(d[name])
+                except ValueError:
+                    d[name] = None
         return d
 
     # ------------------------------------------------------------------

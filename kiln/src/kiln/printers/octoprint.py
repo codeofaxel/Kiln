@@ -57,6 +57,7 @@ from kiln.printers.base import (
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.safe_motion import firmware_resume_commands, resume_height_limit, resume_height_line
 from kiln.quoted_text import fence
+from kiln.spool_said import from_filament_manager
 
 try:
     import websocket as _ws_mod  # websocket-client
@@ -1685,6 +1686,14 @@ class OctoPrintAdapter(PrinterAdapter):
                 "Filament sensor query failed (plugin may not be installed)",
                 exc_info=True,
             )
+            return None
+
+    def spool_on_the_feed(self) -> dict[str, Any] | None:
+        """The spool selected for the first tool in the Filament Manager plugin, when it is installed."""
+        try:
+            return from_filament_manager(self._get_json("/plugin/filamentmanager/selections").get("selections"))
+        except Exception:  # noqa: BLE001 -- most OctoPrints have no such plugin
+            logger.debug("no selected spool read from Filament Manager", exc_info=True)
             return None
 
     # -- bed mesh (optional) -----------------------------------------------

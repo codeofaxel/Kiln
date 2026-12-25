@@ -535,10 +535,17 @@ def format_printers(
 
 
 def _plastic_said(job: dict[str, Any]) -> str:
-    """How much plastic a history entry's print used, in the record's own
-    words (:func:`kiln.material_used.with_material_used`), or nothing."""
-    used = job.get("material_used")
-    return str(used.get("said") or "") if isinstance(used, dict) else ""
+    """What a history entry's print was made in and how much plastic it
+    used, in the record's own words
+    (:func:`kiln.material_used.with_material_used`), the filament named
+    once; or nothing."""
+    made_in, used = (
+        str(held.get("said") or "") if isinstance(held := job.get(key), dict) else ""
+        for key in ("printed_with", "material_used")
+    )
+    if not used or made_in in used:
+        return used or made_in
+    return f"{made_in}; {used}"
 
 
 def _history_duration(job: dict[str, Any]) -> str:

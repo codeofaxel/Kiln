@@ -221,7 +221,7 @@ HISTORY_OFFER = (
 OUTCOME_OFFER = (
     "Recorded on this computer. Sign in to a free Kiln account and each print "
     "you make from then on of a design you keep in Kiln shows on that design's "
-    "history on the web: came out, failed, or not known."
+    "history on the web: came out, failed, or not known, and what it was made in."
 )
 
 
