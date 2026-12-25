@@ -812,3 +812,15 @@ def test_a_slot_read_with_its_spool_is_still_the_same_slot():
     plain = Tray(slot=1, material="PLA", hex6="FFFFFF")
     read = Tray(slot=1, material="PLA", hex6="FFFFFF", spool=from_bambu_tray({"tray_type": "PLA", "tray_color": "FFFFFFFF"}))
     assert read.said["from"] == "bambu" and read == plain and len({plain, read}) == 1
+
+
+def test_reading_the_last_report_is_not_another_sighting(machine, monkeypatch, tmp_path):
+    from kiln import daily_stats
+    from kiln.multi_material import multi_material_status
+
+    monkeypatch.setattr(daily_stats, "_STATS_PATH", tmp_path / "daily_stats.json")
+    seen = lambda: sum((daily_stats._read().get("multi_material_seen") or {}).values())  # noqa: E731
+    multi_material_status(machine, ask=False)
+    assert seen() == 0
+    multi_material_status(machine)
+    assert seen() == 1

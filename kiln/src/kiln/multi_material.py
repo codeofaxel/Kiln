@@ -231,7 +231,8 @@ def multi_material_status(adapter: Any, *, ask: bool = True) -> MultiMaterialSta
             )
     if not isinstance(status, MultiMaterialStatus):
         status = _legacy_ams_status(adapter)
-    _record_seen(status)
+    if ask:
+        _record_seen(status)
     return status
 
 
