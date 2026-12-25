@@ -295,7 +295,7 @@ class Tray:
     #: The one nozzle its unit feeds (``"left"``, ``"right"``), where the printer says so.
     feeds: str | None = None
     #: All the printer states of the spool itself, for a print's record; never read to plan one.
-    spool: dict[str, Any] | None = None
+    spool: dict[str, Any] | None = field(default=None, compare=False)
 
     @property
     def said(self) -> dict[str, Any] | None:

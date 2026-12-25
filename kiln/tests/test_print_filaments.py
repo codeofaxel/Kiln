@@ -804,3 +804,11 @@ def test_the_shared_pool_gets_the_plastic_and_never_the_color(kiln_env, account,
     get_db()._conn.execute("UPDATE print_outcomes SET ended_at = 5.0, created_at = 1.0")
     community_outbox.contribute_print_outcome(outcome="completed", printer_file_name="bracket.gcode", printer_model="voron_2")
     assert queued[-1].get("material") in (None, "unknown")
+
+
+def test_a_slot_read_with_its_spool_is_still_the_same_slot():
+    from kiln.ams_routing import Tray
+
+    plain = Tray(slot=1, material="PLA", hex6="FFFFFF")
+    read = Tray(slot=1, material="PLA", hex6="FFFFFF", spool=from_bambu_tray({"tray_type": "PLA", "tray_color": "FFFFFFFF"}))
+    assert read.said["from"] == "bambu" and read == plain and len({plain, read}) == 1
