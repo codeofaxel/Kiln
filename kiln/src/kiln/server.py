@@ -886,12 +886,11 @@ def _build_instructions() -> str:
                 )
         # A printer saved under the word "default" beside the active printer
         # is not among the printers counted above.
-        from kiln.saved_as_default import hidden as _saved_as_default
-        from kiln.saved_as_default import needs_a_name_sentence
+        from kiln.saved_as_default import unnamed as _saved_as_default
 
         _unnamed = _saved_as_default()
         if _unnamed is not None:
-            parts.append(f"PRINTER WITHOUT A NAME: {needs_a_name_sentence(_unnamed)}")
+            parts.append(f"PRINTER WITHOUT A NAME: {_unnamed['note']}")
 
         # --- Model marketplaces ---
         if has_marketplace:

@@ -61,7 +61,7 @@ _REAL_BUILDER = _real_builder()
 #: What follows the record's own sentence in the note.
 _REST_OF_THE_NOTE = (
     " This file is sliced for an empty bed, and Kiln checks the bed before any print starts. "
-    "Name a spot with `placement` and Kiln checks a place beside what is there instead."
+    "Name a spot and Kiln checks a place beside what is there instead."
 )
 
 
@@ -164,6 +164,11 @@ class TestTheTargetsOwnRecord:
         # Right after the slicer's own sentence, where the reply is read.
         assert resp["message"].startswith(f"Sliced. {note}"), resp["message"]
         assert resp["plate_note"] == note
+        # What a person reads names no input; what the assistant passes is beside it.
+        from tests._chat_words import reads_as_chat
+
+        reads_as_chat(note)
+        assert resp["plate_next"] == {"tool": "slice_model", "input": "placement", "value": "<the spot the person names>"}
         assert resp["plate"]["status"] == "occupied" and resp["plate"]["job"]["file"] == "jar_v2.gcode.3mf"
         # No plan and no price is named, and nothing claims a spot beside the part.
         assert "Kiln Pro" not in resp["message"] and "pricing" not in resp["message"]

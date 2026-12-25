@@ -370,7 +370,7 @@ def repair_wait_sentence(job: Any, printers: list[str]) -> str:
     if pinned:
         return (
             f"{_cap(name)} {_verb(name, 'is', 'are')} for {pinned}, which is marked as {MARKED}, so "
-            f"{_verb(name, 'it waits', 'they wait')} until {pinned} is marked `done` with `set_machine_repair`."
+            f"{_verb(name, 'it waits', 'they wait')} until you say {pinned} is back to normal."
         )
     marked = _listed(printers)
     return (

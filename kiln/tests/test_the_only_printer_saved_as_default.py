@@ -12,9 +12,12 @@ WHAT THIS PINS
 * nothing is renamed, and nothing is turned off, while always allow or a
   delegation on the account names it, while a standing window that names it
   is open, signed out, or with an account that does not answer;
-* held for always allow on the account, every list of printers says so with
-  one sentence; held for anything else, nothing is said and the next start
-  asks again.
+* while it keeps the word, every list of printers asks what to call it: in
+  a chat with a question, at the terminal with the command; the heads up
+  that a rename switches always allow off is said only when always allow on
+  the account names it;
+* once Kiln has named it, that is said once, and that everything came with
+  it only when the door's report says so.
 
 The real start, the real door and the real files.  The printer is a saved
 entry at an address nothing answers on, the account is answered here, and
@@ -37,12 +40,25 @@ from tests.test_a_printer_saved_as_default import ALONE, WORD, _rows, _save, _st
 
 NEW = "creality-ender3"
 ROUTE = "/api/print-authority"
-KEPT = (
-    f"Your Creality Ender 3 / Ender 3 Pro is saved here under the name `default`. {WORD}, so this printer needs a "
-    "name of its own. Kiln did not rename it for you, because always allow is on for it on your Kiln account and "
-    "renaming it turns that off; you can turn it on again for the new name on your account page. To rename it, run "
-    "`kiln rename-printer default creality-ender3`, with any name you like in place of the last word."
+MODEL = "Creality Ender 3 / Ender 3 Pro"
+#: What a list of printers asks while Kiln has not named it, in a chat and
+#: at the terminal, and what is added when always allow names it.
+ASKS = f"Your {MODEL} doesn't have a name of its own yet. What would you like to call it?"
+TYPED = (
+    f"Your {MODEL} doesn't have a name of its own yet. To give it one, run `kiln rename-printer default "
+    "creality-ender3`, with any name you like in place of the last word."
 )
+HEADS_UP = (
+    ' Heads up: renaming switches off "always allow" for this printer, and you can switch it back on from your '
+    "account page."
+)
+#: What is said once after Kiln named it, in a chat and at the terminal.
+NAMED = (
+    f'Kiln gave your {MODEL} a name of its own: creality-ender3. It was saved as "default", which is Kiln\'s word '
+    "for whichever printer is active. Your print history and permissions came with it."
+)
+SAY_ANOTHER = " To call it something else, just say the name you want."
+TYPE_ANOTHER = " To give it another name, run `kiln rename-printer creality-ender3 NEW-NAME`."
 
 
 class _Answer:
@@ -252,11 +268,57 @@ class TestItIsNamedWhenNothingIsLeftBehind:
 
         rows = _rows(_status())
         assert set(rows) == {NEW} and "needs_a_name" not in rows[NEW]
-        assert rows[NEW]["note"] == (
-            "Kiln gave your Creality Ender 3 / Ender 3 Pro, which was saved under the name `default`, a name of its "
-            f"own: `{NEW}`. {WORD}. To give it another name, run `kiln rename-printer {NEW} NEW-NAME`."
-        )
+        # Said once, and true as said: nothing is left under the word and nothing was closed (above).
+        assert rows[NEW]["note"] == NAMED + SAY_ANOTHER
+        from tests._chat_words import reads_as_chat
+
+        reads_as_chat(NAMED + SAY_ANOTHER), reads_as_chat(ASKS + HEADS_UP)
+        assert rows[NEW]["rename"] == {"tool": "rename_printer", "old_name": NEW, "new_name": "<the name the person says>"}
         assert all("note" not in row for row in _rows(_status()).values()), "said once"
+
+    def test_the_terminal_says_it_with_the_command(self, here):
+        from click.testing import CliRunner
+
+        from kiln.cli.main import cli
+
+        _start()
+        first = CliRunner().invoke(cli, ["printers"])
+        assert first.exit_code == 0 and NAMED + TYPE_ANOTHER in first.output and SAY_ANOTHER not in first.output
+        assert "came with it" not in CliRunner().invoke(cli, ["printers"]).output, "said once"
+
+    def test_that_everything_came_with_it_is_said_only_when_the_door_says_so(self, here, monkeypatch):
+        """A rename that closed or left anything is never called whole."""
+        from kiln import printer_rename
+
+        real = printer_rename.rename_printer
+
+        def _with_something_left(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            report = real(*args, **kwargs)
+            return {**report, "warnings": ["something was left under the old name"]}
+
+        monkeypatch.setattr(printer_rename, "rename_printer", _with_something_left)
+        _start()
+        said = _rows(_status())[NEW]["note"]
+        assert "came with it" not in said and said.endswith(SAY_ANOTHER) and f"`{NEW}`" in said
+
+    @pytest.mark.parametrize("report", [
+        {"permissions": {"followed": ["w"], "closed": []}, "warnings": []},
+        {"permissions": {}, "warnings": []},
+    ])
+    def test_a_report_with_nothing_closed_or_left_is_whole(self, report):
+        from kiln.saved_as_default import _everything_came
+
+        assert _everything_came(report) is True
+
+    @pytest.mark.parametrize("report", [
+        {"permissions": {"closed": ["w"]}}, {"permissions": {"account": "a delegation no longer covers it"}},
+        {"permissions": {"account_delegations": [{"id": "d"}]}}, {"warnings": ["not signed in"]},
+        {"left_under_old_name": ["print_history"]},
+    ])
+    def test_a_report_with_anything_closed_or_left_is_not(self, report):
+        from kiln.saved_as_default import _everything_came
+
+        assert _everything_came(report) is False
 
     def test_the_next_start_finds_nothing_to_name(self, here):
         import importlib
@@ -297,7 +359,7 @@ class TestItIsNamedWhenNothingIsLeftBehind:
         assert told in ([], [("default", NEW), (NEW, "default")]), "the account is told back whatever it was told"
         assert not (here["path"].parent / "printer_named.json").exists()
         rows = _rows(_status())
-        assert set(rows) == {"default"} and "note" not in rows["default"] and "needs_a_name" not in rows["default"]
+        assert set(rows) == {"default"} and rows["default"]["note"] == ASKS
 
 
 class TestItKeepsTheWordWhileAnythingWouldBeTurnedOff:
@@ -314,10 +376,11 @@ class TestItKeepsTheWordWhileAnythingWouldBeTurnedOff:
         for _ in range(2):  # every time, until it has a name
             rows = _rows(_status())
             assert set(rows) == {"default"}
-            assert rows["default"]["needs_a_name"] is True and rows["default"]["note"] == KEPT
+            assert rows["default"]["needs_a_name"] is True and rows["default"]["note"] == ASKS + HEADS_UP
             assert rows["default"]["printer_model"] == "ender3"
+            assert rows["default"]["rename"]["tool"] == "rename_printer"
         listed = CliRunner().invoke(cli, ["printers"])
-        assert listed.exit_code == 0 and KEPT in listed.output
+        assert listed.exit_code == 0 and TYPED + HEADS_UP in listed.output and ASKS not in listed.output
 
     def test_the_accounts_copy_on_this_computer_holds_it_and_stays_on(self, here):
         from kiln import consent_windows
@@ -329,7 +392,7 @@ class TestItKeepsTheWordWhileAnythingWouldBeTurnedOff:
         _left_as_it_was(here, before)
         [copy] = consent_windows.live_windows()
         assert copy.id == "w_copy" and copy.scope == ("default",) and copy.revoked_at is None
-        assert _rows(_status())["default"]["note"] == KEPT
+        assert _rows(_status())["default"]["note"] == ASKS + HEADS_UP
 
     def test_once_it_is_off_on_the_account_the_next_start_names_it(self, here):
         import importlib
@@ -370,7 +433,7 @@ class TestItKeepsTheWordWhileAnythingWouldBeTurnedOff:
         assert (consent_windows._path().read_bytes() if consent_windows._path().exists() else b"") == windows_before
         assert all(w.revoked_at is None for w in consent_windows.all_windows())
         rows = _rows(_status())
-        assert set(rows) == {"default"} and "note" not in rows["default"] and "needs_a_name" not in rows["default"]
+        assert set(rows) == {"default"} and rows["default"]["note"] == ASKS, "no always allow names it: no heads up"
 
     def test_a_window_that_ran_out_no_longer_holds_it(self, here):
         _window(time.time() - 5)
@@ -409,7 +472,24 @@ class TestItKeepsTheWordWhenTheAccountCannotBeRead:
         _left_as_it_was(here, before)
         assert here["account"].asked == [] and asked == [], "neither the account nor the printer is asked"
         rows = _rows(_status())
-        assert set(rows) == {"default"} and "note" not in rows["default"] and "needs_a_name" not in rows["default"]
+        assert set(rows) == {"default"} and rows["default"]["note"] == ASKS
+
+    def test_signed_out_its_copy_of_the_accounts_always_allow_still_earns_the_heads_up(self, here):
+        _copy_of_the_accounts()
+        (here["home"] / ".kiln" / "auth_tokens.json").unlink()
+        _start()
+        assert _rows(_status())["default"]["note"] == ASKS + HEADS_UP
+
+    def test_what_an_earlier_start_read_on_the_account_is_not_said_once_the_account_cannot_be_read(self, here):
+        import importlib
+
+        here["account"].always_allow("default")
+        _start()
+        assert _rows(_status())["default"]["note"] == ASKS + HEADS_UP
+        here["account"].answers = False
+        importlib.import_module("kiln.saved_as_default")._asked_here.clear()
+        _start()
+        assert _rows(_status())["default"]["note"] == ASKS
 
     def test_an_account_that_does_not_answer_changes_nothing_and_the_printer_is_not_asked(self, here, monkeypatch):
         asked: list[Any] = []
@@ -419,8 +499,7 @@ class TestItKeepsTheWordWhenTheAccountCannotBeRead:
         _start()
         _left_as_it_was(here, before)
         assert asked == [] and here["account"].asked == [f"GET {ROUTE}/delegations"]
-        rows = _rows(_status())
-        assert "note" not in rows["default"] and "needs_a_name" not in rows["default"]
+        assert _rows(_status())["default"]["note"] == ASKS
 
     def test_never_on_kilns_servers(self, here, monkeypatch):
         from kiln import saved_as_default

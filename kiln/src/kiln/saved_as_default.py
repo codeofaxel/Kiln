@@ -21,11 +21,10 @@ A printer saved as ``default`` that is the only saved printer IS the active
 one, and everything filed under the word is its own.  At start it is given a
 name of its own too (:func:`alone`, :func:`name_it_at_start`), through the
 same door, and only when the door finds that every standing permission that
-names it comes with it and nothing is left behind.  When always allow on the
-person's Kiln account names it, it keeps the word, and every list of
-printers says why with the sentence :func:`kept_for_always_allow_sentence`
-gives.  Anything else that holds the name is looked at again at the next
-start, and nothing is said of it.
+names it comes with it and nothing is left behind.  While it keeps the word,
+every list of printers asks the person what to call it
+(:func:`still_unnamed_sentence`), and says that a rename switches always
+allow off only when always allow on their Kiln account names it.
 """
 
 from __future__ import annotations
@@ -39,13 +38,15 @@ from typing import Any
 
 from kiln.cli_command import kiln_command
 from kiln.printer_names import RESERVED_NAME
+from kiln.said_where import CHAT, TERMINAL, worded
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "alone",
     "hidden",
-    "kept_for_always_allow_sentence",
+    "still_unnamed_sentence",
+    "unnamed",
     "listing",
     "name_it_at_start",
     "needs_a_name_sentence",
@@ -61,7 +62,7 @@ _LOCK_FILE = "config.yaml.lock"
 _KEPT_FILE = "printer_keeps_default.json"
 
 #: The surfaces that each say the one-time sentence once.
-SURFACES = ("reply", "terminal")
+SURFACES = (CHAT, TERMINAL)
 
 #: How many numbered names are tried when the door finds a name taken.
 _NAMES_TRIED = 5
@@ -152,47 +153,127 @@ def suggested_name(entry: dict[str, Any], taken: set[str]) -> str:
     return name
 
 
-def needs_a_name_sentence(entry: dict[str, Any], *, config_path: Path | None = None) -> str:
-    """What a person is told about a printer still saved under the word."""
+def _rename_it(entry: dict[str, Any], config_path: Path | None) -> dict[str, Any]:
+    """What an assistant calls to give the printer saved under the word the
+    name the person says: the tool, its inputs and the name Kiln would offer."""
+    taken = {str(n).lower() for n in _saved(config_path or _config_path())}
+    return {
+        "tool": "rename_printer", "old_name": RESERVED_NAME, "new_name": "<the name the person says>",
+        "suggested_name": suggested_name(entry, taken),
+    }
+
+
+def needs_a_name_sentence(entry: dict[str, Any], *, config_path: Path | None = None, surface: str = CHAT) -> str:
+    """What a person is told about a printer still saved under the word:
+    in a chat, what to say; at a terminal, the command."""
     taken = {str(n).lower() for n in _saved(config_path or _config_path())}
     command = kiln_command("rename-printer", RESERVED_NAME, suggested_name(entry, taken))
-    return (
+    opening = (
         f"Your {_model_said(entry)} is saved here under the name `{RESERVED_NAME}`. `{RESERVED_NAME}` is Kiln's "
-        f"word for whichever printer is active, so this printer needs a name of its own: run `{command}`, "
-        "with any name you like in place of the last word."
+        "word for whichever printer is active, so this printer needs a name of its own"
+    )
+    return worded(
+        surface,
+        chat=f"{opening}. Say what you'd like to call it and Kiln will rename it.",
+        terminal=f"{opening}: run `{command}`, with any name you like in place of the last word.",
     )
 
 
-def kept_for_always_allow_sentence(entry: dict[str, Any], *, config_path: Path | None = None) -> str:
-    """What a person is told about their only printer, still saved under the
-    word because always allow on their Kiln account names it."""
+def still_unnamed_sentence(
+    entry: dict[str, Any], *, heads_up: bool, config_path: Path | None = None, surface: str = CHAT,
+) -> str:
+    """What a person is told about their only printer while it is still
+    saved under the word: in a chat, the question; at a terminal, the
+    command.  With *heads_up*, that renaming it switches always allow off:
+    said only when always allow on their Kiln account names the printer."""
     taken = {str(n).lower() for n in _saved(config_path or _config_path())}
     command = kiln_command("rename-printer", RESERVED_NAME, suggested_name(entry, taken))
-    return (
-        f"Your {_model_said(entry)} is saved here under the name `{RESERVED_NAME}`. `{RESERVED_NAME}` is Kiln's "
-        "word for whichever printer is active, so this printer needs a name of its own. Kiln did not rename it "
-        "for you, because always allow is on for it on your Kiln account and renaming it turns that off; you "
-        f"can turn it on again for the new name on your account page. To rename it, run `{command}`, with any "
-        "name you like in place of the last word."
+    opening = f"Your {_model_said(entry)} doesn't have a name of its own yet."
+    warned = (
+        ' Heads up: renaming switches off "always allow" for this printer, and you can switch it back on from '
+        "your account page."
+        if heads_up else ""
+    )
+    return worded(
+        surface,
+        chat=f"{opening} What would you like to call it?{warned}",
+        terminal=f"{opening} To give it one, run `{command}`, with any name you like in place of the last word.{warned}",
     )
 
 
-def _named_sentence(note: dict[str, Any]) -> str:
+def _always_allow_on_the_account_names_it() -> bool:
+    """Whether always allow turned on from the person's Kiln account names
+    the printer saved under the word, as far as this computer knows: its
+    copy of that record is on here, or the last start that read the account
+    found it there."""
+    try:
+        from kiln.consent_windows import _norm, live_windows
+
+        return any(
+            w.always and w.account_grant and isinstance(w.scope, tuple) and _norm(RESERVED_NAME) in {_norm(n) for n in w.scope}
+            for w in live_windows()
+        )
+    except Exception:  # noqa: BLE001 -- unread is not known to be on
+        return False
+
+
+def unnamed(*, config_path: Path | None = None, surface: str = CHAT) -> dict[str, Any] | None:
+    """The row for the printer still saved under the word, with the sentence
+    that says so as ``note``: the one :func:`hidden` finds, or the only
+    saved printer (:func:`alone`).  ``None`` when no printer is saved under
+    the word.  Never raises."""
+    try:
+        path = config_path or _config_path()
+        entry = hidden(config_path=path)
+        if entry is not None:
+            return row_for(entry, config_path=path, surface=surface)
+        only = alone(config_path=path)
+        if only is None:
+            return None
+        row = row_for(only, config_path=path, surface=surface)
+        row["note"] = still_unnamed_sentence(
+            only, heads_up=_kept_for_always_allow(path) or _always_allow_on_the_account_names_it(),
+            config_path=path, surface=surface,
+        )
+        return row
+    except Exception:  # noqa: BLE001 -- a note never fails a list
+        logger.debug("the printer saved as %r was not described", RESERVED_NAME, exc_info=True)
+        return None
+
+
+def _named_sentence(note: dict[str, Any], surface: str = CHAT) -> str:
+    """The sentence that says Kiln named a printer.  A note that says
+    everything came with it (``everything_came``) is the only saved
+    printer's: its history and every permission that named it moved."""
     command = kiln_command("rename-printer", str(note.get("name") or ""), "NEW-NAME")
-    return (
-        f"Kiln gave your {note.get('model') or 'printer'}, which was saved under the name `{RESERVED_NAME}`, a "
-        f"name of its own: `{note.get('name')}`. `{RESERVED_NAME}` is Kiln's word for whichever printer is "
-        f"active. To give it another name, run `{command}`."
+    model, name = note.get("model") or "printer", note.get("name")
+    if note.get("everything_came") is True:
+        opening = (
+            f"Kiln gave your {model} a name of its own: {name}. It was saved as \"{RESERVED_NAME}\", which is "
+            "Kiln's word for whichever printer is active. Your print history and permissions came with it."
+        )
+    else:
+        opening = (
+            f"Kiln gave your {model}, which was saved under the name `{RESERVED_NAME}`, a "
+            f"name of its own: `{name}`. `{RESERVED_NAME}` is Kiln's word for whichever printer is active."
+        )
+    return worded(
+        surface,
+        chat=f"{opening} To call it something else, just say the name you want.",
+        terminal=f"{opening} To give it another name, run `{command}`.",
     )
 
 
-def row_for(entry: dict[str, Any], *, config_path: Path | None = None) -> dict[str, Any]:
-    """The row a list of printers carries for one still saved under the word."""
+def row_for(entry: dict[str, Any], *, config_path: Path | None = None, surface: str = CHAT) -> dict[str, Any]:
+    """The row a list of printers carries for one still saved under the
+    word: the sentence for the person as ``note``, and what an assistant
+    calls once the person says a name as ``rename`` (:func:`_rename_it`)."""
     row: dict[str, Any] = {"name": RESERVED_NAME, "needs_a_name": True}
     model = str(entry.get("printer_model") or "").strip()
     if model:
         row["printer_model"] = model
-    row["note"] = needs_a_name_sentence(entry, config_path=config_path)
+    row["note"] = needs_a_name_sentence(entry, config_path=config_path, surface=surface)
+    row["rename"] = _rename_it(entry, config_path)
     return row
 
 
@@ -210,22 +291,17 @@ def listing(surface: str = "reply", *, config_path: Path | None = None) -> dict[
     out: dict[str, Any] = {"rows": [], "notes": [], "named": None}
     try:
         path = config_path or _config_path()
-        entry = hidden(config_path=path)
-        if entry is not None:
-            row = row_for(entry, config_path=path)
+        row = unnamed(config_path=path, surface=surface)
+        if row is not None:
             out["rows"].append(row)
             out["notes"].append(row["note"])
-        elif _kept_for_always_allow(path):
-            only = alone(config_path=path)
-            if only is not None:
-                row = row_for(only, config_path=path)
-                row["note"] = kept_for_always_allow_sentence(only, config_path=path)
-                out["rows"].append(row)
-                out["notes"].append(row["note"])
         said = _say_once(path, surface)
         if said:
             out["notes"].append(said[1])
-            out["named"] = {"name": said[0], "note": said[1]}
+            out["named"] = {
+                "name": said[0], "note": said[1],
+                "rename": {"tool": "rename_printer", "old_name": said[0], "new_name": "<the name the person says>"},
+            }
     except Exception:  # noqa: BLE001 -- a note never fails a list
         logger.debug("the note about a printer saved as %r was not built", RESERVED_NAME, exc_info=True)
     return out
@@ -289,7 +365,7 @@ def _say_once(path: Path, surface: str) -> tuple[str, str] | None:
             return None
         note["said"] = [*(note.get("said") or []), surface]
         _write_said(path, note)
-    return str(note["name"]), _named_sentence(note)
+    return str(note["name"]), _named_sentence(note, surface)
 
 
 # ---------------------------------------------------------------------------
@@ -371,7 +447,12 @@ def name_it_at_start(*, config_path: Path | None = None) -> dict[str, Any] | Non
                     return None
             else:
                 entry = alone(config_path=path)
-                if entry is None or not _the_account_answers():
+                if entry is None:
+                    return None
+                if not _the_account_answers():
+                    # What the last start read on the account is not known
+                    # to hold now.
+                    _note_kept(path, False)
                     return None
             if _a_stop_stands_under_the_word():
                 # A stop filed under the word may be about this printer, and
@@ -416,13 +497,26 @@ def _ask_the_door(entry: dict[str, Any], path: Path, *, everything_moves: bool) 
                 _note_kept(path, AT_STAKE_ACCOUNT_ALWAYS in (refused.extra.get("at_stake") or ()))
             logger.info("the printer saved as %r keeps that name for now: %s", RESERVED_NAME, refused.message)
             return None
+        said: dict[str, Any] = {"name": name, "model": _model_said(entry), "said": []}
         if everything_moves:
             _note_kept(path, False)
             _the_word_still_reaches_it(name)
-        _write_said(path, {"name": name, "model": _model_said(entry), "said": []})
+            said["everything_came"] = _everything_came(report)
+        _write_said(path, said)
         logger.info("the printer saved as %r is now %r", RESERVED_NAME, name)
         return report
     return None
+
+
+def _everything_came(report: dict[str, Any]) -> bool:
+    """Whether the door's *report* says every record moved and every
+    permission that named the printer followed: nothing closed, nothing
+    left under the old name, and nothing it had to warn of."""
+    permissions = report.get("permissions") or {}
+    return not (
+        permissions.get("closed") or permissions.get("account") or permissions.get("account_delegations")
+        or report.get("warnings") or report.get("left_under_old_name")
+    )
 
 
 def _the_word_still_reaches_it(name: str) -> None:

@@ -894,8 +894,12 @@ def _bench_offer(state: Any, verdict: dict[str, Any] | None) -> dict[str, Any] |
 #: plan is named only where a verdict says a start would stand.
 _SLICED_FOR_AN_EMPTY_BED = (
     "This file is sliced for an empty bed, and Kiln checks the bed before any print starts. "
-    "Name a spot with `placement` and Kiln checks a place beside what is there instead."
+    "Name a spot and Kiln checks a place beside what is there instead."
 )
+
+#: What an assistant passes to slice beside what the record holds: beside the
+#: note, never in it.
+_NAME_A_SPOT = {"tool": "slice_model", "input": "placement", "value": "<the spot the person names>"}
 
 #: How a note opens, and ends, when no plate was read for the slice.
 _NO_BED_CHECKED = "Kiln checked no bed for this slice"
@@ -1016,6 +1020,7 @@ def _note_the_plate(adapter: Any, effective_printer_id: str | None, printer_name
         "plate": "not_checked", "gate": "noted",
         "note": f"{whose} {_plate_holds_sentence(state)} {_SLICED_FOR_AN_EMPTY_BED}",
         "record": state.to_dict(),
+        "next": dict(_NAME_A_SPOT),
     }
     if saved_as:
         info["printer"] = saved_as
@@ -2328,6 +2333,7 @@ def _placed_slice(
         # holds on the slice's own message, which every door shows.
         result.plate_note = place_info["note"]
         result.plate_record = place_info.get("record")
+        result.plate_next = place_info.get("next")
         if place_info.get("gate") == "noted":
             result.message = f"{result.message.rstrip('.')}. {result.plate_note}" if result.message else result.plate_note
     say_project_plate(result, taken)

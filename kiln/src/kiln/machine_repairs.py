@@ -584,13 +584,20 @@ def unattended_refusal(
     return {
         "reason": (
             f"{name} is marked as {MARKED} since {day_word(since_ts)}, so Kiln did not start {shown} on it "
-            "without you. Once it is back to normal, mark it `done` with `set_machine_repair` and it can print again."
+            "without you. Once it is back to normal, say so and it can print again."
         ),
         "code": NEEDS_REPAIR_CODE,
+        "record": back_to_normal(name),
     }
 
 
-def queue_refusal(printer_name: str | None, *, db: Any = None) -> dict[str, str] | None:
+def back_to_normal(name: str) -> dict[str, str]:
+    """What an assistant calls once the person says a marked printer is back
+    to normal: beside the sentence, never in it."""
+    return {"tool": "set_machine_repair", "machine_name": name, "status": "done"}
+
+
+def queue_refusal(printer_name: str | None, *, db: Any = None) -> dict[str, Any] | None:
     """The refusal for queuing a print for *printer_name* while the person
     has it marked needs repair; ``None`` for a job for any printer, a printer
     in good standing, or a record that cannot be read."""
@@ -606,9 +613,10 @@ def queue_refusal(printer_name: str | None, *, db: Any = None) -> dict[str, str]
     return {
         "reason": (
             f"{name} is marked as {MARKED}, so Kiln won't queue a print for it. Queue it for another "
-            f"printer or for any printer, or, once {name} is back to normal, mark it `done` with `set_machine_repair`."
+            f"printer or for any printer, or say so once {name} is back to normal."
         ),
         "code": NEEDS_REPAIR_CODE,
+        "record": back_to_normal(name),
     }
 
 
@@ -628,7 +636,7 @@ def start_warning(adapter: Any, *, db: Any = None) -> str | None:
         since_ts = None
     return (
         f"{name} is marked as {MARKED} since {day_word(since_ts)}; it was started as asked, and Kiln will "
-        "judge it by how this print goes. Once it is back to normal, mark it `done` with `set_machine_repair`."
+        "judge it by how this print goes. Once it is back to normal, say so."
     )
 
 

@@ -218,7 +218,7 @@ FILE_ONLY_DOORS = frozenset({"slice_model", "reslice_with_overrides"})
 _NOTE_OPENS = "Kiln's record says: The last print, jar v2, is still on the plate (since "
 _NOTE_ENDS = (
     " This file is sliced for an empty bed, and Kiln checks the bed before any print starts. "
-    "Name a spot with `placement` and Kiln checks a place beside what is there instead."
+    "Name a spot and Kiln checks a place beside what is there instead."
 )
 
 

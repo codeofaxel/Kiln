@@ -85,17 +85,15 @@ SAID = {
              "warning.",
     _taken_back: "A1 is marked as out of use or needing repair again, as it was before the cleared mark.",
     _nobody_asked: "A1 is marked as out of use or needing repair since Dec 24, so Kiln did not start vase.gcode on it "
-                   "without you. Once it is back to normal, mark it `done` with `set_machine_repair` and it can print "
-                   "again.",
+                   "without you. Once it is back to normal, say so and it can print again.",
     _queued: "A1 is marked as out of use or needing repair, so Kiln won't queue a print for it. Queue it for another "
-             "printer or for any printer, or, once A1 is back to normal, mark it `done` with `set_machine_repair`.",
+             "printer or for any printer, or say so once A1 is back to normal.",
     _started_by_the_person: "A1 is marked as out of use or needing repair since Dec 24; it was started as asked, and "
-                            "Kiln will judge it by how this print goes. Once it is back to normal, mark it `done` with "
-                            "`set_machine_repair`.",
+                            "Kiln will judge it by how this print goes. Once it is back to normal, say so.",
     _nozzle_swapped: "A1 stays marked as out of use or needing repair: a nozzle swap does not close that. Say when it "
                      "is back to normal.",
-    _a_job_for_it_waits: "vase is for A1, which is marked as out of use or needing repair, so it waits until A1 is "
-                         "marked `done` with `set_machine_repair`.",
+    _a_job_for_it_waits: "vase is for A1, which is marked as out of use or needing repair, so it waits until you "
+                         "say A1 is back to normal.",
     _a_job_for_any_waits: "vase did not start on A1, marked as out of use or needing repair, and waits for another "
                           "printer, or for A1 to be back to normal.",
     _a_bad_print_set_aside: "Bad print while this printer was marked as out of use or needing repair: not counted "
@@ -105,7 +103,16 @@ SAID = {
 
 @pytest.mark.parametrize("when", SAID, ids=lambda f: f.__name__.strip("_"))
 def test_what_is_said(a1, when):
+    from tests._chat_words import reads_as_chat
+
     assert when(a1) == SAID[when]
+    reads_as_chat(SAID[when])
+
+
+def test_what_the_assistant_calls_is_beside_the_sentence(a1):
+    calls = {"tool": "set_machine_repair", "machine_name": "A1", "status": "done"}
+    assert pr.unattended_refusal(a1, "vase.gcode", False)["record"] == calls
+    assert pr.queue_refusal("A1")["record"] == calls
 
 
 def test_the_tool_says_a_person_may_call_it_out_of_use():

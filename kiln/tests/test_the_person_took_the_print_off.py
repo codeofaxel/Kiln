@@ -34,11 +34,14 @@ from kiln import plate_state, server
 from kiln.plate_state import PlateJob
 from kiln.printers.base import PrinterStatus
 from tests._approval_bench import PRINTER, open_shop, refusal_code, reset
+from tests._chat_words import reads_as_chat
 from tests.test_bridge_carries_the_bed_answer import NOT_AT_REST, _reading
 
 JAR = PlateJob(file="jar_v2.gcode", max_z_mm=42.0)
 COASTER = PlateJob(file="coaster.gcode", max_z_mm=4.0)
 QUESTION = '"Is the bed empty now?"'
+#: The question as the person reads it in a reply.
+ASKED = "Is the bed empty now?"
 
 TAKEN_OFF = [
     "I took it off", "took it off", "Took it off.", "TOOK IT OFF!", "took the print off", "took the print off the bed",
@@ -184,8 +187,10 @@ def _asks(out: dict) -> str:
     """The reply records nothing and asks the one question."""
     message = out["error"]["message"]
     assert refusal_code(out) == "PLATE_ASK_IF_EMPTY", out
-    assert QUESTION in message and message.count("?") == 1, message
-    assert "nothing was recorded as clear" in message
+    assert message.endswith(f"and nothing was recorded as clear. {ASKED}") and message.count("?") == 1, message
+    reads_as_chat(message)
+    assert out["ask_the_person"]["question"] == ASKED
+    assert out["ask_the_person"]["record"]["tool"] == "look_at_plate"
     return message
 
 
@@ -222,7 +227,12 @@ class TestOnlyAPrinterThatSaysItIsAtRest:
         says(NOT_AT_REST[now])
         out = _tell(shop, "I took it off")
         assert refusal_code(out) == "PLATE_PRINT_IN_PROGRESS", out
-        assert "has a print or another job in progress" in out["error"]["message"]
+        assert out["error"]["message"] == (
+            f"{PRINTER} has a print or another job in progress, so the print you took off is a different one, and "
+            "nothing was recorded. If that is the print you took off, cancel it first, then say so again."
+        )
+        reads_as_chat(out["error"]["message"])
+        assert out["record"]["tool"] == "look_at_plate" and out["record"]["printer_name"] == PRINTER
         assert plate_state.read(shop.printer).occupied
 
     @pytest.mark.parametrize("now", [n for n in NOT_AT_REST if n not in AT_WORK])
@@ -341,7 +351,14 @@ class TestTheApostropheAPhoneTypes:
     )
     def test_words_that_do_not_say_it_clear_nothing(self, shop, words):
         _holds(shop, JAR)
-        assert refusal_code(_tell(shop, words)) == "INVALID_INPUT"
+        out = _tell(shop, words)
+        assert refusal_code(out) == "INVALID_INPUT"
+        assert out["error"]["message"] == (
+            "That doesn't tell Kiln the bed is clear, so nothing was recorded. Say it plainly, like "
+            '"bed clear", "the plate is empty" or "I took it off".'
+        )
+        reads_as_chat(out["error"]["message"])
+        assert out["record"]["tool"] == "look_at_plate" and "person_says" in out["record"]
         assert plate_state.read(shop.printer).occupied
 
     def test_no_word_reads_one_way_from_a_phone_and_another_from_a_keyboard(self):

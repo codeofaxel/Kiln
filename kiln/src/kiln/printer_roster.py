@@ -102,4 +102,5 @@ def known_printers(registry: Any) -> list[dict[str, Any]]:
             row = {"name": named["name"]}
             rows.append(row)
         row["note"] = named["note"]
+        row["rename"] = named["rename"]
     return rows

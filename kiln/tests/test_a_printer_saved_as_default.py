@@ -14,7 +14,8 @@ WHAT THIS PINS
 * a call that names ``default`` there is about the active printer, and the
   model read for it is the active printer's;
 * a printer saved as ``default`` that is the only one is left as it is while
-  nobody is signed in (signed in: ``test_the_only_printer_saved_as_default``);
+  nobody is signed in, and every list asks what to call it (signed in:
+  ``test_the_only_printer_saved_as_default``);
 * the summary an agent reads at start counts printers, never their names.
 
 Printers here are saved entries at addresses nothing answers on; nothing
@@ -184,8 +185,11 @@ class TestAPrinterSavedUnderTheWordBesideTheActiveOne:
         assert rows["creality-ender3"]["printer_model"] == "ender3" and "needs_a_name" not in rows["creality-ender3"]
         assert rows["creality-ender3"]["note"] == (
             "Kiln gave your Creality Ender 3 / Ender 3 Pro, which was saved under the name `default`, a name of its "
-            f"own: `creality-ender3`. {WORD}. To give it another name, run `kiln rename-printer creality-ender3 NEW-NAME`."
+            f"own: `creality-ender3`. {WORD}. To call it something else, just say the name you want."
         )
+        assert rows["creality-ender3"]["rename"] == {
+            "tool": "rename_printer", "old_name": "creality-ender3", "new_name": "<the name the person says>",
+        }
         # Once: the next reply that lists printers says nothing more of it.
         assert all("note" not in row for row in _rows(_status()).values())
 
@@ -229,18 +233,32 @@ class TestAPrinterSavedUnderTheWordBesideTheActiveOne:
         assert path.read_bytes() == before, "a refused rename leaves the saved printers byte for byte"
         assert srv._get_registry().list_machines() == ["x"]
 
-        note = (
+        opening = (
             f"Your Creality Ender 3 / Ender 3 Pro is saved here under the name `default`. {WORD}, so this printer "
-            "needs a name of its own: run `kiln rename-printer default creality-ender3`, with any name you like in "
+            "needs a name of its own"
+        )
+        # In a chat, what to say; at the terminal, the command.
+        note = f"{opening}. Say what you'd like to call it and Kiln will rename it."
+        from tests._chat_words import reads_as_chat
+
+        reads_as_chat(note)
+        typed = (
+            f"{opening}: run `kiln rename-printer default creality-ender3`, with any name you like in "
             "place of the last word."
         )
         for _ in range(2):  # every time, until it has a name
             rows = _rows(_status())
             assert set(rows) == {"x", "default"}
-            assert rows["default"] == {"name": "default", "needs_a_name": True, "printer_model": "ender3", "note": note}
+            assert rows["default"] == {
+                "name": "default", "needs_a_name": True, "printer_model": "ender3", "note": note,
+                "rename": {
+                    "tool": "rename_printer", "old_name": "default", "new_name": "<the name the person says>",
+                    "suggested_name": "creality-ender3",
+                },
+            }
             assert rows["x"]["printer_model"] == "prusa_mk4"
         listed = CliRunner().invoke(cli, ["printers"])
-        assert listed.exit_code == 0 and note in listed.output
+        assert listed.exit_code == 0 and typed in listed.output and note not in listed.output
         fleet = srv.fleet_status()
         unnamed = fleet.get("needs_a_name") or [row for row in fleet.get("known_printers", []) if row.get("needs_a_name")]
         assert unnamed and unnamed[0]["note"] == note, fleet
@@ -313,7 +331,7 @@ class TestAPrinterSavedUnderTheWordBesideTheActiveOne:
 
 
 class TestAPrinterSavedUnderTheWordAlone:
-    def test_it_loads_lists_as_before_and_is_told_nothing(self, home, monkeypatch):
+    def test_it_loads_as_before_and_every_list_asks_what_to_call_it(self, home, monkeypatch):
         from click.testing import CliRunner
 
         import kiln.server as srv
@@ -326,11 +344,17 @@ class TestAPrinterSavedUnderTheWordAlone:
         assert path.read_bytes() == before
         assert saved_as_default.hidden() is None and saved_as_default.name_it_at_start() is None
         assert srv._get_registry().list_machines() == ["default"]
+        # Nobody is signed in, so Kiln did not name it by itself, and asks.
         rows = _rows(_status())
         assert set(rows) == {"default"} and rows["default"].get("printer_model") == "ender3"
-        assert "note" not in rows["default"] and "needs_a_name" not in rows["default"]
+        assert rows["default"]["needs_a_name"] is True and rows["default"]["note"] == (
+            "Your Creality Ender 3 / Ender 3 Pro doesn't have a name of its own yet. What would you like to call it?"
+        )
         listed = CliRunner().invoke(cli, ["printers"])
-        assert listed.exit_code == 0 and "default" in listed.output and "name of its own" not in listed.output
+        assert listed.exit_code == 0 and (
+            "Your Creality Ender 3 / Ender 3 Pro doesn't have a name of its own yet. To give it one, run "
+            "`kiln rename-printer default creality-ender3`, with any name you like in place of the last word."
+        ) in listed.output
         assert srv._resolve_printer_model_live("default") == "ender3"
         # Saved under the word already, it is updated like any other printer.
         from kiln.cli.config import save_printer

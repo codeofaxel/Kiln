@@ -590,6 +590,9 @@ class SliceResult:
     #: every other slice.
     plate_note: str | None = None
     plate_record: dict[str, Any] | None = None
+    #: What an assistant passes to slice beside the part on record, when the
+    #: note offers that.
+    plate_next: dict[str, Any] | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -654,6 +657,8 @@ class SliceResult:
             d["plate_note"] = self.plate_note
         if self.plate_record is not None:
             d["plate"] = self.plate_record
+        if self.plate_next is not None:
+            d["plate_next"] = self.plate_next
         if self.stderr:
             d["stderr"] = self.stderr[:500]
         return d

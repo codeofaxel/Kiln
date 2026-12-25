@@ -666,10 +666,12 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
     said = plate_state.their_words_on(adapter, words)
     if not said:
         return _srv._error_dict(
-            "Those words do not say the bed is clear, so nothing was recorded. Pass exactly what the "
-            'person typed; it has to say it flatly, like "bed clear", "the plate is empty" or "I took it off", '
-            'not just "yes". If they are not sure, the bed stays as recorded.',
+            "That doesn't tell Kiln the bed is clear, so nothing was recorded. Say it plainly, like "
+            '"bed clear", "the plate is empty" or "I took it off".',
             code="INVALID_INPUT",
+            extra={"record": _their_words_next(
+                target_name, 'A bare "yes" is not enough. If they are not sure, the bed stays as recorded.',
+            )},
         )
     state = plate_state.read(adapter)
     if not state.occupied and consent_windows.looks_before_an_unasked_start(target_name):
@@ -745,6 +747,15 @@ def _record_persons_word(adapter: Any, target_name: str, words: str) -> dict[str
     return answer
 
 
+def _their_words_next(target_name: str, rule: str) -> dict[str, str]:
+    """What an assistant calls with the person's next words about the bed:
+    beside the sentence the person reads, never in it."""
+    return {
+        "tool": "look_at_plate", "printer_name": target_name,
+        "person_says": "<exactly what the person types next>", "rule": rule,
+    }
+
+
 def _a_print_came_off(target_name: str, state: Any, said: str) -> dict[str, Any]:
     """The answer to words that say a print was taken off and do not settle
     the bed: nothing is recorded.  With a job in progress there it was
@@ -755,9 +766,12 @@ def _a_print_came_off(target_name: str, state: Any, said: str) -> dict[str, Any]
 
     if said == plate_state.SAYS_TAKEN_OFF_MID_PRINT:
         return _srv._error_dict(
-            f"{target_name} has a print or another job in progress, so what they took off is another print, and "
-            "nothing was recorded. If it is that print they took off, cancel it first, then pass their words again.",
-            code="PLATE_PRINT_IN_PROGRESS", extra={"plate": state.to_dict()},
+            f"{target_name} has a print or another job in progress, so the print you took off is a different "
+            "one, and nothing was recorded. If that is the print you took off, cancel it first, then say so again.",
+            code="PLATE_PRINT_IN_PROGRESS",
+            extra={"plate": state.to_dict(), "record": _their_words_next(
+                target_name, "Only once that print is cancelled, and only if the person says so again.",
+            )},
         )
     if state.clear:
         return {
@@ -773,10 +787,15 @@ def _a_print_came_off(target_name: str, state: Any, said: str) -> dict[str, Any]
     else:
         why = f"Kiln's record has no part on {target_name}'s bed"
     return _srv._error_dict(
-        f"{why}, so taking a print off does not say the bed is empty, and nothing was recorded as clear. Ask the "
-        'person: "Is the bed empty now?" Then pass exactly what they type as `person_says`. A bare "yes" is not '
-        'enough: it has to say so, like "it\'s empty".',
-        code="PLATE_ASK_IF_EMPTY", extra={"plate": state.to_dict()},
+        f"{why}, so taking a print off does not say the bed is empty, and nothing was recorded as clear. "
+        "Is the bed empty now?",
+        code="PLATE_ASK_IF_EMPTY",
+        extra={"plate": state.to_dict(), "ask_the_person": {
+            "about": "bed_empty", "printer": target_name, "question": "Is the bed empty now?",
+            "record": _their_words_next(
+                target_name, 'A bare "yes" is not enough: their answer has to say so, like "it\'s empty".',
+            ),
+        }},
     )
 
 
