@@ -79,6 +79,14 @@ class PrinterBackend:
     #: What to switch on in the printer before Kiln can connect, in a
     #: person's words, in order.
     first: tuple[str, ...] = ()
+    #: The rest of the advice for a turned-down credential, after "save it in
+    #: Kiln again": how to get a new one, and what not to change.
+    if_turned_down_again: str = ""
+    #: The whole advice for a printer of this type with no connection free,
+    #: when it is not about how many connections the printer takes.
+    when_full: str = ""
+    #: What else, closed, gives Kiln a connection to a printer of this type.
+    frees_a_connection: str = ""
 
 
 #: Moonraker's own login, which Creality and plain Klipper printers share.
@@ -138,6 +146,11 @@ PRINTER_BACKENDS: tuple[PrinterBackend, ...] = (
             "control a print; with them, Bambu Handy and Bambu's cloud stop "
             "working with this printer.",
         ),
+        if_turned_down_again=(
+            "If that one is turned down too, choose the refresh icon beside it for a new code, and save "
+            "that one. Leave LAN Only Mode and Developer Mode as they are."
+        ),
+        frees_a_connection="closing Bambu Studio or the Handy app frees a slot too",
     ),
     PrinterBackend(
         "creality",
@@ -199,6 +212,10 @@ PRINTER_BACKENDS: tuple[PrinterBackend, ...] = (
                 "only needed if one was set with M551 in config.g",
                 required=False,
             ),
+        ),
+        when_full=(
+            "The Duet board is powered on and answering, but it has no session free for Kiln. Close an open "
+            "Duet Web Control tab, or wait for an idle session to end, then try again."
         ),
     ),
     PrinterBackend("usb", "Direct USB", networked=False),
@@ -381,3 +398,43 @@ def need_where(slug: str, key: str) -> str:
         if need.key == key:
             return need.where
     raise KeyError(f"{slug} has no connection need {key!r}")
+
+
+#: The keys a printer's credential is saved under.
+CREDENTIAL_KEYS: tuple[str, ...] = ("access_code", "api_key")
+
+
+def credential_need(slug: str) -> ConnectionNeed | None:
+    """The code, key or password a printer of type *slug* asks for, or
+    ``None`` for a type that has none and for one Kiln does not drive."""
+    backend = backend_for(slug)
+    return next((need for need in backend.needs if need.key in CREDENTIAL_KEYS), None) if backend else None
+
+
+def turned_down_step(slug: str) -> str:
+    """What a person does after a printer of type *slug* turned down the
+    code, key or password Kiln has saved, said by every door that meets it."""
+    backend, need = backend_for(slug), credential_need(slug)
+    if backend is None or need is None:
+        return "Save the current one in Kiln, then try again."
+    if backend.if_turned_down_again:
+        # Its place reads "on the printer's screen, ...", so it follows "Read the code".
+        return f"Read the code {need.where}, and save it in Kiln again. {backend.if_turned_down_again}"
+    return f"The {need.name} is {need.where}. Save the current one in Kiln, then try again."
+
+
+def refused_credential_advice(slug: str) -> str:
+    """Why a printer of type *slug* cannot be read when it turned down Kiln's
+    saved credential, and what to do: the one place these words are."""
+    need = credential_need(slug)
+    if need is None:
+        what = "access code, key or password"
+    else:
+        what = "access code" if need.key == "access_code" else need.name
+        if not need.required:
+            # A printer may be set up without one, so there may be none to be wrong.
+            return (
+                f"The printer answered and turned Kiln down: the {what} Kiln has saved for it is wrong, or "
+                f"Kiln has none. {turned_down_step(slug)}"
+            )
+    return f"The printer answered and turned down the {what} Kiln has saved. {turned_down_step(slug)}"

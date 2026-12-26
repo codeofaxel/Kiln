@@ -34,7 +34,7 @@ from typing import Any
 
 from kiln.failure_kind import named_code, retryable
 from kiln.plain_words import detail_of
-from kiln.printer_backends import ConnectionNeed, backend_for
+from kiln.printer_backends import CREDENTIAL_KEYS, ConnectionNeed, backend_for, turned_down_step
 from kiln.printers.base import (
     CAUSE_CONNECTION_LIMIT,
     CAUSE_POWERED_OFF,
@@ -55,9 +55,6 @@ CODES = frozenset({DID_NOT_ANSWER, REFUSED_ACCESS, SETUP_INCOMPLETE})
 
 #: ``cause`` for a printer whose setup in Kiln is missing a setting.
 CAUSE_SETUP_INCOMPLETE = "setup_incomplete"
-
-#: The keys a printer's credential is saved under (:mod:`kiln.printer_backends`).
-_CREDENTIAL_KEYS = ("access_code", "api_key")
 
 #: How each cause of a printer that did not answer reads after its name.
 _NO_ANSWER_CLAUSE = {
@@ -109,8 +106,8 @@ def miss_of(
     A printer failure that names its own code (other than one of
     :data:`CODES`) is ``None``: its own words stand.  *evidence* is asked
     only for a printer that did not answer, for the keyword arguments of
-    :func:`kiln.printers.base.diagnose_read_failure` (its address, port and
-    how many of this computer's Kiln servers hold one of its connections).
+    :func:`kiln.printers.base.diagnose_read_failure` (its type, address, port
+    and how many of this computer's Kiln servers hold one of its connections).
     """
     if isinstance(exc, PrinterSetupIncomplete):
         return Miss(SETUP_INCOMPLETE, CAUSE_SETUP_INCOMPLETE)
@@ -119,11 +116,11 @@ def miss_of(
     named = named_code(exc)
     if named is not None and named not in CODES:
         return None
-    if named == REFUSED_ACCESS or (named is None and reads_as_credentials_refusal(str(exc))):
+    if named == REFUSED_ACCESS or (named is None and reads_as_credentials_refusal(exc)):
         return Miss(REFUSED_ACCESS, CAUSE_WRONG_ACCESS_CODE)
-    if named == DID_NOT_ANSWER or retryable(exc) is True:
+    if named == DID_NOT_ANSWER or exc.read_cause is not None or retryable(exc) is True:
         facts = dict(evidence() if evidence is not None else {})
-        diagnosis = diagnose_read_failure(str(exc), **facts)
+        diagnosis = diagnose_read_failure(exc, **facts)
         if diagnosis.cause == CAUSE_WRONG_ACCESS_CODE:
             return Miss(REFUSED_ACCESS, CAUSE_WRONG_ACCESS_CODE)
         return Miss(DID_NOT_ANSWER, diagnosis.cause, diagnosis.remedy)
@@ -136,7 +133,7 @@ def _need(backend: str | None, key: str = "") -> ConnectionNeed | None:
     if found is None:
         return None
     for need in found.needs:
-        if (key and need.key == key) or (not key and need.key in _CREDENTIAL_KEYS):
+        if (key and need.key == key) or (not key and need.key in CREDENTIAL_KEYS):
             return need
     return None
 
@@ -189,7 +186,7 @@ def reply(
         need = _need(backend)
         what = need.name if need is not None else "access code"
         first = f"{lead}: {name} turned down the {what} Kiln has for it."
-        then = f"{_where(need)}Save the current one in Kiln, then try again."
+        then = turned_down_step(backend or "")
         hint = f"Ask the person for {name}'s current {what} and save it for them in Kiln, then try again. Never show them tool names."
         retry = False
     else:

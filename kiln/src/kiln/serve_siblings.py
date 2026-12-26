@@ -566,6 +566,20 @@ def printer_connection_holders(host: str) -> dict:
     }
 
 
+def kiln_slot_holders(printer_type: str, host: str) -> int | None:
+    """How many of this computer's Kiln servers hold a connection to *host*,
+    asked only for a printer type that takes a few connections at once;
+    ``None`` for any other type and when it cannot be told."""
+    if printer_type not in _SLOT_RATIONED_TYPES or not host:
+        return None
+    try:
+        held = printer_connection_holders(host)
+        return int(held.get("kiln_count") or 0) if held.get("supported") else None
+    except Exception:  # noqa: BLE001 -- a diagnosis never breaks a read
+        logger.debug("connection-holder scan unavailable", exc_info=True)
+        return None
+
+
 def printer_slot_report() -> dict:
     """Are this machine's own servers using up a printer's connection slots?
 

@@ -25,6 +25,7 @@ from kiln.printers import read_back as _read_back
 from kiln.printers.base import (
     CAMERA_REFUSED,
     CAMERA_UNREACHABLE,
+    CAUSE_SILENT,
     DEFAULT_LOAD_LENGTH_MM,
     DEFAULT_PURGE_LENGTH_MM,
     DEFAULT_UNLOAD_LENGTH_MM,
@@ -1270,7 +1271,7 @@ class MoonrakerAdapter(PrinterAdapter):
     def get_state(self) -> PrinterState:
         """Retrieve the current printer state and temperatures."""
         state = self._read_state()
-        if getattr(state, "connected", False):
+        if getattr(state, "connected", False) and getattr(state, "cause", None) != CAUSE_SILENT:
             self._maybe_backfill_history()
             with contextlib.suppress(Exception):  # the courier never stands between a caller and its state
                 self._offer_daily_report()
@@ -1313,10 +1314,7 @@ class MoonrakerAdapter(PrinterAdapter):
             info = self._get_json("/printer/info")
         except PrinterError as exc:
             if exc.cause and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-                return PrinterState(
-                    connected=False,
-                    state=PrinterStatus.OFFLINE,
-                )
+                return self._unreachable(exc)
             raise
 
         klippy_state = _safe_get(info, "result", "state", default="unknown")

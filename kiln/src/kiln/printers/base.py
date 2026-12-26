@@ -20,11 +20,12 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, BinaryIO, ClassVar
+from urllib.parse import urlparse
 
 from kiln import plain_words as _plain_words
 from kiln import run_program
 from kiln.cli_command import kiln_command
-from kiln.printer_backends import need_where
+from kiln.printer_backends import backend_for, refused_credential_advice
 from kiln.printers.bambu_pauses import names_a_cancel, pause_kind_of, pause_named_by
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
@@ -150,6 +151,10 @@ class PrinterError(Exception):
     #: The HTTP status the printer's web server answered this very request
     #: with (:func:`answered_with`); ``None`` when no answer to it is known.
     http_status: int | None = None
+    #: Which cause of an unread printer this is (:data:`CAUSE_WRONG_ACCESS_CODE`
+    #: and its siblings), stated by the adapter that knows; ``None`` leaves it
+    #: to :func:`diagnose_read_failure`.
+    read_cause: str | None = None
 
     def __init__(
         self, message: str, *, cause: Exception | None = None, detail: str = "", code: str | None = None
@@ -158,6 +163,12 @@ class PrinterError(Exception):
         self.cause = cause
         self.detail = detail
         self.code = code
+
+
+def because_of(error: PrinterError, cause: str) -> PrinterError:
+    """*error*, stating which cause of an unread printer it is."""
+    error.read_cause = cause
+    return error
 
 
 def never_sent(error: PrinterError) -> PrinterError:
@@ -1385,15 +1396,22 @@ def silence_in_words(seconds: float) -> str:
     return f"about {hours} {hour_word} {left} {'minute' if left == 1 else 'minutes'}"
 
 
-def describe_unread_printer(heard: str, *, last_heard: str = "") -> str:
+def describe_unread_printer(heard: str, *, last_heard: str = "", held_print_step: bool = True) -> str:
     """What Kiln says of a printer it has no current reading of: *heard* is
     the silence, *last_heard* what the last reading held.  The power-cycle
-    step is given only as a check the person makes at the printer's screen."""
-    return (
+    step is given only as a check the person makes at the printer's screen,
+    and not at all with *held_print_step* False, for a make whose screen has
+    no such buttons."""
+    unread = (
         f"{heard}, so Kiln cannot tell what the printer is doing now: it may "
         f"be idle, holding its last job, or running a print started somewhere "
         f"else. {last_heard}Look at the printer's screen before doing "
-        f"anything. If the screen shows the last print still held, Load and "
+        f"anything."
+    )
+    if not held_print_step:
+        return unread
+    return (
+        f"{unread} If the screen shows the last print still held, Load and "
         f"Unload grayed out, and nothing printing, then power-cycling the "
         f"printer (off, wait about ten seconds, on) clears it; clearing the "
         f"error code from Kiln does not. Do not power-cycle it on this "
@@ -1474,9 +1492,23 @@ _AUTH_NEEDLES: tuple[str, ...] = (
     "invalid credentials",
 )
 
-def reads_as_credentials_refusal(message: str | None) -> bool:
-    """True when *message* names refused credentials, not reachability."""
-    text = (message or "").lower()
+def _stated_cause(failure: BaseException | str | None) -> str | None:
+    """The cause a failure states for itself, or ``None`` when only its words say."""
+    if not isinstance(failure, BaseException):
+        return None
+    stated = getattr(failure, "read_cause", None)
+    if isinstance(stated, str) and stated:
+        return stated
+    return CAUSE_WRONG_ACCESS_CODE if getattr(failure, "code", None) == CODE_REFUSED_ACCESS else None
+
+
+def reads_as_credentials_refusal(failure: BaseException | str | None) -> bool:
+    """True when *failure* (the error, or its message) is refused credentials,
+    not reachability: by the cause it states, else by its words."""
+    stated = _stated_cause(failure)
+    if stated is not None:
+        return stated == CAUSE_WRONG_ACCESS_CODE
+    text = str(failure or "").lower()
     return any(needle in text for needle in _AUTH_NEEDLES)
 
 
@@ -1491,73 +1523,146 @@ _SLOT_NEEDLES: tuple[str, ...] = (
 
 
 def diagnose_read_failure(
-    message: str,
+    failure: BaseException | str,
     *,
     host: str = "",
     port: int | None = None,
     kiln_slot_holders: int | None = None,
     reachable: bool | None = None,
+    backend: str = "",
 ) -> ReadDiagnosis:
-    """Sort a failed printer read into ONE of the four causes, with its fix."""
-    text = (message or "").lower()
+    """Sort a failed printer read into ONE of the four causes, with its fix.
 
-    if reads_as_credentials_refusal(message):
-        return ReadDiagnosis(
-            state=PrinterStatus.UNAUTHORIZED,
-            cause=CAUSE_WRONG_ACCESS_CODE,
-            remedy=(
-                "The printer answered and refused Kiln's access code. Find "
-                f"it {need_where('bambu', 'access_code')}, turn LAN Only "
-                "Mode off and on, then Developer Mode off and on, and copy "
-                "the NEW code — a restarted printer issues a fresh one even "
-                "though it looks the same. Then save the new code in Kiln."
-            ),
-        )
-
-    if reachable is None and host and port:
-        reachable = probe_tcp(host, int(port))
-
+    *failure* is the error, or its message.  A cause the error states is taken
+    as it is and the printer is not asked again; otherwise its words and
+    whether anything answers at *host*:*port* decide.  *backend* is the
+    printer type, whose own words the fix is said in.
+    """
+    cause = _stated_cause(failure)
     holders = kiln_slot_holders if isinstance(kiln_slot_holders, int) else 0
-    if holders > 1 or (reachable and any(n in text for n in _SLOT_NEEDLES)):
-        held = (
-            f"{holders} copies of Kiln's own server are each holding one. "
-            if holders > 1
-            else ""
-        )
+    if cause is None and reads_as_credentials_refusal(failure):
+        cause = CAUSE_WRONG_ACCESS_CODE
+    if cause is None:
+        text = str(failure or "").lower()
+        if reachable is None and host and port:
+            reachable = probe_tcp(host, int(port))
+        if holders > 1 or (reachable and any(n in text for n in _SLOT_NEEDLES)):
+            cause = CAUSE_CONNECTION_LIMIT
+        else:
+            cause = CAUSE_SILENT if reachable else CAUSE_POWERED_OFF
+
+    if cause == CAUSE_WRONG_ACCESS_CODE:
+        return ReadDiagnosis(PrinterStatus.UNAUTHORIZED, cause, refused_credential_advice(backend))
+    if cause == CAUSE_CONNECTION_LIMIT:
+        return ReadDiagnosis(PrinterStatus.CONNECTION_LIMIT, cause, _full_printer_advice(backend, holders))
+    make = backend_for(backend)
+    on_a_cable = make is not None and not make.networked
+    if cause == CAUSE_SILENT:
         return ReadDiagnosis(
-            state=PrinterStatus.CONNECTION_LIMIT,
-            cause=CAUSE_CONNECTION_LIMIT,
-            remedy=(
-                "The printer is powered on and answering, but it allows only "
-                f"a few connections at once and they are taken. {held}"
-                "Closing the leftover servers frees them — run "
-                f"`trim_serve_processes` (terminal: `{kiln_command('trim')}`). Power-cycling "
-                "the printer will not help, and closing Bambu Studio or the "
-                "Handy app frees a slot too."
+            PrinterStatus.STALE,
+            cause,
+            describe_unread_printer(
+                "The printer's USB port is there, but Kiln is getting no answer from the printer"
+                if on_a_cable
+                else "The printer is on the network and accepting connections, "
+                "but Kiln is getting no reports from it",
+                held_print_step=backend == "bambu",
             ),
         )
-
-    if reachable:
+    if on_a_cable:
         return ReadDiagnosis(
-            state=PrinterStatus.STALE,
-            cause=CAUSE_SILENT,
-            remedy=describe_unread_printer(
-                "The printer is on the network and accepting connections, "
-                "but Kiln is getting no reports from it"
-            ),
+            PrinterStatus.OFFLINE,
+            cause,
+            "Nothing answered on the printer's USB cable, which is what a "
+            "printer that is switched off or unplugged looks like. Check it "
+            "is powered on, that the cable is in at both ends, and that the "
+            "port in your Kiln config is still the one the printer is on.",
         )
-
     return ReadDiagnosis(
-        state=PrinterStatus.OFFLINE,
-        cause=CAUSE_POWERED_OFF,
-        remedy=(
-            "Nothing answered at the printer's address, which is what a "
-            "printer that is switched off or off this network looks like. "
-            "Check it is powered on and connected to the same network, and "
-            "that the address in your Kiln config still matches the one on "
-            "its screen."
-        ),
+        PrinterStatus.OFFLINE,
+        cause,
+        "Nothing answered at the printer's address, which is what a "
+        "printer that is switched off or off this network looks like. "
+        "Check it is powered on and connected to the same network, and "
+        "that the address in your Kiln config still matches the one on "
+        "its screen.",
     )
+
+
+def _full_printer_advice(backend: str, holders: int) -> str:
+    """What to do about a printer with no connection free, in its make's words;
+    *holders* is how many of this computer's Kiln servers hold one."""
+    make = backend_for(backend)
+    if make is not None and make.when_full:
+        return make.when_full
+    held = f"{holders} copies of Kiln's own server are each holding one. " if holders > 1 else ""
+    others = make.frees_a_connection if make is not None and make.frees_a_connection else (
+        "closing another program connected to the printer frees one too"
+    )
+    return (
+        "The printer is powered on and answering, but it allows only "
+        f"a few connections at once and they are taken. {held}"
+        "Closing the leftover servers frees them — run "
+        f"`trim_serve_processes` (terminal: `{kiln_command('trim')}`). Power-cycling "
+        f"the printer will not help, and {others}."
+    )
+
+
+#: The waits between tries at a printer that did not let Kiln in: the first,
+#: how much longer each one is than the last, and the longest, in seconds.
+_RETRY_FIRST_WAIT_S = 1.0
+_RETRY_GROWTH = 2.0
+_RETRY_LONGEST_WAIT_S = 30.0
+
+
+@dataclass
+class ReconnectBackoff:
+    """The growing wait between tries at a printer Kiln holds a connection to,
+    and why the last try failed.
+
+    Nothing is asked of the printer during a wait, so what failed the last
+    try is what every read and command in it is told: the same words, code
+    and cause.  The next try answers for itself, and a connection that
+    succeeds leaves nothing to repeat."""
+
+    attempt_count: int = 0
+    last_attempt_time: float = 0.0
+    next_retry_time: float = 0.0
+    _failed_with: tuple[str, str | None, str, str | None] | None = None
+
+    def record_failure(self, error: PrinterError | None = None) -> None:
+        """Record a failed try, with *error* saying why, and lengthen the wait."""
+        self._failed_with = (str(error), error.code, error.detail, error.read_cause) if error is not None else None
+        self.attempt_count += 1
+        self.last_attempt_time = time.monotonic()
+        wait = min(_RETRY_FIRST_WAIT_S * _RETRY_GROWTH ** (self.attempt_count - 1), _RETRY_LONGEST_WAIT_S)
+        self.next_retry_time = self.last_attempt_time + wait
+        logger.debug("reconnect backoff: attempt #%d, next retry in %.1fs", self.attempt_count, wait)
+
+    def record_success(self) -> None:
+        """Start over after a connection that succeeded."""
+        self.attempt_count = 0
+        self.last_attempt_time = time.monotonic()
+        self.next_retry_time = 0.0
+        self._failed_with = None
+
+    def in_cooldown(self) -> bool:
+        """``True`` while the wait before the next try has not ended."""
+        return time.monotonic() < self.next_retry_time
+
+    def failed_since(self, heard_at: float) -> bool:
+        """Whether the last try failed, and said why, after the printer was
+        last heard at *heard_at*: that reading is no longer how it is."""
+        return self._failed_with is not None and self.last_attempt_time >= heard_at
+
+    def why(self, otherwise: str) -> PrinterError:
+        """The last try's failure again, or *otherwise* when it left no reason."""
+        if self._failed_with is None:
+            return PrinterError(otherwise, code=CODE_DID_NOT_ANSWER)
+        message, code, detail, read_cause = self._failed_with
+        error = PrinterError(message, code=code, detail=detail)
+        error.read_cause = read_cause
+        return error
 
 
 def diagnosed_state(diagnosis: ReadDiagnosis) -> PrinterState:
@@ -3156,6 +3261,43 @@ class PrinterAdapter(ABC):
             warm_profile(profile_id)
         except Exception:  # noqa: BLE001 -- a setup never fails over the record
             logger.debug("printer record not warmed at setup", exc_info=True)
+
+    def read_facts(self) -> dict[str, Any]:
+        """Which printer type this is and where Kiln reads it, as the keyword
+        arguments :func:`diagnose_read_failure` takes: ``backend``, ``host``
+        and ``port``."""
+        facts: dict[str, Any] = {"backend": self.name}
+        address = str(getattr(self, "_host", "") or "").strip()
+        parsed = urlparse(address if "://" in address else f"//{address}")
+        with contextlib.suppress(ValueError):
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            if parsed.hostname:
+                facts.update(host=parsed.hostname, port=port)
+        return facts
+
+    def _unreachable(self, failure: BaseException | str) -> PrinterState:
+        """The state of a printer *failure* kept Kiln from reading: why, and the next step."""
+        facts = self.read_facts()
+        if _stated_cause(failure) in (None, CAUSE_CONNECTION_LIMIT):
+            from kiln.serve_siblings import kiln_slot_holders
+
+            facts["kiln_slot_holders"] = kiln_slot_holders(facts.get("backend", ""), facts.get("host", ""))
+        return diagnosed_state(diagnose_read_failure(failure, **facts))
+
+    def forget_last_failure(self) -> None:
+        """Drop why the last try failed and the wait it started, so the next
+        read or command tries the printer at once.
+
+        For something new that did not come from the printer, such as a
+        credential saved again: what the old one was answered says nothing
+        about it."""
+        backoff = getattr(self, "_backoff", None)
+        if isinstance(backoff, ReconnectBackoff):
+            backoff.record_success()
+
+    def _settled(self, error: PrinterError) -> PrinterError:
+        """*error*, its cause settled while the failure is fresh, so whoever is told it later is told the same."""
+        return error if error.read_cause else because_of(error, str(self._unreachable(error).cause))
 
     _DURATION_SEMANTICS: ClassVar[str] = "stopwatch"
 

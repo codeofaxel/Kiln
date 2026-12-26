@@ -867,10 +867,7 @@ class PrusaLinkAdapter(PrinterAdapter):
             data = self._get_json("/api/v1/status")
         except PrinterError as exc:
             if exc.cause and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-                return PrinterState(
-                    connected=False,
-                    state=PrinterStatus.OFFLINE,
-                )
+                return self._unreachable(exc)
             raise
 
         printer = _safe_get(data, "printer", default={})

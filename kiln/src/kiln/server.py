@@ -4763,7 +4763,7 @@ def _printer_state_for_ask(aimed: str) -> str:
     except PrinterError as exc:
         # The status tool's reading of a printer that did not answer:
         # unreachable, unless the refusal reads as bad credentials.
-        return "" if _reads_as_auth_failure(str(exc)) else "offline"
+        return "" if _reads_as_auth_failure(exc) else "offline"
     except Exception:  # noqa: BLE001 — no printer, or no reading: nothing to say
         return ""
     headline = as_status(getattr(reading, "state", None))
@@ -9519,55 +9519,50 @@ def _log_print_completion(event: Event) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _reads_as_auth_failure(message: str) -> bool:
+def _reads_as_auth_failure(failure: BaseException | str) -> bool:
     """True when a printer refusal is about CREDENTIALS, not reachability.
 
-    The adapters raise one exception type for both, so the classification
-    reads the message.  Deliberately narrow: only words that name an
-    authentication problem count, and anything unmatched is treated as the
-    ordinary unreachable case -- a false "offline" costs a glance at a power
-    switch, while a credentials error dressed as offline hides the actual
-    fix.  The word list is the adapter diagnosis's own
+    The adapters raise one exception type for both: the cause it states
+    decides, and its words when it states none.  Deliberately narrow: only
+    words that name an authentication problem count, and anything unmatched
+    is treated as the ordinary unreachable case -- a false "offline" costs a
+    glance at a power switch, while a credentials error dressed as offline
+    hides the actual fix.  The reading is the adapter diagnosis's own
     (:func:`kiln.printers.base.reads_as_credentials_refusal`), never a
     copy kept here.
     """
     from kiln.printers.base import reads_as_credentials_refusal
 
-    return reads_as_credentials_refusal(message)
+    return reads_as_credentials_refusal(failure)
 
 
 def _unreachable_evidence(printer_name: str | None = None) -> dict[str, Any]:
-    """The two facts only this machine can supply about a silent printer.
+    """The facts only this machine can supply about a silent printer.
 
     ``diagnose_read_failure`` decides WHICH of the four causes a failed read
     is; it needs the printer's address (to tell "not answering at all" from
-    "answering but refusing") and how many of this machine's own Kiln
-    servers are holding one of the printer's scarce connection slots.  Both
-    are best-effort: a missing answer costs a less specific diagnosis, never
-    an exception in a status read.
+    "answering but refusing"), its type (whose words the fix is said in) and
+    how many of this machine's own Kiln servers are holding one of the
+    printer's scarce connection slots.  All are best-effort: a missing
+    answer costs a less specific diagnosis, never an exception in a status
+    read.
     """
     evidence: dict[str, Any] = {}
     try:
         adapter = (
             _get_registry().get(printer_name) if printer_name else _get_adapter()
         )
-        host = getattr(adapter, "_host", "") or ""
-        if host:
-            evidence["host"] = host
-            evidence["port"] = int(getattr(adapter, "_port", 0) or 8883)
+        facts = adapter.read_facts()
+        if isinstance(facts, dict):
+            evidence.update(facts)
     except Exception:  # noqa: BLE001
         logger.debug("no address for unreachable diagnosis", exc_info=True)
 
-    host = evidence.get("host")
-    if host:
-        try:
-            from kiln.serve_siblings import printer_connection_holders
+    from kiln.serve_siblings import kiln_slot_holders
 
-            held = printer_connection_holders(host)
-            if held.get("supported"):
-                evidence["kiln_slot_holders"] = int(held.get("kiln_count") or 0)
-        except Exception:  # noqa: BLE001
-            logger.debug("connection-holder scan unavailable", exc_info=True)
+    holders = kiln_slot_holders(str(evidence.get("backend") or ""), str(evidence.get("host") or ""))
+    if holders is not None:
+        evidence["kiln_slot_holders"] = holders
     return evidence
 
 
@@ -10028,14 +10023,14 @@ def printer_status(
         # "offline -- check it is powered on".
         if (
             isinstance(exc, PrinterError)
-            and not _reads_as_auth_failure(str(exc))
+            and not _reads_as_auth_failure(exc)
             and engagement_refusal_in_flight() is None
         ):
             # Which KIND of unreachable, from the same classifier the adapter
             # layer uses, so the tool and the adapter cannot name different
             # causes — or different fixes — for one silent printer.
             diagnosis = diagnose_read_failure(
-                str(exc), **_unreachable_evidence(printer_name)
+                exc, **_unreachable_evidence(printer_name)
             )
             offline: dict[str, Any] = {
                 "success": True,

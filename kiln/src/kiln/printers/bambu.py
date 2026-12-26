@@ -49,7 +49,7 @@ from kiln.bambu_trays import unit_name as _bambu_unit_name
 from kiln.cli_command import kiln_command
 from kiln.plain_words import listed as _listed
 from kiln.print_start_verdict import CODE_START_NOT_CONFIRMED
-from kiln.printer_backends import as_typed, need_where
+from kiln.printer_backends import as_typed, need_where, refused_credential_advice
 from kiln.printer_intelligence import chamber_sensor_for_model
 from kiln.printers import bambu_own_video
 from kiln.printers.bambu_hms_text import (
@@ -79,7 +79,11 @@ from kiln.printers.bambu_tool_slots import (
 from kiln.printers.base import (
     BUSY_STATES,
     CANCELED_AND_UNREAD_NOTE,
+    CAUSE_CONNECTION_LIMIT,
+    CAUSE_SILENT,
+    CAUSE_WRONG_ACCESS_CODE,
     CODE_DID_NOT_ANSWER,
+    CODE_REFUSED_ACCESS,
     DEFAULT_PURGE_LENGTH_MM,
     FILAMENT_FEED_RATE_MM_MIN,
     FILAMENT_LOADING,
@@ -110,17 +114,17 @@ from kiln.printers.base import (
     PrinterState,
     PrinterStatus,
     PrintResult,
+    ReconnectBackoff,
     StreamCapability,
     TelemetryCadence,
     UploadResult,
     _record_print_duration,
     _record_progress_at_end,
+    because_of,
     capture_rtsp_frame,
     describe_fault_remedy,
     describe_pause,
     describe_unacknowledged_fault,
-    diagnose_read_failure,
-    diagnosed_state,
     format_error_code,
     is_plate_path,
     is_resume_mode_3mf,
@@ -186,51 +190,8 @@ _SINGLE_CLIENT_FTPS_MSG = (
 _DEFAULT_IDLE_DISCONNECT_S: float = 120.0
 _IDLE_DISCONNECT_ENV = "KILN_BAMBU_IDLE_DISCONNECT_S"
 
-_BACKOFF_INITIAL_DELAY: float = 1.0  # seconds
-_BACKOFF_MULTIPLIER: float = 2.0
-_BACKOFF_MAX_DELAY: float = 30.0  # seconds
 _STALE_STATE_MAX_AGE: float = STALE_STATE_WARN_AGE
 _FTPS_MAX_RETRIES: int = 3
-
-
-# ---------------------------------------------------------------------------
-# Backoff tracking
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class _BackoffState:
-    """Tracks exponential backoff for MQTT reconnection attempts."""
-
-    attempt_count: int = 0
-    last_attempt_time: float = 0.0
-    next_retry_time: float = 0.0
-
-    def record_failure(self) -> None:
-        """Record a failed connection attempt and advance the backoff window."""
-        now = time.monotonic()
-        self.attempt_count += 1
-        self.last_attempt_time = now
-        delay = min(
-            _BACKOFF_INITIAL_DELAY * (_BACKOFF_MULTIPLIER ** (self.attempt_count - 1)),
-            _BACKOFF_MAX_DELAY,
-        )
-        self.next_retry_time = now + delay
-        logger.debug(
-            "MQTT backoff: attempt #%d, next retry in %.1fs",
-            self.attempt_count,
-            delay,
-        )
-
-    def record_success(self) -> None:
-        """Reset backoff state after a successful connection."""
-        self.attempt_count = 0
-        self.last_attempt_time = time.monotonic()
-        self.next_retry_time = 0.0
-
-    def in_cooldown(self) -> bool:
-        """Return ``True`` if the backoff cooldown period has not yet elapsed."""
-        return time.monotonic() < self.next_retry_time
 
 
 # Mapping from Bambu ``gcode_state`` strings to :class:`PrinterStatus`
@@ -284,6 +245,14 @@ _KNOWN_PRINT_ERRORS: dict[int, str] = {
         "you must regenerate it."
     ),
 }
+
+#: What a person does about a printer that takes the sign-in and sends no
+#: status.  The sign-in goes by the code alone; the status goes by the serial.
+_NO_STATUS_YET = (
+    "The printer took Kiln's sign-in and has sent no status yet, so Kiln cannot tell what it is doing. "
+    "If that does not change, check the serial number saved for it in Kiln: it is "
+    f"{need_where('bambu', 'serial')}. Look at the printer's screen before doing anything."
+)
 
 _NOZZLE_CLUMP_ERROR_PREFIXES: tuple[str, ...] = (
     "03008014",   # Nozzle clumping detection by probing (A1 series)
@@ -2104,6 +2073,9 @@ class BambuAdapter(PrinterAdapter):
     can_record_its_own_video: ClassVar[bool] = True
     #: The slots the running print's start named, on a printer that says which ones it took.
     _slots_asked: SlotsAsked | None = None
+    #: The thread the MQTT client last answered on.
+    _mqtt_thread: threading.Thread | None = None
+
 
     @property
     def camera_fitted_at_factory(self) -> bool | None:
@@ -2196,7 +2168,7 @@ class BambuAdapter(PrinterAdapter):
         self._init_idle_release()
 
         # Exponential backoff for reconnection attempts.
-        self._backoff = _BackoffState()
+        self._backoff = ReconnectBackoff()
         self._pin_lock = threading.Lock()
 
         self._last_storage_path: str | None = None
@@ -2482,6 +2454,11 @@ class BambuAdapter(PrinterAdapter):
             except Exception:
                 logger.debug("MQTT loop_stop raised in stopper thread", exc_info=True)
 
+        if threading.current_thread() is self._mqtt_thread:
+            # On the client's own thread, which ends when its callback returns:
+            # a second thread waiting for that would wait out the whole timeout.
+            _quiet_loop_stop()
+            return
         try:
             stopper = threading.Thread(target=_quiet_loop_stop, daemon=True)
             stopper.start()
@@ -2562,11 +2539,10 @@ class BambuAdapter(PrinterAdapter):
 
             # Respect backoff cooldown — don't spam reconnection attempts.
             if self._backoff.in_cooldown():
-                raise PrinterError(
+                raise self._backoff.why(
                     f"MQTT reconnection to {self._host} is in backoff cooldown "
                     f"(attempt #{self._backoff.attempt_count}, "
-                    f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)",
-                    code=CODE_DID_NOT_ANSWER,
+                    f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)"
                 )
 
             # Tear down stale client that lost its connection.
@@ -2599,9 +2575,8 @@ class BambuAdapter(PrinterAdapter):
                 if not self._await_connack(self._timeout):
                     refusal = getattr(self, "_connack_refusal", None)
                     self._safe_stop_client(client)
-                    self._backoff.record_failure()
                     if refusal is not None:
-                        raise PrinterError(self._refusal_message(*refusal))
+                        raise self._refusal_error(*refusal)
                     # No answer to the login at all
                     raise PrinterError(
                         f"Couldn't reach the printer at {self._host} — "
@@ -2614,8 +2589,7 @@ class BambuAdapter(PrinterAdapter):
                         "or another machine using the printer, then try "
                         "again.\n"
                         "  If that's not it: check the printer is powered "
-                        "on and on this network, and that LAN Only Mode is "
-                        f"on -- the switch is {_ACCESS_CODE_WHERE}.  A refused "
+                        "on and on this network.  A refused "
                         "login is reported separately, not as this."
                         + self._untried_model_note(),
                         code=CODE_DID_NOT_ANSWER,
@@ -2634,7 +2608,6 @@ class BambuAdapter(PrinterAdapter):
                     )
                 except PrinterError:
                     self._safe_stop_client(client)
-                    self._backoff.record_failure()
                     raise
 
                 self._mqtt_client = client
@@ -2642,10 +2615,10 @@ class BambuAdapter(PrinterAdapter):
                 self._start_idle_reaper()
                 return client
 
-            except PrinterError:
+            except PrinterError as exc:
+                self._backoff.record_failure(self._settled(exc))
                 raise
             except Exception as exc:
-                self._backoff.record_failure()
                 exc_str = str(exc).lower()
                 is_single_client = (
                     isinstance(exc, (ConnectionResetError, ssl.SSLError))
@@ -2654,10 +2627,9 @@ class BambuAdapter(PrinterAdapter):
                     or "tls" in exc_str and "handshake" in exc_str
                 )
                 if is_single_client:
-                    raise PrinterError(
-                        _SINGLE_CLIENT_MSG + self._other_clients_hint(),
-                        cause=exc,
-                    ) from exc
+                    failed = PrinterError(_SINGLE_CLIENT_MSG + self._other_clients_hint(), cause=exc)
+                    self._backoff.record_failure(self._settled(failed))
+                    raise failed from exc
                 exc_lower = str(exc).lower()
                 if isinstance(exc, ConnectionRefusedError) or "connection refused" in exc_lower:
                     words = (
@@ -2674,11 +2646,13 @@ class BambuAdapter(PrinterAdapter):
                     )
                 else:
                     words = f"Kiln couldn't connect to the printer at {self._host}: {_plain_words.said(exc)}.\n"
-                raise PrinterError(
+                failed = PrinterError(
                     words + "Then check `printer_status` again.",
                     cause=exc,
                     detail=f"MQTT connect to {self._host}:{_MQTT_PORT}: {exc}",
-                ) from exc
+                )
+                self._backoff.record_failure(self._settled(failed))
+                raise failed from exc
 
     def _on_connect(
         self,
@@ -2689,6 +2663,7 @@ class BambuAdapter(PrinterAdapter):
         properties: Any = None,
     ) -> None:
         """MQTT on_connect callback."""
+        self._mqtt_thread = threading.current_thread()
         # Check for auth failure or rejected connection before proceeding.
         rc = _connack_code(reason_code)
         if rc != 0:
@@ -2743,16 +2718,22 @@ class BambuAdapter(PrinterAdapter):
                 return False
             self._mqtt_connected.wait(timeout=min(0.05, remaining))
 
+    def _refusal_error(self, code: int, reason: str) -> PrinterError:
+        """The error for a login the printer answered and refused, stating its cause."""
+        refused = code in _CONNACK_CREDENTIAL_REFUSALS
+        return because_of(
+            PrinterError(
+                self._refusal_message(code, reason),
+                code=CODE_REFUSED_ACCESS if refused else CODE_DID_NOT_ANSWER,
+                detail=f"MQTT login answer {code}: {reason}",
+            ),
+            CAUSE_WRONG_ACCESS_CODE if refused else CAUSE_CONNECTION_LIMIT,
+        )
+
     def _refusal_message(self, code: int, reason: str) -> str:
-        """The error for a login the printer answered and refused."""
+        """What the person is told of a login the printer answered and refused."""
         if code in _CONNACK_CREDENTIAL_REFUSALS:
-            return (
-                f"The printer at {self._host} answered and refused Kiln's "
-                f"access code ({reason}).  Copy the current access code "
-                f"({_ACCESS_CODE_WHERE}) and update "
-                "it in Kiln's config -- a restarted printer can issue a new one "
-                "that looks the same." + self._untried_model_note()
-            )
+            return f"{refused_credential_advice('bambu')}{self._untried_model_note()}"
         return (
             f"The printer at {self._host} answered and turned the connection "
             f"away ({reason}).  Bambu printers allow only a few connections at "
@@ -3979,12 +3960,19 @@ class BambuAdapter(PrinterAdapter):
     def homed_axes_field(self) -> str | None:
         return HOMED_AXES_FIELD
 
+    def read_facts(self) -> dict[str, Any]:
+        """Where Kiln reads this printer: its status connection's own port."""
+        return {**super().read_facts(), "port": _MQTT_PORT}
+
     def get_state(self) -> PrinterState:
         """Retrieve the current printer state and temperatures."""
         if self._backoff.in_cooldown():
             with self._state_lock:
                 age = time.monotonic() - self._last_state_time
-                if self._last_status and age < self._cadence.stale_after_seconds():
+                if (
+                    self._last_status and age < self._cadence.stale_after_seconds()
+                    and not self._backoff.failed_since(self._last_state_time)
+                ):
                     logger.debug(
                         "In backoff cooldown; returning cached state (%.1fs old)",
                         age,
@@ -3998,40 +3986,23 @@ class BambuAdapter(PrinterAdapter):
             logger.debug(
                 "In backoff cooldown with no recent cached state; diagnosing"
             )
-            return self._unreachable("MQTT reconnection is in backoff cooldown")
+            return self._unreachable(self._backoff.why("MQTT reconnection is in backoff cooldown"))
 
         try:
             status = self._get_cached_status()
         except PrinterError as exc:
-            return self._unreachable(str(exc))
+            return self._unreachable(exc)
 
         with self._state_lock:
             state_age = self._gcode_state_age_locked()
             stale_after = self._cadence.stale_after_seconds()
             feeder_age = self._field_age_locked("ams")
-        return self._build_state_from_cache(
+        state = self._build_state_from_cache(
             status, age=state_age, stale_after=stale_after, feeder_age=feeder_age
         )
-
-    def _unreachable(self, message: str) -> PrinterState:
-        """Why this printer cannot be seen, in place of a bare OFFLINE."""
-        holders: int | None = None
-        try:
-            from kiln.serve_siblings import printer_connection_holders
-
-            held = printer_connection_holders(self._host)
-            if held.get("supported"):
-                holders = int(held.get("kiln_count") or 0)
-        except Exception:  # noqa: BLE001 — a diagnosis never breaks a read
-            logger.debug("connection-holder scan unavailable", exc_info=True)
-        return diagnosed_state(
-            diagnose_read_failure(
-                message,
-                host=self._host,
-                port=_MQTT_PORT,
-                kiln_slot_holders=holders,
-            )
-        )
+        if not status:
+            state.cause, state.remedy = CAUSE_SILENT, _NO_STATUS_YET
+        return state
 
     def get_job(self) -> JobProgress:
         """Retrieve progress info for the active (or last) print job."""
@@ -8127,6 +8098,7 @@ class BambuAdapter(PrinterAdapter):
         """Update the access code and force MQTT reconnection."""
         self._access_code = access_code
         self.disconnect()
+        self.forget_last_failure()
         logger.info("Access code updated; MQTT will reconnect on next operation")
 
     # ------------------------------------------------------------------
