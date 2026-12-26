@@ -324,7 +324,7 @@ class TestSliceThenPrintThenFinish:
         # A shared result says how the print went and nothing about the part,
         # even with the slice record's switch on: no signature, no name, no hash.
         assert not {"geometric_signature", "geometric_signature_v2"} & set(sent[0])
-        assert set(sent[0]) <= {"printer_model", "material", "outcome", "print_time_seconds"}
+        assert set(sent[0]) <= {"printer_model", "material", "outcome", "determined_by"}
 
     def test_nothing_about_the_part_is_shared_while_the_wording_switch_is_off(self, home, monkeypatch):
         from kiln import community_outbox, print_lineage

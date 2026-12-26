@@ -9,6 +9,7 @@ would leave this computer.
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -159,7 +160,8 @@ def test_the_sender_strips_a_record_queued_by_an_older_release(monkeypatch):
     monkeypatch.setattr(community_sync, "community_sharing_enabled", lambda: True)
     monkeypatch.setattr(community_sync, "network_sends_suppressed", lambda: False)
     monkeypatch.setattr(
-        community_sync, "send_contribution", lambda kind, record, send_id=None: sent.append((kind, record)) or True
+        community_sync, "send_contribution",
+        lambda kind, record, send_id=None, **_: sent.append((kind, record)) or True,
     )
     community_sync.sync_community_print(
         {
@@ -259,12 +261,15 @@ class _Records:
     """A stand-in local database holding print records by job id."""
 
     def __init__(self, rows: dict[str, dict]):
-        self.rows = rows
+        self.rows = {job: {"id": n, "created_at": time.time(), **row} for n, (job, row) in enumerate(rows.items(), 1)}
         self.asked: list[str] = []
 
     def get_print_outcome(self, job_id: str):
         self.asked.append(job_id)
         return self.rows.get(job_id)
+
+    def print_row_for_ending(self, *_a, **_k):
+        return None
 
 
 def _share(job_id: str, **kwargs) -> dict:

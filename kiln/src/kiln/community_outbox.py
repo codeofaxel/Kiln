@@ -754,13 +754,15 @@ def _take_over(row: dict[str, Any]) -> str:
     since = float(row["created_at"])
     if float(row.get("ended_at") or time.time()) - since < _MADE_FOR_THE_ENDING_S:
         since -= _DELIVERED_RETENTION_S
-    names = (print_contribution_key(row.get("job_id")), print_contribution_key(None, "", row.get("file_name")))
+    file = str(row.get("file_name") or "")   # as it was started; a printer says it without its folder
+    names = (print_contribution_key(row.get("job_id")), print_contribution_key(None, "", file),
+             print_contribution_key(None, "", os.path.basename(file)))
     with _db_lock:
         conn = _db()
         _retry_on_locked(
             lambda: conn.execute(
                 "UPDATE OR IGNORE community_outbox SET dedupe_key = ? WHERE id = (SELECT MAX(id) "
-                "FROM community_outbox WHERE dedupe_key IN (?, ?) AND kind = ? AND created_at >= ?)",
+                "FROM community_outbox WHERE dedupe_key IN (?, ?, ?) AND kind = ? AND created_at >= ?)",
                 (key, *names, DEFAULT_KIND, since),
             )
         )
@@ -1032,7 +1034,7 @@ def _own_row(
         if isinstance(row_id, int):
             return db.print_outcome_row(row_id) or {}
         row = db.get_print_outcome(job_id) if job_id else None
-        if row is None and printer_file_name:
+        if row is None and (job_id or printer_file_name):
             row = db.print_row_for_ending(job_id, printer_file_name, printer_name=printer_name)
             ended = (row or {}).get("ended_at")
             if row is not None and row.get("outcome") != "pending" and not (

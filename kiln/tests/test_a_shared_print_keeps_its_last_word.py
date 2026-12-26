@@ -12,8 +12,10 @@ tools and the real queue: only the printer and the network are stand-ins.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,7 +24,7 @@ import kiln.community_sync as community_sync
 from kiln.persistence import get_db
 from kiln.plugins.learning_tools import record_print_outcome
 from kiln.plugins.monitoring_tools import _PrintWatcher
-from kiln.printers.base import JobResult, PrinterStatus
+from kiln.printers.base import JobResult, PrinterState, PrinterStatus
 from tests.test_learned_print_time import _Adapter, _gcode, _row, kiln_env  # noqa: F401
 
 HMS_CODE = 0x0300_8001
@@ -43,18 +45,15 @@ class _Machine(_Adapter):
 
     def __init__(self, name="shop-p1s"):
         super().__init__(name)
+        self._serial = f"SERIAL-{name}"
         self.error = None
 
     def declared_printer_model(self):
         return "bambu_p1s"
 
     def get_state(self):
-        state = super().get_state()
-        state.print_error = self.error
-        return state
-
-    def machine_fingerprint(self):
-        return f"serial:{self.name}"
+        return PrinterState(connected=True, state=self.status, last_job_result=self.job_result,
+                            print_error=self.error)
 
 
 def _queued():
@@ -243,7 +242,7 @@ def test_a_bad_print_is_taken_back_when_its_printer_was_broken(shop):
     _tell(row, "failed", failure_mode="warping")
     _deliver()
     db.add_machine_repair(machine_fingerprint=row["machine_fingerprint"], printer_name=row["printer_name"],
-                          status="needs_repair", marked_at=row["created_at"] - 60)
+                          status="needed", marked_at=row["created_at"] - 60)
     (held,) = _queued()
     assert (held["says"]["outcome"], held["says"]["revision"], held["sent_at"]) == ("unknown", 3, None)
 
@@ -253,7 +252,7 @@ def test_a_mark_from_the_account_does_the_same_and_undoing_it_says_it_again(shop
     row = _print(_Machine(), _gcode(shop, "bracket.gcode"))
     _tell(row, "failed", failure_mode="warping")
     db.absorb_account_repair(row["machine_fingerprint"], row["printer_name"], account_source_id="mark-1",
-                             status="needs_repair", kind=None, marked_at=row["created_at"] - 60)
+                             status="needed", kind=None, marked_at=row["created_at"] - 60)
     assert _queued()[0]["says"]["outcome"] == "unknown"
     db.withdraw_account_repairs(row["machine_fingerprint"], set())
     (held,) = _queued()
@@ -308,13 +307,12 @@ def test_a_row_shared_under_the_prints_name_is_the_prints_row(shop):
     machine, file = _Machine(), _gcode(shop, "bracket.gcode")
     assert machine.start_print(file).success
     machine.get_state()
-    row = _row(machine.name)
     outbox.enqueue(outbox.print_contribution_key(None, "", "bracket.gcode"),
                    {"printer_model": "bambu_p1s", "material": "PLA", "outcome": "success"})
     (earlier,) = _queued()
     machine.status, machine.job_result = PrinterStatus.IDLE, JobResult.COMPLETED
     machine.get_state()
-    _tell(row, "failed", failure_mode="warping")
+    _tell(_row(machine.name), "failed", failure_mode="warping")
     (held,) = _queued()
     assert held["send_id"] == earlier["send_id"]
     assert (held["says"]["outcome"], held["says"]["revision"]) == ("failed", 3)
@@ -328,21 +326,12 @@ class _Wire:
     def __init__(self, monkeypatch):
         self.asked = []
         monkeypatch.setenv("KILN_COMMUNITY_TEST_SEND", "1")
-        monkeypatch.setattr("requests.post", self._post)
+        monkeypatch.setenv("KILN_COMMUNITY_OPT_IN", "true")
+        monkeypatch.setattr("urllib.request.urlopen", self._take)
 
-    def _post(self, url, **kw):
-        body = kw.get("json")
-        self.asked.append(json.loads(kw["data"]) if body is None else body)
-
-        class _Took:
-            status_code = 200
-            headers: dict = {}
-
-            @staticmethod
-            def json():
-                return {"accepted": True}
-
-        return _Took()
+    def _take(self, request, timeout=None):
+        self.asked.append(json.loads(request.data))
+        return contextlib.nullcontext(SimpleNamespace(status=202))
 
 
 def test_the_word_the_id_and_the_count_go_and_nothing_else(shop, monkeypatch):
