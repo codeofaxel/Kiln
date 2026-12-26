@@ -89,6 +89,10 @@ class PrinterBackend:
     frees_a_connection: str = ""
 
 
+#: What a person gives up with LAN Only Mode and Developer Mode on, said
+#: wherever Kiln names switching them on as a step.
+BAMBU_SWITCHES_COST = "With them on, Bambu Handy and Bambu's cloud stop working with this printer."
+
 #: Moonraker's own login, which Creality and plain Klipper printers share.
 #: Moonraker always checks it, and lets in the computers on its trusted list
 #: without one (moonraker.readthedocs.io: configuration, installation).
@@ -142,9 +146,8 @@ PRINTER_BACKENDS: tuple[PrinterBackend, ...] = (
         ),
         first=(
             "On the page that shows the access code, turn on LAN Only Mode, then Developer Mode. "
-            "Without them Kiln can read the printer's status but cannot start or "
-            "control a print; with them, Bambu Handy and Bambu's cloud stop "
-            "working with this printer.",
+            "Without them Kiln cannot start or control a print, and can at most "
+            f"read the printer's status. {BAMBU_SWITCHES_COST}",
         ),
         if_turned_down_again=(
             "If that one is turned down too, choose the refresh icon beside it for a new code, and save "
@@ -438,3 +441,15 @@ def refused_credential_advice(slug: str) -> str:
                 f"Kiln has none. {turned_down_step(slug)}"
             )
     return f"The printer answered and turned down the {what} Kiln has saved. {turned_down_step(slug)}"
+
+
+def takes_commands_only_with_both_switches() -> str:
+    """What a person is told, after what was turned down, when a Bambu takes
+    the sign-in and turns down what Kiln asks of it: what it needs, what
+    that costs, and the step for a printer that has both switches on."""
+    return (
+        "It takes prints and controls from Kiln only with LAN Only Mode and Developer Mode both on; with "
+        "either one off, Kiln can't start, stop or change anything on it. Both are on the page that shows "
+        f"the access code, {need_where('bambu', 'access_code')}. {BAMBU_SWITCHES_COST} If both are on "
+        "already, which can happen after the printer restarts, switch them off and on again, then try again."
+    )

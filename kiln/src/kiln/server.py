@@ -14236,6 +14236,9 @@ def _pause_print_on(
 
     result = adapter.pause_print()
 
+    # A pause the printer turned down holds nothing: it is still printing.
+    keep_temps = keep_temps and result.success
+
     # Start (or refresh) the keep-alive daemon.  Idempotent: if a
     # thread is already running from a previous pause that wasn't
     # cleanly resumed, the targets are refreshed in place.
