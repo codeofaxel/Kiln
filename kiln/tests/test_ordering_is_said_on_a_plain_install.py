@@ -43,7 +43,7 @@ def plain_install(tmp_path, monkeypatch):
     monkeypatch.delenv("KILN_LICENSE_KEY", raising=False)
     monkeypatch.setattr("kiln.terms.sync_to_account", lambda **k: None)
     monkeypatch.setattr(server, "_CRAFTCLOUD_API_KEY", "")
-    monkeypatch.setattr(server, "_get_registry", lambda: types.SimpleNamespace(list_names=lambda: []))
+    monkeypatch.setattr(server, "_get_registry", lambda: types.SimpleNamespace(list_machines=lambda: []))
     monkeypatch.setattr(server, "_marketplace_registry", types.SimpleNamespace(connected=[]))
     return server
 
@@ -69,7 +69,7 @@ class TestConnectInstructions:
 
     def test_an_install_with_a_printer_still_hears_it(self, plain_install, monkeypatch):
         monkeypatch.setattr(
-            plain_install, "_get_registry", lambda: types.SimpleNamespace(list_names=lambda: ["garage"])
+            plain_install, "_get_registry", lambda: types.SimpleNamespace(list_machines=lambda: ["garage"])
         )
         text = plain_install._build_instructions()
         assert text.count(ORDERING_LINE) == 1

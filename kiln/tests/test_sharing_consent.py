@@ -10,6 +10,7 @@ and a person's own ``kiln sharing off`` is honored wherever they run it.
 
 from __future__ import annotations
 
+import time
 import types
 
 import pytest
@@ -80,6 +81,59 @@ def test_a_persons_own_no_is_honored_on_any_install():
     sharing_consent.record_answer(False, via="test")
     assert _telemetry_enabled() is False
     assert community_sharing_enabled() is False
+
+
+def test_an_answer_is_never_undone_by_something_else_kept_at_the_same_moment(monkeypatch):
+    """The account's choice is read again in the background, into the same
+    file the person's own answer is in."""
+    import threading
+
+    from kiln import print_keeping
+
+    has_read, read = threading.Event(), sharing_consent._read
+
+    def _reads_and_is_held_up() -> dict:
+        data = read()
+        if threading.current_thread() is not threading.main_thread():
+            has_read.set()
+            time.sleep(0.3)
+        return data
+
+    monkeypatch.setattr(sharing_consent, "_read", _reads_and_is_held_up)
+    meanwhile = threading.Thread(target=print_keeping.remember_account_choice, args=("account",))
+    meanwhile.start()
+    assert has_read.wait(5)
+    sharing_consent.record_answer(False, via="test")
+    meanwhile.join()
+    assert sharing_consent.stored_answer() is False
+    assert print_keeping.account_choice() == "account"
+
+
+@pytest.mark.parametrize("locks", [True, False], ids=["a disk that takes locks", "a disk that takes none"])
+def test_two_at_once_never_lose_the_file_under_each_other(monkeypatch, locks):
+    import contextlib
+    import threading
+
+    if not locks:
+        monkeypatch.setattr("kiln.file_lock.exclusive_file_lock", lambda *_a, **_k: contextlib.nullcontext(False))
+    failed: list[BaseException] = []
+
+    def _keeps() -> None:
+        try:
+            for _ in range(40):
+                sharing_consent.mark_asked()
+        except BaseException as exc:  # noqa: BLE001 -- told to the test
+            failed.append(exc)
+
+    at_once = [threading.Thread(target=_keeps) for _ in range(4)]
+    for one in at_once:
+        one.start()
+    for one in at_once:
+        one.join()
+    assert failed == []
+    assert sharing_consent.was_asked()
+    left = [f.name for f in sharing_consent.store_path().parent.iterdir() if f.name.endswith(".tmp")]
+    assert left == []
 
 
 def test_an_unreadable_answer_reads_as_no_answer(tmp_path):

@@ -137,7 +137,7 @@ def test_a_swap_closes_only_a_mark_about_the_nozzle_or_hotend(plain_install, kin
         assert repair["marked"] is True and cond["state"] == "repaired"
     else:
         assert repair["marked"] is False and repair["status"] == "needs_repair" and repair["kind"] == kind
-        assert "stays marked needs repair" in repair["next"]
+        assert "stays marked as out of use or needing repair" in repair["next"]
         assert cond["state"] == "needs_repair" and cond["kind"] == kind
 
 

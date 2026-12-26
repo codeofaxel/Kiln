@@ -32,6 +32,7 @@ from kiln.persistence import KilnDB
 from kiln.printers import progress_motion as pm
 from kiln.printers.base import JobProgress, JobResult, PrinterStatus
 from tests.test_learned_print_time import _Adapter, _row, kiln_env  # noqa: F401
+from tests._account_bench import owed_here
 from tests.test_outcome_courier import _print, sent, signed_in  # noqa: F401
 
 _SETTINGS = {
@@ -306,7 +307,7 @@ def test_a_row_the_account_holds_is_not_owed_again_for_these_columns(db, signed_
     assert outcome_courier.push_owed(db=db)["sent"] == 1
     db.set_outcome_evidence("start:a1:1", "firmware_version", "01.07.00.00")
     db.record_progress_at_end(["Shop A1"], "start:a1:1", fraction=1.0, layer=3, settled=True)
-    assert db.outcomes_owed_to_account() == []
+    assert owed_here(db) == []
 
 
 def test_a_spool_and_a_machine_never_share_a_code():

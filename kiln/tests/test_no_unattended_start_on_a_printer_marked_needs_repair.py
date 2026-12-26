@@ -195,7 +195,7 @@ class TestTheStart:
         print_signoff.grant("start_print", "part.gcode", "a1", source=print_consent.SOURCE_ELICITED)
         result = printer.start_print("part.gcode")
         assert result.success is True and printer.sent == ["part.gcode"]
-        assert "a1 is marked needs repair since " in result.message and "started as asked" in result.message
+        assert "a1 is marked as out of use or needing repair since " in result.message and "started as asked" in result.message
 
     @pytest.mark.parametrize("source", sorted(NOBODY_ASKED))
     def test_a_start_nobody_asked_for_is_refused_before_anything_is_sent(self, db, source):
@@ -206,9 +206,10 @@ class TestTheStart:
         assert printer.sent == []
         assert result.success is False and result.refused_before_send is True
         assert result.code == pr.NEEDS_REPAIR_CODE
-        assert result.message.startswith("a1 is marked needs repair since ")
+        assert result.message.startswith("a1 is marked as out of use or needing repair since ")
         assert f"did not start {fence('part.gcode')} on it without you" in result.message
-        assert "set_machine_repair" in result.message
+        # The sentence names no tool; what an assistant calls travels beside it.
+        assert "set_machine_repair" not in result.message and "say so and it can print again" in result.message
 
     def test_a_persons_yes_given_earlier_and_granted_again_is_refused(self, db):
         """A job queued with a person's yes yesterday starts tonight with
@@ -287,8 +288,8 @@ class TestTheQueue:
         assert waiting.status.value == "queued"
         note = waiting.metadata["waiting"]
         assert note["kind"] == "repair" and note["printers"] == ["a1"]
-        assert "a1, which is marked needs repair" in note["sentence"]
-        assert "set_machine_repair" in note["sentence"]
+        assert "a1, which is marked as out of use or needing repair" in note["sentence"]
+        assert "set_machine_repair" not in note["sentence"] and "back to normal" in note["sentence"]
 
     def test_a_mark_made_after_the_pick_puts_the_job_back_in_line(self, tmp_path, db, monkeypatch):
         """The printer is marked between the queue's pick and the start: the
@@ -333,7 +334,7 @@ class TestQueueing:
 
         out = submit_job(file_name="part.gcode", printer_name="q1")
         assert out["success"] is False and out["error"]["code"] == pr.NEEDS_REPAIR_CODE
-        assert "q1 is marked needs repair, so Kiln won't queue a print for it." in out["error"]["message"]
+        assert "q1 is marked as out of use or needing repair, so Kiln won't queue a print for it." in out["error"]["message"]
         assert marked.list_jobs() == []
 
     def test_a_job_for_any_printer_is_queued_as_before(self, marked):
@@ -370,7 +371,7 @@ class TestQueueing:
         result = CliRunner().invoke(cli, ["queue", "submit", "part.gcode", "--printer", "q1"], input="y\n")
         assert result.exit_code == 1, result.output
         assert asked == []
-        assert "q1 is marked needs repair, so Kiln won't queue a print for it." in result.output
+        assert "q1 is marked as out of use or needing repair, so Kiln won't queue a print for it." in result.output
         assert marked.list_jobs() == []
 
 

@@ -308,6 +308,7 @@ def _forget_prints(job_id: str, design_id: str | None) -> dict:
     ``job_id="all"`` every print of *design_id*, from this computer's history,
     and ask the person's Kiln account to forget it too."""
     import kiln.server as _srv
+    from kiln.auth_session import account_code_on_file
     from kiln.persistence import get_db
 
     every = (job_id or "").strip().lower() == "all"
@@ -317,7 +318,10 @@ def _forget_prints(job_id: str, design_id: str | None) -> dict:
             code="VALIDATION_ERROR",
         )
     db = get_db()
-    gone = db.forget_prints(design_id=design_id.strip()) if every else db.forget_prints(job_id=job_id)
+    gone = (
+        db.forget_prints(design_id=design_id.strip(), account=account_code_on_file()) if every
+        else db.forget_prints(job_id=job_id)
+    )
     if not gone and not every:
         return _srv._error_dict(f"No print {job_id!r} is recorded on this computer.", code="NOT_FOUND")
     try:

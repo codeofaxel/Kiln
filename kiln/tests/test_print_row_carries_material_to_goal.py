@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from kiln import auth_session, outcome_courier, persistence, server
+from kiln import outcome_courier, persistence, server
 from kiln.persistence import KilnDB
 from kiln.printers import base
 from kiln.printers.base import (
@@ -38,6 +38,7 @@ from kiln.printers.base import (
     PrintResult,
     UploadResult,
 )
+from tests import _account_bench
 
 
 class _Bench(PrinterAdapter):
@@ -183,6 +184,7 @@ class TestTheRowOnItsWayToTheAccount:
         assert "dash_mount" not in repr(out)
 
     def test_the_push_carries_the_material_and_the_version(self, tmp_path, db, monkeypatch):
+        _account_bench.signed_in(monkeypatch, tmp_path)
         gcode = _sliced(tmp_path, types="PETG")
         _Bench().start_print(gcode.name, version_id="v-1")
         row = _the_row(db)
@@ -190,10 +192,6 @@ class TestTheRowOnItsWayToTheAccount:
             "job_id": row["job_id"], "printer_name": row["printer_name"],
             "outcome": "success", "determined_by": "observed",
         })
-        monkeypatch.setattr(
-            auth_session, "resolve_api_bearer",
-            lambda *a, **k: auth_session.ApiBearer(token="tok", state="license"),
-        )
         monkeypatch.setattr(outcome_courier, "_kept_here", lambda rows: set())
         calls: list[dict[str, Any]] = []
 

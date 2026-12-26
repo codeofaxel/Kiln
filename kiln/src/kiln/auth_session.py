@@ -52,6 +52,7 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -816,6 +817,22 @@ def _jwt_claims(token: str) -> dict:
         return claims if isinstance(claims, dict) else {}
     except (IndexError, ValueError, TypeError, binascii.Error):
         return {}
+
+
+def account_code_of(token: str) -> str:
+    """A one-way code for the account *token* signs in to, or ``""`` when it
+    names none.  The same account has the same code at every sign-in, and the
+    code does not say whose it is.  For this computer to tell one account's
+    records from another's; it is sent nowhere."""
+    account = str(_jwt_claims(token).get("sub") or "").strip()
+    return hashlib.sha256(f"kiln account: {account}".encode()).hexdigest()[:32] if account else ""
+
+
+def account_code_on_file() -> str:
+    """:func:`account_code_of` the sign-in this computer holds, one that has
+    run out included, or ``""`` when it holds none.  Read from the sign-in
+    file alone, never the network.  Never raises."""
+    return account_code_of(str(_read_tokens().get("access_token") or ""))
 
 
 def signed_in_account_id() -> str | None:

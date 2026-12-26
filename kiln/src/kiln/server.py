@@ -331,7 +331,7 @@ from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.engagement import refusal_in_flight as engagement_refusal_in_flight
 from kiln.printers.engagement import refusal_words as engagement_refusal_words
 from kiln.queue import JobNotFoundError, JobStatus, PrintQueue
-from kiln.registry import PrinterNotFoundError, PrinterRegistry
+from kiln.registry import PrinterNotFoundError, PrinterRegistry, SavedMachine
 from kiln.safety_profiles import export_profile as _export_profile
 from kiln.scheduler import JobScheduler
 from kiln.slicer import owner_asks as _owner_asks
@@ -759,9 +759,10 @@ def _build_instructions() -> str:
     agent through a conversational first-time setup so normie users never
     need to touch env vars or config files.
     """
-    printer_names = _get_registry().list_names()
+    # One row for each machine, under the name its owner chose.
+    printers = _get_registry().list_machines()
     sources = _marketplace_registry.connected
-    has_printer = len(printer_names) > 0
+    has_printer = len(printers) > 0
     has_marketplace = len(sources) > 0
     is_fresh = not has_printer and not has_marketplace
 
@@ -870,19 +871,26 @@ def _build_instructions() -> str:
         # --- Printer status ---
         if has_printer:
             ptype = _PRINTER_TYPE or "octoprint"
-            if len(printer_names) == 1:
+            if len(printers) == 1:
                 parts.append(
-                    f'PRINTER: 1 {ptype} printer registered ("{printer_names[0]}"). Use `printer_status` to check it.'
+                    f'PRINTER: 1 {ptype} printer registered ("{printers[0]}"). Use `printer_status` to check it.'
                 )
             else:
                 parts.append(
-                    f"PRINTERS: {len(printer_names)} registered. "
+                    f"PRINTERS: {len(printers)} registered. "
                     "`printer_status` lists them and reads one at a "
                     "time (`printer_name=...`). Several printers' live "
                     "state in one answer (`printer_names=...`), and "
                     "driving them together, is a Business feature (the "
                     "fleet tools)."
                 )
+        # A printer saved under the word "default" beside the active printer
+        # is not among the printers counted above.
+        from kiln.saved_as_default import unnamed as _saved_as_default
+
+        _unnamed = _saved_as_default()
+        if _unnamed is not None:
+            parts.append(f"PRINTER WITHOUT A NAME: {_unnamed['note']}")
 
         # --- Model marketplaces ---
         if has_marketplace:
@@ -2455,6 +2463,14 @@ def _resolve_printer_model_live(printer_name: str | None = None) -> str:
     never touches.  Naming the default printer explicitly resolves
     exactly as omitting the name does.
     """
+    if printer_name == "default":
+        # The word reaches the active printer.  A printer saved under it
+        # that is another machine is not the one this call is about, so its
+        # saved model is never read for the word.
+        from kiln.saved_as_default import hidden
+
+        if hidden() is not None:
+            printer_name = None
     try:
         from kiln.printer_model_resolver import resolve_printer_model_for
         live = resolve_printer_model_for(printer_name)
@@ -2669,19 +2685,47 @@ def _usb_port_and_baudrate(entry: dict[str, Any], host: str) -> tuple[str, int]:
     return port, baudrate
 
 
-def _saved_entry_machine_key(entry: dict[str, Any]) -> str:
-    """The machine a saved printer's entry points at
-    (:func:`kiln.registry.saved_machine_key`): a USB printer's port, else its
-    host.  Empty for an entry with neither."""
-    from kiln.registry import saved_machine_key
-
+def _saved_entry_kind_and_address(entry: dict[str, Any]) -> tuple[str, str]:
+    """The kind of printer a saved entry is and where it is reached: a USB
+    printer's port, else its host.  Either is empty when the entry has none."""
     host = str(entry.get("host") or "").strip()
     printer_type = _normalize_printer_type(
         str(entry.get("type") or entry.get("printer_type") or "").strip().lower()
     )
     if printer_type == "usb":
         host = _usb_port_and_baudrate(entry, host)[0]
-    return saved_machine_key(printer_type, host)
+    return printer_type, host
+
+
+def _saved_entry_machine_key(entry: dict[str, Any]) -> str:
+    """The machine a saved printer's entry points at
+    (:func:`kiln.registry.saved_machine_key`).  Empty for an entry with no
+    address."""
+    from kiln.registry import saved_machine_key
+
+    return saved_machine_key(*_saved_entry_kind_and_address(entry))
+
+
+def _saved_entry_machine(entry: dict[str, Any]) -> SavedMachine | None:
+    """The machine a saved printer's entry points at, known without opening
+    it (:class:`kiln.registry.SavedMachine`), or ``None`` when the entry does
+    not say which it is.
+
+    For a door that only reads what Kiln has on record about a printer, and
+    must neither wait on it nor touch it.  Its identity is the one the
+    adapter :func:`_build_adapter_from_config_entry` makes from the same
+    entry has, for every kind of printer
+    (``tests/test_slice_notes_the_plate.py``)."""
+    kind, address = _saved_entry_kind_and_address(entry)
+    if not kind or not address:
+        return None
+    return SavedMachine(
+        name="serial" if kind == "usb" else kind,
+        host=address,
+        # Only a Bambu printer is opened with its serial number.
+        serial=str(entry.get("serial") or "").strip() if kind == "bambu" else "",
+        printer_model=str(entry.get("printer_model") or "").strip(),
+    )
 
 
 def _default_machine_key() -> str:
@@ -4229,9 +4273,14 @@ async def _ask_for_a_run(tool_name: str, arguments: dict[str, Any], ctx: Any):
     return None
 
 
-def bed_question(printer: str) -> str:
+def bed_question(printer: str, *, taken_off: bool = False) -> str:
     """What the person is asked when their assistant passes on that they
-    said the bed is clear."""
+    said the bed is clear or, with *taken_off*, that they took the print off."""
+    if taken_off:
+        return (
+            f"Is the bed on {printer} empty right now?\n\n"
+            "Your assistant says you told it you took the print off. Say yes only if nothing is on the bed."
+        )
     return (
         f"Is the bed on {printer} empty right now?\n\n"
         "Your assistant says you told it the bed is clear. Kiln could not tell from the camera, "
@@ -4249,16 +4298,20 @@ async def _ask_the_person_about_the_bed(tool_name: str, arguments: dict | None, 
     Where no dialog can be drawn -- a chat app, a host whose own hooks
     answer its dialogs, the question failing -- nothing is noted, and the
     tool records the words as passed on, which is what they are.  Asked
-    only for words that say the bed is clear, about a plate the record
-    says holds a part: anything else the tool refuses without troubling
-    anyone.  Never raises.
+    only for words that settle a plate the record says holds a part
+    (:func:`kiln.plate_state.their_words_on`): anything else the tool
+    answers without troubling anyone.  Never raises.
     """
     from kiln import plate_state
     from kiln.mcp_compat import ASKED_NO, ASKED_YES, ask_user_yes_or_no
 
     plate_state.note_plate_word_answer("")
     args = arguments if isinstance(arguments, dict) else {}
-    if tool_name != "look_at_plate" or ctx is None or not plate_state.says_plate_is_clear(args.get("person_says")):
+    if tool_name != "look_at_plate" or ctx is None:
+        return
+    words = args.get("person_says")
+    taken_off = not plate_state.says_plate_is_clear(words)
+    if taken_off and not plate_state.says_print_was_taken_off(words):
         return
     try:
         if _hosted_now():
@@ -4268,8 +4321,10 @@ async def _ask_the_person_about_the_bed(tool_name: str, arguments: dict | None, 
             return
         if not host_can_ask_the_user(mcp, ctx) or screen_code.host_dialog_hook(_host_client_name(ctx)):
             return
+        if await asyncio.to_thread(plate_state.their_words_on, adapter, words) != plate_state.SAYS_CLEAR:
+            return
         answer = await ask_user_yes_or_no(
-            ctx, bed_question(_printer_label_for_a_person(target_name)),
+            ctx, bed_question(_printer_label_for_a_person(target_name), taken_off=taken_off),
             title="IsTheBedClear", yes="Yes, the bed is empty", no="No, or I'm not sure",
         )
     except Exception:  # noqa: BLE001 -- a question that could not be put is not an answer
@@ -5610,6 +5665,7 @@ def _covered_by_approval(
             file_sha256=_sha256_if_local(derived_file),
             approval_id=outer.approval_id,
             spool=outer.spool,
+            start_event_id=outer.start_event_id,
         )
     )
     try:
@@ -6206,6 +6262,7 @@ def _preview_gate_error(
         tool_slot_approval=getattr(granted, "tool_slot_approval", None),
         spool=getattr(granted, "spool", None),
         plate_number=plate_number, copies=copies,
+        start_event_id=getattr(granted, "start_event_id", "") or "",
     )
     # The door the person saw the print through rides the audit line — a
     # PNG-only sign-off is distinguishable from a stage sign-off after
@@ -17337,6 +17394,17 @@ def _several_printers_read(
             "busy_printers": [n for n in busy_printers if n],
             "needs_repair_printers": needs_repair_printers,
         }
+        if wanted is None:
+            # A printer saved under the word "default" beside the active one
+            # is in no registry row; it is listed here, and what Kiln named
+            # is said once.
+            from kiln.saved_as_default import listing
+
+            more = listing("reply")
+            if more["rows"]:
+                result["needs_a_name"] = more["rows"]
+            if more["named"]:
+                result["printer_named"] = more["named"]
         if by_site:
             _attach_sites(result, status, asked_through=asked_through)
         return result
@@ -17647,7 +17715,14 @@ def register_printer(
         # anything is asked, built or saved, with a clean name offered.  The
         # person chooses; Kiln never renames.  A printer already saved under
         # the name is being updated, not named, and is not held.
-        from kiln.printer_names import saved_name
+        from kiln.printer_names import RESERVED_CODE, reserved_name_said, saved_name
+
+        # Kiln's word for the active printer is never a new printer's name,
+        # with or without keep_name.  A printer already saved under it is
+        # updated as any other.
+        reserved = None if saved_name(name) else reserved_name_said(name)
+        if reserved:
+            return _error_dict(f"{reserved} Nothing was saved.", code=RESERVED_CODE)
 
         if not keep_name and not saved_name(name) and name not in _get_registry():
             from kiln.printer_names import identifiers_of, name_advice
@@ -23142,8 +23217,9 @@ def design_to_gcode_pipeline(
     :returns: Dict with paths to SCAD, STL, G-code files, weight, risks.
     :param placement: Where the part goes when the plate still holds the last
         print: ``[x, y]`` in mm, a named region (``"front-left"``,
-        ``"center"``, …) or ``"keep"``.  Omitted, an occupied plate refuses at
-        the slice step and lists the spots that would work.
+        ``"center"``, …) or ``"keep"``.  Omitted, the part is sliced for an
+        empty bed, and ``plate_note`` says what Kiln's record of the plate
+        holds; the bed is checked before any print starts.
     """
     _check_auth("design:generate")
     slicer, err = _resolve_slicer(slicer)
@@ -23165,8 +23241,8 @@ def design_to_gcode_pipeline(
             printer_model=printer_model,
             infill_percent=infill_percent,
             # Where the part goes when the plate still holds the last print
-            # ([x, y] in mm, a named region, or "keep"); omitted, an occupied
-            # plate refuses the slice step.  Same gate as slice_model.
+            # ([x, y] in mm, a named region, or "keep"); omitted, the part is
+            # sliced for an empty bed.  Same gate as slice_model.
             placement=placement if placement is not None else "auto",
             slicer_path=slicer,
             slice_asks=_owner_asks(
@@ -26611,6 +26687,11 @@ def register_configured_printers() -> None:
     # fatal — _resolve_adapter() still lazy-loads on miss — but
     # eagerly registering them makes fleet_status and similar
     # directory-style queries correct out of the box.
+    # A printer saved under the word "default" beside another active printer
+    # is given a name of its own first, so the loop below registers it.
+    from kiln.saved_as_default import name_it_at_start
+
+    name_it_at_start()
     _config_printers = _read_config_printers()
     for _name, _entry in _config_printers.items():
         if _name in _registry:

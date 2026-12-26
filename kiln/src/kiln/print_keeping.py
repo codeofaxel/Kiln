@@ -130,6 +130,8 @@ _READ_TIMEOUT_S = 5.0
 #: Keys in this computer's sharing answers (``~/.kiln/sharing.json``).
 _CHOICE_KEY = "print_history"
 _CHOICE_READ_KEY = "print_history_read_at"
+#: Whose choice it is (:func:`kiln.auth_session.account_code_of`).
+_CHOICE_OF_KEY = "print_history_of"
 _TEAM_RULES_KEY = "team_print_rules"
 _TEAM_RULES_READ_KEY = "team_print_rules_read_at"
 _TEAM_TOLD_KEY = "team_print_rules_told"
@@ -192,36 +194,46 @@ def account_choice() -> str:
     return COMPUTER if value == COMPUTER else ACCOUNT
 
 
-def remember_account_choice(choice: str) -> None:
-    """Keep *choice* (``account`` / ``computer``) as this computer's reading."""
+def remember_account_choice(choice: str, *, account: str | None = None) -> None:
+    """Keep *choice* (``account`` / ``computer``) as this computer's reading
+    of *account*'s (its code), or of the account signed in here."""
     if choice not in ACCOUNT_CHOICES:
         raise ValueError(f"print history is kept in the account or on this computer: {ACCOUNT_CHOICES}")
-    sharing = _sharing()
-    data = sharing._read()
-    data.update({_CHOICE_KEY: choice, _CHOICE_READ_KEY: time.time()})
-    sharing._write(data)
+    from kiln.auth_session import account_code_on_file
+
+    whose = account_code_on_file() if account is None else account
+    _sharing().keep(lambda data: data.update({
+        _CHOICE_KEY: choice, _CHOICE_READ_KEY: time.time(), _CHOICE_OF_KEY: whose,
+    }))
 
 
-def refresh_account_choice(*, fresh: bool = False) -> str | None:
+def refresh_account_choice(*, fresh: bool = False, bearer: Any = None) -> str | None:
     """Read the account's choice when the last reading is older than a
-    minute (or *fresh*), keep it, and return it.  ``None`` when it could not
-    be read just now (signed out, offline, no answer); the last reading is
-    left as it was."""
+    minute or another account's (or *fresh*), keep it, and return it.
+    ``None`` when it could not be read just now (signed out, offline, no
+    answer); the last reading is left as it was.  *bearer*
+    (:class:`kiln.auth_session.ApiBearer`) is the sign-in it is asked as;
+    left out, the one this computer holds."""
+    from kiln.auth_session import account_code_of, account_code_on_file, resolve_api_bearer
+
+    account = account_code_of(bearer.token) if bearer is not None else account_code_on_file()
     try:
-        read_at = float(_sharing()._read().get(_CHOICE_READ_KEY) or 0.0)
+        last = _sharing()._read()
+        read_at = float(last.get(_CHOICE_READ_KEY) or 0.0) if last.get(_CHOICE_OF_KEY) == account else 0.0
     except Exception:  # noqa: BLE001
         read_at = 0.0
     if not fresh and 0.0 <= time.time() - read_at < _FRESH_S:
         return account_choice()
     from kiln.history_courier import _request
 
-    answer = _request("print_history", "GET", PREFS_PATH, timeout=_READ_TIMEOUT_S)
+    bearer = bearer if bearer is not None else resolve_api_bearer()
+    answer = _request("print_history", "GET", PREFS_PATH, timeout=_READ_TIMEOUT_S, bearer=bearer)
     if answer.get("status") == "error":
         return None
     choice = answer.get("print_history")
     if choice not in ACCOUNT_CHOICES:
         choice = ACCOUNT
-    remember_account_choice(choice)
+    remember_account_choice(choice, account=account_code_of(bearer.token))
     return choice
 
 
@@ -291,10 +303,7 @@ def _ask_team_rules() -> dict[str, Any]:
     if not isinstance(answer.get("rules"), list):
         return {"status": "error", "success": False, "error": TEAM_RULE_UNREAD_SAID}
     rules = [r for r in (_clean_rule(raw) for raw in answer["rules"]) if r]
-    sharing = _sharing()
-    data = sharing._read()
-    data.update({_TEAM_RULES_KEY: rules, _TEAM_RULES_READ_KEY: time.time()})
-    sharing._write(data)
+    _sharing().keep(lambda data: data.update({_TEAM_RULES_KEY: rules, _TEAM_RULES_READ_KEY: time.time()}))
     return {"rules": rules}
 
 
@@ -556,14 +565,12 @@ def _told(org_id: str) -> bool:
 
 
 def _mark_told(org_id: str) -> None:
-    sharing = _sharing()
-    data = sharing._read()
-    told = data.get(_TEAM_TOLD_KEY)
-    told = [t for t in told if isinstance(t, str)] if isinstance(told, list) else []
-    if org_id not in told:
-        told.append(org_id)
-    data[_TEAM_TOLD_KEY] = told
-    sharing._write(data)
+    def tell(data: dict[str, Any]) -> None:
+        told = data.get(_TEAM_TOLD_KEY)
+        told = [t for t in told if isinstance(t, str)] if isinstance(told, list) else []
+        data[_TEAM_TOLD_KEY] = told if org_id in told else [*told, org_id]
+
+    _sharing().keep(tell)
 
 
 def team_sentence(rule: dict[str, Any], *, held: bool) -> str:

@@ -317,7 +317,7 @@ def test_the_persons_history_says_it_in_plain_words(live_db):
     said = {r["job_id"]: r.get("repair_said") for r in out["recent_outcomes"]}
     assert said["bad-during"] == fv.REPAIR_EXCUSED_WORDS == said["bad-during-unnamed"]
     assert {job for job, words in said.items() if words} == {"bad-during", "bad-during-unnamed"}
-    assert "needs repair" in fv.REPAIR_EXCUSED_WORDS and "design" in fv.REPAIR_EXCUSED_WORDS
+    assert "out of use or needing repair" in fv.REPAIR_EXCUSED_WORDS and "design" in fv.REPAIR_EXCUSED_WORDS
 
 
 # ─────────────────────── no reader judges a print without the record ─────────

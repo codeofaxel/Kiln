@@ -1072,12 +1072,12 @@ def print_identity_at_start(
     sync_id = kwargs.get("account_sync_id")
     if isinstance(sync_id, str) and re.fullmatch(r"[0-9a-f]{32}", sync_id.strip()):
         out["account_sync_id"] = sync_id.strip()
-    # The record Kiln's servers made for this start, when the yes this call
-    # rests on carries one: the ending then names the start it ends.
+    # The record Kiln's servers made for this start, when the yes it rests on
+    # carries one: the ending then names the start it ends.
     try:
-        from kiln.print_consent import start_event_of_this_call
+        from kiln.print_signoff import starting_event
 
-        event_id = start_event_of_this_call()
+        event_id = starting_event()
         if event_id:
             out["start_event_id"] = event_id
     except Exception:  # noqa: BLE001 -- identity never blocks a print

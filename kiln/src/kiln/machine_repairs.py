@@ -52,6 +52,9 @@ logger = logging.getLogger(__name__)
 STATUSES = ("needed", "done", "clear")
 #: What was repaired.  A label for the person; Kiln never reasons from it.
 KINDS = ("nozzle", "hotend", "extruder", "bed", "belts", "other")
+#: A marked printer, said so that it is true whether the person called it out
+#: of use or in need of repair: the mark is one mark and keeps neither word.
+MARKED = "out of use or needing repair"
 #: The parts a recorded nozzle swap repairs.  A standing "needs repair" about
 #: one of these, or naming no part, is closed by the swap; one about any
 #: other part stands until the person says it is repaired.
@@ -227,8 +230,12 @@ def mark(
     store = _db(db)
     import time as _time
 
-    now = _time.time()
     before = store.machine_condition(fingerprint)
+    # The latest mark is the printer's state, and one made elsewhere carries
+    # another clock's time: what is said now is never dated before it.
+    now = max([_time.time(), *(m["marked_at"] + 0.001 for m in before["marks"])])
+    # The same for when it is written, which is what a "works again" is read by.
+    written = max([_time.time(), *((m.get("created_at") or 0.0) + 0.001 for m in before["marks"])])
     out: dict[str, Any] = {"recorded": True, "printer": name, "status": status_word}
 
     if status_word == "clear":
@@ -236,12 +243,14 @@ def mark(
         if not standing:
             raise RepairRefused(CODE_NOTHING_TO_CLEAR, f"{name} has no repair mark to clear.")
         last = standing[-1]
-        store.add_machine_repair(fingerprint, name, "clear", marked_at=now)
+        store.add_machine_repair(fingerprint, name, "clear", marked_at=now, written_at=written)
         out["cleared"] = {"status": last["status"], "kind": last["kind"], "marked_at": _iso(last["marked_at"])}
         out["marked_at"] = _iso(now)
     else:
         ts = _parse_when(when, status_word, now)
-        store.add_machine_repair(fingerprint, name, status_word, kind=kind_word, note=note_text, marked_at=ts)
+        store.add_machine_repair(
+            fingerprint, name, status_word, kind=kind_word, note=note_text, marked_at=ts, written_at=written,
+        )
         out["kind"] = kind_word
         out["marked_at"] = _iso(ts)
         if status_word == "done":
@@ -469,7 +478,7 @@ def answer_identity(adapter_or_name: Any, question_id: str, *, same: bool, db: A
 def _next_sentence(name: str, status: str, out: dict[str, Any]) -> str:
     if status == "needed":
         return (
-            f"{name} is out of service until you mark it repaired: Kiln starts no queued job, standing-window "
+            f"{name} is out of service until you say it is back to normal: Kiln starts no queued job, standing-window "
             "or always-allow print on it, and routing skips it. A print you start on it yourself still runs, "
             "with a warning."
         )
@@ -480,7 +489,7 @@ def _next_sentence(name: str, status: str, out: dict[str, Any]) -> str:
         return f"{set_aside}its next prints decide its standing."
     state = out["condition"]["state"]
     if state == "needs_repair":
-        return f"{name} is marked needs repair again, as it was before the cleared mark."
+        return f"{name} is marked as {MARKED} again, as it was before the cleared mark."
     return f"{name} is judged by its whole record again."
 
 
@@ -580,14 +589,21 @@ def unattended_refusal(
     shown = fence(base) if base else "this print"
     return {
         "reason": (
-            f"{name} is marked needs repair since {day_word(since_ts)}, so Kiln did not start {shown} on it "
-            "without you. Once it is fixed, mark it repaired with `set_machine_repair` and it can print again."
+            f"{name} is marked as {MARKED} since {day_word(since_ts)}, so Kiln did not start {shown} on it "
+            "without you. Once it is back to normal, say so and it can print again."
         ),
         "code": NEEDS_REPAIR_CODE,
+        "record": back_to_normal(name),
     }
 
 
-def queue_refusal(printer_name: str | None, *, db: Any = None) -> dict[str, str] | None:
+def back_to_normal(name: str) -> dict[str, str]:
+    """What an assistant calls once the person says a marked printer is back
+    to normal: beside the sentence, never in it."""
+    return {"tool": "set_machine_repair", "machine_name": name, "status": "done"}
+
+
+def queue_refusal(printer_name: str | None, *, db: Any = None) -> dict[str, Any] | None:
     """The refusal for queuing a print for *printer_name* while the person
     has it marked needs repair; ``None`` for a job for any printer, a printer
     in good standing, or a record that cannot be read."""
@@ -602,10 +618,11 @@ def queue_refusal(printer_name: str | None, *, db: Any = None) -> dict[str, str]
         return None
     return {
         "reason": (
-            f"{name} is marked needs repair, so Kiln won't queue a print for it. Queue it for another "
-            f"printer or for any printer, or mark {name} repaired with `set_machine_repair` once it is fixed."
+            f"{name} is marked as {MARKED}, so Kiln won't queue a print for it. Queue it for another "
+            f"printer or for any printer, or say so once {name} is back to normal."
         ),
         "code": NEEDS_REPAIR_CODE,
+        "record": back_to_normal(name),
     }
 
 
@@ -624,8 +641,8 @@ def start_warning(adapter: Any, *, db: Any = None) -> str | None:
     except ValueError:
         since_ts = None
     return (
-        f"{name} is marked needs repair since {day_word(since_ts)}; it was started as asked, and Kiln will "
-        "judge it by how this print goes. Mark it repaired with set_machine_repair once it is fixed."
+        f"{name} is marked as {MARKED} since {day_word(since_ts)}; it was started as asked, and Kiln will "
+        "judge it by how this print goes. Once it is back to normal, say so."
     )
 
 
@@ -661,8 +678,8 @@ def mark_nozzle_swap(printer_id: Any, install_date: Any = None, *, db: Any = Non
                 "status": "needs_repair",
                 "kind": standing.get("kind"),
                 "next": (
-                    f"{name} stays marked needs repair ({standing.get('kind')}): a nozzle swap "
-                    "does not close that. Say when it is repaired."
+                    f"{name} stays marked as {MARKED}: a nozzle swap does not close that. "
+                    "Say when it is back to normal."
                 ),
             }
         day = str(install_date or "").strip()
