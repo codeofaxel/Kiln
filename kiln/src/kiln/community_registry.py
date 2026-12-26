@@ -206,7 +206,8 @@ def aggregate_community_records(
 
     records = [
         r for r in records
-        if isinstance(r, dict) and pooled_row_is_about_the_print(r.get("outcome"), r.get("failure_mode"))
+        if isinstance(r, dict)
+        and pooled_row_is_about_the_print(r.get("outcome"), r.get("failure_mode"), r.get("determined_by"))
     ]
     total = len(records)
     success_count = 0

@@ -857,7 +857,7 @@ class JobScheduler:
                 if not claimable:
                     return
 
-            self._persistence.save_print_outcome(
+            row_id = self._persistence.save_print_outcome(
                 {
                     "job_id": job_id,
                     "printer_name": printer_name,
@@ -890,6 +890,7 @@ class JobScheduler:
                             job.metadata.get("material_type")
                             if job and job.metadata else None
                         ),
+                        row_id=row_id,
                     )
                 except Exception:
                     logger.debug(

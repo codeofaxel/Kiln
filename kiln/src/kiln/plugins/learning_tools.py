@@ -944,16 +944,12 @@ def record_print_outcome(
                 except Exception:
                     _logger.debug("Could not resolve printer_model for community push", exc_info=True)
 
-                _grade_map = {
-                    "excellent": "A", "good": "B",
-                    "acceptable": "C", "poor": "D",
-                }
                 # Route through the durable outbox: persist locally first,
                 # then flush in the background.  A failed send (offline / crash
-                # / lock) is retried by a later drain.  Idempotent per PRINT, not per
-                # call path: the key is minted by the shared helper, so a
-                # print the monitors already contributed collapses into that
-                # one row instead of shipping a second copy of itself.
+                # / lock) is retried by a later drain.  One row per PRINT, not
+                # per call path: the print is named by the row just written, so
+                # one the monitors already contributed takes this word instead
+                # of shipping a second copy of itself.
                 community_outbox.contribute_print_outcome(
                     outcome=outcome,
                     job_id=job_id,
@@ -965,10 +961,11 @@ def record_print_outcome(
                     print_error=print_error,
                     extra={
                         # An ungraded print carries no grade.
-                        "quality_grade": _grade_map.get(quality_grade or "") or None,
+                        "quality_grade": community_outbox.SHARED_GRADES.get(quality_grade or ""),
                         "failure_mode": failure_mode,
                     },
                     determined_by=determined_by,
+                    row_id=row_id,
                 )
         except Exception:
             pass  # Never let community sync block outcome recording

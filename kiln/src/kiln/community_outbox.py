@@ -8,6 +8,10 @@ contribution and on startup.  A per-contribution dedupe key makes the local
 enqueue idempotent (no double-queue); the drain commits each row's result as it
 lands, so an ill-timed crash replays at most one row.
 
+A print result is one row for one print, and holds the last word on it
+(:func:`share_word`): when what this computer knows of a print changes after it
+was shared, the same row is sent again with the new word.
+
 Kind-aware: each contribution carries a ``kind`` (``community_print``,
 ``recovery``, ``nozzle_outcome``, ...).  Senders register per kind via
 :func:`register_sender`, and the drain dispatches each row to its kind's
@@ -68,6 +72,11 @@ _DRAIN_MAX_ROWS = 5000
 # so it is kept far longer before being reclaimed.
 _DELIVERED_RETENTION_S = 24 * 60 * 60          # 1 day
 _DEAD_RETENTION_S = 30 * 24 * 60 * 60          # 30 days
+#: How long the row of a print this computer has its own record of is kept
+#: once delivered, so a later word about that print can still replace it.
+_OWN_PRINT_RETENTION_S = 180 * 24 * 60 * 60    # 180 days
+#: How such a print's key begins (:func:`_own_print_key`).
+_OWN_PRINT = "print:row:"
 
 #: The default contribution kind — anonymous community print outcomes.
 DEFAULT_KIND = "community_print"
@@ -284,6 +293,97 @@ def enqueue(dedupe_key: str, record: dict[str, Any], *, kind: str = DEFAULT_KIND
         return cur.rowcount > 0
 
 
+def share_word(print_key: str, word: dict[str, Any]) -> bool:
+    """Queue *word*, what is shared about the print under *print_key*
+    (:func:`kiln.community_sync.shared_print_record`).
+
+    The first word queues the print's row.  A later one replaces it
+    (:func:`_later_word`): the same row under the same ``send_id``, one
+    ``revision`` higher, to be sent again whether or not the earlier word
+    went.  Returns whether anything was queued: the same word again is not,
+    and neither is one that takes back what was never shared.
+
+    Refuses where :func:`enqueue` does.
+    """
+    from kiln.community_sync import TAKEN_BACK
+
+    if _suppressed_under_test() or _hosted_aggregate_process():
+        return False
+    with _db_lock:
+        conn = _db()
+        try:
+            if not conn.in_transaction:
+                _retry_on_locked(lambda: conn.execute("BEGIN IMMEDIATE"))
+            if not print_key.startswith(_OWN_PRINT):
+                # A name only stands for a print until its row is reclaimed.
+                conn.execute(
+                    "DELETE FROM community_outbox WHERE dedupe_key = ? AND sent_at < ?",
+                    (print_key, time.time() - _DELIVERED_RETENTION_S),
+                )
+            held = conn.execute(
+                "SELECT payload FROM community_outbox WHERE dedupe_key = ?", (print_key,)
+            ).fetchone()
+            queued = True
+            if held is None:
+                queued = word.get("outcome") != TAKEN_BACK
+                if queued:
+                    conn.execute(
+                        "INSERT INTO community_outbox (dedupe_key, payload, created_at, send_id, kind) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (print_key, json.dumps({**word, "revision": 1}, sort_keys=True), time.time(),
+                         uuid.uuid4().hex, DEFAULT_KIND),
+                    )
+            else:
+                last = json.loads(held["payload"])
+                revision = last.pop("revision", 1)
+                later = _later_word(last, word)
+                queued = later != last
+                if queued:
+                    conn.execute(
+                        "UPDATE community_outbox SET payload = ?, sent_at = NULL, attempts = 0, last_error = NULL "
+                        "WHERE dedupe_key = ?",
+                        (json.dumps({**later, "revision": revision + 1}, sort_keys=True), print_key),
+                    )
+            _retry_on_locked(conn.commit)
+            return queued
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+#: The fields of a shared print that say how it went.  The others say what it
+#: was printed on and in.
+_HOW_IT_WENT = ("outcome", "quality_grade", "failure_mode", "print_error", "determined_by")
+
+
+def _source_rank(word: dict[str, Any]) -> int:
+    from kiln.persistence import KilnDB
+
+    return KilnDB.DETERMINED_BY_RANK.get(word.get("determined_by"), -1)
+
+
+def _later_word(last: dict[str, Any], word: dict[str, Any]) -> dict[str, Any]:
+    """What is shared about a print once *word* is said after *last*.
+
+    How it went is *word*'s, unless a stronger source settled *last*
+    (``KilnDB.DETERMINED_BY_RANK``).  What it was printed on and in is
+    *word*'s where it knows, else *last*'s.
+    """
+    from kiln.community_sync import SHARED_PRINT_FIELDS
+
+    went = word if _source_rank(word) >= _source_rank(last) else last
+    out: dict[str, Any] = {}
+    for name in SHARED_PRINT_FIELDS:
+        if name in _HOW_IT_WENT:
+            value = went.get(name)
+        else:
+            value = next((w[name] for w in (word, last) if w.get(name) not in (None, "unknown")),
+                         word.get(name, last.get(name)))
+        if value is not None:
+            out[name] = value
+    return out
+
+
 def _count_pending() -> int:
     """Rows still eligible for a send (unsent, under the attempt cap)."""
     with _db_lock:
@@ -334,19 +434,21 @@ def purge_delivered(retain_seconds: float = _DELIVERED_RETENTION_S) -> int:
     """Drop rows that are done with — delivered, or dead past the retry cap.
 
     Delivered rows are removed after *retain_seconds*; dead rows are kept
-    longer, as the record that sends were failing.
+    longer, as the record that sends were failing, and so is the row of a
+    print this computer has its own record of, which a later word about the
+    print replaces.
     """
-    cutoff = time.time() - retain_seconds
-    dead_cutoff = time.time() - _DEAD_RETENTION_S
+    now = time.time()
     try:
         with _db_lock:
             conn = _db()
             cur = _retry_on_locked(
                 lambda: conn.execute(
                     "DELETE FROM community_outbox "
-                    "WHERE (sent_at IS NOT NULL AND sent_at < ?) "
+                    "WHERE (sent_at IS NOT NULL AND sent_at < CASE WHEN dedupe_key LIKE ? THEN ? ELSE ? END) "
                     "   OR (sent_at IS NULL AND attempts >= ? AND created_at < ?)",
-                    (cutoff, _MAX_ATTEMPTS, dead_cutoff),
+                    (f"{_OWN_PRINT}%", now - _OWN_PRINT_RETENTION_S, now - retain_seconds,
+                     _MAX_ATTEMPTS, now - _DEAD_RETENTION_S),
                 )
             )
             removed = cur.rowcount or 0
@@ -450,7 +552,9 @@ def _drain_one_batch(batch: int) -> tuple[int, int, bool]:
 
     # 2) Send each row with NO lock held; record + commit the result per
     #    row under the lock.  Per-row commit keeps the crash-replay window
-    #    to a single row.
+    #    to a single row.  The result is recorded only while the row still
+    #    says what was sent: a print whose word changed meanwhile stays
+    #    queued with the new one.
     for row in rows:
         ok = False
         entry = _senders.get(row["kind"])
@@ -479,8 +583,8 @@ def _drain_one_batch(batch: int) -> tuple[int, int, bool]:
             if ok:
                 _retry_on_locked(
                     lambda r=row, c=conn: c.execute(
-                        "UPDATE community_outbox SET sent_at = ? WHERE id = ?",
-                        (time.time(), r["id"]),
+                        "UPDATE community_outbox SET sent_at = ? WHERE id = ? AND payload = ?",
+                        (time.time(), r["id"], r["payload"]),
                     )
                 )
                 sent += 1
@@ -488,8 +592,8 @@ def _drain_one_batch(batch: int) -> tuple[int, int, bool]:
                 _retry_on_locked(
                     lambda r=row, c=conn: c.execute(
                         "UPDATE community_outbox SET attempts = attempts + 1, "
-                        "last_error = ? WHERE id = ?",
-                        ("send failed", r["id"]),
+                        "last_error = ? WHERE id = ? AND payload = ?",
+                        ("send failed", r["id"], r["payload"]),
                     )
                 )
                 failed += 1
@@ -527,13 +631,17 @@ def contribute(
     on a daemon thread.  If that send fails (offline, crash), the row persists
     and is retried by the next drain.  Gated on the kind's registered opt-in
     gate — an opted-out kind enqueues nothing.
+
+    *dedupe_key* names one contribution.  A second one under the same key is
+    ignored, except for a print, where a later word replaces the earlier one
+    (:func:`share_word`).
     """
     try:
         entry = _senders.get(kind)
         gate = entry[1] if entry else None
         if gate is not None and not gate():
             return {"opted_out": True, "queued": False}
-        newly = enqueue(dedupe_key, record, kind=kind)
+        newly = share_word(dedupe_key, record) if kind == DEFAULT_KIND else enqueue(dedupe_key, record, kind=kind)
         threading.Thread(
             target=_safe_drain, daemon=True, name="kiln-community-outbox-drain"
         ).start()
@@ -547,11 +655,11 @@ def contribute(
 # Print-outcome contributions — ONE key, ONE vocabulary, both callers
 # ---------------------------------------------------------------------------
 #
-# Two paths ship a finished print to the community pool: the monitors
-# (``community_autofire``, watching a print end) and ``record_print_outcome``
-# (an agent recording it).  Both call :func:`contribute_print_outcome`, which
-# owns the dedupe key and the outcome word, so a print watched and then
-# recorded is queued once.
+# Every path that shares a finished print (the monitors watching it end, the
+# queue, a reconnect that settles it, ``record_print_outcome``) calls
+# :func:`contribute_print_outcome`, which owns the key and the outcome word, so
+# a print that is watched and then recorded is one row.  What this computer
+# learns of a shared print afterwards goes through :func:`word_changed`.
 
 #: Every outcome vocabulary that reaches the community pool, mapped to the DB
 #: vocabulary in exactly one place.  Absent from this map ⇒ contributes
@@ -628,29 +736,98 @@ def print_contribution_key(
     return f"print:sig:{name or signature}:{signature}"
 
 
-def _printer_marked_for_repair(
-    job_id: str | None, printer_file_name: str | None, outcome: str, failure_mode: Any, determined_by: str | None,
-) -> bool:
-    """Whether this computer's row for the print says its printer stood
-    marked as needing repair when it started.  The ending is judged as the
-    caller reports it; the machine and the start time come from the row.  No
-    row, or a store that cannot be read, is ``False``."""
-    try:
-        from kiln.failure_vocabulary import excused_by_repair
-        from kiln.persistence import get_db
+def _own_print_key(row: dict[str, Any]) -> str:
+    """The key of a print this computer has its own record of (a
+    ``print_outcomes`` row).  Never sent."""
+    return f"{_OWN_PRINT}{row['id']}:{int(float(row['created_at']) * 1000)}"
 
-        db = get_db()
-        row = db.print_row_for_ending(job_id, printer_file_name)
-        if not row or not row.get("machine_fingerprint"):
-            return False
-        return excused_by_repair(
-            outcome, failure_mode if isinstance(failure_mode, str) else None, determined_by,
-            machine_fingerprint=row.get("machine_fingerprint"), started_at=row.get("created_at"),
-            repair_windows=db.repair_windows(),
+
+#: A record made this soon before its print's ending (seconds) was made for the
+#: ending: it says nothing of when the print started.
+_MADE_FOR_THE_ENDING_S = 60.0
+
+
+def _take_over(row: dict[str, Any]) -> str:
+    """The key of *row*'s print, with a row shared under the print's name
+    before this computer had its record renamed to it."""
+    key = _own_print_key(row)
+    since = float(row["created_at"])
+    if float(row.get("ended_at") or time.time()) - since < _MADE_FOR_THE_ENDING_S:
+        since -= _DELIVERED_RETENTION_S
+    names = (print_contribution_key(row.get("job_id")), print_contribution_key(None, "", row.get("file_name")))
+    with _db_lock:
+        conn = _db()
+        _retry_on_locked(
+            lambda: conn.execute(
+                "UPDATE OR IGNORE community_outbox SET dedupe_key = ? WHERE id = (SELECT MAX(id) "
+                "FROM community_outbox WHERE dedupe_key IN (?, ?) AND kind = ? AND created_at >= ?)",
+                (key, *names, DEFAULT_KIND, since),
+            )
         )
-    except Exception:  # noqa: BLE001 -- a row that cannot be read sets nothing aside
+        _retry_on_locked(conn.commit)
+    return key
+
+
+#: A person's grade, as it is shared.
+SHARED_GRADES = {"excellent": "A", "good": "B", "acceptable": "C", "poor": "D"}
+
+
+def _recorded_word(row: dict[str, Any]) -> dict[str, Any] | None:
+    """How the print went by this computer's own record of it, or ``None``
+    while that is not settled."""
+    from kiln.persistence import KilnDB
+
+    outcome = row.get("outcome")
+    if not outcome or outcome in KilnDB.UNRESOLVED_OUTCOMES:
+        return None
+    grade = SHARED_GRADES.get(row.get("quality_grade") or "")
+    worked = outcome == "success"
+    return {
+        "outcome": outcome,
+        "determined_by": row.get("determined_by"),
+        # A record keeps the cause and the grade of the word before it.
+        "failure_mode": None if worked else row.get("failure_mode"),
+        "quality_grade": grade if worked or grade not in ("A", "B") else None,
+        "print_error": row.get("print_error"),
+    }
+
+
+def _not_shared_because(word: dict[str, Any], row: dict[str, Any], db: Any = None) -> str | None:
+    """Why *word* about the print of *row* (``{}`` when this computer has no
+    record of it) is not shared, or ``None`` when it is.
+
+    Shared: a print that worked, a print that came out bad, and a print its
+    printer stopped by itself, each with who said so.  Not shared: a canceled
+    print, one whose ending is not known, one something outside the printer
+    stopped, and a bad print on a printer the person had marked as needing
+    repair (:func:`kiln.failure_vocabulary.excused_by_repair`).  A printer's
+    own stop is shared from the record of it or from someone who was there,
+    never from a watcher alone, which can lose sight of a print still running.
+    """
+    from kiln.failure_vocabulary import SAW_THE_PART, ending_verdict, excused_by_repair
+    from kiln.persistence import KilnDB
+
+    outcome, cause, who = translate_outcome(word.get("outcome")), word.get("failure_mode"), word.get("determined_by")
+    cause = cause if isinstance(cause, str) else None
+    verdict = ending_verdict(outcome, cause, who)
+    if verdict is None:
+        return "non_quality_outcome"
+    if verdict == "success":
+        return None
+    if verdict == "machine_stop":
+        seen = who in SAW_THE_PART or (who in KilnDB.VALID_DETERMINED_BY and _recorded_word(row) is not None)
+        return None if seen else "not_about_the_print"
+    if verdict != "bad_print":
+        return "not_about_the_print"
+    try:
+        if row.get("machine_fingerprint") and excused_by_repair(
+            outcome, cause, who, machine_fingerprint=row.get("machine_fingerprint"),
+            started_at=row.get("created_at"), repair_windows=(db or _local_db()).repair_windows(),
+        ):
+            return "printer_marked_for_repair"
+    except Exception:  # noqa: BLE001 -- a repair record that cannot be read sets nothing aside
         logger.debug("repair record not read for a contribution", exc_info=True)
-        return False
+    return None
 
 
 def contribute_print_outcome(
@@ -667,17 +844,19 @@ def contribute_print_outcome(
     print_error: int | None = None,
     extra: dict[str, Any] | None = None,
     determined_by: str | None = None,
+    row_id: int | None = None,
+    printer_name: str | None = None,
 ) -> dict[str, Any]:
     """Contribute one finished print to the community pool.
 
     The single door for print-outcome contributions: it translates the
-    caller's vocabulary, mints the dedupe key, and hands the record to
+    caller's vocabulary, names the print, and hands the record to
     :func:`contribute` (durable, opt-in-gated, non-blocking).
 
     What is queued is :func:`kiln.community_sync.shared_print_record` of the
-    print: the printer model, the material, the nozzle size and how it went.
-    A signature of the part, its settings and its print time are accepted
-    and are not queued; the signature is
+    print: the printer model, the material, the nozzle size, how it went and
+    who said so.  A signature of the part, its settings and its print time
+    are accepted and are not queued; the signature is
     used only to tell two unnamed prints apart in this computer's own queue.
     ``extra`` may add the caller's grade and failure word, applied UNDER the
     fields this function owns, so no caller can put a different outcome word
@@ -686,20 +865,16 @@ def contribute_print_outcome(
     ``print_error`` is the raw firmware code the print tripped, and is set
     here, like the outcome word.
 
-    A failed or partial print is contributed only when it is a bad print
-    (:func:`kiln.failure_vocabulary.ending_verdict`, with the failure word in
-    ``extra`` and *determined_by*, who settled the ending): a print an outside
-    cause stopped, or one only the printer called failed without naming why,
-    says nothing about the model, the material or the nozzle.  Neither does a
-    bad print on a printer the person had marked as needing repair
-    (:func:`kiln.failure_vocabulary.excused_by_repair`, asked of this
-    computer's own row for the print).
+    The print is this computer's own record of it when there is one: the row
+    *row_id*, or the one *job_id* or the file name (on *printer_name*, when
+    named) finds.  How it went is then what the record says, unless
+    *determined_by*, who settled what the caller says, is a stronger source.
+    Which prints are shared is :func:`_not_shared_because`.
 
-    :returns: ``{"contributed": False, "reason": ...}`` when the outcome
-        carries no verdict, nothing names the print, the user is opted out,
-        or the enqueue failed; else ``{"contributed": True, ...}`` merged
-        with the outbox result (``queued`` False there means an identical
-        print was already queued).
+    :returns: ``{"contributed": False, "reason": ...}`` when the print is not
+        shared, nothing names it, the user is opted out, or the enqueue
+        failed; else ``{"contributed": True, ...}`` merged with the outbox
+        result (``queued`` False there means the same was already queued).
     """
     from kiln import print_keeping
 
@@ -708,38 +883,29 @@ def contribute_print_outcome(
         return {"contributed": False, "reason": "kept_on_this_computer"}
     from kiln.community_sync import shared_print_record
 
-    mapped = translate_outcome(outcome)
-    if mapped is None:
+    if translate_outcome(outcome) is None:
         return {"contributed": False, "reason": "non_quality_outcome"}
-    from kiln.failure_vocabulary import FAILED_OUTCOMES, failed_ending_kind
-
-    if mapped in FAILED_OUTCOMES:
-        word = (extra or {}).get("failure_mode")
-        if failed_ending_kind(word if isinstance(word, str) else None, determined_by) != "bad_print":
-            return {"contributed": False, "reason": "not_about_the_print"}
-        if _printer_marked_for_repair(job_id, printer_file_name, mapped, word, determined_by):
-            return {"contributed": False, "reason": "printer_marked_for_repair"}
-    key = print_contribution_key(job_id, str(geometric_signature or ""), printer_file_name)
+    row = _own_row(job_id, printer_file_name, row_id=row_id, printer_name=printer_name)
+    if row and not print_keeping.may_leave(row):
+        return {"contributed": False, "reason": "kept_on_this_computer"}
+    word: dict[str, Any] = {
+        **(extra or {}), "outcome": outcome, "determined_by": determined_by, "print_error": print_error,
+    }
+    recorded = _recorded_word(row)
+    if recorded is not None and _source_rank(recorded) >= _source_rank(word):
+        word.update(recorded)
+    reason = _not_shared_because(word, row)
+    if reason is not None:
+        return {"contributed": False, "reason": reason}
+    if row and time.time() - float(row["created_at"]) > _OWN_PRINT_RETENTION_S:
+        # It may have been shared, and what it was shared under is forgotten.
+        return {"contributed": False, "reason": "too_long_ago"}
+    key = _take_over(row) if row else print_contribution_key(job_id, str(geometric_signature or ""), printer_file_name)
     if not key:
         return {"contributed": False, "reason": "no_identity"}
 
-    own_row = _own_row(job_id, printer_file_name)
-    record: dict[str, Any] = dict(extra or {})
-    record.update(
-        {
-            # Normalized HERE, the one door every path passes through, so
-            # the corpus never again holds two spellings of one machine.
-            "printer_model": canonical_printer_model(printer_model),
-            # The plastic on the print's own row, before what the caller
-            # took it for.
-            "material": own_row.get("material_type") or material or "unknown",
-            "outcome": mapped,
-        }
-    )
-    nozzle = _nozzle_size(nozzle_diameter_mm if nozzle_diameter_mm is not None else record.get("nozzle_diameter_mm"))
-    if nozzle is None:
-        nozzle = _nozzle_size(own_row.get("nozzle_diameter_mm"))
-    record["nozzle_diameter_mm"] = nozzle
+    word["outcome"] = mapped = translate_outcome(word["outcome"])
+    nozzle = _nozzle_size(nozzle_diameter_mm if nozzle_diameter_mm is not None else word.get("nozzle_diameter_mm"))
     # Normalized through the same helper the local column uses, so a code
     # means the same thing in the corpus as it does in the row it came from.
     # Absent when there is none: 0 is a printer saying it has no fault to
@@ -747,8 +913,11 @@ def contribute_print_outcome(
     # clean print.
     from kiln.persistence import normalize_print_error
 
-    record["print_error"] = normalize_print_error(print_error)
-    result = contribute(key, shared_print_record(record))
+    word["print_error"] = normalize_print_error(word["print_error"])
+    result = contribute(key, shared_print_record({
+        **word,
+        **_printed_on(row, printer_model=printer_model, material=material, nozzle_diameter_mm=nozzle),
+    }))
     # A row already on disk under this key IS contributed (by the path that
     # got here first) — that is the collapse working.  Opted out or a failed
     # enqueue is not, and this dict is the only place a maintainer would ever
@@ -759,6 +928,63 @@ def contribute_print_outcome(
         "outcome": mapped,
         **result,
     }
+
+
+def _printed_on(
+    row: dict[str, Any], *, printer_model: str | None = None, material: str | None = None,
+    nozzle_diameter_mm: float | None = None,
+) -> dict[str, Any]:
+    """What the print of *row* was printed on and in, as it is shared."""
+    return {
+        # Normalized HERE, where every path passes through, so the corpus
+        # never again holds two spellings of one machine.
+        "printer_model": canonical_printer_model(printer_model or row.get("printer_model")),
+        # The plastic on the print's own row, before what the caller took it for.
+        "material": row.get("material_type") or material or "unknown",
+        "nozzle_diameter_mm": nozzle_diameter_mm or _nozzle_size(row.get("nozzle_diameter_mm")),
+    }
+
+
+def word_changed(row: dict[str, Any], db: Any) -> dict[str, Any]:
+    """Share how the print of *row*, *db*'s record of it, went again, when it
+    was shared and the record now says something else.
+
+    A print that would not be shared now (:func:`_not_shared_because`) is
+    taken back.  One that was never shared stays unshared: only
+    :func:`contribute_print_outcome` shares a print for the first time.
+    """
+    from kiln import print_keeping
+    from kiln.community_sync import TAKEN_BACK, shared_print_record
+
+    if _suppressed_under_test() or _hosted_aggregate_process() or not os.path.exists(_db_path()):
+        return {"contributed": False, "reason": "not_shared"}
+    key = _take_over(row)
+    with _db_lock:
+        shared = _db().execute("SELECT 1 FROM community_outbox WHERE dedupe_key = ?", (key,)).fetchone()
+    if shared is None or row.get("outcome") == "pending":
+        return {"contributed": False, "reason": "not_shared"}
+    if not print_keeping.may_leave(row):
+        return {"contributed": False, "reason": "kept_on_this_computer"}
+    word = _recorded_word(row) or {"determined_by": row.get("determined_by")}
+    if _not_shared_because(word, row, db) is not None:
+        word = {"outcome": TAKEN_BACK, "determined_by": word["determined_by"]}
+    return contribute(key, shared_print_record({**word, **_printed_on(row)}))
+
+
+def forget_prints(rows: list[dict[str, Any]]) -> None:
+    """Drop what this computer holds about having shared the prints of *rows*
+    (each a print row's ``id`` and ``created_at``), what was still to be sent
+    included."""
+    if _suppressed_under_test() or not rows or not os.path.exists(_db_path()):
+        return
+    with _db_lock:
+        conn = _db()
+        _retry_on_locked(
+            lambda: conn.executemany(
+                "DELETE FROM community_outbox WHERE dedupe_key = ?", [(_own_print_key(row),) for row in rows],
+            )
+        )
+        _retry_on_locked(conn.commit)
 
 
 #: What a printer reports when it has no file name to give.
@@ -785,9 +1011,12 @@ def _local_db() -> Any:
 _JUST_ENDED_S = 600.0
 
 
-def _own_row(job_id: str | None, printer_file_name: str | None) -> dict[str, Any]:
-    """This print's own local record, or ``{}``: the row of that job id, else
-    the row of that file while it is printing or has just ended.
+def _own_row(
+    job_id: str | None, printer_file_name: str | None, *, row_id: int | None = None, printer_name: str | None = None,
+) -> dict[str, Any]:
+    """This print's own local record, or ``{}``: the row *row_id*, else the
+    row of that job id, else the row of that file (on *printer_name*, when
+    named) while it is printing or has just ended.
 
     The nozzle size and the plastic are read from it, as the start wrote
     them.  Nothing is assumed in its place, and no printer or network is
@@ -800,9 +1029,11 @@ def _own_row(job_id: str | None, printer_file_name: str | None) -> dict[str, Any
         if is_hosted_multitenant():
             return {}
         db = _local_db()
+        if isinstance(row_id, int):
+            return db.print_outcome_row(row_id) or {}
         row = db.get_print_outcome(job_id) if job_id else None
         if row is None and printer_file_name:
-            row = db.print_row_for_ending(job_id, printer_file_name)
+            row = db.print_row_for_ending(job_id, printer_file_name, printer_name=printer_name)
             ended = (row or {}).get("ended_at")
             if row is not None and row.get("outcome") != "pending" and not (
                 isinstance(ended, (int, float)) and time.time() - ended <= _JUST_ENDED_S
@@ -812,6 +1043,22 @@ def _own_row(job_id: str | None, printer_file_name: str | None) -> dict[str, Any
     except Exception:  # noqa: BLE001 -- a failed read shares nothing of the row
         logger.debug("own print row not read for a contribution", exc_info=True)
         return {}
+
+
+def newest_row_id(job_id: str | None, printer_file_name: str | None, printer_name: str | None) -> int | None:
+    """The row id of the newest print of that job or file on *printer_name*
+    (on any printer when it is not named) in this computer's own record, or
+    ``None``: the print a watcher of that printer just saw end."""
+    try:
+        from kiln.runtime_env import is_hosted_multitenant
+
+        if is_hosted_multitenant():
+            return None
+        row = _local_db().print_row_for_ending(job_id, printer_file_name, printer_name=printer_name)
+        return row["id"] if row else None
+    except Exception:  # noqa: BLE001 -- as a print with no record
+        logger.debug("own print row not found for a watched ending", exc_info=True)
+        return None
 
 
 def status() -> dict[str, int]:

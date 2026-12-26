@@ -604,8 +604,8 @@ SENDERS: dict[str, tuple[str, str]] = {
     "kiln/community_sync.py": (
         "own_schema",
         "shared print outcomes, by design anonymous: printer model, material, nozzle "
-        "size, outcome, grade, failure word and firmware code, built through one "
-        "allowlist that also checks each value's kind",
+        "size, outcome, who said so, grade, failure word and firmware code, built "
+        "through one allowlist that also checks each value's kind",
     ),
     "kiln/usage_ledger.py": ("own_schema", "tool names, plan refusals by tool name, and counts"),
     "kiln/auth_session.py": ("person's_own", "the sign-in's own refresh token, to Kiln's sign-in service"),

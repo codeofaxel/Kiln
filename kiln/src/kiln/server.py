@@ -20992,6 +20992,7 @@ def _wait_for_the_print(
                 material=material_at_entry or jd.get("material"),
                 print_time_seconds=jd.get("print_time_seconds"),
                 printer_name=outcome_printer_name(adapter),
+                seen_running=seen_running or print_is_on,
             )
         except Exception:
             logger.debug(

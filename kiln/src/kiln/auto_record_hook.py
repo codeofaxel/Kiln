@@ -1255,6 +1255,7 @@ def reconcile_pending_outcomes(
                         material=row.get("material_type"),
                         failure_mode=failure_mode,
                         print_error=row_error or None,
+                        row_id=row_id,
                     )
                 except Exception:
                     _logger.debug(
