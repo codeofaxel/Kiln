@@ -19,6 +19,7 @@ from requests.exceptions import RequestException, Timeout
 from kiln import plain_words as _plain_words
 from kiln.printers import read_back
 from kiln.printers.base import (
+    CODE_REFUSED_ACCESS,
     DEFAULT_LOAD_LENGTH_MM,
     DEFAULT_PURGE_LENGTH_MM,
     DEFAULT_UNLOAD_LENGTH_MM,
@@ -277,7 +278,8 @@ class DuetAdapter(PrinterAdapter):
             raise PrinterError(
                 "The Duet board rejected the password. Set the correct machine "
                 "password (configured with M551 in config.g), or clear it to use "
-                "the default."
+                "the default.",
+                code=CODE_REFUSED_ACCESS,
             )
         if err == 2:
             raise PrinterError(
