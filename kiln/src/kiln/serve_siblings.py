@@ -165,6 +165,12 @@ def _process_table_kind() -> str:
 _NOTE_SLACK_S = 120.0
 
 
+# What a running Kiln notes about itself when it signs in with a code, key or
+# password saved while it runs (server._follow_saved_logins).  One that does
+# not say so is too old to, and has to be restarted.
+TAKES_SAVED_LOGINS = "takes_saved_logins"
+
+
 def _home_served() -> str:
     """The Kiln home this process serves (``KILN_HOME`` or ``~/.kiln``, after
     any move a sandboxed run made to ``HOME``), resolved."""
@@ -190,7 +196,8 @@ def note_this_server() -> None:
         folder = _notes_dir()
         folder.mkdir(mode=0o700, exist_ok=True)
         note = folder / f"{os.getpid()}.json"
-        note.write_text(json.dumps({"home": _home_served(), "started": time.time()}), encoding="utf-8")
+        said = {"home": _home_served(), "started": time.time(), TAKES_SAVED_LOGINS: True}
+        note.write_text(json.dumps(said), encoding="utf-8")
         import atexit
 
         atexit.register(lambda: note.unlink(missing_ok=True))
@@ -209,6 +216,16 @@ def _noted_home(pid: int, age_s: float | None) -> str | None:
     if age_s is not None and abs((time.time() - age_s) - started) > _NOTE_SLACK_S:
         return None
     return home
+
+
+def takes_saved_logins(pid: int) -> bool:
+    """Whether the server *pid* noted that it signs in with a login saved
+    while it runs."""
+    try:
+        note = json.loads((_notes_dir() / f"{pid}.json").read_text(encoding="utf-8"))
+        return note.get(TAKES_SAVED_LOGINS) is True
+    except Exception:
+        return False
 
 
 def _serves_the_accounts_home() -> bool:

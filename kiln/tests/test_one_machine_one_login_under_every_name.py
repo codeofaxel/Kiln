@@ -9,11 +9,14 @@ the same one is left exactly as it was saved.
 from __future__ import annotations
 
 import copy
+import json
+import os
+import subprocess
+import sys
 
 import pytest
 
-from kiln import saved_login
-from kiln.printers.base import PrinterError
+from kiln import bridge_client, serve_siblings
 
 from ._login_stand_ins import MAKES, SERIAL, stand_in, switched_off
 from ._save_doors import DOORS, Doors
@@ -144,34 +147,34 @@ class TestTheKilnThatIsRunning:
             assert said.fields["login_check"]["answer"] == "refused"
             assert doors.registry.get("garage").get_state().connected
 
-    def test_one_started_before_the_save_keeps_the_old_credential_so_the_reply_says_restart(
-        self, doors, monkeypatch, tmp_path
-    ):
-        """A Kiln that is already up opened the printer with the credential it
-        read at its start, and looking at the saved printers again does not
-        open it a second time.  That is why the reply names it."""
-        from kiln import server
-
-        monkeypatch.setattr(server, "_runtime_config_resolved", False)
-        with stand_in("moonraker", monkeypatch, tmp_path / "printer", takes=RIGHT) as printer:
-            doors.put("garage", "moonraker", printer.host, OLD)
-            server._reload_env_config()
-            server.register_configured_printers()
-            running = doors.registry.get("garage")
-            monkeypatch.setattr(saved_login, "_running_kilns", lambda: (True, True))
-            said = doors.save("auth --json", "moonraker", printer.host, RIGHT, name="shelf")
-            server.refresh_configured_printers()
-            assert doors.registry.get("garage") is running and doors.registry.get("shelf") is running
-            printer.logins.clear()
-            with pytest.raises(PrinterError):
-                running.get_state()
-            assert {word for word, _ in printer.logins} == {OLD}
-        note = said.fields["restart_note"]
-        assert "kiln bridge restart" in note and "restart Kiln" in note
-
-    def test_nothing_is_said_about_a_restart_when_no_credential_changed(self, doors, monkeypatch, tmp_path):
-        monkeypatch.setattr(saved_login, "_running_kilns", lambda: (True, True))
-        with stand_in("moonraker", monkeypatch, tmp_path / "printer", takes=RIGHT) as printer:
-            doors.put("shelf", "moonraker", printer.host, RIGHT)
-            said = doors.save("auth --json", "moonraker", printer.host, RIGHT, name="shelf")
-        assert "restart_note" not in said.fields
+    @pytest.mark.parametrize("too_old", [True, False])
+    def test_only_one_too_old_to_follow_the_save_is_to_be_restarted(self, too_old, doors, monkeypatch, tmp_path):
+        """A running Kiln says in its own note that it follows a save; one
+        whose note does not say so keeps the login it started with."""
+        bridge_state = tmp_path / "bridge.json"
+        monkeypatch.setattr(bridge_client, "_state_path", lambda: str(bridge_state))
+        monkeypatch.setattr(serve_siblings, "_notes_dir", lambda: tmp_path / "notes")
+        bridge_client.write_bridge_state(connected=True)
+        serve_siblings.note_this_server()
+        with (
+            subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE) as other,
+            stand_in("moonraker", monkeypatch, tmp_path / "printer", takes=RIGHT) as printer,
+        ):
+            for note, moved in (
+                (bridge_state, bridge_state),
+                (tmp_path / "notes" / f"{os.getpid()}.json", tmp_path / "notes" / f"{other.pid}.json"),
+            ):
+                said = {**json.loads(note.read_text(encoding="utf-8")), "pid": other.pid}
+                if too_old:
+                    del said["takes_saved_logins"]
+                moved.write_text(json.dumps(said), encoding="utf-8")
+            monkeypatch.setattr(bridge_client, "read_bridge_state", lambda: json.loads(bridge_state.read_text(encoding="utf-8")))
+            monkeypatch.setattr(serve_siblings, "check_serve_siblings", lambda: {"pids": [other.pid]})
+            doors.put("shelf", "moonraker", printer.host, OLD)
+            note = doors.save("auth --json", "moonraker", printer.host, RIGHT, name="shelf").fields.get("restart_note", "")
+            again = doors.save("auth --json", "moonraker", printer.host, RIGHT, name="shelf")
+        if too_old:
+            assert "kiln bridge restart" in note and "restart Kiln" in note and "older Kiln" in note
+        else:
+            assert not note
+        assert "restart_note" not in again.fields, "the same login saved again changes nothing for a running Kiln"

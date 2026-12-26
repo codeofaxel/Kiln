@@ -635,6 +635,7 @@ def _reload_env_config() -> None:
     try:
         from kiln.cli.config import _read_config_file as _read_yaml
         from kiln.cli.config import get_config_path as _get_cfg_path
+        from kiln.cli.config import saved_credential as _saved_credential
 
         _yaml_full = _read_yaml(_get_cfg_path()) or {}
         _active = _yaml_full.get("active_printer") or "default"
@@ -660,9 +661,7 @@ def _reload_env_config() -> None:
         # Bambu stores the LAN Access Code under `access_code`; every
         # other backend uses `api_key`.  Internally the server treats
         # them interchangeably via `_PRINTER_API_KEY`.
-        _PRINTER_API_KEY = str(
-            _yaml_cfg.get("api_key") or _yaml_cfg.get("access_code") or ""
-        )
+        _PRINTER_API_KEY = _saved_credential(_yaml_cfg)
         _PRINTER_SERIAL = str(_yaml_cfg.get("serial", ""))
         if not _PRINTER_MODEL:
             _PRINTER_MODEL = str(_yaml_cfg.get("printer_model", ""))
@@ -1907,6 +1906,7 @@ def _get_adapter() -> PrinterAdapter:
     global _adapter  # noqa: PLW0603
 
     _install_print_lifecycle_hooks()
+    _follow_saved_logins()
 
     if _adapter is not None:
         from kiln.print_signoff import require_signoff
@@ -2780,8 +2780,10 @@ def _build_adapter_from_config_entry(name: str, entry: dict[str, Any]) -> Printe
     or requests an unsupported printer type, so the caller can emit
     a targeted warning rather than a generic "not found".
     """
+    from kiln.cli.config import saved_credential
+
     host = str(entry.get("host") or "").strip()
-    api_key = str(entry.get("api_key") or entry.get("access_code") or "").strip()
+    api_key = saved_credential(entry)
     printer_type = _normalize_printer_type(
         str(entry.get("type") or entry.get("printer_type") or "").strip().lower()
     )
@@ -8160,6 +8162,7 @@ def _get_registry() -> PrinterRegistry:
             # Defensive — registry module changes shouldn't break server boot.
             _registry = PrinterRegistry()
     _sync_printer_renames(_registry)
+    _follow_saved_logins()
     return _registry
 
 
@@ -8228,6 +8231,86 @@ def _sync_printer_renames(registry: PrinterRegistry) -> None:
         _renames_seen["mtime"] = mtime
     except Exception:  # noqa: BLE001 -- a registry that cannot be reconciled still answers as before
         logger.debug("printer rename sync skipped", exc_info=True)
+
+
+#: What the config file looked like when the printers open here were last
+#: matched with the logins saved in it.
+_logins_seen: dict[str, Any] = {"file": None}
+
+
+def _follow_saved_logins() -> None:
+    """Sign in to each printer this process has open with the code, key or
+    password saved for it now, when another process changed it (``kiln auth``
+    at a terminal while this server, or the bridge beside an app, runs).
+
+    A printer is matched by the machine it is open at, so every name of it
+    follows, the default too, and it stays the same adapter, so the queue and
+    a running watch follow with it.  A login already in use is left alone
+    (:meth:`~kiln.printers.base.PrinterAdapter.take_saved_login`), and so is a
+    printer registered for this session only, or one the environment names.
+    An address that changed is not followed: the login saved with it belongs
+    to the printer there.  Never raises; the common path costs one ``stat``.
+    """
+    global _PRINTER_API_KEY  # noqa: PLW0603
+    try:
+        from kiln.cli.config import get_config_path
+        from kiln.registry import ACTIVE_ALIAS, MACHINE_KEY_ATTR
+
+        path = get_config_path()
+        try:
+            found = os.stat(path)
+        except OSError:
+            return
+        looks = (str(path), found.st_mtime_ns, found.st_size)
+        if looks == _logins_seen["file"]:
+            return
+        _logins_seen["file"] = looks
+
+        saved = _read_config_printers()
+        active = _active_config_printer()[0]
+        default_key = _default_machine_key()
+        env_key = default_key if _PRINTER_CONFIG_SOURCE.startswith("env vars") else ""
+        if default_key and not env_key:
+            # Read by the door that opens the default printer, when it is not open yet.
+            logins = _logins_saved_for(saved, default_key, _PRINTER_SERIAL, [active])
+            if logins and _PRINTER_API_KEY not in logins:
+                _PRINTER_API_KEY = logins[0]
+
+        held = _registry.list_all() if _registry is not None else {}
+        for adapter in {id(a): a for a in (*held.values(), _adapter)}.values():
+            if not isinstance(adapter, PrinterAdapter):
+                continue
+            names = sorted((n for n, a in held.items() if a is adapter), key=lambda n: (n != active, n == ACTIVE_ALIAS))
+            key = getattr(adapter, MACHINE_KEY_ATTR, "")
+            if not key or key == env_key or any(name in _SESSION_PRINTERS for name in names):
+                continue
+            called = names[0] if names else active
+            logins = _logins_saved_for(saved, key, getattr(adapter, "_serial", ""), [active, *names])
+            try:
+                if adapter.take_saved_login(logins):
+                    logger.info("Printer %r now signs in with what was saved for it last", called)
+            except Exception:  # noqa: BLE001 -- one printer's trouble keeps no other from its login
+                logger.warning("Printer %r could not be moved to the login saved for it", called)
+    except Exception:  # noqa: BLE001 -- a printer that cannot be matched keeps the login it has
+        logger.debug("saved logins not followed", exc_info=True)
+
+
+def _logins_saved_for(
+    saved: dict[str, dict[str, Any]], key: str, serial: Any, names: list[str]
+) -> list[str]:
+    """The code, key or password under each name the machine *key* is saved
+    by, *names* first.  A printer told apart by a *serial* is matched by that
+    too: another serial at its address is another printer."""
+    from kiln.cli.config import saved_credential
+
+    serial = str(serial or "").strip().upper()
+    found = {
+        name: saved_credential(entry)
+        for name, entry in saved.items()
+        if _saved_entry_machine_key(entry) == key
+        and (not serial or str(entry.get("serial") or "").strip().upper() == serial)
+    }
+    return [found[n] for n in sorted(found, key=lambda n: names.index(n) if n in names else len(names)) if found[n]]
 
 
 #: Said when the queue cannot be answered for from here.  A refusal that
@@ -26731,7 +26814,8 @@ def refresh_configured_printers() -> None:
     another program (the web bridge): a printer saved since this process
     started joins the registry under the names a fresh start would give
     it.  Additive, like :func:`register_configured_printers`: a printer
-    already registered is left as it is, and nothing is removed.
+    already registered keeps its adapter, with the login saved for it now
+    (:func:`_follow_saved_logins`), and nothing is removed.
 
     The default printer's own settings are read again only while this
     process has no default printer.  One it has already resolved keeps its

@@ -1049,8 +1049,11 @@ def _entry_type(entry: Mapping[str, Any]) -> str:
 
 
 def saved_credential(entry: Mapping[str, Any]) -> str:
-    """The code, key or password a saved entry holds, or ``""``."""
-    return as_typed(entry.get(credential_key(_entry_type(entry)))) or ""
+    """The code, key or password a saved entry holds, or ``""``: under its
+    own key, else under the one another kind of printer uses."""
+    key = credential_key(_entry_type(entry))
+    other = "api_key" if key == "access_code" else "access_code"
+    return as_typed(entry.get(key)) or as_typed(entry.get(other)) or ""
 
 
 def _is_one_machine(entry: dict[str, Any], other: dict[str, Any]) -> bool:

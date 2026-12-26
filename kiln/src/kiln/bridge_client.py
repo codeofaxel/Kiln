@@ -1879,6 +1879,8 @@ def write_bridge_state(
     :mod:`kiln.bridge_version`).  Written on connect and on drop — never per
     relayed call, so nothing about a print touches this file.
     """
+    from kiln.serve_siblings import TAKES_SAVED_LOGINS
+
     try:
         prev = read_bridge_state()
         now = time.time()
@@ -1893,6 +1895,8 @@ def write_bridge_state(
             "pid": os.getpid(), "connected": bool(connected),
             "since": since, "updated": now,
             "version": _running_version(),
+            # Read by the save doors: one without it is told to restart.
+            TAKES_SAVED_LOGINS: True,
         }
         # A relay refusal and "connected" cannot both be true, so a connect
         # drops one; a LOCAL refusal (the tools never loaded) is the fact a

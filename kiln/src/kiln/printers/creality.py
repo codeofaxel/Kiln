@@ -835,6 +835,7 @@ class CrealityAdapter(PrinterAdapter):
     """First-class Creality FDM adapter using the Moonraker API surface."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "frozen"
+    _login_attr: ClassVar[str] = "_api_key"
 
     #: Through the Moonraker backend it drives (:meth:`get_tool_position`).
     head_position = "head_and_extruder"
@@ -979,6 +980,10 @@ class CrealityAdapter(PrinterAdapter):
             "is on your network and Moonraker is on, then try the printer's address, or that address "
             f"with :7125 on the end. What Kiln tried: {detail or 'nothing answered'}.{cause}{guidance}"
         )
+
+    def update_credentials(self, credential: str) -> None:
+        self._api_key = credential
+        self._backend.update_credentials(credential)
 
     def get_state(self) -> PrinterState:
         return self._backend.get_state()

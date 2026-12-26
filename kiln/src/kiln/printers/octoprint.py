@@ -546,6 +546,7 @@ class OctoPrintAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by the OctoPrint REST API."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "frozen"
+    _login_attr: ClassVar[str] = "_api_key"
 
     #: How Kiln learns this printer's own pause and cancel moves.
     head_position = ("OctoPrint's API reports no head position, so its owner teaches Kiln the "
@@ -649,6 +650,15 @@ class OctoPrintAdapter(PrinterAdapter):
         if self._sockjs_monitor is not None:
             self._sockjs_monitor.stop()
             self._sockjs_monitor = None
+
+    def update_credentials(self, credential: str) -> None:
+        """Send *credential* as the key from the next request on."""
+        self._api_key = credential
+        self._session.headers["X-Api-Key"] = credential
+        if self._sockjs_monitor is not None:
+            # Signed in once, when it was opened.
+            self.disable_push_monitoring()
+            self.enable_push_monitoring()
 
     # ------------------------------------------------------------------
     # Internal HTTP helpers

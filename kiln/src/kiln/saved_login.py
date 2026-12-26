@@ -23,9 +23,9 @@ A machine has one credential, so every other name the machine is saved under
 is given the one just saved (:func:`kiln.cli.config.share_credential`) and is
 named in the reply.  One the printer refused is never copied over another.
 
-A Kiln that is already running keeps the credential it started with.  When a
-saved one changed and another Kiln runs on this computer, the reply says to
-restart it.
+A Kiln that is already running signs in with the new credential from its next
+call.  When a saved one changed and a Kiln too old to do that runs on this
+computer, the reply says to restart it.
 """
 
 from __future__ import annotations
@@ -298,41 +298,44 @@ def _other_names_note(others: tuple[OtherName, ...], credential: str) -> str:
     return f"{note} To keep only one name, remove the other in a terminal: `{removal}`."
 
 
-def _running_kilns() -> tuple[bool, bool]:
+def _running_kilns_too_old() -> tuple[bool, bool]:
     """Whether Kiln's bridge, and a Kiln an AI app started, run on this
-    computer now, this process left out."""
+    computer now and are too old to sign in with what was just saved
+    (:data:`kiln.serve_siblings.TAKES_SAVED_LOGINS`)."""
     own = {os.getpid(), os.getppid()}
     bridge = server = False
     try:
         from kiln.bridge_client import read_bridge_state
         from kiln.proc_alive import pid_alive
+        from kiln.serve_siblings import TAKES_SAVED_LOGINS
 
-        pid = read_bridge_state().get("pid")
-        bridge = pid not in own and pid_alive(pid, unknown=False)
+        state = read_bridge_state()
+        pid = state.get("pid")
+        bridge = not state.get(TAKES_SAVED_LOGINS) and pid not in own and pid_alive(pid, unknown=False)
     except Exception:  # noqa: BLE001 -- a bridge Kiln cannot see is not named
         logger.debug("bridge state unreadable after a save", exc_info=True)
     try:
-        from kiln.serve_siblings import check_serve_siblings
+        from kiln.serve_siblings import check_serve_siblings, takes_saved_logins
 
-        server = any(pid not in own for pid in check_serve_siblings()["pids"])
+        server = any(pid not in own and not takes_saved_logins(pid) for pid in check_serve_siblings()["pids"])
     except Exception:  # noqa: BLE001 -- a server Kiln cannot see is not named
         logger.debug("running servers unreadable after a save", exc_info=True)
     return bridge, server
 
 
 def _restart_note(credential: str) -> str:
-    bridge, server = _running_kilns()
+    bridge, server = _running_kilns_too_old()
     what = credential or "login"
     out = []
     if bridge:
         out.append(
-            f"Kiln's bridge is running and still has the old {what}. Restart it in a terminal: "
-            f"`{kiln_command('bridge restart')}`."
+            f"Kiln's bridge is still running an older Kiln, which keeps the old {what} until it restarts. "
+            f"Restart it in a terminal: `{kiln_command('bridge restart')}`."
         )
     if server:
         out.append(
-            f"Kiln is {'also ' if bridge else ''}running in an AI app on this computer with the old {what}. "
-            "Ask that app to restart Kiln, or close the app and open it again."
+            f"An AI app on this computer is {'also ' if bridge else ''}still running an older Kiln, which keeps "
+            f"the old {what} until it restarts. Ask that app to restart Kiln, or close the app and open it again."
         )
     return " ".join(out)
 
