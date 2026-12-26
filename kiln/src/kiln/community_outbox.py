@@ -723,19 +723,22 @@ def contribute_print_outcome(
     if not key:
         return {"contributed": False, "reason": "no_identity"}
 
+    own_row = _own_row(job_id, printer_file_name)
     record: dict[str, Any] = dict(extra or {})
     record.update(
         {
             # Normalized HERE, the one door every path passes through, so
             # the corpus never again holds two spellings of one machine.
             "printer_model": canonical_printer_model(printer_model),
-            "material": material or "unknown",
+            # The plastic on the print's own row, before what the caller
+            # took it for.
+            "material": own_row.get("material_type") or material or "unknown",
             "outcome": mapped,
         }
     )
     nozzle = _nozzle_size(nozzle_diameter_mm if nozzle_diameter_mm is not None else record.get("nozzle_diameter_mm"))
     if nozzle is None:
-        nozzle = _recorded_nozzle(job_id)
+        nozzle = _nozzle_size(own_row.get("nozzle_diameter_mm"))
     record["nozzle_diameter_mm"] = nozzle
     # Normalized through the same helper the local column uses, so a code
     # means the same thing in the corpus as it does in the row it came from.
@@ -777,31 +780,38 @@ def _local_db() -> Any:
     return get_db()
 
 
-def _recorded_nozzle(job_id: str | None) -> float | None:
-    """The nozzle size on this print's own local record, or ``None``.
+#: How long after it ended a print's row is still the one a result with no
+#: job id is about (seconds).
+_JUST_ENDED_S = 600.0
 
-    The size is the one the printer reported when Kiln started the print; a
-    record without one, an unknown job, or a failed read gives ``None``.
-    Nothing is assumed in its place, and no printer or network is asked.
-    The local record is not read on Kiln's shared multi-tenant server, nor
-    when that posture cannot be determined.
+
+def _own_row(job_id: str | None, printer_file_name: str | None) -> dict[str, Any]:
+    """This print's own local record, or ``{}``: the row of that job id, else
+    the row of that file while it is printing or has just ended.
+
+    The nozzle size and the plastic are read from it, as the start wrote
+    them.  Nothing is assumed in its place, and no printer or network is
+    asked.  The local record is not read on Kiln's shared multi-tenant
+    server, nor when that posture cannot be determined.
     """
-    if not job_id:
-        return None
     try:
         from kiln.runtime_env import is_hosted_multitenant
 
         if is_hosted_multitenant():
-            return None
-    except Exception:  # noqa: BLE001 -- an unknown posture reads nothing
-        return None
-    try:
-        row = _local_db().get_print_outcome(job_id)
-    except Exception:  # noqa: BLE001 -- a failed read shares no nozzle
-        return None
-    if not row:
-        return None
-    return _nozzle_size(row.get("nozzle_diameter_mm"))
+            return {}
+        db = _local_db()
+        row = db.get_print_outcome(job_id) if job_id else None
+        if row is None and printer_file_name:
+            row = db.print_row_for_ending(job_id, printer_file_name)
+            ended = (row or {}).get("ended_at")
+            if row is not None and row.get("outcome") != "pending" and not (
+                isinstance(ended, (int, float)) and time.time() - ended <= _JUST_ENDED_S
+            ):
+                row = None  # an earlier print of the same file
+        return row or {}
+    except Exception:  # noqa: BLE001 -- a failed read shares nothing of the row
+        logger.debug("own print row not read for a contribution", exc_info=True)
+        return {}
 
 
 def status() -> dict[str, int]:

@@ -831,31 +831,34 @@ def test_a_push_asks_as_the_account_it_is_for(desk, monkeypatch):
 # What goes up
 # ---------------------------------------------------------------------------
 
-#: All an account is ever sent about a print of no kept version.
+#: All an account is ever sent about a print of no kept version: how it ended
+#: and what was said of the spools it used.
 THE_ENDING = {
     "source_job_id", "ending", "determined_by", "failure_mode", "reached_plastic", "machine_code", "printer_model",
-    "material", "progress_at_end", "layer_at_end", "started_at", "ended_at",
+    "material", "spools_said", "progress_at_end", "layer_at_end", "started_at", "ended_at",
 }
 
 
 @pytest.mark.parametrize("on_record", [None, EVT], ids=["no start on record", "a start on record"])
-def test_a_print_of_no_kept_version_sends_its_ending_and_nothing_else(desk, on_record):
+def test_a_print_of_no_kept_version_sends_its_ending_what_was_said_of_its_spools_and_nothing_else(desk, on_record):
     desk.computer.sign_in("mine")
     desk.prints("failed", on_record=on_record, design_id="d-secret", material="PLA")
     # Everything else this computer keeps about a print, on this one's row.
+    said = {"filaments": [{"position": 1, "file": "PLA", "told": {"material": "PLA", "color": "teal", "maker": "Polymaker"}}]}
     db = get_db()
     db._conn.execute(
         "UPDATE print_outcomes SET branch_id = 'b-secret', nozzle_diameter_mm = 0.4, settings_code = ?, "
         "spool_id = 'spool-secret', firmware_version = '01.02.03.04', progress_at_end = 0.5, layer_at_end = 12, "
         "reached_plastic = 1, notes = 'their own words', note_by = 'person', stop_reason_asked = 1.0, "
-        "experiment = '{\"kind\": \"mixed_nozzle_sizes\", \"nozzle_sizes\": [0.4, 0.6]}'",
-        ("ab" * 16,),
+        "experiment = '{\"kind\": \"mixed_nozzle_sizes\", \"nozzle_sizes\": [0.4, 0.6]}', spools_said = ?",
+        ("ab" * 16, json.dumps(said)),
     )
     db._conn.commit()
     (row,) = desk.push()
     assert set(row) == THE_ENDING | ({"print_event_id"} if on_record else set())
     assert re.fullmatch(r"[0-9a-f]{32}", row["source_job_id"])
     assert (row["ending"], row["determined_by"], row["material"], row["layer_at_end"]) == ("failed", "observed", "PLA", 12)
+    assert row["spools_said"] == said
     text = json.dumps(row)
     for theirs in ("garage", "secret", "192.0.2.20", desk.printer.serial, "their own words", "01.02.03.04"):
         assert theirs.lower() not in text.lower(), theirs

@@ -27,7 +27,7 @@ from typing import Any
 
 import pytest
 
-from kiln import after_print_question, auto_record_hook, outcome_courier, persistence, print_keeping
+from kiln import after_print_question, auto_record_hook, outcome_courier, persistence, print_keeping, spool_usage
 from kiln.auth_session import account_code_of
 from kiln.persistence import KilnDB, get_db
 from kiln.plugins.learning_tools import record_print_outcome
@@ -113,6 +113,7 @@ class Bench:
         says nowhere where a print was sent and, unless *knew_whose*, nothing
         of whose any print is."""
         path = get_db()._db_path
+        assert spool_usage.settle()  # the older Kiln ended, which waits for what a start still writes
         get_db().close()
         with contextlib.closing(sqlite3.connect(path, timeout=30)) as conn:
             held = {column[1] for column in conn.execute("PRAGMA table_info(print_outcomes)").fetchall()}

@@ -23604,9 +23604,12 @@ def print_history(
 
     A record whose print Kiln started carries ``material_used`` when the
     file it sent stated a weight: ``said`` is how much plastic it used, in
-    words to say as written ("used 48 g of PETG", with "(estimated)" when
-    the figure is the material's general one), beside ``material_grams``,
-    ``material_basis`` and ``material_label``.
+    words to say as written ("used 48 g of black PETG", with "(estimated)"
+    when the figure is the material's general one), beside
+    ``material_grams``, ``material_basis`` and ``material_label``.  It
+    carries ``printed_with`` when Kiln knows what the print was made in:
+    ``said`` ("black PETG"), ``known_from`` (the printer, the person, or the
+    file alone, which names no color) and each filament under ``filaments``.
     """
     if err := _check_auth("history"):
         return err

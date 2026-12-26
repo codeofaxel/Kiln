@@ -66,6 +66,7 @@ from kiln.printers.base import (
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
+from kiln.spool_said import from_spoolman
 
 try:
     import websocket as _ws_mod  # websocket-client
@@ -2640,6 +2641,20 @@ class MoonrakerAdapter(PrinterAdapter):
     # ------------------------------------------------------------------
     # PrinterAdapter -- multi-material (read-only)
     # ------------------------------------------------------------------
+
+    def spool_on_the_feed(self) -> dict[str, Any] | None:
+        """The spool active in Spoolman, on a Moonraker connected to one."""
+        try:
+            active = _safe_get(self._get_json("/server/spoolman/spool_id"), "result", "spool_id", default=None)
+            if isinstance(active, bool) or not isinstance(active, int):
+                return None
+            answer = self._post("/server/spoolman/proxy", json={
+                "request_method": "GET", "path": f"/v1/spool/{active}", "use_v2_response": True,
+            }).json()
+        except Exception:  # noqa: BLE001 -- most printers have no Spoolman beside them
+            logger.debug("no active spool read from Spoolman", exc_info=True)
+            return None
+        return from_spoolman(_safe_get(answer, "result", "response", default=None))
 
     _MULTI_MATERIAL_OBJECTS: ClassVar[tuple[str, ...]] = ("mmu", "AFC")
 

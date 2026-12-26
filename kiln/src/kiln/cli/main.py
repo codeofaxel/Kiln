@@ -7068,8 +7068,8 @@ def history(limit: int, filter_status: str | None, json_mode: bool) -> None:
     """Show print history from the local database, newest first.
 
     Every print this computer saw end, started from the queue or directly,
-    with how it ended, how long it took and, for a print Kiln started whose
-    file stated it, how much plastic it used.
+    with how it ended, how long it took and, for a print Kiln started, the
+    plastic and color it was made in and how much it used, where known.
     """
     try:
         from kiln.persistence import get_db

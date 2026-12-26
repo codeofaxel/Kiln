@@ -450,12 +450,54 @@ def _print_and_repairs(row_id: int) -> dict:
     }
 
 
-def _with_plastic_said(row: dict) -> dict:
-    """*row* with ``material_used`` (how much plastic the print used, in
-    words: :func:`kiln.material_used.with_material_used`) when its row says."""
+def _with_plastic_said(record: dict, row: dict | None = None) -> dict:
+    """*record* with what the print row *row* (the record itself when not
+    given) says of its plastic: how much it used and what it was made in, in
+    words (:func:`kiln.material_used.with_material_used`)."""
     from kiln.material_used import with_material_used
 
-    return with_material_used(row, row)
+    return with_material_used(record, record if row is None else row)
+
+
+def _correct_filaments(row: dict, words: str) -> dict:
+    """Keep the person's *words* for what the print *row* was made in, and
+    leave how it ended, and who said so, as they are."""
+    import kiln.server as _srv
+    from kiln import print_filaments
+    from kiln.persistence import get_db
+
+    tell = print_filaments.correct(row["id"], words)
+    if "not_kept" in tell:
+        return _srv._error_dict(tell["not_kept"], code="VALIDATION_ERROR")
+    now = get_db().print_outcome_row(row["id"]) or row
+    kept = ("job_id", "printer_name", "outcome", "determined_by")
+    reply = {"success": True, "outcome_id": row["id"], **{key: now.get(key) for key in kept}}
+    if now.get("material_type"):
+        reply["material_type"] = now["material_type"]
+    reply["message"] = "Only what it was printed in was changed. How it ended stays as it was recorded."
+    return _with_account_offer(_with_words_told(_with_plastic_said(reply, now), tell))
+
+
+def _with_words_told(reply: dict, tell: dict) -> dict:
+    """*reply* with what to tell the person of their words
+    (:func:`kiln.print_filaments.correct`) beside what the print was made in."""
+    from kiln.print_filaments import MADE_IN
+
+    return {**reply, MADE_IN: {**(reply.get(MADE_IN) or {}), **tell}} if tell else reply
+
+
+def _with_account_offer(reply: dict) -> dict:
+    """*reply*, on an install that was never signed in, with what an account
+    does with a print result, said once (:mod:`kiln.signin_offer`)."""
+    try:
+        from kiln.signin_offer import FIELD, OUTCOME_OFFER, offer
+
+        block = offer("outcome", OUTCOME_OFFER)
+        if block is not None:
+            reply[FIELD] = block
+    except Exception:  # noqa: BLE001 -- an offer never costs a recorded outcome
+        _logger.debug("outcome sign-in offer skipped", exc_info=True)
+    return reply
 
 
 def _with_ending_said(rows: list[dict]) -> list[dict]:
@@ -505,6 +547,7 @@ def record_print_outcome(
     clear_note: bool = False,
     ending_asked: bool = False,
     forget: bool = False,
+    printed_with: str | None = None,
 ) -> dict:
     """Record the outcome of a print for cross-printer learning.
 
@@ -584,6 +627,19 @@ def record_print_outcome(
             filament the printer currently holds.  Stays unset when no honest
             source knows it; per-material learning skips unset rows rather
             than learning from a guess.
+        printed_with: What the print was really made in, when the person
+            corrects what Kiln has on record: a plastic, a color or both, in
+            their words ("red PETG", "clear PETG by Polymaker"), one for each
+            filament in the file's order for several ("black PLA, white
+            PLA").  It stands over what the printer reported; the answer's
+            ``printed_with`` says what was kept, ``left_out`` in it any words
+            Kiln could not use, ``not_kept`` why it used none, and ``waiting``
+            why it has not read them yet.  When only this changes, send the
+            ending already recorded as ``outcome`` (``pending`` and
+            ``unknown`` too) and nothing else: how it ended, and who said so,
+            stay as they are.  When they also told you how it came out, add
+            ``determined_by="user_reported"``.  Leave it out otherwise: Kiln
+            fills in the filament itself, and a guess would overwrite it.
         decoration_slug: Optional decoration slug that was applied to this
             print.  When set, the matching decoration's success/failure
             counters are auto-updated.
@@ -633,6 +689,25 @@ def record_print_outcome(
         return err
     if forget:
         return _forget_prints(job_id, design_id)
+    if printed_with is not None:
+        from kiln import print_filaments
+
+        printed_with = " ".join(printed_with.split())[: print_filaments.MAX_WORDS]
+        if not printed_with:
+            return _srv._error_dict("Say what it was printed in, like red PETG.", code="VALIDATION_ERROR")
+        if clear_note or ending_asked:
+            return _srv._error_dict(
+                "Send `printed_with` with the print's `outcome`, not with `clear_note` or `ending_asked`. "
+                "Nothing was changed.",
+                code="VALIDATION_ERROR",
+            )
+        on_record = get_db().get_print_outcome(job_id)
+        also_said = (
+            quality_grade, failure_mode, settings, environment, notes, note_by, decoration_slug, decoration_settings,
+            auto_classify, auto_recorded, determined_by, print_error, version_id, design_id, branch_id,
+        )
+        if on_record is not None and on_record.get("outcome") == outcome and not any(also_said):
+            return _correct_filaments(on_record, printed_with)
 
     # --- Validate enums ---
     if outcome not in _VALID_OUTCOMES:
@@ -804,6 +879,8 @@ def record_print_outcome(
                 "created_at": time.time(),
             }
         )
+        tell = print_filaments.correct(row_id, printed_with) if printed_with is not None else {}
+        recorded = get_db().print_outcome_row(row_id) or {}
         # Telemetry: count completed print + print hours.
         #
         # Prints Kiln started are already counted at start (see
@@ -984,21 +1061,12 @@ def record_print_outcome(
         # Echo the material only when one is actually known — its ABSENCE is
         # the signal that per-material learning will skip this row, and a
         # caller that expected material data should see that, not a filler.
-        if material_type:
-            result["material_type"] = material_type
+        if recorded.get("material_type") or material_type:
+            result["material_type"] = recorded.get("material_type") or material_type
+        result = _with_words_told(_with_plastic_said(result, recorded), tell)
         if auto_classification is not None:
             result["auto_classification"] = auto_classification
-        # On an install that was never signed in, say once what an account
-        # does with a print result (kiln.signin_offer).
-        try:
-            from kiln.signin_offer import FIELD, OUTCOME_OFFER, offer
-
-            block = offer("outcome", OUTCOME_OFFER)
-            if block is not None:
-                result[FIELD] = block
-        except Exception:  # noqa: BLE001 -- an offer never costs a recorded outcome
-            _logger.debug("outcome sign-in offer skipped", exc_info=True)
-        return result
+        return _with_account_offer(result)
     except Exception as exc:
         _logger.exception("Unexpected error in record_print_outcome")
         return _srv._error_dict(_plain_words.sentence(exc), code="INTERNAL_ERROR")

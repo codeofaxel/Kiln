@@ -19,7 +19,11 @@ any plastic was laid before the print ended (yes or no, left out when not
 known), how far it got (a share and a layer number), the machine as a one-way
 code (:func:`kiln.outbound_guard.machine_code`, the same code for the same
 machine on this computer, meaningless anywhere else), the printer's model
-word, the material word, and the start and end times.
+word, the material word, what was said of the spools it used
+(:mod:`kiln.print_filaments`: for each filament the file's plastic, and the
+plastic, color, maker and product name as the printer or a spool tracker
+beside it reports them, as the person told Kiln, and as they said afterwards),
+and the start and end times.  What it was made in comes back in the answer.
 
 For a print of a kept version, also: the version, design and branch ids, the
 nozzle size, a note the person or their agent wrote on how it came out,
@@ -37,9 +41,9 @@ and the nozzle sizes it used; and how much plastic it used
 (:func:`kiln.material_used.fields_of`: the grams, where the figure came from
 in one word, the filament's type words and grams per extruder).
 
-No printer name, serial, address, file name, settings, spool id, spool name or
-color; a system string in ``notes`` with no label (a hook's "auto-recorded
-...") stays here.
+No printer name, serial, address, file name, settings, spool id or the number
+on a spool's tag; a system string in ``notes`` with no label (a hook's
+"auto-recorded ...") stays here.
 
 Not sent: a print that is not the signed-in account's own, and one that is
 nobody's (:mod:`kiln.print_accounts`); a print still ``pending``; one kept on
@@ -150,6 +154,18 @@ def push_soon() -> None:
         _timer.start()
 
 
+def push_now(wait: float = _WAIT_S) -> dict[str, Any]:
+    """:func:`push_owed`, on this thread, for a caller the person waits on.
+    Never raises."""
+    if not _enabled():
+        return {"sent": 0, "why": "switched_off"}
+    try:
+        return push_owed(wait=wait)
+    except Exception:  # noqa: BLE001 -- the next push carries it
+        logger.debug("outcome courier push failed", exc_info=True)
+        return {"sent": 0, "why": "not_taken"}
+
+
 def _push_quietly(wait: float = _WAIT_S) -> None:
     global _timer, _offered_while_pushing
     _pushing.set()
@@ -206,7 +222,8 @@ def flush(wait: float = _EXIT_WAIT_S) -> bool:
 
 def account_row(row: dict[str, Any], sync_id: str) -> dict[str, Any]:
     """*row* as it goes to the account: the named fields, nothing else.  A
-    print of no kept version sends its ending alone."""
+    print of no kept version sends its ending and what was said of its spools."""
+    from kiln import print_filaments
     from kiln.outbound_guard import machine_code, spool_code
     from kiln.outcome_note import NOTE_BY, clean_note
     from kiln.print_consent import as_start_event_id
@@ -240,6 +257,7 @@ def account_row(row: dict[str, Any], sync_id: str) -> dict[str, Any]:
         when = row.get(src)
         if isinstance(when, (int, float)) and not isinstance(when, bool) and when > 0:
             out[key] = float(when)
+    out.update(print_filaments.fields_of(row))
     if not row.get("version_id"):
         return out
 
@@ -535,17 +553,20 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
     # forgotten since it was picked is not among them, and does not go.
     going = db.going_to_account([row["id"] for row in sendable], account)
     payload: list[dict[str, Any]] = []
-    states: list[tuple[int, str, str]] = []
+    states: list[tuple[int, str, str, str]] = []
+    went_up: dict[str, tuple[int, float]] = {}
     for row in sendable:
         sync_id = going.get(row["id"], "")
         if not _SYNC_ID.match(sync_id):
             continue
         state = db.account_push_state(row)
         payload.append(note_change(account_row(row, sync_id), row.get("account_pushed_state"), state))
-        states.append((row["id"], state, row.get("failure_mode") or ""))
+        states.append((row["id"], state, row.get("failure_mode") or "", row.get("account_pushed_state") or ""))
+        words = (row.get("spools_said") or {}).get("corrected") or [{"at": 0.0}]
+        went_up[sync_id] = (row["id"], words[-1]["at"])
     if not payload:
         return {"sent": 0, "why": "nothing_owed"}
-    from kiln import after_print_question
+    from kiln import after_print_question, print_filaments
 
     # The body also says this computer can show the question a print that
     # came out owes the person; the account's answer carries one when it
@@ -558,21 +579,25 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
         # the send: the account may have been asked before it had it.
         db.owe_deletes_of_the_gone(going, account)
     if answer.get("success") is False or answer.get("status") == "error":
-        return {"sent": 0, "why": "not_taken", "code": answer.get("code"), "owed": len(payload)}
+        return {
+            "sent": 0, "why": "not_taken", "code": answer.get("code"), "cause": answer.get("why"), "owed": len(payload),
+        }
     # Taken, held (a surer answer is already there) and, for a row that names
     # a version or a start, refused (one the account cannot keep) all mean "the
     # account has seen this state".  A row that names neither is a print the
     # account keeps by its own id alone: one it did not name back is a print it
     # does not take yet, and stays owed.
     named_back = {str(sync_id) for word in ("kept", "held") for sync_id in answer.get(word) or ()}
-    for (row_id, state, failure_mode), row in zip(states, payload, strict=True):
+    for (row_id, state, failure_mode, was), row in zip(states, payload, strict=True):
         if row["source_job_id"] in named_back or "version_id" in row or "print_event_id" in row:
-            db.mark_pushed_to_account(row_id, state, failure_mode)
+            db.mark_pushed_to_account(row_id, state, failure_mode, was)
     after_print_question.keep(answer, db=db)
+    told = print_filaments.keep(answer, went_up, db=db)
     return {
         "sent": len(payload),
         "kept": len(answer.get("kept") or []),
         "held": len(answer.get("held") or []),
         "refused": int(answer.get("refused") or 0),
         "at": time.time(),
+        **({"told": told} if told else {}),
     }
