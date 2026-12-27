@@ -1,6 +1,6 @@
 # Kiln Privacy Policy
 
-*Last updated: 2026-12-24 · Version 2.69*
+*Last updated: 2026-12-27 · Version 2.70*
 
 > **Plain-English summary** — Kiln is operated by **Hadron Labs Inc.**, a
 > Delaware C corporation headquartered in California. Most of Kiln runs
@@ -505,17 +505,18 @@ your own caliper measurement. We keep only the day, those labels and a
 count: never what you typed, and nothing in the count that names your
 account. Kiln's own accounts are left out.
 
-A "See where to buy" link opens the maker's own store through an affiliate
-network, which records the click and may set its own cookie, so the store can
-credit Kiln with a commission if you buy. Kiln adds nothing about you to the
-link. What the network and the store collect once you leave kiln3d.com is
-covered by their own privacy policies. Kiln keeps a record of each click:
-when it happened, which filament it was for, and a random reference that says
-nothing about you. If the click leads to a purchase, the network tells Kiln the
-order amount and commission so Kiln can see which filaments sell; Kiln never
-keeps the buyer's IP address or learns who bought. The same link also appears in the web app's 3D view when you ask
-for a real filament in a color; there, the record of a click also notes that
-it came from the 3D view.
+Some links on kiln3d.com and in the web app open a maker's own store: a
+filament, a printer or a part. A paid one says so beside it and goes through an
+affiliate network, which records the click and may set its own cookie, so the
+store can credit Kiln with a commission if you buy. A link to a store that does
+not pay Kiln says only that the visit came from kiln3d.com. Kiln adds nothing
+about you to the link. What the network and the store collect once you leave
+Kiln is covered by their own privacy policies. Kiln keeps a record of each
+click: when it happened, which page it was on, which filament, printer or part
+it was for, and a random reference that says nothing about you. If the click
+leads to a purchase, the network tells Kiln the order amount and commission so
+Kiln can see what sells; Kiln never keeps the buyer's IP address or learns who
+bought.
 
 The **web workshop** (`app.kiln3d.com`) uses:
 
