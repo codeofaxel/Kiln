@@ -146,8 +146,8 @@ BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
         # The printer's own record on this computer: the web's rename button,
         # its model picker, and the bed of a printer outside the catalog, whose
         # first print waits for it.  Such a bed is taken with its source and the
-        # person's yes, and never over a size on record for that model
-        # (:func:`bridge_refusal`, :func:`kiln.printer_setup.set_printer_model`).
+        # person's yes, and no call here changes or puts aside a size on record
+        # (:func:`bridge_refusal`, :func:`_model_change_kept_here`).
         "rename_printer": frozenset({"printer_name", "new_name"}),
         "set_printer_model": frozenset({
             "printer_model", "printer_name", "replace", "bed_mm", "bed_source", "bed_confirmed",
@@ -238,6 +238,35 @@ def bridge_refusal(tool: str, args: Any) -> dict | None:
     return None
 
 
+#: The code of a change to a printer's model or bed taken only on this computer.
+ONLY_ON_THIS_COMPUTER = "ONLY_ON_THIS_COMPUTER"
+
+
+def _model_change_kept_here(args: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The refusal of a relayed ``set_printer_model`` that would put aside, or
+    choose, a bed size this computer is the one to know; ``None`` when it may
+    run.  Another model takes the size on record with it, so one is taken from
+    away only when the catalog holds its bed; and which of its maker's sizes a
+    printer was built in is read from the printer, or said here."""
+    from kiln.printer_profile_ids import resolve_declared_model
+    from kiln.printers.bed_fit import kit_beds
+
+    row = resolve_declared_model(str(args.get("printer_model") or ""))[0]
+    if args.get("replace") and row is None:
+        said = (
+            "The Kiln on the computer connected to this printer doesn't have that model in its catalog, so nothing "
+            "was changed. Update Kiln on that computer, then choose the model again."
+        )
+    elif args.get("bed_mm") is not None and row is not None and kit_beds(row):
+        said = (
+            "This printer is built in several sizes, and which one it is gets set on the computer connected to it. "
+            "Nothing was changed."
+        )
+    else:
+        return None
+    return {"success": False, "applied": False, "code": ONLY_ON_THIS_COMPUTER, "error": said}
+
+
 def handle_relay_request(
     req: dict,
     *,
@@ -295,6 +324,8 @@ def handle_relay_request(
     try:
         token = args.pop("cloud_artifact_token", None)
         authority = args.pop("print_authority", None)
+        if tool == "set_printer_model" and (kept := _model_change_kept_here(args)) is not None:
+            return {"request_id": request_id, "ok": True, "result": kept}
         if tool == "slice_and_print" and not token:
             # The only file a relayed print can name is a saved make.
             return {"request_id": request_id, "ok": True, "result": _print_refusal(

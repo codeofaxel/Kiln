@@ -642,6 +642,29 @@ class TestABedSizeGivenAwayFromThisComputer:
         assert "Nothing was run" in error["message"] and relayed.ran == []
         assert bed_fit.printer_bed("prusa_mk2_5s").volume == (180.0, 180.0, 180.0)
 
+    def test_no_other_model_puts_the_size_on_record_aside(self, relayed, config):
+        """Two calls: to a model whose bed nobody has given, then a bed for it."""
+        self._given(relayed)
+        relayed.ran.clear()
+        moved = relayed(printer_model="Prusa Someday XXL", replace=True)["result"]
+        assert (moved["success"], moved["code"]) == (False, "ONLY_ON_THIS_COMPUTER") and relayed.ran == []
+        self._given(relayed, printer_model="prusa_someday_xxl", bed_mm=[900, 900, 900])
+        assert "prusa_mk2_5s" in config.read_text(encoding="utf-8")
+        assert bed_fit.printer_bed("prusa_mk2_5s").volume == (250.0, 220.0, 270.0)
+
+    def test_the_webs_own_model_picker_still_changes_the_model(self, relayed, config):
+        assert relayed(printer_model="kilntest_small", replace=True)["result"]["applied"] is True
+        assert "kilntest_small" in config.read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("moves", [(), ("kilntest_small", "voron_2")])
+    def test_which_size_a_printer_was_built_in_is_not_said_from_there(self, relayed, config, moves):
+        config.write_text(config.read_text(encoding="utf-8").replace("prusa_mk2_5s", "voron_2"), encoding="utf-8")
+        for model in moves:
+            relayed(printer_model=model, replace=True)
+        answer = self._given(relayed, printer_model="voron_2", bed_mm=[350, 350, 310])["result"]
+        assert answer["code"] == "ONLY_ON_THIS_COMPUTER"
+        assert "kit_bed_mm" not in config.read_text(encoding="utf-8")
+
     def test_the_size_on_record_does_not_creep(self, relayed):
         """A size close enough to be the same one leaves the record as it was
         written, however often it is sent."""

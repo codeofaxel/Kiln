@@ -282,6 +282,8 @@ class TestTheListedToolsStillRun:
             args = {name: f"v-{name}" for name in allowed - _READ_HERE}
             if "cloud_artifact_token" in allowed:
                 args["cloud_artifact_token"] = "tok-1"
+            if "replace" in allowed:
+                args["printer_model"] = "bambu_a1"  # a change of model names one in the catalog
             resp = _relay(tool, args, recorded, fetched)
 
             assert resp["ok"] is True, (tool, resp)
