@@ -12,15 +12,16 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any, BinaryIO, ClassVar
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse, urlsplit
 
 import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
 from requests.exceptions import ConnectTimeout, RequestException, Timeout
 
 from kiln import plain_words as _plain_words
+from kiln.photo_privacy import picture_kind
 from kiln.printers import read_back as _read_back
 from kiln.printers.base import (
     CAMERA_REFUSED,
@@ -64,6 +65,7 @@ from kiln.printers.base import (
     where_parts,
     write_capped,
 )
+from kiln.printers.camera_places import from_here, in_an_address, names_a_machine
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
 
@@ -103,6 +105,35 @@ _JOB_RESULT_MAP: dict[str, JobResult] = {
 }
 
 
+_ANSWERED_WITH_NO_PICTURE = (
+    "The printer's camera answered, but gave no picture. Check that the camera is running, then try again."
+)
+
+
+def _camera_trouble(exc: Exception) -> PrinterError:
+    """*exc*, met while asking a camera for its picture, in words for a person."""
+    if isinstance(exc, PrinterError):
+        return exc
+    if isinstance(exc, Timeout):
+        return CameraStreamError(
+            "The printer's camera didn't answer in time. Check that the camera is on, then try again.",
+            code=CAMERA_UNREACHABLE,
+            detail=f"{exc.__class__.__name__} at the camera's address",
+        )
+    if isinstance(exc, ReqConnectionError):
+        return CameraStreamError(
+            "Kiln couldn't connect to the printer's camera. Check that the camera is on and that its "
+            "address on the printer's own web page is right, then try again.",
+            code=CAMERA_UNREACHABLE,
+            detail=f"{exc.__class__.__name__} at the camera's address",
+        )
+    setup = " Check the webcam's setup in Moonraker." if isinstance(exc, RequestException) else ""
+    return CameraStreamError(
+        f"Kiln couldn't get a picture from the webcam: {_plain_words.said(exc)}.{setup}",
+        code=CAMERA_UNREACHABLE,
+    )
+
+
 def _map_moonraker_job_result(print_state: str | None) -> JobResult | None:
     """How the last job ended, per ``print_stats.state``, or ``None``."""
     if not print_state:
@@ -123,6 +154,15 @@ _CAMERA_CHUNK_BYTES = 8192
 _CAMERA_REDIRECTS = 3
 #: How long Kiln waits to reach a camera address the printer serves outside its webcam list.
 _UNLISTED_CAMERA_CONNECT_S = 3.0
+#: The ports Moonraker itself answers on: 7125, the ones after it where one computer runs several printers,
+#: and 7130 for its secure one.  No camera is served there.
+_MOONRAKER_OWN_PORTS = range(7125, 7150)
+#: The ports a Klipper printer's web page is on, with the camera beside it: the usual one, then those
+#: some makers and firmware builds use instead.
+_PAGE_PORTS: tuple[int, ...] = (80, 4408, 4409, 10088)
+#: How long Kiln waits to reach each place a listed camera can be, and how long it goes on to the next.
+_LISTED_CAMERA_CONNECT_S = 3.0
+_LISTED_CAMERA_SEARCH_S = 15.0
 #: A camera service's latest still, outside the webcam list, and how long Kiln waits for a new one.
 _CAMERA_ROOT = "camera"
 _CAMERA_STILL = "monitor.jpg"
@@ -883,6 +923,8 @@ class MoonrakerAdapter(PrinterAdapter):
             raise ValueError("host must not be empty")
 
         self._host: str = host.rstrip("/")
+        #: Where each address in the webcam list last answered, asked first the next time.
+        self._camera_found: dict[str, str] = {}
         #: A video address the printer serves outside Moonraker's webcam list,
         #: read only when that list names no camera.
         self._unlisted_camera: str | None = unlisted_camera
@@ -2369,36 +2411,69 @@ class MoonrakerAdapter(PrinterAdapter):
                     code=CAMERA_UNREACHABLE,
                     detail="the first entry of Moonraker's webcam list has no snapshot or stream address",
                 )
-            address = str(address)
-            if address.startswith("/"):
-                address = f"{self._host}{address}"
-            return self._picture_at(address, timeout=10)
+            listed = str(address)
+            places = self._camera_places(listed)
+            if len(places) == 1:
+                return self._picture_at(places[0], timeout=10)
+            return self._picture_at_one_of(places, listed)
         except PrinterError:
             raise
-        except Timeout as exc:
-            raise CameraStreamError(
-                "The printer's camera didn't answer in time. Check that the camera is on, then try again.",
-                code=CAMERA_UNREACHABLE,
-                detail=f"{exc.__class__.__name__} at the camera's address",
-            ) from exc
-        except ReqConnectionError as exc:
-            raise CameraStreamError(
-                "Kiln couldn't connect to the printer's camera. Check that the camera is on and that its "
-                "address on the printer's own web page is right, then try again.",
-                code=CAMERA_UNREACHABLE,
-                detail=f"{exc.__class__.__name__} at the camera's address",
-            ) from exc
-        except RequestException as exc:
-            raise CameraStreamError(
-                f"Kiln couldn't get a picture from the webcam: {_plain_words.said(exc)}. "
-                "Check the webcam's setup in Moonraker.",
-                code=CAMERA_UNREACHABLE,
-            ) from exc
         except Exception as exc:
-            raise CameraStreamError(
-                f"Kiln couldn't get a picture from the webcam: {_plain_words.said(exc)}.",
-                code=CAMERA_UNREACHABLE,
-            ) from exc
+            raise _camera_trouble(exc) from exc
+
+    def _camera_places(self, listed: str) -> list[str]:
+        """Every address the camera listed as *listed* can answer at, the likeliest first.
+
+        The webcam list is written from the printer's side.  An address that
+        names no machine is on the printer, at its web page's port and not at
+        Moonraker's own; one that names ``localhost`` is on the printer too.
+        """
+        if names_a_machine(listed):
+            return [from_here(listed, self._host)]
+        try:
+            home = urlsplit(self._host)
+            home_port = home.port
+        except ValueError:  # an address nothing can read: asked as it is, and said by whoever reads it
+            return [f"{self._host}/{listed.lstrip('/')}"]
+        printer = in_an_address(home.hostname)
+        path = f"/{listed.lstrip('/')}"
+        beside_moonraker = f"{self._host}{path}"
+        if home_port in (None, 443, *_PAGE_PORTS):
+            return [beside_moonraker]  # saved by its web page's address, with the camera and Moonraker both behind it
+        pages = [f"http://{printer}{path}" if port == 80 else f"http://{printer}:{port}{path}" for port in _PAGE_PORTS]
+        places = [*pages, beside_moonraker] if home_port in _MOONRAKER_OWN_PORTS else [beside_moonraker, *pages]
+        if (found := self._camera_found.get(listed)) in places:
+            places.insert(0, found)
+        return list(dict.fromkeys(places))
+
+    @staticmethod
+    def _in_turn(places: list[str]) -> Iterator[str]:
+        """*places* one after another, until looking has taken long enough."""
+        began = time.monotonic()
+        for place in places:
+            yield place
+            if time.monotonic() - began > _LISTED_CAMERA_SEARCH_S:
+                return
+
+    def _picture_at_one_of(self, places: list[str], listed: str) -> bytes:
+        """The picture from the first of *places* that has one; with none, the first one's reason."""
+        first: PrinterError | None = None
+        asked: list[str] = []
+        for address in self._in_turn(places):
+            try:
+                picture = self._picture_at(address, timeout=(_LISTED_CAMERA_CONNECT_S, 10))
+                if not picture or picture_kind(picture) is None:
+                    raise CameraStreamError(_ANSWERED_WITH_NO_PICTURE, code=CAMERA_REFUSED, detail="what it sent is no picture")
+            except (PrinterError, RequestException) as exc:
+                trouble = _camera_trouble(exc)
+                asked.append(f"{urlsplit(address).netloc.rpartition('@')[2]}: {trouble.detail}")
+                first = first or trouble
+            else:
+                self._camera_found[listed] = address
+                return picture
+        self._camera_found.pop(listed, None)
+        assert first is not None
+        raise CameraStreamError(str(first), code=first.code or CAMERA_UNREACHABLE, detail="; ".join(asked))
 
     def _camera_get(self, address: str, *, timeout: float | tuple[float, float]) -> requests.Response:
         """A streamed GET of a camera address, its key and redirects kept to Moonraker's own origin."""
@@ -2438,8 +2513,7 @@ class MoonrakerAdapter(PrinterAdapter):
         try:
             if not response.ok:
                 raise CameraStreamError(
-                    "The printer's camera answered, but gave no picture. Check that the camera is running, "
-                    "then try again.",
+                    _ANSWERED_WITH_NO_PICTURE,
                     code=CAMERA_REFUSED,
                     detail=f"HTTP {response.status_code} at the camera's address",
                 )
@@ -2467,15 +2541,17 @@ class MoonrakerAdapter(PrinterAdapter):
 
     def _unlisted_stream_url(self) -> str | None:
         """The video address the printer serves outside the webcam list, when it answers as a video stream."""
-        if not self._unlisted_camera:
-            return None
+        return self._unlisted_camera if self._unlisted_camera and self._is_video(self._unlisted_camera) else None
+
+    def _is_video(self, address: str) -> bool:
+        """Whether *address* answers as a video stream, read from how its answer starts."""
         try:
-            response = self._camera_get(self._unlisted_camera, timeout=(_UNLISTED_CAMERA_CONNECT_S, 5))
+            response = self._camera_get(address, timeout=(_UNLISTED_CAMERA_CONNECT_S, 5))
         except (PrinterError, RequestException):
-            return None
+            return False
         try:
             content_type = str(response.headers.get("Content-Type") or "").lower()
-            return self._unlisted_camera if response.ok and content_type.startswith("multipart/") else None
+            return bool(response.ok) and content_type.startswith("multipart/")
         finally:
             response.close()
 
@@ -2547,10 +2623,14 @@ class MoonrakerAdapter(PrinterAdapter):
             if not stream_url:
                 return None
 
-            if stream_url.startswith("/"):
-                stream_url = f"{self._host}{stream_url}"
-
-            return stream_url
+            listed = str(stream_url)
+            places = self._camera_places(listed)
+            if len(places) == 1:
+                return places[0]
+            answers = next((place for place in self._in_turn(places) if self._is_video(place)), None)
+            if answers is not None:
+                self._camera_found[listed] = answers
+            return answers or places[0]
         except Exception:
             logger.debug("Webcam stream URL discovery failed", exc_info=True)
             return None
