@@ -318,6 +318,55 @@ def test_a_row_shared_under_the_prints_name_is_the_prints_row(shop):
     assert (held["says"]["outcome"], held["says"]["revision"]) == ("failed", 3)
 
 
+
+def test_an_earlier_print_of_the_same_file_keeps_its_own_row(shop):
+    """A file's name is every print of that file: a print whose record was
+    made at its ending never takes the row of one shared hours before."""
+    earlier_key = outbox.print_contribution_key(None, "", "cube.gcode")
+    outbox.enqueue(earlier_key, {"printer_model": "bambu_p1s", "material": "PLA", "outcome": "success",
+                                 "determined_by": "observed", "revision": 1})
+    conn = outbox._db()
+    hours_ago = time.time() - 3 * 3600
+    conn.execute("UPDATE community_outbox SET created_at = ?, sent_at = ?", (hours_ago, hours_ago + 5))
+    conn.commit()
+    (earlier,) = _queued()
+    get_db().save_print_outcome({"job_id": "job-two", "printer_name": "shop-p1s", "file_name": "cube.gcode",
+                                 "outcome": "failed", "failure_mode": "warping",
+                                 "determined_by": "user_reported", "material_type": "PLA"})
+    kept = [q for q in _queued() if q["send_id"] == earlier["send_id"]]
+    assert [(q["dedupe_key"], q["says"]["outcome"]) for q in kept] == [(earlier_key, "success")]
+
+
+def test_a_shared_copy_that_cannot_be_written_never_holds_the_record_and_is_tried_again(shop, monkeypatch):
+    import sqlite3
+
+    import kiln.persistence as persistence
+
+    monkeypatch.setattr(persistence, "_SHARE_AGAIN_WAIT_S", 0.5)
+    monkeypatch.setattr(persistence, "_SHARE_AGAIN_RETRY_S", (0.5, 0.5, 0.5, 0.5))
+    row = _print(_Machine(), _gcode(shop, "bracket.gcode"))
+    real, tries = outbox.word_changed, []
+
+    def locked_twice(now, db):
+        tries.append(now["outcome"])
+        if len(tries) < 3:
+            raise sqlite3.OperationalError("database is locked")
+        return real(now, db)
+
+    monkeypatch.setattr(outbox, "word_changed", locked_twice)
+    began = time.time()
+    _tell(row, "failed", failure_mode="warping")
+    assert time.time() - began < 5
+    assert get_db().print_outcome_row(row["id"])["outcome"] == "failed"
+    for _ in range(100):
+        if len(tries) >= 3:
+            break
+        time.sleep(0.1)
+    time.sleep(0.3)
+    (held,) = _queued()
+    assert held["says"]["outcome"] == "failed" and len(tries) == 3
+
+
 # ───────────────────────── what goes over the wire ───────────────────────────
 
 class _Wire:

@@ -211,6 +211,11 @@ _SQLITE_LOCK_RETRY_ATTEMPTS = 4
 _SQLITE_LOCK_RETRY_BASE_S = 0.1
 _SQLITE_LOCK_RETRY_MAX_S = 1.0
 
+#: How long a saved ending waits for its shared copy (seconds), and the waits
+#: before each later try while that copy cannot be written.
+_SHARE_AGAIN_WAIT_S = 2.0
+_SHARE_AGAIN_RETRY_S = (30.0, 120.0, 600.0)
+
 
 def _is_sqlite_locked(exc: sqlite3.OperationalError) -> bool:
     """True for the transient 'database is locked' / 'database is busy' errors."""
@@ -3216,12 +3221,42 @@ class KilnDB:
         (:func:`kiln.community_outbox.word_changed`).  Never raises and never
         waits on the network."""
         try:
-            from kiln.community_outbox import word_changed
-
-            for row in self._conn.execute(f"SELECT * FROM print_outcomes WHERE {where}", (value,)).fetchall():
-                word_changed(self._outcome_row_to_dict(row), self)
+            rows = [
+                self._outcome_row_to_dict(row)
+                for row in self._conn.execute(f"SELECT * FROM print_outcomes WHERE {where}", (value,)).fetchall()
+            ]
         except Exception:  # noqa: BLE001 -- a shared copy never blocks a record
             logger.debug("a print's changed ending was not shared", exc_info=True)
+            return
+        if not rows:
+            return
+        sharing = threading.Thread(target=self._share_rows, args=(rows,), name="kiln-share-again", daemon=True)
+        sharing.start()
+        # Done in a moment as a rule; a record never waits long for its shared copy.
+        sharing.join(_SHARE_AGAIN_WAIT_S)
+
+    def _share_rows(self, rows: list[dict[str, Any]]) -> None:
+        """Share each of *rows* again, trying once more after each wait in
+        :data:`_SHARE_AGAIN_RETRY_S` while the shared copy cannot be written;
+        a later try shares what the record says by then.  Never raises."""
+        from kiln.community_outbox import word_changed
+
+        for wait in (0.0, *_SHARE_AGAIN_RETRY_S):
+            if wait:
+                time.sleep(wait)
+            left = []
+            for row in rows:
+                try:
+                    now = self.print_outcome_row(row["id"]) if wait else row
+                    if now:
+                        word_changed(now, self)
+                except Exception:  # noqa: BLE001 -- tried again below
+                    logger.debug("a print's changed ending was not shared yet", exc_info=True)
+                    left.append(row)
+            rows = left
+            if not rows:
+                return
+        logger.warning("%d print ending(s) changed here and the shared copy could not be updated", len(rows))
 
     def _repair_record_changed(self, machine_fingerprint: str) -> None:
         """A machine's repair record decides whether its bad prints count, so

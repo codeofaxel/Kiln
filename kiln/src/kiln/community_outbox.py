@@ -746,24 +746,32 @@ def _own_print_key(row: dict[str, Any]) -> str:
 #: ending: it says nothing of when the print started.
 _MADE_FOR_THE_ENDING_S = 60.0
 
+#: How long before such a record (seconds) a row under the file's name can
+#: still be this print's: a file's name is not one print's alone.
+_SHARED_AT_THE_ENDING_S = 300.0
+
 
 def _take_over(row: dict[str, Any]) -> str:
     """The key of *row*'s print, with a row shared under the print's name
     before this computer had its record renamed to it."""
     key = _own_print_key(row)
-    since = float(row["created_at"])
+    since = by_name_since = float(row["created_at"])
     if float(row.get("ended_at") or time.time()) - since < _MADE_FOR_THE_ENDING_S:
+        # A job is one print, so its row is this print's whenever it was
+        # shared.  A file's name is every print of that file.
         since -= _DELIVERED_RETENTION_S
+        by_name_since -= _SHARED_AT_THE_ENDING_S
     file = str(row.get("file_name") or "")   # as it was started; a printer says it without its folder
-    names = (print_contribution_key(row.get("job_id")), print_contribution_key(None, "", file),
-             print_contribution_key(None, "", os.path.basename(file)))
+    job = print_contribution_key(row.get("job_id"))
+    names = (print_contribution_key(None, "", file), print_contribution_key(None, "", os.path.basename(file)))
     with _db_lock:
         conn = _db()
         _retry_on_locked(
             lambda: conn.execute(
                 "UPDATE OR IGNORE community_outbox SET dedupe_key = ? WHERE id = (SELECT MAX(id) "
-                "FROM community_outbox WHERE dedupe_key IN (?, ?, ?) AND kind = ? AND created_at >= ?)",
-                (key, *names, DEFAULT_KIND, since),
+                "FROM community_outbox WHERE kind = ? AND ((dedupe_key = ? AND created_at >= ?) "
+                "OR (dedupe_key IN (?, ?) AND created_at >= ?)))",
+                (key, DEFAULT_KIND, job, since, *names, by_name_since),
             )
         )
         _retry_on_locked(conn.commit)
