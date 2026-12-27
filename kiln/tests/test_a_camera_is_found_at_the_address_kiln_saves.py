@@ -146,3 +146,20 @@ def test_its_picture_is_read(kind: str, port: int, saved: Callable[[str, int], A
 def test_its_video_address_answers_with_video(kind: str, port: int, saved: Callable[[str, int], Any]) -> None:
     address = saved(kind, port).get_stream_url()
     assert requests.get(address, timeout=5).headers["Content-Type"].startswith("multipart/"), address
+
+
+def test_a_camera_octoprint_is_pointed_away_from_is_left_for_the_new_one(saved, monkeypatch) -> None:
+    from kiln.printers import octoprint as adapter_module
+
+    another = JPEG.replace(b"frame", b"other")
+    placed_at = {"port": 8080}
+    monkeypatch.setitem(SET_UP, ("octoprint", 5000), {
+        5000: lambda path: serving(octoprint("", f"http://127.0.0.1:{placed_at['port']}/?action=snapshot"))(path),
+        8080: serving(*camera()), 8081: serving(("/?action=snapshot", lambda: answer(another, "image/jpeg"))),
+    })
+    printer = saved("octoprint", 5000)
+    assert printer.get_snapshot() == JPEG
+    placed_at["port"] = 8081
+    now = time.monotonic()
+    monkeypatch.setattr(adapter_module.time, "monotonic", lambda: now + 301.0)
+    assert printer.get_snapshot() == another, "the old camera still answers, and is not the one OctoPrint shows"

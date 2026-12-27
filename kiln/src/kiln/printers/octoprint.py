@@ -548,6 +548,8 @@ class OctoPrintSockJSMonitor:
 
 #: How long Kiln waits to connect to OctoPrint, or its camera, for where the camera is.
 _CAMERA_CONNECT_S = 3.0
+#: How long the camera's place in OctoPrint's settings is taken as still true.
+_CAMERA_PLACE_S = 60.0
 _NO_PICTURE = (
     "The printer's camera answered, but gave no picture. Check that the camera is running in OctoPrint, then try again."
 )
@@ -604,6 +606,7 @@ class OctoPrintAdapter(PrinterAdapter):
         self._camera_session.proxies = dict(self._session.proxies)
         #: Where the last picture came from, when that was not beside OctoPrint.
         self._camera_elsewhere: str | None = None
+        self._camera_place_read_at: float = 0.0
 
         # Push monitoring (SockJS) -- disabled by default.
         self._sockjs_monitor: OctoPrintSockJSMonitor | None = None
@@ -1612,6 +1615,9 @@ class OctoPrintAdapter(PrinterAdapter):
     def get_snapshot(self) -> bytes | None:
         """Capture a webcam snapshot: beside OctoPrint, else where OctoPrint's own settings place the camera."""
         if self._camera_elsewhere:
+            if time.monotonic() - self._camera_place_read_at >= _CAMERA_PLACE_S:
+                self._camera_elsewhere = self._camera_in_settings("snapshotUrl") or self._camera_elsewhere
+                self._camera_place_read_at = time.monotonic()
             try:
                 return self._picture_at(self._camera_elsewhere)
             except (PrinterError, RequestException):
@@ -1627,7 +1633,7 @@ class OctoPrintAdapter(PrinterAdapter):
             except (PrinterError, RequestException):
                 logger.debug("No picture where OctoPrint's settings place the camera", exc_info=True)
                 raise exc from None
-            self._camera_elsewhere = elsewhere
+            self._camera_elsewhere, self._camera_place_read_at = elsewhere, time.monotonic()
             return picture
 
     def _camera_in_settings(self, which: str) -> str | None:

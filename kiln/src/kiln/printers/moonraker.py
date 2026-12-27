@@ -2429,10 +2429,9 @@ class MoonrakerAdapter(PrinterAdapter):
     def _camera_places(self, listed: str) -> list[str]:
         """Every address the camera listed as *listed* can answer at, the likeliest first.
 
-        The webcam list is written from the printer's side.  An address that
-        names no machine is on the printer, at its web page's port and not at
-        Moonraker's own; one that names ``localhost`` is on the printer too.
-        A printer saved with an ``https`` address is asked over ``https`` only.
+        One that names no machine is on the printer, at its web page's port and
+        not at Moonraker's own; one that names ``localhost`` is on it too.  A
+        printer saved with an ``https`` address is asked over ``https`` only.
         """
         if names_a_machine(listed):
             return [from_here(listed, self._host)]

@@ -29,6 +29,7 @@ SHORT_FILES = (
     "printers/bambu_tool_slots.py",
     "printers/base.py",
     "printers/bed_fit.py",
+    "printers/camera_places.py",
     "printers/command_verdict.py",
     "printers/creality.py",
     "printers/duet.py",

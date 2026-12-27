@@ -9,6 +9,7 @@ no answer refuses the connection, as a printer's closed port does.
 
 from __future__ import annotations
 
+import socket
 from collections.abc import Iterator
 from typing import Any
 
@@ -24,6 +25,18 @@ JPEG = b"\xff\xd8\xff\xe0" + b"frame" * 40 + b"\xff\xd9"
 VIDEO = "multipart/x-mixed-replace; boundary=frame"
 SNAPSHOT, STREAM = "/webcam/?action=snapshot", "/webcam/?action=stream"
 MAINSAIL = [{"name": "cam", "snapshot_url": SNAPSHOT, "stream_url": STREAM}]
+
+
+@pytest.fixture(autouse=True)
+def looked_up(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The addresses names are looked up as: another machine's, unless a test says otherwise."""
+    addresses: dict[str, str] = {}
+
+    def look_up(host: str, *_a: Any, **_k: Any) -> list[Any]:
+        return [(socket.AF_INET, socket.SOCK_DGRAM, 0, "", (addresses.get(host, "192.0.2.77"), 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", look_up)
+    return addresses
 
 
 class Answer:
@@ -219,6 +232,23 @@ def test_kiln_running_on_the_printer_itself_asks_localhost() -> None:
     webcams = [{"snapshot_url": f"http://127.0.0.1:8080{SNAPSHOT}"}]
     printer = klipper({"127.0.0.1:8080": PICTURE}, host="http://localhost:7125", webcams=webcams)
     assert printer.adapter.get_snapshot() == JPEG
+
+
+@pytest.mark.parametrize("saved_as", ["voron.local", "192.0.2.9"])
+def test_kiln_on_the_printers_own_computer_asks_localhost_however_the_printer_is_saved(saved_as: str, looked_up) -> None:
+    looked_up[saved_as] = "127.0.0.1"           # an address this computer has
+    webcams = [{"snapshot_url": f"http://127.0.0.1:8080{SNAPSHOT}"}]
+    printer = klipper({"127.0.0.1:8080": PICTURE}, host=f"http://{saved_as}:7125", webcams=webcams)
+    assert printer.adapter.get_snapshot() == JPEG
+
+
+def test_a_printer_whose_name_nothing_knows_is_another_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unknown(*_a: Any, **_k: Any) -> Any:
+        raise socket.gaierror("no such name")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unknown)
+    listed = f"http://127.0.0.1:8080{SNAPSHOT}"
+    assert from_here(listed, "http://voron.local:7125") == f"http://voron.local:8080{SNAPSHOT}"
 
 
 def test_an_ipv6_printer_is_looked_for_at_its_own_address() -> None:
