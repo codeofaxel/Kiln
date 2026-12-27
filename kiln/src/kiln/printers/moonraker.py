@@ -1437,7 +1437,9 @@ class MoonrakerAdapter(PrinterAdapter):
                     _PRINTER_FAULTS_OBJECT: "exceptions",
                 },
             )
-        except PrinterError:
+        except PrinterError as exc:
+            if exc.cause and isinstance(exc.cause, (ReqConnectionError, Timeout)):
+                return self._unreachable(exc)  # it stopped answering part way: a silence, not idle
             return PrinterState(
                 connected=True,
                 state=_map_moonraker_state(klippy_state),
