@@ -443,7 +443,7 @@ _CARRIED_ON_PURPOSE = {
     ),
     ("set_printer_model", "bed_confirmed"): (
         "the bed size a person said yes to away from this computer, for a printer whose first print "
-        "waits for it; it fills a gap and never replaces a bed on record "
+        "waits for it; it never changes the size on record for that model "
         "(tests/test_unknown_bed_never_passes.py)"
     ),
     ("slice_and_print", "keep_record"): (

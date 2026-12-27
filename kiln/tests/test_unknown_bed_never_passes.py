@@ -642,6 +642,26 @@ class TestABedSizeGivenAwayFromThisComputer:
         assert "Nothing was run" in error["message"] and relayed.ran == []
         assert bed_fit.printer_bed("prusa_mk2_5s").volume == (180.0, 180.0, 180.0)
 
+    def test_the_size_on_record_does_not_creep(self, relayed):
+        """A size close enough to be the same one leaves the record as it was
+        written, however often it is sent."""
+        self._given(relayed)
+        for _ in range(3):
+            again = self._given(relayed, bed_mm=[251.5, 221.5, 271.5], bed_source="https://elsewhere")["result"]
+            assert again["success"] is True and again["applied"] is False
+        bed = bed_fit.printer_bed("prusa_mk2_5s")
+        assert (bed.volume, bed.where) == ((250.0, 220.0, 270.0), self.PAGE)
+
+    @pytest.mark.parametrize(
+        "side", [float("nan"), "nan", float("inf"), 10**400], ids=["nan", "nan as text", "infinite", "past any float"],
+    )
+    def test_a_side_that_is_no_length_is_refused(self, relayed, side):
+        assert self._given(relayed, bed_mm=[side, 220, 270])["result"]["code"] == "INVALID_BED"
+        assert bed_fit.printer_bed("prusa_mk2_5s") is None
+        self._given(relayed)
+        assert self._given(relayed, bed_mm=[side, side, side])["result"]["code"] == "INVALID_BED"
+        assert bed_fit.printer_bed("prusa_mk2_5s").volume == (250.0, 220.0, 270.0)
+
     def test_a_catalog_printer_keeps_the_catalogs_bed(self, relayed):
         answer = self._given(relayed, printer_model="kilntest_small")
         assert answer["result"]["code"] == "BED_IS_THE_CATALOGUES"

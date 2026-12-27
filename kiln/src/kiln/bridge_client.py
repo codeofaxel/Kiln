@@ -146,11 +146,11 @@ BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
         # The printer's own record on this computer: the web's rename button,
         # its model picker, and the bed of a printer outside the catalog, whose
         # first print waits for it.  Such a bed is taken with its source and the
-        # person's yes, and only where this computer has none on record
-        # (:func:`bridge_refusal`).
+        # person's yes, and never over a size on record for that model
+        # (:func:`bridge_refusal`, :func:`kiln.printer_setup.set_printer_model`).
         "rename_printer": frozenset({"printer_name", "new_name"}),
         "set_printer_model": frozenset({
-            "printer_model", "printer_name", "printer_make", "replace", "bed_mm", "bed_source", "bed_confirmed",
+            "printer_model", "printer_name", "replace", "bed_mm", "bed_source", "bed_confirmed",
         }),
         # The file the printer is printing, for the web's live layer view.
         "publish_print_twin": frozenset({"printer_name"}),
