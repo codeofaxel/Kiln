@@ -2340,6 +2340,17 @@ class MoonrakerAdapter(PrinterAdapter):
     # PrinterAdapter -- webcam snapshot
     # ------------------------------------------------------------------
 
+    def _listed_webcams(self) -> list[Any]:
+        """The cameras in Moonraker's webcam list; none when this Moonraker keeps no such list."""
+        try:
+            payload = self._get_json("/server/webcams/list")
+        except PrinterError as exc:
+            if getattr(exc, "http_status", None) != 404:
+                raise
+            return []
+        webcams = _safe_get(payload, "result", "webcams", default=[])
+        return webcams if isinstance(webcams, list) else []
+
     def get_snapshot(self) -> bytes | None:
         """A picture from the first camera in Moonraker's webcam list: its still
         address, else the first frame of its video.  With none listed: the
@@ -2348,9 +2359,8 @@ class MoonrakerAdapter(PrinterAdapter):
         is a :class:`CameraStreamError`.
         """
         try:
-            payload = self._get_json("/server/webcams/list")
-            webcams = _safe_get(payload, "result", "webcams", default=[])
-            if not isinstance(webcams, list) or not webcams:
+            webcams = self._listed_webcams()
+            if not webcams:
                 still = self._camera_folder_still()
                 if still is not None:
                     return still
@@ -2544,9 +2554,8 @@ class MoonrakerAdapter(PrinterAdapter):
     def get_stream_url(self) -> str | None:
         """Discover and return the MJPEG stream URL from Moonraker."""
         try:
-            payload = self._get_json("/server/webcams/list")
-            webcams = _safe_get(payload, "result", "webcams", default=[])
-            if not isinstance(webcams, list) or not webcams:
+            webcams = self._listed_webcams()
+            if not webcams:
                 return self._unlisted_stream_url()
 
             cam = webcams[0]

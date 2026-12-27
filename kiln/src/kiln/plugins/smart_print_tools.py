@@ -395,10 +395,9 @@ class _SmartPrintToolsPlugin:
                     )
                     _logger.info("Wrapped gcode as Bambu 3MF: %s", upload_path)
                 except Exception as exc:
-                    if getattr(exc, "code", None) in ("MULTI_NOZZLE_NOT_PACKAGED", "FILAMENT_NOT_FOR_PLATE"):
-                        # Sliced for more than one nozzle, or for a plate the
-                        # filament's maker rules out: no raw form of it starts
-                        # either, so nothing is handed on.
+                    from kiln.printers.upload_prep import never_sent_raw
+
+                    if never_sent_raw(exc):
                         return _srv._error_dict(str(exc), code=exc.code)
                     if quiet_plan is not None or lift_floor is not None:
                         # A raw file, or one without the plan, is not handed on either.
