@@ -460,7 +460,7 @@ class TestWhatIsNotKnownIsSaid:
     def test_a_stopwatch_left_running_past_the_end_is_not_how_long_it_took(self, printer, clock, tmp_path) -> None:
         _started(printer, tmp_path)
         _run(printer, clock, FIVE_COLORS)
-        progress_motion.note_job_start(printer, "sign.gcode.3mf", at=time.monotonic() - 4372)
+        progress_motion.note_job_start(printer, "sign.gcode.3mf", at=time.time() - 4372)
         clock.at(9000)
         printer.says("FINISH", 100, 0, 24)
         assert _report()["Time elapsed"] == "it took ~1h 12min | Remaining: none"
