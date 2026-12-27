@@ -489,9 +489,8 @@ class _PrinterManagementToolsPlugin:
             Kiln starts no queued job, standing-window or always-allow print
             on it, a new job for it is not queued, and routing stops choosing
             it.  A print you start on it yourself still runs, with a warning.
-            Mark it ``done`` once it is back to normal: from that moment it is
-            judged by what it prints next, and its earlier prints stop
-            counting against it.  Nothing is deleted, and the record stays
+            Mark it ``done`` once it is back to normal: Kiln starts and routes
+            jobs to it again.  Nothing is deleted, and the record stays
             yours.
 
             Signed in, a mark follows the printer to your Kiln account and

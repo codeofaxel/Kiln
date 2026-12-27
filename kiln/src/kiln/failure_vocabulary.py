@@ -432,13 +432,9 @@ def judged_ending_sql(
 def pooled_row_is_about_the_print(
     outcome: str | None, failure_mode: str | None, determined_by: str | None = None,
 ) -> bool:
-    """Whether a print in the shared pool counts about the print.
-
-    One that says who settled its ending (*determined_by*) is judged like any
-    other (:func:`ending_verdict`).  One that does not was shared only when it
-    worked or came out bad, so a failure counts unless its cause names a
-    machine fault or an outside cause.
-    """
+    """Whether a print in the shared pool counts toward what the pool says
+    about prints (:func:`ending_verdict` for one that says who settled its
+    ending)."""
     if determined_by:
         return ending_verdict(outcome, failure_mode, determined_by) in JUDGED_ENDINGS[ABOUT_THE_PRINT]
     if outcome in ("success", "completed"):

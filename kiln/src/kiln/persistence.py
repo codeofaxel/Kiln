@@ -3259,8 +3259,8 @@ class KilnDB:
         logger.warning("%d print ending(s) changed here and the shared copy could not be updated", len(rows))
 
     def _repair_record_changed(self, machine_fingerprint: str) -> None:
-        """A machine's repair record decides whether its bad prints count, so
-        those that were shared are shared again."""
+        """When a machine's repair record changes, the prints of it that were
+        shared are shared again with what their records say now."""
         self._share_again("outcome IN ('failed', 'partial') AND machine_fingerprint = ?", machine_fingerprint)
 
     def name_failure(self, row_id: int, failure_mode: str, *, print_error: Any) -> bool:

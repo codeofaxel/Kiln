@@ -363,12 +363,9 @@ def _source_rank(word: dict[str, Any]) -> int:
 
 
 def _later_word(last: dict[str, Any], word: dict[str, Any]) -> dict[str, Any]:
-    """What is shared about a print once *word* is said after *last*.
-
-    How it went is *word*'s, unless a stronger source settled *last*
-    (``KilnDB.DETERMINED_BY_RANK``).  What it was printed on and in is
-    *word*'s where it knows, else *last*'s.
-    """
+    """What is shared about a print once *word* is said after *last*: the
+    two combined into one record of how it went and what it was printed on
+    and in."""
     from kiln.community_sync import SHARED_PRINT_FIELDS
 
     went = word if _source_rank(word) >= _source_rank(last) else last
@@ -811,8 +808,8 @@ def _not_shared_because(word: dict[str, Any], row: dict[str, Any], db: Any = Non
     print, one whose ending is not known, one something outside the printer
     stopped, and a bad print on a printer the person had marked as needing
     repair (:func:`kiln.failure_vocabulary.excused_by_repair`).  A printer's
-    own stop is shared from the record of it or from someone who was there,
-    never from a watcher alone, which can lose sight of a print still running.
+    own stop is shared only from this computer's record of it or from someone
+    who was there.
     """
     from kiln.failure_vocabulary import SAW_THE_PART, ending_verdict, excused_by_repair
     from kiln.persistence import KilnDB
@@ -946,8 +943,8 @@ def _printed_on(
 ) -> dict[str, Any]:
     """What the print of *row* was printed on and in, as it is shared."""
     return {
-        # Normalized HERE, where every path passes through, so the corpus
-        # never again holds two spellings of one machine.
+        # Normalized here, where every path passes through, so the corpus
+        # holds one spelling of each machine.
         "printer_model": canonical_printer_model(printer_model or row.get("printer_model")),
         # The plastic on the print's own row, before what the caller took it for.
         "material": row.get("material_type") or material or "unknown",

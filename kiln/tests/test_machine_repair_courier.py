@@ -707,8 +707,7 @@ def test_a_mark_made_while_a_sync_is_on_the_wire_is_sent_after_it(monkeypatch):
 
 class TestAMarkMadeElsewhereIsAskedFor:
     """The computer asks its account for marks on its own printers, says what
-    it holds, and asks again later.  A/B: every test here fails at public
-    25654b259 (no ``ask``, no ``name_code``, nothing said of what is held)."""
+    it holds, and asks again later."""
 
     def test_a_name_goes_up_as_one_code_whatever_its_case_and_never_as_itself(self):
         assert courier.name_code("Garage A1") == courier.name_code("  garage a1 ")

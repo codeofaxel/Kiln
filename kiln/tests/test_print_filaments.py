@@ -554,8 +554,8 @@ def test_history_says_what_each_print_was_made_in_once_the_account_has_answered(
     ("success", "used 48 g of red ASA"), ("failed", "its file called for 48 g of PETG"),
 ])
 def test_what_the_file_called_for_names_the_files_own_filament(kiln_env, account, monkeypatch, outcome, used):
-    """Sliced for PETG and printed in red ASA: the spool is said as what it was made in, never as what the file asked
-    for, and the terminal names it once."""
+    """Sliced for PETG and printed in red ASA: the spool is said as the account's answer gives it, and the terminal
+    names it once."""
     from kiln.cli.output import format_history
 
     account.says.update(_made_in("red ASA", "what you said it was printed in"))
