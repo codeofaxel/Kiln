@@ -5119,6 +5119,7 @@ class _SlicerToolsPlugin:
                     # printer.
                     resp["error"] = verdict.error
                 slicer_choice.on_reply(resp, result)
+                print_keeping.say_kept(resp)
                 # Top-level beside the message, as start_print carries it:
                 # this door composes its own message, so the reader would
                 # otherwise have to open the nested print block to learn

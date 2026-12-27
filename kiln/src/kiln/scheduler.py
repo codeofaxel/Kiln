@@ -2217,6 +2217,8 @@ class JobScheduler:
                     self._watch[next_job.id] = JobWatch(printer_name, last_contact=self._clock())
                     if verdict.spool:
                         self._queue.update_metadata(next_job.id, {"spool": verdict.spool})
+                    if verdict.kept_design:
+                        self._queue.update_metadata(next_job.id, {"kept_design": verdict.kept_design})
                     self._event_bus.publish(
                         EventType.JOB_STARTED,
                         {

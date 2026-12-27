@@ -15,6 +15,8 @@ was handed, and which files it wrote.
   and never answered with (:func:`kiln.print_lineage.record_slice`).
 * :func:`handed_for` answers for a print file the call under way wrote and is
   about to print (:func:`kiln.print_lineage.resolve`).
+* :func:`written_by_kiln` answers whether a Kiln call wrote a file at all; a
+  call handed no file leaves a line too, with nothing it was made from.
 * :func:`parents` answers for one file, and
   :func:`kiln.held_versions.traced` follows the steps back to a saved version.
 
@@ -85,9 +87,13 @@ def _files_in(value: Any) -> Iterator[str]:
             yield os.path.realpath(path)
 
 
-def _hashed(value: Any) -> dict[str, str]:
+def _hashed(value: Any, *, since: float | None = None) -> dict[str, str]:
+    """The files *value* names, by path; only ones written after *since*,
+    when given, and the others are not read."""
     found: dict[str, str] = {}
     for path in _files_in(value):
+        if since is not None and os.stat(path).st_mtime < since:
+            continue
         if path not in found:
             with contextlib.suppress(OSError):
                 found[path] = file_sha256(path)
@@ -103,7 +109,7 @@ def begin(tool: str, arguments: Any) -> _Handed | None:
             return None
         began = time.time()
         files = _hashed(arguments)
-        return _Handed(tool=str(tool), began=began, files=files) if files else None
+        return _Handed(tool=str(tool), began=began, files=files)
     except Exception:  # noqa: BLE001 -- the call runs whatever happens here
         logger.debug("files handed to %s not read", tool, exc_info=True)
         return None
@@ -111,11 +117,15 @@ def begin(tool: str, arguments: Any) -> _Handed | None:
 
 def finish(handed: _Handed | None, answer: Any) -> None:
     """Record each file the call wrote and answered with as made from the
-    files it was handed."""
+    files it was handed; a model written by a call handed none, as made from
+    none."""
     if handed is None:
         return
     try:
-        for path, sha in _hashed(answer).items():
+        # A second of slack: some file systems keep whole seconds.
+        for path, sha in _hashed(answer, since=handed.began - 1.0).items():
+            if not handed.files and not path.lower().endswith(MODEL_SUFFIXES):
+                continue
             if _wrote(handed, path, sha):
                 _record(handed.files, path, sha, handed.tool, over=_over_the_only_one(handed, path))
     except Exception:  # noqa: BLE001
@@ -170,7 +180,7 @@ def note_built_here(path: str, sha: str | None) -> None:
     """*path* is about to be sliced: when the call under way was handed other
     files and this one is none of them and not known already, it built it."""
     handed = _handed.get()
-    if handed is None or not sha or sha in handed.files.values() or parents(sha) is not None:
+    if handed is None or not handed.files or not sha or sha in handed.files.values() or parents(sha) is not None:
         return
     try:
         _record(handed.files, path, sha, handed.tool)
@@ -210,10 +220,36 @@ def parents(sha: str | None) -> dict[str, Any] | None:
     return None
 
 
+def written_by_kiln(path: str, sha: str) -> bool | None:
+    """Whether a Kiln call wrote the file at *path*, whose bytes are *sha*:
+    ``True`` when it has a line, or the call under way wrote it; ``False``
+    when it has none and was written since the record became whole
+    (:data:`kiln.print_lineage.MADE_SINCE_KEY`); ``None`` when the record
+    cannot say.  Never raises."""
+    if print_lineage._hosted():
+        return None
+    try:
+        written = os.stat(path).st_mtime
+        with print_lineage._lock:
+            data = print_lineage._load()
+        if any(line.get("sha") == sha for line in data["made"]):
+            return True
+        handed = _handed.get()
+        if handed is not None and _wrote(handed, path, sha):
+            return True
+        since = data.get(print_lineage.MADE_SINCE_KEY)
+        return False if since is not None and written > since else None
+    except Exception:  # noqa: BLE001 -- an unreadable record cannot say
+        logger.debug("made-from record not read", exc_info=True)
+        return None
+
+
 def _write(line: dict[str, Any]) -> None:
     with print_lineage._lock:
         data = print_lineage._load()
         known = next((m for m in reversed(data["made"]) if m.get("sha") == line["sha"]), None)
+        if known is not None and not line["from"]:
+            return  # what is known of it says more
         if known is not None and known.get("from") == line["from"] and known.get("same") is True:
             return
         data["made"].append(line)
