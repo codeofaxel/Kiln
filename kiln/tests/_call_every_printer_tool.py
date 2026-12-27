@@ -16,6 +16,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import warnings
 import webbrowser
 from pathlib import Path
@@ -71,12 +72,15 @@ def main(part: int, parts: int, doing: str, only: list[str]) -> None:
     home = tempfile.mkdtemp(prefix="kiln-every-tool-")
     os.environ.update(HOME=home, USERPROFILE=home, KILN_SANDBOX="1", KILN_OFFLINE="1", KILN_NO_UPDATE_CHECK="1",
                       KILN_EMERGENCY_PERSIST="0")
-    os.environ.pop("KILN_PRINTER_HOST", None)
+    for inherited in ("KILN_PRINTER_HOST", "KILN_DB_PATH"):
+        os.environ.pop(inherited, None)
     sys.path[:0] = [str(ROOT), str(ROOT / "src")]
     sys.modules["kiln_pro"] = None  # type: ignore[assignment]
     warnings.filterwarnings("ignore")
     logging.disable(logging.CRITICAL)
     webbrowser.open = lambda *_a, **_k: False  # type: ignore[assignment]
+    waits = time.sleep
+    time.sleep = lambda seconds: waits(min(seconds, 0.05))  # the same tries, closer together
 
     from tests._a_klipper_printer import NAME, saved_in, turned_on
 

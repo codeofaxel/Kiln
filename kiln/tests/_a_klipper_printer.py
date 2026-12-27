@@ -12,9 +12,9 @@ from typing import Any
 import yaml
 
 NAME = "voron"
-#: Two ways a printer in the middle of a print answers without saying so: it leaves the print out, or it
-#: answers that it is there and fails the question about the print.
-UNSAID, FAILED = "unsaid", "failed"
+#: Three ways a printer in the middle of a print answers without saying so: it leaves the print out, or it
+#: answers that it is there and fails the question about the print, or never answers that one.
+UNSAID, FAILED, UNANSWERED = "unsaid", "failed", "unanswered"
 #: What Kiln says when it did not find, or did not reach, a printer that is saved and on.
 NOT_THERE = re.compile(
     r"set up here|no printer named|not (?:registered|found)|no active|unknown printer|\boffline\b|has no attribute"
@@ -49,6 +49,9 @@ class Klipper(BaseHTTPRequestHandler):
             "/machine/update/status": {"busy": False, "version_info": {"klipper": {"version": "v0.12", "remote_version": "v0.12"}}},
         }
         failed = path == "/printer/objects/query" and self.server.doing == FAILED  # type: ignore[attr-defined]
+        if path == "/printer/objects/query" and self.server.doing == UNANSWERED:  # type: ignore[attr-defined]
+            self.close_connection = True
+            return
         body = json.dumps({"error": {"code": 500, "message": "Timeout"}} if failed else {"result": answers.get(path, "ok")}).encode()
         self.send_response(500 if failed else 200)
         self.send_header("Content-Type", "application/json")

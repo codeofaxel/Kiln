@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from tests._a_klipper_printer import FAILED, NOT_THERE, UNSAID
+from tests._a_klipper_printer import FAILED, NOT_THERE, UNANSWERED, UNSAID
 from tests._call_every_printer_tool import AS_ASKED, LEFT_ALONE
 
 PARTS = 4
@@ -99,7 +99,7 @@ def test_each_tool_that_acts_does_so_on_an_idle_printer() -> None:
     assert set(_told(_called("standby", *ACTS))) == ACTS, "called as it is here, one of these does nothing, so nothing here tests it"
 
 
-@pytest.mark.parametrize("doing", [UNSAID, FAILED])
+@pytest.mark.parametrize("doing", [UNSAID, FAILED, UNANSWERED])
 def test_a_printer_that_does_not_say_it_is_printing_is_told_no_more_than_one_that_does(doing: str, answers: dict[str, Any]) -> None:
     printing, unsaid = _told(answers), _told(_called(doing))
     assert set(printing) | set(unsaid) <= ACTS | set(SENT_ALL_THE_SAME), "show these at an idle printer too"

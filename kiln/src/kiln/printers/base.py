@@ -1428,6 +1428,11 @@ PRINT_NOT_SAID = (
     "Look at the printer's screen before doing anything. With nothing printing, try again in a minute, and if "
     "that says the same, turn the printer off and on."
 )
+#: What Kiln says before an action, of a printer that did not answer.
+PRINTER_NOT_REACHED = (
+    "Kiln couldn't reach the printer, so it can't tell whether a print is on it. Check that the printer is on and "
+    "connected, then try again."
+)
 
 
 def unread_note(state: Any, *, last_heard: str = "") -> str | None:
@@ -1449,16 +1454,21 @@ def unread_note(state: Any, *, last_heard: str = "") -> str | None:
 
 
 def refuse_unless_it_says(state: Any, doing: str) -> None:
-    """Raise when *state* does not tell whether the printer is printing: it
-    may be, so *doing* waits."""
-    if (unread := unread_note(state)) is not None:
+    """Raise when *state* does not tell whether the printer is printing, or
+    is no answer at all: it may be, so *doing* waits."""
+    unread = unread_note(state)
+    if unread is None and status_is_unreachable(getattr(state, "state", None)):
+        unread = getattr(state, "remedy", None) or PRINTER_NOT_REACHED
+    if unread is not None:
         raise PrinterError(f"Kiln did not {doing}. {unread}")
 
 
 def refuse_on_a_print(state: Any, doing: str) -> None:
-    """Raise when a print is on the printer, or it does not say: *doing*
-    restarts the printer, and the print would be lost."""
-    refuse_unless_it_says(state, doing)
+    """Raise when a print is on the printer, or nothing says whether one is:
+    *doing* restarts the printer, and the print would be lost.  Its own
+    program answering that it has no printer behind it is no print."""
+    if not nothing_behind(state):
+        refuse_unless_it_says(state, doing)
     if getattr(state, "is_occupied", False) is True:
         raise PrinterError(f"Kiln can't {doing} while printing or paused. Wait for the current print to finish.")
 

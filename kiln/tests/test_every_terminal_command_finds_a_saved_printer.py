@@ -20,7 +20,7 @@ import pytest
 from click.testing import CliRunner
 
 from kiln.cli.main import cli
-from tests._a_klipper_printer import FAILED, NAME, NOT_THERE, UNSAID, saved_in, turned_on
+from tests._a_klipper_printer import FAILED, NAME, NOT_THERE, UNANSWERED, UNSAID, saved_in, turned_on
 
 #: What each command is typed with, in ``FILE`` a print file on this computer.
 TYPED: dict[str, list[str]] = {
@@ -128,13 +128,13 @@ def test_a_printer_that_does_not_say_it_is_printing_is_told_no_more_than_one_tha
     file.write_text("G28\nM104 S200\nM140 S60\nG1 X10 Y10 Z0.2 E1 F1200\n", encoding="utf-8")
     typed = [*command.split(), *(str(file) if word == "FILE" else word for word in TYPED[command])]
     told: dict[str, set[str]] = {}
-    for printer.doing in ("printing", UNSAID, FAILED):
+    for printer.doing in ("printing", UNSAID, FAILED, UNANSWERED):
         printer.told.clear()
         monkeypatch.setattr("kiln.emergency._coordinator", None)
         CliRunner().invoke(cli, typed)
         told[printer.doing] = {re.sub(r"%3B\+kiln\+\w+|[0-9a-f]{32}", "", said) for said in printer.told}
     if command != "resume":  # a printer that is printing stays as it is
-        assert told[UNSAID] | told[FAILED] <= told["printing"]
+        assert told[UNSAID] | told[FAILED] | told[UNANSWERED] <= told["printing"]
 
 
 @pytest.mark.parametrize("typed", [["emergency-stop", "--printer", NAME], ["emergency-trip", NAME], ["emergency-trip", NAME.title()]])
