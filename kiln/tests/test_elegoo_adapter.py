@@ -35,6 +35,7 @@ from kiln.printers.base import (
     PrinterCapabilities,
     PrinterError,
     PrinterStatus,
+    ReconnectBackoff,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.elegoo import (
@@ -45,7 +46,6 @@ from kiln.printers.elegoo import (
     _CMD_UPDATE_SETTINGS,
     _PRINT_STATUS_MAP,
     ElegooAdapter,
-    _BackoffState,
     _safe_float,
     _safe_int,
 )
@@ -294,12 +294,12 @@ class TestGetState:
         assert state.state == PrinterStatus.OFFLINE
         assert state.connected is False
 
-    def test_returns_idle_when_no_status(self) -> None:
+    def test_a_printer_that_has_said_nothing_is_not_called_idle(self) -> None:
         adapter = _adapter()
         with mock.patch.object(adapter, "_ensure_ws"), mock.patch.object(adapter, "_send_command"):
             adapter._connected = True
             state = adapter.get_state()
-        assert state.state == PrinterStatus.IDLE
+        assert (state.state, state.cause) == (PrinterStatus.STALE, "reachable_but_silent")
 
     def test_returns_cached_state_during_backoff(self) -> None:
         adapter = _adapter()
@@ -730,21 +730,21 @@ class TestWebSocketConnection:
 
 
 class TestBackoffState:
-    """Tests for _BackoffState dataclass."""
+    """Tests for ReconnectBackoff dataclass."""
 
     def test_initial_state(self) -> None:
-        bs = _BackoffState()
+        bs = ReconnectBackoff()
         assert bs.attempt_count == 0
         assert bs.in_cooldown() is False
 
     def test_record_failure(self) -> None:
-        bs = _BackoffState()
+        bs = ReconnectBackoff()
         bs.record_failure()
         assert bs.attempt_count == 1
         assert bs.in_cooldown() is True
 
     def test_record_success_resets(self) -> None:
-        bs = _BackoffState()
+        bs = ReconnectBackoff()
         bs.record_failure()
         bs.record_failure()
         bs.record_success()
@@ -752,7 +752,7 @@ class TestBackoffState:
         assert bs.in_cooldown() is False
 
     def test_exponential_backoff(self) -> None:
-        bs = _BackoffState()
+        bs = ReconnectBackoff()
         bs.record_failure()  # delay = 1s
         first_retry = bs.next_retry_time
         bs.record_failure()  # delay = 2s

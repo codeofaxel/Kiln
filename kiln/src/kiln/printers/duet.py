@@ -21,6 +21,8 @@ from requests.exceptions import RequestException, Timeout
 from kiln import plain_words as _plain_words
 from kiln.printers import read_back
 from kiln.printers.base import (
+    CAUSE_CONNECTION_LIMIT,
+    CODE_DID_NOT_ANSWER,
     CODE_REFUSED_ACCESS,
     DEFAULT_LOAD_LENGTH_MM,
     DEFAULT_PURGE_LENGTH_MM,
@@ -40,6 +42,7 @@ from kiln.printers.base import (
     StatedFilament,
     UploadResult,
     answered_with,
+    because_of,
     emergency_stop_words,
     head_of,
     may_send_again,
@@ -289,10 +292,11 @@ class DuetAdapter(PrinterAdapter):
                 code=CODE_REFUSED_ACCESS,
             )
         if err == 2:
-            raise PrinterError(
+            raise because_of(PrinterError(
                 "The Duet board has no free session slots. Close an open Duet Web "
-                "Control tab, or wait for an idle session to time out, then retry."
-            )
+                "Control tab, or wait for an idle session to time out, then retry.",
+                code=CODE_DID_NOT_ANSWER,
+            ), CAUSE_CONNECTION_LIMIT)
 
         session_key = body.get("sessionKey")
         if session_key is not None:
@@ -382,7 +386,10 @@ class DuetAdapter(PrinterAdapter):
                         )
                     else:
                         said = "The Duet board didn't complete the request. Check `printer_status`, then try again."
-                    raise answered_with(PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}"), response)
+                    raise answered_with(PrinterError(
+                        said, detail=f"HTTP {sc} on {method} {path}: {body}",
+                        code=CODE_REFUSED_ACCESS if sc == 401 else None,
+                    ), response)
 
                 # Retryable HTTP status -- fall through to backoff
                 response.close()
@@ -456,9 +463,12 @@ class DuetAdapter(PrinterAdapter):
     @staticmethod
     def _is_access_failure(exc: PrinterError) -> bool:
         """True when *exc* means "could not reach or authenticate", not "absent"."""
-        if isinstance(exc.cause, (ReqConnectionError, Timeout)):
-            return True
-        return exc.http_status == 401
+        return exc.code in (CODE_REFUSED_ACCESS, CODE_DID_NOT_ANSWER) or DuetAdapter._is_no_answer(exc)
+
+    @staticmethod
+    def _is_no_answer(exc: PrinterError) -> bool:
+        """True when the board gave no answer Kiln could use, or has no session free for it."""
+        return isinstance(exc.cause, (ReqConnectionError, Timeout)) or exc.read_cause == CAUSE_CONNECTION_LIMIT
 
     def _generation(self) -> int:
         """Return the firmware generation (``3`` or ``2``), detecting it once."""
@@ -609,15 +619,15 @@ class DuetAdapter(PrinterAdapter):
         try:
             generation = self._generation()
         except PrinterError as exc:
-            if exc.cause is not None and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-                return PrinterState(connected=False, state=PrinterStatus.OFFLINE)
+            if self._is_no_answer(exc):
+                return self._unreachable(exc)
             raise
 
         try:
             state = self._state_rrf3() if generation == 3 else self._state_rrf2()
         except PrinterError as exc:
-            if exc.cause is not None and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-                return PrinterState(connected=False, state=PrinterStatus.OFFLINE)
+            if self._is_no_answer(exc):
+                return self._unreachable(exc)
             raise
         return replace(state, **emergency_stop_words()) if state.state is PrinterStatus.ERROR else state
 

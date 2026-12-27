@@ -965,6 +965,12 @@ class CrealityAdapter(PrinterAdapter):
         if diagnostics.ok and diagnostics.resolved_url:
             return diagnostics.resolved_url
 
+        # A Moonraker that answers and asks for its key is Moonraker: the
+        # printer is set up at that address, and every read says what it wants.
+        wants_a_key = next((check for check in diagnostics.checks if check.auth_required), None)
+        if wants_a_key is not None:
+            return wants_a_key.url.removesuffix(_MOONRAKER_PROBE_PATH)
+
         failures = [f"{check.url}: {check.detail}" for check in diagnostics.checks]
         detail = "; ".join(failures[:3])
         if len(failures) > 3:
@@ -984,6 +990,10 @@ class CrealityAdapter(PrinterAdapter):
     def update_credentials(self, credential: str) -> None:
         self._api_key = credential
         self._backend.update_credentials(credential)
+
+    def read_facts(self) -> dict[str, Any]:
+        """The address of the Moonraker link it is read through, as this printer type."""
+        return {**self._backend.read_facts(), "backend": self.name}
 
     def get_state(self) -> PrinterState:
         return self._backend.get_state()

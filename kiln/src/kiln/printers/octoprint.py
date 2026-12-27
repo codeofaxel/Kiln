@@ -860,10 +860,7 @@ class OctoPrintAdapter(PrinterAdapter):
             payload = self._get_json("/api/printer")
         except PrinterError as exc:
             if exc.cause and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-                return PrinterState(
-                    connected=False,
-                    state=PrinterStatus.OFFLINE,
-                )
+                return self._unreachable(exc)
             if exc.http_status == 409:  # OctoPrint's answer when it has no printer to read
                 return nothing_behind_state(self._why_no_printer())
             raise

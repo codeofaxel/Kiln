@@ -13330,10 +13330,9 @@ def _deep_network_diagnostics(host: str, printer_cfg: dict) -> list[dict]:
                     "ok": False,
                     "detail": (
                         f"{' '.join(backend_for('bambu').first)} The access code "
-                        f"is {need_where('bambu', 'access_code')}. After enabling, "
-                        "wait 30-60 seconds for MQTT to start. If it still "
-                        "fails, power cycle the printer with LAN mode OFF, "
-                        "let it fully boot, then enable LAN Only Mode."
+                        f"is {need_where('bambu', 'access_code')}. If the printer "
+                        "has just started, give it a minute to answer. If it "
+                        "still does not, switch it off and on, and try again."
                     ),
                 }
             )

@@ -601,14 +601,16 @@ class SerialPrinterAdapter(PrinterAdapter):
     # PrinterAdapter -- state queries
     # ------------------------------------------------------------------
 
+    def read_facts(self) -> dict[str, Any]:
+        """A printer on a cable has no address: the port Kiln holds open is what tells silent from gone."""
+        return {"backend": "usb", "reachable": self.is_connected}
+
     def get_state(self) -> PrinterState:
         """Retrieve the current printer state and temperatures."""
         if not self.is_connected:
-            return PrinterState(
-                connected=False,
-                state=PrinterStatus.OFFLINE,
-                remedy=_EMERGENCY_STOP_SENT if self._emergency_stop_sent else None,
-            )
+            if self._emergency_stop_sent:
+                return PrinterState(connected=False, state=PrinterStatus.OFFLINE, remedy=_EMERGENCY_STOP_SENT)
+            return self._unreachable(PrinterError("The USB port is not open."))
 
         try:
             temp_response = self._send_command("M105")
@@ -627,10 +629,7 @@ class SerialPrinterAdapter(PrinterAdapter):
                 )
             if "firmware error" in str(exc).lower():
                 return PrinterState(connected=True, state=PrinterStatus.ERROR, **error_words(exc.detail))
-            return PrinterState(
-                connected=False,
-                state=PrinterStatus.OFFLINE,
-            )
+            return self._unreachable(exc)
 
         temps = self._parse_temps(temp_response)
 
