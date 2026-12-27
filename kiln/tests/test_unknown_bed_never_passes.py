@@ -573,6 +573,123 @@ class TestThePersonsChoiceCrossesFromTheWeb:
             print_consent.reset_consent(token)
 
 
+class TestABedSizeGivenAwayFromThisComputer:
+    """A person printing from a chat or the web can give the bed size this
+    printer's first print waits for: the relayed ``set_printer_model`` takes it
+    with its source and their yes, the real tool records it here, and every
+    start after is checked against it.  It fills a gap and changes no bed that
+    is on record.
+    A/B: each fails with the bed left off the bridge's list, and the one about
+    a bed on record also with the bridge's rule about ``replace`` taken out."""
+
+    PAGE = "https://www.prusa3d.com/mk2-5s"
+
+    @pytest.fixture
+    def relayed(self, config, monkeypatch):
+        """A call from the relay, run by the bridge's own handler and the
+        registered tool, over the saved printers in *config*."""
+        from kiln import server
+        from kiln.bridge_client import handle_relay_request
+
+        monkeypatch.setattr("kiln.cli.config.get_config_path", lambda: config)
+        monkeypatch.setattr("kiln.printer_model_resolver._CONFIG_PATH", config)
+        monkeypatch.setattr("kiln.printer_model_resolver._cache", (0.0, None))
+        ran: list[dict] = []
+
+        def run(name, args):
+            ran.append(dict(args))
+            return server.mcp._tool_manager._tools[name].fn(**args)
+
+        def send(**args):
+            said = {"printer_model": "prusa_mk2_5s", "printer_name": "workshop", **args}
+            return handle_relay_request(
+                {"request_id": "r1", "tool_name": "set_printer_model", "args": said},
+                call_tool=run, fetch_artifact=lambda token: "",
+            )
+
+        send.ran = ran
+        return send
+
+    def _given(self, relayed, **over):
+        return relayed(**{"bed_mm": [250, 220, 270], "bed_source": self.PAGE, "bed_confirmed": True, **over})
+
+    def test_the_next_print_is_checked_against_it(self, relayed, tmp_path):
+        machine = _Machine("prusa_mk2_5s")
+        small, big = _cube(tmp_path / "small.stl", 100, 100, 20), _cube(tmp_path / "big.stl", 300, 300, 20)
+        assert UNCHECKED in machine.start_print(small).message
+
+        answer = self._given(relayed)
+        assert answer["ok"] is True and answer["result"]["applied"] is True, answer
+        bed = bed_fit.printer_bed("prusa_mk2_5s")
+        assert (bed.volume, bed.source, bed.where) == ((250.0, 220.0, 270.0), sp.BED_FROM_MAKER_SPEC, self.PAGE)
+
+        assert machine.start_print(small).success is True
+        refused = machine.start_print(big)
+        assert refused.success is False and "exceeds" in refused.message
+
+    def test_it_needs_the_persons_yes_and_its_source(self, relayed):
+        assert self._given(relayed, bed_confirmed=False)["result"]["code"] == "BED_NEEDS_A_YES"
+        assert self._given(relayed, bed_source="")["result"]["code"] == "BED_SOURCE_REQUIRED"
+        assert bed_fit.printer_bed("prusa_mk2_5s") is None
+
+    def test_a_bed_on_record_is_never_changed_from_there(self, relayed):
+        sp.set_local_printer_bed("prusa_mk2_5s", [180, 180, 180], kind=sp.BED_FROM_OWNER, where="measured")
+        assert self._given(relayed)["result"]["code"] == "BED_ALREADY_SET"
+
+        relayed.ran.clear()
+        error = self._given(relayed, replace=True)["error"]
+        assert (error["code"], error["argument"]) == ("BRIDGE_TOOL_REFUSED", "replace")
+        assert "Nothing was run" in error["message"] and relayed.ran == []
+        assert bed_fit.printer_bed("prusa_mk2_5s").volume == (180.0, 180.0, 180.0)
+
+    def test_no_other_model_puts_the_size_on_record_aside(self, relayed, config):
+        """Two calls: to a model whose bed nobody has given, then a bed for it."""
+        self._given(relayed)
+        relayed.ran.clear()
+        moved = relayed(printer_model="Prusa Someday XXL", replace=True)["result"]
+        assert (moved["success"], moved["code"]) == (False, "ONLY_ON_THIS_COMPUTER") and relayed.ran == []
+        self._given(relayed, printer_model="prusa_someday_xxl", bed_mm=[900, 900, 900])
+        assert "prusa_mk2_5s" in config.read_text(encoding="utf-8")
+        assert bed_fit.printer_bed("prusa_mk2_5s").volume == (250.0, 220.0, 270.0)
+
+    def test_the_webs_own_model_picker_still_changes_the_model(self, relayed, config):
+        assert relayed(printer_model="kilntest_small", replace=True)["result"]["applied"] is True
+        assert "kilntest_small" in config.read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("moves", [(), ("kilntest_small", "voron_2")])
+    def test_which_size_a_printer_was_built_in_is_not_said_from_there(self, relayed, config, moves):
+        config.write_text(config.read_text(encoding="utf-8").replace("prusa_mk2_5s", "voron_2"), encoding="utf-8")
+        for model in moves:
+            relayed(printer_model=model, replace=True)
+        answer = self._given(relayed, printer_model="voron_2", bed_mm=[350, 350, 310])["result"]
+        assert answer["code"] == "ONLY_ON_THIS_COMPUTER"
+        assert "kit_bed_mm" not in config.read_text(encoding="utf-8")
+
+    def test_the_size_on_record_does_not_creep(self, relayed):
+        """A size close enough to be the same one leaves the record as it was
+        written, however often it is sent."""
+        self._given(relayed)
+        for _ in range(3):
+            again = self._given(relayed, bed_mm=[251.5, 221.5, 271.5], bed_source="https://elsewhere")["result"]
+            assert again["success"] is True and again["applied"] is False
+        bed = bed_fit.printer_bed("prusa_mk2_5s")
+        assert (bed.volume, bed.where) == ((250.0, 220.0, 270.0), self.PAGE)
+
+    @pytest.mark.parametrize(
+        "side", [float("nan"), "nan", float("inf"), 10**400], ids=["nan", "nan as text", "infinite", "past any float"],
+    )
+    def test_a_side_that_is_no_length_is_refused(self, relayed, side):
+        assert self._given(relayed, bed_mm=[side, 220, 270])["result"]["code"] == "INVALID_BED"
+        assert bed_fit.printer_bed("prusa_mk2_5s") is None
+        self._given(relayed)
+        assert self._given(relayed, bed_mm=[side, side, side])["result"]["code"] == "INVALID_BED"
+        assert bed_fit.printer_bed("prusa_mk2_5s").volume == (250.0, 220.0, 270.0)
+
+    def test_a_catalog_printer_keeps_the_catalogs_bed(self, relayed):
+        answer = self._given(relayed, printer_model="kilntest_small")
+        assert answer["result"]["code"] == "BED_IS_THE_CATALOGUES"
+
+
 class TestTheHeldStartReachesThePrintPage:
     """``slice_and_print`` dropped the start gate's code, so the web's
     refusal reader found no ``error`` and showed one generic sentence for
