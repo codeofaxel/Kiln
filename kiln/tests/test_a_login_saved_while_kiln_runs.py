@@ -77,14 +77,58 @@ class TestTheNextCall:
         said = " ".join(record.getMessage() for record in caplog.records if record.name.startswith("kiln"))
         assert RIGHT not in said and OLD not in said
 
-    def test_is_refused_when_a_wrong_one_replaced_it(self, kiln, make, doors, monkeypatch, tmp_path):
+    def test_a_wrong_one_saved_over_it_never_takes_the_printer_away(self, kiln, make, doors, monkeypatch, tmp_path):
         with stand_in(make, monkeypatch, tmp_path / "printer", takes=RIGHT) as printer:
             running = Running(doors, make, printer, RIGHT)
             assert running.call(None)[0] is True
             running.save(OLD, name="garage")
             running.save(OLD, name="shelf")
             KILNS[kiln]()
-            assert running.call(None) == (False, {OLD})
+            assert running.call(None)[0] is True
+            assert running.call("garage")[0] is True
+
+    def test_a_right_one_saved_after_a_wrong_one_is_used(self, kiln, make, doors, monkeypatch, tmp_path):
+        with stand_in(make, monkeypatch, tmp_path / "printer", takes=RIGHT) as printer:
+            running = Running(doors, make, printer, RIGHT)
+            running.call(None)
+            running.save(OLD, name="garage")
+            running.save(OLD, name="shelf")
+            KILNS[kiln]()
+            assert running.call(None)[0] is True
+            printer.takes = "newer-one"
+            running.save("newer-one", name="garage")
+            running.save("newer-one", name="shelf")
+            KILNS[kiln]()
+            assert running.call(None)[0] is True
+
+
+@pytest.mark.parametrize("make", MAKES)
+def test_trying_the_saved_login_leaves_the_connection_in_use_open(make, doors, monkeypatch, tmp_path):
+    """A print watched, paused or stopped through it is never left without its printer."""
+    with stand_in(make, monkeypatch, tmp_path / "printer", takes=RIGHT) as printer:
+        running = Running(doors, make, printer, RIGHT)
+        running.call(None)
+        held, dropped = server._resolve_adapter(None), []
+        for name in ("disconnect", "update_credentials"):
+            real = getattr(held, name)
+            monkeypatch.setattr(held, name, lambda *a, _name=name, _real=real: (dropped.append(_name), _real(*a))[1])
+        running.save(OLD, name="garage")
+        running.save(OLD, name="shelf")
+        assert running.call(None)[0] is True
+        assert dropped == [] and server._resolve_adapter(None) is held
+
+
+@pytest.mark.parametrize("make", MAKES)
+def test_a_login_the_printer_takes_later_is_tried_again(make, doors, monkeypatch, tmp_path):
+    with stand_in(make, monkeypatch, tmp_path / "printer", takes=RIGHT) as printer:
+        running = Running(doors, make, printer, RIGHT)
+        running.call(None)
+        running.save("newer-one", name="garage")
+        running.save("newer-one", name="shelf")
+        assert running.call(None)[0] is True
+        printer.takes = "newer-one"
+        monkeypatch.setitem(server._logins_seen, "again_at", 0.001)
+        assert running.call(None)[0] is True
 
 
 @pytest.mark.parametrize("make", MAKES)

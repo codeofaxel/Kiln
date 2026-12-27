@@ -8418,7 +8418,11 @@ def _sync_printer_renames(registry: PrinterRegistry) -> None:
 
 #: What the config file looked like when the printers open here were last
 #: matched with the logins saved in it.
-_logins_seen: dict[str, Any] = {"file": None}
+_logins_seen: dict[str, Any] = {"file": None, "again_at": 0.0}
+
+#: How long (seconds) until a saved login the printer turned down is tried again,
+#: while the one in use still lets Kiln in.
+_TRY_LOGIN_AGAIN_S = 300.0
 
 
 def _follow_saved_logins() -> None:
@@ -8429,8 +8433,8 @@ def _follow_saved_logins() -> None:
     A printer is matched by the machine it is open at, so every name of it
     follows, the default too, and it stays the same adapter, so the queue and
     a running watch follow with it.  A login already in use is left alone
-    (:meth:`~kiln.printers.base.PrinterAdapter.take_saved_login`), and so is a
-    printer registered for this session only, or one the environment names.
+    (:meth:`~kiln.printers.base.PrinterAdapter.take_saved_login`), and so is one
+    that works while the printer turns the saved one down, and a printer registered for this session only, or one the environment names.
     An address that changed is not followed: the login saved with it belongs
     to the printer there.  Never raises; the common path costs one ``stat``.
     """
@@ -8445,9 +8449,10 @@ def _follow_saved_logins() -> None:
         except OSError:
             return
         looks = (str(path), found.st_mtime_ns, found.st_size)
-        if looks == _logins_seen["file"]:
+        again_at = _logins_seen.get("again_at") or 0.0
+        if looks == _logins_seen["file"] and not (again_at and time.monotonic() >= again_at):
             return
-        _logins_seen["file"] = looks
+        _logins_seen["file"], _logins_seen["again_at"] = looks, 0.0
 
         saved = _read_config_printers()
         active = _active_config_printer()[0]
@@ -8470,12 +8475,43 @@ def _follow_saved_logins() -> None:
             called = names[0] if names else active
             logins = _logins_saved_for(saved, key, getattr(adapter, "_serial", ""), [active, *names])
             try:
-                if adapter.take_saved_login(logins):
+                if _keeps_the_login_in_use(adapter, saved, logins, key):
+                    _logins_seen["again_at"] = time.monotonic() + _TRY_LOGIN_AGAIN_S
+                    logger.warning("Printer %r turned down the login saved for it; the one in use still works", called)
+                elif adapter.take_saved_login(logins):
                     logger.info("Printer %r now signs in with what was saved for it last", called)
             except Exception:  # noqa: BLE001 -- one printer's trouble keeps no other from its login
                 logger.warning("Printer %r could not be moved to the login saved for it", called)
     except Exception:  # noqa: BLE001 -- a printer that cannot be matched keeps the login it has
         logger.debug("saved logins not followed", exc_info=True)
+
+
+def _keeps_the_login_in_use(
+    adapter: PrinterAdapter, saved: dict[str, dict[str, Any]], logins: list[str], key: str
+) -> bool:
+    """Whether the printer turns down the first of *logins*, saved for it now,
+    while the one *adapter* uses still lets Kiln in.  The saved one is tried on
+    a connection of its own: a print being watched, paused or stopped through
+    *adapter* keeps it."""
+    from kiln.cli.config import saved_credential
+    from kiln.saved_login import ACCEPTED, REFUSED, read_login
+
+    if not adapter._login_attr or not logins or getattr(adapter, adapter._login_attr, None) in logins:
+        return False
+    held = [(n, e) for n, e in saved.items() if saved_credential(e) == logins[0] and _saved_entry_machine_key(e) == key]
+    try:
+        spare = _build_adapter_from_config_entry(*held[0])
+    except (IndexError, RuntimeError):
+        return False
+    try:
+        said = read_login(adapter.name, has_credential=True, open_printer=lambda: spare)
+    finally:
+        with contextlib.suppress(Exception):
+            spare.disconnect()
+    if said is None or said.answer != REFUSED:
+        return False
+    in_use = read_login(adapter.name, has_credential=True, open_printer=lambda: adapter)
+    return in_use is not None and in_use.answer == ACCEPTED
 
 
 def _logins_saved_for(
