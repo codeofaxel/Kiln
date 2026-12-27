@@ -1553,6 +1553,7 @@ async def _served_or_here(
     arguments: dict[str, Any],
     context: Any,
     convert_result: bool,
+    told: Any = None,
 ) -> Any:
     """Run *name* on Kiln's servers when the bundled manifest says a
     signed-in install does (:mod:`kiln.served_public`), else here.
@@ -1594,6 +1595,11 @@ async def _served_or_here(
     await asyncio.to_thread(made_from.finish, handed, answer)
     if edit is not None:
         answer = await asyncio.to_thread(edit_lineage.finish_here, edit, answer)
+    if told is not None:
+        # The call named the design its file is a new version of.
+        from kiln import _pro_which_design_bridge
+
+        answer = await asyncio.to_thread(_pro_which_design_bridge.finish, told, answer)
     # What the mesh readers noted about the files this call read (a size in
     # the wrong unit, an edit written as STL), said once, whichever door it was.
     answer = _say_the_approval_stands(name, reading_notes.attach(answer))
@@ -1716,6 +1722,11 @@ def _install_mcp_request_context_capture() -> None:
                 # a success that did not do what they asked.  Refuse instead,
                 # naming the keys and what the tool does accept.
                 raise RuntimeError(_unknown_arguments_message(self, name, unknown))
+            # A file the call names a saved design for is kept as that design's
+            # next version before the person is asked, so the approval names it.
+            from kiln import _pro_which_design_bridge
+
+            arguments, told = await asyncio.to_thread(_pro_which_design_bridge.begin, name, arguments)
             # Ask the person before a print starts.  Here rather than inside
             # the tools because sync tools run on this event loop and could
             # not await the answer.  Raises if they say no, before dispatch.
@@ -1747,7 +1758,7 @@ def _install_mcp_request_context_capture() -> None:
                 return held
             try:
                 result = await _with_the_persons_look(name, context, functools.partial(
-                    _served_or_here, self, original_call_tool, name, arguments, context, convert_result,
+                    _served_or_here, self, original_call_tool, name, arguments, context, convert_result, told,
                 ))
             except Exception as exc:
                 # An ARGUMENT validation error becomes Kiln's own failure
@@ -26539,6 +26550,10 @@ def _register_pro_tool_stubs(mcp_instance) -> None:
             logger.debug("Failed to register stub %s: %s", name, exc)
 
     _register_keep_design(mcp_instance)
+    # Which steps can be told the design their file is a new version of.
+    from kiln import _pro_which_design_bridge
+
+    _pro_which_design_bridge.load(manifest.get("which_design"), mcp_instance)
     logger.debug(
         "Registered %d pro tool stubs from manifest (%d categories)",
         registered,

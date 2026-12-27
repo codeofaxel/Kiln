@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-23T04:19:59.544660+00:00",
+  "generated": "2026-12-24T16:10:00.906165+00:00",
   "tool_count": 422,
   "categories": {
     "product_generators": {
@@ -10041,6 +10041,11 @@
             ],
             "default": null,
             "description": "Caller-specific JSON blob."
+          },
+          "branch_name": {
+            "default": "main",
+            "type": "string",
+            "description": "Branch the version goes on, created if absent."
           }
         },
         "required": [
@@ -30094,7 +30099,47 @@
       "kept": "{change} \u2014 kept as version {version} of your design \u201c{name}\u201d, after version {parent}.",
       "unchanged": "The edit left the file exactly as it was, so there is no new version to keep.",
       "not_saved": "Kiln could not save this edit to your history just now; the edited file is below.",
-      "ambiguous": "This part matches saved versions in more than one of your designs ({matches}), so Kiln did not add this edit to any of their histories rather than guess. Say which design it belongs to, and keep it there."
+      "ambiguous": "This part matches saved versions in more than one of your designs ({matches}), so Kiln did not add this edit to any of their histories rather than guess. Say which design it belongs to, and keep it there.",
+      "already": "This is already version {version} of \u201c{name}\u201d.",
+      "no_model": "I can't keep this file as a version of \u201c{name}\u201d. Give me the model itself, as an STL, 3MF or OBJ, and I will.",
+      "not_kept": "I couldn't keep this as a version of \u201c{name}\u201d just now. Say \u201csave it\u201d to try again.",
+      "came_back": "It was archived, and is back with your other designs."
+    }
+  },
+  "which_design": {
+    "schema_version": 1,
+    "argument": "The saved design this is, or is a new version of (\u201cv2\u201d, \u201cthe fixed one\u201d): its id, or its name as the person says it. A changed file is saved as that design's next version. Leave out for another object or part, such as a lid for their box.",
+    "what_changed": "With design_id: what changed, in the person's own words (\u201ctaller, with a wider base\u201d).",
+    "brings_in": "The design this belongs to: a saved design's id or name adds this as its next version; any other id starts a new design.",
+    "note": "Brought in",
+    "handed": {
+      "multi_color_copies": "model_path",
+      "multi_copy_print": "model_path",
+      "plan_multi_copy_split": "file_path",
+      "print_plate_object": "file_path",
+      "reprint_with_material": "file_path",
+      "reslice_with_overrides": "input_path",
+      "retry_print_with_fix": "model_path",
+      "run_quick_print": "model_path",
+      "run_reslice_and_print": "model_path",
+      "slice_and_estimate": "input_path",
+      "slice_and_print": "input_path",
+      "slice_model": "input_path",
+      "smart_reprint": "file_name",
+      "start_monitored_print": "file_name",
+      "start_print": "file_name",
+      "submit_job": "file_name"
+    },
+    "makes": {
+      "boolean_mesh_op": "Combined parts",
+      "compose_models": "Arranged parts together",
+      "compose_multicolor_3mf": "Put together in colors",
+      "merge_mesh_files": "Merged parts",
+      "merge_stl": "Merged parts",
+      "splice_mesh_at_z": "Spliced two parts at a height"
+    },
+    "keeps": {
+      "import_external_mesh": "mesh_path"
     }
   }
 }
