@@ -2542,8 +2542,9 @@ def capture_rtsp_frame(
     """One JPEG frame cut from a camera stream by the program at *ffmpeg*.
 
     *signs_its_own*: the camera is a printer's own, which has no certificate
-    but the one it signed.  So may any camera on a home or office network;
-    one at an address on the internet has to prove whose it is.
+    but the one it signed.  So may any camera on a home or office network be.
+    For one at an address on the internet Kiln never tells the program to
+    skip its check: whatever the program does about certificates stands.
 
     A failure is ``CAMERA_UNREACHABLE``: it names *who* and says *then*, the
     one thing to do; the address (credentials masked) and what the program
@@ -2553,7 +2554,7 @@ def capture_rtsp_frame(
     """
     from kiln import camera_addon
 
-    signs_its_own = signs_its_own or _on_a_private_network(stream_url)
+    signs_its_own = signs_its_own or not _has_a_certificate(stream_url) or _on_a_private_network(stream_url)
     said = f"{who[:1].upper()}{who[1:]}"
     shown = redact_url_credentials(stream_url)
     try:
@@ -2604,23 +2605,28 @@ def capture_rtsp_frame(
     raise CameraStreamError(f"{said} didn't send a picture. {then}", code=CAMERA_UNREACHABLE, detail=detail)
 
 
-#: Names only a home or office network gives out.
-_LOCAL_NAME_ENDINGS = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain")
+def _has_a_certificate(url: str) -> bool:
+    """Whether the camera stream at *url* is a secure one; a plain one has no certificate to check."""
+    return url.lower().startswith("rtsps:")
 
 
 def _on_a_private_network(url: str) -> bool:
-    """Whether *url* names a place on a home or office network, by its address or its name."""
+    """Whether every address *url* leads to is on a home or office network.
+
+    A name is looked up as the program that opens it will: what it is spelled
+    like says nothing about where it leads.  One that leads nowhere is not.
+    """
     import ipaddress
+    import socket
     from urllib.parse import urlsplit
 
     try:
-        host = (urlsplit(url).hostname or "").rstrip(".").lower()
-    except ValueError:
+        host = urlsplit(url).hostname
+        found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM) if host else []
+        places = [ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]) for info in found]
+    except (OSError, ValueError):
         return False
-    try:
-        return not ipaddress.ip_address(host.split("%", 1)[0]).is_global
-    except ValueError:
-        return bool(host) and ("." not in host or host.endswith(_LOCAL_NAME_ENDINGS))
+    return bool(places) and not any((getattr(place, "ipv4_mapped", None) or place).is_global for place in places)
 
 
 #: What the part of the program that checks certificates says when it will not

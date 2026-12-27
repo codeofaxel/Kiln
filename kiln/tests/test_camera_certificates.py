@@ -1,13 +1,13 @@
 """Whose word Kiln takes that a camera is who it says it is, and what a refused one is told.
 
 A printer's camera, and any camera on a home network, signs its own
-certificate, so the program is told not to turn it away.  A camera at an
-address on the internet has to prove whose it is before Kiln's program sends
-its login there.
+certificate, so the program is told not to turn it away.  For a camera at an
+address on the internet Kiln leaves that check to the program.
 """
 
 from __future__ import annotations
 
+import socket
 from types import SimpleNamespace
 
 import pytest
@@ -25,10 +25,32 @@ from kiln.printers.base import (
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 300 + b"\xff\xd9"
 SWITCH = ["-tls_verify", "0"]
+#: Where the names below lead, as this network answers.
+LEADS_TO = {
+    "cam.local": ["192.168.1.60"], "garage": ["10.0.0.8"], "cam.home.example.com": ["192.168.1.61"],
+    "cam.example.com": ["93.184.216.34"], "cam.lan": ["8.8.4.4"], "both.example.com": ["192.168.1.60", "8.8.8.8"],
+    "134744072": ["8.8.8.8"], "0x08080808": ["8.8.8.8"],
+}
 
 
 @pytest.fixture
-def program(monkeypatch):
+def names(monkeypatch):
+    """The network's answers for a name; an address written as one is itself."""
+    asked: list[str] = []
+    real = socket.getaddrinfo
+
+    def look_up(host, port, *args, **kwargs):
+        asked.append(host)
+        if host in LEADS_TO:
+            return [answer for to in LEADS_TO[host] for answer in real(to, port, *args, **kwargs)]
+        return real(host, port, *args, flags=socket.AI_NUMERICHOST, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", look_up)
+    return asked
+
+
+@pytest.fixture
+def program(monkeypatch, names):
     """The program Kiln reads a stream with: how it was started, and what it answers."""
     ran = SimpleNamespace(argv=[], answer=SimpleNamespace(returncode=0, stdout=JPEG, stderr=b""))
 
@@ -55,19 +77,36 @@ def test_a_printers_own_camera_is_never_turned_away_over_its_certificate(program
 
 @pytest.mark.parametrize("address", [
     "rtsps://viewer:pw@192.168.1.60/live", "rtsps://viewer:pw@cam.local:322/live", "rtsps://viewer:pw@garage/live",
-    "rtsps://viewer:pw@cam.lan/live", "rtsps://viewer:pw@[fd12:3456::7]/live", "rtsps://viewer:pw@127.0.0.1/live",
-    "rtsps://viewer:pw@100.101.102.103/live",
+    "RTSPS://viewer:pw@cam.home.example.com/live", "rtsps://viewer:pw@[fd12:3456::7]/live",
+    "rtsps://viewer:pw@127.0.0.1/live", "rtsps://viewer:pw@100.101.102.103/live",
+    "rtsps://viewer:pw@[::ffff:192.168.1.60]/live",
 ])
 def test_a_camera_at_home_may_sign_its_own(program, address):
     assert base_mod.fetch_external_snapshot(ExternalCamera(snapshot_url=None, stream_url=address)) == JPEG
     assert _told(program)
 
 
+def test_a_plain_stream_has_no_certificate_and_its_name_is_not_looked_up(program, names):
+    assert base_mod.fetch_external_snapshot(ExternalCamera(snapshot_url=None, stream_url="rtsp://cam.example.com/live")) == JPEG
+    assert names == []
+
+
+def test_a_name_that_leads_nowhere_is_the_camera_not_answering(program):
+    program.answer = SimpleNamespace(returncode=1, stdout=b"", stderr=b"[in#0 @ 0x1] Error opening input: Input/output error\n")
+    with pytest.raises(CameraStreamError) as caught:
+        base_mod.fetch_external_snapshot(ExternalCamera(snapshot_url=None, stream_url="rtsps://no-such-camera.local/live"))
+    assert caught.value.code == CAMERA_UNREACHABLE and not _told(program)
+
+
 @pytest.mark.parametrize("address", [
     "rtsps://viewer:pw@cam.example.com/live", "rtsps://viewer:pw@8.8.8.8:322/live",
-    "rtsps://viewer:pw@cam.local.example.com/live", "rtsps://viewer:pw@[2001:4860:4860::8888]/live",
+    "rtsps://viewer:pw@[2001:4860:4860::8888]/live",
+    # Spelled like a place at home, or like nothing at all, and leading out.
+    "rtsps://viewer:pw@cam.lan/live", "rtsps://viewer:pw@both.example.com/live", "rtsps://viewer:pw@134744072/live",
+    "rtsps://viewer:pw@0x08080808/live", "rtsps://viewer:pw@[::ffff:8.8.8.8]/live",
+    "rtsps://192.168.1.60@8.8.8.8/live",
 ])
-def test_a_camera_on_the_internet_has_to_prove_whose_it_is(program, address):
+def test_kiln_never_waves_through_a_camera_on_the_internet(program, address):
     camera = ExternalCamera(snapshot_url=None, stream_url=address)
     assert base_mod.fetch_external_snapshot(camera) == JPEG
     assert not _told(program)
