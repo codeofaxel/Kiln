@@ -411,6 +411,18 @@ INDETERMINATE_STATES: frozenset[PrinterStatus] = frozenset(
         PrinterStatus.STALE,
     }
 )
+#: The states that show a print is over, or on its way out.  A printer Kiln
+#: can't reach is in none of them: a silence says nothing about its print.
+PRINT_OVER_STATES: frozenset[PrinterStatus] = frozenset(
+    {
+        PrinterStatus.IDLE,
+        PrinterStatus.ERROR,
+        PrinterStatus.CANCELLING,
+    }
+)
+#: The states that say nothing about a print: the printer is out of reach, or
+#: its last word is too old or can't be read.
+NO_WORD_STATES: frozenset[PrinterStatus] = UNREACHABLE_STATES | {PrinterStatus.STALE, PrinterStatus.UNKNOWN}
 
 
 def as_status(value: Any) -> PrinterStatus | None:
@@ -1313,9 +1325,18 @@ def hardware_stop_waiting(adapter: Any) -> dict[str, Any] | None:
 
 
 def read_status(adapter: Any) -> tuple[PrinterState, JobProgress]:
-    """Read both halves of a printer's status and make them agree."""
+    """Read both halves of a printer's status and make them agree.
+
+    With :func:`nothing_behind` its server there is no job to read, and the
+    state is the whole answer."""
     state = adapter.get_state()
-    return state, reconcile_job_with_state(state, adapter.get_job())
+    try:
+        job = adapter.get_job()
+    except PrinterError:
+        if not nothing_behind(state):
+            raise
+        job = JobProgress()
+    return state, reconcile_job_with_state(state, job)
 
 
 def reconcile_job_with_state(
@@ -1439,6 +1460,10 @@ CAUSE_WRONG_ACCESS_CODE = "wrong_access_code"
 CAUSE_CONNECTION_LIMIT = "connection_limit"
 CAUSE_SILENT = "reachable_but_silent"
 CAUSE_WAITING_FOR_USER = "waiting_for_user"
+#: The program Kiln talks to answered, and said the printer it runs is not
+#: there: Klipper is not running, or OctoPrint is not connected to a printer.
+#: A print it was running has stopped.
+CAUSE_NOTHING_BEHIND = "no_printer_behind_its_server"
 
 #: The code a :class:`PrinterError` names when Kiln got no answer it could
 #: use from a printer that is set up (:mod:`kiln.printer_reach`).
@@ -1557,6 +1582,85 @@ def diagnose_read_failure(
             "that the address in your Kiln config still matches the one on "
             "its screen."
         ),
+    )
+
+
+def nothing_behind_state(remedy: str) -> PrinterState:
+    """The reading when the printer's own program answers and has no printer
+    behind it; *remedy* says so and what to do."""
+    return PrinterState(connected=False, state=PrinterStatus.OFFLINE, cause=CAUSE_NOTHING_BEHIND, remedy=remedy)
+
+
+def nothing_behind(state: Any) -> bool:
+    """Whether *state* is a :func:`nothing_behind_state`."""
+    return getattr(state, "cause", None) == CAUSE_NOTHING_BEHIND
+
+
+#: How long a printer's own program may say it has no printer before a watch
+#: ends: longer than that program takes to start again beside a healthy print.
+NOTHING_BEHIND_LIMIT_S = 45.0
+
+
+class NothingBehind:
+    """Kept by a watch on a print: how long the printer's own program has been
+    saying that it has no printer, and its words for it."""
+
+    def __init__(self) -> None:
+        self.since: float | None = None
+        self.because = ""
+
+    def for_too_long(self, state: Any) -> bool:
+        """Take in the latest reading: ``True`` once the program has said so
+        for :data:`NOTHING_BEHIND_LIMIT_S`."""
+        if not nothing_behind(state):
+            self.since = None
+            return False
+        now = time.monotonic()
+        self.since = now if self.since is None else self.since
+        self.because = state.remedy
+        return now - self.since >= NOTHING_BEHIND_LIMIT_S
+
+    @property
+    def print_stopped(self) -> str:
+        """What to say of the print that was being watched."""
+        return f"The print has most likely stopped. {self.because}"
+
+
+def error_words(said: Any = None, *, stopped: bool = False, clears: str | None = None) -> dict[str, str]:
+    """The ``fault_note`` and ``fault_remedy`` of a reading that shows an
+    error, with what the printer *said* about it, when it said something, in
+    its own words.  *stopped*: the error stopped the printer.  *clears*: what
+    clears it, for a printer :meth:`PrinterAdapter.clear_error` can't."""
+    words = said.strip()[:300] if isinstance(said, str) else ""
+    what = "has stopped itself with an error" if stopped else "reports an error"
+    first = "Find out what caused it and put that right first."
+    return {
+        "fault_note": f"The printer {what}{f': {fence(words)}' if words else ''}.",
+        "fault_remedy": f"{first} {clears}" if clears else describe_fault_remedy(first),
+    }
+
+
+def emergency_stop_words(*, clears: str | None = None) -> dict[str, str]:
+    """The ``fault_note`` and ``fault_remedy`` of a printer halted the way an
+    emergency stop halts it.  *clears*: as for :func:`error_words`."""
+    first = "Make sure it is safe to start again."
+    return {
+        "fault_note": "The printer is halted, which is how an emergency stop leaves it.",
+        "fault_remedy": f"{first} {clears}" if clears else describe_fault_remedy(first),
+    }
+
+
+def halted_state(words: dict[str, str]) -> PrinterState:
+    """The reading of a printer that has halted, with the *words* for it."""
+    return PrinterState(connected=True, state=PrinterStatus.ERROR, **words)
+
+
+def why_it_stopped(state: Any) -> str:
+    """What to say of a printer whose reading shows an error: what it reports
+    and what to do about it."""
+    said = [getattr(state, name, None) for name in ("fault_note", "fault_remedy")]
+    return " ".join(part.strip() for part in said if isinstance(part, str) and part.strip()) or (
+        "The printer reports an error. Its own screen says what went wrong."
     )
 
 

@@ -263,6 +263,8 @@ def watch(
     Pure enough to drive from a test: the sleeper, the clock, the adapter
     resolver and the pending-row reader are all injectable.
     """
+    from kiln.printers.base import status_is_unreachable
+
     began = clock()
     # Phase 1: the starting process is alive and watching; hold nothing.
     while parent_pid > 0 and _pid_alive(parent_pid):
@@ -292,7 +294,11 @@ def watch(
             try:
                 state = adapter.get_state()
             except Exception:  # noqa: BLE001
+                state = None
+            if state is None or status_is_unreachable(getattr(state, "state", None)):
+                # A printer out of reach says nothing about its print.
                 logger.debug("ending watch: %s unreachable, retry in %.0fs", printer_name, backoff)
+                not_printing_since = None
                 sleep(backoff)
                 backoff = min(backoff * 2, UNREACHABLE_BACKOFF_S[1])
                 continue

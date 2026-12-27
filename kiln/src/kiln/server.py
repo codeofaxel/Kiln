@@ -299,6 +299,7 @@ from kiln.printers import (
     CrealityAdapter,
     DuetAdapter,
     ElegooAdapter,
+    JobProgress,
     MoonrakerAdapter,
     OctoPrintAdapter,
     PrinterAdapter,
@@ -325,7 +326,9 @@ from kiln.printers.base import (
     PrinterEngagementError,
     PrintResult,
     apply_declared_model,
+    nothing_behind,
     read_machine_identity_bounded,
+    why_it_stopped,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.engagement import refusal_in_flight as engagement_refusal_in_flight
@@ -7591,8 +7594,10 @@ class _PauseKeepAlive:
 
         Every doubt resolves to heating nothing.  An emergency stop on this
         machine ends the hold, whichever door raised it.  A printer Kiln
-        cannot read is not heated that round (heating anyway would bring an
-        e-stopped machine whose reading failed back on).  A bed target the
+        cannot read, or whose reading says nothing about its print, is not
+        heated that round (heating anyway would bring an e-stopped machine
+        whose reading failed back on), and is held again once it answers
+        still paused.  A bed target the
         printer reports that is not the one the
         hold last sent was set by someone else — at the printer's screen,
         with ``kiln temp`` from another terminal, in the maker's app — so the
@@ -7601,7 +7606,7 @@ class _PauseKeepAlive:
         import time
 
         try:
-            from kiln.printers.base import PrinterStatus
+            from kiln.printers.base import NO_WORD_STATES, PrinterStatus
 
             with self._lock:
                 entry = self._entries.get(key)
@@ -7625,13 +7630,15 @@ class _PauseKeepAlive:
                     "Pause hold: could not read %s (%s); heating nothing this round", label, exc,
                 )
                 return True
+            # ``confirmed_state``: it looks through a FAULT headline, so a
+            # fault raised while the machine kept working still matches here.
+            doing = state.confirmed_state
+            if doing in NO_WORD_STATES:
+                logger.info("Pause hold: %s reads %s; heating nothing this round", label, state.state)
+                return True
             # Stop if the printer left PAUSED on its own (resume, cancel,
             # error, or operator pressed buttons on the printer).
-            # ``confirmed_state``: it looks through a FAULT headline, so a
-            # fault raised while the machine kept working still matches here,
-            # and it is as strict about staleness as the bare state word was:
-            # an expired reading is not evidence that anything ended.
-            if state.confirmed_state != PrinterStatus.PAUSED:
+            if doing != PrinterStatus.PAUSED:
                 logger.debug(
                     "Pause hold: printer state is %s, not paused — exiting loop", state.state,
                 )
@@ -20936,7 +20943,7 @@ def _wait_for_the_print(
     def _say_what_ends_it(result: dict) -> None:
         """An ending says what the agent does last: the whole final report, a line on the part, and whatever
         else the answer holds for the person."""
-        if result.get("outcome") == "timeout" or result.get("state") == PrinterStatus.OFFLINE.value:
+        if result.get("outcome") == "timeout" or status_is_unreachable(result.get("state")):
             return
         from kiln.watch_plan import MONITOR_TOOL, call_of
 
@@ -21192,7 +21199,12 @@ def _wait_for_the_print(
             # --- Direct printer tracking (no job_id) ---
             adapter = read_on = _resolve_adapter(printer_name)
             state = adapter.get_state()
-            job_progress = adapter.get_job()
+            try:
+                job_progress = adapter.get_job()
+            except PrinterError:
+                if not status_is_unreachable(state.state):
+                    raise
+                job_progress = JobProgress()
             owed = report_clock.look(adapter, state, job_progress, every_s=every_s)
             # A pause that began between two waits is one that began while the person was being told.
             seen_running = seen_running or owed.was_running
@@ -21316,15 +21328,18 @@ def _wait_for_the_print(
                     "success": True,
                     "outcome": "failed",
                     "state": state.state.value,
+                    "message": why_it_stopped(state),
                     "elapsed_seconds": round(elapsed, 1),
                     "progress_log": progress_log[-20:],
                 })
-            if state.state == PrinterStatus.OFFLINE:
+            if status_is_unreachable(state.state):
                 return _attach_goal({
                     "success": True,
                     "outcome": "unknown",
                     "state": state.state.value,
-                    "message": _PRINTER_UNREACHABLE_MESSAGE,
+                    "message": (
+                        state.remedy if nothing_behind(state) else f"{_PRINTER_UNREACHABLE_MESSAGE} {state.remedy or ''}"
+                    ).strip(),
                     "next": f"Tell the person that as written, then call {_again(printer_name)} again: it may be back.",
                     "elapsed_seconds": round(elapsed, 1),
                     "progress_log": progress_log[-20:],

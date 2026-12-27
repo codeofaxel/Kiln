@@ -195,8 +195,7 @@ def test_the_body_passes_the_sender_at_every_recorded_moment():
 def test_a_printer_octoprint_cannot_reach_hands_over_nothing():
     assert _read(_printer("after_print")).status_report() is not None
     adapter = _printer("disconnected")
-    with pytest.raises(Exception):  # noqa: B017 -- OctoPrint refuses: the printer is not connected
-        adapter.get_state()
+    assert adapter.get_state().connected is False
     adapter.get_job()
     assert adapter.status_report() is None and report._body_for(adapter) is None
 

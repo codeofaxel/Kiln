@@ -130,10 +130,12 @@ def current_reading(state: Any) -> bool:
 
 
 def unread_words(state: Any, job: Any) -> str | None:
-    """What a report says of a printer Kiln has not heard from lately;
-    ``None`` for a current reading."""
-    from kiln.printers.base import stuck_job_note, unread_note
+    """What a report says of a printer Kiln has not heard from lately, or whose
+    own program says it has no printer; ``None`` for a current reading."""
+    from kiln.printers.base import nothing_behind, stuck_job_note, unread_note
 
+    if nothing_behind(state):
+        return state.remedy
     if _silent_for(state) is None:
         return None
     held = stuck_job_note(state, job)
@@ -203,7 +205,7 @@ def faults_named(state: dict[str, Any]) -> FaultsNamed:
     pretty = format_error_code(shown)
     line = f"Code {pretty} (raw {shown})" if pretty else f"Code {shown}" if shown else "None"
     if note and not pause:
-        line = f"{line} — {note}"
+        line = note if line == "None" else f"{line} — {note}"
     on_screen = describe_screen_faults(faults)
     if on_screen:
         line = f"{line} — Screen: " + "; ".join(on_screen)

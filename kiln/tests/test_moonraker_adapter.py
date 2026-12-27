@@ -163,7 +163,7 @@ class TestMapMoonrakerState:
             ("printing", PrinterStatus.PRINTING),
             ("paused", PrinterStatus.PAUSED),
             ("error", PrinterStatus.ERROR),
-            ("shutdown", PrinterStatus.OFFLINE),
+            ("shutdown", PrinterStatus.ERROR),
             ("startup", PrinterStatus.BUSY),
             ("standby", PrinterStatus.IDLE),
             ("complete", PrinterStatus.IDLE),
@@ -441,13 +441,16 @@ class TestGetState:
 
     def test_shutdown_state(self) -> None:
         adapter = _adapter()
-        info_resp = _mock_response(json_data=self._printer_info_response("shutdown"))
+        answer = self._printer_info_response("shutdown")
+        answer["result"]["state_message"] = "MCU 'mcu' shutdown: Timer too close\nOnce the underlying issue is corrected, use ..."
+        info_resp = _mock_response(json_data=answer)
 
         with mock.patch.object(adapter._session, "request", side_effect=[info_resp]):
             state = adapter.get_state()
 
         assert state.connected is True
-        assert state.state == PrinterStatus.OFFLINE
+        assert state.state == PrinterStatus.ERROR
+        assert "MCU 'mcu' shutdown: Timer too close" in state.fault_note and "Once the underlying" not in state.fault_note
 
     def test_error_state(self) -> None:
         adapter = _adapter()

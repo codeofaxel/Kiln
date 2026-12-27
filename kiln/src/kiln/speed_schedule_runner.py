@@ -10,7 +10,8 @@ printer every few seconds, and when its layer crosses into a segment, set
 that segment's speed, once.  It stops on its own when the print ends,
 when it is asked to, or the moment the printer is found running a
 different job from the one it started watching -- a schedule written for
-one part must never pace another.
+one part must never pace another.  A printer that stops answering is asked
+again: its print may still be going.
 
 Nothing here decides a speed.  A segment's value is sent as it was given:
 through the Bambu adapter's preset when the printer takes only presets,
@@ -22,11 +23,14 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from kiln import plain_words as _plain_words
+from kiln.printers.base import PRINT_OVER_STATES, UNREACHABLE_STATES
+from kiln.printers.job_identity import DIFFERENT, SeenAs
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +40,11 @@ POLL_INTERVAL_S = 5.0
 _BAMBU_PRESETS = ((50, "silent"), (100, "standard"), (124, "sport"), (166, "ludicrous"))
 PRESET_PERCENT = {name: pct for pct, name in _BAMBU_PRESETS}
 #: States in which there is no print to pace.
-_ENDED = frozenset({"idle", "error", "offline", "cancelling"})
+_ENDED = frozenset(status.value for status in PRINT_OVER_STATES)
+#: States in which Kiln can't see the print, which may still be going.
+_OUT_OF_REACH = frozenset(status.value for status in UNREACHABLE_STATES)
+#: How long a printer may stay out of reach before the schedule is given up.
+OUT_OF_REACH_LIMIT_S = 2 * 3600.0
 
 
 class ScheduleRefused(ValueError):
@@ -56,13 +64,14 @@ class RunState:
 
     segments: tuple[Segment, ...]
     printer_name: str | None
-    watching: Any = None  # the job identity the run was started on
+    watching: SeenAs = field(default_factory=SeenAs)  # the print the run was started on
     #: Each segment is set as asked even past the melt limit: the person
     #: chose to when starting this run.  Never carried to another run.
     past_the_melt_limit: bool = False
     applied: list[tuple[int, int]] = field(default_factory=list)  # (layer, percent)
     active_segment: int | None = None
     error: str | None = None
+    out_of_reach_since: float | None = None  # monotonic time the printer stopped answering
     ended: str | None = None  # why the run stopped
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
@@ -175,35 +184,40 @@ def floor_schedule(
     return out, judgements
 
 
-def _identity(job: Any) -> Any:
-    """What the printer is printing, as a comparable identity."""
-    from kiln.printers import job_identity
-
-    try:
-        return job_identity.resolve(job)
-    except Exception:  # noqa: BLE001 — a job that answers nothing
-        return None
-
-
 def _state_word(adapter: Any) -> str:
     state = adapter.get_state()
     status = getattr(state, "effective_state", None) or getattr(state, "state", None)
     return str(getattr(status, "value", status) or "unknown")
 
 
+def _given_up(run: RunState) -> bool:
+    """Note a look that did not reach the printer: ``True``, with why, once it
+    has been out of reach for :data:`OUT_OF_REACH_LIMIT_S`."""
+    now = time.monotonic()
+    if run.out_of_reach_since is None:
+        run.out_of_reach_since = now
+    if now - run.out_of_reach_since < OUT_OF_REACH_LIMIT_S:
+        return False
+    run.ended = "Kiln could not reach the printer for two hours, so a print still going keeps the last speed set"
+    return True
+
+
 def _tick(run: RunState, adapter: Any) -> bool:
     """One poll -- one state read, one job read: ``False`` when the run is over."""
-    from kiln.printers import job_identity
-
-    if _state_word(adapter) in _ENDED:
+    word = _state_word(adapter)
+    if word in _OUT_OF_REACH:
+        return not _given_up(run)
+    if word in _ENDED:
         run.ended = "the print ended"
         return False
     job = adapter.get_job()
+    run.out_of_reach_since = None
     # A DIFFERENT verdict is positive evidence of another print; an
     # UNKNOWN one (a backend that names no job) is not a reason to stop.
-    if job_identity.compare(run.watching, _identity(job)) == job_identity.DIFFERENT:
+    if run.watching.compare(job) == DIFFERENT:
         run.ended = "the printer is running a different print from the one this schedule was made for"
         return False
+    run.watching.remember(job)
     layer = getattr(job, "current_layer", None)
     if layer is None:
         return True
@@ -242,6 +256,8 @@ def _loop(run: RunState, resolve: Callable[[], Any], poll_s: float) -> None:
                 break
         except Exception as exc:  # noqa: BLE001 — the printer is asked again next time
             run.error = _plain_words.sentence(exc)
+            if _given_up(run):
+                break
         run.stop.wait(poll_s)
     if run.ended is None:
         run.ended = "stopped" if run.stop.is_set() else run.error or "stopped"
@@ -261,12 +277,12 @@ def start(
     the job the printer reports at this moment."""
     segments = parse_segments(schedule)
     adapter = resolve()
-    if _state_word(adapter) in _ENDED:
+    if _state_word(adapter) in _ENDED | _OUT_OF_REACH:
         raise ScheduleRefused("the printer is not printing, so there is nothing to pace")
     run = RunState(
-        segments=segments, printer_name=printer_name, watching=_identity(adapter.get_job()),
-        past_the_melt_limit=bool(past_the_melt_limit),
+        segments=segments, printer_name=printer_name, past_the_melt_limit=bool(past_the_melt_limit),
     )
+    run.watching.remember(adapter.get_job())
     if any(segment.speed_percent != 100 for segment in segments):
         from kiln.ran_as_sliced import SPEED_CHANGED, note
 

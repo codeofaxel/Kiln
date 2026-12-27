@@ -74,7 +74,7 @@ def test_it_watches_the_saved_printer_and_says_the_print_finished(terminal) -> N
 @pytest.mark.parametrize(("last", "said", "code"), [
     (ended(JobResult.CANCELLED), "The printer says the print was canceled.", 1),
     (ended(JobResult.FAILED), "The printer says the print failed.", 1),
-    (PrinterStatus.ERROR, "The printer says the print failed.", 1),
+    (PrinterStatus.ERROR, "The printer says the print failed. The printer reports an error. Its own screen says what went wrong.", 1),
     (PrinterState(state=IDLE, connected=True), "Kiln can't tell whether it finished.", 4),
 ])
 def test_it_says_how_the_print_ended_and_never_calls_another_ending_finished(terminal, last, said, code) -> None:

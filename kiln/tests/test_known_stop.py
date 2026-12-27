@@ -203,8 +203,8 @@ class TestTheFirmwareResumeDoor:
         shop.states["ender-a"] = "off"
         code, said = _refused(_resume("ender-a", 50.0))
         assert code == "PRINTER_DID_NOT_ANSWER"
-        assert said.startswith("Kiln couldn't resume the print: ")
-        assert "Kiln could not check that the print has stopped, so it did not move the printer" in said
+        assert "could not check that the print has stopped, and it did not reset the printer's height" in said
+        assert "OctoPrint is running, but it isn't connected to the printer" in said
         assert shop.sent("ender-a") == []
 
     def test_an_absurd_height_is_refused_with_or_without_a_record(self, shop):

@@ -133,3 +133,46 @@ def compare(a: JobIdentity | None, b: JobIdentity | None) -> str:
 def same_job(a: JobIdentity | None, b: JobIdentity | None) -> bool:
     """Whether *a* and *b* are the same print."""
     return compare(a, b) == SAME
+
+
+class SeenAs:
+    """Every id and name one print has been seen under, to tell another print from it.
+
+    Kept by whatever watches a print, and fed at every reading it takes the
+    print's word from: firmware that stops counting while it is paused moves
+    the start estimate, and one followed as it moves is not another print's.
+    """
+
+    def __init__(self) -> None:
+        self.ids: set[str] = set()
+        self.names: dict[str, JobIdentity] = {}
+
+    def __bool__(self) -> bool:
+        return bool(self.ids or self.names)
+
+    def remember(self, job: Any) -> None:
+        """Add what the printer calls the print in *job*, which is the one watched."""
+        job_id, named = clean_native_id(getattr(job, "job_id", None)), resolve_label(job)
+        if job_id is not None:
+            self.ids.add(job_id)
+        # Never a known start traded for none.
+        if named is not None and (named.label not in self.names or named.started_at is not None):
+            self.names[named.label] = named
+
+    def compare(self, job: Any) -> str:
+        """Whether *job* is the print watched: ``SAME``, ``DIFFERENT`` or ``UNKNOWN``.
+
+        Judged by ids when both sides have one (a reprint started from a
+        vendor's cloud gets a new id), else by names: ``DIFFERENT`` only when
+        everything remembered is.
+        """
+        job_id, named = clean_native_id(getattr(job, "job_id", None)), resolve_label(job)
+        if job_id is not None and self.ids:
+            answers = {SAME if job_id in self.ids else DIFFERENT}
+        elif named is not None and self.names:
+            answers = {compare(named, known) for known in self.names.values()}
+        else:
+            return UNKNOWN
+        if SAME in answers:
+            return SAME
+        return DIFFERENT if answers == {DIFFERENT} else UNKNOWN

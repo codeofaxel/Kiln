@@ -54,9 +54,13 @@ from kiln.printers.base import (
     UploadResult,
     answered_with,
     camera_request,
+    emergency_stop_words,
+    error_words,
+    halted_state,
     head_of,
     may_send_again,
     not_sent_again,
+    nothing_behind_state,
     over_cap,
     picture_from_answer,
     redact_url_credentials,
@@ -91,7 +95,7 @@ _STATE_MAP: dict[str, PrinterStatus] = {
     "printing": PrinterStatus.PRINTING,
     "paused": PrinterStatus.PAUSED,
     "error": PrinterStatus.ERROR,
-    "shutdown": PrinterStatus.OFFLINE,
+    "shutdown": PrinterStatus.ERROR,
     "startup": PrinterStatus.BUSY,
     "standby": PrinterStatus.IDLE,
     "complete": PrinterStatus.IDLE,
@@ -103,6 +107,18 @@ _JOB_RESULT_MAP: dict[str, JobResult] = {
     "complete": JobResult.COMPLETED,
     "cancelled": JobResult.CANCELLED,
 }
+
+
+#: Moonraker answered, and the program it passes everything to is not running.
+_KLIPPER_NOT_RUNNING = (
+    "Klipper, the program that runs the printer, isn't running, so the printer can't print. Restart the printer, or "
+    "restart Klipper from the printer's own web page."
+)
+_KLIPPER_NOT_RUNNING_CODE = "KLIPPER_NOT_RUNNING"
+#: How the advice Klipper puts under every reason for stopping begins.
+_KLIPPER_STANDING_ADVICE = "Once the underlying issue is corrected"
+#: Klipper's reason when it was told to stop: an emergency stop, or the command for one.
+_KLIPPER_TOLD_TO_STOP = frozenset({"Shutdown due to webhooks request", "Shutdown due to M112 command"})
 
 
 _ANSWERED_WITH_NO_PICTURE = (
@@ -223,6 +239,15 @@ def _unwrapped_message(message: str) -> str:
         if isinstance(said, str) and said.strip():
             return said.strip()
     return text
+
+
+def _why_klipper_stopped(info: Any) -> str:
+    """Klipper's own reason for not running the printer, from ``/printer/info``,
+    without the advice it puts under every one; ``""`` when it gives none."""
+    message = _safe_get(info, "result", "state_message", default="")
+    if not isinstance(message, str):
+        return ""
+    return " ".join(_unwrapped_message(message).split(_KLIPPER_STANDING_ADVICE)[0].split())
 
 
 def _refused_start_reply(response: Any) -> str | None:
@@ -855,6 +880,13 @@ class MoonrakerWebSocketMonitor:
                         logger.debug("on_state_update callback error", exc_info=True)
             return
 
+        if method in ("notify_klippy_shutdown", "notify_klippy_disconnected"):
+            # Klipper has stopped: what it pushed before is not how the printer is.
+            with self._cache_lock:
+                self._cache.clear()
+                self._print_state_time = None
+            return
+
         # The initial subscribe response also contains current state.
         result = data.get("result")
         if isinstance(result, dict) and "status" in result:
@@ -1094,9 +1126,16 @@ class MoonrakerAdapter(PrinterAdapter):
                     raise answered_with(PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}"), response)
 
                 # Retryable HTTP status -- fall through to backoff.
+                printer_said = _printer_words(response)
+                no_klipper = "klippy" in printer_said.lower()
                 last_exc = PrinterError(
-                    "Moonraker isn't answering right now. Check that it's running, then try again.",
-                    detail=f"HTTP {response.status_code} on {method} {path} (try {attempt + 1} of {self._retries})",
+                    _KLIPPER_NOT_RUNNING if no_klipper
+                    else "Moonraker isn't answering right now. Check that it's running, then try again.",
+                    detail=(
+                        f"HTTP {response.status_code} on {method} {path} (try {attempt + 1} of {self._retries})"
+                        + (f": {printer_said}" if printer_said else "")
+                    ),
+                    code=_KLIPPER_NOT_RUNNING_CODE if no_klipper else None,
                 )
 
             except Timeout as exc:
@@ -1363,6 +1402,8 @@ class MoonrakerAdapter(PrinterAdapter):
                     connected=False,
                     state=PrinterStatus.OFFLINE,
                 )
+            if exc.code == _KLIPPER_NOT_RUNNING_CODE:
+                return nothing_behind_state(_KLIPPER_NOT_RUNNING)
             raise
 
         klippy_state = _safe_get(info, "result", "state", default="unknown")
@@ -1370,10 +1411,13 @@ class MoonrakerAdapter(PrinterAdapter):
             klippy_state = "unknown"
 
         if klippy_state != "ready":
-            return PrinterState(
-                connected=True,
-                state=_map_moonraker_state(klippy_state),
-            )
+            mapped = _map_moonraker_state(klippy_state)
+            if mapped is PrinterStatus.ERROR:
+                why = _why_klipper_stopped(info)
+                return halted_state(
+                    emergency_stop_words() if why in _KLIPPER_TOLD_TO_STOP else error_words(why, stopped=True)
+                )
+            return PrinterState(connected=True, state=mapped)
 
         # -- temperatures and print stats ----------------------------------
         try:

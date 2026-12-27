@@ -24,6 +24,7 @@ from kiln.print_watchdog import (
     REACHED_MARGIN_C,
     new_heater_watch,
 )
+from kiln.printers.base import nothing_behind
 from kiln.printers.progress_motion import ProgressClock, ProgressSample, in_own_start_up, sample_from
 
 logger = logging.getLogger(__name__)
@@ -637,7 +638,9 @@ class PrintHealthMonitor:
                 timestamp=now,
                 severity=connection_severity,
                 unit="bool",
-                detail="Printer is offline — possible unexpected shutdown" if not state.connected else None,
+                detail=None if state.connected else state.remedy if nothing_behind(state) else (
+                    f"Kiln can't reach the printer right now. The print may still be running. {state.remedy or ''}"
+                ).strip(),
             )
         )
 

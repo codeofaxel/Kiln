@@ -51,6 +51,7 @@ from kiln.printers.base import (
     head_of,
     may_send_again,
     not_sent_again,
+    nothing_behind_state,
     over_cap,
     picture_from_answer,
     reported_bytes,
@@ -852,6 +853,8 @@ class OctoPrintAdapter(PrinterAdapter):
                     connected=False,
                     state=PrinterStatus.OFFLINE,
                 )
+            if exc.http_status == 409:  # OctoPrint's answer when it has no printer to read
+                return nothing_behind_state(self._why_no_printer())
             raise
 
         if self._keep_for_report("printer", payload):
@@ -885,6 +888,18 @@ class OctoPrintAdapter(PrinterAdapter):
             chamber_temp_target=chamber.get("target") if isinstance(chamber, dict) else None,
         )
 
+    def _why_no_printer(self) -> str:
+        """That OctoPrint has no printer connected, with its own reason when it gives one, and what to do."""
+        try:
+            reason = _safe_get(self._get_json("/api/job"), "error", default="")
+        except PrinterError:
+            reason = ""
+        because = f": {fence(reason.strip()[:300])}" if isinstance(reason, str) and reason.strip() else ""
+        return (
+            f"OctoPrint is running, but it isn't connected to the printer{because}. Check that the printer is switched "
+            "on and its USB cable is in, then press Connect in OctoPrint."
+        )
+
     def _state_from_push_cache(self) -> PrinterState | None:
         """Build a :class:`PrinterState` from the SockJS push cache."""
         if self._sockjs_monitor is None or not self._sockjs_monitor.connected:
@@ -907,6 +922,9 @@ class OctoPrintAdapter(PrinterAdapter):
         flags = state_obj.get("flags", {}) if isinstance(state_obj, dict) else {}
         if not isinstance(flags, dict):
             flags = {}
+
+        if flags.get("error") or flags.get("closedOrError"):
+            return None  # Read over HTTP, where OctoPrint says why
 
         status = _map_flags_to_status(flags)
 

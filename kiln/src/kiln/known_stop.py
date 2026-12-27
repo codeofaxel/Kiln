@@ -325,16 +325,15 @@ def lost_its_print(state: Any) -> Judged | None:
     says no print is on it, so a resume may reset its height; otherwise the
     refusal: a printer that reports a print in flight (printing, paused,
     busy), and a printer Kiln cannot read."""
-    from kiln.printers.base import CODE_DID_NOT_ANSWER, PrinterStatus
+    from kiln.printers.base import CODE_DID_NOT_ANSWER, NO_WORD_STATES
 
-    unread = {PrinterStatus.OFFLINE, PrinterStatus.UNKNOWN, PrinterStatus.STALE,
-              PrinterStatus.UNAUTHORIZED, PrinterStatus.CONNECTION_LIMIT}
-    if getattr(state, "connected", False) is not True or getattr(state, "state", None) in unread:
+    if getattr(state, "connected", False) is not True or getattr(state, "state", None) in NO_WORD_STATES:
+        what_to_do = getattr(state, "remedy", None) or "Check the printer is on and connected, then ask again."
         return Judged(
             code=CODE_DID_NOT_ANSWER,
             refusal=(
                 "Kiln could not read the printer, so it could not check that the print has stopped, and it "
-                "did not reset the printer's height. Check the printer is on and connected, then ask again."
+                f"did not reset the printer's height. {what_to_do}"
             ),
         )
     if getattr(state, "is_occupied", True) is not False:
