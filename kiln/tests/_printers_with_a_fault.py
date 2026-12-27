@@ -285,7 +285,7 @@ class BambuPrinter(Printer):
     """A Bambu printer's status door: MQTT over TLS.
 
     With *watched_only* it lets Kiln in and sends its status, and turns down
-    every command, the way one with LAN Only Mode or Developer Mode off does.
+    every command it is sent.
     ``asked`` holds every command it was sent and ``status`` what it reports.
     """
 

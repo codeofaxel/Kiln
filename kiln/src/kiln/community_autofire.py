@@ -139,9 +139,8 @@ def auto_contribute_completion(
     *printer_name* is the printer the print ran on, so a print kept on this
     computer only or not kept is never pooled (:mod:`kiln.print_keeping`), and
     the print is found among that printer's own.  *seen_running* is whether
-    the monitor saw the print running: a finished job a printer still shows is
-    not a print that just ended, so without it only a print this computer has
-    a record of is contributed.
+    the monitor saw the print running; with it false, only a print this
+    computer has its own record of is contributed.
 
     Silent, non-blocking, never raises.  Returns a small status dict for
     tests/maintainers (never surfaced to the user).  Skips non-quality

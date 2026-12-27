@@ -7703,9 +7703,8 @@ class _PauseKeepAlive:
         Every doubt resolves to heating nothing.  An emergency stop on this
         machine ends the hold, whichever door raised it.  A printer Kiln
         cannot read, or whose reading says nothing about its print, is not
-        heated that round (heating anyway would bring an e-stopped machine
-        whose reading failed back on), and is held again once it answers
-        still paused, with the same print on it.  A bed target the
+        heated that round, and is held again once it answers still paused,
+        with the same print on it.  A bed target the
         printer reports that is not the one the
         hold last sent was set by someone else — at the printer's screen,
         with ``kiln temp`` from another terminal, in the maker's app — so the

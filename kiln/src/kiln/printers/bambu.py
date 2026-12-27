@@ -242,7 +242,7 @@ _SPEED_PROFILES: dict[str, int] = {
 _SPEED_PROFILE_NAMES: dict[int, str] = {v: k for k, v in _SPEED_PROFILES.items()}
 
 
-#: The codes a printer's command check answers with (0502-4007 to 0502-400C).
+#: The codes a printer's command check answers with.
 _COMMAND_CHECK_CODES: frozenset[int] = frozenset(range(0x05024007, 0x0502400D))
 #: The code of anything the printer's command check turned down.
 CODE_DEVELOPER_MODE_NEEDED = "DEVELOPER_MODE_NEEDED"
@@ -2497,8 +2497,7 @@ class BambuAdapter(PrinterAdapter):
                 logger.debug("MQTT loop_stop raised in stopper thread", exc_info=True)
 
         if threading.current_thread() is self._mqtt_thread:
-            # On the client's own thread, which ends when its callback returns:
-            # a second thread waiting for that would wait out the whole timeout.
+            # On the client's own thread, the loop is stopped here.
             _quiet_loop_stop()
             return
         try:
@@ -3810,8 +3809,8 @@ class BambuAdapter(PrinterAdapter):
         return True
 
     def _files_turned_down(self, cause: Exception, detail: str, then: str = "") -> PrinterError:
-        """The error for a sign-in the printer's file port turned down.  A code
-        the printer goes on taking for its status is not a wrong code."""
+        """The error for a sign-in the printer's file port turned down, worded by
+        whether the status connection takes the same code."""
         if self._signs_in_for_status():
             return PrinterError(
                 "The printer takes Kiln's access code for its status and turned Kiln down for files, so the code "

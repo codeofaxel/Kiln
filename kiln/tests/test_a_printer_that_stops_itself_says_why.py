@@ -124,7 +124,7 @@ STOPS: dict[str, tuple[Callable[[pytest.MonkeyPatch], Any], str]] = {
     "usb": (AtTheUsbPort, "Thermal Runaway, system stopped! Heater_ID: 0"),
     "usb, an emergency stop": (lambda m: AtTheUsbPort(m, "Error:Printer halted. kill() called!"), TOLD_TO_STOP),
 }
-#: A Bambu printer's error is read with its own table (tests/test_bambu_*); an Elegoo printer names no error Kiln reads.
+#: Bambu and Elegoo printers are stopped in their own tests.
 ELSEWHERE = {"bambu", "elegoo"}
 
 

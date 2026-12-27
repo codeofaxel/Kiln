@@ -11,8 +11,7 @@ After a printer's first print, the first lesson's offer rides the same block
 when that print left something only a lesson can teach
 (:func:`kiln.bench.offer_after_first_print`): worded here, on the reply, so
 it is in the words of the caller's plan, and made through the one offer
-every door makes (:func:`kiln.bench.offer`).  A yes given in a terminal,
-where the lesson cannot run, rides it too.
+every door makes (:func:`kiln.bench.offer`).
 
 Same attach path as :mod:`kiln.update_nudge`: never on a failure, never on an
 empty result, never on the lesson's own replies, never on the hosted server,

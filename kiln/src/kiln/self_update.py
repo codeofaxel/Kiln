@@ -104,8 +104,7 @@ _NO_BUILD_RE = re.compile(
     re.IGNORECASE,
 )
 
-# pip's short message that nothing fits, and its detailed account naming a
-# prebuilt package it passed over.  Only the second is a word about this computer.
+# The installer's messages that no prebuilt package fits this computer.
 _NOTHING_FITS_RE = re.compile(r"\(from versions:\s*(?:none)?\s*\)", re.IGNORECASE)
 _PASSED_OVER_RE = re.compile(r"^\s*skipping link:.*\.whl\b", re.IGNORECASE | re.MULTILINE)
 

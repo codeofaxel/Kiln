@@ -318,10 +318,8 @@ def said(row: Mapping[str, Any] | None) -> str | None:
     black PETG" for a print that came out (the filament it was made in, when
     the row says: :mod:`kiln.print_filaments`).  "Its file called for 48 g of
     PETG" for any other ending and "its file calls for ..." while the ending
-    is not known, since the file's figure is the whole print's: there the
-    filament is the one the file names, never the spool.  "(estimated)" after
-    any of them when the figure is the material's general one.  ``None``
-    when the row holds no weight."""
+    is not known.  "(estimated)" after any of them when the figure is the
+    material's general one.  ``None`` when the row holds no weight."""
     facts = fields_of(row)
     grams = facts.get("material_grams")
     if grams is None:

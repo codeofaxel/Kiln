@@ -1,10 +1,6 @@
 """One print is one shared row, and that row holds the last word on it.
 
-A print is shared the moment it finishes, before anyone has looked at the
-part.  What this computer learns of it afterwards -- the person says it came
-out bad, the printer was marked broken, the print was canceled after all --
-replaces that word.  A print its printer stopped by itself is shared as one,
-with who said so.
+A later word about the same print updates that row; it never adds another.
 
 Pinned through the real start, the real lifecycle, both watchers, the real
 tools and the real queue: only the printer and the network are stand-ins.
