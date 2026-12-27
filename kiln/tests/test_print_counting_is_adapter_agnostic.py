@@ -167,6 +167,25 @@ def test_every_adapter_name_counts_the_same(adapter_name, stats_file):
     assert daily_stats.get_daily_stats()["prints"] == 1
 
 
+def test_a_count_read_while_another_is_written_is_never_an_empty_day(stats_file):
+    import threading
+
+    FakeAdapter("moonraker").start_print("part.gcode")
+    writing = threading.Event()
+
+    def keep_writing():
+        while not writing.is_set():
+            daily_stats.record_multi_material_seen("none")
+
+    other = threading.Thread(target=keep_writing, daemon=True)
+    other.start()
+    try:
+        assert {daily_stats.get_daily_stats()["prints"] for _ in range(3000)} == {1}
+    finally:
+        writing.set()
+        other.join(timeout=10)
+
+
 def test_no_adapter_overrides_the_counting_template_method():
     """The count lives in ``PrinterAdapter.start_print``.  An adapter that
     overrides it would silently drop out of the numbers — exactly the

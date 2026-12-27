@@ -312,7 +312,13 @@ class TestWhatIsAnnounced:
         (body,) = calls
         by_code = {p["machine_code"]: p for p in body["machines"]}
         assert len(by_code) == 4
-        shapes = sorted(tuple(sorted(set(p) - {"machine_code", "model"})) for p in by_code.values())
+        for told in by_code.values():
+            # The names a computer lists a printer under leave as one-way
+            # codes, and whether it is held as needing repair as a yes or no.
+            assert told["needs_repair"] is False
+            assert told["name_codes"] and all(code.partition(":")[2].isalnum() for code in told["name_codes"])
+        told_always = {"machine_code", "model", "name_codes", "needs_repair"}
+        shapes = sorted(tuple(sorted(set(p) - told_always)) for p in by_code.values())
         assert shapes == [(), ("controller_code",), ("shared_code",), ("shared_code",)]
         shared = [p["shared_code"] for p in by_code.values() if "shared_code" in p]
         assert len(set(shared)) == 2

@@ -474,7 +474,14 @@ def _write(data: dict[str, Any]) -> None:
         return
     try:
         _STATS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _STATS_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        # Written whole beside the file, then moved over it: a reader gets
+        # the day as it was or as it is, never part of it.
+        whole = _STATS_PATH.with_name(f"{_STATS_PATH.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+        try:
+            whole.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            os.replace(whole, _STATS_PATH)
+        finally:
+            whole.unlink(missing_ok=True)
     except OSError as exc:
         _logger.debug("Could not write daily stats: %s", exc)
 

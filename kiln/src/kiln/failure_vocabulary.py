@@ -281,7 +281,7 @@ _PLAIN_FINGERPRINT = re.compile(r"[A-Za-z0-9_.:\-\[\]@ /]{1,256}")
 #: What a bad print set aside by the repair record is called, to the person
 #: whose print it was.
 REPAIR_EXCUSED_WORDS = (
-    "Bad print while this printer was marked needs repair: "
+    "Bad print while this printer was marked as out of use or needing repair: "
     "not counted against the design or the material"
 )
 
@@ -429,13 +429,18 @@ def judged_ending_sql(
     return f"({judged}{set_aside})" if set_aside else judged
 
 
-def pooled_row_is_about_the_print(outcome: str | None, failure_mode: str | None) -> bool:
-    """Whether a row in the shared pool counts about the print.
+def pooled_row_is_about_the_print(
+    outcome: str | None, failure_mode: str | None, determined_by: str | None = None,
+) -> bool:
+    """Whether a print in the shared pool counts about the print.
 
-    A shared row carries no word for who settled its ending, and the pool
-    accepts a failure only when it is a bad print, so a pooled failure counts
-    unless its cause names a machine fault or an outside cause.
+    One that says who settled its ending (*determined_by*) is judged like any
+    other (:func:`ending_verdict`).  One that does not was shared only when it
+    worked or came out bad, so a failure counts unless its cause names a
+    machine fault or an outside cause.
     """
+    if determined_by:
+        return ending_verdict(outcome, failure_mode, determined_by) in JUDGED_ENDINGS[ABOUT_THE_PRINT]
     if outcome in ("success", "completed"):
         return True
     if outcome not in FAILED_OUTCOMES:

@@ -258,6 +258,9 @@ class _PrintWatcher:
         self._snapshot_failures: int = 0
         self._result: dict | None = None
         self._outcome: str = "running"
+        #: Whether this watch has read the printer printing: it can start on
+        #: one that only still shows its last job.
+        self._seen_running = False
         self._start_time: float = 0.0
         self._thread: threading.Thread | None = None
         self._prev_snapshot_hash: str | None = None
@@ -451,6 +454,7 @@ class _PrintWatcher:
                 material=material,
                 print_time_seconds=print_time,
                 printer_name=outcome_printer_name(self._adapter),
+                seen_running=self._seen_running,
             )
         except Exception:
             _logger.debug("watch auto-contribute skipped (best-effort)", exc_info=True)
@@ -489,6 +493,7 @@ class _PrintWatcher:
 
                 state = adapter.get_state()
                 job = adapter.get_job()
+                self._seen_running = self._seen_running or state.confirmed_state == PrinterStatus.PRINTING
 
                 # Record progress
                 if job.completion is not None:

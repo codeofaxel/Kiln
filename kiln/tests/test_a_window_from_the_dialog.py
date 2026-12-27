@@ -1147,7 +1147,7 @@ class TestAHostThatCannotAsk:
 
 class TestTheWindowIsNeverInvisible:
     def test_the_agent_is_told_the_rules_on_connect(self, monkeypatch):
-        monkeypatch.setattr(server, "_get_registry", lambda: types.SimpleNamespace(list_names=lambda: ["garage"]))
+        monkeypatch.setattr(server, "_get_registry", lambda: types.SimpleNamespace(list_machines=lambda: ["garage"]))
         text = server._build_instructions()
         block = text[text.index("CONSENT:"):]
         for phrase in ("you never answer it", "revoke_consent_window", "consent_window_status",

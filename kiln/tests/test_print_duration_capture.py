@@ -14,9 +14,8 @@ late reading from a ``"stopwatch"`` clock records NOTHING, and
 A Bambu ending can also arrive by a second door, its MQTT callback
 (``bambu._on_message``), which calls the same ``_record_print_duration``
 under the same job id, so the two doors dedupe against each other.  The
-push site measures staleness from the age of the run state it held before
-the frame arrived; the wrap measures it from its last poll.  The
-second-door section pins this.
+push site measures how long the printer went unheard; the wrap measures it
+from its last poll.  The second-door section pins this.
 """
 
 from __future__ import annotations
@@ -175,7 +174,7 @@ def _rewind_job_start(adapter, seconds: float) -> None:
     """Pretend this job started ``seconds`` ago."""
     key = pm.observation_key(adapter)
     label, _ = pm._job_starts[key]
-    pm._job_starts[key] = (label, time.monotonic() - seconds)
+    pm._job_starts[key] = (label, time.time() - seconds)
 
 
 def _hours() -> tuple[float, int]:
@@ -555,12 +554,13 @@ def _push_partial(adapter, **fields) -> None:
 def _rewind_the_silence(adapter, seconds: float) -> None:
     """Model an MQTT outage ``seconds`` long.
 
-    Both clocks are wound back together because that is what an outage IS:
-    nothing arrived, so neither the cache's age nor the state's age advanced.
+    Every clock is wound back together because that is what an outage IS:
+    nothing arrived.
     """
     stamp = time.monotonic() - seconds
     adapter._last_state_time = stamp
     adapter._gcode_state_time = stamp
+    adapter._heard_at = time.time() - seconds
 
 
 def _printing_bambu(monkeypatch, *, running_for: float):
@@ -632,12 +632,7 @@ def test_polling_through_the_outage_does_not_launder_the_dump(monkeypatch):
 
 
 def test_a_partial_frame_does_not_reopen_the_door(monkeypatch):
-    """A partial frame does not reopen the door.
-
-    A partial ``push_status`` frame carries no run state, so it never
-    refreshes the run-state age the guard reads (the same quantity
-    ``state_age_seconds`` reports to the polled door).
-    """
+    """A frame that carries no run state does not reopen the door."""
     adapter = _printing_bambu(monkeypatch, running_for=91 * 60)
     _rewind_the_silence(adapter, 60 * 60)
 
@@ -647,6 +642,72 @@ def test_a_partial_frame_does_not_reopen_the_door(monkeypatch):
     _push(adapter, "FINISH")
 
     assert _hours() == (0.0, 0)
+
+
+def _clocks(monkeypatch):
+    """This computer's clocks, set by hand: ``pass_time(seconds, asleep=False)``."""
+    now = {"wall": time.time(), "timer": time.monotonic()}
+    monkeypatch.setattr(time, "time", lambda: now["wall"])
+    monkeypatch.setattr(time, "monotonic", lambda: now["timer"])
+
+    def pass_time(seconds: float, *, asleep: bool = False) -> None:
+        now["wall"] += seconds
+        now["timer"] += 0.0 if asleep else seconds
+
+    return pass_time
+
+
+def _start_a_print(adapter) -> None:
+    pm.note_job_start(adapter, "bracket.3mf")
+    _push(adapter, "RUNNING")
+
+
+def _hear_it_run(adapter, pass_time, minutes: int) -> None:
+    for _ in range(minutes):
+        pass_time(60)
+        _push_partial(adapter, nozzle_temper=214.0)
+
+
+def test_a_print_heard_to_its_end_banks_its_length(monkeypatch):
+    pass_time = _clocks(monkeypatch)
+    adapter = _bambu(monkeypatch)
+    _start_a_print(adapter)
+    _hear_it_run(adapter, pass_time, 90)
+
+    _push(adapter, "FINISH")
+
+    assert _hours() == (pytest.approx(1.5, abs=0.01), 1)
+
+
+def test_how_far_a_print_got_is_kept_when_it_was_heard_to_its_end(monkeypatch):
+    kept: list = []
+    monkeypatch.setattr(
+        "kiln.print_evidence.note_progress_at_end",
+        lambda names, label, job, settled=False: kept.append(job.completion) or True,
+    )
+    pass_time = _clocks(monkeypatch)
+    adapter = _bambu(monkeypatch)
+    _start_a_print(adapter)
+    _push_partial(adapter, mc_percent=34)
+    _hear_it_run(adapter, pass_time, 36)
+
+    _push(adapter, "FAILED", print_error=0x0300800A)
+
+    assert kept == [34]
+
+
+def test_the_time_this_computer_slept_is_part_of_the_length(monkeypatch):
+    pass_time = _clocks(monkeypatch)
+    adapter = _bambu(monkeypatch)
+    _start_a_print(adapter)
+    _hear_it_run(adapter, pass_time, 20)
+    pass_time(30 * 60, asleep=True)
+    _push(adapter, "RUNNING")
+    _hear_it_run(adapter, pass_time, 10)
+
+    _push(adapter, "FINISH")
+
+    assert _hours() == (pytest.approx(1.0, abs=0.01), 1)
 
 
 def test_the_push_door_banks_under_the_id_it_gave_the_hook(_no_db_writes, monkeypatch):

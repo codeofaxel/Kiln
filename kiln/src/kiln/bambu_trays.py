@@ -31,6 +31,7 @@ __all__ = [
     "slot_name",
     "slot_numbers",
     "slot_tray_id",
+    "spool_fields",
     "tool_box",
     "tool_kind",
     "tray_id",
@@ -192,6 +193,17 @@ def slot_numbers(slots: Iterable[int]) -> str:
             runs.append([number])
     said = [str(run[0]) if len(run) == 1 else f"{run[0]} to {run[-1]}" for run in runs]
     return " and ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1 else said)
+
+
+def spool_fields(tray: dict[str, Any]) -> dict[str, Any]:
+    """What a slot's report adds about the spool in it, under the printer's
+    own names: its product line, its maker's code for the filament, and the
+    colors of a spool of several (:func:`kiln.spool_said.from_bambu_tray`)."""
+    from kiln.spool_said import from_bambu_tray
+
+    said = from_bambu_tray(tray) or {}
+    names = {"name": "tray_sub_brands", "code": "tray_info_idx", "colors": "cols"}
+    return {name: said[key] for key, name in names.items() if key in said}
 
 
 def unit_label(unit: int, kind: str | None = None) -> str:

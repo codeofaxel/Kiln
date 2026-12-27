@@ -16,10 +16,10 @@ the person has answered, and per print record (:func:`record`) a one-way code
 of the job id, the ending, who settled it, a failure word, two times, the
 design id, one-way codes of the file's name and of its fingerprint, the
 material word, the nozzle size, a one-way code of the sliced settings, the
-spool as a one-way code, how far the print got and the firmware version when
-it is a bare version.  Every value passes through
-:func:`kiln.outbound_guard.scrub`.  No file name, path or fingerprint, no job
-id, serial, address, note or settings.
+spool as a one-way code, how far the print got, the fault code the printer
+showed as it ended and the firmware version when it is a bare version.  Every
+value passes through :func:`kiln.outbound_guard.scrub`.  No file name, path or
+fingerprint, no job id, serial, address, note or settings.
 
 When (:func:`ask_soon`, called by ``KilnDB`` after a row settles and after an
 ending's own question is declined): once per ending per printer, a moment
@@ -266,6 +266,7 @@ def record(row: dict[str, Any]) -> dict[str, Any] | None:
     from kiln.failure_vocabulary import ending_verdict
     from kiln.outbound_guard import file_code, file_hash_code, job_code, spool_code
     from kiln.print_evidence import wire_firmware
+    from kiln.printers.base import format_error_code
 
     if ending_verdict(row.get("outcome"), row.get("failure_mode"), row.get("determined_by")) is None:
         return None
@@ -305,6 +306,9 @@ def record(row: dict[str, Any]) -> dict[str, Any] | None:
     share = row.get("progress_at_end")
     if isinstance(share, (int, float)) and not isinstance(share, bool) and 0.0 <= share <= 1.0:
         out["progress_at_end"] = float(share)
+    fault = format_error_code(row.get("print_error"))
+    if fault:
+        out["fault_code"] = fault
     return out
 
 

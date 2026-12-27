@@ -41,6 +41,7 @@ from kiln.bambu_trays import read_tray_id as _read_tray_id
 from kiln.bambu_trays import reading_slots as _reading_slots
 from kiln.bambu_trays import slot_name as _slot_name
 from kiln.bambu_trays import slot_tray_id as _slot_tray_id
+from kiln.bambu_trays import spool_fields as _spool_fields
 from kiln.bambu_trays import tool_kind as _tool_kind
 from kiln.bambu_trays import tray_name as _bambu_tray_name
 from kiln.bambu_trays import unit_kind as _unit_kind
@@ -136,6 +137,7 @@ from kiln.printers.progress_motion import forget_job_start, job_elapsed_seconds
 from kiln.printers.read_back import READ_BACK_CAP_BYTES as _READ_BACK_CAP
 from kiln.quoted_text import fence
 from kiln.snapshot_analysis import picture_format
+from kiln.spool_said import from_bambu_tray
 from kiln.untrusted_zip import UntrustedZipFile
 
 logger = logging.getLogger(__name__)
@@ -2102,8 +2104,13 @@ class BambuAdapter(PrinterAdapter):
     _MODEL_REPORT_HOLDS_MOVES: ClassVar[bool] = True
     reports_filament_activity: ClassVar[bool] = True
     can_record_its_own_video: ClassVar[bool] = True
+    #: When this printer was last heard, and how long it went unheard.
+    _heard_at: float = 0.0
+    _unheard_s: float = 0.0
     #: The slots the running print's start named, on a printer that says which ones it took.
     _slots_asked: SlotsAsked | None = None
+    #: The slot the last start named for each filament; ``None`` when it named none.
+    _slots_sent: list[int] | None = None
 
     @property
     def camera_fitted_at_factory(self) -> bool | None:
@@ -2885,8 +2892,9 @@ class BambuAdapter(PrinterAdapter):
                             self._last_status.get("print_error") or 0
                         )
                     prev_tray_now = _tray_now_of(self._last_status)
-                    # How long since we last KNEW what this printer was doing
-                    push_gap_seconds = self._gcode_state_age_locked()
+                    now = time.time()
+                    self._unheard_s = push_gap_seconds = max(self._unheard_s, now - self._heard_at)
+                    self._heard_at = now
                     _merge_push_status(self._last_status, print_data)
                     self._last_state_time = time.monotonic()
                     for key in print_data:
@@ -2902,6 +2910,7 @@ class BambuAdapter(PrinterAdapter):
                     # Stamp the vintage of the one key that decides the reported state
                     if "gcode_state" in print_data:
                         self._gcode_state_time = self._last_state_time
+                        self._unheard_s = 0.0
                         self._cadence.record(self._last_state_time)
                         full_status_answered, self._full_status_asked = self._full_status_asked, False
 
@@ -3093,8 +3102,13 @@ class BambuAdapter(PrinterAdapter):
     def _notice_slots(self, said: str, left: str) -> None:
         """Announce, once, that the printer took other slots than its start named, or another nozzle."""
         logger.warning("Printer %s: %s", outcome_printer_name(self), said)
+        asked = self._slots_asked if left == SLOTS_LEFT else None
 
         def _publish() -> None:
+            if asked is not None:
+                from kiln.print_filaments import forget_slots
+
+                forget_slots(asked.file_name)
             try:
                 import kiln.server as _srv
                 from kiln.events import Event, EventType
@@ -5563,6 +5577,7 @@ class BambuAdapter(PrinterAdapter):
     def _start_print_impl(self, file_name: str, **kwargs: Any) -> PrintResult:
         """Begin printing a file on the Bambu printer."""
         basename = os.path.basename(file_name)
+        self._slots_sent = None
 
         from kiln.printers.print_gate import printed_plate_number
 
@@ -5963,6 +5978,7 @@ class BambuAdapter(PrinterAdapter):
                         basename, time.monotonic(), own_units["ams_mapping2"], spools_named(ams_mapping, reading),
                     ) if own_units and not already_active else None
                 self._publish_command({"print": command})
+            self._slots_sent = list(command["ams_mapping"]) if command["use_ams"] else []
         else:
             # Raw G-code file
             if file_name.startswith("/"):
@@ -6840,6 +6856,7 @@ class BambuAdapter(PrinterAdapter):
                         "slot": slot_id,
                         "tray_type": tray.get("tray_type", ""),
                         "tray_color": tray.get("tray_color", ""),
+                        **_spool_fields(tray),
                         "remain": remain_int,
                         "remaining_known": remaining_known,
                         **({"remaining_grams": remaining_grams} if remaining_grams is not None else {}),
@@ -6908,6 +6925,26 @@ class BambuAdapter(PrinterAdapter):
         from kiln.multi_material import from_bambu_ams
 
         return from_bambu_ams(self.get_ams_status(), printer_model=self._printer_model)
+
+    def filament_unit_as_reported(self) -> Any:
+        """The AMS in the printer's last report, with nothing sent to it."""
+        from kiln.multi_material import from_bambu_ams
+
+        with self._state_lock:
+            last = dict(self._last_status)
+        return from_bambu_ams(self._read_ams_status(last), printer_model=self._printer_model)
+
+    def slots_named_at_start(self) -> list[int] | None:
+        """The slots the last start named, unless the printer said it took others."""
+        asked = self._slots_asked
+        return None if asked is not None and asked.said else self._slots_sent
+
+    def spool_on_the_feed(self) -> dict[str, Any] | None:
+        """The spool outside the AMS, when the printer reports exactly one with a plastic set."""
+        with self._state_lock:
+            outside = self._last_status.get("vir_slot") or [self._last_status.get("vt_tray")]
+            held = [said for said in map(from_bambu_tray, outside if isinstance(outside, list) else ()) if said]
+        return held[0] if len(held) == 1 else None
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------

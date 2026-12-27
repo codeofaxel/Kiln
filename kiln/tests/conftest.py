@@ -1702,6 +1702,24 @@ def _no_routine_thread_crosses_a_test():
 
 
 @pytest.fixture(autouse=True)
+def _no_start_record_crosses_a_test(monkeypatch):
+    """No test leaves a print's start still writing its record.
+
+    A start writes the spool it feeds from and what is said of its filaments
+    on a thread of its own (``kiln.spool_usage``), which a real process waits
+    for as it ends.  A test ends without that wait: the thread would go on to
+    read a database the next test has replaced.  Settled here while this
+    test's own database is still in place, so ``monkeypatch`` is asked for,
+    and free for every test that starts no print.
+    """
+    yield
+    usage = sys.modules.get("kiln.spool_usage")
+    if usage is not None and usage._workers:
+        with contextlib.suppress(Exception):
+            usage.settle(5.0)
+
+
+@pytest.fixture(autouse=True)
 def _leveling_is_not_answered_by_a_local_kiln_pro(monkeypatch):
     """A kiln-pro on this computer never answers a test's leveling.
 
