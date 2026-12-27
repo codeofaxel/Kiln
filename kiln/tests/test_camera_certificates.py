@@ -27,7 +27,8 @@ JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 300 + b"\xff\xd9"
 SWITCH = ["-tls_verify", "0"]
 #: Where the names below lead, as this network answers.
 LEADS_TO = {
-    "cam.local": ["192.168.1.60"], "garage": ["10.0.0.8"], "cam.home.example.com": ["192.168.1.61"],
+    "cam.local": ["192.168.1.60"], "cam.local.": ["192.168.1.60"], "garage": ["10.0.0.8"],
+    "cam.home.example.com": ["192.168.1.61"],
     "cam.example.com": ["93.184.216.34"], "cam.lan": ["8.8.4.4"], "both.example.com": ["192.168.1.60", "8.8.8.8"],
     "134744072": ["8.8.8.8"], "0x08080808": ["8.8.8.8"],
 }
@@ -77,7 +78,7 @@ def test_a_printers_own_camera_is_never_turned_away_over_its_certificate(program
 
 @pytest.mark.parametrize("address", [
     "rtsps://viewer:pw@192.168.1.60/live", "rtsps://viewer:pw@cam.local:322/live", "rtsps://viewer:pw@garage/live",
-    "RTSPS://viewer:pw@cam.home.example.com/live", "rtsps://viewer:pw@[fd12:3456::7]/live",
+    "RTSPS://viewer:pw@Cam.Local./live", "rtsps://viewer:pw@[fd12:3456::7]/live",
     "rtsps://viewer:pw@127.0.0.1/live", "rtsps://viewer:pw@100.101.102.103/live",
     "rtsps://viewer:pw@[::ffff:192.168.1.60]/live",
 ])
@@ -105,6 +106,8 @@ def test_a_name_that_leads_nowhere_is_the_camera_not_answering(program):
     "rtsps://viewer:pw@cam.lan/live", "rtsps://viewer:pw@both.example.com/live", "rtsps://viewer:pw@134744072/live",
     "rtsps://viewer:pw@0x08080808/live", "rtsps://viewer:pw@[::ffff:8.8.8.8]/live",
     "rtsps://192.168.1.60@8.8.8.8/live",
+    # A name from the internet that answers with an address at home.
+    "rtsps://viewer:pw@cam.home.example.com/live",
 ])
 def test_kiln_never_waves_through_a_camera_on_the_internet(program, address):
     camera = ExternalCamera(snapshot_url=None, stream_url=address)

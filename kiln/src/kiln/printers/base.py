@@ -2610,23 +2610,36 @@ def _has_a_certificate(url: str) -> bool:
     return url.lower().startswith("rtsps:")
 
 
-def _on_a_private_network(url: str) -> bool:
-    """Whether every address *url* leads to is on a home or office network.
+#: How a name ends that only a home or office network gives out.
+_LOCAL_NAME_ENDINGS = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain")
 
-    A name is looked up as the program that opens it will: what it is spelled
-    like says nothing about where it leads.  One that leads nowhere is not.
+
+def _on_a_private_network(url: str) -> bool:
+    """Whether *url* leads to a home or office network, and nowhere else.
+
+    A name has to be one only such a network gives out, which nobody could
+    vouch for, and every address it leads to has to be there.  A name from
+    the internet keeps its check wherever it leads: its owner can have a real
+    certificate, and an answer to a lookup proves nothing.
     """
     import ipaddress
     import socket
     from urllib.parse import urlsplit
 
+    def at_home(address: str) -> bool:
+        place = ipaddress.ip_address(address.split("%", 1)[0])
+        return not (getattr(place, "ipv4_mapped", None) or place).is_global
+
     try:
-        host = urlsplit(url).hostname
-        found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM) if host else []
-        places = [ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]) for info in found]
+        host = (urlsplit(url).hostname or "").rstrip(".")
+        with contextlib.suppress(ValueError):
+            return at_home(host)
+        if not host or ("." in host and not host.endswith(_LOCAL_NAME_ENDINGS)):
+            return False
+        found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        return bool(found) and all(at_home(str(info[4][0])) for info in found)
     except (OSError, ValueError):
         return False
-    return bool(places) and not any((getattr(place, "ipv4_mapped", None) or place).is_global for place in places)
 
 
 #: What the part of the program that checks certificates says when it will not
