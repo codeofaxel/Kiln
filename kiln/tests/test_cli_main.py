@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import itertools
 import json
 import os
 import sys
@@ -2098,9 +2099,9 @@ class TestMonitor:
     def _stub_monitor_class(self, mock_adapter):
         """Build a MagicMock class whose .start_monitoring captures kwargs.
 
-        Returns the (MockClass, captured_calls) pair.  The mock's
-        get_session yields a COMPLETED session immediately so the CLI's
-        post-iter teardown returns clean.
+        Returns the (MockClass, captured_calls) pair.  The printer is
+        printing when the command looks, and has finished by the one report
+        the stand-in monitor gives.
         """
         from kiln.print_health_monitor import (
             HealthSeverity,
@@ -2110,10 +2111,10 @@ class TestMonitor:
         )
 
         captured: dict = {}
+        self._prints_then_finishes(mock_adapter)
 
-        # A single-report iterator so the CLI's Rich loop has something
-        # to consume before exiting.  print_progress is reported at
-        # 99.5% so the CLI's "end-of-print" branch terminates the loop.
+        # A single-report iterator so the CLI's loop has something to
+        # consume before exiting.
         def _make_one_report():
             return PrinterHealthReport(
                 printer_name="test-printer",
@@ -2137,8 +2138,7 @@ class TestMonitor:
         instance.start_monitoring.side_effect = _start
 
         def _iter_reports(session_id, *, timeout=None):
-            # Yield one report whose progress >= 99% so the CLI breaks
-            # out of the loop without touching real adapters.
+            # One report; the printer has finished by the time it is read.
             report = _make_one_report()
             from kiln.print_health_monitor import HealthMetric
             report.metrics.append(
@@ -2157,8 +2157,7 @@ class TestMonitor:
 
         instance.iter_reports.side_effect = _iter_reports
 
-        # Final session has COMPLETED status and no auto-cancel issues
-        # so the CLI's post-loop check picks exit code 0.
+        # The session is over, so nothing is asked for a second report.
         completed_session = MonitorSession(
             session_id="session-id-stub",
             printer_name="test-printer",
@@ -2169,9 +2168,15 @@ class TestMonitor:
         )
         instance.get_session.return_value = completed_session
 
-        # JSON-mode path polls get_session; same response.
-
         return instance, captured
+
+    @staticmethod
+    def _prints_then_finishes(mock_adapter):
+        """The printer is printing at the first look and says it finished at every later one."""
+        printing = PrinterState(state=PrinterStatus.PRINTING, connected=True)
+        finished = PrinterState(state=PrinterStatus.IDLE, connected=True)
+        mock_adapter.get_state.side_effect = itertools.chain([printing], itertools.repeat(finished))
+        mock_adapter.get_job.return_value = JobProgress(file_name="part.gcode", completion=100.0)
 
     def test_monitor_command_invokes_print_health_monitor(
         self, runner, mock_adapter, config_file
@@ -2182,18 +2187,15 @@ class TestMonitor:
         with p1, p2, p3, patch(
             "kiln.print_health_monitor.PrintHealthMonitor", return_value=mock_instance,
         ):
-            # Use --json so the CLI takes the polling path which
-            # terminates as soon as get_session returns COMPLETED.
-            # --timeout 1 caps the safety-net wait in case anything
-            # blocks.
+            # --timeout caps the wait in case anything blocks; the print is over long before it.
             result = runner.invoke(
-                cli, ["--printer", "test-printer", "monitor", "--json", "--timeout", "1"],
+                cli, ["--printer", "test-printer", "monitor", "--json", "--timeout", "60"],
             )
 
         assert mock_instance.start_monitoring.called, result.output
         # The CLI resolves the printer name from --printer (set above).
         assert captured.get("printer") == "test-printer"
-        # Exit cleanly when the session ends in COMPLETED status.
+        # The printer says the print finished.
         assert result.exit_code == 0, result.output
 
     def test_monitor_command_says_what_is_watching_before_it_starts(
@@ -2208,18 +2210,19 @@ class TestMonitor:
             "kiln.print_health_monitor.PrintHealthMonitor", return_value=mock_instance,
         ), patch("kiln.server._coverage_line_for", return_value=line):
             result = runner.invoke(
-                cli, ["--printer", "test-printer", "monitor", "--timeout", "1"],
+                cli, ["--printer", "test-printer", "monitor", "--timeout", "60"],
             )
         assert line in result.output, result.output
         assert result.output.index("Monitoring printer") < result.output.index("What is watching")
 
+        self._prints_then_finishes(mock_adapter)
         with p1, p2, p3, patch(
             "kiln.print_health_monitor.PrintHealthMonitor", return_value=mock_instance,
         ), patch("kiln.server._coverage_line_for", return_value=None):
             result = runner.invoke(
-                cli, ["--printer", "test-printer", "monitor", "--timeout", "1"],
+                cli, ["--printer", "test-printer", "monitor", "--timeout", "60"],
             )
-        assert "What is watching" not in result.output, result.output
+        assert "Monitoring printer" in result.output and "What is watching" not in result.output, result.output
 
     def test_monitor_command_passes_interval_flag(
         self, runner, mock_adapter, config_file
@@ -2231,7 +2234,7 @@ class TestMonitor:
             "kiln.print_health_monitor.PrintHealthMonitor", return_value=mock_instance,
         ):
             result = runner.invoke(
-                cli, ["monitor", "--interval", "5", "--json", "--timeout", "1"],
+                cli, ["monitor", "--interval", "5", "--json", "--timeout", "60"],
             )
 
         assert mock_instance.start_monitoring.called, result.output
@@ -2252,7 +2255,7 @@ class TestMonitor:
             "kiln.print_health_monitor.PrintHealthMonitor", return_value=mock_instance,
         ):
             result = runner.invoke(
-                cli, ["monitor", "--auto-cancel", "--json", "--timeout", "1"],
+                cli, ["monitor", "--auto-cancel", "--json", "--timeout", "60"],
             )
 
         assert mock_instance.start_monitoring.called, result.output
@@ -2374,6 +2377,10 @@ class TestMonitor:
 
         instance = MagicMock()
         instance.start_monitoring.side_effect = _start
+        instance.iter_reports.side_effect = lambda *_a, **_k: iter([
+            PrinterHealthReport(printer_name="test-printer", metrics=[], overall_status=HealthSeverity.OK, checked_at=time.time())
+        ])
+        self._prints_then_finishes(mock_adapter)
         from kiln.print_health_monitor import MonitorSession, MonitorStatus
         instance.get_session.return_value = MonitorSession(
             session_id="abc12345-fake",
@@ -2394,7 +2401,7 @@ class TestMonitor:
                     "--printer", "test-printer",
                     "monitor", "--json",
                     "--interval", "0.1",
-                    "--timeout", "1",
+                    "--timeout", "60",
                 ],
             )
 
@@ -2483,7 +2490,7 @@ class TestMonitor:
         ):
             result = runner.invoke(
                 cli,
-                ["--printer", "test-printer", "monitor", "--timeout", "1"],
+                ["--printer", "test-printer", "monitor", "--timeout", "60"],
             )
 
         # Either the Rich panel title shows up, or (if Rich isn't

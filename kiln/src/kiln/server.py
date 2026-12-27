@@ -299,6 +299,7 @@ from kiln.printers import (
     CrealityAdapter,
     DuetAdapter,
     ElegooAdapter,
+    JobProgress,
     MoonrakerAdapter,
     OctoPrintAdapter,
     PrinterAdapter,
@@ -325,7 +326,9 @@ from kiln.printers.base import (
     PrinterEngagementError,
     PrintResult,
     apply_declared_model,
+    nothing_behind,
     read_machine_identity_bounded,
+    why_it_stopped,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.engagement import refusal_in_flight as engagement_refusal_in_flight
@@ -1272,7 +1275,12 @@ def _record_local_tool_call(name: str, result: Any = None) -> None:
 # small whitelist stays reachable so a new user can orient.  Once accepted,
 # is_current() short-circuits on the local record and this never fires again.
 
-_TERMS_GATE_WHITELIST = frozenset({"get_started", "check_my_tier", "kiln_health"})
+# Stopping or pausing a print is reachable too: it is never held back for
+# anything a person has yet to read.
+_TERMS_GATE_WHITELIST = frozenset({
+    "get_started", "check_my_tier", "kiln_health",
+    "emergency_stop", "emergency_trip_input", "cancel_print", "pause_print",
+})
 
 # In-process: after the gate mints an accept link we force is_current() to poll
 # the server fresh (bypassing its recheck throttle) for this window, so the
@@ -7169,12 +7177,12 @@ async def _offer_to_finish_the_file(tool_name: str, file_value: str | None, argu
 
 # Rate limits: {tool_name: (min_interval_ms, max_per_minute)}.
 # Read-only tools have no limits.  Physically-dangerous tools get cooldowns.
+# An emergency stop has none: a stop already made is answered without sending
+# it again, and one that failed, or is for another printer, has to go out.
 _TOOL_RATE_LIMITS: dict[str, tuple[int, int]] = {
     "set_temperature": (2000, 10),
     "set_speed_profile": (2000, 10),
     "send_gcode": (500, 30),
-    "emergency_stop": (5000, 3),
-    "emergency_trip_input": (1000, 20),
     "cancel_print": (5000, 3),
     "start_print": (5000, 3),
     "upload_file": (2000, 10),
@@ -7184,13 +7192,68 @@ _TOOL_RATE_LIMITS: dict[str, tuple[int, int]] = {
 }
 
 
+def _reach_for_a_stop(printer_name: str | None) -> dict[str, str]:
+    """Put the printer an emergency stop names, or every saved one when it
+    names none, in the registry the stop is sent through: one saved or
+    renamed since this process started is not in it yet.
+
+    Returns the saved printers a stop of all of them cannot be sent to, each
+    with why, in a sentence.  Never raises: what is still out of reach, the
+    stop reports.
+    """
+    from kiln.emergency import no_stop_sent
+
+    try:
+        if printer_name and printer_name.strip():
+            _resolve_adapter(printer_name.strip())
+            return {}
+        register_configured_printers()
+        registry = _get_registry()
+        return {
+            name: no_stop_sent(f"Kiln couldn't open {name} from its saved settings")
+            for name in _read_config_printers() if name not in registry
+        }
+    except Exception:  # noqa: BLE001 -- the stop says which printer it could not reach
+        logger.debug("saved printers not put in reach of the stop", exc_info=True)
+        return {}
+
+
+def _no_stop_sent(refusal: dict[str, Any]) -> dict[str, Any]:
+    """*refusal* of an emergency stop, saying too that none went out and what
+    to do at the machine."""
+    from kiln.emergency import no_stop_sent
+
+    said = refusal.get("error")
+    if isinstance(said, dict):
+        said["message"] = no_stop_sent(str(said.get("message") or ""))
+    return refusal
+
+
+def _for_printer(tool_name: str, printer_name: str | None) -> str:
+    """*tool_name* as :func:`_check_rate_limit` counts it for one printer, so
+    a call for one printer never holds back the same call for another.
+
+    Counted by the machine, whichever of its names a call uses; every name no
+    printer here has shares one count."""
+    aimed = _resolve_effective_printer_name((printer_name or "").strip() or None)
+    registry = _get_registry()
+    if aimed in registry:
+        return f"{tool_name}@{registry.machine_name(aimed)}"
+    return f"{tool_name}@{aimed}" if aimed in _read_config_printers() else tool_name
+
+
 def _check_rate_limit(tool_name: str) -> dict | None:
-    """Return an error dict if *tool_name* is rate-limited, else ``None``."""
+    """Return an error dict if *tool_name* is rate-limited, else ``None``.
+
+    A name from :func:`_for_printer` has the tool's limits, counted for that
+    printer alone."""
+    counted, tool_name = tool_name, tool_name.partition("@")[0]
     limits = _TOOL_RATE_LIMITS.get(tool_name)
     if not limits:
         return None
-    msg = _tool_limiter.check(tool_name, limits[0], limits[1])
+    msg = _tool_limiter.check(counted, limits[0], limits[1])
     if msg:
+        msg = msg.replace(counted, tool_name)
         _audit(tool_name, "rate_limited", details={"message": msg})
         return _error_dict(msg, code="RATE_LIMITED")
     return None
@@ -7601,8 +7664,10 @@ class _PauseKeepAlive:
 
         Every doubt resolves to heating nothing.  An emergency stop on this
         machine ends the hold, whichever door raised it.  A printer Kiln
-        cannot read is not heated that round (heating anyway would bring an
-        e-stopped machine whose reading failed back on).  A bed target the
+        cannot read, or whose reading says nothing about its print, is not
+        heated that round (heating anyway would bring an e-stopped machine
+        whose reading failed back on), and is held again once it answers
+        still paused.  A bed target the
         printer reports that is not the one the
         hold last sent was set by someone else — at the printer's screen,
         with ``kiln temp`` from another terminal, in the maker's app — so the
@@ -7611,7 +7676,7 @@ class _PauseKeepAlive:
         import time
 
         try:
-            from kiln.printers.base import PrinterStatus
+            from kiln.printers.base import NO_WORD_STATES, PrinterStatus
 
             with self._lock:
                 entry = self._entries.get(key)
@@ -7635,13 +7700,15 @@ class _PauseKeepAlive:
                     "Pause hold: could not read %s (%s); heating nothing this round", label, exc,
                 )
                 return True
+            # ``confirmed_state``: it looks through a FAULT headline, so a
+            # fault raised while the machine kept working still matches here.
+            doing = state.confirmed_state
+            if doing in NO_WORD_STATES:
+                logger.info("Pause hold: %s reads %s; heating nothing this round", label, state.state)
+                return True
             # Stop if the printer left PAUSED on its own (resume, cancel,
             # error, or operator pressed buttons on the printer).
-            # ``confirmed_state``: it looks through a FAULT headline, so a
-            # fault raised while the machine kept working still matches here,
-            # and it is as strict about staleness as the bare state word was:
-            # an expired reading is not evidence that anything ended.
-            if state.confirmed_state != PrinterStatus.PAUSED:
+            if doing != PrinterStatus.PAUSED:
                 logger.debug(
                     "Pause hold: printer state is %s, not paused — exiting loop", state.state,
                 )
@@ -10642,14 +10709,11 @@ def monitor_print(
                         if _ap_age_s >= 60
                         else f"{_ap_age_s:.0f}s ago"
                     )
-                    _ap_status = "paused"
-                    if _ap.get("skipped"):
-                        _ap_status = f"skipped ({_ap['skipped']})"
-                    elif _ap.get("error"):
-                        _ap_status = f"error ({_ap['error']})"
+                    from kiln.print_health_monitor import auto_pause_in_words
+
                     _auto_pause_line = (
                         f"AUTO_PAUSE: {_ap_age} "
-                        f"({_ap.get('issue_type', 'issue')} -> {_ap_status})"
+                        f"({_ap.get('issue_type', 'issue')} -> {auto_pause_in_words(_ap)})"
                     )
         except Exception as _sig_exc:
             logger.debug("Signal surfacing skipped: %s", _sig_exc)
@@ -13786,7 +13850,7 @@ def cancel_print(
     """
     if err := _check_auth("print"):
         return err
-    if err := _check_rate_limit("cancel_print"):
+    if err := _check_rate_limit(_for_printer("cancel_print", printer_name)):
         return err
     # The confirmation stores the COMPLETE call: confirm_action replays the
     # tool with exactly these args, so a missing key silently reverts to its
@@ -13919,9 +13983,7 @@ def emergency_stop(
         note: Optional operator note.
     """
     if err := _check_auth("print"):
-        return err
-    if err := _check_rate_limit("emergency_stop"):
-        return err
+        return _no_stop_sent(err)
     # Complete args, not {} — confirm_action replays with what is stored
     # here, and an empty dict replayed a stop aimed at ONE printer as
     # emergency_stop() with printer_name=None: stop ALL printers.
@@ -13942,17 +14004,18 @@ def emergency_stop(
             reason_enum = EmergencyReason(str(reason or "user_request").strip().lower())
         except ValueError:
             valid = ", ".join(r.value for r in EmergencyReason)
-            return _error_dict(
+            return _no_stop_sent(_error_dict(
                 f"Invalid emergency reason {reason!r}. Valid reasons: {valid}.",
                 code="INVALID_ARGS",
                 retryable=False,
-            )
+            ))
 
         coord = get_emergency_coordinator()
         # The verdict is the records' own.  A stop the printer did not confirm,
         # or one Kiln declined to send, is not a success -- and a caller told
         # "success" has no reason to walk to the machine.  Read from the dicts
         # the response carries, so the verdict and the records cannot disagree.
+        left_out = _reach_for_a_stop(printer_name)
         if printer_name:
             result = coord.emergency_stop(printer_name, reason=reason_enum, source=source, note=note)
             _audit("emergency_stop", f"executed for {printer_name}")
@@ -13962,6 +14025,10 @@ def emergency_stop(
             results = coord.emergency_stop_all(reason=reason_enum, source=source, note=note)
             _audit("emergency_stop", "executed for ALL printers")
             records = [r.to_dict() for r in results]
+            answered = {row.get("printer_id") for row in records}
+            never_sent = [
+                {"printer_name": name, "error": why} for name, why in left_out.items() if name not in answered
+            ]
             if not records:
                 # Nothing was stopped, so this is never a success: a caller
                 # told "success" has no reason to walk to the machine.
@@ -13969,13 +14036,13 @@ def emergency_stop(
                     NO_PRINTER_STOPPED,
                     code="NO_PRINTER_REACHED",
                     retryable=False,
-                    extra={"emergency_stop": [], "not_confirmed_stopped": []},
+                    extra={"emergency_stop": [], "not_confirmed_stopped": never_sent},
                 )
             not_confirmed = [
                 {"printer_name": row.get("printer_id"), "error": row.get("error")}
                 for row in records
                 if not row.get("success")
-            ]
+            ] + never_sent
             return {
                 "success": not not_confirmed,
                 "emergency_stop": records,
@@ -14315,19 +14382,24 @@ def emergency_trip_input(
     See also: ``emergency_stop()``, ``emergency_status()``.
     """
     if err := _check_auth("print"):
-        return err
-    if err := _check_rate_limit("emergency_trip_input"):
-        return err
+        return _no_stop_sent(err)
     if _ESTOP_INPUT_TOKEN and token != _ESTOP_INPUT_TOKEN:
-        return _error_dict(
+        return _no_stop_sent(_error_dict(
             "Invalid emergency input token.",
             code="AUTH_ERROR",
             retryable=False,
-        )
+        ))
+    if not printer_name.strip():
+        return _no_stop_sent(_error_dict(
+            "That input names no printer. Set it to the name of the printer it stops.",
+            code="INVALID_ARGS",
+            retryable=False,
+        ))
     try:
         from kiln.emergency import EmergencyReason, get_emergency_coordinator
 
         source_label = f"input:{(input_name or 'external_button').strip() or 'external_button'}"
+        _reach_for_a_stop(printer_name)
         coord = get_emergency_coordinator()
         record = coord.emergency_stop(
             printer_name,
@@ -14343,10 +14415,13 @@ def emergency_trip_input(
                 "input_name": input_name,
             },
         )
+        # The stop's own verdict, as in ``emergency_stop``: one the printer
+        # did not confirm is never a success.
+        stop = record.to_dict()
         return {
-            "success": True,
+            "success": bool(stop.get("success")),
             "printer_name": printer_name,
-            "emergency_stop": record.to_dict(),
+            "emergency_stop": stop,
             "source": source_label,
         }
     except Exception as exc:
@@ -14467,7 +14542,7 @@ def pause_print(
     """
     if err := _check_auth("print"):
         return err
-    if err := _check_rate_limit("pause_print"):
+    if err := _check_rate_limit(_for_printer("pause_print", printer_name)):
         return err
     try:
         try:
@@ -14538,7 +14613,7 @@ def skip_print_objects(
     """
     if err := _check_auth("print"):
         return err
-    if err := _check_rate_limit("skip_print_objects"):
+    if err := _check_rate_limit(_for_printer("skip_print_objects", printer_name)):
         return err
     if not object_ids:
         return _error_dict(
@@ -14686,7 +14761,7 @@ def resume_print(
     """
     if err := _check_auth("print"):
         return err
-    if err := _check_rate_limit("resume_print"):
+    if err := _check_rate_limit(_for_printer("resume_print", printer_name)):
         return err
     # Asked about the printer being resumed, not about the default one:
     # checking the default's latch would let a latched machine be restarted
@@ -21131,7 +21206,7 @@ def _wait_for_the_print(
     def _say_what_ends_it(result: dict) -> None:
         """An ending says what the agent does last: the whole final report, a line on the part, and whatever
         else the answer holds for the person."""
-        if result.get("outcome") == "timeout" or result.get("state") == PrinterStatus.OFFLINE.value:
+        if result.get("outcome") == "timeout" or status_is_unreachable(result.get("state")):
             return
         from kiln.watch_plan import MONITOR_TOOL, call_of
 
@@ -21388,7 +21463,12 @@ def _wait_for_the_print(
             # --- Direct printer tracking (no job_id) ---
             adapter = read_on = _resolve_adapter(printer_name)
             state = adapter.get_state()
-            job_progress = adapter.get_job()
+            try:
+                job_progress = adapter.get_job()
+            except PrinterError:
+                if not status_is_unreachable(state.state):
+                    raise
+                job_progress = JobProgress()
             owed = report_clock.look(adapter, state, job_progress, every_s=every_s)
             # A pause that began between two waits is one that began while the person was being told.
             seen_running = seen_running or owed.was_running
@@ -21512,15 +21592,18 @@ def _wait_for_the_print(
                     "success": True,
                     "outcome": "failed",
                     "state": state.state.value,
+                    "message": why_it_stopped(state),
                     "elapsed_seconds": round(elapsed, 1),
                     "progress_log": progress_log[-20:],
                 })
-            if state.state == PrinterStatus.OFFLINE:
+            if status_is_unreachable(state.state):
                 return _attach_goal({
                     "success": True,
                     "outcome": "unknown",
                     "state": state.state.value,
-                    "message": _PRINTER_UNREACHABLE_MESSAGE,
+                    "message": (
+                        state.remedy if nothing_behind(state) else f"{_PRINTER_UNREACHABLE_MESSAGE} {state.remedy or ''}"
+                    ).strip(),
                     "next": f"Tell the person that as written, then call {_again(printer_name)} again: it may be back.",
                     "elapsed_seconds": round(elapsed, 1),
                     "progress_log": progress_log[-20:],

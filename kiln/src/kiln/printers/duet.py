@@ -10,6 +10,7 @@ import re
 import time
 import zlib
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, BinaryIO, ClassVar
 
@@ -39,6 +40,7 @@ from kiln.printers.base import (
     StatedFilament,
     UploadResult,
     answered_with,
+    emergency_stop_words,
     head_of,
     may_send_again,
     not_sent_again,
@@ -612,13 +614,12 @@ class DuetAdapter(PrinterAdapter):
             raise
 
         try:
-            if generation == 3:
-                return self._state_rrf3()
-            return self._state_rrf2()
+            state = self._state_rrf3() if generation == 3 else self._state_rrf2()
         except PrinterError as exc:
             if exc.cause is not None and isinstance(exc.cause, (ReqConnectionError, Timeout)):
                 return PrinterState(connected=False, state=PrinterStatus.OFFLINE)
             raise
+        return replace(state, **emergency_stop_words()) if state.state is PrinterStatus.ERROR else state
 
     def _state_rrf3(self) -> PrinterState:
         """Build a :class:`PrinterState` from the RRF 3 object model."""

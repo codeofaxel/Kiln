@@ -38,6 +38,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -123,6 +124,56 @@ NO_PRINTER_STOPPED = (
     "Kiln reached no printer, so nothing was stopped. If a printer is moving or heating, stop it at the "
     "machine now, with its own screen or its power switch."
 )
+
+#: What an answer says when a stop was asked for and none went out, whatever
+#: the reason: a person at a button has to know to go to the machine.
+NO_STOP_SENT = "No stop was sent. If the printer is still moving or heating, switch it off at its power switch."
+
+
+def no_stop_sent(why: str) -> str:
+    """*why* a stop did not go out, then that it did not and what to do."""
+    why = why.strip()
+    return why if NO_STOP_SENT in why else f"{why.rstrip('.')}. {NO_STOP_SENT}".lstrip(". ")
+
+
+#: How long the printer's own emergency stop is waited on, each G-code line
+#: after it, and all of them together.  Past that the answer is that the stop
+#: is not confirmed, so a person hears it in seconds from a printer that takes
+#: the connection and never answers.
+_STOP_ANSWER_S = 20.0
+_STOP_LINE_S = 5.0
+_STOP_TOTAL_S = 30.0
+
+
+def _answer_within(seconds: float, send: Callable[[], Any]) -> Any:
+    """What *send* returns, waited on for at most *seconds*.
+
+    Raises what *send* raises, and :class:`~kiln.printers.base.PrinterError`
+    (``STOP_NOT_CONFIRMED``) when it has not answered by then; it is left to
+    end on its own.
+    """
+    from kiln.printers.base import PrinterError
+
+    answers: list[Any] = []
+    failures: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            answers.append(send())
+        except BaseException as exc:  # noqa: BLE001 -- raised below, where it is waited on
+            failures.append(exc)
+
+    # In a copy of the caller's context: a thread does not inherit it.
+    sending = threading.Thread(
+        target=contextvars.copy_context().run, args=(run,), name="kiln-estop-send", daemon=True,
+    )
+    sending.start()
+    sending.join(max(0.0, seconds))
+    if failures:
+        raise failures[0]
+    if not answers:
+        raise PrinterError(f"The printer did not answer within {seconds:.0f} seconds.", code="STOP_NOT_CONFIRMED")
+    return answers[0]
 
 
 # ---------------------------------------------------------------------------
@@ -262,6 +313,14 @@ class SafetyInterlock:
 # Emergency coordinator
 # ---------------------------------------------------------------------------
 
+
+
+def _no_such_printer() -> type[Exception]:
+    """What the registry raises for a name no printer here has, imported when
+    first needed, like the registry itself."""
+    from kiln.registry import PrinterNotFoundError
+
+    return PrinterNotFoundError
 
 
 def _engagement_refusal() -> type[BaseException]:
@@ -535,9 +594,10 @@ class EmergencyCoordinator:
             already_latched = printer_id in self._stopped_printers
             last_trigger = existing.triggered_at if existing is not None and existing.confirmed else None
 
-        if already_latched and last_trigger is not None and (now - last_trigger) <= self._debounce_seconds:
+        if already_latched and last_trigger is not None and 0 <= (now - last_trigger) <= self._debounce_seconds:
             # Debounce repeated stop requests from digital buttons or retries.
-            # A stop that failed is not one of them: it is tried again.
+            # A stop that failed is not one of them: it is tried again.  Nor
+            # is one this computer's clock puts in the future.
             record = EmergencyRecord(
                 printer_id=printer_id,
                 success=True,
@@ -595,6 +655,12 @@ class EmergencyCoordinator:
             with self._lock:
                 self._stop_history.append(record)
             return record
+        except _no_such_printer() as exc:
+            # No printer to send to, so nothing was sent and nothing is
+            # claimed.  Still latched: whoever asked wanted this one held.
+            error = no_stop_sent(_plain_words.sentence(exc))
+            actions = []
+            logger.error("EMERGENCY STOP NOT SENT: %s", exc)
         except Exception as exc:
             # Even if G-code delivery fails, we still record the stop
             # and mark the printer as stopped — the physical state is
@@ -628,7 +694,7 @@ class EmergencyCoordinator:
         # A routine cancel_print never reaches this path and leaves the dryer
         # running.
         try:
-            actions = list(actions) + self._halt_ams_drying(printer_id)
+            actions = list(actions) + _answer_within(_STOP_LINE_S, lambda: self._halt_ams_drying(printer_id))
         except Exception:
             logger.debug(
                 "emergency: AMS dryer halt failed for %s", printer_id, exc_info=True
@@ -1079,7 +1145,8 @@ class EmergencyCoordinator:
 
         Tries the adapter's hardware-level ``emergency_stop()`` first.
         If that fails, falls back to sending G-code commands individually
-        via ``send_gcode()``.
+        via ``send_gcode()``.  Every wait is bounded, and all of them
+        together are (:data:`_STOP_TOTAL_S`).
 
         :returns: Tuple of (gcode_sent, actions_taken).
         :raises RuntimeError: If the printer is not found in the registry.
@@ -1097,6 +1164,7 @@ class EmergencyCoordinator:
 
         adapter = _printer_registry().get(printer_id)
         end_pause_hold(adapter)
+        deadline = time.monotonic() + _STOP_TOTAL_S
 
         gcode = list(_FDM_EMERGENCY_GCODE)
         actions = list(_FDM_EMERGENCY_ACTIONS)
@@ -1105,7 +1173,7 @@ class EmergencyCoordinator:
         # firmware equivalent).  This is the fastest path to halt.
         unconfirmed: str | None = None
         try:
-            result = adapter.emergency_stop()
+            result = _answer_within(_STOP_ANSWER_S, adapter.emergency_stop)
         except _engagement_refusal():
             # Declined before anything went to the printer: the machine is
             # still running, so nothing more is sent to it and its print is
@@ -1114,6 +1182,8 @@ class EmergencyCoordinator:
         except Exception as exc:
             # Noted AFTER the halt is dispatched, never before it.
             note_cancel_requested(adapter)
+            if getattr(exc, "code", None) == "STOP_NOT_CONFIRMED":
+                unconfirmed = str(exc)
             logger.warning(
                 "Hardware emergency_stop() raised for %s: %s — falling back to G-code",
                 printer_id,
@@ -1143,8 +1213,14 @@ class EmergencyCoordinator:
         # delivery still disables heaters even if a later command fails.
         last_error: Exception | None = None
         for cmd in gcode:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                last_error = last_error or PrinterError("The printer did not answer in time.")
+                break
             try:
-                adapter.send_gcode([cmd])
+                taken = _answer_within(min(left, _STOP_LINE_S), lambda cmd=cmd: adapter.send_gcode([cmd]))
+                if taken is False or getattr(taken, "ok", True) is False:
+                    raise PrinterError(str(getattr(taken, "message", "") or "The printer refused the command."))
             except Exception as exc:
                 logger.error(
                     "Failed to send G-code %r to %s: %s",

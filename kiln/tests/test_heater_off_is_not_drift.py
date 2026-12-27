@@ -34,6 +34,7 @@ from kiln.print_watchdog import (
     MIN_ACTIVE_TARGET_C,
 )
 from kiln.printers.base import JobProgress, PrinterState, PrinterStatus
+from kiln.registry import PrinterRegistry
 
 OK = HealthSeverity.OK
 WARNING = HealthSeverity.WARNING
@@ -1306,8 +1307,14 @@ class TestEveryDoor:
             status=MonitorStatus.COMPLETED,
         )
         config = {"type": "moonraker", "host": "http://test.local:7125", "timeout": 30, "retries": 3}
+        printer = MagicMock()
+        printer.get_state.side_effect = [
+            PrinterState(state=PrinterStatus.PRINTING, connected=True), PrinterState(state=PrinterStatus.IDLE, connected=True),
+        ]
+        printer.get_job.return_value = JobProgress(completion=100.0)
         with (
-            patch("kiln.cli.main._make_adapter", return_value=MagicMock()),
+            patch("kiln.registry.get_printer_registry", return_value=PrinterRegistry()),
+            patch("kiln.cli.main._make_adapter", return_value=printer),
             patch("kiln.cli.main.load_printer_config", return_value=config),
             patch("kiln.cli.main.validate_printer_config", return_value=(True, None)),
             patch("kiln.print_health_monitor.PrintHealthMonitor", return_value=stub),

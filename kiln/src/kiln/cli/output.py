@@ -266,6 +266,8 @@ def format_status(
     tool_target = state.get("tool_temp_target")
     bed_actual = state.get("bed_temp_actual")
     bed_target = state.get("bed_temp_target")
+    # Why the printer gives no current reading, and what to do about it.
+    remedy = state.get("remedy")
     # Present only when the four above are blank for a trust reason.
     temperature_note = state.get("temperature_note")
     # Present only when the printer is reporting a fault nobody has cleared.
@@ -298,6 +300,8 @@ def format_status(
         )
         table.add_row("State", f"[{color}]{state_text}[/{color}]")
         table.add_row("Connected", "yes" if connected else "[red]no[/red]")
+        if remedy:
+            table.add_row("", remedy)
         table.add_row("Hotend", format_temp(tool_actual, tool_target))
         table.add_row("Bed", format_temp(bed_actual, bed_target))
         if temperature_note:
@@ -334,6 +338,7 @@ def format_status(
     lines = [
         f"State:     {state_text}",
         f"Connected: {'yes' if connected else 'no'}",
+        *([f"           {remedy}"] if remedy else []),
         f"Hotend:    {format_temp(tool_actual, tool_target)}",
         f"Bed:       {format_temp(bed_actual, bed_target)}",
     ]

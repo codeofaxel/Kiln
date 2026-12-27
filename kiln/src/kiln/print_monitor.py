@@ -12,11 +12,19 @@ from typing import TYPE_CHECKING, Any
 from kiln import plain_words as _plain_words
 from kiln.events import EventType
 from kiln.print_figures import duration
-from kiln.printers.base import PrinterError, PrinterStatus
+from kiln.printers.base import (
+    PRINT_OVER_STATES,
+    PrinterEngagementError,
+    PrinterError,
+    PrinterStatus,
+    nothing_behind,
+    status_is_unreachable,
+    why_it_stopped,
+)
 
 if TYPE_CHECKING:
     from kiln.events import EventBus
-    from kiln.printers.base import PrinterAdapter
+    from kiln.printers.base import PrinterAdapter, PrinterState
 
 logger = logging.getLogger(__name__)
 
@@ -90,17 +98,16 @@ class MonitorResult:
 # FirstLayerMonitor
 # ---------------------------------------------------------------------------
 
-# Terminal printer states that mean the print is no longer running
-_TERMINAL_STATES = frozenset(
-    {
-        PrinterStatus.IDLE,
-        PrinterStatus.ERROR,
-        PrinterStatus.OFFLINE,
-        PrinterStatus.UNAUTHORIZED,
-        PrinterStatus.CONNECTION_LIMIT,
-        PrinterStatus.CANCELLING,
-    }
-)
+
+def _why(state: PrinterState | None) -> str:
+    """What the printer says stopped it, after a sentence; ``""`` when it names no error."""
+    return "" if state is None or state.confirmed_state is not PrinterStatus.ERROR else f" {why_it_stopped(state)}"
+
+
+def _missed(unseen: int, looks: int) -> str:
+    """How many of a session's looks the printer did not answer, after a sentence."""
+    return f" The printer didn't answer {unseen} of the {looks} times Kiln looked." if unseen else ""
+
 
 # Minimum image size in bytes to consider a snapshot valid.
 _MIN_SNAPSHOT_BYTES = 100
@@ -121,6 +128,8 @@ class FirstLayerMonitor:
         self._printer_name = printer_name
         self._policy = policy or MonitorPolicy()
         self._event_bus = event_bus
+        # Why the last look got no reading, when the printer's own program said.
+        self._unseen_because: str | None = None
         # Background session state (see :meth:`start`)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -230,6 +239,7 @@ class FirstLayerMonitor:
         # --- Snapshot collection ------------------------------------------
         snapshots: list[dict[str, Any]] = []
         consecutive_failures = 0
+        unseen = 0
 
         for i in range(self._policy.first_layer_check_count):
             # Wait for interval (skip on first iteration)
@@ -241,24 +251,12 @@ class FirstLayerMonitor:
                 )
 
             # Verify printer is still printing
-            try:
-                state = self._adapter.get_state()
-            except PrinterError as exc:
-                logger.error(
-                    "Failed to read printer state on %s: %s",
-                    self._printer_name,
-                    exc,
-                )
-                return MonitorResult(
-                    success=False,
-                    outcome="error",
-                    snapshots=snapshots,
-                    snapshot_failures=consecutive_failures,
-                    duration_seconds=round(time.time() - start_time, 1),
-                    message=f"Kiln couldn't read the printer state: {_plain_words.said(exc)}.",
-                )
+            state = self._look()
+            if state is None:
+                unseen += 1
+                continue
 
-            if state.confirmed_state in _TERMINAL_STATES:
+            if state.confirmed_state in PRINT_OVER_STATES:
                 logger.info(
                     "Printer %s entered %s during monitoring — stopping",
                     self._printer_name,
@@ -272,7 +270,7 @@ class FirstLayerMonitor:
                     duration_seconds=round(time.time() - start_time, 1),
                     message=(
                         f"Print ended (state={state.confirmed_state.value}) during first-layer "
-                        "monitoring.  Collected snapshots returned."
+                        f"monitoring.  Collected snapshots returned.{_why(state)}"
                     ),
                 )
 
@@ -326,6 +324,9 @@ class FirstLayerMonitor:
                     }
                 )
 
+        if unseen and not snapshots:
+            return self._never_seen(start_time)
+
         elapsed = round(time.time() - start_time, 1)
         logger.info(
             "First-layer monitoring complete on %s: %d snapshots in %.1f s",
@@ -341,7 +342,7 @@ class FirstLayerMonitor:
             duration_seconds=elapsed,
             message=(
                 f"Captured {len(snapshots)} snapshot(s) during first-layer monitoring.  "
-                "Review the images for print quality issues."
+                f"Review the images for print quality issues.{_missed(unseen, self._policy.first_layer_check_count)}"
             ),
         )
 
@@ -373,23 +374,11 @@ class FirstLayerMonitor:
                 )
 
             # Read printer state
-            try:
-                state = self._adapter.get_state()
-            except PrinterError as exc:
-                logger.error(
-                    "Failed to read printer state on %s: %s",
-                    self._printer_name,
-                    exc,
-                )
-                return MonitorResult(
-                    success=False,
-                    outcome="error",
-                    snapshots=telemetry_snapshots,
-                    duration_seconds=round(time.time() - start_time, 1),
-                    message=f"Kiln couldn't read the printer state: {_plain_words.said(exc)}.",
-                )
+            state = self._look()
+            if state is None:
+                continue
 
-            if state.confirmed_state in _TERMINAL_STATES:
+            if state.confirmed_state in PRINT_OVER_STATES:
                 logger.info(
                     "Printer %s entered %s during telemetry monitoring — stopping",
                     self._printer_name,
@@ -400,7 +389,7 @@ class FirstLayerMonitor:
                     outcome="print_ended",
                     snapshots=telemetry_snapshots,
                     duration_seconds=round(time.time() - start_time, 1),
-                    message=(f"Print ended (state={state.confirmed_state.value}) during telemetry monitoring."),
+                    message=f"Print ended (state={state.confirmed_state.value}) during telemetry monitoring.{_why(state)}",
                 )
 
             # Track state transitions
@@ -441,6 +430,9 @@ class FirstLayerMonitor:
                 }
             )
 
+        if not telemetry_snapshots:
+            return self._never_seen(start_time)
+
         elapsed = round(time.time() - start_time, 1)
         logger.info(
             "Telemetry monitoring complete on %s: %d checks in %.1f s",
@@ -460,6 +452,34 @@ class FirstLayerMonitor:
             ),
         )
 
+    def _look(self) -> PrinterState | None:
+        """The printer's state, or ``None`` when it did not answer this look,
+        which says nothing about the print."""
+        try:
+            state = self._adapter.get_state()
+        except PrinterEngagementError:
+            raise
+        except PrinterError as exc:
+            logger.warning("No reading of %s: %s", self._printer_name, exc)
+            self._unseen_because = None
+            return None
+        if not status_is_unreachable(state.state):
+            return state
+        self._unseen_because = state.remedy if nothing_behind(state) else None
+        return None
+
+    def _never_seen(self, start_time: float) -> MonitorResult:
+        """The result of a session in which the printer never answered a look."""
+        return MonitorResult(
+            success=False,
+            outcome="error",
+            duration_seconds=round(time.time() - start_time, 1),
+            message=self._unseen_because or (
+                "Kiln couldn't reach the printer whenever it looked, so it hasn't seen the first layer. The print may "
+                "still be running. Check the printer."
+            ),
+        )
+
     def _wait_printing(self, seconds: float, session_start: float) -> bool:
         """Sleep in short increments, checking printer state each tick."""
         poll_interval = min(15.0, seconds)
@@ -476,7 +496,7 @@ class FirstLayerMonitor:
                 # Transient error — keep waiting
                 continue
 
-            if state.confirmed_state in _TERMINAL_STATES:
+            if state.confirmed_state in PRINT_OVER_STATES:
                 return False
 
         return True
@@ -489,11 +509,8 @@ class FirstLayerMonitor:
         snapshot_failures: int = 0,
     ) -> MonitorResult:
         """Build a result for when the print ends during the delay/interval."""
-        try:
-            state = self._adapter.get_state()
-            state_label = state.confirmed_state.value
-        except PrinterError:
-            state_label = "unknown"
+        state = self._look()
+        state_label = "unknown" if state is None else state.confirmed_state.value
 
         return MonitorResult(
             success=True,
@@ -503,7 +520,7 @@ class FirstLayerMonitor:
             duration_seconds=round(time.time() - start_time, 1),
             message=(
                 f"Print ended (state={state_label}) before monitoring "
-                "could complete.  Any collected snapshots are returned."
+                f"could complete.  Any collected snapshots are returned.{_why(state)}"
             ),
         )
 

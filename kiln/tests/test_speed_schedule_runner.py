@@ -15,6 +15,7 @@ import time
 import pytest
 
 from kiln import speed_schedule_runner as runner
+from kiln.printers import job_identity
 from kiln.printers.base import CommandVerdict, JobProgress, PrinterState, PrinterStatus
 
 
@@ -131,6 +132,19 @@ class TestTheRun:
         assert not run.thread.is_alive()
         assert "different print" in run.ended
         assert "M220 S140" not in printer.sent  # the other print was never paced
+
+    def test_a_long_pause_is_not_a_different_print(self, monkeypatch):
+        """A printer whose print clock stands still in a pause seems to have started later and later."""
+        printer, now = _Printer([3], job_id=None), [time.time()]
+        monkeypatch.setattr(job_identity.time, "time", lambda: now[0])
+        run = runner.start(SCHEDULE, lambda: printer, poll_s=3600)
+        try:
+            printer.state = PrinterStatus.PAUSED
+            for _minute in range(40):
+                now[0] += 60.0
+                assert runner._tick(run, printer), run.ended
+        finally:
+            runner.stop(run)
 
     def test_a_backend_naming_no_job_is_not_read_as_a_different_one(self):
         printer = _Printer([1, 1, 6, 6], job_id=None, file_name=None)

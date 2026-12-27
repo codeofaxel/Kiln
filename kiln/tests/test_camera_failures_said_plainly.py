@@ -191,7 +191,7 @@ def _registered_snapshot_refused() -> PrinterError:
 
 def _klipper(cameras: list[dict[str, str]]) -> MoonrakerAdapter:
     """A Klipper printer that answers, listing *cameras*."""
-    adapter = MoonrakerAdapter(host="http://192.0.2.7:7125", timeout=2)
+    adapter = MoonrakerAdapter(host="http://127.0.0.1:7125", timeout=2)
 
     def answered(path: str, **_kwargs: object) -> dict[str, object]:
         if path == "/server/webcams/list":
@@ -207,7 +207,7 @@ def _k2(cameras: list[dict[str, str]]) -> CrealityAdapter:
     ok = mock.MagicMock(ok=True, status_code=200)
     ok.json.return_value = {"result": {"klippy_state": "ready"}}
     with mock.patch("kiln.printers.creality.requests.get", return_value=ok):
-        adapter = CrealityAdapter("192.0.2.9", timeout=2, retries=1, model="k2")
+        adapter = CrealityAdapter("127.0.0.1", timeout=2, retries=1, model="k2")
     adapter._backend._get_json = _klipper(cameras)._get_json  # type: ignore[method-assign]
     adapter._backend._unlisted_camera = None
     adapter._video_call_camera = lambda: False  # type: ignore[method-assign]
@@ -240,10 +240,11 @@ def _too_slow(make: Callable[[str], PrinterAdapter]) -> PrinterError:
     """The same, for a camera that takes the request and never answers it."""
     adapter = make("http://127.0.0.1:9/camera")
     asked = mock.Mock(side_effect=requests.exceptions.ReadTimeout("read timed out"))
-    session = next(s for s in (
-        getattr(getattr(adapter, "_backend", adapter), "_camera_session", None), getattr(adapter, "_session", None),
-    ) if s is not None)
-    with mock.patch.object(session, "send", asked):
+    # Whichever connection this make reads its camera over.
+    with contextlib.ExitStack() as slow:
+        for owner, name in ((getattr(adapter, "_backend", adapter), "_camera_session"), (adapter, "_session")):
+            if (session := getattr(owner, name, None)) is not None:
+                slow.enter_context(mock.patch.object(session, "send", asked))
         return _raised(adapter.get_snapshot)
 
 

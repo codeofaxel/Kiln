@@ -1143,18 +1143,34 @@ class ElegooAdapter(PrinterAdapter):
 
         return PrintResult(success=True, message="Print resumed.")
 
-    def emergency_stop(self) -> PrintResult:
-        """Perform emergency stop."""
-        with contextlib.suppress(PrinterError):
-            self._send_command(_CMD_CANCEL_PRINT)
+    #: How long the printer is given to answer a cancel sent as an emergency stop.
+    _STOP_WAIT_S: ClassVar[float] = 5.0
 
-        # Attempt G-code emergency stop as well.
+    def emergency_stop(self) -> PrintResult:
+        """Cancel the print, then send ``M112``.
+
+        The cancel is the one of the two this printer answers, so its answer
+        is the stop's: a cancel that was not sent, not answered or not taken
+        is a stop that is not confirmed, whatever happened to the other."""
+        refused: PrinterError | None = None
+        try:
+            self._send_command_checked(_CMD_CANCEL_PRINT, timeout=self._STOP_WAIT_S)
+        except PrinterError as exc:
+            refused = exc
         with contextlib.suppress(PrinterError):
             self.send_gcode(["M112"])
-
+        if refused is not None:
+            logger.warning("Elegoo emergency stop not confirmed: %s", refused)
+            return PrintResult(
+                success=False,
+                message=(
+                    "Kiln could not confirm the emergency stop: the printer did not take the cancel. Stop it at "
+                    "the machine now, with its own screen or its power switch."
+                ),
+            )
         return PrintResult(
             success=True,
-            message="Emergency stop triggered (cancel + M112 sent).",
+            message="Emergency stop triggered: the printer took the cancel, and M112 was sent after it.",
         )
 
     # ------------------------------------------------------------------

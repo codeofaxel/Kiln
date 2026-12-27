@@ -94,7 +94,7 @@ class TestAKlipperPrinter:
         answer = _Answer()
         with mock.patch.object(adapter._camera_session, "send", return_value=answer) as get:
             assert adapter.get_snapshot() == JPEG
-        assert get.call_args.args[0].url == "http://192.0.2.7:7125/webcam/?action=stream"
+        assert get.call_args.args[0].url == "http://192.0.2.7/webcam/?action=stream"
         assert answer.closed
 
     def test_a_video_address_with_no_picture_is_refused_in_words(self) -> None:
@@ -110,7 +110,7 @@ class TestAKlipperPrinter:
         adapter = _klipper([{"name": "cam", "snapshot_url": "/webcam/?action=snapshot", "stream_url": "/webcam/?action=stream"}])
         with mock.patch.object(adapter._camera_session, "send", return_value=_Answer("still")) as get:
             assert adapter.get_snapshot() == JPEG
-        assert get.call_args.args[0].url == "http://192.0.2.7:7125/webcam/?action=snapshot"
+        assert get.call_args.args[0].url == "http://192.0.2.7/webcam/?action=snapshot"
 
     def test_with_no_camera_listed_the_printers_own_video_address_is_read(self) -> None:
         own = "http://192.0.2.7:8080/?action=stream"
@@ -150,11 +150,12 @@ class TestAKlipperPrinter:
         assert "X-Api-Key" not in adapter._camera_session.headers
 
     def test_the_api_key_goes_only_to_moonrakers_own_origin(self) -> None:
-        adapter = _klipper([{"name": "cam", "snapshot_url": "/webcam/?action=snapshot"}], api_key="moonraker-key")
+        listed = "http://192.0.2.7:7125/webcam/?action=snapshot"
+        adapter = _klipper([{"name": "cam", "snapshot_url": listed}], api_key="moonraker-key")
         with mock.patch.object(adapter._camera_session, "send", return_value=_Answer("still")) as send:
             assert adapter.get_snapshot() == JPEG
         sent = send.call_args.args[0]
-        assert sent.url == "http://192.0.2.7:7125/webcam/?action=snapshot"
+        assert sent.url == listed
         assert sent.headers.get("X-Api-Key") == "moonraker-key"
 
     def test_an_address_that_only_looks_like_moonraker_gets_no_key(self) -> None:

@@ -43,6 +43,7 @@ from kiln.printers.base import (
     StatedFilament,
     UploadResult,
     answered_with,
+    error_words,
     head_of,
     may_send_again,
     not_sent_again,
@@ -157,6 +158,20 @@ _FILAMENT_HINT_SUPPRESSORS: tuple[str, ...] = (
     "user-paused",
     "front panel",
 )
+
+
+_CLEARED_AT_THE_PRINTER = "Once that is done, clear it on the printer's own screen."
+
+
+def _said_about_it(printer: Any) -> str:
+    """What the printer says about its state, from the ``printer`` half of its
+    status; ``""`` when it says nothing."""
+    said: list[str] = []
+    for key in ("message", "status_printer", "error", "warning"):
+        raw = printer.get(key) if isinstance(printer, dict) else None
+        parts = [raw.get(name) for name in ("message", "text", "description")] if isinstance(raw, dict) else [raw]
+        said += [part for part in parts if isinstance(part, str) and part]
+    return " | ".join(said)
 
 
 def _classify_flow_anomaly(
@@ -925,6 +940,7 @@ class PrusaLinkAdapter(PrinterAdapter):
             bed_temp_target=bed_target,
             chamber_temp_actual=chamber_actual,
             chamber_temp_target=chamber_target,
+            **(error_words(_said_about_it(printer), then=_CLEARED_AT_THE_PRINTER) if state_str == "ERROR" else {}),
         )
 
     # ------------------------------------------------------------------
@@ -948,20 +964,7 @@ class PrusaLinkAdapter(PrinterAdapter):
         if prior_upper in _ANOMALY_STATES:
             return
 
-        message_parts: list[str] = []
-        if isinstance(printer, dict):
-            for key in ("message", "status_printer", "error", "warning"):
-                raw = printer.get(key)
-                if isinstance(raw, str):
-                    message_parts.append(raw)
-                elif isinstance(raw, dict):
-                    for sub_key in ("message", "text", "description"):
-                        sub = raw.get(sub_key)
-                        if isinstance(sub, str):
-                            message_parts.append(sub)
-        message = " | ".join(part for part in message_parts if part)
-
-        classification = _classify_flow_anomaly(current_upper, message)
+        classification = _classify_flow_anomaly(current_upper, _said_about_it(printer))
         if classification is None:
             return
 

@@ -1,0 +1,70 @@
+"""A Klipper printer in the middle of a print, answering on this computer, and a Kiln with it saved."""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+NAME = "voron"
+#: What Kiln says when it did not find, or did not reach, a printer that is saved and on.
+NOT_THERE = re.compile(
+    r"set up here|no printer named|not (?:registered|found)|no active|unknown printer|\boffline\b|has no attribute"
+    r"|not iterable|Traceback|didn't answer|couldn't reach", re.IGNORECASE,
+)
+
+
+class Klipper(BaseHTTPRequestHandler):
+    def log_message(self, *_args: Any) -> None: ...
+
+    def do_GET(self) -> None:
+        path = self.path.split("?")[0]
+        self.server.asked.append(path)  # type: ignore[attr-defined]
+        length = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(length)
+        status = {
+            "print_stats": {"state": "printing", "filename": "part.gcode", "print_duration": 60, "total_duration": 60},
+            "virtual_sdcard": {"progress": 0.4, "is_active": True}, "display_status": {"progress": 0.4},
+            "toolhead": {"extruder": "extruder", "homed_axes": "xyz"}, "webhooks": {"state": "ready"},
+            "extruder": {"temperature": 215.0, "target": 215.0}, "heater_bed": {"temperature": 60.0, "target": 60.0},
+        }
+        answers: dict[str, Any] = {
+            "/printer/objects/query": {"status": status}, "/printer/objects/list": {"objects": list(status)},
+            "/server/info": {"klippy_connected": True, "klippy_state": "ready", "components": []},
+            "/printer/info": {"state": "ready", "hostname": NAME, "software_version": "v0.12"},
+            "/server/files/list": [{"path": "part.gcode", "size": 100, "modified": 1.0}],
+            "/server/files/metadata": {"filename": "part.gcode", "size": 100, "estimated_time": 600},
+            "/server/webcams/list": {"webcams": []}, "/server/history/list": {"count": 0, "jobs": []},
+            "/machine/update/status": {"busy": False, "version_info": {"klipper": {"version": "v0.12", "remote_version": "v0.12"}}},
+        }
+        body = json.dumps({"result": answers.get(path, "ok")}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_POST = do_GET
+
+
+def turned_on() -> ThreadingHTTPServer:
+    """The printer, answering; ``asked`` is what it was asked."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Klipper)
+    server.daemon_threads = True
+    server.asked = []  # type: ignore[attr-defined]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def saved_in(config: Path, server: ThreadingHTTPServer) -> None:
+    """Save the printer in *config* the way Kiln keeps one."""
+    config.touch(mode=0o600)
+    host = f"http://127.0.0.1:{server.server_port}"
+    config.write_text(yaml.safe_dump({
+        "active_printer": NAME, "printers": {NAME: {"type": "moonraker", "host": host, "printer_model": "voron_2"}},
+    }), encoding="utf-8")

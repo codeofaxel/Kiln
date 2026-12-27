@@ -313,7 +313,7 @@ class TestSchedule:
         ceiling(11.0)
         printer = _Fdm(layer=1)
         run = runner.RunState(
-            segments=(runner.Segment(1, 1, 300),), printer_name="voron", watching=None,
+            segments=(runner.Segment(1, 1, 300),), printer_name="voron",
         )
         assert runner._tick(run, printer) is True
         assert printer.sent == ["M220 S300"]  # layer 1 alone bears it; the rest of the print would not
@@ -485,7 +485,7 @@ class TestGoingPast:
         finally:
             server.run_speed_schedule(action="stop")
         run = runner.RunState(
-            segments=(runner.Segment(1, 6, 300),), printer_name="voron", watching=None, past_the_melt_limit=True,
+            segments=(runner.Segment(1, 6, 300),), printer_name="voron", past_the_melt_limit=True,
         )
         assert runner._tick(run, printer) is True
         assert printer.sent[-1] == "M220 S300"
@@ -493,7 +493,7 @@ class TestGoingPast:
     def test_a_schedule_run_without_the_choice_still_holds_each_segment(self, sent_by_kiln):
         sent_by_kiln(NEAR_LIMIT)
         printer = _Fdm(layer=1)
-        run = runner.RunState(segments=(runner.Segment(1, 6, 300),), printer_name="voron", watching=None)
+        run = runner.RunState(segments=(runner.Segment(1, 6, 300),), printer_name="voron")
         assert runner._tick(run, printer) is True
         assert printer.sent == ["M220 S100"]
 

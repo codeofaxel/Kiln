@@ -91,14 +91,12 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln.auto_record_hook import cancel_intent_pending, note_cancel_requested
 from kiln.printers.bambu_pauses import pause_kind_of
-
-if TYPE_CHECKING:
-    from kiln.printers.job_identity import JobIdentity
+from kiln.printers.job_identity import DIFFERENT, SAME, JobIdentity, SeenAs, clean_native_id, resolve_label
 
 logger = logging.getLogger(__name__)
 
@@ -520,9 +518,8 @@ class PrintWatchdog:
         self._armed_at: float | None = None
         self._took_up_a_job = False
         # Every real id and every name the bound job has been seen under while
-        # Kiln kept watching it run.  Both empty until the printer names it.
-        self._job_ids: set[str] = set()
-        self._job_names: dict[str, JobIdentity] = {}
+        # Kiln kept watching it run.  Empty until the printer names it.
+        self._seen_as = SeenAs()
         # When a reading last vouched for a run state; and, once Kiln has lost
         # sight of the bound job, how -- until that job is seen again.
         self._last_contact_at: float | None = None
@@ -763,7 +760,6 @@ class PrintWatchdog:
         status is a merge of partial frames, so one print can arrive under more
         than one name, and every one it is seen under is remembered.
         """
-        from kiln.printers.job_identity import DIFFERENT, SAME, clean_native_id, resolve_label
         from kiln.printers.progress_motion import WATCHED_ENDING_MAX_GAP_S
 
         word = _confirmed_state_word(state)
@@ -798,15 +794,15 @@ class PrintWatchdog:
 
         job_id = clean_native_id(getattr(job, "job_id", None))
         named = resolve_label(job)
-        if not self._job_ids and not self._job_names:
+        if not self._seen_as:
             if self._is_the_started_file(job_id, named):
-                self._remember(job_id, named)
+                self._seen_as.remember(job)
                 self._lost_sight = None
             return False
 
-        relation = self._relation(job_id, named)
+        relation = self._seen_as.compare(job)
         if relation == SAME or self._lost_sight is None:
-            self._remember(job_id, named)
+            self._seen_as.remember(job)
             self._lost_sight = None
             return False
         if relation == DIFFERENT:
@@ -830,39 +826,6 @@ class PrintWatchdog:
             return named.label == self._started_label
         return job_id is not None
 
-    def _relation(self, job_id: str | None, named: JobIdentity | None) -> str:
-        """``compare`` against everything the bound job has been seen as.
-
-        The strongest axis both sides carry decides: ids when both have one (a
-        reprint started from a vendor's cloud gets a new id), names otherwise.
-        ``SAME`` when anything remembered matches; ``DIFFERENT`` only when
-        everything remembered on that axis is different.
-        """
-        from kiln.printers.job_identity import DIFFERENT, SAME, UNKNOWN, JobIdentity, compare
-
-        if job_id is not None and self._job_ids:
-            current = JobIdentity(native=job_id)
-            answers = {compare(current, JobIdentity(native=known)) for known in self._job_ids}
-        elif named is not None and self._job_names:
-            answers = {compare(named, known) for known in self._job_names.values()}
-        else:
-            return UNKNOWN
-        if SAME in answers:
-            return SAME
-        return DIFFERENT if answers == {DIFFERENT} else UNKNOWN
-
-    def _remember(self, job_id: str | None, named: JobIdentity | None) -> None:
-        """Add what this report calls the bound job to what the job is known by."""
-        if job_id is not None:
-            self._job_ids.add(job_id)
-        if named is not None:
-            known = self._job_names.get(named.label)
-            # The latest start estimate for a name, so a drift Kiln watches
-            # happen -- firmware that stops counting while paused -- is followed
-            # rather than accumulated.  Never a known start traded for none.
-            if known is None or named.started_at is not None:
-                self._job_names[named.label] = named
-
     def _retire(self, reason: str) -> None:
         """Leave, stopping nothing: the print this was armed for is not on the machine."""
         self._retired = True
@@ -878,8 +841,8 @@ class PrintWatchdog:
         return repr(self._started_label) if self._started_label else "the print Kiln started"
 
     def _bound_names(self) -> str:
-        names = [repr(name) for name in sorted(self._job_names)]
-        names += [f"job {job_id}" for job_id in sorted(self._job_ids)]
+        names = [repr(name) for name in sorted(self._seen_as.names)]
+        names += [f"job {job_id}" for job_id in sorted(self._seen_as.ids)]
         return " / ".join(names)
 
     @staticmethod

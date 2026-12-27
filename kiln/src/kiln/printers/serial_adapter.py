@@ -37,6 +37,9 @@ from kiln.printers.base import (
     UploadResult,
     WaitingForUser,
     canonical_model_key,
+    emergency_stop_words,
+    error_words,
+    halted_state,
     hardware_stop_waiting,
     nothing_sent_yet,
     reheat_before_resume,
@@ -70,6 +73,16 @@ _GENERIC_MACHINE_TYPES = frozenset({"3d printer", "marlin", "unknown", "reprap"}
 _UNKNOWN_COMMAND_MARK = "unknown command:"
 # The host keepalive
 _WAITING_FOR_USER_MARKS = ("busy: paused for user", "busy: paused for input")
+#: What Marlin prints when it has halted.
+_HALTED_MARKS = ("printer halted", "kill() called", "system stopped")
+#: All it prints when it was told to, by an emergency stop.
+_TOLD_TO_HALT = "Printer halted. kill() called!"
+_CLEARED_BY_POWER = "Then turn the printer off and on again: it takes no commands until that is done."
+_EMERGENCY_STOP_SENT = (
+    "Kiln sent the printer an emergency stop. If it is still moving, turn it off. To use it again, turn it off and on."
+)
+#: How it begins a line that names an error.
+_ERROR_MARK_RE = re.compile(r"\s*error:?\s*", re.IGNORECASE)
 _BUSY_PROCESSING_MARK = "busy: processing"
 
 _WAITING_FOR_USER_REMEDY = (
@@ -213,6 +226,11 @@ class SerialPrinterAdapter(PrinterAdapter):
 
         self._waiting_for_user: bool = False
 
+        # What the firmware printed when it halted; it answers nothing after that.
+        self._halted: str | None = None
+        # Whether the link was closed by an emergency stop.
+        self._emergency_stop_sent: bool = False
+
         self._machine_type: str | None = None
         self._capturing_machine_type: bool = False
 
@@ -300,6 +318,7 @@ class SerialPrinterAdapter(PrinterAdapter):
                 cause=exc,
             ) from exc
 
+        self._halted, self._emergency_stop_sent = None, False
         self._wait_for_startup()
         self._connected = True
         logger.info("Connected to serial printer on %s @ %d baud", self._port, self._baudrate)
@@ -443,7 +462,8 @@ class SerialPrinterAdapter(PrinterAdapter):
         assert self._serial is not None
 
         try:
-            # Flush any stale data in the input buffer.
+            # Flush any stale data in the input buffer, but for the firmware's word that it has stopped.
+            self._note_a_halt(self._unread())
             self._serial.reset_input_buffer()
 
             cmd_line = command.strip() + "\n"
@@ -503,11 +523,13 @@ class SerialPrinterAdapter(PrinterAdapter):
                     continue
                 if lower.startswith("ok"):
                     self._waiting_for_user = False
+                    self._halted = None
                     if refused_as_unknown:
                         raise UnsupportedCommand(command.strip())
                     return "\n".join(response_lines)
                 if lower.startswith("error:") or lower.startswith("error"):
-                    raise PrinterError(f"Firmware error for '{command}': {line}")
+                    self._note_a_halt(line)
+                    raise PrinterError(f"Firmware error for '{command}': {line}", detail=_ERROR_MARK_RE.sub("", line))
         finally:
             self._serial.timeout = old_timeout
 
@@ -517,6 +539,18 @@ class SerialPrinterAdapter(PrinterAdapter):
         raise PrinterError(
             f"Timeout ({timeout}s) waiting for response to '{command}'. Received so far: {' | '.join(response_lines)}"
         )
+
+    def _unread(self) -> str:
+        """What the printer has said since the last command."""
+        waiting = getattr(self._serial, "in_waiting", 0)
+        said = self._serial.read(waiting) if isinstance(waiting, int) and waiting > 0 else b""
+        return said.decode("utf-8", errors="replace") if isinstance(said, bytes) else ""
+
+    def _note_a_halt(self, said: str) -> None:
+        """Keep the firmware's own reason, the first it gives, when *said* is it stopping itself."""
+        if self._halted is None and any(mark in said.lower() for mark in _HALTED_MARKS):
+            lines = [_ERROR_MARK_RE.sub("", line).strip() for line in said.splitlines() if _ERROR_MARK_RE.match(line)]
+            self._halted = " ".join(lines) or said.strip()
 
     def _send_and_parse(self, command: str) -> dict[str, Any]:
         """Send a G-code command and parse key:value pairs from the response."""
@@ -573,6 +607,7 @@ class SerialPrinterAdapter(PrinterAdapter):
             return PrinterState(
                 connected=False,
                 state=PrinterStatus.OFFLINE,
+                remedy=_EMERGENCY_STOP_SENT if self._emergency_stop_sent else None,
             )
 
         try:
@@ -585,12 +620,13 @@ class SerialPrinterAdapter(PrinterAdapter):
                 remedy=_WAITING_FOR_USER_REMEDY,
             )
         except PrinterError as exc:
-            msg = str(exc).lower()
-            if "firmware error" in msg or "printer halted" in msg or "thermal runaway" in msg:
-                return PrinterState(
-                    connected=True,
-                    state=PrinterStatus.ERROR,
+            if self._halted is not None:
+                return halted_state(
+                    emergency_stop_words(then=_CLEARED_BY_POWER) if self._halted == _TOLD_TO_HALT
+                    else error_words(self._halted, stopped=True, then=_CLEARED_BY_POWER)
                 )
+            if "firmware error" in str(exc).lower():
+                return PrinterState(connected=True, state=PrinterStatus.ERROR, **error_words(exc.detail))
             return PrinterState(
                 connected=False,
                 state=PrinterStatus.OFFLINE,
@@ -1269,7 +1305,7 @@ class SerialPrinterAdapter(PrinterAdapter):
 
         self._current_file = None
         self._paused = False
-        self._connected = False
+        self._connected, self._emergency_stop_sent = False, True
         return PrintResult(
             success=True,
             message="Emergency stop triggered (M112 sent). Printer will need to be reset.",
@@ -1304,7 +1340,15 @@ class SerialPrinterAdapter(PrinterAdapter):
     # ------------------------------------------------------------------
 
     def clear_error(self) -> PrintResult:
-        """Restart Marlin after a kill, with ``M999``."""
+        """Restart Marlin after it has stopped with an error, with ``M999``, which one that has halted does not hear."""
+        if self._halted is not None:
+            return PrintResult(
+                success=False,
+                message=(
+                    "The printer has halted, and takes no commands until it is turned off and on again. "
+                    "Kiln sent nothing."
+                ),
+            )
         self.send_gcode(["M999"])
         return PrintResult(
             success=True,
