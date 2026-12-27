@@ -658,7 +658,7 @@ class ElegooAdapter(PrinterAdapter):
 
         with self._state_lock:
             if not self._last_status:
-                return PrinterState(connected=True, state=PrinterStatus.IDLE)
+                return PrinterState(connected=True, state=PrinterStatus.UNKNOWN)
             return self._build_state_from_cache(
                 dict(self._last_status),
                 age=self._print_state_age_locked(),
@@ -673,17 +673,11 @@ class ElegooAdapter(PrinterAdapter):
         stale_after: float | None = None,
     ) -> PrinterState:
         """Convert cached SDCP status to :class:`PrinterState`."""
-        print_status = status.get("CurrentStatus", status.get("Status", 0))
+        print_status = status.get("CurrentStatus", status.get("Status"))
         # SDCP V3 (e.g. Centauri Carbon) returns CurrentStatus as a list.
         if isinstance(print_status, list):
-            print_status = print_status[0] if print_status else 0
-        if isinstance(print_status, str):
-            try:
-                print_status = int(print_status)
-            except (ValueError, TypeError):
-                print_status = 0
-
-        mapped = _PRINT_STATUS_MAP.get(print_status, PrinterStatus.UNKNOWN)
+            print_status = print_status[0] if print_status else None
+        mapped = _PRINT_STATUS_MAP.get(_safe_int(print_status), PrinterStatus.UNKNOWN)
 
         # Extract temperatures — SDCP uses various field names.
         tool_actual = _safe_float(status.get("TempOfNozzle", status.get("NozzleTemp")))

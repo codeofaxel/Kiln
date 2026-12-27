@@ -64,6 +64,7 @@ from kiln.printers.base import (
     over_cap,
     picture_from_answer,
     redact_url_credentials,
+    refuse_on_a_print,
     reported_bytes,
     settle_unanswered,
     where_parts,
@@ -527,10 +528,7 @@ def _send_daily_report(adapter: Any, offered_by: Any) -> None:
 def _map_moonraker_state(state_string: str, print_state: str | None = None) -> PrinterStatus:
     """Translate a Moonraker state string to a :class:`PrinterStatus`."""
     if state_string == "ready" and print_state:
-        mapped = _STATE_MAP.get(print_state)
-        if mapped is not None:
-            return mapped
-
+        return _STATE_MAP.get(print_state, PrinterStatus.UNKNOWN)
     return _STATE_MAP.get(state_string, PrinterStatus.UNKNOWN)
 
 
@@ -1386,6 +1384,16 @@ class MoonrakerAdapter(PrinterAdapter):
         except Exception as exc:  # noqa: BLE001 — courtesy import, non-fatal
             logger.debug("Moonraker history backfill failed: %s", exc)
 
+    @staticmethod
+    def _unanswered(exc: PrinterError) -> PrinterState:
+        """The reading when a question the state is read from got no answer;
+        raises *exc* when the printer answered that something is wrong."""
+        if exc.cause and isinstance(exc.cause, (ReqConnectionError, Timeout)):
+            return PrinterState(connected=False, state=PrinterStatus.OFFLINE)
+        if exc.code == _KLIPPER_NOT_RUNNING_CODE:
+            return nothing_behind_state(_KLIPPER_NOT_RUNNING)
+        raise exc
+
     def _read_state(self) -> PrinterState:
         """Fetch the current printer state and temperatures."""
         # -- try push-based cache first ------------------------------------
@@ -1397,14 +1405,7 @@ class MoonrakerAdapter(PrinterAdapter):
         try:
             info = self._get_json("/printer/info")
         except PrinterError as exc:
-            if exc.cause and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-                return PrinterState(
-                    connected=False,
-                    state=PrinterStatus.OFFLINE,
-                )
-            if exc.code == _KLIPPER_NOT_RUNNING_CODE:
-                return nothing_behind_state(_KLIPPER_NOT_RUNNING)
-            raise
+            return self._unanswered(exc)
 
         klippy_state = _safe_get(info, "result", "state", default="unknown")
         if not isinstance(klippy_state, str):
@@ -1432,11 +1433,8 @@ class MoonrakerAdapter(PrinterAdapter):
                     _PRINTER_FAULTS_OBJECT: "exceptions",
                 },
             )
-        except PrinterError:
-            return PrinterState(
-                connected=True,
-                state=_map_moonraker_state(klippy_state),
-            )
+        except PrinterError as exc:
+            return self._unanswered(exc)
 
         status = _safe_get(objects, "result", "status", default={})
 
@@ -1457,10 +1455,11 @@ class MoonrakerAdapter(PrinterAdapter):
         bed_actual = bed.get("temperature") if isinstance(bed, dict) else None
         bed_target = bed.get("target") if isinstance(bed, dict) else None
 
-        print_stats = _safe_get(status, "print_stats", default={})
+        print_stats = _safe_get(status, "print_stats", default=None)
         print_state = print_stats.get("state") if isinstance(print_stats, dict) else None
-
-        mapped_status = _map_moonraker_state(klippy_state, print_state)
+        # Klipper answers {} for a part it is set up without; anything else with no state says nothing of a print
+        unsaid = not print_state and print_stats != {}
+        mapped_status = PrinterStatus.UNKNOWN if unsaid else _map_moonraker_state(klippy_state, print_state)
 
         chamber = _safe_get(status, "temperature_sensor chamber", default={})
         chamber_actual = chamber.get("temperature") if isinstance(chamber, dict) else None
@@ -1494,6 +1493,9 @@ class MoonrakerAdapter(PrinterAdapter):
             return None
         # The push feed carries the first head only; another head in use is read over HTTP
         if _safe_get(cached, "toolhead", "extruder", default="extruder") != "extruder":
+            return None
+        # So is the print, until the feed has said how it is
+        if not _safe_get(cached, "print_stats", "state", default=None):
             return None
 
         # Extruder
@@ -2970,16 +2972,7 @@ class MoonrakerAdapter(PrinterAdapter):
         component: str | None = None,
     ) -> FirmwareUpdateResult:
         """Trigger an update via Moonraker's update manager."""
-        try:
-            state = self.get_state()
-            if state.effective_state == PrinterStatus.PRINTING:
-                raise PrinterError("Kiln can't update the firmware while printing. Wait for the current print to finish.")
-        except PrinterError:
-            raise
-        except Exception as exc:
-            logger.debug(
-                "Failed to check printer state before firmware update: %s", exc
-            )
+        refuse_on_a_print(self.get_state(), "update the firmware")
 
         payload = {}
         if component:
@@ -3008,6 +3001,7 @@ class MoonrakerAdapter(PrinterAdapter):
         """Roll back a component to its previous version."""
         if not component:
             raise PrinterError("Component name is required for rollback.")
+        refuse_on_a_print(self.get_state(), "roll back the firmware")
 
         try:
             self._post(

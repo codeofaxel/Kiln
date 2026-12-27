@@ -17,6 +17,7 @@ from io import StringIO
 from typing import Any
 
 from kiln.print_figures import NOT_KNOWN
+from kiln.quoted_text import for_a_person
 
 # How each printer state is colored in the terminal.  ONE table for both
 # readouts below — they carried separate copies of it, which is how a new
@@ -136,7 +137,7 @@ _CODE_WORD = re.compile(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*")
 def said_to_a_person(message: Any) -> str:
     """*message* when it is a sentence; :data:`NO_SENTENCE` when it is empty
     or a bare code word, which a person cannot act on."""
-    text = str(message or "").strip()
+    text = for_a_person(message or "").strip()
     if not text or (_CODE_WORD.fullmatch(text) and (text.isupper() or "_" in text or text.islower())):
         return NO_SENTENCE
     return text
@@ -168,9 +169,9 @@ def format_response(
 
     if data:
         if RICH_AVAILABLE:
-            lines = [f"[bold]{k}:[/bold] {v}" for k, v in data.items()]
+            lines = [f"[bold]{k}:[/bold] {for_a_person(v)}" for k, v in data.items()]
             return _render(Panel("\n".join(lines), border_style="green"))
-        return "\n".join(f"{k}: {v}" for k, v in data.items())
+        return "\n".join(f"{k}: {for_a_person(v)}" for k, v in data.items())
 
     return f"Status: {status}"
 
@@ -267,12 +268,12 @@ def format_status(
     bed_actual = state.get("bed_temp_actual")
     bed_target = state.get("bed_temp_target")
     # Why the printer gives no current reading, and what to do about it.
-    remedy = state.get("remedy")
+    remedy = for_a_person(state.get("remedy") or "")
     # Present only when the four above are blank for a trust reason.
     temperature_note = state.get("temperature_note")
     # Present only when the printer is reporting a fault nobody has cleared.
-    fault_note = state.get("fault_note")
-    fault_remedy = state.get("fault_remedy")
+    fault_note = for_a_person(state.get("fault_note") or "")
+    fault_remedy = for_a_person(state.get("fault_remedy") or "")
     # A pause the printer's own code names is no fault, and is not shown as one.
     paused = bool(state.get("pause_kind"))
     # What the printer's own screen shows for it: every code in the

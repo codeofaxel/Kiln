@@ -169,6 +169,12 @@ def unquote(value: str) -> str:
     return value
 
 
+def for_a_person(text: Any) -> str:
+    """*text* as a person reads it: each quoted value in quotation marks in
+    place of the fence, which is there for an agent."""
+    return str(text).replace(OPEN, "\u201c").replace(CLOSE, "\u201d")
+
+
 def unquote_arguments(arguments: Any) -> Any:
     """*arguments* with every string that is exactly one fence unwrapped."""
     if isinstance(arguments, str):
@@ -393,6 +399,7 @@ __all__ = [
     "fence_call_result",
     "fence_json_text",
     "fenced_copy",
+    "for_a_person",
     "for_agent",
     "install",
     "unquote",

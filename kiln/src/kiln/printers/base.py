@@ -1422,10 +1422,23 @@ def describe_unread_printer(heard: str, *, last_heard: str = "") -> str:
     )
 
 
+#: What Kiln says of a printer that answered and left out whether it is printing.
+PRINT_NOT_SAID = (
+    "The printer answered Kiln without saying what it is doing, so Kiln cannot tell whether a print is on it. "
+    "Look at the printer's screen before doing anything. With nothing printing, try again in a minute, and if "
+    "that says the same, turn the printer off and on."
+)
+
+
 def unread_note(state: Any, *, last_heard: str = "") -> str | None:
-    """:func:`describe_unread_printer` for a stale *state*; ``None`` for any
-    other reading.  The one freshness check the doors that act share."""
-    if not isinstance(state, PrinterState) or state.state is not PrinterStatus.STALE:
+    """Why *state* does not tell whether the printer is printing: it is stale
+    (:func:`describe_unread_printer`), or the printer did not say.  ``None``
+    for any other reading.  The one check the doors that act share."""
+    if not isinstance(state, PrinterState):
+        return None
+    if state.connected and state.effective_state is PrinterStatus.UNKNOWN:
+        return PRINT_NOT_SAID
+    if state.state is not PrinterStatus.STALE:
         return None
     age = state.state_age_seconds
     known = isinstance(age, (int, float)) and math.isfinite(age)
@@ -1433,6 +1446,21 @@ def unread_note(state: Any, *, last_heard: str = "") -> str | None:
     return describe_unread_printer(
         f"Kiln has not heard from the printer for {aged}", last_heard=last_heard
     )
+
+
+def refuse_unless_it_says(state: Any, doing: str) -> None:
+    """Raise when *state* does not tell whether the printer is printing: it
+    may be, so *doing* waits."""
+    if (unread := unread_note(state)) is not None:
+        raise PrinterError(f"Kiln did not {doing}. {unread}")
+
+
+def refuse_on_a_print(state: Any, doing: str) -> None:
+    """Raise when a print is on the printer, or it does not say: *doing*
+    restarts the printer, and the print would be lost."""
+    refuse_unless_it_says(state, doing)
+    if getattr(state, "is_occupied", False) is True:
+        raise PrinterError(f"Kiln can't {doing} while printing or paused. Wait for the current print to finish.")
 
 
 def stuck_job_note(state: PrinterState, job: JobProgress) -> str | None:
@@ -1640,14 +1668,22 @@ def error_words(said: Any = None, *, stopped: bool = False, then: str | None = N
     }
 
 
+_EMERGENCY_STOPPED = "The printer is halted, which is how an emergency stop leaves it."
+
+
 def emergency_stop_words(*, then: str | None = None) -> dict[str, str]:
     """The ``fault_note`` and ``fault_remedy`` of a printer halted the way an
     emergency stop halts it.  *then*: as for :func:`error_words`."""
     first = "Make sure it is safe to start again."
     return {
-        "fault_note": "The printer is halted, which is how an emergency stop leaves it.",
+        "fault_note": _EMERGENCY_STOPPED,
         "fault_remedy": f"{first} {then}" if then else describe_fault_remedy(first),
     }
+
+
+def emergency_stopped(state: Any) -> bool:
+    """Whether *state* is the reading of a printer an emergency stop halted."""
+    return getattr(state, "fault_note", None) == _EMERGENCY_STOPPED
 
 
 def halted_state(words: dict[str, str]) -> PrinterState:
@@ -4388,6 +4424,7 @@ class PrinterAdapter(ABC):
                 f"Refusing to {action} {what} while a print is running. "
                 "Pause the print first, or wait for it to finish."
             )
+        refuse_unless_it_says(state, f"{action} {what}")
         paused = state.effective_state == PrinterStatus.PAUSED
 
         window = self._filament_material_window(material, slot)
@@ -4968,6 +5005,8 @@ class PrinterAdapter(ABC):
                 "over the part and homing travels. Resume or cancel the print "
                 "first."
             )
+        if not options.get("plan_only"):
+            refuse_unless_it_says(state, "home the head")
         self._record_plate_clear(options)
         result = self._home_axes_impl(wanted, dict(options))
         if result.success:
@@ -5120,6 +5159,8 @@ class PrinterAdapter(ABC):
                 "already parked the head for the pause, and Kiln does not travel "
                 "over a part mid-print. Resume or cancel the print first."
             )
+        if not options.get("plan_only"):
+            refuse_unless_it_says(state, "park the head")
         self._record_plate_clear(options)
         result = self._park_head_impl(dict(options))
         result.action = "park"

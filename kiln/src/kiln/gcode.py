@@ -1369,15 +1369,22 @@ def print_in_flight(printer: Any) -> str | None:
     return ("fault" if headline is PrinterStatus.ERROR else "unread")
 
 
+def unread_refusal(not_done: str) -> str:
+    """What a door says when it leaves a printer alone because Kiln could not read whether a print is on it.
+    *not_done* is what it did not do, and why a print would mind: "level the bed: that homes and probes the plate"."""
+    what, _, why = not_done.partition(": ")
+    return (
+        f"Kiln did not {what}: it could not read whether a print is on the printer"
+        f"{f', and {why}' if why else ''}. {_STILL_SENT['unread']}"
+    )
+
+
 def calibration_refusal(printer: Any) -> str | None:
     """Why a calibration is not started on *printer* now, or ``None``."""
     if (job := print_in_flight(printer)) is None:
         return None
     if job == "unread":
-        return (
-            "Kiln did not start a calibration: it could not read whether a print is on the printer, and calibrating "
-            f"homes and probes the plate. {_STILL_SENT[job]}"
-        )
+        return unread_refusal("start a calibration: calibrating homes and probes the plate")
     if job == "fault":
         return (
             "Kiln did not start a calibration: the printer reports a fault, so Kiln cannot tell whether a print is "

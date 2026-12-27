@@ -54,6 +54,7 @@ from kiln.printers.base import (
     nothing_behind_state,
     over_cap,
     picture_from_answer,
+    refuse_on_a_print,
     reported_bytes,
     where_parts,
     write_capped,
@@ -895,9 +896,10 @@ class OctoPrintAdapter(PrinterAdapter):
         except PrinterError:
             reason = ""
         because = f": {fence(reason.strip()[:300])}" if isinstance(reason, str) and reason.strip() else ""
+        first = "Find out what caused that and put it right first. Then check" if because else "Check"
         return (
-            f"OctoPrint is running, but it isn't connected to the printer{because}. Check that the printer is switched "
-            "on and its USB cable is in, then press Connect in OctoPrint."
+            f"OctoPrint is running, but it isn't connected to the printer{because}. {first} that the printer is "
+            "switched on and its USB cable is in, and press Connect in OctoPrint."
         )
 
     def _state_from_push_cache(self) -> PrinterState | None:
@@ -1862,9 +1864,7 @@ class OctoPrintAdapter(PrinterAdapter):
     ) -> FirmwareUpdateResult:
         """Trigger an update via OctoPrint's Software Update plugin."""
         try:
-            state = self.get_state()
-            if state.effective_state == PrinterStatus.PRINTING:
-                raise PrinterError("Kiln can't update the firmware while printing. Wait for the current print to finish.")
+            refuse_on_a_print(self.get_state(), "update the firmware")
         except PrinterError:
             raise
         except Exception as exc:

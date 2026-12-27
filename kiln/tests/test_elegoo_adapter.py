@@ -276,7 +276,7 @@ class TestStateMapping:
 
     def test_build_state_invalid_string_status(self, adapter_with_ws: ElegooAdapter) -> None:
         state = adapter_with_ws._build_state_from_cache({"CurrentStatus": "invalid"})
-        assert state.state == PrinterStatus.IDLE  # defaults to 0 → IDLE
+        assert state.state == PrinterStatus.UNKNOWN
 
 
 # ---------------------------------------------------------------------------
@@ -294,12 +294,12 @@ class TestGetState:
         assert state.state == PrinterStatus.OFFLINE
         assert state.connected is False
 
-    def test_returns_idle_when_no_status(self) -> None:
+    def test_a_printer_not_heard_from_yet_is_not_called_idle(self) -> None:
         adapter = _adapter()
         with mock.patch.object(adapter, "_ensure_ws"), mock.patch.object(adapter, "_send_command"):
             adapter._connected = True
             state = adapter.get_state()
-        assert state.state == PrinterStatus.IDLE
+        assert state.state == PrinterStatus.UNKNOWN
 
     def test_returns_cached_state_during_backoff(self) -> None:
         adapter = _adapter()

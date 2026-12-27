@@ -12,6 +12,9 @@ from typing import Any
 import yaml
 
 NAME = "voron"
+#: Two ways a printer in the middle of a print answers without saying so: it leaves the print out, or it
+#: answers that it is there and fails the question about the print.
+UNSAID, FAILED = "unsaid", "failed"
 #: What Kiln says when it did not find, or did not reach, a printer that is saved and on.
 NOT_THERE = re.compile(
     r"set up here|no printer named|not (?:registered|found)|no active|unknown printer|\boffline\b|has no attribute"
@@ -25,14 +28,17 @@ class Klipper(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?")[0]
         self.server.asked.append(path)  # type: ignore[attr-defined]
-        length = int(self.headers.get("Content-Length") or 0)
-        self.rfile.read(length)
+        sent = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", errors="replace")
+        if self.command != "GET":
+            self.server.told.append(" ".join([self.path, sent]).strip())  # type: ignore[attr-defined]
         status = {
-            "print_stats": {"state": "printing", "filename": "part.gcode", "print_duration": 60, "total_duration": 60},
+            "print_stats": {"state": self.server.doing, "filename": "part.gcode", "print_duration": 60, "total_duration": 60},  # type: ignore[attr-defined]
             "virtual_sdcard": {"progress": 0.4, "is_active": True}, "display_status": {"progress": 0.4},
             "toolhead": {"extruder": "extruder", "homed_axes": "xyz"}, "webhooks": {"state": "ready"},
             "extruder": {"temperature": 215.0, "target": 215.0}, "heater_bed": {"temperature": 60.0, "target": 60.0},
         }
+        if self.server.doing == UNSAID:  # type: ignore[attr-defined]
+            del status["print_stats"]
         answers: dict[str, Any] = {
             "/printer/objects/query": {"status": status}, "/printer/objects/list": {"objects": list(status)},
             "/server/info": {"klippy_connected": True, "klippy_state": "ready", "components": []},
@@ -42,21 +48,23 @@ class Klipper(BaseHTTPRequestHandler):
             "/server/webcams/list": {"webcams": []}, "/server/history/list": {"count": 0, "jobs": []},
             "/machine/update/status": {"busy": False, "version_info": {"klipper": {"version": "v0.12", "remote_version": "v0.12"}}},
         }
-        body = json.dumps({"result": answers.get(path, "ok")}).encode()
-        self.send_response(200)
+        failed = path == "/printer/objects/query" and self.server.doing == FAILED  # type: ignore[attr-defined]
+        body = json.dumps({"error": {"code": 500, "message": "Timeout"}} if failed else {"result": answers.get(path, "ok")}).encode()
+        self.send_response(500 if failed else 200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
-    do_POST = do_GET
+    do_POST = do_DELETE = do_GET
 
 
-def turned_on() -> ThreadingHTTPServer:
-    """The printer, answering; ``asked`` is what it was asked."""
+def turned_on(doing: str = "printing") -> ThreadingHTTPServer:
+    """The printer, answering; ``asked`` is what it was asked, ``told`` what it was told to do."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), Klipper)
     server.daemon_threads = True
-    server.asked = []  # type: ignore[attr-defined]
+    server.asked, server.told = [], []  # type: ignore[attr-defined]
+    server.doing = doing  # type: ignore[attr-defined]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 

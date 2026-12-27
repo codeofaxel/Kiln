@@ -648,7 +648,7 @@ class EmergencyCoordinator:
                 "power switch. "
                 "Kiln will start nothing on it until the stop is cleared."
             )
-            actions = list(_FDM_EMERGENCY_ACTIONS)
+            actions = []  # nothing here is known to have been done
             logger.error(
                 "Failed to deliver emergency G-code to %s: %s",
                 printer_id,

@@ -9,6 +9,7 @@ import pytest
 
 from kiln.bed_leveling import BedLevelManager, LevelingPolicy, LevelingStatus
 from kiln.persistence import KilnDB
+from kiln.printers.base import PrinterState, PrinterStatus
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -29,9 +30,15 @@ def mgr(db, bus):
     return BedLevelManager(db=db, event_bus=bus)
 
 
+def _idle_printer() -> MagicMock:
+    adapter = MagicMock()
+    adapter.get_state.return_value = PrinterState(connected=True, state=PrinterStatus.IDLE)
+    return adapter
+
+
 @pytest.fixture
 def mock_adapter():
-    adapter = MagicMock()
+    adapter = _idle_printer()
     adapter.send_gcode.return_value = True
     adapter.get_bed_mesh.return_value = {
         "probed_matrix": [[0.1, 0.2], [0.3, 0.1]],
@@ -310,7 +317,7 @@ class TestBedLevelManagerTrigger:
         assert result["mesh_data"] == {"probed_matrix": [[0.1, 0.2]]}
 
     def test_trigger_failure(self, mgr):
-        adapter = MagicMock()
+        adapter = _idle_printer()
         adapter.send_gcode.side_effect = Exception("Connection lost")
         adapter.get_bed_mesh.return_value = None
         result = mgr.trigger_level("p1", adapter)
@@ -322,7 +329,7 @@ class TestBedLevelManagerTrigger:
         assert bus.publish.call_count >= 2
 
     def test_trigger_failure_publishes_failed(self, mgr, bus):
-        adapter = MagicMock()
+        adapter = _idle_printer()
         adapter.send_gcode.side_effect = Exception("fail")
         adapter.get_bed_mesh.return_value = None
         mgr.trigger_level("p1", adapter)
@@ -350,8 +357,6 @@ class TestTriggerRefusesMidPrint:
     the refusal lives there."""
 
     def _adapter_in(self, status):
-        from kiln.printers.base import PrinterState
-
         adapter = MagicMock()
         adapter.get_state.return_value = PrinterState(connected=True, state=status)
         adapter.send_gcode.return_value = True
@@ -359,8 +364,6 @@ class TestTriggerRefusesMidPrint:
         return adapter
 
     def test_refused_while_printing(self, mgr):
-        from kiln.printers.base import PrinterStatus
-
         adapter = self._adapter_in(PrinterStatus.PRINTING)
         result = mgr.trigger_level("p1", adapter)
         assert result["success"] is False
@@ -368,27 +371,25 @@ class TestTriggerRefusesMidPrint:
         adapter.send_gcode.assert_not_called()
 
     def test_refused_while_paused(self, mgr):
-        from kiln.printers.base import PrinterStatus
-
         adapter = self._adapter_in(PrinterStatus.PAUSED)
         result = mgr.trigger_level("p1", adapter)
         assert result["success"] is False
         adapter.send_gcode.assert_not_called()
 
     def test_idle_proceeds(self, mgr):
-        from kiln.printers.base import PrinterStatus
-
         adapter = self._adapter_in(PrinterStatus.IDLE)
         result = mgr.trigger_level("p1", adapter)
         # Sent; with no answer from Kiln's servers it is not called leveled.
         assert result["verdict"] == "unconfirmed"
         adapter.send_gcode.assert_called_once()
 
-    def test_unreachable_state_fails_open(self, mgr):
-        adapter = MagicMock()
-        adapter.get_state.side_effect = RuntimeError("cannot be asked")
-        adapter.send_gcode.return_value = True
-        adapter.get_bed_mesh.return_value = None
+    @pytest.mark.parametrize("said", [
+        RuntimeError("cannot be asked"), PrinterState(connected=True, state=PrinterStatus.UNKNOWN),
+        PrinterState(connected=False, state=PrinterStatus.OFFLINE),
+    ], ids=["the question fails", "it does not say", "it is out of reach"])
+    def test_refused_when_nobody_can_say_whether_it_is_printing(self, mgr, said):
+        adapter = self._adapter_in(PrinterStatus.IDLE)
+        adapter.get_state.side_effect = [said] * 5
         result = mgr.trigger_level("p1", adapter)
-        assert result["verdict"] == "unconfirmed"
-        adapter.send_gcode.assert_called_once()
+        assert result["success"] is False and "could not read whether a print is on the printer" in result["message"]
+        adapter.send_gcode.assert_not_called()

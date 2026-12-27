@@ -333,6 +333,7 @@ from kiln.printers.base import (
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.engagement import refusal_in_flight as engagement_refusal_in_flight
 from kiln.printers.engagement import refusal_words as engagement_refusal_words
+from kiln.printers.job_identity import SeenAs
 from kiln.queue import JobNotFoundError, JobStatus, PrintQueue
 from kiln.registry import PrinterNotFoundError, PrinterRegistry
 from kiln.safety_profiles import export_profile as _export_profile
@@ -7385,6 +7386,9 @@ class _PauseKeepAlive:
         # apart from the thread: a hold that ends because both heaters were
         # switched off leaves a print that still needs that heat to resume.
         self._resume_nozzle: dict[str, float] = {}
+        # fingerprint -> the print that was paused, so its heat is never sent
+        # to another one the printer has on it by then.
+        self._paused: dict[str, SeenAs] = {}
 
     @staticmethod
     def _key(adapter: PrinterAdapter) -> str:
@@ -7394,13 +7398,14 @@ class _PauseKeepAlive:
 
     def start(
         self, adapter: PrinterAdapter, tool_target: float, bed_target: float,
-        *, leave_nozzle: bool = False,
+        *, leave_nozzle: bool = False, job: JobProgress | None = None,
     ) -> bool:
         """Hold *adapter*'s bed at *bed_target* and settle its nozzle.
 
         *tool_target* is the nozzle target the print was running at, which
         resume heats back to.  *leave_nozzle*: someone will work the filament
-        during this pause, so the hold never touches the nozzle.
+        during this pause, so the hold never touches the nozzle.  *job*: the
+        print that was paused, as the printer names it.
 
         A second pause of a machine already held refreshes only the adapter
         and the nozzle hand-off: its targets are read from a printer that is
@@ -7413,6 +7418,7 @@ class _PauseKeepAlive:
         key = self._key(adapter)
         label = _lifecycle_printer_name(adapter)
         nozzle = float(tool_target or 0.0)
+        self._forget_if_another(adapter, job)
         with self._lock:
             entry = self._entries.get(key)
             if entry is not None and entry["thread"].is_alive():
@@ -7424,6 +7430,9 @@ class _PauseKeepAlive:
                 return False
             if nozzle > 0:
                 self._resume_nozzle[key] = nozzle
+            paused = self._paused[key] = SeenAs(under_way=True)
+            if job is not None:
+                paused.remember(job)
             stop_event = threading.Event()
             thread = threading.Thread(
                 target=self._loop,
@@ -7445,6 +7454,10 @@ class _PauseKeepAlive:
                 "paused_at": time.monotonic(),
                 # When the bed hold began; the hold ends this long after it.
                 "held_since": time.monotonic(),
+                # When the printer was last read, and whether a read has
+                # failed since.
+                "read_at": time.monotonic(),
+                "missed": False,
             }
             thread.start()
             return True
@@ -7459,8 +7472,25 @@ class _PauseKeepAlive:
         with self._lock:
             entry = self._entries.pop(key, None)
             self._resume_nozzle.pop(key, None)
+            self._paused.pop(key, None)
         if entry is not None:
             entry["stop_event"].set()
+
+    def _forget_if_another(self, adapter: PrinterAdapter, job: JobProgress | None = None) -> None:
+        """Forget the pause when the printer has another print on it by now:
+        *job*, or the one it names when asked."""
+        with self._lock:
+            paused = self._paused.get(self._key(adapter))
+        if paused is None:
+            return
+        try:
+            another = paused.moved_on(adapter.get_job() if job is None else job)
+        except Exception as exc:  # noqa: BLE001 -- unread, it is taken for the print that was paused
+            logger.info("Pause hold: could not read which print is on %s: %s", _lifecycle_printer_name(adapter), exc)
+            return
+        if another:
+            logger.info("Pause hold: %s has another print on it; the paused one is forgotten", _lifecycle_printer_name(adapter))
+            self.stop(adapter)
 
     def is_running(self, adapter: PrinterAdapter) -> bool:
         with self._lock:
@@ -7520,6 +7550,7 @@ class _PauseKeepAlive:
         """
         import time
 
+        self._forget_if_another(adapter)
         with self._lock:
             key = self._key(adapter)
             entry = self._entries.get(key)
@@ -7533,11 +7564,13 @@ class _PauseKeepAlive:
             return self._resume_nozzle.get(key)
 
     def nozzle_for_resume(self, adapter: PrinterAdapter) -> float | None:
-        """The nozzle target to reheat to before *adapter* resumes, if Kiln paused it.
+        """The nozzle target to reheat to before *adapter* resumes, if Kiln
+        paused the print that is on it now.
 
         Hands the nozzle back to Kiln for the reheat: from here the hold will
         not switch it off, whatever its own clock says.
         """
+        self._forget_if_another(adapter)
         with self._lock:
             key = self._key(adapter)
             entry = self._entries.get(key)
@@ -7557,6 +7590,7 @@ class _PauseKeepAlive:
                 del self._entries[key]
                 if print_over:
                     self._resume_nozzle.pop(key, None)
+                    self._paused.pop(key, None)
 
     def _next_wait(self, key: str) -> float:
         """Seconds to the next round: the interval, or sooner when the nozzle
@@ -7597,11 +7631,12 @@ class _PauseKeepAlive:
         cannot read, or whose reading says nothing about its print, is not
         heated that round (heating anyway would bring an e-stopped machine
         whose reading failed back on), and is held again once it answers
-        still paused.  A bed target the
+        still paused, with the same print on it.  A bed target the
         printer reports that is not the one the
         hold last sent was set by someone else — at the printer's screen,
         with ``kiln temp`` from another terminal, in the maker's app — so the
-        hold takes it, and a bed switched off stays off.
+        hold takes it, and a bed switched off stays off.  So is any target
+        found after a stretch nobody could read, before the hold's first send.
         """
         import time
 
@@ -7629,12 +7664,14 @@ class _PauseKeepAlive:
                 logger.info(
                     "Pause hold: could not read %s (%s); heating nothing this round", label, exc,
                 )
+                entry["missed"] = True
                 return True
             # ``confirmed_state``: it looks through a FAULT headline, so a
             # fault raised while the machine kept working still matches here.
             doing = state.confirmed_state
             if doing in NO_WORD_STATES:
                 logger.info("Pause hold: %s reads %s; heating nothing this round", label, state.state)
+                entry["missed"] = True
                 return True
             # Stop if the printer left PAUSED on its own (resume, cancel,
             # error, or operator pressed buttons on the printer).
@@ -7644,10 +7681,17 @@ class _PauseKeepAlive:
                 )
                 self._drop(key, entry, print_over=True)
                 return False
+            self._forget_if_another(adapter)
 
             with self._lock:
                 if self._entries.get(key) is not entry:
                     return False
+                now = time.monotonic()
+                if entry["pushed_bed"] is None and (
+                    entry["missed"] or now - entry["read_at"] > _PAUSE_KEEPALIVE_INTERVAL_S
+                ):
+                    entry["pushed_bed"] = entry["bed"]
+                entry["read_at"], entry["missed"] = now, False
                 if entry["bed"] > 0 and (
                     time.monotonic() - entry.get("held_since", time.monotonic()) >= _BED_HOLD_LIMIT_S
                 ):
@@ -14322,11 +14366,17 @@ def _pause_print_on(
     keepalive_started = False
     if keep_temps and snapshot is not None and (snapshot["tool"] > 0 or snapshot["bed"] > 0):
         try:
+            paused_job = adapter.get_job()
+        except Exception as exc:
+            logger.debug("pause_print: could not read which print was paused: %s", exc)
+            paused_job = None
+        try:
             keepalive_started = _pause_keepalive.start(
                 adapter,
                 tool_target=snapshot["tool"],
                 bed_target=snapshot["bed"],
                 leave_nozzle=leave_nozzle,
+                job=paused_job,
             )
         except Exception as exc:
             logger.warning("pause_print: failed to start keep-alive: %s", exc)

@@ -153,12 +153,12 @@ class TestEmergencyStopSingle:
         assert "G-code delivery failed" in record.error
         assert coord.is_stopped("ender3") is True
 
-    def test_failure_records_all_actions(self):
+    def test_a_stop_that_failed_lists_nothing_as_done(self):
         coord = EmergencyCoordinator()
         with mock.patch.object(coord, "_send_emergency_gcode", side_effect=RuntimeError("timeout")):
             record = coord.emergency_stop("bambu")
 
-        assert record.actions_taken == list(_FDM_EMERGENCY_ACTIONS)
+        assert record.actions_taken == [] == record.gcode_sent
 
     def test_default_reason_is_user_request(self):
         coord = EmergencyCoordinator()

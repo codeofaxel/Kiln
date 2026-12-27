@@ -10,13 +10,10 @@ from __future__ import annotations
 
 import json
 import sys
-import threading
 import time
 import types
 from collections.abc import Callable, Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
@@ -25,116 +22,40 @@ from click.testing import CliRunner, Result
 import kiln.registry as registry_module
 from kiln import print_monitor, server
 from kiln.cli.main import _make_adapter, cli
+from kiln.events import EventBus
 from kiln.plugins import monitoring_tools
 from kiln.printer_backends import PRINTER_TYPES
 from kiln.printers import base
 from kiln.printers.base import PrinterStatus
 from kiln.printers.serial_adapter import SerialPrinterAdapter
+from kiln.queue import JobStatus, PrintQueue
+from kiln.scheduler import JobScheduler
 from tests._marlin_stand_in import MarlinStandIn
+from tests._printers_on_the_web import (
+    OnTheWeb,
+    duet,
+    klipper,
+    klipper_not_running,
+    klipper_told_to_stop,
+    octoprint,
+    prusa,
+)
 from tests._saved_printer_kinds import saved_entry
 
 #: How many times the printer is looked at before it stops itself.
 LOOKS = 3
-KLIPPERS_ADVICE = 'Once the underlying issue is corrected, use the\n"FIRMWARE_RESTART" command to reset the firmware.\nPrinter is shutdown'
-TEMPERATURES = {"tool0": {"actual": 215.0, "target": 215.0}, "bed": {"actual": 60.0, "target": 60.0}}
-
-# What each kind of printer answers on its own web address: ``(path, asked for, stopped) -> (code, answer)``.
 
 
-def _klipper(
-    path: str, _asked: dict[str, str], stopped: bool, why: str = "Heater extruder not heating at expected rate",
-) -> tuple[int, Any]:
-    status = {
-        "print_stats": {"state": "printing", "filename": "part.gcode"}, "virtual_sdcard": {"progress": 0.4},
-        "extruder": {"temperature": 215.0, "target": 215.0}, "heater_bed": {"temperature": 60.0, "target": 60.0},
-    }
-    info = {"state": "ready", "state_message": "Printer is ready"}
-    if stopped:
-        info = {"state": "shutdown", "state_message": f"{why}\n{KLIPPERS_ADVICE}"}
-    known: dict[str, Any] = {
-        "/printer/info": info, "/printer/objects/query": {"status": status}, "/printer/objects/list": {"objects": list(status)},
-        "/server/info": {"klippy_connected": True, "klippy_state": info["state"], "components": []},
-    }
-    return 200, {"result": known.get(path, {})}
-
-
-def _klipper_told_to_stop(path: str, asked: dict[str, str], stopped: bool) -> tuple[int, Any]:
-    return _klipper(path, asked, stopped, "Shutdown due to webhooks request")
-
-
-def _klipper_not_running(path: str, asked: dict[str, str], stopped: bool) -> tuple[int, Any]:
-    if stopped and path.startswith("/printer/"):
-        return 503, {"error": {"code": 503, "message": "Klippy Host not connected"}}
-    return _klipper(path, asked, False)
-
-
-def _octoprint(path: str, _asked: dict[str, str], stopped: bool) -> tuple[int, Any]:
-    if path == "/api/printer":
-        if stopped:
-            return 409, {"error": "Printer is not operational"}
-        return 200, {"temperature": TEMPERATURES, "state": {"text": "Printing", "flags": {"printing": True, "operational": True}}}
-    if path == "/api/job":
-        job = {"job": {"file": {"name": "part.gcode"}}, "progress": {"completion": 40.0}, "state": "Printing"}
-        return 200, {**job, "state": "Error", "error": "Heating failed, system stopped! Heater_ID: 0"} if stopped else job
-    return 404, {}
-
-
-def _prusa(path: str, _asked: dict[str, str], stopped: bool) -> tuple[int, Any]:
-    if path != "/api/v1/status":
-        return 404, {}
-    if stopped:
-        return 200, {"printer": {"state": "ERROR", "status_printer": {"ok": False, "message": "Hotend fan not spinning"}}}
-    return 200, {
-        "printer": {"state": "PRINTING", "temp_nozzle": 215.0, "target_nozzle": 215.0, "temp_bed": 60.0, "target_bed": 60.0},
-        "job": {"id": 7, "progress": 40.0, "time_printing": 600},
-    }
-
-
-def _duet(path: str, asked: dict[str, str], stopped: bool) -> tuple[int, Any]:
-    if path != "/rr_model":
-        return 200, {"err": 0}
-    model = {"state.status": "halted" if stopped else "processing", "job": {"file": {"fileName": "part.gcode"}}}
-    return 200, {"key": asked.get("key"), "result": model.get(asked.get("key", ""))}
-
-
-class _OnTheWeb(BaseHTTPRequestHandler):
-    def log_message(self, *_args: Any) -> None: ...
-
-    def do_GET(self) -> None:
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        at = urlsplit(self.path)
-        code, answer = self.server.printer.answer(at.path, {k: v[0] for k, v in parse_qs(at.query).items()})  # type: ignore[attr-defined]
-        body = json.dumps(answer).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    do_POST = do_GET
-
-
-class Stopping:
-    """A printer on this computer that prints, and stops itself after it has been looked at :data:`LOOKS` times."""
+class Stopping(OnTheWeb):
+    """One that stops itself after it has been looked at :data:`LOOKS` times."""
 
     def __init__(self, kind: str, says: Callable[..., tuple[int, Any]], looked_at: str) -> None:
-        self.kind, self.says, self.looked_at, self.looks = kind, says, looked_at, 0
-        self.web = ThreadingHTTPServer(("127.0.0.1", 0), _OnTheWeb)
-        self.web.daemon_threads = True
-        self.web.printer = self  # type: ignore[attr-defined]
-        threading.Thread(target=self.web.serve_forever, daemon=True).start()
+        self.looked_at, self.looks = looked_at, 0
+        super().__init__(kind, says)
 
     def answer(self, path: str, asked: dict[str, str]) -> tuple[int, Any]:
         self.looks += path == self.looked_at
         return self.says(path, asked, self.looks > LOOKS)
-
-    @property
-    def saved_as(self) -> dict[str, str]:
-        return {**saved_entry(self.kind), "host": f"http://127.0.0.1:{self.web.server_port}"}
-
-    def close(self) -> None:
-        self.web.shutdown()
-        self.web.server_close()
 
 
 class _AtTheUsbPort(MarlinStandIn):
@@ -191,15 +112,15 @@ class AtTheUsbPort:
 TOLD_TO_STOP = "halted, which is how an emergency stop leaves it"
 #: Each way a printer stops: the printer, and the reason every answer has to hold, in its own words where it gives one.
 STOPS: dict[str, tuple[Callable[[pytest.MonkeyPatch], Any], str]] = {
-    "moonraker": (lambda _m: Stopping("moonraker", _klipper, "/printer/info"), "Heater extruder not heating at expected rate"),
+    "moonraker": (lambda _m: Stopping("moonraker", klipper, "/printer/info"), "Heater extruder not heating at expected rate"),
     "moonraker, Klipper not running": (
-        lambda _m: Stopping("moonraker", _klipper_not_running, "/printer/info"), "Klipper, the program that runs the printer, isn't running",
+        lambda _m: Stopping("moonraker", klipper_not_running, "/printer/info"), "Klipper, the program that runs the printer, isn't running",
     ),
-    "moonraker, an emergency stop": (lambda _m: Stopping("moonraker", _klipper_told_to_stop, "/printer/info"), TOLD_TO_STOP),
-    "creality": (lambda _m: Stopping("creality", _klipper, "/printer/info"), "Heater extruder not heating at expected rate"),
-    "octoprint": (lambda _m: Stopping("octoprint", _octoprint, "/api/printer"), "Heating failed, system stopped! Heater_ID: 0"),
-    "prusalink": (lambda _m: Stopping("prusalink", _prusa, "/api/v1/status"), "Hotend fan not spinning"),
-    "duet": (lambda _m: Stopping("duet", _duet, "/rr_model"), TOLD_TO_STOP),
+    "moonraker, an emergency stop": (lambda _m: Stopping("moonraker", klipper_told_to_stop, "/printer/info"), TOLD_TO_STOP),
+    "creality": (lambda _m: Stopping("creality", klipper, "/printer/info"), "Heater extruder not heating at expected rate"),
+    "octoprint": (lambda _m: Stopping("octoprint", octoprint, "/api/printer"), "Heating failed, system stopped! Heater_ID: 0"),
+    "prusalink": (lambda _m: Stopping("prusalink", prusa, "/api/v1/status"), "Hotend fan not spinning"),
+    "duet": (lambda _m: Stopping("duet", duet, "/rr_model"), TOLD_TO_STOP),
     "usb": (AtTheUsbPort, "Thermal Runaway, system stopped! Heater_ID: 0"),
     "usb, an emergency stop": (lambda m: AtTheUsbPort(m, "Error:Printer halted. kill() called!"), TOLD_TO_STOP),
 }
@@ -256,7 +177,7 @@ def test_watch_print_ends_and_says_why(stopping, monkeypatch) -> None:
 def test_kiln_wait_says_why(stopping) -> None:
     _printer, words = stopping
     out = _typed("wait", "--interval", "0.01")
-    assert words in _as_one_line(out), out.output
+    assert words in _as_one_line(out) and "⟦" not in out.output, out.output
     assert out.exit_code in (1, 4) and "may still be running" not in out.output
 
 
@@ -264,7 +185,7 @@ def test_kiln_monitor_says_why(stopping) -> None:
     _printer, words = stopping
     out = _typed("monitor", "--interval", "0.05", "--timeout", "20")
     last = _as_one_line(out).rsplit("Hotend:", 1)[-1]
-    assert words in last and "the print is not over" not in last, out.output
+    assert words in last and "the print is not over" not in last and "⟦" not in last, out.output
     assert out.exit_code in (1, 4)
 
 
@@ -272,7 +193,7 @@ def test_kiln_status_says_why(stopping) -> None:
     _printer, words = stopping
     for _ in range(LOOKS + 1):
         out = _typed("status")
-    assert out.exit_code == 0 and words in _as_one_line(out), out.output
+    assert out.exit_code == 0 and words in _as_one_line(out) and "⟦" not in out.output, out.output
 
 
 def test_kiln_health_calls_it_unhealthy_and_says_why(stopping) -> None:
@@ -281,6 +202,37 @@ def test_kiln_health_calls_it_unhealthy_and_says_why(stopping) -> None:
     out = _typed("health", "--json")
     said = json.loads(out.stdout)["data"]
     assert said["healthy"] is False and words in json.dumps(said, ensure_ascii=False).replace("\\", ""), said
+
+
+def test_kiln_health_says_it_to_a_person_in_plain_quotes(stopping) -> None:
+    printer, words = stopping
+    printer.looks = LOOKS
+    out = _typed("health")
+    assert words in _as_one_line(out) and "⟦" not in out.output, out.output
+
+
+def test_the_queue_never_starts_it_again_by_itself(stopping, monkeypatch) -> None:
+    _printer, words = stopping
+    server.register_configured_printers()
+    queue = PrintQueue()
+    job = queue.submit("part.gcode", "m1")
+    queue.mark_starting(job)
+    queue.mark_printing(job)
+    scheduler = JobScheduler(queue, server._get_registry(), EventBus(), max_retries=2)
+    scheduler._active_jobs[job] = "m1"
+    learned: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        scheduler, "_auto_record_outcome", lambda _job, _on, outcome, contribute=False, **_k: learned.append((outcome, contribute)),
+    )
+    for _ in range(4 * LOOKS):
+        scheduler.tick()
+    ended = queue.get_job(job)
+    if ended.status is JobStatus.PRINTING:          # nothing answers for the printer, so how it ended can't be read
+        assert server._get_registry().get("m1").get_state().state is PrinterStatus.OFFLINE
+        return
+    assert ended.status is JobStatus.FAILED and words in ended.error, ended
+    assert "Kiln does not start it again by itself" in ended.error
+    assert learned == [("failed", words != TOLD_TO_STOP)], "a stop somebody made teaches nobody else about the print"
 
 
 def test_the_wait_an_app_makes_says_why(stopping) -> None:
@@ -322,6 +274,30 @@ def test_the_first_layer_watch_says_why(stopping) -> None:
     said = print_monitor.FirstLayerMonitor(_adapter(printer), "m1", policy=policy).monitor()
     if said.outcome == "print_ended":
         assert words in said.message, said
+
+
+def test_octoprint_says_to_find_the_cause_before_connecting_again(monkeypatch) -> None:
+    printer = Stopping("octoprint", octoprint, "/api/printer")
+    printer.looks = LOOKS
+    try:
+        remedy = _adapter(printer).get_state().remedy
+    finally:
+        printer.close()
+    assert "Heating failed" in remedy and remedy.index("Find out what caused that") < remedy.index("press Connect")
+
+
+def test_a_usb_printer_that_halts_after_an_error_is_known_by_the_error(monkeypatch) -> None:
+    """The error answers the command, and the halt comes on the next one."""
+    at_port = AtTheUsbPort(monkeypatch, "Error:Printer halted. kill() called!")
+    printer = _adapter(at_port)
+    printer.get_state()
+    port, answers = at_port.port, at_port.port._command
+    monkeypatch.setattr(port, "_command", lambda command: port._say("Error:Homing Failed") if command == "G28" else answers(command))
+    with pytest.raises(base.PrinterError):
+        printer.send_gcode(["G28"])
+    at_port.looks = LOOKS                       # it halts at the next look
+    said = printer.get_state().fault_note
+    assert "Homing Failed" in said and TOLD_TO_STOP not in said
 
 
 def test_a_reading_that_shows_an_error_and_names_none_is_still_said() -> None:

@@ -170,6 +170,8 @@ class MarlinStandIn:
             self._say("ok")
         elif word == "M105":
             self._say("ok T:25.00 /0.00 B:25.00 /0.00 @:0 B@:0")
+        elif word == "M27":
+            self._say("SD printing byte 400/1000" if self.printing else "Not SD printing", "ok")
         elif word == "M115":
             self._say("FIRMWARE_NAME:Marlin stand-in MACHINE_TYPE:Stand-in", "ok")
         else:

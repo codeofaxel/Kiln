@@ -39,6 +39,7 @@ _logger = logging.getLogger(__name__)
 # Raised when Kiln is asked to command a machine it is not driving.
 from kiln.printers.bambu_pauses import pause_kind_of  # noqa: E402
 from kiln.printers.base import (  # noqa: E402
+    PRINT_OVER_STATES,
     UNANSWERED_WATCH_S,
     NothingBehind,
     PrinterEngagementError,
@@ -47,7 +48,7 @@ from kiln.printers.base import (  # noqa: E402
     silence_in_words,
     why_it_stopped,
 )
-from kiln.printers.job_identity import DIFFERENT, SeenAs, clean_native_id  # noqa: E402
+from kiln.printers.job_identity import SeenAs  # noqa: E402
 from kiln.printers.progress_motion import (  # noqa: E402
     COUNTERS_STILL_SECONDS,
     ProgressClock,
@@ -55,12 +56,6 @@ from kiln.printers.progress_motion import (  # noqa: E402
     sample_from,
     stall_threshold_seconds,
 )
-
-#: A silence this long is long enough for another print to be on the printer.
-_ANOTHER_PRINT_AFTER_S = 60.0
-#: How far back a print's progress has to be, in percent, to be a new run of
-#: the same file.
-_STARTED_OVER_PERCENT = 5.0
 
 # ---------------------------------------------------------------------------
 # Timelapse frame store — ~/.kiln/timelapses/<watch_id>/
@@ -286,12 +281,13 @@ class _PrintWatcher:
         self._silent = False
         # Whether the printer's own program says it has no printer.
         self._gone = NothingBehind()
-        # The print this watch is on, and how far it was when last heard.
+        # The print this watch is on.
         self._watching = SeenAs()
-        self._was_at: float | None = None
         # Why the last cancel this watch asked for was not confirmed, and when
         # to ask again.
         self._cancel_trouble: str | None = None
+        # What a printer that can't cancel said it did, when it paused instead.
+        self._paused_instead: str | None = None
         self._cancel_again_at: float = 0.0
         self._thread: threading.Thread | None = None
         self._prev_snapshot_hash: str | None = None
@@ -543,19 +539,13 @@ class _PrintWatcher:
         return not gone and time.time() - self._heard_at < stall_threshold_seconds()
 
     def _finish_if_another_print(self, state: Any, job: Any, elapsed: float) -> bool:
-        """End the watch when the printer answers again after a silence with a
-        different print on it, so nothing this watch was asked to do is done to
-        that one: ``True`` when it ended."""
-        if not (state.is_occupied and self._silent and self._heard_at is not None):
-            return False
-        if time.time() - self._heard_at < _ANOTHER_PRINT_AFTER_S:
-            return False
-        went_back = (
-            self._was_at is not None and job.completion is not None
-            and self._was_at - job.completion > _STARTED_OVER_PERCENT
-            and clean_native_id(job.job_id) not in self._watching.ids
-        )
-        if self._watching.compare(job) != DIFFERENT and not went_back:
+        """End the watch when the printer has another print on it than the one
+        watched, or has ended another one since, so nothing this watch was
+        asked to do is done to that one and its ending is not taken for this
+        one's: ``True`` when it ended."""
+        unseen_for = 0.0 if self._heard_at is None else time.time() - self._heard_at
+        unsure = state.is_occupied and self._watching.may_be_a_new_run(job)
+        if not (unsure or self._watching.another_print(state, job, unseen_for=unseen_for)):
             return False
         if not job.file_name:
             now_on = "another print"
@@ -563,6 +553,15 @@ class _PrintWatcher:
             now_on = "the same file"
         else:
             now_on = fence(job.file_name)
+        since = f"Since Kiln last heard from the printer, {silence_in_words(unseen_for)} ago, the print it was watching"
+        if unsure:
+            message = (
+                f"{since} was paused for long, or ended and the same file was started again. Kiln can't tell which, "
+                "so it did nothing to it."
+            )
+        else:
+            then = f"ended and {now_on} was started" if state.is_occupied else f"ended, and the printer now has {now_on} on it"
+            message = f"{since} {then}. Kiln doesn't know how the first one came out."
         self._finish({
             "success": True,
             "watch_id": self._watch_id,
@@ -573,10 +572,7 @@ class _PrintWatcher:
             "snapshots": list(self._snapshots),
             "snapshot_failures": self._snapshot_failures,
             "final_state": state.to_dict(),
-            "message": (
-                f"While Kiln couldn't reach the printer, the print it was watching ended and {now_on} was started. "
-                "Kiln doesn't know how the first one came out."
-            ),
+            "message": message,
         })
         return True
 
@@ -584,12 +580,16 @@ class _PrintWatcher:
         """Cancel the print, as this watch was asked to: ``False``, with why
         kept for :meth:`status`, when the printer did not say it took it.  Then
         it is tried again: at the next look, or, for a cancel the printer may
-        have got and be carrying out, once that has had time to show."""
+        have got and be carrying out, once that has had time to show.  A printer
+        that can't cancel is paused instead, and the watch is done."""
         note_cancel_requested(self._adapter)
         maybe_taken = False
         try:
             answer = self._adapter.cancel_print()
             why = str(answer.message) if getattr(answer, "success", True) is False else None
+            if getattr(answer, "code", None) == "CANCEL_UNSUPPORTED_PAUSED_INSTEAD":
+                self._paused_instead, why = str(answer.message), None
+                clear_cancel_intent(outcome_printer_name(self._adapter))
         except Exception as exc:  # noqa: BLE001 -- said, and tried again
             why, maybe_taken = _plain_words.sentence(exc), getattr(exc, "code", None) == "SENT_ONCE_NO_ANSWER"
         if why is None:
@@ -674,9 +674,11 @@ class _PrintWatcher:
         try:
             while not self._stop_event.is_set():
                 elapsed = time.time() - self._start_time
-                if elapsed > self._timeout:
-                    state, _job = self._read(heard_before=True)
-                    if self._silent and self._heard_at is not None:
+                out_of_time = elapsed > self._timeout
+                state, job = self._read(heard_before=out_of_time or self._heard_at is not None)
+                over = state is not None and job is not None and state.confirmed_state in PRINT_OVER_STATES
+                if out_of_time and not over:        # a print that has ended by now is said below, by its ending
+                    if job is None and self._heard_at is not None:
                         self._finish_out_of_touch(state, time.time() - self._heard_at, elapsed)
                         return
                     result = {
@@ -692,7 +694,6 @@ class _PrintWatcher:
                     self._finish(result)
                     return
 
-                state, job = self._read(heard_before=self._heard_at is not None)
                 if state is None or job is None:
                     if self._keep_looking(state):
                         self._stop_event.wait(self._poll_interval)
@@ -704,9 +705,6 @@ class _PrintWatcher:
                 if self._finish_if_another_print(state, job, elapsed):
                     return
                 self._heard_at, self._silent = time.time(), False
-                if state.is_occupied:
-                    self._watching.remember(job)
-                    self._was_at = job.completion
 
                 # Record progress
                 if job.completion is not None:
@@ -747,7 +745,7 @@ class _PrintWatcher:
                     and time.time() >= self._cancel_again_at
                     and self._cancelled(job.completion)
                 ):
-                    cancel_msg = (
+                    cancel_msg = self._paused_instead or (
                         f"Canceled the print at {job.completion:.1f}%, as "
                         f"`cancel_at_percent` ({self._cancel_at_percent}%) asked."
                     )
@@ -755,9 +753,9 @@ class _PrintWatcher:
                     result = {
                         "success": True,
                         "watch_id": self._watch_id,
-                        "outcome": "auto_cancelled",
+                        "outcome": "paused" if self._paused_instead else "auto_cancelled",
                         "cancel_at_percent": self._cancel_at_percent,
-                        "cancelled_at_percent": job.completion,
+                        **({} if self._paused_instead else {"cancelled_at_percent": job.completion}),
                         "elapsed_seconds": round(elapsed, 1),
                         "progress_log": list(self._progress_log[-20:]),
                         "snapshots": list(self._snapshots),
@@ -909,6 +907,10 @@ class _PrintWatcher:
                         "snapshots": list(self._snapshots),
                         "snapshot_failures": self._snapshot_failures,
                         "final_state": state.to_dict(),
+                        # A cancel of this watch's whose answer was lost got there all the same
+                        "message": "The printer is canceling the print." + (
+                            f" Kiln asked it to at {self._cancel_at_percent:g}%, as asked." if self._cancel_trouble else ""
+                        ),
                     }
                     self._finish(result)
                     return

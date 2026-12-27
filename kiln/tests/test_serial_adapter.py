@@ -544,8 +544,8 @@ class TestGetState:
         state = adapter.get_state()
         assert state.state == PrinterStatus.IDLE
 
-    def test_m27_failure_defaults_to_idle(self):
-        """If M27 fails, get_state still returns IDLE (not crash)."""
+    def test_an_m27_that_fails_says_nothing_of_a_print(self):
+        """If M27 fails, get_state still answers, and does not call the printer idle."""
         mock_ser = _make_mock_serial()
         adapter = _build_adapter(mock_ser)
 
@@ -559,7 +559,7 @@ class TestGetState:
 
         with patch.object(adapter, "_send_command", side_effect=_selective_send):
             state = adapter.get_state()
-            assert state.state == PrinterStatus.IDLE
+            assert state.state == PrinterStatus.UNKNOWN
 
     def test_to_dict_serializes_state(self):
         mock_ser = _make_mock_serial(readline_responses=[
@@ -780,7 +780,7 @@ class TestDeleteFile:
     """Tests for delete_file() M30 command."""
 
     def test_successful_delete(self):
-        mock_ser = _make_mock_serial(readline_responses=[b"ok\n"])
+        mock_ser = _make_mock_serial(readline_responses=[b"Not SD printing\n", b"ok\n", b"ok\n"])
         adapter = _build_adapter(mock_ser)
         result = adapter.delete_file("BENCHY.GCO")
         assert result is True
@@ -791,7 +791,7 @@ class TestDeleteFile:
 
         with patch.object(
             adapter, "_send_command",
-            side_effect=PrinterError("M30 failed"),
+            side_effect=["Not SD printing\nok", PrinterError("M30 failed")],
         ), pytest.raises(PrinterError, match="M30 failed"):
             adapter.delete_file("BENCHY.GCO")
 
@@ -1752,7 +1752,7 @@ class TestReturnTypes:
         assert isinstance(result, PrintResult)
 
     def test_delete_file_returns_bool(self):
-        mock_ser = _make_mock_serial(readline_responses=[b"ok\n"])
+        mock_ser = _make_mock_serial(readline_responses=[b"Not SD printing\n", b"ok\n", b"ok\n"])
         adapter = _build_adapter(mock_ser)
         result = adapter.delete_file("FILE.GCO")
         assert result is True

@@ -28,6 +28,7 @@ from kiln.plugins import monitoring_tools
 from kiln.print_health_monitor import MonitorPolicy, MonitorSession, PrintHealthMonitor
 from kiln.print_watchdog import PrintWatchdog
 from kiln.printers.base import (
+    CodedPrintResult,
     JobProgress,
     JobResult,
     PrinterCapabilities,
@@ -381,18 +382,32 @@ def test_a_wait_an_app_makes_says_contact_was_lost_and_to_ask_again(gone: str, c
 # -- it answers again with another print on it ----------------------------------
 
 
-def on(file_name: str | None, percent: float, job_id: str | None = None) -> tuple[PrinterStatus, JobProgress]:
-    return PRINTING, JobProgress(file_name=file_name, completion=percent, job_id=job_id)
+def on(
+    file_name: str | None, percent: float, job_id: str | None = None, *, layer: int | None = None, doing: PrinterStatus = PRINTING,
+) -> tuple[PrinterStatus, JobProgress]:
+    return doing, JobProgress(file_name=file_name, completion=percent, job_id=job_id, current_layer=layer)
 
 
 class OneAfterAnother(APrinterDay):
-    """A day here is ``on(...)``, a reading, or an error; ``cancels`` is what each cancel comes to."""
+    """A day here is ``on(...)``, a reading, an error, or the seconds nobody
+    looked for; ``cancels`` is what each cancel comes to, and ``told_about``
+    what the printer was told with which file on it."""
 
     def __init__(self, *days: Any, cancels: tuple[Any, ...] = ()) -> None:
         super().__init__(*days)
         self.cancels = list(cancels)
+        self.told_about: list[tuple[str | None, str]] = []
+
+    def _told(self, what: str) -> Any:
+        self.told_about.append((self.job.file_name, what))
+        return super()._told(what)
+
+    def pause_print(self) -> PrintResult:
+        return self._told("pause")()
 
     def get_state(self) -> PrinterState:
+        if isinstance(self.days[0], float):
+            time.sleep(self.days.pop(0))
         if isinstance(self.days[0], tuple):
             state, self.job = self.days[0]
             self.days[0] = state
@@ -420,6 +435,71 @@ def test_nothing_asked_for_one_print_is_done_to_the_next(was, now_on, said_as, c
     assert said_as in said["message"] and "doesn't know how the first one came out" in said["message"]
     assert "nobody is watching this print now" in said["message"]
     assert "completed" not in kept and "failed" not in kept
+
+
+def the_queue_after_it(printer: APrinterDay, clock: Clock, monkeypatch) -> dict[str, Any]:
+    """The queue, when somebody starts a print of their own after the queue's."""
+    queue = PrintQueue()
+    running, waiting = queue.submit(FIRST, "voron"), queue.submit("next.gcode", "voron")
+    queue.mark_starting(running)
+    queue.mark_printing(running)
+    scheduler = JobScheduler(queue, saved(printer, monkeypatch), EventBus(), max_retries=2)
+    scheduler._clock = clock
+    scheduler._active_jobs[running] = "voron"
+    for _ in range(len(printer.days) + 3):
+        clock.now += EVERY_S
+        assert scheduler.tick()["failed"] == []
+    assert queue.get_job(waiting).status is JobStatus.QUEUED
+    return {"outcome": queue.get_job(running).metadata.get("ended_as")}
+
+
+def the_warm_bed_after_it(printer: APrinterDay, clock: Clock, monkeypatch) -> dict[str, Any]:
+    """The bed kept warm for a paused print, and the nozzle heated back for it."""
+    saved(printer, monkeypatch)
+    hold = server._PauseKeepAlive()
+    monkeypatch.setattr(hold, "_loop", lambda _key, stop: stop.wait())
+    printer.get_state()
+    hold.start(printer, 215.0, 60.0, job=printer.get_job())
+    key = hold._key(printer)
+    stop = hold._entries[key]["stop_event"]
+    while hold._reassert(key, stop):
+        clock.now += EVERY_S
+    assert hold.nozzle_for_resume(printer) is None
+    return {}
+
+
+def the_speed_by_layer_after_it(printer: APrinterDay, clock: Clock, monkeypatch) -> dict[str, Any]:
+    run = speed_schedule_runner.RunState(
+        segments=speed_schedule_runner.parse_segments([{"from_layer": 50, "to_layer": 90, "speed_percent": 60}]),
+        printer_name="voron", stop=looks(clock),
+    )
+    speed_schedule_runner._loop(run, lambda: printer, EVERY_S)
+    assert "different print" in run.ended
+    return {}
+
+
+FIRST, NEXT = "part.gcode", "vase.gcode"
+#: How the next print comes to be on the printer with Kiln none the wiser.
+TAKES_ITS_PLACE = {
+    "while the computer slept": [3 * 3600.0], "in a short dropout": [OFFLINE] * 2, "in a long one": [OFFLINE] * 20, "between two looks": [],
+}
+
+
+@pytest.mark.parametrize("how", list(TAKES_ITS_PLACE))
+@pytest.mark.parametrize("next_is", ["printing", "paused"])
+@pytest.mark.parametrize("place", [*ACT_ALONE, *WATCH_ALONE])
+def test_what_was_asked_for_one_print_never_reaches_the_next(place: str, next_is: str, how: str, clock, kept, monkeypatch) -> None:
+    doing = PAUSED if place == "warm bed" else PRINTING
+    printer = OneAfterAnother(
+        *[on(FIRST, 60.0 + n, layer=10 + n, doing=doing) for n in range(3)], *TAKES_ITS_PLACE[how],
+        *[on(NEXT, percent, layer=60, doing=PAUSED if next_is == "paused" else PRINTING) for percent in (1.0, 2.0, 92.0, 95.0)],
+    )
+    after_it = {"queue": the_queue_after_it, "warm bed": the_warm_bed_after_it, "speed by layer": the_speed_by_layer_after_it}
+    said = (ACT_ALONE | WATCH_ALONE | after_it)[place](printer, clock, monkeypatch)
+    assert [what for file, what in printer.told_about if file == NEXT] == []
+    if "outcome" in said and not place.startswith("first layer"):      # that watch says what it saw, never how a print ended
+        assert said["outcome"] == "unknown", said
+    assert set(kept) <= {"unknown"}
 
 
 @pytest.mark.parametrize("away", [1, 20])
@@ -480,6 +560,69 @@ def test_a_print_that_finished_uncanceled_says_so(clock, kept, monkeypatch) -> N
     said = the_print_watch(printer, clock, monkeypatch)
     assert said["outcome"] == "completed" and printer.told == ["cancel"] * 2
     assert "tried to cancel the print at 95%" in said["message"] and "couldn't reach the printer" in said["message"]
+
+
+def test_a_printer_that_can_only_pause_is_told_once_and_the_watch_says_what_it_did(clock, kept, monkeypatch) -> None:
+    held = CodedPrintResult(
+        success=False, message="This printer can't cancel. Kiln paused it; press Stop print on its screen.",
+        code="CANCEL_UNSUPPORTED_PAUSED_INSTEAD",
+    )
+    printer = OneAfterAnother(on("bracket.gcode", 91.0), on("bracket.gcode", 91.0, doing=PAUSED), cancels=(held, held))
+    said = the_print_watch(printer, clock, monkeypatch)
+    assert (said["outcome"], printer.told) == ("paused", ["cancel"])
+    assert "press Stop print on its screen" in said["message"] and "cancel_print" not in said["message"]
+
+
+@pytest.mark.parametrize("ending", ["still printing", "finished"])
+def test_a_watch_whose_time_ran_out_in_a_silence_asks_once_more(ending: str, clock, kept, monkeypatch) -> None:
+    last = FINISHED if ending == "finished" else on("bracket.gcode", 42.0)
+    printer = OneAfterAnother(on("bracket.gcode", 41.0), on("bracket.gcode", 41.5), 200.0, last)
+    watch = monitoring_tools._PrintWatcher("w", printer, "voron", poll_interval=int(EVERY_S), timeout=100)
+    watch._start_time, watch._stop_event = clock.now, looks(clock)
+    watch._run()
+    assert watch._result["outcome"] == ("completed" if ending == "finished" else "timeout"), watch._result
+    assert not watch._result.get("out_of_contact")
+
+
+# -- a queued print whose printer leaves Kiln ------------------------------------
+
+
+def _printing_job(printer: APrinterDay, clock: Clock, monkeypatch) -> tuple[PrinterRegistry, PrintQueue, JobScheduler, str]:
+    queue, registry = PrintQueue(), saved(printer, monkeypatch)
+    job = queue.submit("part.gcode", "voron")
+    queue.mark_starting(job)
+    queue.mark_printing(job)
+    scheduler = JobScheduler(queue, registry, EventBus(), max_retries=2)
+    scheduler._clock = clock
+    scheduler._active_jobs[job] = "voron"
+    return registry, queue, scheduler, job
+
+
+def test_a_print_on_a_printer_removed_from_kiln_is_not_started_when_it_is_set_up_again(clock, kept, monkeypatch) -> None:
+    printer = APrinterDay(PRINTING)
+    registry, queue, scheduler, job = _printing_job(printer, clock, monkeypatch)
+    scheduler.tick()
+    registry.unregister("voron")
+    scheduler.tick()
+    printer.days = [PrinterStatus.IDLE]
+    registry.register("voron", printer)
+    for _ in range(20):
+        clock.now += EVERY_S
+        scheduler.tick()
+    assert (queue.get_job(job).status, printer.told) == (JobStatus.FAILED, [])
+    assert "no longer registered in Kiln" in queue.get_job(job).error
+
+
+def test_a_print_on_a_printer_that_is_renamed_is_still_watched_to_its_end(clock, kept, monkeypatch) -> None:
+    printer = APrinterDay(PRINTING)
+    registry, queue, scheduler, job = _printing_job(printer, clock, monkeypatch)
+    scheduler.tick()
+    registry.rename("voron", "garage")
+    queue.follow_rename("voron", "garage")
+    assert scheduler.tick()["failed"] == [] and queue.get_job(job).status is JobStatus.PRINTING
+    printer.days = [FINISHED]
+    scheduler.tick()
+    assert queue.get_job(job).status is JobStatus.COMPLETED and printer.told == []
 
 
 # -- every place that can act alone goes through a dropout ---------------------

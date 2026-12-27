@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -22,6 +22,7 @@ from kiln.nozzle_size_check import RECORDED_DIFFERS_CODE
 from kiln.print_signoff import grant_from_record, record_refusal
 from kiln.print_start_verdict import resolve_print_start
 from kiln.printers.base import PrinterEngagementError, PrinterError, PrinterStatus, status_is_unreachable
+from kiln.printers.job_identity import SeenAs
 from kiln.printers.progress_motion import (
     WATCHED_ENDING_MAX_GAP_S,
     Motion,
@@ -60,6 +61,7 @@ class JobWatch:
     ending_doubt: str | None = None
     no_contact_announced: bool = False
     restart_doubt: str | None = None
+    seen_as: SeenAs = field(default_factory=SeenAs)
 
     def stalled(self) -> bool:
         return self.last_verdict is not None and self.last_verdict.stalled
@@ -152,6 +154,8 @@ WAIT_TURN = "turn"
 LOOK_FIRST_CODE = "MOVED_COPIES_LOOK_FIRST"
 
 FAILED_PLATE_RETRIES = 2
+#: Said of a print that ended badly after the printer took it.
+_NOT_STARTED_AGAIN = "Kiln does not start it again by itself: queue it again when you want it printed."
 WAIT_SWITCH = "switch"
 WAIT_RECOVERING = "recovering"
 #: A job held off a printer the person marked needs repair.
@@ -610,10 +614,10 @@ class JobScheduler:
         job_id: str,
         error_msg: str,
         failed_list: list[dict[str, str]],
-        printer_name: str | None = None,
-        machine_reported: bool = False,
     ) -> bool:
-        """Try to re-queue a failed job if retries remain."""
+        """Put a job whose start did not go through back in line, if retries
+        remain.  Never one the printer took: a print is not started again
+        unless somebody asks."""
         count = self._retry_counts.get(job_id, 0)
         if count < self._max_retries:
             self._retry_counts[job_id] = count + 1
@@ -649,10 +653,7 @@ class JobScheduler:
             return True
 
         # Retries exhausted — mark permanently failed
-        self._fail_permanently(
-            job_id, error_msg, failed_list, printer_name=printer_name,
-            contribute=machine_reported,
-        )
+        self._fail_permanently(job_id, error_msg, failed_list)
         return False
 
     def _fail_permanently(
@@ -679,6 +680,31 @@ class JobScheduler:
                 determined_by=determined_by, contribute=contribute,
             )
         failed_list.append({"job_id": job_id, "error": error_msg})
+
+    def _end_on_error(self, job_id: str, printer_name: str, state: Any, failed: list[dict[str, str]]) -> None:
+        """A print whose printer reports an error is over, and is not started
+        again.  The copies of a run go back in the run, as any failed plate's
+        do, unless somebody stopped the printer."""
+        from kiln.printers.base import emergency_stopped, why_it_stopped
+
+        stopped_by_hand = emergency_stopped(state)
+        seen = job_id in self._seen_printing
+        copies = isinstance((self._queue.get_job(job_id).metadata or {}).get("fill"), dict)
+        self._fail_permanently(
+            job_id,
+            f"Printer {printer_name} entered error state. {why_it_stopped(state)}"
+            + ("" if copies else f" {_NOT_STARTED_AGAIN}"),
+            failed, printer_name=printer_name, contribute=seen and not stopped_by_hand,
+        )
+        self._settle_fill_plate(job_id, stopped_by_hand=stopped_by_hand)
+
+    def _end_out_of_sight(self, job_id: str, printer_name: str, failed: list[dict[str, str]]) -> None:
+        """A print on a printer that is no longer set up in Kiln: how it ends
+        cannot be read, so its outcome is unknown and it is not started again."""
+        why = f"Printer {printer_name} is no longer registered in Kiln, so how this print ends can't be read."
+        self._fail_permanently(job_id, f"{why} {_NOT_STARTED_AGAIN}", failed)
+        self._auto_record_outcome(job_id, printer_name, "unknown", error_msg=why, determined_by="inferred")
+        self._settle_fill_plate(job_id)
 
     def _forget_watch(self, job_id: str) -> None:
         """Drop every per-watch record for a job that is no longer active."""
@@ -730,8 +756,9 @@ class JobScheduler:
 
     def _observe(
         self, job_id: str, printer_name: str, adapter: Any, state: Any, job: Any, now: float,
-    ) -> None:
-        """Record one trustworthy-or-not reading of a watched job."""
+    ) -> bool:
+        """Record one trustworthy-or-not reading of a watched job: ``True``
+        when it shows another print on the printer."""
         watch = self._watch.get(job_id)
         if watch is None:
             watch = self._watch[job_id] = JobWatch(printer_name, last_contact=now)
@@ -741,13 +768,14 @@ class JobScheduler:
         headline = getattr(state, "state", None)
         if not connected or status_is_unreachable(headline):
             self._observe_silence(job_id, printer_name, now, cause="unreachable")
-            return
+            return False
         if headline is PrinterStatus.STALE:
             self._observe_silence(job_id, printer_name, now, cause="stale")
-            return
+            return False
 
         # A trustworthy reading
         gap = watch.silent_for(now)
+        another = self._another_print(job_id, watch, state, job, gap)
         if watch.stalled():
             watch.ending_doubt = (
                 f"the printer had not moved for "
@@ -771,6 +799,16 @@ class JobScheduler:
         watch.last_contact = now
         watch.last_verdict = verdict
         self._contact_cause.pop(job_id, None)
+        return another
+
+    def _another_print(self, job_id: str, watch: JobWatch, state: Any, on_it: Any, unseen_for: float) -> bool:
+        """Whether *on_it*, what the printer has on it now or ended last, is
+        another print than the queue's."""
+        job = self._queue.get_job(job_id)
+        if _same_file(on_it.file_name, (job.metadata or {}).get("started_file") or job.file_name):
+            watch.seen_as.remember(on_it)
+            return False
+        return watch.seen_as.another_print(state, on_it, unseen_for=unseen_for)
 
     def _observe_silence(self, job_id: str, printer_name: str, now: float, *, cause: str) -> None:
         """A reading Kiln cannot vouch for."""
@@ -1117,8 +1155,9 @@ class JobScheduler:
         self._fail_permanently(job.id, message, [])
         return True
 
-    def _settle_fill_plate(self, job_id: str) -> None:
-        """A plate of copies the printer reported failed goes back in the run."""
+    def _settle_fill_plate(self, job_id: str, *, stopped_by_hand: bool = False) -> None:
+        """A plate of copies the printer reported failed goes back in the run,
+        unless somebody stopped the printer (*stopped_by_hand*)."""
         try:
             ending = self._last_ending.pop(job_id, None)
             job = self._queue.get_job(job_id)
@@ -1129,6 +1168,12 @@ class JobScheduler:
             if ending != "failed":
                 return
             copies = int(fill.get("copies") or 0)
+            if stopped_by_hand:
+                self._queue.update_metadata(job_id, {"not_requeued": (
+                    f"{job.printer_name} was stopped with an emergency stop, so Kiln did not queue this plate of "
+                    f"{copies} again. Once it is safe to print there, queue them yourself."
+                )})
+                return
             tries = int(fill.get("failed_retries") or 0)
             if copies < 1:
                 return
@@ -1929,10 +1974,20 @@ class JobScheduler:
                     self._seen_printing.add(job_id)
 
                 now = self._clock()
-                self._observe(job_id, printer_name, adapter, state, job_progress, now)
+                if self._observe(job_id, printer_name, adapter, state, job_progress, now):
+                    # Another print is on it: how this one ended was not seen.
+                    with self._lock:
+                        self._active_jobs.pop(job_id, None)
+                    self._close_unwatched(self._queue.get_job(job_id), printer_name, (
+                        f"{printer_name} has {_file_label(job_progress.file_name)} on it now, so this print has ended, "
+                        "and Kiln did not see how."
+                    ))
+                    self._settle_fill_plate(job_id)
+                    self._forget_watch(job_id)
+                    completed.append(job_id)
 
                 # Printer returned to idle -- the job has ENDED
-                if state.confirmed_state == PrinterStatus.IDLE:
+                elif state.confirmed_state == PrinterStatus.IDLE:
                     from kiln.printers.base import ENDING_UNKNOWN, ending_on_evidence, ending_the_printer_said
 
                     # How it ended, on evidence only: an idle printer that
@@ -2015,14 +2070,9 @@ class JobScheduler:
                     completed.append(job_id)
 
                 elif state.confirmed_state == PrinterStatus.ERROR:
-                    error_msg = f"Printer {printer_name} entered error state"
-                    machine_reported = job_id in self._seen_printing
                     with self._lock:
                         self._active_jobs.pop(job_id, None)
-                    self._requeue_or_fail(
-                        job_id, error_msg, failed, printer_name=printer_name,
-                        machine_reported=machine_reported,
-                    )
+                    self._end_on_error(job_id, printer_name, state, failed)
 
                 # ...and `effective_state` on the branch that only WATCHES one
                 elif state.effective_state == PrinterStatus.PRINTING:
@@ -2047,10 +2097,15 @@ class JobScheduler:
                         )
 
             except PrinterNotFoundError:
-                error_msg = f"Printer {printer_name} no longer registered"
+                now_called = self._queue.get_job(job_id).printer_name
+                renamed = bool(now_called) and now_called != printer_name and now_called in self._registry
                 with self._lock:
-                    self._active_jobs.pop(job_id, None)
-                self._requeue_or_fail(job_id, error_msg, failed, printer_name=printer_name)
+                    if renamed:
+                        self._active_jobs[job_id] = now_called  # the same printer, watched under its new name
+                    else:
+                        self._active_jobs.pop(job_id, None)
+                if not renamed:
+                    self._end_out_of_sight(job_id, printer_name, failed)
             except Exception as exc:
                 # A read that raises is a printer Kiln cannot see
                 logger.warning("Error checking job %s on %s: %s", job_id, printer_name, exc)

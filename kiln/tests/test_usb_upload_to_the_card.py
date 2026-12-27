@@ -56,6 +56,19 @@ def _file_lines_ran(printer: MarlinStandIn) -> list[str]:
     return [c for c in printer.ran if c in _COMMANDS]
 
 
+def test_nothing_on_the_card_is_written_or_deleted_while_a_print_runs_from_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uploads: list[tuple[str, str]],
+) -> None:
+    """Opening any file for writing, or deleting one, ends the print the firmware is reading from the card."""
+    printer = MarlinStandIn(files={"PART.GCO": b"G28\n", "OLD.GCO": b"G28\n"}, printing="PART.GCO")
+    usb = _printer(monkeypatch, printer)
+    for change in (lambda: usb.upload_file(_gcode(tmp_path)), lambda: usb.delete_file("OLD.GCO")):
+        with pytest.raises(PrinterError, match="while printing or paused"):
+            change()
+    assert sorted(printer.files) == ["OLD.GCO", "PART.GCO"] and uploads == []
+    assert not any(word in line for line in printer.received for word in ("M28", "M30"))
+
+
 def test_a_clean_upload_stores_every_line_numbered_and_checks_the_size(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uploads: list[tuple[str, str]],
 ) -> None:

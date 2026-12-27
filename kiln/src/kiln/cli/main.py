@@ -52,6 +52,7 @@ from kiln.printer_setup import CLI_REMEDY
 from kiln.printers.base import PrinterError
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.proc_alive import pid_alive
+from kiln.quoted_text import fence, for_a_person
 from kiln.served_answer import read_refusal
 
 # Exception types for typed catch handlers (prefer specific over blanket Exception)
@@ -997,10 +998,15 @@ def _reach_saved_printers(wanted: dict[str, str | None]) -> dict[str, str]:
             try:
                 cfg = load_printer_config(saved)
             except ValueError:
+                from kiln.cli.config import get_config_path, settings_unreadable
+
                 names = _list_configured_printer_names()
                 left_out[name] = (
                     f"No printer called {name!r} is saved on this computer. Saved printers: {', '.join(names)}."
-                    if names else "Kiln found no saved printer on this computer."
+                    if names else
+                    f"Kiln can't read the file your printers are saved in, {get_config_path()}. Fix it in a text editor, "
+                    "or save the printer again with `kiln setup`."
+                    if settings_unreadable() else "Kiln found no saved printer on this computer."
                 )
                 continue
             usable, lacking = validate_printer_config(cfg)
@@ -3618,7 +3624,7 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
     # The filament-change temperatures the live-printer filament doors read,
     # so the two never disagree.
     from kiln.gcode import filament_change_material
-    from kiln.printers.base import PrinterStatus
+    from kiln.printers.base import PrinterStatus, unread_note
 
     try:
         adapter = _get_adapter_from_ctx(ctx)
@@ -3640,6 +3646,7 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
 
         # Idle
         is_idle = state.state == PrinterStatus.IDLE
+        unread = unread_note(state)
         checks.append(
             {
                 "name": "printer_idle",
@@ -3648,7 +3655,7 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
             }
         )
         if not is_idle:
-            errors.append(f"Printer is not idle (state: {state.state.value})")
+            errors.append(unread or f"Printer is not idle (state: {state.state.value})")
 
         # No error
         no_error = state.state != PrinterStatus.ERROR
@@ -6671,12 +6678,14 @@ def wait(ctx: click.Context, interval: float, max_timeout: float, json_mode: boo
     from kiln.hardware_stops import observe as _observe_hardware
     from kiln.print_figures import REPLY_KEY, duration, report_of
     from kiln.printers.base import (
+        NO_WORD_STATES,
         NothingBehind,
         PrinterStatus,
         silence_in_words,
         status_is_unreachable,
         why_it_stopped,
     )
+    from kiln.printers.job_identity import SeenAs
     from kiln.printers.progress_motion import stall_threshold_seconds
 
     try:
@@ -6684,7 +6693,7 @@ def wait(ctx: click.Context, interval: float, max_timeout: float, json_mode: boo
         start = _time.time()
         saw_a_print = False
         heard_at: float | None = None
-        gone = NothingBehind()
+        gone, waiting_for = NothingBehind(), SeenAs()
 
         while True:
             state = job = None
@@ -6713,8 +6722,18 @@ def wait(ctx: click.Context, interval: float, max_timeout: float, json_mode: boo
                     sys.exit(4)
                 _time.sleep(interval)
                 continue
+            unseen_for = 0.0 if heard_at is None else _time.time() - heard_at
+            if waiting_for.another_print(state, job, unseen_for=unseen_for):
+                now_on = fence(job.file_name) if job.file_name else "another print"
+                message = (
+                    f"The printer has {now_on} on it now, so the print Kiln was waiting for has ended. Kiln didn't "
+                    "see how it came out."
+                )
+                data = {"ended_as": "unknown", "message": message, "elapsed_seconds": round(_time.time() - start, 1)}
+                click.echo(format_response("unknown", data=data, json_mode=json_mode))
+                sys.exit(4)
             heard_at, gone.since = _time.time(), None
-            if state.confirmed_state != PrinterStatus.IDLE:
+            if state.confirmed_state not in NO_WORD_STATES | {PrinterStatus.IDLE}:
                 saw_a_print = True
 
             hardware = _observe_hardware(adapter, state, job, announce="chat")
@@ -6801,7 +6820,7 @@ def wait(ctx: click.Context, interval: float, max_timeout: float, json_mode: boo
                         )
                     )
                 else:
-                    click.echo(f"The print failed. {why}")
+                    click.echo(for_a_person(f"The print failed. {why}"))
                     click.echo("\n".join(figures.lines))
                 sys.exit(1)
 
@@ -7078,7 +7097,7 @@ def monitor(ctx: click.Context, interval: float,
         if json_mode:
             click.echo(json.dumps({"ts": _time.time(), "printer": printer_name, **facts, "message": message}))
         else:
-            click.echo(f"  {message}")
+            click.echo(for_a_person(f"  {message}"))
 
     try:
         # The health monitor looks the printer up in the registry by name on
@@ -15532,13 +15551,13 @@ def health(ctx: click.Context, json_mode: bool) -> None:
             click.echo("System Health:")
             # Printer
             if checks.get("printer_fault"):
-                click.echo(f"  [{mark_fail}] Printer: online, with an error. {checks['printer_fault']}")
+                click.echo(for_a_person(f"  [{mark_fail}] Printer: online, with an error. {checks['printer_fault']}"))
             elif checks.get("printer_online"):
                 click.echo(f"  [{mark_ok}] Printer: online ({checks.get('printer_state', 'unknown')})")
             elif checks.get("printer_online") is None and checks.get("printer_not_checked"):
                 click.echo(f"  [~] Printer: not checked ({checks['printer_not_checked']})")
             else:
-                click.echo(f"  [{mark_fail}] Printer: offline ({checks.get('printer_error', 'unknown')})")
+                click.echo(for_a_person(f"  [{mark_fail}] Printer: offline ({checks.get('printer_error', 'unknown')})"))
             # Slicer
             mark = mark_ok if checks.get("slicer_available") else mark_fail
             click.echo(f"  [{mark}] Slicer: {checks.get('slicer_said') or 'not found'}")

@@ -1862,6 +1862,16 @@ def calibrate(
                 steps=steps,
                 total_duration_seconds=time.time() - start,
             )
+        from kiln.gcode import calibration_refusal, print_in_flight
+
+        if print_in_flight(adapter) == "unread" and (refused := calibration_refusal(adapter)) is not None:
+            steps.append(PipelineStep(
+                name="connect", success=False, message=refused, duration_seconds=time.time() - step_start,
+            ))
+            return PipelineResult(
+                pipeline="calibrate", success=False, message=refused, steps=steps,
+                total_duration_seconds=time.time() - start,
+            )
     except Exception as exc:
         steps.append(
             PipelineStep(

@@ -889,7 +889,7 @@ class PrusaLinkAdapter(PrinterAdapter):
             raise
 
         printer = _safe_get(data, "printer", default={})
-        state_str = printer.get("state", "IDLE") if isinstance(printer, dict) else "IDLE"
+        state_str = str(printer.get("state") or "") if isinstance(printer, dict) else ""
         mapped_status = _STATE_MAP.get(state_str, PrinterStatus.UNKNOWN)
         job_result = _JOB_RESULT_MAP.get(state_str)
         job = _safe_get(data, "job", default={})

@@ -166,3 +166,14 @@ def test_a_stop_the_printer_did_not_confirm_is_not_called_a_success(printers, mo
     assert reply["error"]["code"] == "EMERGENCY_STOP_NOT_CONFIRMED"
     assert "reached a1." in reply["error"]["message"] and "power switch" in reply["error"]["message"]
     assert reply["data"]["emergency_stop"]["success"] is False
+
+
+def test_a_stop_with_a_settings_file_nobody_can_read_says_which_file(printers):
+    from kiln.cli import config as cli_config
+    from kiln.cli import main as cli_main
+
+    cli_config.get_config_path().write_text("printers:\n  a1: [unclosed\n", encoding="utf-8")
+    said = CliRunner().invoke(cli_main.cli, ["emergency-stop", "--printer", "a1"], catch_exceptions=False)
+    words = " ".join(said.output.replace("│", " ").split())
+    assert said.exit_code != 0 and printers["a1"].stops == 0
+    assert "can't read the file your printers are saved in" in words and "found no saved printer" not in words, words

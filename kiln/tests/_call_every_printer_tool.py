@@ -1,6 +1,6 @@
 """Run as a program: call every tool that names a printer, at one that is saved, and print what each answered.
 
-    python tests/_call_every_printer_tool.py <part> <of parts>
+    python tests/_call_every_printer_tool.py <part> <of parts> <what the printer is doing> [<tool>,<tool>...]
 
 One JSON line a tool.  A process of its own, because these tools stop, start,
 lock and rename printers.
@@ -23,7 +23,15 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 #: An input that names a printer.
-PRINTER = re.compile(r"^(?:printer_name|printer|printer_id|machine_name|target_printer|printer_names|printers)$")
+PRINTER = re.compile(r"^(?:printer_name|printer|printer_id|machine_name|machine|target_printer|printer_names|printers)$")
+#: What a person's own ask gives the tools that do something to the printer; one that names no printer drives the one in use.
+AS_ASKED: dict[str, dict[str, Any]] = {
+    "calibrate_direct": {}, "send_gcode": {"commands": "G28"}, "set_fan": {"percent": 50}, "set_printer_light": {"mode": "on"},
+    "delete_file": {"file_path": "part.gcode"}, "set_temperature": {"tool_temp": 200, "bed_temp": 50}, "set_speed_profile": {"percent": 110},
+    "load_filament": {"temperature": 210}, "unload_filament": {"temperature": 210}, "purge_filament": {"temperature": 210},
+    "wipe_nozzle": {"temperature": 210}, "skip_print_objects": {"object_ids": [1]}, "roll_back_machine_firmware": {"component": "klipper"},
+    "firmware_resume_print": {"job_id": "j", "hotend_temp_c": 210, "bed_temp_c": 60, "file_name": "part.gcode", "z_height_mm": 5, "layer_number": 25},
+}
 #: Tools this sweep leaves alone, and why.
 LEFT_ALONE = {
     "restart_server": "restarts Kiln", "upgrade_kiln": "installs a newer Kiln", "trim_serve_processes": "stops other Kilns",
@@ -59,9 +67,10 @@ def said(answer: Any) -> str:
     return "".join(getattr(b, "text", "") for b in blocks) if isinstance(blocks, list) else str(blocks)
 
 
-def main(part: int, parts: int) -> None:
+def main(part: int, parts: int, doing: str, only: list[str]) -> None:
     home = tempfile.mkdtemp(prefix="kiln-every-tool-")
-    os.environ.update(HOME=home, USERPROFILE=home, KILN_SANDBOX="1", KILN_OFFLINE="1", KILN_NO_UPDATE_CHECK="1")
+    os.environ.update(HOME=home, USERPROFILE=home, KILN_SANDBOX="1", KILN_OFFLINE="1", KILN_NO_UPDATE_CHECK="1",
+                      KILN_EMERGENCY_PERSIST="0")
     os.environ.pop("KILN_PRINTER_HOST", None)
     sys.path[:0] = [str(ROOT), str(ROOT / "src")]
     sys.modules["kiln_pro"] = None  # type: ignore[assignment]
@@ -71,7 +80,7 @@ def main(part: int, parts: int) -> None:
 
     from tests._a_klipper_printer import NAME, saved_in, turned_on
 
-    printer = turned_on()
+    printer = turned_on(doing)
     kept = Path(home) / ".kiln"
     kept.mkdir(mode=0o700, exist_ok=True)
     saved_in(kept / "config.yaml", printer)
@@ -82,7 +91,7 @@ def main(part: int, parts: int) -> None:
         encoding="utf-8",
     )
 
-    from kiln import server, terms
+    from kiln import emergency, server, terms
 
     terms.record_acceptance(method="test")
     server.ensure_runtime_config()
@@ -91,29 +100,32 @@ def main(part: int, parts: int) -> None:
     pool = concurrent.futures.ThreadPoolExecutor(8)
 
     def call(tool: str, arguments: dict[str, Any]) -> None:
-        printer.asked.clear()  # type: ignore[attr-defined]
+        printer.asked.clear(), printer.told.clear()  # type: ignore[attr-defined]
+        emergency._coordinator = None  # a stop pressed by the tool before holds nothing back here
         done = pool.submit(lambda: asyncio.run(asyncio.wait_for(server.mcp.call_tool(tool, arguments), EACH_TOOL_S)))
         try:
             answer = said(done.result(timeout=EACH_TOOL_S + 5))
         except BaseException as exc:  # noqa: BLE001 -- a tool that raised is an answer to report
             answer = f"Traceback {type(exc).__name__}: {exc}"
-        print(json.dumps({"tool": tool, "asked": printer.asked[:3], "said": answer}), flush=True)  # type: ignore[attr-defined]
+        heard = {"asked": printer.asked[:3], "told": printer.told[:]}  # type: ignore[attr-defined]
+        print(json.dumps({"tool": tool, **heard, "said": answer}), flush=True)
 
     tools = sorted(server.mcp._tool_manager.list_tools(), key=lambda tool: tool.name)
-    named = [t for t in tools if any(PRINTER.match(p) for p in t.parameters.get("properties") or {})]
+    named = [t for t in tools if t.name in AS_ASKED or any(PRINTER.match(p) for p in t.parameters.get("properties") or {})]
     print(json.dumps({"tools": [tool.name for tool in named]}), flush=True)
     call("printer_status", {"printer_name": "nobody"})
     for index, tool in enumerate(named):
-        if index % parts != part or tool.name in LEFT_ALONE:
+        if index % parts != part or tool.name in LEFT_ALONE or (only and tool.name not in only):
             continue
         inputs = tool.parameters.get("properties") or {}
         arguments = {name: needed(name, inputs[name], files) for name in tool.parameters.get("required") or []}
         for name, schema in inputs.items():
             if PRINTER.match(name):
                 arguments[name] = [NAME] if name.endswith("s") and "array" in json.dumps(schema) else NAME
+        arguments.update(AS_ASKED.get(tool.name, {}))
         call(tool.name, arguments)
     os._exit(0)
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]), int(sys.argv[2]))
+    main(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4].split(",") if len(sys.argv) > 4 else [])

@@ -344,18 +344,15 @@ class BedLevelManager:
         # plate carries a part, and G29 / BED_MESH_CALIBRATE would drive
         # the probe into it.  Every trigger source (manual tool, auto
         # policy, future callers) passes through here, so the refusal
-        # lives here.  Unknown state fails open — this gate stops a
-        # proven hazard, it doesn't add a new way to be offline.
+        # lives here.  A printer that does not say whether it is printing
+        # may be: it is refused as well.
+        from kiln.gcode import print_in_flight, unread_refusal
         from kiln.printers.base import PrinterStatus
 
         live = None
         with contextlib.suppress(Exception):
             live = adapter.get_state()
-        # A STALE reading cannot prove the plate is clear, and
-        # `is_occupied` says so — this gate stops a probe crash, so the
-        # unknown case has to refuse rather than fail open.
-        # `is True` and not merely truthy: this gate documents that an
-        # unknown state fails OPEN, and a duck-typed adapter's attribute
+        # `is True` and not merely truthy: a duck-typed adapter's attribute
         # must not read as "occupied" just by existing.
         if getattr(live, "is_occupied", False) is True:
             doing = live.effective_state.value
@@ -373,6 +370,12 @@ class BedLevelManager:
                     f"the job finishes and the plate is clear."
                 ),
                 "state": live.state.value,
+                "verdict": "not_leveled",
+            }
+        if print_in_flight(adapter) == "unread":
+            return {
+                "success": False,
+                "message": unread_refusal("level the bed: leveling drives the nozzle down to the plate"),
                 "verdict": "not_leveled",
             }
 

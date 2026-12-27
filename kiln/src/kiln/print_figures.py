@@ -148,9 +148,9 @@ def unread_words(state: Any, job: Any) -> str | None:
 def _silent_for(state: Any) -> str | None:
     """How long ago the printer was last heard, in words, for a reading that
     is no longer current; ``None`` for any other."""
-    from kiln.printers.base import silence_in_words, unread_note
+    from kiln.printers.base import PrinterState, PrinterStatus, silence_in_words
 
-    if unread_note(state) is None:
+    if not isinstance(state, PrinterState) or state.state is not PrinterStatus.STALE:
         return None
     age = _positive(state.state_age_seconds)
     return silence_in_words(age) if age is not None else "some time"

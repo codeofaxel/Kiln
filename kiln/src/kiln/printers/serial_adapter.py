@@ -42,6 +42,7 @@ from kiln.printers.base import (
     halted_state,
     hardware_stop_waiting,
     nothing_sent_yet,
+    refuse_on_a_print,
     reheat_before_resume,
 )
 from kiln.printers.command_verdict import CommandVerdict
@@ -60,6 +61,9 @@ _TEMP_RE = re.compile(r"T:(?P<tool_actual>[\d.]+)\s*/(?P<tool_target>[\d.]+)")
 _BED_TEMP_RE = re.compile(r"B:(?P<bed_actual>[\d.]+)\s*/(?P<bed_target>[\d.]+)")
 
 _SD_PROGRESS_RE = re.compile(r"SD printing byte\s+(?P<current>\d+)\s*/\s*(?P<total>\d+)")
+#: What firmwares answer M27 with no print on, and with one held.
+_NO_CARD_PRINT = ("not sd printing", "not currently playing")
+_CARD_PRINT_HELD = ("sd print paused", "sd print is paused", "print saved")
 
 _FIRMWARE_RE = re.compile(r"FIRMWARE_NAME:(?P<name>[^\s]+)")
 _FIRMWARE_VER_RE = re.compile(r"FIRMWARE_VERSION:(?P<version>[^\s]+)")
@@ -226,8 +230,13 @@ class SerialPrinterAdapter(PrinterAdapter):
 
         self._waiting_for_user: bool = False
 
+        # Whether the firmware has ever said how the print on its card is doing.
+        self._says_its_card: bool = False
+
         # What the firmware printed when it halted; it answers nothing after that.
         self._halted: str | None = None
+        # The error it last answered a command with.
+        self._complaint: str | None = None
         # Whether the link was closed by an emergency stop.
         self._emergency_stop_sent: bool = False
 
@@ -523,12 +532,13 @@ class SerialPrinterAdapter(PrinterAdapter):
                     continue
                 if lower.startswith("ok"):
                     self._waiting_for_user = False
-                    self._halted = None
+                    self._halted = self._complaint = None
                     if refused_as_unknown:
                         raise UnsupportedCommand(command.strip())
                     return "\n".join(response_lines)
                 if lower.startswith("error:") or lower.startswith("error"):
                     self._note_a_halt(line)
+                    self._complaint = _ERROR_MARK_RE.sub("", line).strip()
                     raise PrinterError(f"Firmware error for '{command}': {line}", detail=_ERROR_MARK_RE.sub("", line))
         finally:
             self._serial.timeout = old_timeout
@@ -550,6 +560,8 @@ class SerialPrinterAdapter(PrinterAdapter):
         """Keep the firmware's own reason, the first it gives, when *said* is it stopping itself."""
         if self._halted is None and any(mark in said.lower() for mark in _HALTED_MARKS):
             lines = [_ERROR_MARK_RE.sub("", line).strip() for line in said.splitlines() if _ERROR_MARK_RE.match(line)]
+            if lines == [_TOLD_TO_HALT] and self._complaint:
+                lines.insert(0, self._complaint)  # it said why, and halted after
             self._halted = " ".join(lines) or said.strip()
 
     def _send_and_parse(self, command: str) -> dict[str, Any]:
@@ -634,27 +646,7 @@ class SerialPrinterAdapter(PrinterAdapter):
 
         temps = self._parse_temps(temp_response)
 
-        status = PrinterStatus.IDLE
-        job_result: JobResult | None = None
-        try:
-            sd_response = self._send_command("M27")
-            sd_match = _SD_PROGRESS_RE.search(sd_response)
-            if sd_match:
-                current = int(sd_match.group("current"))
-                total = int(sd_match.group("total"))
-                if total > 0 and current < total:
-                    status = PrinterStatus.PAUSED if self._paused else PrinterStatus.PRINTING
-                elif total > 0 and current >= total:
-                    # Print complete: the byte counter has reached the file size
-                    status = PrinterStatus.IDLE
-                    job_result = JobResult.COMPLETED
-                    self._paused = False
-            elif "not sd printing" in sd_response.lower():
-                status = PrinterStatus.IDLE
-                self._paused = False
-        except PrinterError:
-            logger.debug("M27 query failed; defaulting to IDLE", exc_info=True)
-
+        status, job_result = self._card_print()
         return PrinterState(
             connected=True,
             state=status,
@@ -664,6 +656,40 @@ class SerialPrinterAdapter(PrinterAdapter):
             bed_temp_actual=temps.get("bed_actual"),
             bed_temp_target=temps.get("bed_target"),
         )
+
+    def _card_print(self) -> tuple[PrinterStatus, JobResult | None]:
+        """What the printer says of the print on its card, and how the last one ended.
+
+        Idle is what it says, never what is left when it says nothing.
+        """
+        try:
+            said = self._send_command("M27")
+        except UnsupportedCommand:
+            return PrinterStatus.IDLE, None  # it prints from no card
+        except PrinterError:
+            logger.debug("M27 query failed; whether it is printing is not known", exc_info=True)
+            return PrinterStatus.UNKNOWN, None
+        counted = _SD_PROGRESS_RE.search(said)
+        words = said.lower()
+        if counted is None and any(held in words for held in _CARD_PRINT_HELD):
+            self._says_its_card = True
+            return PrinterStatus.PAUSED, None
+        if counted is None and not any(none in words for none in _NO_CARD_PRINT):
+            # A firmware that has said how its card is doing, and now does not, has not answered
+            return (PrinterStatus.UNKNOWN if self._says_its_card else PrinterStatus.IDLE), None
+        self._says_its_card = True
+        current, total = (int(counted.group("current")), int(counted.group("total"))) if counted else (0, 0)
+        if current < total:
+            return (PrinterStatus.PAUSED if self._paused else PrinterStatus.PRINTING), None
+        if total or counted is None:
+            self._paused = False
+        # The byte counter has reached the file's size: the print is complete
+        return PrinterStatus.IDLE, JobResult.COMPLETED if total else None
+
+    def _refuse_on_a_card_print(self, doing: str) -> None:
+        """Raise while a print is on the card, or when the printer does not
+        say: writing or deleting any file there ends the print."""
+        refuse_on_a_print(PrinterState(connected=True, state=self._card_print()[0]), doing)
 
     def get_job(self) -> JobProgress:
         """Retrieve progress info for the active SD print job."""
@@ -777,6 +803,7 @@ class SerialPrinterAdapter(PrinterAdapter):
         filename = self._card_name_for(abs_path)
         self._ensure_connected()
         assert self._serial is not None
+        self._refuse_on_a_card_print("put a file on the printer's card")
 
         with self._lock:
             self._open_card_file_locked(filename)
@@ -1121,6 +1148,7 @@ class SerialPrinterAdapter(PrinterAdapter):
 
     def delete_file(self, file_path: str) -> bool:
         """Delete a G-code file from the SD card."""
+        self._refuse_on_a_card_print("delete a file from the printer's card")
         self._send_command(_card_command("M30", file_path))
         return True
 

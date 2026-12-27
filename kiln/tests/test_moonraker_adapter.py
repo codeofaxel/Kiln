@@ -185,9 +185,8 @@ class TestMapMoonrakerState:
     def test_ready_with_standby_print_state(self) -> None:
         assert _map_moonraker_state("ready", "standby") == PrinterStatus.IDLE
 
-    def test_ready_with_unknown_print_state_falls_back(self) -> None:
-        # If print_state is not in _STATE_MAP, fall back to klippy state.
-        assert _map_moonraker_state("ready", "never-heard-of-this") == PrinterStatus.IDLE
+    def test_ready_with_a_print_state_nobody_knows_is_not_idle(self) -> None:
+        assert _map_moonraker_state("ready", "never-heard-of-this") == PrinterStatus.UNKNOWN
 
     def test_non_ready_ignores_print_state(self) -> None:
         # If klippy is not "ready", we don't check print_state.
@@ -462,19 +461,16 @@ class TestGetState:
         assert state.connected is True
         assert state.state == PrinterStatus.ERROR
 
-    def test_objects_query_failure_still_returns_state(self) -> None:
+    def test_a_question_about_the_print_that_fails_is_no_reading(self) -> None:
         adapter = _adapter()
         info_resp = _mock_response(json_data=self._printer_info_response("ready"))
         obj_resp = _mock_response(status_code=500, text="Internal Error", ok=False)
 
-        with mock.patch.object(
-            adapter._session, "request", side_effect=[info_resp, obj_resp]
+        with (
+            mock.patch.object(adapter._session, "request", side_effect=[info_resp, *[obj_resp] * 5]),
+            pytest.raises(PrinterError),
         ):
-            state = adapter.get_state()
-
-        assert state.connected is True
-        assert state.state == PrinterStatus.IDLE
-        assert state.tool_temp_actual is None
+            adapter.get_state()
 
     def test_non_connection_error_re_raises(self) -> None:
         adapter = _adapter()

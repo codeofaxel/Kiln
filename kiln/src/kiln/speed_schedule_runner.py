@@ -212,12 +212,11 @@ def _tick(run: RunState, adapter: Any) -> bool:
         return False
     job = adapter.get_job()
     run.out_of_reach_since = None
-    # A DIFFERENT verdict is positive evidence of another print; an
-    # UNKNOWN one (a backend that names no job) is not a reason to stop.
-    if run.watching.compare(job) == DIFFERENT:
+    if run.watching.moved_on(job):
         run.ended = "the printer is running a different print from the one this schedule was made for"
         return False
-    run.watching.remember(job)
+    if run.watching.compare(job) == DIFFERENT:
+        return True  # another name, and nothing yet to say whose: no speed is set on it
     layer = getattr(job, "current_layer", None)
     if layer is None:
         return True

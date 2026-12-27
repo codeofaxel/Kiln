@@ -184,12 +184,12 @@ class HeaterWatchdog:
         # A machine that is printing, paused, busy or cancelling is not
         # idle, whatever the notifications said: a missed print-started
         # notice must never cool a running print, and a paused print's heat
-        # belongs to the pause hold.  Read off the machine every tick.
-        from kiln.printers.base import PrinterStatus
+        # belongs to the pause hold.  One that does not say may be printing.
+        # Read off the machine every tick.
+        from kiln.printers.base import BUSY_STATES, NO_WORD_STATES
 
         doing = getattr(state, "confirmed_state", None) or getattr(state, "state", None)
-        if doing in (PrinterStatus.PRINTING, PrinterStatus.PAUSED, PrinterStatus.BUSY,
-                     PrinterStatus.CANCELLING):
+        if doing in BUSY_STATES | NO_WORD_STATES:
             return
 
         # The tool heater counts as on when any target reported for it is

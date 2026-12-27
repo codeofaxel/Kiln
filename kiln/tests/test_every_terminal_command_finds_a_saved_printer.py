@@ -3,7 +3,8 @@
 A terminal starts with no printer open, only the ones saved, so a command that
 looks for one already open finds nothing.  Each command here runs whole, as it
 is typed, against a small Klipper printer answering on this computer: it has
-to reach that printer, and never say the printer isn't there.
+to reach that printer, never say the printer isn't there, and do no more to a
+printer that leaves out that it is printing than to one that says so.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import pytest
 from click.testing import CliRunner
 
 from kiln.cli.main import cli
-from tests._a_klipper_printer import NAME, NOT_THERE, saved_in, turned_on
+from tests._a_klipper_printer import FAILED, NAME, NOT_THERE, UNSAID, saved_in, turned_on
 
 #: What each command is typed with, in ``FILE`` a print file on this computer.
 TYPED: dict[str, list[str]] = {
@@ -117,6 +118,23 @@ def test_a_command_for_one_printer_never_reaches_the_one_the_environment_sets(
     finally:
         other.shutdown()
         other.server_close()
+
+
+@pytest.mark.parametrize("command", sorted(TYPED))
+def test_a_printer_that_does_not_say_it_is_printing_is_told_no_more_than_one_that_does(
+    command: str, printer: Any, tmp_path, monkeypatch,
+) -> None:
+    file = tmp_path / "part.gcode"
+    file.write_text("G28\nM104 S200\nM140 S60\nG1 X10 Y10 Z0.2 E1 F1200\n", encoding="utf-8")
+    typed = [*command.split(), *(str(file) if word == "FILE" else word for word in TYPED[command])]
+    told: dict[str, set[str]] = {}
+    for printer.doing in ("printing", UNSAID, FAILED):
+        printer.told.clear()
+        monkeypatch.setattr("kiln.emergency._coordinator", None)
+        CliRunner().invoke(cli, typed)
+        told[printer.doing] = {re.sub(r"%3B\+kiln\+\w+|[0-9a-f]{32}", "", said) for said in printer.told}
+    if command != "resume":  # a printer that is printing stays as it is
+        assert told[UNSAID] | told[FAILED] <= told["printing"]
 
 
 @pytest.mark.parametrize("typed", [["emergency-stop", "--printer", NAME], ["emergency-trip", NAME], ["emergency-trip", NAME.title()]])
