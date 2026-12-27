@@ -10041,11 +10041,6 @@
             ],
             "default": null,
             "description": "Caller-specific JSON blob."
-          },
-          "branch_name": {
-            "default": "main",
-            "type": "string",
-            "description": "Branch the version goes on, created if absent."
           }
         },
         "required": [
