@@ -104,10 +104,8 @@ _NO_BUILD_RE = re.compile(
     re.IGNORECASE,
 )
 
-# What pip says when it was shown nothing that fits.  It says the same when it
-# could not read the package index (a sign-in page, a network that refuses it),
-# so alone it is no word about this computer: pip's detailed account is, where
-# it names a prebuilt package it was shown and passed over.
+# pip's short message that nothing fits, and its detailed account naming a
+# prebuilt package it passed over.  Only the second is a word about this computer.
 _NOTHING_FITS_RE = re.compile(r"\(from versions:\s*(?:none)?\s*\)", re.IGNORECASE)
 _PASSED_OVER_RE = re.compile(r"^\s*skipping link:.*\.whl\b", re.IGNORECASE | re.MULTILINE)
 

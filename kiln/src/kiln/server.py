@@ -9825,11 +9825,9 @@ def _reads_as_auth_failure(failure: BaseException | str) -> bool:
     """True when a printer refusal is about CREDENTIALS, not reachability.
 
     The adapters raise one exception type for both: the cause it states
-    decides, and its words when it states none.  Deliberately narrow: only
-    words that name an authentication problem count, and anything unmatched
-    is treated as the ordinary unreachable case -- a false "offline" costs a
-    glance at a power switch, while a credentials error dressed as offline
-    hides the actual fix.  The reading is the adapter diagnosis's own
+    decides, and its words when it states none.  Only words that name an
+    authentication problem count; anything else is the ordinary unreachable
+    case.  The reading is the adapter diagnosis's own
     (:func:`kiln.printers.base.reads_as_credentials_refusal`), never a
     copy kept here.
     """

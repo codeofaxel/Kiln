@@ -232,7 +232,7 @@ def test_the_queue_never_starts_it_again_by_itself(stopping, monkeypatch) -> Non
         return
     assert ended.status is JobStatus.FAILED and words in ended.error, ended
     assert "Kiln does not start it again by itself" in ended.error
-    assert learned == [("failed", words != TOLD_TO_STOP)], "a stop somebody made teaches nobody else about the print"
+    assert learned == [("failed", words != TOLD_TO_STOP)]
 
 
 def test_the_wait_an_app_makes_says_why(stopping) -> None:
@@ -287,7 +287,6 @@ def test_octoprint_says_to_find_the_cause_before_connecting_again(monkeypatch) -
 
 
 def test_a_usb_printer_that_halts_after_an_error_is_known_by_the_error(monkeypatch) -> None:
-    """The error answers the command, and the halt comes on the next one."""
     at_port = AtTheUsbPort(monkeypatch, "Error:Printer halted. kill() called!")
     printer = _adapter(at_port)
     printer.get_state()

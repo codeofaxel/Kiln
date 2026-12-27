@@ -254,7 +254,7 @@ _KNOWN_PRINT_ERRORS: dict[int, str] = {
 }
 
 #: What a person does about a printer that takes the sign-in and sends no
-#: status.  The sign-in goes by the code alone; the status goes by the serial.
+#: status.
 _NO_STATUS_YET = (
     "The printer took Kiln's sign-in and has sent no status yet, so Kiln cannot tell what it is doing. "
     "If that does not change, check the serial number saved for it in Kiln: it is "
@@ -1700,7 +1700,7 @@ _LIVEVIEW_OFF = (
 
 _LIVEVIEW_HINT = "If LAN Only Liveview is off on the printer's screen, turn it on."
 
-#: The same for a camera that switch does not gate: the port-6000 feed.
+#: The same for the port-6000 camera feed.
 _TRY_AGAIN_HINT = "Close any other app that is showing this camera, then try again in a minute."
 
 _CHECK_ON_NETWORK = "Check the printer is on and on the same network as this computer."

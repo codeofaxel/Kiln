@@ -134,7 +134,6 @@ class TestTheRun:
         assert "M220 S140" not in printer.sent  # the other print was never paced
 
     def test_a_long_pause_is_not_a_different_print(self, monkeypatch):
-        """A printer whose print clock stands still in a pause seems to have started later and later."""
         printer, now = _Printer([3], job_id=None), [time.time()]
         monkeypatch.setattr(job_identity.time, "time", lambda: now[0])
         run = runner.start(SCHEDULE, lambda: printer, poll_s=3600)

@@ -1,9 +1,7 @@
 """A Bambu printer that lets Kiln watch it and turns down every command.
 
-With LAN Only Mode or Developer Mode off, a printer can take Kiln's sign-in
-and send its status while it turns down what Kiln asks it to do, and keeps its
-file port closed.  A status read says what the printer reports.  A print, a
-control and a file are each refused in words that name both switches and what
+A status read says what the printer reports.  A print, a control and a file
+are each refused in words that name LAN Only Mode and Developer Mode and what
 they turn off: never as sent or done, and never as a wrong access code.
 
 These are stand-ins for such a printer.  Nothing Kiln says promises that

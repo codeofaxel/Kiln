@@ -195,7 +195,7 @@ _READ_NOTHING = {
 
 @pytest.mark.parametrize("account", sorted(_READ_NOTHING))
 def test_pip_that_was_shown_nothing_says_nothing_about_this_computer(account):
-    """pip has one sentence for no build that fits and for an index it could not read."""
+    """The failure is reported as offline, not as no build."""
     run = _answers(NO_BUILD_ANSWERS["pip"], account=_READ_NOTHING[account])
     out = self_update.run_installer([["pip"]], runner=run)
     assert (out.ok, out.no_build, out.offline) == (False, False, True)

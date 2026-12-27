@@ -236,8 +236,7 @@ SHARED_PRINT_FIELDS: tuple[str, ...] = (
     "determined_by",
 )
 
-#: The outcome that takes back what was shared about a print: it was canceled
-#: after all, or how it went is not known.
+#: The outcome that takes back what was shared about a print.
 TAKEN_BACK = "unknown"
 
 

@@ -1123,9 +1123,8 @@ class ElegooAdapter(PrinterAdapter):
     def emergency_stop(self) -> PrintResult:
         """Cancel the print, then send ``M112``.
 
-        The cancel is the one of the two this printer answers, so its answer
-        is the stop's: a cancel that was not sent, not answered or not taken
-        is a stop that is not confirmed, whatever happened to the other."""
+        The stop is confirmed only when the cancel was sent, answered and
+        taken, whatever happened to ``M112``."""
         refused: PrinterError | None = None
         try:
             self._send_command_checked(_CMD_CANCEL_PRINT, timeout=self._STOP_WAIT_S)

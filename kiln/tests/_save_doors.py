@@ -167,7 +167,6 @@ class Doors:
         self.monkeypatch.setattr(bridge_commands, "_onboarding_interactive", lambda: True)
         self.monkeypatch.setattr(bridge_commands, "_credential_prompts", lambda *_a, **_k: answers)
         self.monkeypatch.setattr(bridge_commands, "_suggest_printer_name", lambda *_a, **_k: name)
-        # The offer is made only where no printer is saved yet.
         self.monkeypatch.setattr("kiln.cli.config.list_printers", list)
         run = click.Command("enable", callback=bridge_commands._offer_first_printer)
         done = CliRunner().invoke(run, [], input="y\n")

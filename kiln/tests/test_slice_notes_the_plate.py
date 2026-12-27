@@ -446,8 +446,7 @@ class TestASavedPrinterThatIsNotOpen:
 
 def _nothing_is_reached(monkeypatch) -> None:
     """The two kinds that reach the printer when they are opened are kept from it."""
-    from kiln.printers.creality import CrealityAdapter
-    from kiln.printers.serial_adapter import SerialPrinterAdapter
+    from kiln.server import CrealityAdapter, SerialPrinterAdapter  # the ones the server opens
 
     monkeypatch.setattr(CrealityAdapter, "_resolve_moonraker_url", lambda self: "http://192.0.2.24:7125")
     monkeypatch.setattr(SerialPrinterAdapter, "connect", lambda self: None)

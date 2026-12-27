@@ -64,7 +64,7 @@ class RunState:
 
     segments: tuple[Segment, ...]
     printer_name: str | None
-    watching: SeenAs = field(default_factory=SeenAs)  # the print the run was started on
+    watching: SeenAs = field(default_factory=lambda: SeenAs(under_way=True))  # the print the run was started on
     #: Each segment is set as asked even past the melt limit: the person
     #: chose to when starting this run.  Never carried to another run.
     past_the_melt_limit: bool = False

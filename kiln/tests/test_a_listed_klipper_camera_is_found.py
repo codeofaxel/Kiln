@@ -130,7 +130,7 @@ def test_a_printer_reached_through_a_port_of_its_owners_is_asked_there_first() -
 
 
 def test_a_web_page_is_never_taken_for_a_picture() -> None:
-    """Some printers answer any address at port 80 with their own page."""
+    """Whichever port the page comes from."""
     printer = klipper({"voron.local:80": WEB_PAGE, "voron.local:4408": PICTURE, "voron.local:7125": NOT_FOUND})
     assert printer.adapter.get_snapshot() == JPEG
     nothing = klipper({"voron.local:80": WEB_PAGE, "voron.local:7125": NOT_FOUND})

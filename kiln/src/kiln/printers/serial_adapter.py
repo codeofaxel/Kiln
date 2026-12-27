@@ -664,7 +664,7 @@ class SerialPrinterAdapter(PrinterAdapter):
         Idle is what it says, never what is left when it says nothing.
         """
         unsaid = self._says_its_card
-        for _ in range(3):  # a bare ok may be an answer cut short: asked again
+        for _ in range(3):  # asked up to three times, until it answers with a status
             try:
                 said = self._send_command("M27")
             except UnsupportedCommand:

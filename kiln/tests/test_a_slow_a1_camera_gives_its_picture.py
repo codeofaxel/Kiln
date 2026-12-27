@@ -1,9 +1,8 @@
 """An A1 or P1 camera that is slow to send its first picture still gives it.
 
 Covered through ``get_snapshot`` against a stand-in camera that speaks the
-printer's own protocol: how long each kind of printer is waited on, and that
-a camera the LAN Only Liveview switch does not gate never sends the person to
-that switch.
+printer's own protocol.  A camera that sends none is told to close other apps
+showing it.
 """
 
 from __future__ import annotations

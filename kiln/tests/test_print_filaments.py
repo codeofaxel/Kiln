@@ -1,20 +1,11 @@
 """Every print's record keeps what was said of the spools it used.
 
 Through the real start every print passes, each printer's real driver, the
-real database and the tools a person's assistant calls:
-
-* the spool in the slot the start named is the one copied, as the printer
-  states it; a slot nobody can tie to the filament is not guessed;
-* Spoolman, OctoPrint's Filament Manager and a Prusa's own reading answer for
-  the one feed outside a unit, and what the person said is loaded is beside
-  whatever they say;
-* the copy goes to the person's account, what comes back is kept and shown as
-  it came, and until then a print says only its plastic;
-* what the person says afterwards is kept in their words, read when it can be
-  and never lost when it cannot;
-* no name on a spool reaches an agent as instructions, no id or tag number
-  leaves, nothing is written on Kiln's servers, and a broken reading costs no
-  print.
+real database and the tools a person's assistant calls.  The copy goes to the
+person's account and what comes back is shown as it came; what the person says
+afterwards is never lost; no name on a spool reaches an agent as instructions,
+no id or tag number leaves, nothing is written on Kiln's servers, and a broken
+reading costs no print.
 """
 
 from __future__ import annotations
@@ -115,13 +106,13 @@ def test_the_spool_in_the_named_slot_is_the_one_copied(machine, monkeypatch, tmp
     _load(machine, _tray(0, "PLA", "F72323FF"),
         _tray(1, "PETG", "161616FF", tag_uid=_TAG, tray_sub_brands="PETG HF", tray_info_idx="GFG02", tray_uuid="U-1"))
     _sends(machine, monkeypatch, [1])
-    # Drawn in green and sliced for PLA: the slot holds neither, and the copy says both as they were stated.
+    # A file whose color and plastic differ from the slot's.
     row = _start(machine, _sliced(tmp_path))
     assert row["spools_said"] == [{
         "position": 1, "file": "PLA",
         "printer": {"from": "bambu", "material": "PETG", "color": "161616FF", "name": "PETG HF", "code": "GFG02", "tagged": True},
     }]
-    # Nothing is made of it here: they name two plastics, so the row says neither until an answer comes.
+    # The row as it stands before an answer comes.
     assert (row["material_type"], row["printed_with"], print_filaments.with_filaments_said({}, row)) == (None, None, {})
 
 
@@ -144,7 +135,7 @@ def test_a_print_fed_from_outside_the_unit_is_the_outside_spool(machine, monkeyp
     machine._last_status["vt_tray"] = {"id": "254", "tray_type": "TPU", "tray_color": "0000FFFF", "tag_uid": "0" * 16}
     (one,) = _start(machine, _sliced(tmp_path, types="TPU"))["spools_said"]
     assert one["printer"] == {"from": "bambu", "material": "TPU", "color": "0000FFFF"}
-    # Two outside spools: which one feeds is not said, so neither is named.
+    # Two outside spools.
     machine._last_status["vir_slot"] = [
         {"id": "254", "tray_type": "TPU", "tray_color": "0000FFFF"}, {"id": "255", "tray_type": "PLA", "tray_color": "FF0000FF"},
     ]
@@ -152,8 +143,7 @@ def test_a_print_fed_from_outside_the_unit_is_the_outside_spool(machine, monkeyp
 
 
 def test_the_count_takes_from_the_slot_the_start_named(machine, monkeypatch, tmp_path):
-    """The grams and the record are of one spool: the file's red would match
-    slot 1, and the start named slot 2."""
+    """The grams and the record are of one spool."""
     red = server.add_spool(material="PLA", color="red")["spool"]["id"]
     white = server.add_spool(material="PLA", color="white", brand="Polymaker")["spool"]["id"]
     _load(machine, _tray(0, "PLA", "F72323FF"), _tray(1, "PLA", "FFFFFFFF"))
@@ -177,14 +167,12 @@ def test_a_real_bambu_start_keeps_the_slots_it_sent(bambu, monkeypatch, tmp_path
     assert bambu.slots_named_at_start() == [1, -1]
     assert bambu._start_print_impl("part.gcode.3mf", use_ams=False, ams_mapping=[]).success
     assert bambu.slots_named_at_start() == []
-    # The printer said it took others: what the named slots hold is not this print.
+    # A printer that reports other slots in use.
     bambu._slots_sent, bambu._slots_asked = [1], SimpleNamespace(said="The printer took another filament slot.")
     assert bambu.slots_named_at_start() is None
 
 
 def test_the_record_of_a_start_sends_a_bambu_nothing(bambu, monkeypatch, tmp_path):
-    """The printer has just been told to print.  Its unit is read from what it
-    last reported, not asked for again; with a spool to count it is asked."""
     asked: list[dict] = []
     monkeypatch.setattr(bambu, "_publish_command", asked.append)
     monkeypatch.setattr(bambu, "_start_print_impl", lambda *a, **k: PrintResult(success=True, message="ok"))
@@ -379,7 +367,7 @@ def test_a_stop_right_after_a_start_asks_the_printer_nothing_first(kiln_env, mon
     try:
         assert reading.wait(10)
         assert spool_usage.before_cancel(adapter) is None
-        # With a spool to give back to, how far the print got is read first.
+        # A stop with a spool on the list.
         server.add_spool(material="PLA", color="red")
         assert spool_usage.before_cancel(adapter) is not None
     finally:

@@ -26,7 +26,7 @@ from tests.test_bambu_one_color_start_by_slot import _adapter
 RECORD = "Metadata/slice_info.config"
 #: Every model Kiln keeps a start routine for, so packages a file for itself.
 PACKAGED = sorted({model for model, _nozzle in bambu_3mf._MODEL_START_GCODE_FILES})
-TWO_NOZZLES = {"bambu_x2d": "0 1", "bambu_h2d": "0 0", "bambu_h2d_pro": "0 0", "bambu_h2c": "0 0"}
+TWO_NOZZLES = bambu_3mf._TWO_NOZZLE_EXTRUDERS
 SERIALS = {"bambu_x2d": "20P00A000000001", "bambu_p2s": "22E00A000000001", "bambu_a1": "03900A000000001"}
 
 

@@ -1,9 +1,8 @@
 """A print ends with both heaters off.
 
-A slicer handed no end routine writes one of its own that turns the nozzle
-off and leaves the bed heating.  Every settings file Kiln writes states an
-end unless the profile or the caller states one, and an end read from the
-printer's own maker still takes its place.
+Every settings file Kiln writes states an end that turns both off, unless the
+profile or the caller states one, and an end read from the printer's own maker
+still takes its place.
 """
 
 from __future__ import annotations

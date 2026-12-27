@@ -222,8 +222,7 @@ def test_every_other_make_is_told_of_its_own_key_in_its_own_place(make, refused)
 
 
 def test_a_printer_that_turns_commands_down_says_the_switches_and_their_cost():
-    """Error 0502-4007 comes with the switches off, and after a restart with
-    them on; only a person who has them on is told to switch them off and on."""
+    """Only a person who has both on is told to switch them off and on."""
     said = bambu._KNOWN_PRINT_ERRORS[0x05024007]
     assert "LAN Only Mode and Developer Mode both on" in said and _COST in said
     again = said.index("If both are on already")

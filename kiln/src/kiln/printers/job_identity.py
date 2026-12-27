@@ -191,10 +191,9 @@ class SeenAs:
 
     def compare(self, job: Any) -> str:
         """Whether *job* is the print watched: ``SAME``, ``DIFFERENT`` or
-        ``UNKNOWN``.  Judged by ids when both sides have one (a reprint from a
-        vendor's cloud gets a new id), else by names; the same name with a
-        later start is a pause nobody saw or a new run, told apart by the
-        print's own clock where that can tell them."""
+        ``UNKNOWN``.  Judged by ids when both sides have one, else by names;
+        the same name with a later start is told apart by the print's own
+        clock where that can tell them."""
         job_id, named = clean_native_id(getattr(job, "job_id", None)), _named(job)
         if job_id is not None and self.ids:
             return SAME if job_id in self.ids else DIFFERENT
@@ -222,13 +221,16 @@ class SeenAs:
         reading: ``True`` when it is another print than the one watched.  Out
         of sight, another id or name is another print, and so is the same file
         well behind.  In sight, one print can go by two names, so it has to be
-        behind a print seen getting further."""
+        behind a print seen getting further, or go by neither its id nor its
+        name."""
         unseen_for = time.time() - self._seen_at if unseen_for is None else unseen_for
         answer, percent = self.compare(job), _figure(job, "completion")
         behind = 0.0 if percent is None or self._percent is None else self._percent - percent
         if unseen_for >= OUT_OF_SIGHT_S:
             new_run = behind > _STARTED_OVER_PERCENT and clean_native_id(getattr(job, "job_id", None)) not in self.ids
             another = answer == DIFFERENT or new_run
+        elif answer == DIFFERENT and self._got_further and self._goes_by_nothing_known(job):
+            another = True
         elif answer == DIFFERENT and percent is None:
             return False                # no telling yet, so its name is not taken for the print's
         else:
@@ -236,6 +238,15 @@ class SeenAs:
         if not another:
             self.remember(job)
         return another
+
+    def _goes_by_nothing_known(self, job: Any) -> bool:
+        """Whether *job* states an id and a name, and the print watched, which
+        has both, was never seen by either."""
+        job_id, named = clean_native_id(getattr(job, "job_id", None)), _named(job)
+        return bool(
+            job_id and named is not None and self.ids and self.names
+            and job_id not in self.ids and named.label not in self.names
+        )
 
     def another_print(self, state: Any, job: Any, *, unseen_for: float) -> bool:
         """Whether a reading taken *unseen_for* seconds after the last one is

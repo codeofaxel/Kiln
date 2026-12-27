@@ -236,7 +236,7 @@ def test_an_old_job_a_printer_still_shows_is_not_a_new_print(shop):
 
 # ───────────────────────── a printer marked broken ───────────────────────────
 
-def test_a_bad_print_is_taken_back_when_its_printer_was_broken(shop):
+def test_a_repair_record_changed_afterwards_is_shared_again_under_the_same_id(shop):
     db = get_db()
     row = _print(_Machine(), _gcode(shop, "bracket.gcode"))
     _tell(row, "failed", failure_mode="warping")

@@ -12,8 +12,7 @@ from typing import Any
 import yaml
 
 NAME = "voron"
-#: Three ways a printer in the middle of a print answers without saying so: it leaves the print out, or it
-#: answers that it is there and fails the question about the print, or never answers that one.
+#: What this stand-in can be set to answer about its print.
 UNSAID, FAILED, UNANSWERED = "unsaid", "failed", "unanswered"
 #: What Kiln says when it did not find, or did not reach, a printer that is saved and on.
 NOT_THERE = re.compile(

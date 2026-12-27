@@ -69,8 +69,7 @@ _CAUSE = {
 
 
 def _cause_of(make: str, fault: str) -> str:
-    """What *fault* is on a printer of *make*: a Bambu printer with no
-    connection free takes the next caller and never signs it in."""
+    """What *fault* is on a printer of *make*, as the cause a person is told."""
     if make == "BambuAdapter" and fault in (HANGS_UP, SILENT):
         return CAUSE_CONNECTION_LIMIT
     return _CAUSE[fault]

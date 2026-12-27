@@ -285,11 +285,8 @@ def _retry_on_locked(operation: Callable[[], Any]) -> Any:
 
 @contextlib.contextmanager
 def _set_up_by_one_kiln(db_path: str) -> Iterator[None]:
-    """Hold the setting up of the database at *db_path* for the block.
-
-    Kilns that start together (one for each AI app, and the login service)
-    each look for a missing table or column and add it; without this, all but
-    the first find it there already and do not start."""
+    """Hold the setting up of the database at *db_path* for the block, so Kilns
+    that start together set it up one at a time."""
     from kiln.file_lock import DEFAULT_WINDOWS_WAIT_S, exclusive_file_lock
 
     # The directory comes first: the lock and the database both live in it.

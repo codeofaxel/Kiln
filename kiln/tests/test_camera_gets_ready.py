@@ -240,8 +240,7 @@ def test_no_build_for_the_computer_is_said_and_never_tried_again(by_itself, monk
 
 @pytest.mark.parametrize("account", ["", "  Skipping link: not a file: http://hotel.example/login"])
 def test_a_network_that_would_not_hand_it_over_is_not_a_computer_it_cannot_run_on(by_itself, monkeypatch, account):
-    """Behind a sign-in page pip says what it says on a computer no build fits; the person is told about the
-    network, and the picture comes by itself once it is a real one."""
+    """The person is told about the network, and the picture comes by itself once it is a real one."""
     monkeypatch.setattr(camera_addon, "_STARTED_WAIT_S", 10.0)
     monkeypatch.setattr(camera_addon, "_OFFLINE_REST_S", 0.0)
     by_itself(FakeInstaller(returncode=1, stderr=NO_BUILD_ANSWERS["pip"], account=account))

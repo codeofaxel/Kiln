@@ -211,7 +211,7 @@ def test_a_clean_install_that_cannot_be_used_is_a_failure_and_is_removed(home, r
 
 
 def test_a_copy_that_comes_with_no_program_in_it_is_no_build_for_this_computer(home, monkeypatch, tmp_path):
-    """A Raspberry Pi's own package index holds the package's code with no program, for the 32-bit system."""
+    """The person is told there is no build for this computer."""
 
     class CodeAlone(FakeInstaller):
         def __call__(self, argv, **kwargs):

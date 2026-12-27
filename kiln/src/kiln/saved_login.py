@@ -195,7 +195,6 @@ def _from_state(printer_type: str, has_credential: bool, state: Any) -> Login:
     need = _need(printer_type)
     line = "The printer answered and let Kiln in."
     if printer_type == "bambu" and status is PrinterStatus.UNKNOWN:
-        # The login goes by the code alone; the status goes by the serial.
         line += (
             " It has not sent its status yet. If that does not change, check the serial number saved for it"
             f"{_serial_place()}."

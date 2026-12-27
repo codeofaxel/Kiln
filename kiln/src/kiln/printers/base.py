@@ -1676,7 +1676,7 @@ def nothing_behind(state: Any) -> bool:
 
 
 #: How long a printer's own program may say it has no printer before a watch
-#: ends: longer than that program takes to start again beside a healthy print.
+#: on a print ends.
 NOTHING_BEHIND_LIMIT_S = 45.0
 
 
