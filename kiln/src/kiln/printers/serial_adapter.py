@@ -622,8 +622,8 @@ class SerialPrinterAdapter(PrinterAdapter):
         except PrinterError as exc:
             if self._halted is not None:
                 return halted_state(
-                    emergency_stop_words(clears=_CLEARED_BY_POWER) if self._halted == _TOLD_TO_HALT
-                    else error_words(self._halted, stopped=True, clears=_CLEARED_BY_POWER)
+                    emergency_stop_words(then=_CLEARED_BY_POWER) if self._halted == _TOLD_TO_HALT
+                    else error_words(self._halted, stopped=True, then=_CLEARED_BY_POWER)
                 )
             if "firmware error" in str(exc).lower():
                 return PrinterState(connected=True, state=PrinterStatus.ERROR, **error_words(exc.detail))

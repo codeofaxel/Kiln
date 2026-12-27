@@ -1626,27 +1626,27 @@ class NothingBehind:
         return f"The print has most likely stopped. {self.because}"
 
 
-def error_words(said: Any = None, *, stopped: bool = False, clears: str | None = None) -> dict[str, str]:
+def error_words(said: Any = None, *, stopped: bool = False, then: str | None = None) -> dict[str, str]:
     """The ``fault_note`` and ``fault_remedy`` of a reading that shows an
     error, with what the printer *said* about it, when it said something, in
-    its own words.  *stopped*: the error stopped the printer.  *clears*: what
-    clears it, for a printer :meth:`PrinterAdapter.clear_error` can't."""
+    its own words.  *stopped*: the error stopped the printer.  *then*: what
+    ends it, on a printer :meth:`PrinterAdapter.clear_error` can't help."""
     words = said.strip()[:300] if isinstance(said, str) else ""
     what = "has stopped itself with an error" if stopped else "reports an error"
     first = "Find out what caused it and put that right first."
     return {
         "fault_note": f"The printer {what}{f': {fence(words)}' if words else ''}.",
-        "fault_remedy": f"{first} {clears}" if clears else describe_fault_remedy(first),
+        "fault_remedy": f"{first} {then}" if then else describe_fault_remedy(first),
     }
 
 
-def emergency_stop_words(*, clears: str | None = None) -> dict[str, str]:
+def emergency_stop_words(*, then: str | None = None) -> dict[str, str]:
     """The ``fault_note`` and ``fault_remedy`` of a printer halted the way an
-    emergency stop halts it.  *clears*: as for :func:`error_words`."""
+    emergency stop halts it.  *then*: as for :func:`error_words`."""
     first = "Make sure it is safe to start again."
     return {
         "fault_note": "The printer is halted, which is how an emergency stop leaves it.",
-        "fault_remedy": f"{first} {clears}" if clears else describe_fault_remedy(first),
+        "fault_remedy": f"{first} {then}" if then else describe_fault_remedy(first),
     }
 
 

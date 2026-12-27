@@ -919,7 +919,7 @@ class PrusaLinkAdapter(PrinterAdapter):
             bed_temp_target=bed_target,
             chamber_temp_actual=chamber_actual,
             chamber_temp_target=chamber_target,
-            **(error_words(_said_about_it(printer), clears=_CLEARED_AT_THE_PRINTER) if state_str == "ERROR" else {}),
+            **(error_words(_said_about_it(printer), then=_CLEARED_AT_THE_PRINTER) if state_str == "ERROR" else {}),
         )
 
     # ------------------------------------------------------------------
