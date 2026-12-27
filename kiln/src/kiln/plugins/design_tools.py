@@ -1963,14 +1963,10 @@ class _DesignToolsPlugin:
                 # The color the part is SHOWN in: the caller's word first,
                 # else the one color the source itself names.  Recorded on
                 # the result in either case, so a stage with no renderer of
-                # its own can still read it, and beside the made file, so the
-                # print step can ask for it.
+                # its own can still read it.
                 from kiln.declared_color import attach_declared_color
 
-                shown = attach_declared_color(
-                    response, color, scad_code=code,
-                    file_path=stl_path if response.get("success") is not False else None,
-                )
+                shown = attach_declared_color(response, color, scad_code=code)
                 from kiln.front_door import join_goal
 
                 join_goal(goal_id, response, stl_path)
@@ -2064,10 +2060,6 @@ class _DesignToolsPlugin:
 
                 shown = attach_declared_color(
                     response, color, scad_code=response.get("updated_code") or scad_code,
-                    file_path=(
-                        response.get("stl_path")
-                        if response.get("success") is not False else None
-                    ),
                 )
                 from kiln.front_door import join_goal
 

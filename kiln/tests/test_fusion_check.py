@@ -742,37 +742,6 @@ class TestDeclaredColor:
         if bp is not None:
             assert seen.get("body_color") == "teal"
 
-    @pytest.mark.parametrize("door", ["compile_scad", "tweak_and_compile_scad"])
-    @patch("kiln.server._check_auth", return_value=None)
-    def test_a_compile_with_a_color_notes_it_beside_the_made_file(
-        self, _auth, door, design_tools, tmp_path, monkeypatch,
-    ) -> None:
-        """On an install of this package alone, the color asked of a compile
-        is noted beside the file it made, so the print step can ask for that
-        spool."""
-        import sys
-
-        from kiln.declared_color import read
-
-        p = tmp_path / "cube.stl"
-        trimesh.creation.box(extents=(10, 10, 10)).export(p)
-        monkeypatch.setitem(sys.modules, "kiln_pro", None)
-        monkeypatch.setitem(sys.modules, "kiln_pro.plugins.git_render_tools", None)
-        if door == "compile_scad":
-            with patch("kiln.parametric.compile_scad_source", return_value=ScadBuild(str(p))):
-                result = design_tools["compile_scad"](scad_code="cube(10);", color="teal")
-        else:
-            made = {"stl_path": str(p), "updated_code": "size = 10;\ncube(size);"}
-            with patch("kiln.parametric.tweak_and_compile", return_value=made):
-                result = design_tools["tweak_and_compile_scad"](
-                    scad_code="size = 8;\ncube(size);", parameter_name="size",
-                    new_value=10, color="teal",
-                )
-        assert result["success"] is True
-        noted = read(str(p))
-        assert noted is not None, "the made file carries no color note"
-        assert noted.hex6.lower() == "#008080"
-
 
 class TestPastThePairwiseBudget:
     def test_twenty_raised_letters_on_a_sign_are_one_solid_and_none_float(self, tmp_path) -> None:
