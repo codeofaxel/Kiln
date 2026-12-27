@@ -653,6 +653,7 @@ class ElegooAdapter(PrinterAdapter):
             self._send_command(_CMD_STATUS_REQUEST)
             # Brief wait for push update.
             time.sleep(min(1.0, self._timeout / 4))
+            self._wait_to_be_told()
         except PrinterError:
             return PrinterState(connected=False, state=PrinterStatus.OFFLINE)
 
@@ -664,6 +665,14 @@ class ElegooAdapter(PrinterAdapter):
                 age=self._print_state_age_locked(),
                 stale_after=self._cadence.stale_after_seconds(),
             )
+
+    def _wait_to_be_told(self) -> None:
+        """Give a printer Kiln has only just connected to time to say how it is, once."""
+        for _ in range(int(min(5.0, self._timeout) * 10)):
+            with self._state_lock:
+                if self._last_status:
+                    return
+            time.sleep(0.1)
 
     def _build_state_from_cache(
         self,

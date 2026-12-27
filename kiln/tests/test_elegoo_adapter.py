@@ -295,11 +295,28 @@ class TestGetState:
         assert state.connected is False
 
     def test_a_printer_not_heard_from_yet_is_not_called_idle(self) -> None:
-        adapter = _adapter()
+        adapter = _adapter(timeout=1)
         with mock.patch.object(adapter, "_ensure_ws"), mock.patch.object(adapter, "_send_command"):
             adapter._connected = True
             state = adapter.get_state()
         assert state.state == PrinterStatus.UNKNOWN
+
+    def test_the_first_word_from_a_slow_printer_is_waited_for(self) -> None:
+        adapter, waits = _adapter(), []
+
+        def wait(seconds: float) -> None:
+            waits.append(seconds)
+            if sum(waits) > 2.0:
+                adapter._last_status = {"CurrentStatus": [0]}
+
+        with (
+            mock.patch.object(adapter, "_ensure_ws"), mock.patch.object(adapter, "_send_command"),
+            mock.patch("kiln.printers.elegoo.time.sleep", wait),
+        ):
+            assert adapter.get_state().state == PrinterStatus.IDLE
+            waits.clear()
+            adapter.get_state()
+        assert sum(waits) <= 1.0, "a printer that has spoken is not waited for again"
 
     def test_returns_cached_state_during_backoff(self) -> None:
         adapter = _adapter()

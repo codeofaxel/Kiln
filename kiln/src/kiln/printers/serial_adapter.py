@@ -676,7 +676,7 @@ class SerialPrinterAdapter(PrinterAdapter):
             return PrinterStatus.PAUSED, None
         if counted is None and not any(none in words for none in _NO_CARD_PRINT):
             # Not an answer: words about a print that Kiln does not know, or a bare ok from one that has said more
-            unsaid = self._says_its_card or "print" in words or "play" in words
+            unsaid = self._says_its_card or "printing" in words or "playing" in words
             return (PrinterStatus.UNKNOWN if unsaid else PrinterStatus.IDLE), None
         self._says_its_card = True
         current, total = (int(counted.group("current")), int(counted.group("total"))) if counted else (0, 0)
@@ -690,11 +690,10 @@ class SerialPrinterAdapter(PrinterAdapter):
     def _refuse_on_a_card_print(self, doing: str) -> None:
         """Raise while a print is on the card, or when the printer does not
         say: writing or deleting any file there ends the print."""
-        card = self._card_print()[0]
-        for _ in range(2):
-            if card is not PrinterStatus.IDLE or self._says_its_card:
+        for _ in range(3):  # a bare ok may be an answer cut short: asked again
+            card = self._card_print()[0]
+            if self._says_its_card and card is not PrinterStatus.UNKNOWN:
                 break
-            card = self._card_print()[0]  # a bare ok may be an answer cut short: asked again
         refuse_on_a_print(PrinterState(connected=True, state=card), doing)
 
     def get_job(self) -> JobProgress:
