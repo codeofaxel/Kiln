@@ -855,7 +855,7 @@ class TestWhatAnAgentReads:
                 raise engine.SlicerNotFoundError("none here")
             return engine.SlicerInfo(path="/fake/PrusaSlicer", name="PrusaSlicer", version="2.9.4")
 
-        monkeypatch.setattr(server, "_get_registry", lambda: types.SimpleNamespace(list_names=lambda: printers))
+        monkeypatch.setattr(server, "_get_registry", lambda: types.SimpleNamespace(list_machines=lambda: printers))
         monkeypatch.setattr(engine, "find_slicer", found)
         monkeypatch.setattr(
             version_check, "update_banner_line",

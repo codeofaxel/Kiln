@@ -525,14 +525,25 @@ class TestGetState:
         assert state.connected is False
         assert state.state == PrinterStatus.OFFLINE
 
-    def test_offline_on_serial_error(self):
+    def test_a_port_that_gave_out_is_offline(self):
+        mock_ser = _make_mock_serial()
+        adapter = _build_adapter(mock_ser)
+        mock_ser.write.side_effect = OSError("device not configured")
+
+        state = adapter.get_state()
+        assert state.connected is False
+        assert state.state == PrinterStatus.OFFLINE
+        assert "USB cable" in state.remedy
+
+    def test_a_board_that_does_not_answer_is_silent_not_offline(self):
         mock_ser = _make_mock_serial()
         adapter = _build_adapter(mock_ser)
 
         with patch.object(adapter, "_send_command", side_effect=PrinterError("dead")):
             state = adapter.get_state()
-            assert state.connected is False
-            assert state.state == PrinterStatus.OFFLINE
+        assert state.state == PrinterStatus.STALE
+        assert state.cause == "reachable_but_silent"
+        assert "USB port is there" in state.remedy
 
     def test_print_complete_maps_to_idle(self):
         mock_ser = _make_mock_serial(readline_responses=[

@@ -975,6 +975,90 @@ class TestModuleLevelFunctions:
             mod._coordinator = original
 
 
+class TestReadStop:
+    """read_stop() says three things apart: stopped, not stopped, and a saved
+    record that could not be read.  is_stopped() goes on answering as it does."""
+
+    @pytest.fixture(autouse=True)
+    def _saving_is_on(self, monkeypatch):
+        monkeypatch.setenv("KILN_EMERGENCY_PERSIST", "1")
+
+    @staticmethod
+    def _stopped(name: str) -> EmergencyCoordinator:
+        coord = EmergencyCoordinator()
+        with mock.patch.object(coord, "_send_emergency_gcode", return_value=([], [])):
+            coord.emergency_stop(name)
+        return coord
+
+    @staticmethod
+    def _save_text(text: str) -> None:
+        from kiln import emergency
+        from kiln.persistence import get_db
+
+        get_db().set_setting(emergency._PERSIST_SETTING_KEY, text)
+
+    def test_nothing_saved_is_not_stopped(self):
+        from kiln.emergency import StopReading
+
+        assert EmergencyCoordinator().read_stop("voron") is StopReading.NOT_STOPPED
+
+    def test_a_stop_another_process_saved_since_is_stopped_and_its_clear_is_not(self):
+        from kiln.emergency import StopReading
+
+        ours = EmergencyCoordinator()
+        theirs = self._stopped("voron")
+        assert ours.read_stop("voron") is StopReading.STOPPED
+        assert ours.read_stop("ender") is StopReading.NOT_STOPPED
+        assert theirs.clear_stop("voron")
+        assert ours.read_stop("voron") is StopReading.NOT_STOPPED
+
+    @pytest.mark.parametrize(
+        "text", ["not json", "[]", "{}", '{"stopped_printers": [], "latches": {"voron": "stopped"}}'],
+    )
+    def test_a_saved_record_of_another_shape_is_unreadable_and_is_stopped_still_answers_false(self, text):
+        from kiln.emergency import StopReading
+
+        coord = EmergencyCoordinator()
+        self._save_text(text)
+        assert coord.read_stop("voron") is StopReading.UNREADABLE
+        assert coord.is_stopped("voron") is False
+
+    def test_a_store_that_raises_is_unreadable_and_is_stopped_still_answers_false(self, monkeypatch):
+        from kiln.emergency import StopReading
+
+        coord = EmergencyCoordinator()
+
+        def _raises():
+            raise OSError("the store cannot be opened")
+
+        monkeypatch.setattr("kiln.persistence.get_db", _raises)
+        assert coord.read_stop("voron") is StopReading.UNREADABLE
+        assert coord.is_stopped("voron") is False
+
+    def test_a_stop_this_process_holds_is_a_stop_whatever_the_record_says(self):
+        from kiln.emergency import StopReading
+
+        coord = self._stopped("voron")
+        self._save_text("not json")
+        assert coord.read_stop("voron") is StopReading.STOPPED
+        assert coord.read_stop("ender") is StopReading.UNREADABLE
+
+    def test_a_stop_in_the_readable_part_of_a_record_is_a_stop(self):
+        from kiln.emergency import StopReading
+
+        self._save_text('{"stopped_printers": ["voron"], "latches": "gone"}')
+        coord = EmergencyCoordinator()
+        assert coord.read_stop("voron") is StopReading.STOPPED
+        assert coord.read_stop("ender") is StopReading.UNREADABLE
+
+    def test_saving_switched_off_is_not_unreadable(self, monkeypatch):
+        from kiln.emergency import StopReading
+
+        self._save_text("not json")
+        monkeypatch.setenv("KILN_EMERGENCY_PERSIST", "0")
+        assert EmergencyCoordinator().read_stop("voron") is StopReading.NOT_STOPPED
+
+
 # ---------------------------------------------------------------------------
 # 12. Dataclass serialization
 # ---------------------------------------------------------------------------

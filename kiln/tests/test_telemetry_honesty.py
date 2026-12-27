@@ -524,7 +524,7 @@ class TestUnreachableCauses:
 
     def test_reachable_but_silent_is_its_own_answer(self) -> None:
         """Answers on the wire but sends no reports."""
-        d = diagnose_read_failure("mqtt disconnected", reachable=True)
+        d = diagnose_read_failure("mqtt disconnected", reachable=True, backend="bambu")
         assert d.state is PrinterStatus.STALE
         assert d.cause == CAUSE_SILENT
         assert "cannot tell what the printer is doing now" in d.remedy

@@ -210,6 +210,28 @@ def test_a_clean_install_that_cannot_be_used_is_a_failure_and_is_removed(home, r
     assert camera_addon.ffmpeg_path() is None and _nothing_left()
 
 
+def test_a_copy_that_comes_with_no_program_in_it_is_no_build_for_this_computer(home, monkeypatch, tmp_path):
+    """A Raspberry Pi's own package index holds the package's code with no program, for the 32-bit system."""
+
+    class CodeAlone(FakeInstaller):
+        def __call__(self, argv, **kwargs):
+            answer = super().__call__(argv, **kwargs)
+            if "--target" in argv:
+                package = _staging() / "imageio_ffmpeg"
+                (package / "binaries").mkdir(parents=True)
+                (package / "binaries" / "README.md").write_text("Programs go here.", encoding="utf-8")
+                (package / "__init__.py").write_text(
+                    "def get_ffmpeg_exe():\n    raise RuntimeError('No ffmpeg exe could be found.')\n", encoding="utf-8",
+                )
+            return answer
+
+    a_system(monkeypatch, tmp_path, "ID=raspbian\nID_LIKE=debian\n")
+    result = _install(CodeAlone(writes=False))
+    assert (result["ok"], result["status"], result["command"]) == (False, "no_build", "sudo apt install ffmpeg")
+    assert "add it yourself" not in result["message"]
+    assert camera_addon.ffmpeg_path() is None and _nothing_left()
+
+
 def test_a_broken_folder_from_before_is_replaced(home):
     broken = camera_addon.addon_dir()
     broken.mkdir(parents=True)

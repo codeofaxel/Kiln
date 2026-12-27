@@ -143,10 +143,10 @@ def slice_stl(
     """Slice one STL through the real slicing engine; return the gcode path.
 
     The plate may still hold the last print, so the slice runs through the
-    same gate as ``slice_model``: a rebuild is an internal caller and asks
-    for ``"auto"``, which refuses on an occupied plate -- the parts of a
-    multi-part recipe keep their layout against each other, and Kiln does
-    not move that layout without being told where.
+    same gate as ``slice_model``.  A rebuild starts nothing and asks for
+    ``"auto"``: the parts of a multi-part recipe keep their layout against
+    each other, sliced for an empty bed, and the slice's ``plate_note`` says
+    what the plate record holds (:func:`say_the_plate` puts it on the reply).
 
     *asks* is the owner's word to print anyway and the filament-to-nozzle
     map (:func:`kiln.slicer.owner_asks`), and the slicer the person named
@@ -161,7 +161,7 @@ def slice_stl(
 
     result, err, _info = _placed_slice(
         stl_path, effective_printer_id=None, printer_name=None, placement=placement, profile_path=profile or None,
-        **(asks or {}),
+        starts_nothing=True, **(asks or {}),
     )
     if err is not None:
         raise RuntimeError(str(err["error"]["message"]))
@@ -172,6 +172,22 @@ def slice_stl(
     if told is not None:
         told.append(result)
     return result.output_path
+
+
+def say_the_plate(reply: dict[str, Any], slices: list[Any]) -> dict[str, Any]:
+    """*reply* saying, once, what the rebuild's slices say of the plate they
+    were not judged against (:attr:`kiln.slicer.SliceResult.plate_note`): as
+    ``plate_note``, with the record as ``plate`` when it holds a part, and at
+    the end of a successful reply's message."""
+    noted = next((made for made in slices if getattr(made, "plate_note", None)), None)
+    if noted is None or reply.get("status") != "success":
+        return reply
+    reply["plate_note"] = noted.plate_note
+    if getattr(noted, "plate_record", None) is not None:
+        reply["plate"] = noted.plate_record
+    if reply.get("message"):
+        reply["message"] = f"{reply['message']} {noted.plate_note}"
+    return reply
 
 
 def _not_sliced(lead: str, exc: BaseException) -> dict[str, Any]:
@@ -606,7 +622,10 @@ def rebuild_design_from_recipe(
         return loaded
     recipe, design_dir = loaded
 
+    told = told if told is not None else []
     if recipe.source_scad and not recipe.parts:
-        return _rebuild_parametric(recipe, design_dir, asks, told)
+        return say_the_plate(_rebuild_parametric(recipe, design_dir, asks, told), told)
     resolved = resolve_recipe(recipe_path)
-    return _rebuild_mesh(recipe, design_dir, asks, recipe_file=resolved[0] if resolved else "", told=told)
+    return say_the_plate(
+        _rebuild_mesh(recipe, design_dir, asks, recipe_file=resolved[0] if resolved else "", told=told), told,
+    )

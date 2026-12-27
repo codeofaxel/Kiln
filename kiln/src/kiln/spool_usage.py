@@ -1,4 +1,4 @@
-"""Counting a spool down as it prints.
+"""Counting a spool down as it prints, and keeping which one fed the print.
 
 Kiln keeps a spool list on the person's computer (``add_spool``) and tells
 them "you have red PLA but it isn't loaded" from it
@@ -29,12 +29,15 @@ equally: one is chosen by a fixed rule, the same every time.  A printer with no
 multi-material unit has one feed per tool, and only a linked spool is
 charged there: nothing says what color is in it.
 
+The same reading of the file and the printer writes what is said of the spools
+that feed the print onto its own record (:mod:`kiln.print_filaments`), whether
+or not any spool is on the list.
+
 What is never done is a guess.  A file whose grams cannot be read, grams
 that cannot be told apart per filament, a unit that could not be read, a
 tray no recorded spool fits: nothing is charged.  Nothing here raises, and
 nothing here waits on a printer in front of a start: the file and the
-printer are read on a thread of their own, and only when there is a spool
-on record to count against.
+printer are read on a thread of their own.
 
 A count is not a measurement.  A print started outside Kiln is not in it,
 and a print that fails on its own is charged whole.  The person's word
@@ -49,6 +52,8 @@ import sys
 import threading
 from dataclasses import dataclass
 from typing import Any
+
+from kiln.spool_said import from_person
 
 logger = logging.getLogger(__name__)
 
@@ -109,9 +114,10 @@ class _Usage:
 
 
 def _file_usage(file_name: str | None, plate_number: int | None = None) -> _Usage | None:
-    """The grams the plate *plate_number* of *file_name* uses, or ``None``
-    when its own figures cannot be read.  A sliced 3MF is read as that plate
-    alone; with no plate named, only a 3MF of one plate has figures
+    """What the plate *plate_number* of *file_name* uses, or ``None`` when
+    the plate cannot be read.  ``total`` is 0 for one that states no weight.
+    A sliced 3MF is read as that plate alone; with no plate named, only a
+    3MF of one plate has figures
     (:func:`kiln.file_metadata.printed_gcode_lines`)."""
     from kiln._pro_cutter_bridge import local_sliced_path
     from kiln.ams_routing import read_file_filaments
@@ -129,9 +135,9 @@ def _file_usage(file_name: str | None, plate_number: int | None = None) -> _Usag
         return None
     totals = slicer_filament_totals("\n".join(lines))
     total = totals.weight_g
-    if not total or total <= 0:
-        return None
     filaments = tuple(read_file_filaments(path, plate_number=plate).filaments)
+    if not total or total <= 0:
+        return _Usage(filaments=filaments, grams=None, total=0.0)
     listed = tuple(float(g) for g in totals.grams) if totals.grams and sum(totals.grams) > 0 else (float(total),)
     aligned = not filaments or len(listed) == len(filaments)
     return _Usage(filaments=filaments, grams=listed if aligned else None, total=float(total))
@@ -157,23 +163,24 @@ def charge_print(
     adapter: Any, file_name: str | None, kwargs: dict[str, Any] | None = None,
     *, outcome_job_id: str | None = None,
 ) -> None:
-    """A print started: take what it will use from the spools that print it.
+    """A print started: take what it will use from the spools that print it,
+    and write what is said of them onto its record.
 
-    *outcome_job_id* names the outcome row the start opened; the spool that
-    feeds the print is written onto it (:func:`kiln.print_evidence.note_start_spool`).
+    *outcome_job_id* names the outcome row the start opened, which takes the
+    spool that feeds the print (:func:`kiln.print_evidence.note_start_spool`)
+    and what is said of its filaments (:func:`kiln.print_filaments.note_start`).
 
     Called from :meth:`PrinterAdapter.start_print`.  The caller's thread
-    pays one look at the spool list (the local database); the file's own
-    figures and the printer's loaded trays are read on a thread of its own,
-    and only when there is a spool on record to count against.  Never
-    raises.
+    pays one look at the spool list (the local database); the file and the
+    printer's loaded trays are read on a thread of its own, and only when
+    there is a spool to count or a record to write.  Never raises.
     """
     try:
         if _hosted():
             return
         printer = _printer_name(adapter)
-        if not file_name or not _db().list_spools():
-            # No spool on record, so nothing to count.  The last print's
+        if not file_name or not (outcome_job_id or _db().list_spools()):
+            # Nothing to count and no record to write.  The last print's
             # charge goes all the same: that print is over, and nothing can
             # be given back to it.
             _forget(printer)
@@ -204,12 +211,19 @@ def _charge_worker(
 
             # The plate the printer prints: the one named, else plate 1.
             usage = _file_usage(file_name, _plate_number(kwargs or {}))
-            charges = _take(adapter, printer, usage, kwargs) if usage is not None else []
+            if usage is None and not outcome_job_id:
+                return
+            # The printer has just been told to print: it is asked for a fresh
+            # report only where a spool is counted by it.
+            now = _read_printer(adapter, printer, ask=bool(_db().list_spools()))
+            charges = _take(now, usage, kwargs) if usage is not None and usage.total > 0 else []
             if charges:
                 _db().save_spool_charge(printer, file_name, charges, state=_OPEN)
                 from kiln.print_evidence import note_start_spool
 
                 note_start_spool(outcome_job_id, charges)
+            if outcome_job_id:
+                _note_filaments(now, usage, file_name, kwargs, outcome_job_id)
     except Exception:  # noqa: BLE001 -- a count that fails is a count that missed
         logger.warning("spool count for %s not taken", printer, exc_info=True)
     finally:
@@ -254,32 +268,88 @@ def _where_spool_threads_stand() -> str:
     return "\n".join(lines) or "-- no spool thread is running"
 
 
-def _take(adapter: Any, printer: str, usage: _Usage, kwargs: dict[str, Any]) -> list[dict[str, Any]]:
+@dataclass(frozen=True)
+class _Printer:
+    """The printer as one start found it: its filament unit, the recorded
+    spool in each tray, and the slots the start named."""
+
+    adapter: Any
+    name: str
+    labels: list[str]
+    tracker: Any
+    status: Any
+    held: dict[int, _Held]
+    named: list[int] | None
+
+
+def _read_printer(adapter: Any, printer: str, *, ask: bool) -> _Printer:
+    from kiln.multi_material import multi_material_status
+
+    tracker, labels, status = _tracker(), _labels(adapter, printer), multi_material_status(adapter, ask=ask)
+    return _Printer(
+        adapter=adapter, name=printer, labels=labels, tracker=tracker, status=status,
+        held=_spools_in_trays(list(status.slots), labels, tracker) if status.slots else {},
+        named=adapter.slots_named_at_start(),
+    )
+
+
+def _note_filaments(
+    now: _Printer, usage: _Usage | None, file_name: str, kwargs: dict[str, Any], outcome_job_id: str,
+) -> None:
+    """Write what is said of the print's filaments onto its record."""
+    from kiln.fed_from import said_at_start
+    from kiln.loaded_plastic import plastic_of_job
+    from kiln.print_filaments import note_start
+
+    stated = kwargs.get("material_type") or kwargs.get("material")
+    note_start(outcome_job_id, said_at_start(
+        now.adapter, now.status, filaments=usage.filaments if usage is not None else (),
+        grams=usage.grams if usage is not None else None,
+        plastic=str(stated) if stated else plastic_of_job(file_name), told=_told(now),
+    ))
+
+
+def _told(now: _Printer) -> dict[int, dict[str, Any]]:
+    """What the person said each slot or tool holds, by its number."""
+    from kiln.loaded_plastic import loaded_rows
+
+    said: dict[int, dict[str, Any] | None] = {
+        tray_id: from_person(hold.spool.material_type, hold.spool.color, hold.spool.brand)
+        for tray_id, hold in now.held.items() if hold.sure
+    }
+    for row in loaded_rows(now.adapter):
+        if row.is_sensed:
+            continue  # the printer's own word, which is read live instead
+        spool = now.tracker.get_spool(row.spool_id) if row.spool_id else None
+        said[row.tool_index] = from_person(
+            row.material_type, row.color or getattr(spool, "color", None), getattr(spool, "brand", None),
+        )
+    return {number: spool for number, spool in said.items() if spool is not None}
+
+
+def _take(now: _Printer, usage: _Usage, kwargs: dict[str, Any]) -> list[dict[str, Any]]:
     """Write the printer's own readings, then take this print's grams.
 
     Returns what was taken, one entry per spool charged; empty when nothing
     could be charged honestly.
     """
-    from kiln.multi_material import KIND_UNKNOWN, multi_material_status
+    from kiln.multi_material import KIND_UNKNOWN
 
-    tracker = _tracker()
-    labels = _labels(adapter, printer)
-    status = multi_material_status(adapter)
+    tracker, printer, status, held = now.tracker, now.name, now.status, now.held
     if status.kind == KIND_UNKNOWN:
         # The unit could not be read, so which spool feeds is not known.
         logger.info("spool count for %s skipped: the unit could not be read (%s)", printer, "; ".join(status.warnings))
         return []
     if not status.detected:
-        return _take_from_tools(tracker, labels, printer, usage)
+        return _take_from_tools(tracker, now.labels, printer, usage)
     trays = list(status.slots)
     if not trays:
         return []
-    held = _spools_in_trays(trays, labels, tracker)
     _write_readings(trays, held, tracker)
-    if kwargs.get("use_ams") is False:
+    if kwargs.get("use_ams") is False or now.named == []:
         # Fed from outside the unit, about which the unit says nothing.
         return []
-    mapping = _tray_per_filament(usage, trays, kwargs)
+    mapping = _tray_per_filament(usage, trays, kwargs, now.named)
     if mapping is None or usage.grams is None or len(mapping) != len(usage.grams):
         return []
     charges: list[dict[str, Any]] = []
@@ -292,13 +362,15 @@ def _take(adapter: Any, printer: str, usage: _Usage, kwargs: dict[str, Any]) -> 
     return charges
 
 
-def _tray_per_filament(usage: _Usage, trays: list[Any], kwargs: dict[str, Any]) -> list[int] | None:
+def _tray_per_filament(
+    usage: _Usage, trays: list[Any], kwargs: dict[str, Any], named: list[int] | None = None,
+) -> list[int] | None:
     """The tray id that prints each of the file's filaments, or ``None``.
 
     The start's own mapping when it carries one; otherwise the plan the
     print gate makes from the same file and the same trays.
     """
-    given = kwargs.get("ams_mapping")
+    given = named or kwargs.get("ams_mapping")
     if isinstance(given, (list, tuple)) and given:
         try:
             return [int(tray_id) for tray_id in given]
@@ -522,7 +594,9 @@ def before_cancel(adapter: Any) -> CancelReading | None:
         printer = _printer_name(adapter)
         with _workers_lock:
             counting = printer in _workers
-        if not counting:
+        # A start still being read has a charge on its way only where there
+        # is a spool to charge.
+        if not (counting and _db().list_spools()):
             row = _db().get_spool_charge(printer)
             if row is None or row.get("state") != _OPEN:
                 return None

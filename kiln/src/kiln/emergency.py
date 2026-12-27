@@ -197,6 +197,16 @@ class EmergencyReason(str, enum.Enum):
     AGENT_REQUEST = "agent_request"
 
 
+class StopReading(str, enum.Enum):
+    """What Kiln can say about a stop on one printer
+    (:meth:`EmergencyCoordinator.read_stop`)."""
+
+    STOPPED = "stopped"
+    NOT_STOPPED = "not_stopped"
+    #: Saving is on, and what was saved could not be read whole.
+    UNREADABLE = "unreadable"
+
+
 # ---------------------------------------------------------------------------
 # Dataclasses
 # ---------------------------------------------------------------------------
@@ -410,23 +420,34 @@ class EmergencyCoordinator:
     def _read_persisted(self) -> dict[str, EmergencyLatch] | None:
         """The latches saved on disk, every stopped printer among them
         latched; ``None`` when nothing could be read."""
+        return self._read_saved()[0]
+
+    def _read_saved(self) -> tuple[dict[str, EmergencyLatch] | None, bool]:
+        """What :meth:`_read_persisted` returns, and whether it is everything
+        saved: ``False`` when saving is on and the store could not be read,
+        or any part of the record is not the shape
+        :meth:`_persist_state_locked` writes."""
         if not self._persist_enabled:
-            return None
+            return None, True
         try:
             from kiln.persistence import get_db
 
             raw = get_db().get_setting(_PERSIST_SETTING_KEY, "")
-            payload = json.loads(raw) if raw else {}
+            if not raw:
+                return {}, True
+            payload = json.loads(raw)
         except Exception as exc:
             logger.debug("Emergency state load skipped: %s", exc)
-            return None
+            return None, False
         if not isinstance(payload, dict):
-            return None
+            return None, False
 
         saved: dict[str, EmergencyLatch] = {}
-        raw_latches = payload.get("latches", {})
+        raw_latches = payload.get("latches")
+        whole = isinstance(raw_latches, dict)
         if isinstance(raw_latches, dict):
             for printer_id, item in raw_latches.items():
+                whole = whole and isinstance(item, dict) and isinstance(item.get("latched"), bool)
                 if not isinstance(item, dict):
                     continue
                 pid = str(printer_id).strip()
@@ -443,13 +464,15 @@ class EmergencyCoordinator:
                     ack_note=str(item.get("ack_note")) if item.get("ack_note") is not None else None,
                     confirmed=item.get("confirmed") is not False,
                 )
-        stopped = payload.get("stopped_printers", [])
+        stopped = payload.get("stopped_printers")
+        whole = whole and isinstance(stopped, list)
         if isinstance(stopped, list):
             for item in stopped:
+                whole = whole and isinstance(item, str)
                 pid = str(item).strip()
                 if pid:
                     saved.setdefault(pid, EmergencyLatch(printer_id=pid)).latched = True
-        return saved
+        return saved, whole
 
     def refresh_from_disk(self) -> None:
         """Take in the stops and clears another Kiln process saved (a
@@ -937,6 +960,26 @@ class EmergencyCoordinator:
         self.refresh_from_disk()
         with self._lock:
             return any(self._is_latched_locked(name) for name in [printer_id, *names])
+
+    def read_stop(self, printer_id: str) -> StopReading:
+        """Whether a printer is in emergency stop state, as :meth:`is_stopped`
+        reads it, with a saved record that could not be read said apart from
+        one that holds no stop.
+
+        A stop this process holds, or one in the part of the record that
+        reads, is a stop.  With saving switched off there is no saved record
+        to read, so nothing is unreadable.
+
+        :param printer_id: Printer to check.
+        """
+        names = _machine_names(printer_id)
+        saved, whole = self._read_saved()
+        with self._lock:
+            if saved:
+                self._merge_saved_locked(saved)
+            if any(self._is_latched_locked(name) for name in [printer_id, *names]):
+                return StopReading.STOPPED
+        return StopReading.NOT_STOPPED if whole else StopReading.UNREADABLE
 
     def get_latch_status(self, printer_id: str) -> dict[str, Any]:
         """Return emergency latch + critical interlock status for a printer:

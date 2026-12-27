@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 __all__ = ["say_after_added", "say_before_print"]
 
 #: How an answer is written in the offers ledger.
-_LEDGER_ANSWER = {"later": "later", "never": "declined"}
+_LEDGER_ANSWER = {"yes": "yes", "later": "later", "never": "declined"}
 
 
 def say_after_added(adapter: Any, printer_name: str, *, state: Any = None, ask: bool = True,
@@ -55,7 +55,9 @@ def say_after_added(adapter: Any, printer_name: str, *, state: Any = None, ask: 
 
 
 def _say_offer(learn: dict[str, Any], unit: str | None, *, ask: bool, indent: str) -> None:
-    """Say one served offer and, with *ask*, take and keep the answer."""
+    """Say one served offer and, with *ask*, take and keep the answer.  The
+    lesson runs in the person's AI app, so a yes also waits for their next
+    reply there, in the words the servers sent for it."""
     from kiln import bench
 
     said = learn.get("said") if isinstance(learn.get("said"), dict) else {}
@@ -70,11 +72,14 @@ def _say_offer(learn: dict[str, Any], unit: str | None, *, ask: bool, indent: st
     default = learn.get("default") if learn.get("default") in options else None
     answer = click.prompt(f"{indent}Your answer", type=click.Choice(options, case_sensitive=False),
                           default=default).lower()
-    learn["answer"] = answer
     if answer in _LEDGER_ANSWER:
         lesson = str(learn.get("lesson") or bench.MOTION)
         bench.note_offer(bench._offer_key(unit, lesson), answer=_LEDGER_ANSWER[answer])
-        bench.count("later" if answer == "later" else "declined", lesson)
+        if answer == "yes":
+            bench.keep_for_next_reply(unit, bench.kept_for(unit).get(lesson, {}).get("after_yes") or learn)
+        else:
+            bench.count("later" if answer == "later" else "declined", lesson)
+    learn["answer"] = answer
     reply = said.get("yes_here" if answer == "yes" else answer)
     if reply:
         click.echo(f"{indent}{reply}")

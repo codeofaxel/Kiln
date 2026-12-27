@@ -73,6 +73,7 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln.asset_store import _COMPANION_SUFFIXES
+from kiln.part_notes import from_record, lay
 from kiln.slicer_layer import keep_on_record
 
 logger = logging.getLogger(__name__)
@@ -792,6 +793,11 @@ class HistoryVault:
                 )
             self._conn.commit()
         return {"branches": len(branch_ids), "versions": max(versions, 0)}
+
+    def versions_with_a_hash(self) -> set[str]:
+        """The id of every version whose model's hash is on record."""
+        rows = self._conn.execute("SELECT version_id FROM versions WHERE COALESCE(mesh_sha256, '') <> ''").fetchall()
+        return {row["version_id"] for row in rows}
 
     def version_count(self, design_id: str) -> int:
         """How many versions of *design_id* this computer keeps."""
@@ -2077,9 +2083,11 @@ class HistoryVault:
             mesh = self.mesh_path(v.get("mesh_sha256"))
             if mesh is not None:
                 local = folder / f"mesh-{v['mesh_sha256'][:16]}{mesh.suffix}"
-                if not local.is_file():
+                first = not local.is_file()
+                if first:
                     local.write_bytes(mesh.read_bytes())
                 self._lay_notes(v["mesh_sha256"], local)
+                lay(from_record(recipe.get("provenance")), str(local), first=first)
                 recipe["stl_path"] = str(local)
                 recipe["provenance"] = keep_on_record(recipe.get("provenance"), str(local))
             number = recipe.get("version") if isinstance(recipe.get("version"), int) else None
@@ -2108,9 +2116,11 @@ class HistoryVault:
         mesh = self.mesh_path(head.get("mesh_sha256"))
         if mesh is not None:
             local = folder / f"mesh-{head['mesh_sha256'][:16]}{mesh.suffix}"
-            if not local.is_file():
+            first = not local.is_file()
+            if first:
                 local.write_bytes(mesh.read_bytes())
             self._lay_notes(head["mesh_sha256"], local)
+            lay(from_record(recipe.get("provenance")), str(local), first=first)
             recipe["stl_path"] = str(local)
             recipe["provenance"] = keep_on_record(recipe.get("provenance"), str(local))
         folder.mkdir(parents=True, exist_ok=True)

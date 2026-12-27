@@ -431,6 +431,7 @@ class _VersionToolsPlugin:
             if scad_source:
                 scad_source = apply_rule(scad_source)
 
+            from kiln import part_notes
             from kiln.design_recipe import (
                 create_new_version,
                 create_recipe,
@@ -511,6 +512,8 @@ class _VersionToolsPlugin:
                     recipe.design_id = design_id
                     recipe.prompt = prompt or parent.prompt
                     recipe.provenance = provenance or None
+                    if not first:
+                        recipe.provenance = part_notes.from_before(recipe.provenance, parent.provenance)
                     recipe.stl_path = stl_path or None
                     # Saved-goal provenance (A4): caller-supplied wins;
                     # otherwise inherit from the parent recipe so an

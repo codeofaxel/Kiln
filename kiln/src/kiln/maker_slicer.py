@@ -564,8 +564,9 @@ def slicer_for_file_routines(
     filament (*filaments*), those and the ones the record names for such a
     file (:data:`SEVERAL_FILAMENTS`).  They are read only when *current*,
     the slicer making the slice, is the maker's: Kiln never changes slicer
-    for them, and a slice any other slicer makes keeps the start Kiln writes
-    (:func:`kiln.slicer_profiles.start_floor`) and that slicer's own ending.
+    for them, and a slice any other slicer makes keeps the start and the end
+    Kiln writes (:func:`kiln.slicer_profiles.start_floor`,
+    :data:`kiln.slicer_profiles.END_FLOOR`).
     Returns what :func:`slicer_for_layer_routines` does; ``None`` when the
     record names no such routines.  Never raises.
     """
@@ -1008,12 +1009,12 @@ def with_file_routines(profile: str | None, routines: Mapping[str, str]) -> str 
 
     *profile* is returned as it was when a routine among them is one the
     caller stated, or one the settings already carry: a routine somebody
-    chose is theirs.  The one routine that gives way is the start Kiln
+    chose is theirs.  The ones that give way are the start and the end Kiln
     writes.  Each routine reads the print's temperatures, filament and
     height from the settings the slicer is handed.
     """
     from kiln.slicer import ini_to_settings
-    from kiln.slicer_profiles import profile_origin, profile_with_overrides, split_file_checks, start_floor
+    from kiln.slicer_profiles import END_FLOOR, profile_origin, profile_with_overrides, split_file_checks, start_floor
 
     if not profile or not routines or not os.path.isfile(profile):
         return profile
@@ -1028,6 +1029,8 @@ def with_file_routines(profile: str | None, routines: Mapping[str, str]) -> str 
         if carried is None:
             continue
         if key == "start_gcode" and split_file_checks(carried)[1] == start_floor(settings):
+            continue
+        if key == "end_gcode" and carried == END_FLOOR:
             continue
         return profile
     return profile_with_overrides(profile, dict(routines), prefix=f"{Path(profile).stem}_", stated=False)

@@ -26,6 +26,7 @@ from kiln.printers import read_back as _read_back
 from kiln.printers.base import (
     CAMERA_REFUSED,
     CAMERA_UNREACHABLE,
+    CAUSE_SILENT,
     DEFAULT_LOAD_LENGTH_MM,
     DEFAULT_PURGE_LENGTH_MM,
     DEFAULT_UNLOAD_LENGTH_MM,
@@ -73,6 +74,7 @@ from kiln.printers.base import (
 from kiln.printers.camera_places import from_here, in_an_address, names_a_machine
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
+from kiln.spool_said import from_spoolman
 
 try:
     import websocket as _ws_mod  # websocket-client
@@ -939,6 +941,7 @@ class MoonrakerAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by the Moonraker HTTP API."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "frozen"
+    _login_attr: ClassVar[str] = "_api_key"
 
     #: Klipper says where the head is, and the extruder, while it moves.
     head_position = "head_and_extruder"
@@ -1063,6 +1066,11 @@ class MoonrakerAdapter(PrinterAdapter):
         if self._ws_monitor is not None:
             self._ws_monitor.stop()
             self._ws_monitor = None
+
+    def update_credentials(self, credential: str) -> None:
+        """Send *credential* as the key from the next request on."""
+        self._api_key = credential
+        self._session.headers["X-Api-Key"] = credential
 
     # ------------------------------------------------------------------
     # Internal HTTP helpers
@@ -1353,7 +1361,7 @@ class MoonrakerAdapter(PrinterAdapter):
     def get_state(self) -> PrinterState:
         """Retrieve the current printer state and temperatures."""
         state = self._read_state()
-        if getattr(state, "connected", False):
+        if getattr(state, "connected", False) and getattr(state, "cause", None) != CAUSE_SILENT:
             self._maybe_backfill_history()
             with contextlib.suppress(Exception):  # the courier never stands between a caller and its state
                 self._offer_daily_report()
@@ -1384,12 +1392,11 @@ class MoonrakerAdapter(PrinterAdapter):
         except Exception as exc:  # noqa: BLE001 — courtesy import, non-fatal
             logger.debug("Moonraker history backfill failed: %s", exc)
 
-    @staticmethod
-    def _unanswered(exc: PrinterError) -> PrinterState:
+    def _unanswered(self, exc: PrinterError) -> PrinterState:
         """The reading when a question the state is read from got no answer;
         raises *exc* when the printer answered that something is wrong."""
         if exc.cause and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-            return PrinterState(connected=False, state=PrinterStatus.OFFLINE)
+            return self._unreachable(exc)
         if exc.code == _KLIPPER_NOT_RUNNING_CODE:
             return nothing_behind_state(_KLIPPER_NOT_RUNNING)
         raise exc
@@ -2426,6 +2433,17 @@ class MoonrakerAdapter(PrinterAdapter):
     # PrinterAdapter -- webcam snapshot
     # ------------------------------------------------------------------
 
+    def _listed_webcams(self) -> list[Any]:
+        """The cameras in Moonraker's webcam list; none when this Moonraker keeps no such list."""
+        try:
+            payload = self._get_json("/server/webcams/list")
+        except PrinterError as exc:
+            if getattr(exc, "http_status", None) != 404:
+                raise
+            return []
+        webcams = _safe_get(payload, "result", "webcams", default=[])
+        return webcams if isinstance(webcams, list) else []
+
     def get_snapshot(self) -> bytes | None:
         """A picture from the first camera in Moonraker's webcam list: its still
         address, else the first frame of its video.  With none listed: the
@@ -2434,9 +2452,8 @@ class MoonrakerAdapter(PrinterAdapter):
         is a :class:`CameraStreamError`.
         """
         try:
-            payload = self._get_json("/server/webcams/list")
-            webcams = _safe_get(payload, "result", "webcams", default=[])
-            if not isinstance(webcams, list) or not webcams:
+            webcams = self._listed_webcams()
+            if not webcams:
                 still = self._camera_folder_still()
                 if still is not None:
                     return still
@@ -2668,9 +2685,8 @@ class MoonrakerAdapter(PrinterAdapter):
     def get_stream_url(self) -> str | None:
         """Discover and return the MJPEG stream URL from Moonraker."""
         try:
-            payload = self._get_json("/server/webcams/list")
-            webcams = _safe_get(payload, "result", "webcams", default=[])
-            if not isinstance(webcams, list) or not webcams:
+            webcams = self._listed_webcams()
+            if not webcams:
                 return self._unlisted_stream_url()
 
             cam = webcams[0]
@@ -2775,6 +2791,20 @@ class MoonrakerAdapter(PrinterAdapter):
     # ------------------------------------------------------------------
     # PrinterAdapter -- multi-material (read-only)
     # ------------------------------------------------------------------
+
+    def spool_on_the_feed(self) -> dict[str, Any] | None:
+        """The spool active in Spoolman, on a Moonraker connected to one."""
+        try:
+            active = _safe_get(self._get_json("/server/spoolman/spool_id"), "result", "spool_id", default=None)
+            if isinstance(active, bool) or not isinstance(active, int):
+                return None
+            answer = self._post("/server/spoolman/proxy", json={
+                "request_method": "GET", "path": f"/v1/spool/{active}", "use_v2_response": True,
+            }).json()
+        except Exception:  # noqa: BLE001 -- most printers have no Spoolman beside them
+            logger.debug("no active spool read from Spoolman", exc_info=True)
+            return None
+        return from_spoolman(_safe_get(answer, "result", "response", default=None))
 
     _MULTI_MATERIAL_OBJECTS: ClassVar[tuple[str, ...]] = ("mmu", "AFC")
 

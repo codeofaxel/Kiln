@@ -385,6 +385,45 @@ class TestAskingAtTheStart:
         record = pv.read_record(Path(done["folder"]))
         assert record["state"] == "ended" and record["design"] == "Desk hook" and record["pictures"]
 
+    @pytest.mark.parametrize("comes", [True, False])
+    def test_a_yes_that_waits_on_the_helper_has_it_added_and_is_not_asked_again(
+        self, home, served, started_here, monkeypatch, comes,
+    ):
+        from kiln import bench, camera_addon
+
+        helper = {"word": "missing"}
+        monkeypatch.setattr(pv, "helper_word", lambda: helper["word"])
+        served.replies["ask"] = _ask_reply(ask=False, record=False, answer="yes", keep="helper", say="It needs the helper.",
+                                           drop=("question",))
+
+        def add() -> bool:
+            if comes:
+                helper["word"] = "ready"
+                served.replies["ask"] = _ask_reply(ask=False, answer="yes", drop=("question",))
+            return comes
+
+        monkeypatch.setattr(camera_addon, "add_and_wait", add)
+        printer = FakePrinter(_layers(1))
+        started_here.engage(printer)
+        done = pv._begin(printer, "part.3mf")
+        said = [p["served"]["say"] for p in bench._read_pending() if "served" in p]
+        if comes:
+            assert done["done"] == "filming" and said == []
+            assert [call["helper"] for call in served.calls] == ["missing", "ready"]
+            pv._captures["desk-a1"].join(10)
+        else:
+            assert done == {"done": "not_filmed"} and said == ["It needs the helper."]
+
+    @pytest.mark.parametrize("answer", ["", "not_now", "never"])
+    def test_nothing_is_added_for_a_person_who_has_not_said_yes(self, home, served, started_here, monkeypatch, answer):
+        from kiln import camera_addon
+
+        monkeypatch.setattr(pv, "helper_word", lambda: "missing")
+        monkeypatch.setattr(camera_addon, "add_and_wait", lambda: pytest.fail("nobody said yes to videos"))
+        drop = () if not answer else ("question",)
+        served.replies["ask"] = _ask_reply(ask=not answer, record=False, answer=answer, drop=drop)
+        pv._begin(FakePrinter(), "part.3mf")
+
     def test_a_miss_films_only_a_printer_kept_as_a_yes_and_says_so_once(self, home, served, started_here):
         from kiln import bench
 

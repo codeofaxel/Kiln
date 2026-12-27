@@ -336,7 +336,7 @@ from kiln.printers.engagement import refusal_in_flight as engagement_refusal_in_
 from kiln.printers.engagement import refusal_words as engagement_refusal_words
 from kiln.printers.job_identity import SeenAs
 from kiln.queue import JobNotFoundError, JobStatus, PrintQueue
-from kiln.registry import PrinterNotFoundError, PrinterRegistry
+from kiln.registry import PrinterNotFoundError, PrinterRegistry, SavedMachine
 from kiln.safety_profiles import export_profile as _export_profile
 from kiln.scheduler import JobScheduler
 from kiln.slicer import owner_asks as _owner_asks
@@ -640,6 +640,7 @@ def _reload_env_config() -> None:
     try:
         from kiln.cli.config import _read_config_file as _read_yaml
         from kiln.cli.config import get_config_path as _get_cfg_path
+        from kiln.cli.config import saved_credential as _saved_credential
 
         _yaml_full = _read_yaml(_get_cfg_path()) or {}
         _active = _yaml_full.get("active_printer") or "default"
@@ -665,9 +666,7 @@ def _reload_env_config() -> None:
         # Bambu stores the LAN Access Code under `access_code`; every
         # other backend uses `api_key`.  Internally the server treats
         # them interchangeably via `_PRINTER_API_KEY`.
-        _PRINTER_API_KEY = str(
-            _yaml_cfg.get("api_key") or _yaml_cfg.get("access_code") or ""
-        )
+        _PRINTER_API_KEY = _saved_credential(_yaml_cfg)
         _PRINTER_SERIAL = str(_yaml_cfg.get("serial", ""))
         if not _PRINTER_MODEL:
             _PRINTER_MODEL = str(_yaml_cfg.get("printer_model", ""))
@@ -764,9 +763,10 @@ def _build_instructions() -> str:
     agent through a conversational first-time setup so normie users never
     need to touch env vars or config files.
     """
-    printer_names = _get_registry().list_names()
+    # One row for each machine, under the name its owner chose.
+    printers = _get_registry().list_machines()
     sources = _marketplace_registry.connected
-    has_printer = len(printer_names) > 0
+    has_printer = len(printers) > 0
     has_marketplace = len(sources) > 0
     is_fresh = not has_printer and not has_marketplace
 
@@ -875,19 +875,26 @@ def _build_instructions() -> str:
         # --- Printer status ---
         if has_printer:
             ptype = _PRINTER_TYPE or "octoprint"
-            if len(printer_names) == 1:
+            if len(printers) == 1:
                 parts.append(
-                    f'PRINTER: 1 {ptype} printer registered ("{printer_names[0]}"). Use `printer_status` to check it.'
+                    f'PRINTER: 1 {ptype} printer registered ("{printers[0]}"). Use `printer_status` to check it.'
                 )
             else:
                 parts.append(
-                    f"PRINTERS: {len(printer_names)} registered. "
+                    f"PRINTERS: {len(printers)} registered. "
                     "`printer_status` lists them and reads one at a "
                     "time (`printer_name=...`). Several printers' live "
                     "state in one answer (`printer_names=...`), and "
                     "driving them together, is a Business feature (the "
                     "fleet tools)."
                 )
+        # A printer saved under the word "default" beside the active printer
+        # is not among the printers counted above.
+        from kiln.saved_as_default import unnamed as _saved_as_default
+
+        _unnamed = _saved_as_default()
+        if _unnamed is not None:
+            parts.append(f"PRINTER WITHOUT A NAME: {_unnamed['note']}")
 
         # --- Model marketplaces ---
         if has_marketplace:
@@ -1556,6 +1563,7 @@ async def _served_or_here(
     arguments: dict[str, Any],
     context: Any,
     convert_result: bool,
+    told: Any = None,
 ) -> Any:
     """Run *name* on Kiln's servers when the bundled manifest says a
     signed-in install does (:mod:`kiln.served_public`), else here.
@@ -1570,11 +1578,13 @@ async def _served_or_here(
     call (:func:`kiln.reading_notes.attach`), and is converted for the wire
     here rather than inside the SDK, so a note can still be added to it.
     """
-    from kiln import edit_lineage, made_from, reading_notes, served_public
+    from kiln import edit_lineage, made_from, part_notes, reading_notes, served_public
 
     # The files this call is handed, as they are before it runs: whatever it
     # writes from them can then be followed back to them.
     handed = await asyncio.to_thread(made_from.begin, name, arguments)
+    # What is known of the part it is handed, for the file it answers with.
+    noted = await asyncio.to_thread(part_notes.begin, name, arguments)
     # An edit of a design kept on this computer, read before the tool may
     # write over its file (a no-op where kiln-pro keeps edits itself).
     edit = await asyncio.to_thread(edit_lineage.begin_here, name, arguments)
@@ -1595,8 +1605,14 @@ async def _served_or_here(
         edit_lineage.discard_here(edit)
         raise
     await asyncio.to_thread(made_from.finish, handed, answer)
+    await asyncio.to_thread(part_notes.finish, noted, answer)
     if edit is not None:
         answer = await asyncio.to_thread(edit_lineage.finish_here, edit, answer)
+    if told is not None:
+        # The call named the design its file is a new version of.
+        from kiln import _pro_which_design_bridge
+
+        answer = await asyncio.to_thread(_pro_which_design_bridge.finish, told, answer)
     # What the mesh readers noted about the files this call read (a size in
     # the wrong unit, an edit written as STL), said once, whichever door it was.
     answer = _say_the_approval_stands(name, reading_notes.attach(answer))
@@ -1719,6 +1735,11 @@ def _install_mcp_request_context_capture() -> None:
                 # a success that did not do what they asked.  Refuse instead,
                 # naming the keys and what the tool does accept.
                 raise RuntimeError(_unknown_arguments_message(self, name, unknown))
+            # A file the call names a saved design for is kept as that design's
+            # next version before the person is asked, so the approval names it.
+            from kiln import _pro_which_design_bridge
+
+            arguments, told = await asyncio.to_thread(_pro_which_design_bridge.begin, name, arguments)
             # Ask the person before a print starts.  Here rather than inside
             # the tools because sync tools run on this event loop and could
             # not await the answer.  Raises if they say no, before dispatch.
@@ -1750,7 +1771,7 @@ def _install_mcp_request_context_capture() -> None:
                 return held
             try:
                 result = await _with_the_persons_look(name, context, functools.partial(
-                    _served_or_here, self, original_call_tool, name, arguments, context, convert_result,
+                    _served_or_here, self, original_call_tool, name, arguments, context, convert_result, told,
                 ))
             except Exception as exc:
                 # An ARGUMENT validation error becomes Kiln's own failure
@@ -1917,6 +1938,7 @@ def _get_adapter() -> PrinterAdapter:
     global _adapter  # noqa: PLW0603
 
     _install_print_lifecycle_hooks()
+    _follow_saved_logins()
 
     if _adapter is not None:
         from kiln.print_signoff import require_signoff
@@ -2465,6 +2487,14 @@ def _resolve_printer_model_live(printer_name: str | None = None) -> str:
     never touches.  Naming the default printer explicitly resolves
     exactly as omitting the name does.
     """
+    if printer_name == "default":
+        # The word reaches the active printer.  A printer saved under it
+        # that is another machine is not the one this call is about, so its
+        # saved model is never read for the word.
+        from kiln.saved_as_default import hidden
+
+        if hidden() is not None:
+            printer_name = None
     try:
         from kiln.printer_model_resolver import resolve_printer_model_for
         live = resolve_printer_model_for(printer_name)
@@ -2679,19 +2709,47 @@ def _usb_port_and_baudrate(entry: dict[str, Any], host: str) -> tuple[str, int]:
     return port, baudrate
 
 
-def _saved_entry_machine_key(entry: dict[str, Any]) -> str:
-    """The machine a saved printer's entry points at
-    (:func:`kiln.registry.saved_machine_key`): a USB printer's port, else its
-    host.  Empty for an entry with neither."""
-    from kiln.registry import saved_machine_key
-
+def _saved_entry_kind_and_address(entry: dict[str, Any]) -> tuple[str, str]:
+    """The kind of printer a saved entry is and where it is reached: a USB
+    printer's port, else its host.  Either is empty when the entry has none."""
     host = str(entry.get("host") or "").strip()
     printer_type = _normalize_printer_type(
         str(entry.get("type") or entry.get("printer_type") or "").strip().lower()
     )
     if printer_type == "usb":
         host = _usb_port_and_baudrate(entry, host)[0]
-    return saved_machine_key(printer_type, host)
+    return printer_type, host
+
+
+def _saved_entry_machine_key(entry: dict[str, Any]) -> str:
+    """The machine a saved printer's entry points at
+    (:func:`kiln.registry.saved_machine_key`).  Empty for an entry with no
+    address."""
+    from kiln.registry import saved_machine_key
+
+    return saved_machine_key(*_saved_entry_kind_and_address(entry))
+
+
+def _saved_entry_machine(entry: dict[str, Any]) -> SavedMachine | None:
+    """The machine a saved printer's entry points at, known without opening
+    it (:class:`kiln.registry.SavedMachine`), or ``None`` when the entry does
+    not say which it is.
+
+    For a door that only reads what Kiln has on record about a printer, and
+    must neither wait on it nor touch it.  Its identity is the one the
+    adapter :func:`_build_adapter_from_config_entry` makes from the same
+    entry has, for every kind of printer
+    (``tests/test_slice_notes_the_plate.py``)."""
+    kind, address = _saved_entry_kind_and_address(entry)
+    if not kind or not address:
+        return None
+    return SavedMachine(
+        name="serial" if kind == "usb" else kind,
+        host=address,
+        # Only a Bambu printer is opened with its serial number.
+        serial=str(entry.get("serial") or "").strip() if kind == "bambu" else "",
+        printer_model=str(entry.get("printer_model") or "").strip(),
+    )
 
 
 def _default_machine_key() -> str:
@@ -2790,8 +2848,10 @@ def _build_adapter_from_config_entry(name: str, entry: dict[str, Any]) -> Printe
     or requests an unsupported printer type, so the caller can emit
     a targeted warning rather than a generic "not found".
     """
+    from kiln.cli.config import saved_credential
+
     host = str(entry.get("host") or "").strip()
-    api_key = str(entry.get("api_key") or entry.get("access_code") or "").strip()
+    api_key = saved_credential(entry)
     printer_type = _normalize_printer_type(
         str(entry.get("type") or entry.get("printer_type") or "").strip().lower()
     )
@@ -4239,9 +4299,14 @@ async def _ask_for_a_run(tool_name: str, arguments: dict[str, Any], ctx: Any):
     return None
 
 
-def bed_question(printer: str) -> str:
+def bed_question(printer: str, *, taken_off: bool = False) -> str:
     """What the person is asked when their assistant passes on that they
-    said the bed is clear."""
+    said the bed is clear or, with *taken_off*, that they took the print off."""
+    if taken_off:
+        return (
+            f"Is the bed on {printer} empty right now?\n\n"
+            "Your assistant says you told it you took the print off. Say yes only if nothing is on the bed."
+        )
     return (
         f"Is the bed on {printer} empty right now?\n\n"
         "Your assistant says you told it the bed is clear. Kiln could not tell from the camera, "
@@ -4259,16 +4324,20 @@ async def _ask_the_person_about_the_bed(tool_name: str, arguments: dict | None, 
     Where no dialog can be drawn -- a chat app, a host whose own hooks
     answer its dialogs, the question failing -- nothing is noted, and the
     tool records the words as passed on, which is what they are.  Asked
-    only for words that say the bed is clear, about a plate the record
-    says holds a part: anything else the tool refuses without troubling
-    anyone.  Never raises.
+    only for words that settle a plate the record says holds a part
+    (:func:`kiln.plate_state.their_words_on`): anything else the tool
+    answers without troubling anyone.  Never raises.
     """
     from kiln import plate_state
     from kiln.mcp_compat import ASKED_NO, ASKED_YES, ask_user_yes_or_no
 
     plate_state.note_plate_word_answer("")
     args = arguments if isinstance(arguments, dict) else {}
-    if tool_name != "look_at_plate" or ctx is None or not plate_state.says_plate_is_clear(args.get("person_says")):
+    if tool_name != "look_at_plate" or ctx is None:
+        return
+    words = args.get("person_says")
+    taken_off = not plate_state.says_plate_is_clear(words)
+    if taken_off and not plate_state.says_print_was_taken_off(words):
         return
     try:
         if _hosted_now():
@@ -4278,8 +4347,10 @@ async def _ask_the_person_about_the_bed(tool_name: str, arguments: dict | None, 
             return
         if not host_can_ask_the_user(mcp, ctx) or screen_code.host_dialog_hook(_host_client_name(ctx)):
             return
+        if await asyncio.to_thread(plate_state.their_words_on, adapter, words) != plate_state.SAYS_CLEAR:
+            return
         answer = await ask_user_yes_or_no(
-            ctx, bed_question(_printer_label_for_a_person(target_name)),
+            ctx, bed_question(_printer_label_for_a_person(target_name), taken_off=taken_off),
             title="IsTheBedClear", yes="Yes, the bed is empty", no="No, or I'm not sure",
         )
     except Exception:  # noqa: BLE001 -- a question that could not be put is not an answer
@@ -4773,7 +4844,7 @@ def _printer_state_for_ask(aimed: str) -> str:
     except PrinterError as exc:
         # The status tool's reading of a printer that did not answer:
         # unreachable, unless the refusal reads as bad credentials.
-        return "" if _reads_as_auth_failure(str(exc)) else "offline"
+        return "" if _reads_as_auth_failure(exc) else "offline"
     except Exception:  # noqa: BLE001 — no printer, or no reading: nothing to say
         return ""
     headline = as_status(getattr(reading, "state", None))
@@ -5620,6 +5691,7 @@ def _covered_by_approval(
             file_sha256=_sha256_if_local(derived_file),
             approval_id=outer.approval_id,
             spool=outer.spool,
+            start_event_id=outer.start_event_id,
         )
     )
     try:
@@ -6216,6 +6288,7 @@ def _preview_gate_error(
         tool_slot_approval=getattr(granted, "tool_slot_approval", None),
         spool=getattr(granted, "spool", None),
         plate_number=plate_number, copies=copies,
+        start_event_id=getattr(granted, "start_event_id", "") or "",
     )
     # The door the person saw the print through rides the audit line — a
     # PNG-only sign-off is distinguishable from a stage sign-off after
@@ -8272,6 +8345,7 @@ def _get_registry() -> PrinterRegistry:
             # Defensive — registry module changes shouldn't break server boot.
             _registry = PrinterRegistry()
     _sync_printer_renames(_registry)
+    _follow_saved_logins()
     return _registry
 
 
@@ -8340,6 +8414,86 @@ def _sync_printer_renames(registry: PrinterRegistry) -> None:
         _renames_seen["mtime"] = mtime
     except Exception:  # noqa: BLE001 -- a registry that cannot be reconciled still answers as before
         logger.debug("printer rename sync skipped", exc_info=True)
+
+
+#: What the config file looked like when the printers open here were last
+#: matched with the logins saved in it.
+_logins_seen: dict[str, Any] = {"file": None}
+
+
+def _follow_saved_logins() -> None:
+    """Sign in to each printer this process has open with the code, key or
+    password saved for it now, when another process changed it (``kiln auth``
+    at a terminal while this server, or the bridge beside an app, runs).
+
+    A printer is matched by the machine it is open at, so every name of it
+    follows, the default too, and it stays the same adapter, so the queue and
+    a running watch follow with it.  A login already in use is left alone
+    (:meth:`~kiln.printers.base.PrinterAdapter.take_saved_login`), and so is a
+    printer registered for this session only, or one the environment names.
+    An address that changed is not followed: the login saved with it belongs
+    to the printer there.  Never raises; the common path costs one ``stat``.
+    """
+    global _PRINTER_API_KEY  # noqa: PLW0603
+    try:
+        from kiln.cli.config import get_config_path
+        from kiln.registry import ACTIVE_ALIAS, MACHINE_KEY_ATTR
+
+        path = get_config_path()
+        try:
+            found = os.stat(path)
+        except OSError:
+            return
+        looks = (str(path), found.st_mtime_ns, found.st_size)
+        if looks == _logins_seen["file"]:
+            return
+        _logins_seen["file"] = looks
+
+        saved = _read_config_printers()
+        active = _active_config_printer()[0]
+        default_key = _default_machine_key()
+        env_key = default_key if _PRINTER_CONFIG_SOURCE.startswith("env vars") else ""
+        if default_key and not env_key:
+            # Read by the door that opens the default printer, when it is not open yet.
+            logins = _logins_saved_for(saved, default_key, _PRINTER_SERIAL, [active])
+            if logins and _PRINTER_API_KEY not in logins:
+                _PRINTER_API_KEY = logins[0]
+
+        held = _registry.list_all() if _registry is not None else {}
+        for adapter in {id(a): a for a in (*held.values(), _adapter)}.values():
+            if not isinstance(adapter, PrinterAdapter):
+                continue
+            names = sorted((n for n, a in held.items() if a is adapter), key=lambda n: (n != active, n == ACTIVE_ALIAS))
+            key = getattr(adapter, MACHINE_KEY_ATTR, "")
+            if not key or key == env_key or any(name in _SESSION_PRINTERS for name in names):
+                continue
+            called = names[0] if names else active
+            logins = _logins_saved_for(saved, key, getattr(adapter, "_serial", ""), [active, *names])
+            try:
+                if adapter.take_saved_login(logins):
+                    logger.info("Printer %r now signs in with what was saved for it last", called)
+            except Exception:  # noqa: BLE001 -- one printer's trouble keeps no other from its login
+                logger.warning("Printer %r could not be moved to the login saved for it", called)
+    except Exception:  # noqa: BLE001 -- a printer that cannot be matched keeps the login it has
+        logger.debug("saved logins not followed", exc_info=True)
+
+
+def _logins_saved_for(
+    saved: dict[str, dict[str, Any]], key: str, serial: Any, names: list[str]
+) -> list[str]:
+    """The code, key or password under each name the machine *key* is saved
+    by, *names* first.  A printer told apart by a *serial* is matched by that
+    too: another serial at its address is another printer."""
+    from kiln.cli.config import saved_credential
+
+    serial = str(serial or "").strip().upper()
+    found = {
+        name: saved_credential(entry)
+        for name, entry in saved.items()
+        if _saved_entry_machine_key(entry) == key
+        and (not serial or str(entry.get("serial") or "").strip().upper() == serial)
+    }
+    return [found[n] for n in sorted(found, key=lambda n: names.index(n) if n in names else len(names)) if found[n]]
 
 
 #: Said when the queue cannot be answered for from here.  A refusal that
@@ -9631,55 +9785,50 @@ def _log_print_completion(event: Event) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _reads_as_auth_failure(message: str) -> bool:
+def _reads_as_auth_failure(failure: BaseException | str) -> bool:
     """True when a printer refusal is about CREDENTIALS, not reachability.
 
-    The adapters raise one exception type for both, so the classification
-    reads the message.  Deliberately narrow: only words that name an
-    authentication problem count, and anything unmatched is treated as the
-    ordinary unreachable case -- a false "offline" costs a glance at a power
-    switch, while a credentials error dressed as offline hides the actual
-    fix.  The word list is the adapter diagnosis's own
+    The adapters raise one exception type for both: the cause it states
+    decides, and its words when it states none.  Deliberately narrow: only
+    words that name an authentication problem count, and anything unmatched
+    is treated as the ordinary unreachable case -- a false "offline" costs a
+    glance at a power switch, while a credentials error dressed as offline
+    hides the actual fix.  The reading is the adapter diagnosis's own
     (:func:`kiln.printers.base.reads_as_credentials_refusal`), never a
     copy kept here.
     """
     from kiln.printers.base import reads_as_credentials_refusal
 
-    return reads_as_credentials_refusal(message)
+    return reads_as_credentials_refusal(failure)
 
 
 def _unreachable_evidence(printer_name: str | None = None) -> dict[str, Any]:
-    """The two facts only this machine can supply about a silent printer.
+    """The facts only this machine can supply about a silent printer.
 
     ``diagnose_read_failure`` decides WHICH of the four causes a failed read
     is; it needs the printer's address (to tell "not answering at all" from
-    "answering but refusing") and how many of this machine's own Kiln
-    servers are holding one of the printer's scarce connection slots.  Both
-    are best-effort: a missing answer costs a less specific diagnosis, never
-    an exception in a status read.
+    "answering but refusing"), its type (whose words the fix is said in) and
+    how many of this machine's own Kiln servers are holding one of the
+    printer's scarce connection slots.  All are best-effort: a missing
+    answer costs a less specific diagnosis, never an exception in a status
+    read.
     """
     evidence: dict[str, Any] = {}
     try:
         adapter = (
             _get_registry().get(printer_name) if printer_name else _get_adapter()
         )
-        host = getattr(adapter, "_host", "") or ""
-        if host:
-            evidence["host"] = host
-            evidence["port"] = int(getattr(adapter, "_port", 0) or 8883)
+        facts = adapter.read_facts()
+        if isinstance(facts, dict):
+            evidence.update(facts)
     except Exception:  # noqa: BLE001
         logger.debug("no address for unreachable diagnosis", exc_info=True)
 
-    host = evidence.get("host")
-    if host:
-        try:
-            from kiln.serve_siblings import printer_connection_holders
+    from kiln.serve_siblings import kiln_slot_holders
 
-            held = printer_connection_holders(host)
-            if held.get("supported"):
-                evidence["kiln_slot_holders"] = int(held.get("kiln_count") or 0)
-        except Exception:  # noqa: BLE001
-            logger.debug("connection-holder scan unavailable", exc_info=True)
+    holders = kiln_slot_holders(str(evidence.get("backend") or ""), str(evidence.get("host") or ""))
+    if holders is not None:
+        evidence["kiln_slot_holders"] = holders
     return evidence
 
 
@@ -10140,14 +10289,14 @@ def printer_status(
         # "offline -- check it is powered on".
         if (
             isinstance(exc, PrinterError)
-            and not _reads_as_auth_failure(str(exc))
+            and not _reads_as_auth_failure(exc)
             and engagement_refusal_in_flight() is None
         ):
             # Which KIND of unreachable, from the same classifier the adapter
             # layer uses, so the tool and the adapter cannot name different
             # causes — or different fixes — for one silent printer.
             diagnosis = diagnose_read_failure(
-                str(exc), **_unreachable_evidence(printer_name)
+                exc, **_unreachable_evidence(printer_name)
             )
             offline: dict[str, Any] = {
                 "success": True,
@@ -10476,8 +10625,8 @@ def monitor_print(
                 logger.debug("Snapshot capture failed: %s (%s)", snap_exc, getattr(snap_exc, "detail", ""))
                 from kiln import camera_addon
 
-                # A camera waiting on the camera add-on: its own sentence, not a failure.
-                if getattr(snap_exc, "code", None) == camera_addon.REFUSAL_CODE:
+                # A camera Kiln is getting ready, or one waiting on the camera add-on: its own sentence, not a failure.
+                if getattr(snap_exc, "code", None) in camera_addon.ADDON_CODES:
                     snapshot_line = str(snap_exc)
                 else:
                     snapshot_line = f"Snapshot capture failed: {_plain_words.said(snap_exc)}"
@@ -14363,6 +14512,9 @@ def _pause_print_on(
 
     result = adapter.pause_print()
 
+    # A pause the printer turned down holds nothing: it is still printing.
+    keep_temps = keep_temps and result.success
+
     # Start (or refresh) the keep-alive daemon.  Idempotent: if a
     # thread is already running from a previous pause that wasn't
     # cleanly resumed, the targets are refreshed in place.
@@ -17465,6 +17617,17 @@ def _several_printers_read(
             "busy_printers": [n for n in busy_printers if n],
             "needs_repair_printers": needs_repair_printers,
         }
+        if wanted is None:
+            # A printer saved under the word "default" beside the active one
+            # is in no registry row; it is listed here, and what Kiln named
+            # is said once.
+            from kiln.saved_as_default import listing
+
+            more = listing("reply")
+            if more["rows"]:
+                result["needs_a_name"] = more["rows"]
+            if more["named"]:
+                result["printer_named"] = more["named"]
         if by_site:
             _attach_sites(result, status, asked_through=asked_through)
         return result
@@ -17596,6 +17759,43 @@ def _session_replace_notice(name: str, match: SavedPrinterMatch) -> str:
     )
 
 
+def _saved_without_opening(
+    unopened: PrinterError, *, answered: bool | None, warnings: list[str], has_credential: bool,
+    name: str, printer_type: str, **settings: Any,
+) -> dict:
+    """``register_printer``'s reply for a printer it can save and not open:
+    *unopened* is why.  The printer Kiln works with stays the one it was."""
+    from kiln import saved_login
+
+    try:
+        saved = save_printer(name, printer_type, **settings, set_active=False, probe=False)
+    except PrinterNameTaken as exc:
+        return _error_dict(
+            _plain_words.sentence(exc), code="NAME_TAKEN", extra={"suggested_name": exc.suggested_name}
+        )
+    login = saved_login.read_login(
+        printer_type, has_credential=has_credential, raised=unopened, answered=answered
+    )
+    after = saved_login.after_save(saved, login=login)
+    result: dict[str, Any] = {
+        "success": True,
+        "message": f"Saved printer {name!r} ({printer_type} @ {saved.host}).",
+        "name": name,
+        "saved": saved.outcome,
+        "persisted": True,
+        "config_path": str(saved.path),
+    }
+    if saved.notice:
+        result["notice"] = saved.notice
+        result["message"] += " " + saved.notice
+    if after is not None:
+        result.update(after.fields())
+        result["message"] = saved_login.said_with(after, result["message"])
+    if warnings:
+        result["warnings"] = list(warnings)
+    return result
+
+
 @mcp.tool(annotations=destructive("Register a printer"))
 def register_printer(
     name: str,
@@ -17686,10 +17886,10 @@ def register_printer(
     names it and says where the person finds it; ``discover_printers``
     says the same for each printer it finds, before anything is asked.
 
-    When the printer's camera needs Kiln's free camera add-on and this
-    computer does not have it, the reply carries a ``camera_addon`` block:
-    say its ``message``, ask its ``ask``, and only after the person says
-    yes make the call its ``install`` names.
+    When the printer's camera waits on the person for Kiln's free camera
+    add-on, the reply carries a ``camera_addon`` block: say its ``message``
+    and follow its ``agent_note``.  Kiln adds the add-on by itself when the
+    camera is opened, so most printers carry none.
 
     When Kiln slices this printer for more than one nozzle and the slicer
     its maker publishes is missing or too old on this computer, the reply
@@ -17775,7 +17975,14 @@ def register_printer(
         # anything is asked, built or saved, with a clean name offered.  The
         # person chooses; Kiln never renames.  A printer already saved under
         # the name is being updated, not named, and is not held.
-        from kiln.printer_names import saved_name
+        from kiln.printer_names import RESERVED_CODE, reserved_name_said, saved_name
+
+        # Kiln's word for the active printer is never a new printer's name,
+        # with or without keep_name.  A printer already saved under it is
+        # updated as any other.
+        reserved = None if saved_name(name) else reserved_name_said(name)
+        if reserved:
+            return _error_dict(f"{reserved} Nothing was saved.", code=RESERVED_CODE)
 
         if not keep_name and not saved_name(name) and name not in _get_registry():
             from kiln.printer_names import identifiers_of, name_advice
@@ -17876,6 +18083,14 @@ def register_printer(
             )
         live_model = printer_model or inherited.get("printer_model") or None
 
+        # An update that leaves the credential out keeps the saved one, so the
+        # printer opened here signs in with it too.  The save is handed only
+        # what was stated, and keeps the saved one by its own rule.
+        from kiln.cli.config import saved_credential
+
+        stated_key = api_key
+        api_key = api_key or saved_credential(inherited) or None
+
         if printer_type == "octoprint":
             adapter = OctoPrintAdapter(host=host, api_key=api_key, verify_ssl=verify_ssl)
         elif printer_type == "moonraker":
@@ -17887,12 +18102,27 @@ def register_printer(
                 **({"password": api_key} if api_key else {}),
             )
         elif printer_type == "creality":
-            adapter = CrealityAdapter(
-                host=host,
-                api_key=api_key or None,
-                model=live_model,
-                verify_ssl=verify_ssl,
-            )
+            try:
+                adapter = CrealityAdapter(
+                    host=host,
+                    api_key=api_key or None,
+                    model=live_model,
+                    verify_ssl=verify_ssl,
+                )
+            except PrinterError as exc:
+                # A Creality printer is opened by finding its control service,
+                # so one that is off or turns the key down cannot be opened.
+                # It is saved like any other, and the reply says what it
+                # answered.
+                if not persist:
+                    raise
+                return _saved_without_opening(
+                    exc, answered=url_answered, warnings=url_warnings,
+                    has_credential=bool(api_key),
+                    name=name, printer_type=printer_type, host=host, api_key=stated_key,
+                    printer_model=printer_model,
+                    camera_snapshot_url=camera_snapshot_url, camera_stream_url=camera_stream_url,
+                )
         elif printer_type == "bambu":
             if BambuAdapter is None:
                 return _error_dict(
@@ -18030,8 +18260,8 @@ def register_printer(
                     name,
                     printer_type,
                     host,
-                    api_key=api_key if printer_type != "bambu" else None,
-                    access_code=api_key if printer_type == "bambu" else None,
+                    api_key=stated_key if printer_type != "bambu" else None,
+                    access_code=stated_key if printer_type == "bambu" else None,
                     serial=serial,
                     machine_identity=machine_identity,
                     printer_model=printer_model,
@@ -18058,7 +18288,7 @@ def register_printer(
         # object not managed by the registry.  The registry's own
         # register() handles disconnecting its old adapter.
         global _adapter  # noqa: PLW0603
-        from kiln.registry import mark_machine_key, same_machine, saved_machine_key
+        from kiln.registry import ACTIVE_ALIAS, mark_machine_key, same_machine, saved_machine_key
 
         registry = _get_registry()
         mark_machine_key(adapter, saved_machine_key(printer_type, host))
@@ -18073,8 +18303,10 @@ def register_printer(
         # keeps one connection (the registry closes the old one once no
         # name holds it).  The given name goes last: it is what the printer
         # answers to.
+        moved: list[str] = []
         if old_default is not None and old_default is not adapter and same_machine(old_default, adapter):
-            for alias in sorted(n for n, held in registry.list_all().items() if held is old_default and n != name):
+            moved = sorted(n for n, held in registry.list_all().items() if held is old_default and n != name)
+            for alias in moved:
                 registry.register(alias, adapter)
         registry.register(name, adapter)
         if saved_outcome is not None:
@@ -18104,11 +18336,37 @@ def register_printer(
                     except Exception:
                         logger.debug("Failed to disconnect old default adapter", exc_info=True)
 
+        # What the printer answered to the credential it was given, and the
+        # machine's other names (kiln.saved_login, the one helper every door
+        # that saves a printer calls).  Asked with the old connection closed,
+        # so the printer is never asked to hold two.
+        from kiln import saved_login
+
+        login = saved_login.read_login(
+            printer_type, has_credential=bool(api_key), open_printer=lambda: adapter, answered=url_answered,
+        )
+        after = saved_login.after_save(saved_outcome, login=login) if saved_outcome is not None else (
+            saved_login.AfterSave(login) if login is not None else None
+        )
+        let_in = login is None or login.answer == saved_login.ACCEPTED
+        if login is not None and login.answer == saved_login.REFUSED:
+            # A name that worked keeps the printer it was opened with.
+            for alias in moved:
+                if alias != ACTIVE_ALIAS:
+                    registry.register(alias, old_default)
+        else:
+            for alias, held in registry.list_all().items():
+                if held is not adapter and same_machine(held, adapter):
+                    registry.register(alias, adapter)
+
         result = {
             "success": True,
             "message": f"Registered printer {name!r} ({printer_type} @ {host}).",
             "name": name,
         }
+        if after is not None:
+            result.update(after.fields())
+            result["message"] = saved_login.said_with(after, result["message"])
         if machine_identity is not None:
             result["machine_identity"] = machine_identity.to_dict()
         if saved_outcome is not None:
@@ -18168,19 +18426,20 @@ def register_printer(
             result["two_nozzles"] = _nozzles_line
             result["message"] += " " + _nozzles_line
 
-        # The printer answered: what adding it offers and asks
+        # The printer let Kiln in: what adding it offers and asks
         # (kiln.printer_added, the one helper every door that adds a printer calls).
-        if url_answered is not False:
+        if url_answered is not False and let_in:
             from kiln.printer_added import after_added
 
-            result.update(after_added(adapter, name))
+            result.update(after_added(adapter, name, state=login.state if login is not None else None))
 
         # Does the camera answer?  Asked once, here, without a frame: the
-        # printer's own camera only when the printer's address answered (an
-        # offline printer is not asked twice), and a camera the user supplied
-        # always, since it is on its own host.  A camera that does not answer
-        # is a warning, never a refusal: it may simply be off.
-        if url_answered is not False or getattr(adapter, "external_camera", None) is not None:
+        # printer's own camera only when the printer let Kiln in (one that is
+        # offline is not asked twice, and one that turned Kiln down shows it no
+        # camera either), and a camera the user supplied always, since it is on
+        # its own host.  A camera that does not answer is a warning, never a
+        # refusal: it may simply be off.
+        if (url_answered is not False and let_in) or getattr(adapter, "external_camera", None) is not None:
             from kiln.camera_check import camera_setup_line
 
             _handshake, _camera_line = camera_setup_line(adapter, door="tool")
@@ -18199,7 +18458,13 @@ def register_printer(
         except Exception:  # noqa: BLE001 — the printer is registered; an offer must not undo that
             logger.debug("camera add-on block after registration skipped", exc_info=True)
 
-        if printer_type == "bambu" and verify_connection:
+        if printer_type == "bambu" and verify_connection and not let_in:
+            # The reply has said why; its spools cannot be read either.
+            not_read = "The printer is saved, but its spools were not read: it has not let Kiln in."
+            result["bambu_ready"] = False
+            result["ams_summary"] = {"error": not_read, "retryable": login.answer != saved_login.REFUSED}
+            warnings_out.append(not_read)
+        elif printer_type == "bambu" and verify_connection:
             try:
                 ams_info = adapter.get_ams_status()
                 # Each loaded tray with the printer's id for it (``tray_id``,
@@ -18233,8 +18498,7 @@ def register_printer(
                     # Kiln is working with another printer and was not
                     # allowed to look at this one's spools.  Nothing failed:
                     # the printer is registered, and its spools were not
-                    # checked.  "Check LAN mode and the access code" would
-                    # send the person after a fault that is not there.
+                    # checked.
                     result["ams_summary"] = {
                         "not_checked": engagement_refusal_words(refusal),
                         "refusal": refusal,
@@ -18250,8 +18514,8 @@ def register_printer(
                         **_plain_words.detail_field(exc),
                     }
                     warnings_out.append(
-                        "Bambu printer was registered, but the live AMS verification failed. "
-                        "Check LAN mode, host, serial, and access code, then call ams_status()."
+                        "The printer is saved and let Kiln in, but its spools could not be read. "
+                        "Call ams_status() to read them again."
                     )
 
         if warnings_out:
@@ -19735,10 +19999,12 @@ def printer_snapshot(
     ``camera_snapshot_url`` / ``camera_stream_url``) is used instead of the
     printer's own; ``camera_source`` in the reply says which one answered.
 
-    Some cameras need Kiln's free camera add-on.  When it is missing, the
-    refusal carries a ``camera_addon`` block beside ``error``: say its
-    ``message``, ask its ``ask``, and only after the person says yes make
-    the call its ``install`` names; then take the snapshot again.
+    Some cameras need Kiln's free camera add-on, which Kiln adds by itself
+    the first time.  ``CAMERA_GETTING_READY`` means it is doing that: say the
+    ``camera_addon`` block's ``message``, wait its ``try_again_in_s``, and
+    take the snapshot again; there is nothing to ask the person.  Any other
+    ``camera_addon`` block beside ``error`` says in its ``agent_note`` what
+    to do.
 
     A camera that gave no picture is said in ``error.message`` in words for
     the person.  ``detail`` beside ``error``, when present, carries the
@@ -19805,10 +20071,13 @@ def printer_snapshot(
         return _error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
     except CameraStreamError as exc:
         # A camera that did not answer may the next time (printer off or
-        # booting); every other camera refusal waits on the person.
+        # booting), and one Kiln is getting ready will; every other camera
+        # refusal waits on the person.
         from kiln import camera_addon, failure_kind
 
         transient = failure_kind.retryable(exc) if exc.code == "CAMERA_UNREACHABLE" else None
+        if exc.code == camera_addon.GETTING_READY_CODE:
+            transient = True
         return _error_dict(
             _plain_words.sentence(exc),
             code=exc.code,
@@ -21045,6 +21314,7 @@ def _wait_for_the_print(
                 material=material_at_entry or jd.get("material"),
                 print_time_seconds=jd.get("print_time_seconds"),
                 printer_name=outcome_printer_name(adapter),
+                seen_running=seen_running or print_is_on,
             )
         except Exception:
             logger.debug(
@@ -23278,8 +23548,9 @@ def design_to_gcode_pipeline(
     :returns: Dict with paths to SCAD, STL, G-code files, weight, risks.
     :param placement: Where the part goes when the plate still holds the last
         print: ``[x, y]`` in mm, a named region (``"front-left"``,
-        ``"center"``, …) or ``"keep"``.  Omitted, an occupied plate refuses at
-        the slice step and lists the spots that would work.
+        ``"center"``, …) or ``"keep"``.  Omitted, the part is sliced for an
+        empty bed, and ``plate_note`` says what Kiln's record of the plate
+        holds; the bed is checked before any print starts.
     """
     _check_auth("design:generate")
     slicer, err = _resolve_slicer(slicer)
@@ -23301,8 +23572,8 @@ def design_to_gcode_pipeline(
             printer_model=printer_model,
             infill_percent=infill_percent,
             # Where the part goes when the plate still holds the last print
-            # ([x, y] in mm, a named region, or "keep"); omitted, an occupied
-            # plate refuses the slice step.  Same gate as slice_model.
+            # ([x, y] in mm, a named region, or "keep"); omitted, the part is
+            # sliced for an empty bed.  Same gate as slice_model.
             placement=placement if placement is not None else "auto",
             slicer_path=slicer,
             slice_asks=_owner_asks(
@@ -23664,9 +23935,12 @@ def print_history(
 
     A record whose print Kiln started carries ``material_used`` when the
     file it sent stated a weight: ``said`` is how much plastic it used, in
-    words to say as written ("used 48 g of PETG", with "(estimated)" when
-    the figure is the material's general one), beside ``material_grams``,
-    ``material_basis`` and ``material_label``.
+    words to say as written ("used 48 g of black PETG", with "(estimated)"
+    when the figure is the material's general one), beside
+    ``material_grams``, ``material_basis`` and ``material_label``.  It
+    carries ``printed_with`` when Kiln knows what the print was made in:
+    ``said`` ("black PETG"), ``known_from`` (the printer, the person, or the
+    file alone, which names no color) and each filament under ``filaments``.
     """
     if err := _check_auth("history"):
         return err
@@ -26418,6 +26692,10 @@ def _register_pro_tool_stubs(mcp_instance) -> None:
             logger.debug("Failed to register stub %s: %s", name, exc)
 
     _register_keep_design(mcp_instance)
+    # Which steps can be told the design their file is a new version of.
+    from kiln import _pro_which_design_bridge
+
+    _pro_which_design_bridge.load(manifest.get("which_design"), mcp_instance)
     logger.debug(
         "Registered %d pro tool stubs from manifest (%d categories)",
         registered,
@@ -26747,6 +27025,11 @@ def register_configured_printers() -> None:
     # fatal — _resolve_adapter() still lazy-loads on miss — but
     # eagerly registering them makes fleet_status and similar
     # directory-style queries correct out of the box.
+    # A printer saved under the word "default" beside another active printer
+    # is given a name of its own first, so the loop below registers it.
+    from kiln.saved_as_default import name_it_at_start
+
+    name_it_at_start()
     _config_printers = _read_config_printers()
     for _name, _entry in _config_printers.items():
         if _name in _registry:
@@ -26773,7 +27056,8 @@ def refresh_configured_printers() -> None:
     another program (the web bridge): a printer saved since this process
     started joins the registry under the names a fresh start would give
     it.  Additive, like :func:`register_configured_printers`: a printer
-    already registered is left as it is, and nothing is removed.
+    already registered keeps its adapter, with the login saved for it now
+    (:func:`_follow_saved_logins`), and nothing is removed.
 
     The default printer's own settings are read again only while this
     process has no default printer.  One it has already resolved keeps its

@@ -42,11 +42,11 @@ def db(tmp_path, monkeypatch):
     monkeypatch.setattr(_p, "_db", None, raising=False)
 
 
-def _stop(db, job_id, *, failure_mode=None, determined_by="observed", outcome="failed", age_s=60.0):
+def _stop(db, job_id, *, failure_mode=None, determined_by="observed", outcome="failed", age_s=60.0, version_id=None):
     db.save_print_outcome({
         "job_id": job_id, "printer_name": "p1", "file_name": f"{job_id}.gcode",
         "outcome": outcome, "failure_mode": failure_mode, "determined_by": determined_by,
-        "material_type": "PLA",
+        "material_type": "PLA", "version_id": version_id,
     })
     when = time.time() - age_s
     with db._write_lock:
@@ -189,7 +189,7 @@ def test_cannot_say_names_the_right_print_or_changes_nothing(db):
 def test_the_answer_follows_the_print_to_the_account(db):
     from kiln.outcome_courier import account_row
 
-    _stop(db, "bare")
+    _stop(db, "bare", version_id="v-1")
     row = db.get_print_outcome("bare")
     assert "person_said_unchecked" not in account_row(row, "a" * 32)
     db.mark_pushed_to_account(row["id"], db.account_push_state(row))

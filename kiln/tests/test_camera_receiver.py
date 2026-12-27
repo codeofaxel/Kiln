@@ -28,7 +28,7 @@ import requests
 
 from kiln import camera_addon, camera_receiver
 from kiln.printers.base import CameraStreamError, PrinterError
-from tests._camera_addon_fakes import _Proc, bare_computer, forget_package
+from tests._camera_addon_fakes import PIP_PASSED_OVER, _Proc, bare_computer, forget_package
 
 # An offer as the receiver's library writes one: two IPv6 addresses before the
 # IPv4 one, three fingerprints, and the end-of-candidates line.
@@ -272,6 +272,7 @@ class _ReceiverInstaller:
 
     def __init__(self, *, returncode: int = 0, stderr: str = "", loads: bool = True) -> None:
         self.returncode, self.stderr, self.loads = returncode, stderr, loads
+        self.account = PIP_PASSED_OVER if stderr else ""
         self.calls: list[list[str]] = []
 
     def __call__(self, argv: list[str], **_kwargs: Any) -> _Proc:
@@ -283,7 +284,7 @@ class _ReceiverInstaller:
             for name in _RECEIVER_NAMES:
                 (target / name).mkdir(parents=True, exist_ok=True)
                 (target / name / "__init__.py").write_text("", encoding="utf-8")
-        return _Proc(self.returncode, "", self.stderr)
+        return _Proc(self.returncode, self.account if "-vv" in argv else "", self.stderr)
 
 
 def _has_pip(name: str) -> object | None:
@@ -772,13 +773,13 @@ def test_the_terminal_install_keeps_the_stills_part_when_only_the_receiver_has_n
 
     from kiln.cli import config as cli_config
     from kiln.cli.install_camera import install_camera
-    from tests._camera_addon_fakes import PROTOCOLS_OK, write_package
+    from tests._camera_addon_fakes import NO_BUILD_ANSWERS, PROTOCOLS_OK, write_package
 
     def runner(argv: list[str], **_kwargs: Any) -> _Proc:
         if "--target" not in argv:
             return _Proc(0, PROTOCOLS_OK)
         if camera_addon.RECEIVER_REQUIREMENT in argv:
-            return _Proc(1, "", "ERROR: No matching distribution found for av<20,>=14")
+            return _Proc(1, PIP_PASSED_OVER if "-vv" in argv else "", NO_BUILD_ANSWERS["pip"])
         write_package(Path(argv[argv.index("--target") + 1]))
         return _Proc(0)
 

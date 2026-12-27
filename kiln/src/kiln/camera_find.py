@@ -283,13 +283,17 @@ def picture_of(found: Found, *, label: str = "camera") -> str | None:
     """One picture cut from *found*, saved where Kiln saves results; its path, or ``None`` when none could be cut."""
     import os
 
+    from kiln import camera_addon
     from kiln.output_paths import kiln_temp_dir
     from kiln.printers.base import capture_rtsp_frame, find_ffmpeg
 
-    program = find_ffmpeg()
-    if not program:
-        return None
     try:
+        program = find_ffmpeg()
+        if not program:
+            camera_addon.get_ready(yours=True)
+            program = find_ffmpeg()
+        if not program:
+            return None
         frame = capture_rtsp_frame(found.url, ffmpeg=program, who="the camera Kiln found")
     except Exception:  # noqa: BLE001 -- a camera that gives no picture is shown without one
         logger.debug("no picture from a found camera", exc_info=True)

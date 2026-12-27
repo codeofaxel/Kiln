@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.codeofaxel/kiln",
   "title": "Kiln",
-  "description": "Spawn an object into existence: describe it, and your agent designs it, checks it, and 3D prints it.",
+  "description": "Spawn real objects: text to CAD to 3D printing on Bambu Lab, Creality, Prusa or Klipper 3D printers",
   "version": "1.6.3",
   "repository": {
     "url": "https://github.com/codeofaxel/Kiln",
@@ -32,27 +32,7 @@
       ],
       "transport": {
         "type": "stdio"
-      },
-      "environmentVariables": [
-        {
-          "name": "KILN_PRINTER_HOST",
-          "description": "URL of your 3D printer (OctoPrint, Moonraker, Creality, or Prusa Link)",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "KILN_PRINTER_API_KEY",
-          "description": "API key for your printer's REST API",
-          "isRequired": false,
-          "isSecret": true
-        },
-        {
-          "name": "KILN_PRINTER_TYPE",
-          "description": "Printer type: octoprint, moonraker, creality, bambu, prusalink, elegoo, or serial",
-          "isRequired": false,
-          "isSecret": false
-        }
-      ]
+      }
     }
   ],
   "remotes": [

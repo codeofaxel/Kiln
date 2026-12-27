@@ -240,10 +240,8 @@ def _stamp_start_from_row(adapter: Any, row: dict[str, Any]) -> None:
         from kiln.printers.progress_motion import note_job_start
 
         created = float(row.get("created_at") or 0.0)
-        if created <= 0:
-            return
-        age = max(0.0, time.time() - created)
-        note_job_start(adapter, None, at=time.monotonic() - age)
+        if created > 0:
+            note_job_start(adapter, None, at=created)
     except Exception:  # noqa: BLE001
         logger.debug("ending watch: start stamp failed", exc_info=True)
 

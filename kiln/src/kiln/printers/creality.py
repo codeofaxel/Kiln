@@ -835,6 +835,7 @@ class CrealityAdapter(PrinterAdapter):
     """First-class Creality FDM adapter using the Moonraker API surface."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "frozen"
+    _login_attr: ClassVar[str] = "_api_key"
 
     #: Through the Moonraker backend it drives (:meth:`get_tool_position`).
     head_position = "head_and_extruder"
@@ -964,6 +965,12 @@ class CrealityAdapter(PrinterAdapter):
         if diagnostics.ok and diagnostics.resolved_url:
             return diagnostics.resolved_url
 
+        # A Moonraker that answers and asks for its key is Moonraker: the
+        # printer is set up at that address, and every read says what it wants.
+        wants_a_key = next((check for check in diagnostics.checks if check.auth_required), None)
+        if wants_a_key is not None:
+            return wants_a_key.url.removesuffix(_MOONRAKER_PROBE_PATH)
+
         failures = [f"{check.url}: {check.detail}" for check in diagnostics.checks]
         detail = "; ".join(failures[:3])
         if len(failures) > 3:
@@ -979,6 +986,14 @@ class CrealityAdapter(PrinterAdapter):
             "is on your network and Moonraker is on, then try the printer's address, or that address "
             f"with :7125 on the end. What Kiln tried: {detail or 'nothing answered'}.{cause}{guidance}"
         )
+
+    def update_credentials(self, credential: str) -> None:
+        self._api_key = credential
+        self._backend.update_credentials(credential)
+
+    def read_facts(self) -> dict[str, Any]:
+        """The address of the Moonraker link it is read through, as this printer type."""
+        return {**self._backend.read_facts(), "backend": self.name}
 
     def get_state(self) -> PrinterState:
         return self._backend.get_state()
@@ -1073,7 +1088,7 @@ class CrealityAdapter(PrinterAdapter):
         from kiln import camera_addon, camera_receiver
 
         if not camera_addon.receiver_ready():
-            raise camera_addon.refusal(part=camera_addon.RECEIVER)
+            camera_addon.get_ready(camera_addon.RECEIVER)
         host = self._camera_host()
         if not host:
             raise CameraStreamError("Kiln couldn't tell where this printer's camera is.", code=CAMERA_UNREACHABLE)
@@ -1140,7 +1155,7 @@ class CrealityAdapter(PrinterAdapter):
         if self._external_camera is None and self._takes_video_calls:
             from kiln import camera_addon
 
-            reason = camera_addon.WORDS["pictures_only" if camera_addon.receiver_ready() else "needed"]
+            reason = camera_addon.no_live_video(here=camera_addon.receiver_ready(), part=camera_addon.RECEIVER)
             return StreamCapability(False, "webrtc", reason, requires=(camera_addon.RESULT_KEY,))
         return super().stream_capability()
 
@@ -1337,6 +1352,10 @@ class CrealityAdapter(PrinterAdapter):
     def print_file_identity(self, file_name: str) -> tuple[int | None, int | None] | None:
         """``(size, time stamp)`` of *file_name*, from the Moonraker backend."""
         return self._backend.print_file_identity(file_name)
+
+    def spool_on_the_feed(self) -> dict[str, Any] | None:
+        """The spool active in Spoolman, from the Moonraker backend."""
+        return self._backend.spool_on_the_feed()
 
     def get_multi_material_status(self) -> Any:
         """The CFS as a :class:`~kiln.multi_material.MultiMaterialStatus`."""

@@ -623,12 +623,9 @@ def _at_rest(adapter: Any) -> bool:
     printer at work, one showing a fault with its job still there, or one that
     does not say, is asked nothing about its bed and has no answer about it
     taken: what is on the bed may be that job."""
-    from kiln.printers.base import PrinterStatus, confirmed_state_of
+    from kiln.printers.base import reading_is_at_rest
 
-    reading = adapter.get_state()
-    # A connection that has carried no reading yet says nothing.
-    heard = reading.tool_temp_actual is not None or reading.state_age_seconds is not None
-    return heard and confirmed_state_of(reading) in (PrinterStatus.IDLE, PrinterStatus.ERROR)
+    return reading_is_at_rest(adapter.get_state())
 
 
 def bed_to_ask_about(printer_name: Any) -> dict[str, Any] | None:
@@ -1484,6 +1481,24 @@ class BridgeClient:
                 await asyncio.to_thread(self._sync_saved_printers)
                 await self._announce_if_changed(ws)
 
+    async def _ask_for_marks(self, ws) -> None:
+        """While this connection lives, ask the person's account for the marks
+        made on these printers elsewhere, on the website or at another
+        computer, so that one holds here with nobody at this computer: once
+        the printers are announced, again when the list changes, and every so
+        often (:func:`kiln.machine_repair_courier.ask`).  On a worker thread,
+        never on the receive loop."""
+        from kiln import machine_repair_courier
+
+        while getattr(self, "_ws", None) is ws:
+            if not getattr(self, "_announced", None):
+                await asyncio.sleep(1.0)
+                continue
+            asked_for = self._announced
+            again = time.monotonic() + await asyncio.to_thread(machine_repair_courier.ask)
+            while time.monotonic() < again and self._announced == asked_for and self._ws is ws:
+                await asyncio.sleep(1.0)
+
     async def _announce(self, ws, printers: tuple[str, ...]) -> None:
         """Tell the relay which printers are here, and that this computer
         has a screen a print's code can be shown on, when it has one, and
@@ -1669,6 +1684,7 @@ class BridgeClient:
                     # And any printer saved later, for as long as this
                     # connection lives.
                     watch = asyncio.create_task(self._watch_saved_printers(ws))
+                    asks = asyncio.create_task(self._ask_for_marks(ws))
                     backoff = 1.0
                     refusals = 0
                     probed = False
@@ -1686,6 +1702,7 @@ class BridgeClient:
                         self._ws = None
                         announce.cancel()
                         watch.cancel()
+                        asks.cancel()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -1879,6 +1896,8 @@ def write_bridge_state(
     :mod:`kiln.bridge_version`).  Written on connect and on drop — never per
     relayed call, so nothing about a print touches this file.
     """
+    from kiln.serve_siblings import TAKES_SAVED_LOGINS
+
     try:
         prev = read_bridge_state()
         now = time.time()
@@ -1893,6 +1912,8 @@ def write_bridge_state(
             "pid": os.getpid(), "connected": bool(connected),
             "since": since, "updated": now,
             "version": _running_version(),
+            # Read by the save doors: one without it is told to restart.
+            TAKES_SAVED_LOGINS: True,
         }
         # A relay refusal and "connected" cannot both be true, so a connect
         # drops one; a LOCAL refusal (the tools never loaded) is the fact a

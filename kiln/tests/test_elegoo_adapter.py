@@ -35,6 +35,7 @@ from kiln.printers.base import (
     PrinterCapabilities,
     PrinterError,
     PrinterStatus,
+    ReconnectBackoff,
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.elegoo import (
@@ -45,7 +46,6 @@ from kiln.printers.elegoo import (
     _CMD_UPDATE_SETTINGS,
     _PRINT_STATUS_MAP,
     ElegooAdapter,
-    _BackoffState,
     _safe_float,
     _safe_int,
 )
@@ -299,7 +299,7 @@ class TestGetState:
         with mock.patch.object(adapter, "_ensure_ws"), mock.patch.object(adapter, "_send_command"):
             adapter._connected = True
             state = adapter.get_state()
-        assert state.state == PrinterStatus.UNKNOWN
+        assert (state.state, state.cause) == (PrinterStatus.STALE, "reachable_but_silent")
 
     def test_the_first_word_from_a_slow_printer_is_waited_for(self) -> None:
         adapter, waits = _adapter(), []
@@ -747,21 +747,21 @@ class TestWebSocketConnection:
 
 
 class TestBackoffState:
-    """Tests for _BackoffState dataclass."""
+    """Tests for ReconnectBackoff dataclass."""
 
     def test_initial_state(self) -> None:
-        bs = _BackoffState()
+        bs = ReconnectBackoff()
         assert bs.attempt_count == 0
         assert bs.in_cooldown() is False
 
     def test_record_failure(self) -> None:
-        bs = _BackoffState()
+        bs = ReconnectBackoff()
         bs.record_failure()
         assert bs.attempt_count == 1
         assert bs.in_cooldown() is True
 
     def test_record_success_resets(self) -> None:
-        bs = _BackoffState()
+        bs = ReconnectBackoff()
         bs.record_failure()
         bs.record_failure()
         bs.record_success()
@@ -769,7 +769,7 @@ class TestBackoffState:
         assert bs.in_cooldown() is False
 
     def test_exponential_backoff(self) -> None:
-        bs = _BackoffState()
+        bs = ReconnectBackoff()
         bs.record_failure()  # delay = 1s
         first_retry = bs.next_retry_time
         bs.record_failure()  # delay = 2s

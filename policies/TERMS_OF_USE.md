@@ -1,6 +1,6 @@
 # Kiln Terms of Use
 
-*Last updated: 2026-12-18 · Version 3.14*
+*Last updated: 2026-12-26 · Version 3.15*
 
 > **Plain-English summary** — These terms govern your use of Kiln,
 > operated by Hadron Labs Inc. Kiln has two sides:
@@ -242,8 +242,10 @@ Enterprise tiers may be provided pursuant to an Order Form that
 sets the subscription term, fees, and any additional tier-specific
 terms. We may change tier features as §22.1 describes. We will
 email you **at least 30 days before** we raise the price of a plan
-or fee you pay, and a price rise takes effect at your next renewal
-after that notice. Fees are exclusive of taxes (see §7).
+you pay for, and a price rise takes effect at your next renewal
+after that notice. The per-order orchestration fee (§6.1) is shown
+to you before each order, and a change to it takes effect when we
+publish it. Fees are exclusive of taxes (see §7).
 
 ### 5.2 Auto-renewal
 
@@ -423,13 +425,11 @@ through Kiln, we charge an **orchestration fee** for order
 routing, provider management, status tracking, and platform
 infrastructure:
 
-- **Orchestration fee**: 5% of the manufacturing provider's quoted price
-- **Minimum fee**: $0.25 per order
-- **Maximum fee**: $200.00 per order
+- **Orchestration fee**: 5% of the manufacturing provider's quoted price or $1.00, whichever is greater, capped at $200.00 per order
 - **Fee-free allowance, by plan**:
   - **Pro**: your first 3 fulfillment orders each calendar month are fee-free
   - **Business and Enterprise**: no orchestration fee on any order
-  - **Free**: your first fulfillment order is fee-free; the fee applies to every order after it. (Until **19 November 2026**, a Free account's first 3 fulfillment orders each calendar month were fee-free; that change was announced with these Terms on 20 October 2026, 30 days ahead, as §5.1 provides.)
+  - **Free**: your first fulfillment order is fee-free; the fee applies to every order after it. (Until **19 November 2026**, a Free account's first 3 fulfillment orders each calendar month were fee-free; that change was announced with these Terms on 20 October 2026, 30 days ahead.)
 
 Fees are charged at the time the order is placed with the
 manufacturing provider. **Local printing — on your own printers,
@@ -1387,8 +1387,8 @@ changes, we will:
    or other terms that meaningfully reduce your rights or expand
    your obligations), also tell you by email or in Kiln when the
    change takes effect, and we may ask you to accept the Terms
-   again. The one exception is a rise in a price or fee you pay:
-   we email you at least 30 days before it, as §5.1 says.
+   again. The one exception is a rise in the price of a plan you
+   pay for: we email you at least 30 days before it, as §5.1 says.
 
 A change takes effect when we publish it, unless the new version
 names a later date. Non-material changes (clarifications, typos,
@@ -1409,6 +1409,12 @@ reporting, blocking, and removal work (§11.8).
 **Version 3.14.** Version 3.14 (18 December 2026) says that a refund
 we give as a courtesy returns the payment minus the card processing
 fee, and that a refund the law requires is always in full (§5.6).
+
+**Version 3.15.** Version 3.15 (26 December 2026) sets the per-order
+orchestration fee at 5% or $1.00, whichever is greater; the minimum
+was $0.25 before. It also says that the 30-day email before a price
+rise covers the price of a plan, and that the per-order fee, which is
+shown before each order, changes when we publish it (§5.1, §6.1).
 
 **Enterprise term-lock.** For Enterprise customers under a signed
 Order Form, the Terms in effect at the start of the current term

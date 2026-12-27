@@ -690,7 +690,8 @@ def _slice_step(
     result, err, info = _placed_slice(
         model_path, effective_printer_id=effective_pid, printer_name=printer_name,
         placement=placement, profile_path=profile, adapter=adapter,
-        copies=copies, spacing_mm=spacing_mm, **slice_kwargs,
+        # Every pipeline goes on to send and start what it slices.
+        copies=copies, spacing_mm=spacing_mm, starts_nothing=False, **slice_kwargs,
     )
     if err is not None:
         return _refused_step("slice", err, step_start), None

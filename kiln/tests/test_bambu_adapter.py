@@ -3324,9 +3324,9 @@ class TestStartPrintErrorMessages:
         with mock.patch("kiln.printers.bambu.time.sleep"):
             result = adapter_with_mqtt.start_print("test.3mf")
         assert result.success is False
-        assert "authentication expired" in result.message
-        assert "Developer Mode" in result.message
-        assert "access code" in result.message
+        assert "LAN Only Mode and Developer Mode both on" in result.message
+        assert "Bambu Handy" in result.message
+        assert "switch them off and on again" in result.message
 
     def test_nozzle_clump_error_suggests_bypass(self, adapter_with_mqtt: BambuAdapter) -> None:
         # 0x03008014 = 50364436 decimal — nozzle clumping detection by probing.

@@ -63,6 +63,7 @@ from kiln.printers.camera_places import from_here, names_a_machine
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.safe_motion import firmware_resume_commands, resume_height_limit, resume_height_line
 from kiln.quoted_text import fence
+from kiln.spool_said import from_filament_manager
 
 try:
     import websocket as _ws_mod  # websocket-client
@@ -561,6 +562,7 @@ class OctoPrintAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by the OctoPrint REST API."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "frozen"
+    _login_attr: ClassVar[str] = "_api_key"
 
     #: How Kiln learns this printer's own pause and cancel moves.
     head_position = ("OctoPrint's API reports no head position, so its owner teaches Kiln the "
@@ -672,6 +674,15 @@ class OctoPrintAdapter(PrinterAdapter):
         if self._sockjs_monitor is not None:
             self._sockjs_monitor.stop()
             self._sockjs_monitor = None
+
+    def update_credentials(self, credential: str) -> None:
+        """Send *credential* as the key from the next request on."""
+        self._api_key = credential
+        self._session.headers["X-Api-Key"] = credential
+        if self._sockjs_monitor is not None:
+            # Signed in once, when it was opened.
+            self.disable_push_monitoring()
+            self.enable_push_monitoring()
 
     # ------------------------------------------------------------------
     # Internal HTTP helpers
@@ -850,10 +861,7 @@ class OctoPrintAdapter(PrinterAdapter):
             payload = self._get_json("/api/printer")
         except PrinterError as exc:
             if exc.cause and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-                return PrinterState(
-                    connected=False,
-                    state=PrinterStatus.OFFLINE,
-                )
+                return self._unreachable(exc)
             if exc.http_status == 409:  # OctoPrint's answer when it has no printer to read
                 return nothing_behind_state(self._why_no_printer())
             raise
@@ -1794,6 +1802,14 @@ class OctoPrintAdapter(PrinterAdapter):
                 "Filament sensor query failed (plugin may not be installed)",
                 exc_info=True,
             )
+            return None
+
+    def spool_on_the_feed(self) -> dict[str, Any] | None:
+        """The spool selected for the first tool in the Filament Manager plugin, when it is installed."""
+        try:
+            return from_filament_manager(self._get_json("/plugin/filamentmanager/selections").get("selections"))
+        except Exception:  # noqa: BLE001 -- most OctoPrints have no such plugin
+            logger.debug("no selected spool read from Filament Manager", exc_info=True)
             return None
 
     # -- bed mesh (optional) -----------------------------------------------

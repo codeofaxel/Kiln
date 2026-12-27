@@ -53,6 +53,7 @@ from kiln.printers.base import (
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
+from kiln.spool_said import from_prusa_material
 
 logger = logging.getLogger(__name__)
 
@@ -366,6 +367,7 @@ class PrusaLinkAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by the Prusa Link HTTP API."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "frozen"
+    _login_attr: ClassVar[str] = "_api_key"
 
     #: How Kiln learns this printer's own pause and cancel moves.
     head_position = ("PrusaLink reports X and Y only while the head is still, and no extruder, so a "
@@ -462,6 +464,12 @@ class PrusaLinkAdapter(PrinterAdapter):
         return isinstance(cameras, list) and any(
             isinstance(camera, dict) and camera.get("connected") is True for camera in cameras
         )
+
+    def update_credentials(self, credential: str) -> None:
+        """Send *credential* as the key from the next request on."""
+        self._api_key = credential
+        self._session.headers["X-Api-Key"] = credential
+        self._printer_info_retry_at = 0.0
 
     def get_printer_info(self) -> PrinterInfo | None:
         """The printer's self-reported model, for telemetry and display."""
@@ -876,16 +884,26 @@ class PrusaLinkAdapter(PrinterAdapter):
             raise PrinterError(f"Kiln couldn't read the printer's info: {_plain_words.said(exc)}.") from exc
         return from_prusa_info(info)
 
+    def spool_on_the_feed(self) -> dict[str, Any] | None:
+        """The plastic a printer that prints one filament says is loaded; it names no color."""
+        from kiln.printer_feeds import printer_feeds
+
+        feeds = printer_feeds(self.declared_printer_model())
+        if feeds.count != 1 or feeds.most is not None:
+            return None
+        try:
+            return from_prusa_material(_safe_get(self._get_json("/api/printer"), "telemetry", "material", default=None))
+        except Exception:  # noqa: BLE001 -- a printer that does not say has none
+            logger.debug("loaded plastic not read", exc_info=True)
+            return None
+
     def get_state(self) -> PrinterState:
         """Retrieve the current printer state and temperatures."""
         try:
             data = self._get_json("/api/v1/status")
         except PrinterError as exc:
             if exc.cause and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-                return PrinterState(
-                    connected=False,
-                    state=PrinterStatus.OFFLINE,
-                )
+                return self._unreachable(exc)
             raise
 
         printer = _safe_get(data, "printer", default={})

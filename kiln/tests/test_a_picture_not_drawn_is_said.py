@@ -66,6 +66,33 @@ def test_running_out_of_time_says_the_same_and_tells_the_assistant_what_to_chang
     assert "angle" not in result["error"], "a person never asked for angles"
 
 
+@pytest.mark.parametrize(("angles", "next_try"), [(None, "ask for one angle"), (["isometric"], "a lighter copy")])
+def test_the_picture_in_flight_when_the_time_ran_out_is_out_of_time_too(
+    tmp_stl: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, angles: list[str] | None, next_try: str,  # noqa: F811
+) -> None:
+    """A heavy part's first picture is cut off part way, and the reply says so."""
+    import subprocess
+
+    from kiln import model_visualizer
+
+    clock = [1000.0]
+    monkeypatch.setattr(model_visualizer.time, "monotonic", lambda: clock[0])
+
+    def cut_off(cmd: list[str], **kwargs: object) -> MagicMock:
+        if any(str(part).endswith(".png") for part in cmd):
+            clock[0] += 41.0
+            raise subprocess.TimeoutExpired(cmd, 40)
+        return MagicMock(returncode=0, stderr="", stdout="")
+
+    with patch("kiln.model_visualizer._find_openscad", return_value="openscad"), \
+         patch("subprocess.run", side_effect=cut_off):
+        result = visualize_model(str(tmp_stl), output_dir=str(tmp_path / "out"), angles=angles, deadline=clock[0] + 40.0)
+
+    assert result["success"] is False and result["rendered"] == 0
+    assert result["code"] == "RENDER_TIMEOUT" and result["error"] == SAID
+    assert next_try in result["retry_note"]
+
+
 def test_a_picture_that_was_drawn_answers_as_before(
     tmp_stl: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
@@ -121,6 +148,20 @@ def test_a_mistake_in_the_code_names_its_line(tmp_path: Path) -> None:
     assert "fine" not in result["error"] and "Try again" not in result["error"], "trying again cannot help"
     assert "line 1" in result["retry_note"]
     assert "Parser" not in result["error"], "the program's own words stay out of the sentence"
+
+
+def test_a_design_that_names_something_nothing_defines_says_what(tmp_path: Path) -> None:
+    unfinished = tmp_path / "unfinished.scad"
+    unfinished.write_text("roundbox([10, 10, 10], 2);\n")
+    said = (
+        "OpenSCAD left part of this model out (missing module 'roundbox') and still reported "
+        "success, so Kiln deleted the partial file and counts the compile as failed."
+    )
+    result = _draw(unfinished, lambda *a, **k: MagicMock(returncode=1, stderr=said, stdout=""))
+
+    assert result["error"] == "unfinished.scad has a mistake in it, so it can't be built yet."
+    assert result["code"] == "DESIGN_HAS_A_MISTAKE"
+    assert "missing module 'roundbox'" in result["retry_note"], "the assistant is told what to mend"
 
 
 def test_an_empty_file_and_a_file_that_is_no_model_say_which(tmp_path: Path) -> None:

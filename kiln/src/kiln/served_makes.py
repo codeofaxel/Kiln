@@ -49,6 +49,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from kiln import part_notes
 from kiln import plain_words as _plain_words
 from kiln.api_device import client_headers
 from kiln.served_answer import read_refusal
@@ -177,6 +178,19 @@ def _remember(token: str, **facts: Any) -> None:
 def _known(token: str) -> dict | None:
     entry = _read_record().get(token)
     return entry if isinstance(entry, dict) else None
+
+
+def note_part(token: str, known: dict[str, Any]) -> None:
+    """Remember what is known of the part the make *token* was made from
+    (:mod:`kiln.part_notes`), for its copy here and for the next make of it."""
+    if _TOKEN_SHAPE.match(token):
+        _remember(token, part=known)
+
+
+def part_noted(token: str) -> dict[str, Any] | None:
+    """What :func:`note_part` remembered of the make *token*, or ``None``."""
+    noted = (_known(token) or {}).get("part") if _TOKEN_SHAPE.match(token) else None
+    return noted if isinstance(noted, dict) else None
 
 
 def _packed_for_the_trip(tool: str, local: Path) -> Path | None:
@@ -941,6 +955,7 @@ def keep(artifact_token: str) -> dict[str, Any]:
             **_plain_words.detail_field(exc),
         }
     lay_notes_beside(token, path, bearer=bearer)
+    part_notes.lay(part_notes.of_dict(known.get("part")), str(path))
     _remember(token, kept=str(path), kind=kind)
     return _kept_answer(token, str(path), known, headers=resp.headers, again=False)
 

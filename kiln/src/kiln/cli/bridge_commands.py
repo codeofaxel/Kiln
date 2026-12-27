@@ -861,7 +861,7 @@ def _offer_first_printer() -> None:
         # The save asks the machine for the id it reports for itself once
         # the address answers (bounded; a read that fails leaves the printer
         # known by its address).
-        save_printer(
+        saved = save_printer(
             name,
             chosen.printer_type,
             chosen.address,
@@ -875,22 +875,36 @@ def _offer_first_printer() -> None:
         click.echo(click.style(f"  Couldn't save that printer: {_plain_words.said(exc)}", fg="yellow"))
         click.echo(_MANUAL_SETUP_HINT)
         return
+    # What the printer answered to the credential just saved, and the
+    # machine's other names (kiln.saved_login).
+    from kiln import saved_login
+    from kiln.cli.main import _make_adapter
+
+    after = saved_login.after_save(saved, open_printer=_make_adapter, terminal=True)
+    login = after.login if after is not None else None
+    let_in = login is None or login.answer == saved_login.ACCEPTED
+    lines = after.lines if after is not None else []
+    if not let_in:
+        click.echo(click.style(f"  {lines.pop(0)}", fg="yellow"))
     click.echo(
         click.style("  Saved ✓", fg="green")
         + f" — '{name}' is your active printer."
     )
+    for line in lines:
+        click.echo(f"  {line}")
     from kiln.maker_slicer_notes import setup_line as _nozzles_setup_line
 
     nozzles_line = _nozzles_setup_line(model)
     if nozzles_line:
         click.echo(f"  {nozzles_line}")
-    # Discovery just heard this printer; now, without a frame, does its
-    # camera answer?  One line, and never a reason for enable to fail.
+    if not let_in:
+        return
+    # The printer let Kiln in; now, without a frame, does its camera answer?
+    # One line, and never a reason for enable to fail.
     saved_adapter = None
     try:
         from kiln.camera_check import camera_setup_line
         from kiln.cli.config import load_printer_config
-        from kiln.cli.main import _make_adapter
 
         saved_adapter = _make_adapter(load_printer_config(name))
         _handshake, camera_line = camera_setup_line(saved_adapter, door="cli")
@@ -902,7 +916,7 @@ def _offer_first_printer() -> None:
     if saved_adapter is not None:
         from kiln.cli.printer_added_terminal import say_after_added
 
-        say_after_added(saved_adapter, name)
+        say_after_added(saved_adapter, name, state=login.state if login is not None else None)
 
 
 def _slicer_note() -> None:

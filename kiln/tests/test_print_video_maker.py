@@ -435,6 +435,19 @@ def test_a_plan_with_no_video_deletes_or_keeps_as_it_says(home, folder, planned,
     assert not folder.exists()
 
 
+@pytest.mark.parametrize(("answer", "made"), [("yes", True), ("never", False)])
+def test_a_missing_helper_is_added_for_a_yes_and_the_video_is_made(
+    home, folder, planned, fake_encode, monkeypatch, answer, made,
+):
+    from kiln import camera_addon
+
+    here: list[tuple[str, str]] = []
+    monkeypatch.setattr(maker, "encoder", lambda: here[0] if here else None)
+    monkeypatch.setattr(camera_addon, "add_and_wait", lambda: here.append(("ffmpeg", "libx264")) is None)
+    pv._keep_for_printer(UNIT, answer=answer)
+    assert maker.make(folder)["done"] == ("made" if made else "no_program")
+
+
 def test_no_plan_keeps_the_pictures_and_says_so_once(home, folder, planned, fake_encode):
     pv._keep_for_printer(UNIT, if_missed={"record": True, "at_start": None, "at_end": "Kept for later."})
     planned.plan = None

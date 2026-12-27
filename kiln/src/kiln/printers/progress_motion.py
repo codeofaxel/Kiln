@@ -554,7 +554,7 @@ def note_job_start(adapter: Any, job_label: Any, *, at: float | None = None) -> 
         with _lock:
             _job_starts[key] = (
                 _normalize_job_label(job_label),
-                time.monotonic() if at is None else at,
+                time.time() if at is None else at,
             )
     except Exception:  # noqa: BLE001
         logger.debug("job-start stamp failed", exc_info=True)
@@ -609,7 +609,7 @@ def job_elapsed_seconds(
             and stamped_label != current_label
         ):
             return None
-        elapsed = (time.monotonic() if now is None else now) - started_at
+        elapsed = (time.time() if now is None else now) - started_at
         return max(0, int(elapsed))
     except Exception:  # noqa: BLE001
         logger.debug("job-elapsed read failed", exc_info=True)

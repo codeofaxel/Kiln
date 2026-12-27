@@ -23,7 +23,7 @@ from click.testing import CliRunner
 
 from kiln.cli.config import PrinterSaveResult
 from kiln.cli.main import _engaged_elsewhere, cli
-from kiln.printers.base import PrinterEngagementError, PrinterError
+from kiln.printers.base import PrinterEngagementError, PrinterError, PrinterState, PrinterStatus
 
 VERDICT = {
     "code": "TIER_SINGLE_PRINTER_LIMIT",
@@ -143,13 +143,14 @@ class TestSetup:
 
     def test_the_connection_is_not_tested_and_no_credentials_are_blamed(self):
         out = self._run(_Refused())
-        assert "Connection not tested" in out, out
+        assert "Kiln did not ask the printer, so its address is saved but not checked" in out, out
         assert "hand_back_printer" in out
-        assert "may need correct credentials" not in out
+        assert not any(word in out for word in WRONG), out
 
-    def test_a_printer_that_is_down_still_asks_for_credentials(self):
+    def test_a_printer_that_is_down_is_saved_and_said_to_be_unchecked(self):
         out = self._run(_Down())
-        assert "Connection test failed" in out and "may need correct credentials" in out
+        assert "Kiln got no answer it could use from the printer, so its address is saved but not checked" in out, out
+        assert "Connected!" not in out
 
 
 class TestRegisterPrinter:
@@ -157,11 +158,13 @@ class TestRegisterPrinter:
     printer while Kiln is driving another one: the printer is saved, its
     spools are not checked, and nobody is sent after the access code."""
 
-    def _register(self, monkeypatch, tmp_path, ams):
+    def _register(self, monkeypatch, tmp_path, ams, state=PrinterStatus.IDLE):
         from kiln import server
 
+        reading = PrinterState(connected=state is PrinterStatus.IDLE, state=state)
         monkeypatch.setattr(server, "_check_auth", lambda *_a, **_k: None)
         monkeypatch.setattr("kiln.cli.config.get_config_path", lambda: tmp_path / "config.yaml")
+        monkeypatch.setattr(server.BambuAdapter, "get_state", lambda self: reading)
         monkeypatch.setattr(server.BambuAdapter, "get_ams_status", ams, raising=False)
         return server.register_printer(
             name="x1c-two", printer_type="bambu", host="10.0.0.9", printer_model="P1S",
@@ -180,7 +183,7 @@ class TestRegisterPrinter:
         assert any(w.startswith("Spools not checked: ") for w in result["warnings"])
         assert not any("access code" in w for w in result["warnings"])
 
-    def test_a_printer_that_is_down_still_blames_the_connection(self, monkeypatch, tmp_path):
+    def test_spools_that_cannot_be_read_do_not_blame_a_code_the_printer_took(self, monkeypatch, tmp_path):
         def down(self):
             raise PrinterError("Connection refused")
 
@@ -188,7 +191,15 @@ class TestRegisterPrinter:
         assert result["success"] is True
         assert result["bambu_ready"] is False
         assert "error" in result["ams_summary"]
-        assert any("access code" in w for w in result["warnings"])
+        assert any("spools could not be read" in w for w in result["warnings"])
+        assert not any("access code" in w for w in result["warnings"])
+
+    def test_a_printer_that_is_down_is_not_asked_for_its_spools(self, monkeypatch, tmp_path):
+        asked = []
+        result = self._register(monkeypatch, tmp_path, lambda self: asked.append(self), PrinterStatus.OFFLINE)
+        assert result["success"] is True and result["bambu_ready"] is False
+        assert "saved but not checked" in result["login_check"]["line"]
+        assert any("spools were not read" in w for w in result["warnings"]) and not asked
 
 
 class TestNozzleSetting:

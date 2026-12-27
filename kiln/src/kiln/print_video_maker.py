@@ -881,6 +881,7 @@ def _measured(folder: Path, pictures: list[Any]) -> list[Any]:
 def make(folder: Path) -> dict[str, Any]:
     """Ask for this print's plan and carry it out.  Returns what was done."""
     from kiln import _pro_print_video_bridge as bridge
+    from kiln import camera_addon
     from kiln.print_video_version import printed_another_shape
     from kiln.print_videos import printer_kept, read_record, work_root, write_record
 
@@ -894,6 +895,8 @@ def make(folder: Path) -> dict[str, Any]:
     unit = str(record.get("unit") or "")
     kept = printer_kept(unit) if unit else {}
     found = encoder()
+    if found is None and kept.get("answer") == "yes" and camera_addon.add_and_wait():
+        found = encoder()
     record["ended"] = _ended(record)
     if printed_another_shape(record):
         # The part was changed after that version was saved.  The video keeps

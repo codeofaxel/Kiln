@@ -144,7 +144,7 @@ def on_the_computer(home, monkeypatch, tmp_path):
     program.write_text("stand-in\n", encoding="utf-8")
     monkeypatch.setattr(camera_addon, "_system_program", lambda: str(program))
     checker = FakeInstaller()
-    monkeypatch.setattr(camera_addon.subprocess, "run", checker)
+    monkeypatch.setattr(camera_addon.run_program, "run", checker)
     return program, checker
 
 

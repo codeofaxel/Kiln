@@ -438,10 +438,12 @@ class TestTheLine:
 @pytest.fixture
 def register(monkeypatch, tmp_path):
     from kiln import server
+    from kiln.printers.base import PrinterState, PrinterStatus
     from kiln.printers.moonraker import MoonrakerAdapter
 
     monkeypatch.setattr(server, "_check_auth", lambda *_a, **_k: None)
     monkeypatch.setattr("kiln.cli.config.get_config_path", lambda: tmp_path / "config.yaml")
+    monkeypatch.setattr(MoonrakerAdapter, "get_state", lambda _self: PrinterState(True, PrinterStatus.IDLE))
     calls: list[str] = []
 
     def call(*, answers: bool, handshake: CameraHandshake, **kwargs) -> dict:

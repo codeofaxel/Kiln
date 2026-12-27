@@ -110,6 +110,34 @@ _MODEL_END_VALUES: dict[str, dict[str, Any]] = {
     },
 }
 
+#: The id a print file names each model by.
+#: A file for a model not listed here carries the A1's.
+_MODEL_IDS: dict[str, str] = {
+    "bambu_a1": "N2S",
+    "bambu_a1_mini": "N1",
+    "bambu_a2l": "N9",
+    "bambu_p1p": "C11",
+    "bambu_p1s": "C12",
+    "bambu_p2s": "N7",
+    "bambu_x1c": "BL-P001",
+    "bambu_x1e": "C13",
+    "bambu_x2d": "N6",
+    "bambu_h2s": "O1S",
+    "bambu_h2d": "O1D",
+    "bambu_h2d_pro": "O1E",
+    "bambu_h2c": "O1C2",
+}
+_DEFAULT_MODEL_ID = "N2S"
+
+#: The models with a nozzle on each side, and the kind of extruder that feeds each, left first
+#: (0 in the tool head, 1 through a tube).
+_TWO_NOZZLE_EXTRUDERS: dict[str, str] = {
+    "bambu_x2d": "0 1",
+    "bambu_h2d": "0 0",
+    "bambu_h2d_pro": "0 0",
+    "bambu_h2c": "0 0",
+}
+
 # Lazy cache for the per-model files, keyed by filename.
 _model_gcode_cache: dict[str, str] = {}
 
@@ -311,10 +339,16 @@ def _load_model_template(filename: str) -> str:
     return cached
 
 
+#: A model that starts, changes filament and ends exactly as another.
+_SAME_ROUTINES: dict[str, str] = {"bambu_x1": "bambu_x1c"}
+
+
 def _normalize_model(printer_model: str | None) -> str:
     """Normalize a declared printer model id for registry lookup.  A Bambu
     model named without its maker ("x1c") reads as that model's id."""
     model = (printer_model or "").strip().lower()
+    if (same := _SAME_ROUTINES.get(f"bambu_{model.removeprefix('bambu_')}")) is not None:
+        return same
     if model and not model.startswith("bambu_") and (
         f"bambu_{model}" in _MODEL_END_GCODE_FILES or f"bambu_{model}" in OWN_START_FROM_MAKER_SLICER
     ):
@@ -1650,8 +1684,17 @@ def _build_slice_info(
     filament_colors: list[str] | None = None,
     filament_types: list[str] | None = None,
     usage: FilamentUsage | None = None,
+    printer_model: str | None = None,
 ) -> str:
-    """Build the ``slice_info.config`` XML for the 3MF."""
+    """Build the ``slice_info.config`` XML for the 3MF.
+
+    The plate's record names *printer_model* by its own id.  For a model with
+    a nozzle on each side it lists both nozzles and says the print comes out
+    of the left one.
+    """
+    model = _normalize_model(printer_model)
+    model_id = _MODEL_IDS.get(model, _DEFAULT_MODEL_ID)
+    extruders = _TWO_NOZZLE_EXTRUDERS.get(model)
     colors = filament_colors or [filament_color] * num_filaments
     types = filament_types or [filament_type] * num_filaments
     used_mm = list(usage.mm) if usage else []
@@ -1681,6 +1724,15 @@ def _build_slice_info(
         )
 
     filament_map_val = ";".join(str(i) for i in range(num_filaments))
+    nozzle_sizes = str(nozzle_diameter)
+    nozzle_rows = ""
+    if extruders is not None:
+        # One entry for each filament, 1 for the left nozzle; the nozzle row names that nozzle.
+        filament_map_val = " ".join("1" for _ in range(num_filaments))
+        nozzle_sizes = f"{nozzle_diameter},{nozzle_diameter}"
+        nozzle_rows = (
+            f'    <nozzle id="0" extruder_id="1" nozzle_diameter="{nozzle_diameter}" volume_type="Standard"/>\n'
+        )
 
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -1691,10 +1743,10 @@ def _build_slice_info(
         "  </header>\n"
         "  <plate>\n"
         '    <metadata key="index" value="1"/>\n'
-        '    <metadata key="extruder_type" value="0"/>\n'
-        '    <metadata key="nozzle_volume_type" value="0"/>\n'
-        '    <metadata key="printer_model_id" value="N2S"/>\n'
-        f'    <metadata key="nozzle_diameters" value="{nozzle_diameter}"/>\n'
+        f'    <metadata key="extruder_type" value="{extruders or "0"}"/>\n'
+        f'    <metadata key="nozzle_volume_type" value="{"0 0" if extruders else "0"}"/>\n'
+        f'    <metadata key="printer_model_id" value="{model_id}"/>\n'
+        f'    <metadata key="nozzle_diameters" value="{nozzle_sizes}"/>\n'
         '    <metadata key="timelapse_type" value="0"/>\n'
         f'    <metadata key="prediction" value="{est_print_time_sec}"/>\n'
         f'    <metadata key="weight" value="{weight:.2f}"/>\n'
@@ -1706,6 +1758,7 @@ def _build_slice_info(
         '    <metadata key="limit_filament_maps" value="0"/>\n'
         + "\n".join(object_entries) + "\n"
         + "\n".join(filament_entries) + "\n"
+        + nozzle_rows +
         "    <layer_filament_lists>\n"
         f'      <layer_filament_list filament_list="0" '
         f'layer_ranges="0 {total_layers - 1}" />\n'
@@ -2568,6 +2621,7 @@ def build_bambu_3mf(
         filament_colors=f_colors,
         filament_types=f_types,
         usage=usage,
+        printer_model=printer_model,
     )
     plate_json = _build_plate_json(
         filament_color=settings.filament_color,

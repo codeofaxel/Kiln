@@ -11,15 +11,18 @@ After a printer's first print, the first lesson's offer rides the same block
 when that print left something only a lesson can teach
 (:func:`kiln.bench.offer_after_first_print`): worded here, on the reply, so
 it is in the words of the caller's plan, and made through the one offer
-every door makes (:func:`kiln.bench.offer`).
+every door makes (:func:`kiln.bench.offer`).  A yes given in a terminal,
+where the lesson cannot run, rides it too.
 
 Same attach path as :mod:`kiln.update_nudge`: never on a failure, never on an
-empty result, never on the hosted server, never raises.  Each sentence is said
-once: it is forgotten when it is attached.
+empty result, never on the lesson's own replies, never on the hosted server,
+never raises.  Each sentence is said once: it is forgotten when it is attached,
+so it is written into both halves of the result, whichever the app reads.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -40,8 +43,23 @@ def _result_seems_failed(inner: Any, payload: dict | None) -> bool:
     return bool(payload) and payload.get("success") is False
 
 
+def _say_in_text_too(inner: Any, block: dict[str, Any]) -> None:
+    """Add *block* to the text block that is the serialized result, if there is one."""
+    for item in getattr(inner, "content", None) or []:
+        try:
+            parsed = json.loads(getattr(item, "text", None) or "")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(parsed, dict):
+            parsed[RESULT_KEY] = block
+            item.text = json.dumps(parsed, indent=2, ensure_ascii=False, default=str)
+            return
+
+
 def _attach(inner: Any, ctx: Any, name: str | None) -> None:
     """Mutate one tool result in place; body must never raise outward."""
+    if name == "printer_bench":
+        return
     try:
         from kiln.update_nudge import _hosted_multitenant
 
@@ -81,6 +99,7 @@ def _attach(inner: Any, ctx: Any, name: str | None) -> None:
         block["note"] = _NOTE_OFFER if offers else _NOTE
         sc[RESULT_KEY] = block
         set_result_structured_content(inner, sc)
+        _say_in_text_too(inner, block)
     except Exception:  # noqa: BLE001 -- a sentence must never break a result
         logger.debug("what a print taught was not attached", exc_info=True)
 

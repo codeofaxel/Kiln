@@ -31,17 +31,36 @@ from urllib.parse import urlsplit
 from kiln.cli_command import kiln_command
 
 __all__ = [
+    "RESERVED_CODE",
+    "RESERVED_NAME",
     "NameAdvice",
     "default_printer_name",
     "discovered_name",
     "identifiers_of",
     "model_name",
     "name_advice",
+    "reserved_name_said",
     "saved_advice",
     "saved_advice_once",
     "saved_name",
     "slug",
 ]
+
+#: Kiln's own word for whichever printer is active.  It is a setting, never
+#: a printer's own name: no door saves a new printer under it or renames one
+#: to it, in any case (:func:`reserved_name_said`).
+RESERVED_NAME = "default"
+RESERVED_CODE = "NAME_RESERVED"
+
+
+def reserved_name_said(name: str | None) -> str | None:
+    """The sentence that refuses *name* as a printer's new name when it is
+    Kiln's word for the active printer, in any case; ``None`` for any other
+    name.  The one rule every door that saves or renames a printer asks."""
+    if str(name or "").strip().lower() != RESERVED_NAME:
+        return None
+    return f"{RESERVED_NAME!r} is the name Kiln uses for whichever printer is active; pick a name of your own."
+
 
 #: What :func:`kiln.redaction.redact_places` leaves in place of each kind,
 #: and how a sentence names it.
@@ -216,6 +235,9 @@ def default_printer_name(
     elif advertised:
         base = _clean_name(advertised, printer_model=printer_model, identifiers=own)
     else:
+        base = model_name(printer_model)
+    if base == RESERVED_NAME:
+        # A printer that advertises Kiln's own word is offered its model's name.
         base = model_name(printer_model)
     return base or slug(printer_type) or "printer"
 

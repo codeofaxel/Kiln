@@ -274,6 +274,9 @@ class _PrintWatcher:
         self._snapshot_failures: int = 0
         self._result: dict | None = None
         self._outcome: str = "running"
+        #: Whether this watch has read the printer printing: it can start on
+        #: one that only still shows its last job.
+        self._seen_running = False
         self._start_time: float = 0.0
         # When this watch last heard from the printer (``None`` until it has),
         # and whether the printer has stopped answering since.
@@ -499,6 +502,7 @@ class _PrintWatcher:
                 material=material,
                 print_time_seconds=print_time,
                 printer_name=outcome_printer_name(self._adapter),
+                seen_running=self._seen_running,
             )
         except Exception:
             _logger.debug("watch auto-contribute skipped (best-effort)", exc_info=True)
@@ -705,6 +709,10 @@ class _PrintWatcher:
                 if self._finish_if_another_print(state, job, elapsed):
                     return
                 self._heard_at, self._silent = time.time(), False
+                self._seen_running = self._seen_running or state.confirmed_state == PrinterStatus.PRINTING
+                if state.is_occupied:
+                    self._watching.remember(job)
+                    self._was_at = job.completion
 
                 # Record progress
                 if job.completion is not None:
@@ -1985,7 +1993,7 @@ class _MonitoringToolsPlugin:
                         f"{lead}. The printer has the job, so do not start it again. "
                         "The first-layer monitor could not start; see warning."
                     )
-                return response
+                return print_keeping.say_kept(response)
             except PrinterNotFoundError:
                 return _srv._error_dict(
                     f"Printer {printer_name!r} not found.", code="NOT_FOUND"

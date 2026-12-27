@@ -1029,6 +1029,8 @@ class _GenerationAIToolsPlugin:
                 slice_result, slice_err, sinfo = _placed_slice(
                     result.local_path, effective_printer_id=effective_printer_id,
                     printer_name=printer_name, placement=placement,
+                    # The file is sent to the printer below, and may be started.
+                    starts_nothing=False,
                     profile_path=effective_profile, slicer_path=slicer,
                     material_id=made_of.material, material=made_of.for_the_slice,
                     loaded_material=loaded_material,

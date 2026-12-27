@@ -32,7 +32,7 @@ with its ending: the row every print opens at its start
 same way this module does (:func:`material_printed`), and the courier that
 copies the row to the person's account (:mod:`kiln.outcome_courier`) is what
 the account reads the swap from.  A print of a model no kept version holds
-has no row to ride that way, so a goal it names is told only here.  Nothing
+names no version there, so a goal it names is told only here.  Nothing
 here raises or holds up a print.  Free at every plan: it is the person's own
 record of their own part.
 """

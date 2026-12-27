@@ -754,7 +754,8 @@ def test_recorded_outcome_contributes_without_a_model_file(ob, monkeypatch):
 
     assert result.get("success") is True
     key, record = contrib.call_args.args
-    assert key == "print:job-nogeo"
+    # Named by this computer's own record of the print, which only it holds.
+    assert key == ob._own_print_key(_p.get_db().get_print_outcome("job-nogeo"))
     assert "a" * 64 not in record.values()
     assert "geometric_signature" not in record
 

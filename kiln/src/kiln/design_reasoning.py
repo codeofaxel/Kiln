@@ -3832,9 +3832,18 @@ class DesignToGCodeResult:
     #: nothing to suggest.
     slicer_choice: dict[str, Any] | None = None
     slicer_advice: dict[str, Any] | None = None
+    #: What the slice says of the plate it was not judged against, and the
+    #: record when it holds a part (:attr:`kiln.slicer.SliceResult.plate_note`);
+    #: ``None`` when the slice has nothing to say of it.
+    plate_note: str | None = None
+    plate: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        said = {"plate_note": self.plate_note} if self.plate_note else {}
+        if self.plate is not None:
+            said["plate"] = self.plate
         return {
+            **said,
             "description": self.description,
             "template_id": self.template_id,
             "scad_file": self.scad_file,
@@ -3863,10 +3872,11 @@ def design_to_gcode(
     """End-to-end pipeline: description → template → STL → structural check → GCode.
 
     ``placement`` is where the part goes when the plate still holds the last
-    print (``[x, y]`` in mm, a named region, or ``"keep"``); ``"auto"``, the
-    default, refuses the slice step on an occupied plate -- the same gate
-    ``slice_model`` runs, so the G-code this pipeline hands back is never
-    sliced onto a part.
+    print (``[x, y]`` in mm, a named region, or ``"keep"``).  With ``"auto"``,
+    the default, the part is sliced for an empty bed and the result's
+    ``plate_note`` says what the plate record holds -- the same gate
+    ``slice_model`` runs: this pipeline starts nothing, and every door that
+    starts a print refuses on that record.
 
     Steps:
         1. Search templates for best match
@@ -3988,10 +3998,11 @@ def design_to_gcode(
 
         profile = resolve_slicer_profile(printer_model) if printer_model else None
         # The plate may still hold the last print: the same shared step as
-        # slice_model (plate gate, slice, second verdict).
+        # slice_model (plate gate, slice, second verdict).  This pipeline
+        # ends at the G-code, so it starts nothing.
         slice_result, place_err, sinfo = _placed_slice(
             str(stl_path), effective_printer_id=printer_model or None, printer_name=None,
-            placement=placement, profile_path=profile,
+            placement=placement, profile_path=profile, starts_nothing=True,
             output_dir=str(out_dir), output_name=f"{template_id}.gcode", material=material,
             slicer_path=slicer_path, **(slice_asks or {}),
         )
@@ -4003,6 +4014,8 @@ def design_to_gcode(
             result.slicer_choice = getattr(slice_result, "slicer_choice", None)
             result.slicer_advice = getattr(slice_result, "slicer_advice", None)
             result.steps_completed.append("slicing")
+            result.plate_note = getattr(slice_result, "plate_note", None)
+            result.plate = getattr(slice_result, "plate_record", None)
             if sinfo["placement"].get("plate") == "occupied":
                 result.placement = sinfo["placement"].get("placement")
     except SlicerNotFoundError as exc:

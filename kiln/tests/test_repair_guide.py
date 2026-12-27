@@ -161,6 +161,90 @@ class TestMoreThanOneGuideComesBack:
         assert asked == [SLUG, SLUG]
 
 
+@pytest.fixture
+def shop(served, monkeypatch, tmp_path):
+    """The printer the guide is for, set up on this computer as ``shop``."""
+    from types import SimpleNamespace
+
+    from kiln import persistence, server, tiers_and_terms
+    from kiln.persistence import KilnDB
+
+    printers = {
+        name: SimpleNamespace(name="x", serial=f"01P00A00000{name}", host="10.0.0.5", _kiln_registered_name=name)
+        for name in ("shop",)
+    }
+    registry = SimpleNamespace(list_names=lambda: sorted(printers), get=lambda name: printers[name])
+    monkeypatch.setattr("kiln.registry.get_printer_registry", lambda: registry)
+    monkeypatch.setattr(server, "_get_registry", lambda: registry)
+    monkeypatch.setattr("kiln.printer_model_resolver.resolve_printer_model_for", lambda _name: MODEL)
+    db = KilnDB(str(tmp_path / "kiln.db"))
+    monkeypatch.setattr(persistence, "get_db", lambda: db)
+    tiers_and_terms.reset_spoken_keys()
+    yield SimpleNamespace(printers=printers, db=db)
+    tiers_and_terms.reset_spoken_keys()
+    db.close()
+
+
+class TestAPrinterBeingRepairedMayBeOutOfUse:
+    """Opening a repair guide asks once whether the printer is out of use, in
+    the words the person hears and with the call each answer makes."""
+
+    @pytest.mark.parametrize("opened", [{"plan_only": True}, {"step": 0}], ids=["the plan", "step zero"])
+    def test_the_question_its_answers_and_what_each_records(self, shop, opened):
+        out = rg.run_repair_guide(printer_id=MODEL, topic="belts", **opened)
+        asked = out["ask_the_person"]
+        assert asked["question"] == "Is your shop out of use, or needing maintenance?"
+        assert asked["record"] == {
+            "It's out of use": 'set_machine_repair(machine_name="shop", status="needed", kind="other")',
+            "It needs maintenance": 'set_machine_repair(machine_name="shop", status="needed", kind="belts")',
+            "It's fine": "Nothing is recorded.",
+        }
+        assert asked["about"] == "printer_mark" and asked["printer"] == "shop" and "never pick an answer" in asked["rule"]
+
+    def test_each_answer_is_a_mark_the_record_takes(self, shop):
+        from kiln import machine_repairs
+
+        asked = rg.run_repair_guide(printer_id=MODEL, topic="belts")["ask_the_person"]
+        for call in list(asked["record"].values())[:2]:
+            said = eval(call, {"set_machine_repair": lambda **how: how})  # noqa: S307 -- the call as an agent makes it
+            marked = machine_repairs.mark(said["machine_name"], said["status"], kind=said["kind"], db=shop.db)
+            assert marked["condition"]["state"] == "needs_repair"
+
+    def test_it_is_asked_once_a_session_and_never_once_a_step_is_reached(self, shop):
+        assert "ask_the_person" not in rg.run_repair_guide(
+            printer_id=MODEL, topic="belts", step=1, power_off_confirmed=True)
+        assert "ask_the_person" in rg.run_repair_guide(printer_id=MODEL, topic="belts")
+        assert "ask_the_person" not in rg.run_repair_guide(printer_id=MODEL, topic="belts", plan_only=True)
+
+    def test_a_guide_that_repairs_nothing_asks_nothing(self, shop, served):
+        served.guide = POWERED
+        assert "ask_the_person" not in rg.run_repair_guide(printer_id=MODEL, topic="lubrication")
+
+    def test_a_printer_already_marked_is_not_asked_about(self, shop):
+        from kiln import machine_repairs
+
+        machine_repairs.mark("shop", "needed", kind="belts", db=shop.db)
+        assert "ask_the_person" not in rg.run_repair_guide(printer_id=MODEL, topic="belts")
+
+    def test_a_printer_kiln_cannot_name_for_certain_is_not_asked_about(self, shop, monkeypatch):
+        from types import SimpleNamespace
+
+        shop.printers["shed"] = SimpleNamespace(name="x", serial="01P00A00000shed", host="10.0.0.6", _kiln_registered_name="shed")
+        assert "ask_the_person" not in rg.run_repair_guide(printer_id=MODEL, topic="belts"), "one of two of its model"
+        shop.printers.clear()
+        assert "ask_the_person" not in rg.run_repair_guide(printer_id=MODEL, topic="belts"), "none set up here"
+
+    def test_kilns_own_servers_ask_nothing(self, shop, monkeypatch):
+        monkeypatch.setattr("kiln.runtime_env.is_hosted_multitenant", lambda: True)
+        assert "ask_the_person" not in rg.run_repair_guide(printer_id=MODEL, topic="belts")
+
+    def test_a_printer_saved_as_default_is_called_your_printer(self, shop):
+        shop.printers["default"] = shop.printers.pop("shop")
+        shop.printers["default"]._kiln_registered_name = "default"
+        asked = rg.run_repair_guide(printer_id=MODEL, topic="belts")["ask_the_person"]
+        assert asked["question"] == "Is your printer out of use, or needing maintenance?"
+
+
 class TestStepZeroIsTheMakersWarning:
     def test_step_zero_is_the_power_off_sentence_verbatim(self, served):
         out = rg.repair_guide(MODEL, topic="belts", step=0)

@@ -22,8 +22,9 @@ import os
 import re
 import stat
 import sys
+import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -327,11 +328,23 @@ def _write_config_file(path: Path, data: dict[str, Any]) -> None:
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     _check_dir_permissions(path.parent)
-    with path.open("w", encoding="utf-8") as fh:
-        yaml.safe_dump(data, fh, default_flow_style=False, sort_keys=False)
-    if sys.platform != "win32":
+    # All or nothing: written whole beside the file, then put in its place,
+    # so a reader never meets half a file and a write that fails leaves the
+    # saved one as it was.  A linked config keeps its link.
+    target = path.resolve() if path.is_symlink() else path
+    beside = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        # Private from the moment it exists: the file holds printer codes.
+        opened = os.open(beside, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(opened, "w", encoding="utf-8") as fh:
+            yaml.safe_dump(data, fh, default_flow_style=False, sort_keys=False)
+        if sys.platform != "win32":
+            with contextlib.suppress(OSError):
+                beside.chmod(0o600)
+        os.replace(beside, target)
+    finally:
         with contextlib.suppress(OSError):
-            path.chmod(0o600)
+            beside.unlink()
 
 
 def _resolve_printer_name(printer_name: str | None, raw: dict[str, Any], printers: dict[str, Any]) -> str:
@@ -462,7 +475,13 @@ def load_printer_config(
     if not printer_name and _means_the_environments_printer(None):
         return _environments_printer()
 
-    # --- Config file path -------------------------------------------------
+    return saved_printer_config(printer_name, config_path=config_path)
+
+
+def saved_printer_config(printer_name: str | None = None, *, config_path: Path | None = None) -> dict[str, Any]:
+    """:func:`load_printer_config` read from the config file alone, for a
+    door that means the printer saved under *printer_name* and not the one
+    ``KILN_PRINTER_HOST`` names."""
     path = config_path or get_config_path()
     raw = _read_config_file(path)
     printers = raw.get("printers", {})
@@ -494,6 +513,8 @@ def load_printer_config(
 #: Bambu serial, an Elegoo mainboard id.  Both are also what the adapter
 #: connects with, so they keep their own keys.
 _STATED_IDENTITY_KEYS: tuple[str, ...] = ("serial", "mainboard_id")
+#: The printer types those keys belong to.
+_STATED_IDENTITY_TYPES: tuple[str, ...] = ("bambu", "elegoo")
 
 #: The id Kiln READ off the machine at setup, for every other type
 #: (:meth:`kiln.printers.base.PrinterAdapter.read_machine_identity`), and
@@ -512,6 +533,18 @@ _CAMERA_KEYS: tuple[str, ...] = ("camera_snapshot_url", "camera_stream_url")
 #: yes (:mod:`kiln.camera_find`).  It describes that one camera, so a save
 #: that replaces the camera takes it away.
 CAMERA_KEPT_FIELD = "camera_kept"
+
+
+class PrinterNameReserved(ValueError):
+    """A save would put a new printer under Kiln's own word for the active
+    printer (:func:`kiln.printer_names.reserved_name_said`).  Raised before
+    anything is written; ``code`` is the rename door's code for the same rule."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        from kiln.printer_names import RESERVED_CODE
+
+        self.code = RESERVED_CODE
 
 
 class PrinterNameTaken(ValueError):
@@ -556,6 +589,9 @@ class PrinterSaveResult:
     #: Whether the address answered the save's own probe: ``False`` when it
     #: was asked and did not, ``None`` when it was not asked (``probe=False``).
     answered: bool | None = None
+    #: Whether this save put another code, key or password in an entry that
+    #: was already saved.
+    credential_changed: bool = False
 
     @property
     def notice(self) -> str | None:
@@ -648,7 +684,7 @@ def _identity_from_args(
     machine, when the door could read one.
     """
     normalized = _normalize_printer_type(printer_type)
-    if normalized in ("bambu", "elegoo"):
+    if normalized in _STATED_IDENTITY_TYPES:
         value = str(serial or "").strip()
         key = "serial" if normalized == "bambu" else "mainboard_id"
         return _Identity(value.upper(), key, stated=True) if value else None
@@ -988,6 +1024,14 @@ def save_printer(
     printers = raw.setdefault("printers", {})
     if not isinstance(printers, dict):
         raw["printers"] = printers = {}
+    if name not in printers:
+        # A new name is never Kiln's word for the active printer; a printer
+        # already saved under it is updated as any other.
+        from kiln.printer_names import reserved_name_said
+
+        reserved = reserved_name_said(name)
+        if reserved:
+            raise PrinterNameReserved(reserved)
 
     # The address is asked first, so a reader is handed an address that
     # answers; the name is judged after, by the id that read reports.
@@ -1059,7 +1103,108 @@ def save_printer(
         dropped=dropped,
         machine_identity=machine_identity if "machine_id" in entry else None,
         answered=answered,
+        credential_changed=existing is not None and saved_credential(existing) != saved_credential(entry),
     )
+
+
+# ---------------------------------------------------------------------------
+# One machine, one credential
+# ---------------------------------------------------------------------------
+
+
+def credential_key(printer_type: str) -> str:
+    """The entry key a printer of *printer_type* keeps its code, key or
+    password under."""
+    return "access_code" if _normalize_printer_type(printer_type) == "bambu" else "api_key"
+
+
+def _entry_type(entry: Mapping[str, Any]) -> str:
+    return _normalize_printer_type(str(entry.get("type") or entry.get("printer_type") or ""))
+
+
+def saved_credential(entry: Mapping[str, Any]) -> str:
+    """The code, key or password a saved entry holds, or ``""``: under its
+    own key, else under the one another kind of printer uses."""
+    key = credential_key(_entry_type(entry))
+    other = "api_key" if key == "access_code" else "access_code"
+    return as_typed(entry.get(key)) or as_typed(entry.get(other)) or ""
+
+
+def _is_one_machine(entry: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two saved entries are one machine, by what each states.
+
+    A printer whose serial the person states is told by that serial alone:
+    another serial at the same address is another printer, and an entry with
+    no serial proves nothing.  Any other printer is told by its kind and its
+    address (:func:`kiln.registry.saved_machine_key`), unless the ids Kiln
+    read off the two differ.
+    """
+    kind = _entry_type(entry)
+    if not kind or kind != _entry_type(other):
+        return False
+    mine, theirs = _printer_identity(entry), _printer_identity(other)
+    if kind in _STATED_IDENTITY_TYPES:
+        return mine is not None and mine == theirs
+    if mine and theirs and mine.source == theirs.source and mine != theirs:
+        return False
+    return _at_one_address(entry, other)
+
+
+def _at_one_address(entry: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    from kiln.registry import saved_machine_key
+
+    key = saved_machine_key(_entry_type(entry), str(entry.get("host") or ""))
+    return bool(key) and key == saved_machine_key(_entry_type(other), str(other.get("host") or ""))
+
+
+@dataclass(frozen=True)
+class OtherName:
+    """Another name one saved machine is also saved under."""
+
+    name: str
+    host: str
+    #: Whether it is saved at the address the machine was just saved at.
+    same_address: bool
+    #: Whether its code, key or password was just replaced.
+    changed: bool
+    #: Whether it is left holding a different one.
+    differs: bool
+
+
+def share_credential(name: str, *, share: bool = True, config_path: Path | None = None) -> tuple[OtherName, ...]:
+    """Give every other name of the machine saved under *name* the code, key
+    or password *name* holds, and return those names.
+
+    A machine has one credential, so a name left with an older one stops
+    working.  Only the credential is written: an address, a model and a
+    camera stay as they were saved, and no name is added or removed.  With
+    *share* false nothing is written and the names are only reported.  An
+    entry that holds no credential gives none.
+    """
+    path = config_path or get_config_path()
+    raw = _read_config_file(path)
+    printers = raw.get("printers")
+    entry = printers.get(name) if isinstance(printers, dict) else None
+    if not isinstance(entry, dict):
+        return ()
+    credential, key = saved_credential(entry), credential_key(_entry_type(entry))
+    found: list[OtherName] = []
+    for other_name, other in printers.items():
+        if other_name == name or not isinstance(other, dict) or not _is_one_machine(entry, other):
+            continue
+        differs = bool(credential) and saved_credential(other) != credential
+        if differs and share:
+            other[key] = credential
+            if key != "api_key":
+                other.pop("api_key", None)
+        found.append(OtherName(
+            name=str(other_name), host=str(other.get("host") or ""),
+            same_address=_at_one_address(entry, other),
+            changed=differs and share, differs=differs and not share,
+        ))
+    if any(other.changed for other in found):
+        _write_config_file(path, raw)
+    return tuple(found)
 
 
 def saved_cameras(*, config_path: Path | None = None) -> dict[str, tuple[str, ...]]:

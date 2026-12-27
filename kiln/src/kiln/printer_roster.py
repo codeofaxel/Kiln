@@ -22,8 +22,14 @@ def _model_of(name: str, adapter: Any) -> str:
     adapter was built with.  Never a question to the printer."""
     try:
         from kiln.printer_model_resolver import resolve_printer_model_for
+        from kiln.printer_names import RESERVED_NAME
+        from kiln.saved_as_default import hidden
 
-        model = str(resolve_printer_model_for(name) or "").strip()
+        # Under Kiln's word for the active printer the adapter is the active
+        # machine; a printer saved under the word that is another machine
+        # never lends it a model.
+        of_the_word = name == RESERVED_NAME and hidden() is not None
+        model = "" if of_the_word else str(resolve_printer_model_for(name) or "").strip()
         if model:
             return model
     except Exception:  # noqa: BLE001 -- a model is a label beside the name
@@ -48,8 +54,13 @@ def known_printers(registry: Any) -> list[dict[str, Any]]:
     ``name`` and, when known, ``printer_model``; ``kiln_is_working_with`` is
     present (``True``) on the one printer Kiln is working with.  A printer
     whose name gives the machine away has ``name_withheld`` in place of
-    ``name``.  Raises what the registry raises: the caller decides whether a
-    list is worth a reading.
+    ``name``.  A printer saved under Kiln's word for the active printer,
+    which the registry cannot hold, is listed too, with ``needs_a_name``
+    and the sentence that says so as ``note``, and the only saved printer
+    carries both on its own row while it keeps the word; a printer Kiln named carries
+    the sentence that says that as ``note``, once
+    (:func:`kiln.saved_as_default.listing`).  Raises what the registry
+    raises: the caller decides whether a list is worth a reading.
     """
     from kiln.printers.engagement import current, machine_id
 
@@ -74,4 +85,22 @@ def known_printers(registry: Any) -> list[dict[str, Any]]:
         if engaged is not None and adapter is not None and engaged.machine and engaged.machine == machine_id(adapter):
             row["kiln_is_working_with"] = True
         rows.append(row)
+    from kiln.saved_as_default import listing
+
+    more = listing("reply")
+    for unnamed in more["rows"]:
+        # The only saved printer is in the registry under the word already.
+        listed = next((r for r in rows if r.get("name") == unnamed.get("name")), None)
+        if listed is None:
+            rows.append(unnamed)
+        else:
+            listed.update(unnamed)
+    named = more["named"]
+    if named:
+        row = next((r for r in rows if r.get("name") == named["name"]), None)
+        if row is None:
+            row = {"name": named["name"]}
+            rows.append(row)
+        row["note"] = named["note"]
+        row["rename"] = named["rename"]
     return rows
