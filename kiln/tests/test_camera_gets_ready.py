@@ -230,10 +230,25 @@ def test_a_failure_hands_over_a_line_that_works_and_does_not_promise_a_minute_tw
 def test_no_build_for_the_computer_is_said_and_never_tried_again(by_itself, monkeypatch):
     monkeypatch.setattr(camera_addon, "_STARTED_WAIT_S", 10.0)
     installer = by_itself(FakeInstaller(returncode=1, stderr=NO_BUILD_ANSWERS["pip"]))
+    asked = []
     for _ask in range(2):
         said, block = _refused(_printer().get_snapshot)
         assert "doesn't come in a version" in str(said) and block["status"] == "no_build"
-    assert len(installer.installs) == 1
+        asked.append(len(installer.installs))
+    assert asked[0] == asked[1]
+
+
+@pytest.mark.parametrize("account", ["", "  Skipping link: not a file: http://hotel.example/login"])
+def test_a_network_that_would_not_hand_it_over_is_not_a_computer_it_cannot_run_on(by_itself, monkeypatch, account):
+    """Behind a sign-in page pip says what it says on a computer no build fits; the person is told about the
+    network, and the picture comes by itself once it is a real one."""
+    monkeypatch.setattr(camera_addon, "_STARTED_WAIT_S", 10.0)
+    monkeypatch.setattr(camera_addon, "_OFFLINE_REST_S", 0.0)
+    by_itself(FakeInstaller(returncode=1, stderr=NO_BUILD_ANSWERS["pip"], account=account))
+    said, block = _refused(_printer().get_snapshot)
+    assert str(said) == camera_addon.WORDS["offline"] and block["status"] == "offline"
+    by_itself(FakeInstaller())
+    assert _printer().get_snapshot() == JPEG
 
 
 def test_a_computer_told_to_stay_offline_is_asked_first_as_before(home, monkeypatch):
