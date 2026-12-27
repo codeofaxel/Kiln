@@ -2576,11 +2576,10 @@ class PrintFileColors:
 def print_file_part_colors(input_path: str) -> PrintFileColors:
     """The filament color each part of the sliced print archive at
     *input_path* prints in, as the file states it.  Only a file whose parts
-    print in two or more filaments, each with a stated color, is answered;
-    any other file gets no colors.  A file nobody sliced, which numbers its
-    parts by filament and states no colors, is answered in the colors kept
-    for its filaments (:func:`kiln.declared_color.read_several`), and says it
-    names none when none are kept.  Never raises."""
+    print in two or more filaments, each with a stated color, is answered.
+    A file nobody sliced, which numbers its parts by filament and states no
+    colors, is answered in the colors kept for its filaments
+    (:func:`kiln.declared_color.read_several`).  Never raises."""
     try:
         return _print_file_part_colors(input_path)
     except Exception:  # noqa: BLE001 -- a file that cannot be read states no color

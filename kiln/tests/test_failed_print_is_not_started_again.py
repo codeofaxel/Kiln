@@ -6,7 +6,7 @@ over it until the person asks for the print again.
 
 from __future__ import annotations
 
-from test_scheduler import make_mock_adapter
+from tests.test_scheduler import make_mock_adapter
 
 from kiln.events import EventBus
 from kiln.printers.base import PrinterState, PrinterStatus

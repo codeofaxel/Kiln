@@ -1565,11 +1565,9 @@ def diagnose_read_failure(
 ) -> ReadDiagnosis:
     """Sort a failed printer read into ONE of the four causes, with its fix.
 
-    *failure* is the error, or its message.  A cause the error states is taken
-    as it is and the printer is not asked again; otherwise its words and
-    whether anything answers at *host*:*port* decide.  *backend* is the
-    printer type, whose own words the fix is said in.
-    """
+    *failure* is the error, or its message.  A cause it states is taken as it
+    is; otherwise its words and whether anything answers at *host*:*port*
+    decide.  *backend* is the printer type, whose words the fix is said in."""
     cause = _stated_cause(failure)
     holders = kiln_slot_holders if isinstance(kiln_slot_holders, int) else 0
     if cause is None and reads_as_credentials_refusal(failure):
@@ -1731,10 +1729,8 @@ class ReconnectBackoff:
     """The growing wait between tries at a printer Kiln holds a connection to,
     and why the last try failed.
 
-    Nothing is asked of the printer during a wait, so what failed the last
-    try is what every read and command in it is told: the same words, code
-    and cause.  The next try answers for itself, and a connection that
-    succeeds leaves nothing to repeat."""
+    Every read and command during a wait is told what failed the last try:
+    the same words, code and cause.  A connection that succeeds clears it."""
 
     attempt_count: int = 0
     last_attempt_time: float = 0.0
@@ -2759,17 +2755,10 @@ def capture_rtsp_frame(
 ) -> bytes:
     """One JPEG frame cut from a camera stream by the program at *ffmpeg*.
 
-    *signs_its_own*: the camera is a printer's own, which has no certificate
-    but the one it signed.  So may any camera on a home or office network be.
-    For one at an address on the internet Kiln never tells the program to
-    skip its check: whatever the program does about certificates stands.
-
-    A failure is ``CAMERA_UNREACHABLE``: it names *who* and says *then*, the
-    one thing to do; the address (credentials masked) and what the program
-    did go in ``detail``.  A program that would not open the camera over its
-    certificate is :data:`CAMERA_PROGRAM_REFUSED` where the camera did nothing
-    wrong, and :data:`CAMERA_REFUSED` where it had to prove whose it is.
-    """
+    *signs_its_own*: the camera signs its own certificate, as a printer's own
+    or one on a home or office network may.  A failure is
+    ``CAMERA_UNREACHABLE``, :data:`CAMERA_PROGRAM_REFUSED` or
+    :data:`CAMERA_REFUSED`: it names *who*, says *then*, and keeps the rest in ``detail``."""
     from kiln import camera_addon
 
     signs_its_own = signs_its_own or not _has_a_certificate(stream_url) or _on_a_private_network(stream_url)
@@ -2833,13 +2822,8 @@ _LOCAL_NAME_ENDINGS = (".local", ".lan", ".home", ".home.arpa", ".internal", ".l
 
 
 def _on_a_private_network(url: str) -> bool:
-    """Whether *url* leads to a home or office network, and nowhere else.
-
-    A name has to be one only such a network gives out, which nobody could
-    vouch for, and every address it leads to has to be there.  A name from
-    the internet keeps its check wherever it leads: its owner can have a real
-    certificate, and an answer to a lookup proves nothing.
-    """
+    """Whether *url* leads to a home or office network, and nowhere else: a
+    name only such a network gives out, with every address it leads to there."""
     import ipaddress
     import socket
     from urllib.parse import urlsplit
@@ -3612,9 +3596,7 @@ class PrinterAdapter(ABC):
 
         *saved* holds the one under each name the printer is saved by, the
         name it goes by first.  While the one in use is among them nothing is
-        touched: no connection is dropped.  Otherwise the first is used from
-        the next request on, by the same object, so whatever holds this
-        printer follows."""
+        touched; otherwise the first is used from the next request on."""
         if not self._login_attr or not saved or getattr(self, self._login_attr, None) in saved:
             return False
         self.update_credentials(saved[0])

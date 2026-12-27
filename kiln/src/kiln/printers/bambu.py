@@ -2864,9 +2864,8 @@ class BambuAdapter(PrinterAdapter):
         """Raise when the printer's command check turned down the command just
         sent, so no door says it was sent or done.
 
-        A printer answers that at once, and says nothing of it in its status.
         It is waited for on the first command of a connection and on every one
-        after a refusal, or with *always*.  Never on the thread the answer
+        after a refusal, or with *always*; never on the thread the answer
         arrives on."""
         if (self._command_check_heard and not always) or threading.current_thread() is self._mqtt_thread:
             return
