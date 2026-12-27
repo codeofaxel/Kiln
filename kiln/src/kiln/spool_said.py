@@ -39,7 +39,7 @@ def _copied(source: str | None, colors: Any = None, tagged: bool = False, **fiel
 def from_bambu_tray(tray: Any) -> dict[str, Any] | None:
     """A slot, or the outside spool, as a Bambu printer reports it; ``None``
     for one with no plastic set.  A name is copied only off a spool the
-    printer read the tag of: any other was typed by somebody."""
+    printer read the tag of."""
     if not isinstance(tray, Mapping) or not str(tray.get("tray_type") or "").strip():
         return None
     tagged = bool(str(tray.get("tag_uid") or "").strip(" 0"))

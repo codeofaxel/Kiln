@@ -890,8 +890,7 @@ def _bench_offer(state: Any, verdict: dict[str, Any] | None) -> dict[str, Any] |
 
 
 #: What the note of a slice that starts nothing says after the record's own
-#: sentence.  It names no plan: no verdict is asked for in that mode, and a
-#: plan is named only where a verdict says a start would stand.
+#: sentence.
 _SLICED_FOR_AN_EMPTY_BED = (
     "This file is sliced for an empty bed, and Kiln checks the bed before any print starts. "
     "Name a spot and Kiln checks a place beside what is there instead."
