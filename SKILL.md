@@ -1,13 +1,12 @@
 ---
 name: kiln
 description: >-
-  Design, check, slice, print and monitor on real 3D printers through the Kiln
-  MCP server and CLI. Use when the user wants to make or 3D print an object,
-  turn an idea, photo or sketch into a printable model, check or repair an
-  STL, 3MF, OBJ or STEP file, pick a material, estimate print time or cost,
-  find a model to print, or check on a printer or a running print. Works with
-  Bambu Lab, Creality, Prusa, Elegoo, Klipper/Moonraker, OctoPrint, Duet and
-  USB-connected printers.
+  Design, check, slice and 3D print real objects, with version control for
+  every design. Use when the user wants to make or print something: turn an
+  idea, photo or sketch into a printable model, check or repair an STL, 3MF,
+  OBJ or STEP file, pick a material or filament, estimate print time and cost,
+  watch a printer, or have the part printed and mailed. Works with Bambu Lab,
+  Creality, Prusa, Elegoo, Klipper, Moonraker, OctoPrint and USB printers.
 license: AGPL-3.0-or-later
 compatibility: >-
   Python 3.11+. Runs as a local MCP server (kiln serve) or from the kiln CLI.
