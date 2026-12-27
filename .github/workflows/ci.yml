@@ -189,6 +189,8 @@ jobs:
   # person's computer the first time a camera needs it.  Every other test
   # stands in for that download; this job makes it, on each system Kiln runs
   # on, and cuts a picture out of a camera that signs its own certificate.
+  # It also reads what each system's real installers say when the network is
+  # the trouble and when no build fits.
   camera-addon:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -209,13 +211,13 @@ jobs:
       - name: Install kiln
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e "./kiln[dev]"
+          python -m pip install -e "./kiln[dev]" uv
 
       - name: Add the add-on as a person gets it, and take a picture
         working-directory: kiln
         env:
           KILN_TEST_REAL_CAMERA_ADDON: "1"
-        run: python -m pytest tests/test_camera_addon_real.py -q -rs -p no:cacheprovider
+        run: python -m pytest tests/test_camera_addon_real.py tests/test_installers_own_words.py -q -rs -p no:cacheprovider
 
   test:
     needs: changes

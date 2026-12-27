@@ -34,6 +34,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextvars import ContextVar
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -1082,6 +1083,8 @@ def _stage_and_place(
     limit = {} if timeout is None else {"timeout": timeout}
     run = self_update.run_installer(argvs, runner=runner or run_program.run, **limit)
     installer = " ".join(run.argv or [])
+    if run.ok and part == STILLS and _came_without_its_program(staging):
+        run = replace(run, ok=False, no_build=True, tail="The package came with no program for this computer in it.")
     if not run.ok:
         if run.offline:
             return _result(
@@ -1165,6 +1168,12 @@ def _staged_problem(staging: Path, *, runner: Callable[..., Any] | None) -> str:
     if program is None:
         return "The installer finished, but the add-on's program is not in what it installed."
     return _check_program(program, runner=runner)
+
+
+def _came_without_its_program(staging: Path) -> bool:
+    """Whether the package staged is only its own code: what some indexes hold for a computer it has no build for."""
+    package = staging / _MODULE
+    return package.is_dir() and not any((package / "binaries").glob("ffmpeg*")) and _program_in(staging) is None
 
 
 def _check_program(program: str, *, runner: Callable[..., Any] | None = None) -> str:

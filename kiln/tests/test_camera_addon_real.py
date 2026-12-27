@@ -79,7 +79,8 @@ def test_the_download_is_made_on_every_system_kiln_runs_on():
     if not workflow.is_file():
         pytest.skip("not a checkout of the repository")
     job = workflow.read_text(encoding="utf-8").split("\n  camera-addon:\n", 1)[1].split("\n  test:\n", 1)[0]
-    assert 'KILN_TEST_REAL_CAMERA_ADDON: "1"' in job and Path(__file__).name in job
+    assert 'KILN_TEST_REAL_CAMERA_ADDON: "1"' in job
+    assert Path(__file__).name in job and "test_installers_own_words.py" in job
     for system in ("ubuntu", "macos", "windows"):
         assert f"{system}-latest" in job
 

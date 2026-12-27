@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import http.server
 import importlib.util
+import os
 import shutil
 import sys
 import threading
@@ -58,7 +59,7 @@ def index(monkeypatch):
     address = f"http://127.0.0.1:{server.server_address[1]}/simple"
     for name in ("PIP_INDEX_URL", "UV_INDEX_URL", "UV_DEFAULT_INDEX"):
         monkeypatch.setenv(name, address)
-    for name, value in {"PIP_CONFIG_FILE": "/dev/null", "PIP_RETRIES": "0", "PIP_NO_CACHE_DIR": "1",
+    for name, value in {"PIP_CONFIG_FILE": os.devnull, "PIP_RETRIES": "0", "PIP_NO_CACHE_DIR": "1",
                         "PIP_DISABLE_PIP_VERSION_CHECK": "1", "UV_HTTP_RETRIES": "0", "UV_NO_CACHE": "1"}.items():
         monkeypatch.setenv(name, value)
     yield lambda kind: setattr(_Index, "kind", kind)
