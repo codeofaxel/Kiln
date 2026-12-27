@@ -257,9 +257,9 @@ def account_row(row: dict[str, Any], sync_id: str) -> dict[str, Any]:
         when = row.get(src)
         if isinstance(when, (int, float)) and not isinstance(when, bool) and when > 0:
             out[key] = float(when)
+    out.update(print_filaments.fields_of(row))
     if not row.get("version_id"):
         return out
-    out.update(print_filaments.fields_of(row))
 
     out["version_id"] = row["version_id"]
     for key in ("design_id", "branch_id"):
