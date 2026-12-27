@@ -167,12 +167,45 @@ def test_a_watch_on_a_printer_that_stays_away_says_it_does_not_know(gone: str, c
     assert "failed" not in kept
 
 
+@pytest.mark.parametrize("gone", list(GONE))
+def test_a_watch_asked_during_a_silence_says_how_long_it_has_been(gone: str, clock, kept, monkeypatch) -> None:
+    printer = APrinterDay(*[PRINTING] * 3, *[GONE[gone]] * 6, PRINTING, FINISHED)
+    monkeypatch.setattr(monitoring_tools, "_print_figures", lambda _adapter: {})      # it reads the printer too
+    watch = monitoring_tools._PrintWatcher("w", printer, "voron", poll_interval=int(EVERY_S))
+    heard: list[dict[str, Any]] = []
+
+    def wait(timeout: float | None = None) -> bool:
+        clock.now += timeout or 0.0
+        heard.append(watch.status())
+        return False
+
+    watch._start_time, watch._stop_event = clock.now, SimpleNamespace(is_set=lambda: False, wait=wait, set=lambda: None)
+    watch._run()
+    silent = [said for said in heard if "out_of_contact_seconds" in said]
+    assert [said["out_of_contact_seconds"] for said in silent] == [round(EVERY_S * looks) for looks in range(2, 8)]
+    for said in silent:
+        assert "hasn't been able to reach the printer for" in said["message"] and "may still be running" in said["message"]
+        assert not said["finished"]
+    assert "message" not in heard[0] and "message" not in heard[-1]
+
+
+@pytest.mark.parametrize("gone", list(GONE))
+def test_a_watch_whose_time_runs_out_during_a_silence_says_so(gone: str, clock, kept, monkeypatch) -> None:
+    printer = APrinterDay(*[PRINTING] * 3, GONE[gone])
+    watch = monitoring_tools._PrintWatcher("w", printer, "voron", poll_interval=int(EVERY_S), timeout=int(EVERY_S * 8))
+    watch._start_time, watch._stop_event = clock.now, looks(clock)
+    watch._run()
+    said = watch._result
+    assert (said["outcome"], said["out_of_contact"], printer.told) == ("unknown", True, [])
+    assert "hasn't been able to reach the printer for" in said["message"] and "nobody is watching" in said["message"]
+
+
 def test_the_reason_a_printer_gave_comes_with_its_fix(clock, kept, monkeypatch) -> None:
     refused = PrinterState(
         state=PrinterStatus.UNAUTHORIZED, connected=False, remedy="Type the access code on the printer's screen again.",
     )
     said = the_print_watch(APrinterDay(*[PRINTING] * 3, refused), clock, monkeypatch)
-    assert said["message"].startswith("Kiln hasn't been able to reach the printer for 15 minutes")
+    assert said["message"].startswith("Kiln hasn't been able to reach the printer for about 15 minutes")
     assert "Type the access code on the printer's screen again." in said["message"]
 
 

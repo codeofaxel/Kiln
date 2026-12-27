@@ -38,7 +38,7 @@ _logger = logging.getLogger(__name__)
 
 # Raised when Kiln is asked to command a machine it is not driving.
 from kiln.printers.bambu_pauses import pause_kind_of  # noqa: E402
-from kiln.printers.base import PrinterEngagementError  # noqa: E402
+from kiln.printers.base import PrinterEngagementError, silence_in_words  # noqa: E402
 from kiln.printers.progress_motion import (  # noqa: E402
     COUNTERS_STILL_SECONDS,
     ProgressClock,
@@ -264,6 +264,10 @@ class _PrintWatcher:
         self._result: dict | None = None
         self._outcome: str = "running"
         self._start_time: float = 0.0
+        # When this watch last heard from the printer (``None`` until it has),
+        # and whether the printer has stopped answering since.
+        self._heard_at: float | None = None
+        self._silent = False
         self._thread: threading.Thread | None = None
         self._prev_snapshot_hash: str | None = None
         # Raw observability counter: how many consecutive snapshot
@@ -339,6 +343,13 @@ class _PrintWatcher:
             }
         if data["result"] is not None:
             data["result"] = self._with_ending_question(data["result"])
+        elif self._silent and self._heard_at is not None:
+            silent_for = time.time() - self._heard_at
+            data["out_of_contact_seconds"] = round(silent_for)
+            data["message"] = (
+                f"Kiln hasn't been able to reach the printer for {silence_in_words(silent_for)}, so this is the last "
+                "it heard. The print may still be running. Kiln keeps trying."
+            )
 
         # The print's material, cost and time (outside the lock: asks the
         # printer), or what they were when the watch saw the print end.
@@ -504,7 +515,7 @@ class _PrintWatcher:
                 )
             except Exception as exc:
                 _logger.debug("Failed to publish printer state vision alert: %s", exc)
-        since = "" if silent_for is None else f" for {max(1, round(silent_for / 60))} minutes"
+        since = "" if silent_for is None else f" for {silence_in_words(silent_for)}"
         what_to_do = getattr(state, "remedy", None) or "Check the printer."
         self._finish({
             "success": True,
@@ -536,13 +547,15 @@ class _PrintWatcher:
 
         # How long the print has shown no work, by the rule every stall check shares.
         clock = ProgressClock()
-        # When this watch last heard from the printer; ``None`` until it has.
-        heard_at: float | None = None
 
         try:
             while not self._stop_event.is_set():
                 elapsed = time.time() - self._start_time
                 if elapsed > self._timeout:
+                    state, _job = self._read(heard_before=True)
+                    if self._silent and self._heard_at is not None:
+                        self._finish_out_of_touch(state, time.time() - self._heard_at, elapsed)
+                        return
                     result = {
                         "success": True,
                         "watch_id": self._watch_id,
@@ -551,20 +564,21 @@ class _PrintWatcher:
                         "progress_log": list(self._progress_log[-20:]),
                         "snapshots": list(self._snapshots),
                         "snapshot_failures": self._snapshot_failures,
-                        "final_state": adapter.get_state().to_dict(),
+                        "final_state": state.to_dict() if state is not None else None,
                     }
                     self._finish(result)
                     return
 
-                state, job = self._read(heard_before=heard_at is not None)
+                state, job = self._read(heard_before=self._heard_at is not None)
                 if state is None or job is None:
-                    silent_for = None if heard_at is None else time.time() - heard_at
+                    silent_for = None if self._heard_at is None else time.time() - self._heard_at
                     if silent_for is not None and silent_for < stall_threshold_seconds():
+                        self._silent = True
                         self._stop_event.wait(self._poll_interval)
                         continue
                     self._finish_out_of_touch(state, silent_for, elapsed)
                     return
-                heard_at = time.time()
+                self._heard_at, self._silent = time.time(), False
 
                 # Record progress
                 if job.completion is not None:
@@ -1483,7 +1497,9 @@ class _MonitoringToolsPlugin:
             """Check the current status of a background print watcher.
 
             Returns progress, collected snapshots, and whether the watcher
-            has finished.  ``print_figures.say`` holds the print's own lines, to
+            has finished.  While the printer isn't answering, ``message`` says
+            for how long, and the progress is the last Kiln heard.
+            ``print_figures.say`` holds the print's own lines, to
             show as written: how long it has been going or took (the watch's
             ``elapsed_seconds`` is only how long it has watched), its material
             and its cost, each a figure Kiln knows or "not known".
