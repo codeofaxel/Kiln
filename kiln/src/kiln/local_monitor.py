@@ -407,16 +407,18 @@ def _addon_note(exc: BaseException) -> str | None:
     block = camera_addon.refusal_fields(exc).get(camera_addon.RESULT_KEY)
     if block is None:
         return None
-    # "Ask Kiln to add it" only while Kiln can add it; else the block's own sentence.
+    # "Ask Kiln to add it" only while that is how it is added; else the block's own sentence.
     return camera_addon.WORDS["panel"] if block["status"] == "needed" else block["message"]
 
 
 def _camera_addon_block(printer_name: str | None, status: dict | None) -> dict[str, Any] | None:
-    """The camera add-on block while a print is on and this printer's camera waits on it.
+    """The camera add-on block while a print is on and this printer's camera waits on the person for it.
 
     Asked of the printer's adapter (:func:`kiln.camera_addon.needed_by`),
     behind the same room-camera gate as the still and the video, so the
-    panel hears it at the moment it would otherwise show a picture.
+    panel hears it at the moment it would otherwise show a picture.  A camera
+    Kiln is getting ready has none: the camera's note says so, and the panel
+    is told to look again soon.
     """
     state = row_run_state((status or {}).get("printer") or {})
     if not is_active_print_state(state):
@@ -565,6 +567,11 @@ def compose_local_payload(
         camera_addon=addon,
         reports=reports,
     )
+    if include_camera and camera_b64 is None:
+        from kiln import camera_addon
+
+        if camera_note in camera_addon.GETTING_READY_WORDS:
+            payload["camera_wait"] = {"next_try_in_s": camera_addon.TRY_AGAIN_IN_S, "getting_ready": True}
     if printer_name:
         # The panel polls with the same argument the entry call named, so a
         # multi-printer setup keeps watching the machine it asked about.

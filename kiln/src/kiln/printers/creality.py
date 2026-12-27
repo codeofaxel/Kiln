@@ -1078,7 +1078,7 @@ class CrealityAdapter(PrinterAdapter):
         from kiln import camera_addon, camera_receiver
 
         if not camera_addon.receiver_ready():
-            raise camera_addon.refusal(part=camera_addon.RECEIVER)
+            camera_addon.get_ready(camera_addon.RECEIVER)
         host = self._camera_host()
         if not host:
             raise CameraStreamError("Kiln couldn't tell where this printer's camera is.", code=CAMERA_UNREACHABLE)
@@ -1145,7 +1145,7 @@ class CrealityAdapter(PrinterAdapter):
         if self._external_camera is None and self._takes_video_calls:
             from kiln import camera_addon
 
-            reason = camera_addon.WORDS["pictures_only" if camera_addon.receiver_ready() else "needed"]
+            reason = camera_addon.no_live_video(here=camera_addon.receiver_ready(), part=camera_addon.RECEIVER)
             return StreamCapability(False, "webrtc", reason, requires=(camera_addon.RESULT_KEY,))
         return super().stream_capability()
 

@@ -79,6 +79,7 @@ from kiln.printers.bambu_tool_slots import (
 )
 from kiln.printers.base import (
     BUSY_STATES,
+    CAMERA_PROGRAM_REFUSED,
     CANCELED_AND_UNREAD_NOTE,
     CODE_DID_NOT_ANSWER,
     DEFAULT_PURGE_LENGTH_MM,
@@ -1663,12 +1664,16 @@ def _find_ffmpeg() -> str | None:
 
 
 def _stream_program() -> str:
-    """The program a picture is cut from the camera stream with, or the camera add-on's refusal raised."""
+    """The program a picture is cut from the camera stream with, got ready when it is missing
+    (:func:`kiln.camera_addon.get_ready`); why there is none yet is raised."""
     program = _find_ffmpeg()
     if not program:
         from kiln import camera_addon
 
-        raise camera_addon.refusal()
+        camera_addon.get_ready()
+        program = _find_ffmpeg()
+        if not program:
+            raise camera_addon.refusal()
     return program
 
 
@@ -7969,23 +7974,40 @@ class BambuAdapter(PrinterAdapter):
         except CameraStreamError as exc:
             logger.debug("Port 6000 JPEG capture failed, trying RTSPS fallback", exc_info=True)
             port_error = exc
+        if not _find_ffmpeg() and not self._stream_answers():
+            # Nothing is fetched for a stream this printer does not have: the port's answer stands.
+            said, code, detail = (
+                (str(port_error), port_error.code, port_error.detail) if port_error
+                else (_NO_PICTURE, "CAMERA_UNREACHABLE", f"{_NO_FRAME}; nothing answered where a stream would be")
+            )
+            raise self._camera_failure(said, code=code, detail=detail) from port_error
         try:
             return self._capture_rtsps_frame()
         except PrinterError as exc:
             from kiln import camera_addon
 
-            # A model Kiln cannot place is not offered the add-on: the port's answer stands.
-            if getattr(exc, "code", None) == camera_addon.REFUSAL_CODE:
-                said, detail = (
-                    (str(port_error), port_error.detail) if port_error
-                    else (_NO_PICTURE, f"{_NO_FRAME}; the stream was not tried without the camera add-on")
-                )
-            elif port_error is None:
+            if exc.code in camera_addon.ADDON_CODES:
+                raise
+            if port_error is None:
                 said, detail = str(exc), exc.detail
             else:
                 said, detail = str(port_error), f"port 6000: {port_error.detail or port_error}; RTSPS: {exc.detail or exc}"
             code = port_error.code if port_error else "CAMERA_UNREACHABLE"
             raise self._camera_failure(said, code=code, detail=detail) from exc
+
+    def _stream_answers(self) -> bool:
+        """Whether something answers where a printer that streams its camera would: no access code, no video."""
+        from kiln.printers.base import CAMERA_HANDSHAKE_ADDRESS_TIMEOUT
+
+        try:
+            ssock = _connect_camera_tls(
+                self._host, _RTSPS_PORT, self._camera_tls_context(), timeout=CAMERA_HANDSHAKE_ADDRESS_TIMEOUT
+            )
+        except CameraStreamError:
+            return False
+        with contextlib.suppress(OSError):
+            ssock.close()
+        return True
 
     def _camera_family(self) -> str:
         """The model the camera transport falls back to: declared, else what the printer says it is.
@@ -8041,6 +8063,8 @@ class BambuAdapter(PrinterAdapter):
         try:
             return self._capture_rtsps_frame(program)
         except PrinterError as exc:
+            if exc.code == CAMERA_PROGRAM_REFUSED:
+                raise
             raise self._camera_failure(_plain_words.sentence(exc), code="CAMERA_UNREACHABLE", detail=exc.detail) from exc
 
     def _camera_auth_packet(self) -> bytes:
@@ -8132,7 +8156,7 @@ class BambuAdapter(PrinterAdapter):
         if self._camera_transport() == "rtsps":
             from kiln import camera_addon
 
-            reason = camera_addon.WORDS["pictures_only" if _find_ffmpeg() else "needed"]
+            reason = camera_addon.no_live_video(here=bool(_find_ffmpeg()))
             return StreamCapability(False, "rtsp", reason, requires=(camera_addon.RESULT_KEY,))
         return StreamCapability(
             True,
@@ -8155,6 +8179,7 @@ class BambuAdapter(PrinterAdapter):
             ffmpeg=program or _stream_program(),
             who="the printer's camera",
             then=_LIVEVIEW_HINT,
+            signs_its_own=True,
         )
 
     def _raw_stream_url(self) -> str:

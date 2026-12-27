@@ -84,12 +84,22 @@ class _Proc:
     stderr: str = ""
 
 
+#: A line of pip's detailed account, for a prebuilt package it was shown and passed over.
+PIP_PASSED_OVER = (
+    "  Skipping link: none of the wheel's tags (py3-none-win_arm64) are compatible (run pip debug --verbose to "
+    "show compatible tags): https://files.pythonhosted.org/packages/7f/d3/imageio_ffmpeg-0.8.2-py3-none-win_arm64.whl "
+    "(from https://pypi.org/simple/imageio-ffmpeg/)\n"
+)
+
+
 @dataclass
 class FakeInstaller:
     """A runner that answers the installer and the program check without running either."""
 
     returncode: int = 0
     stderr: str = ""
+    #: What pip's detailed account of a failure names.
+    account: str = PIP_PASSED_OVER
     writes: bool = True
     protocols: str = PROTOCOLS_OK
     check_returncode: int = 0
@@ -112,7 +122,7 @@ class FakeInstaller:
             raise self.raises
         if self.returncode == 0 and self.writes:
             write_package(Path(argv[argv.index("--target") + 1]))
-        return _Proc(self.returncode, "", self.stderr)
+        return _Proc(self.returncode, self.account if "-vv" in argv else "", self.stderr)
 
 
 def has_pip(name: str):
@@ -151,6 +161,12 @@ NO_BUILD_ANSWERS = {
         "Because imageio-ffmpeg==0.8.1 has no wheels with a matching platform tag "
         "(e.g., `manylinux_2_36_armv7l`) and you require imageio-ffmpeg>=0.6,<1, we can "
         "conclude that your requirements are unsatisfiable."
+    ),
+    "uv-wrapped": (
+        "  × No solution found when resolving dependencies:\n"
+        "  ╰─▶ Because only imageio-ffmpeg==0.8.1 is available and imageio-ffmpeg==0.8.1 has no wheels with a\n"
+        "      matching platform tag (e.g., `manylinux_2_36_armv7l`), we can conclude that all versions of\n"
+        "      imageio-ffmpeg cannot be used."
     ),
     "uv-current-platform": (
         "error: Distribution `imageio-ffmpeg==0.8.1 @ registry+https://pypi.org/simple` can't be "

@@ -2650,13 +2650,24 @@ def capture_rtsp_frame(
     who: str = "the camera",
     then: str = _CHECK_IT_IS_ON,
     timeout: float = STREAM_FIRST_FRAME_WAIT,
+    signs_its_own: bool = False,
 ) -> bytes:
     """One JPEG frame cut from a camera stream by the program at *ffmpeg*.
 
+    *signs_its_own*: the camera is a printer's own, which has no certificate
+    but the one it signed.  So may any camera on a home or office network be.
+    For one at an address on the internet Kiln never tells the program to
+    skip its check: whatever the program does about certificates stands.
+
     A failure is ``CAMERA_UNREACHABLE``: it names *who* and says *then*, the
     one thing to do; the address (credentials masked) and what the program
-    did go in ``detail``.
+    did go in ``detail``.  A program that would not open the camera over its
+    certificate is :data:`CAMERA_PROGRAM_REFUSED` where the camera did nothing
+    wrong, and :data:`CAMERA_REFUSED` where it had to prove whose it is.
     """
+    from kiln import camera_addon
+
+    signs_its_own = signs_its_own or not _has_a_certificate(stream_url) or _on_a_private_network(stream_url)
     said = f"{who[:1].upper()}{who[1:]}"
     shown = redact_url_credentials(stream_url)
     try:
@@ -2664,6 +2675,7 @@ def capture_rtsp_frame(
             [
                 ffmpeg, "-y",
                 "-rtsp_transport", "tcp",
+                *(camera_addon.stream_options(ffmpeg) if signs_its_own else ()),
                 "-i", stream_url,
                 "-frames:v", "1",
                 "-f", "image2",
@@ -2687,11 +2699,83 @@ def capture_rtsp_frame(
         ) from exc
     if result.returncode == 0 and result.stdout and len(result.stdout) > 100:
         return result.stdout
-    raise CameraStreamError(
-        f"{said} didn't send a picture. {then}",
-        code=CAMERA_UNREACHABLE,
-        detail=f"{shown}: ffmpeg exit {result.returncode}, {len(result.stdout or b'')} bytes",
-    )
+    words, certificate_refused = _program_said(getattr(result, "stderr", b""), stream_url)
+    detail = f"{shown}: ffmpeg exit {result.returncode}, {len(result.stdout or b'')} bytes{words and f'; {words}'}"
+    if certificate_refused and not signs_its_own:
+        raise CameraStreamError(
+            f"Kiln didn't open {who}: the certificate at that address isn't a trusted one, so Kiln can't "
+            "be sure it's your camera. Use its address on your own network instead.",
+            code=CAMERA_REFUSED,
+            detail=detail,
+        )
+    if certificate_refused:
+        raise CameraStreamError(
+            f"The camera program Kiln uses wouldn't open {who}. Nothing is wrong with the camera. "
+            "Update Kiln on the computer connected to your printer, then try again.",
+            code=CAMERA_PROGRAM_REFUSED,
+            detail=detail,
+        )
+    raise CameraStreamError(f"{said} didn't send a picture. {then}", code=CAMERA_UNREACHABLE, detail=detail)
+
+
+def _has_a_certificate(url: str) -> bool:
+    """Whether the camera stream at *url* is a secure one; a plain one has no certificate to check."""
+    return url.lower().startswith("rtsps:")
+
+
+#: How a name ends that only a home or office network gives out.
+_LOCAL_NAME_ENDINGS = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain")
+
+
+def _on_a_private_network(url: str) -> bool:
+    """Whether *url* leads to a home or office network, and nowhere else.
+
+    A name has to be one only such a network gives out, which nobody could
+    vouch for, and every address it leads to has to be there.  A name from
+    the internet keeps its check wherever it leads: its owner can have a real
+    certificate, and an answer to a lookup proves nothing.
+    """
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+
+    def at_home(address: str) -> bool:
+        place = ipaddress.ip_address(address.split("%", 1)[0])
+        return not (getattr(place, "ipv4_mapped", None) or place).is_global
+
+    try:
+        host = (urlsplit(url).hostname or "").rstrip(".")
+        with contextlib.suppress(ValueError):
+            return at_home(host)
+        if not host or ("." in host and not host.endswith(_LOCAL_NAME_ENDINGS)):
+            return False
+        found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        return bool(found) and all(at_home(str(info[4][0])) for info in found)
+    except (OSError, ValueError):
+        return False
+
+
+#: What the part of the program that checks certificates says when it will not
+#: take one, on each kind of computer.
+_CERTIFICATE_REFUSED_RE = re.compile(r"certificate|not trusted|-9807|0x80090325|0x800b0109", re.IGNORECASE)
+_CERTIFICATE_PART = "tls"
+#: A line of the program's own: the part of it that is speaking, then what it says.
+_PROGRAM_LINE_RE = re.compile(r"^\[([^\s\]]+)[^\]]*\]\s*(.*)$")
+
+
+def _program_said(stderr: Any, stream_url: str) -> tuple[str, bool]:
+    """The program's last words about a stream it could not read, and whether it turned the certificate away.
+
+    The words can repeat what the camera answered, so they are quoted
+    (:func:`kiln.quoted_text.fence`), with no address and no login in them.
+    """
+    from kiln.redaction import redact_machine_text
+
+    text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr or "")
+    lines = [found.groups() for line in text.splitlines() if stream_url not in line and (found := _PROGRAM_LINE_RE.match(line))]
+    refused = any(part == _CERTIFICATE_PART and _CERTIFICATE_REFUSED_RE.search(said) for part, said in lines)
+    words = redact_machine_text("; ".join(said for _part, said in lines[-3:]))[:300]
+    return (fence(words) if words else ""), refused
 
 
 def _first_jpeg(chunks) -> bytes | None:
@@ -2826,7 +2910,10 @@ def fetch_external_snapshot(camera: ExternalCamera, *, timeout: float = 10.0) ->
         if not ffmpeg:
             from kiln import camera_addon
 
-            raise camera_addon.refusal(yours=True)
+            camera_addon.get_ready(yours=True)
+            ffmpeg = find_ffmpeg()
+            if not ffmpeg:
+                raise camera_addon.refusal(yours=True)
         return capture_rtsp_frame(url, ffmpeg=ffmpeg, who="your camera")
 
     import urllib.error
@@ -2900,6 +2987,8 @@ NOT_A_PICTURE = "CAMERA_NOT_A_PICTURE"
 CAMERA_UNREACHABLE = "CAMERA_UNREACHABLE"
 #: The camera's address answered, and gave no picture.
 CAMERA_REFUSED = "CAMERA_REFUSED"
+#: The program Kiln reads a camera stream with would not open this camera.
+CAMERA_PROGRAM_REFUSED = "CAMERA_PROGRAM_REFUSED"
 #: The printer has no camera Kiln can use.
 NO_WEBCAM = "NO_WEBCAM"
 

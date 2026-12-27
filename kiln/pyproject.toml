@@ -152,7 +152,7 @@ step = ["cadquery-ocp-novtk>=7.9,<8.1"]
 # a video call.  `kiln install-camera` adds what the saved printers need;
 # kiln.camera_addon.PIP_REQUIREMENT and RECEIVER_REQUIREMENT state the same
 # ranges and a test holds them together.
-camera = ["imageio-ffmpeg>=0.6,<1", "aiortc>=1.17,<2"]
+camera = ["imageio-ffmpeg>=0.6,<=0.8.2", "aiortc>=1.17,<2"]
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
