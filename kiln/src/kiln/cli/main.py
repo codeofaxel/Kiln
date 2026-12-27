@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 from collections import deque
+from collections.abc import Iterator
 from datetime import datetime as _dt
 from datetime import timezone as _tz
 from pathlib import Path
@@ -5339,8 +5340,12 @@ def machine_repair_cmd(machine_name: str, status: str | None, kind: str | None, 
 
     ensure_runtime_config()
     try:
+        from kiln.cli.config import configured_printer_name
         from kiln.machine_repairs import RepairRefused, answer_identity, mark
 
+        # A terminal starts with no printer in reach; the saved one named here is put there first.
+        machine_name = configured_printer_name(machine_name) or machine_name
+        _reach_saved_printers({machine_name: machine_name})
         try:
             if same_as or different_from:
                 if (same_as and different_from) or status:
@@ -5394,26 +5399,33 @@ def emergency_trip_cmd(
     note: str | None,
     json_mode: bool,
 ) -> None:
-    """Report a hardware emergency input (e.g. a physical button) as tripped."""
+    """Report a hardware emergency input (e.g. a physical button) as tripped.
+
+    Stops the printer.  Exits 1, and says to stop it at the machine, when the
+    printer did not confirm it.
+    """
     try:
+        from kiln.cli.config import configured_printer_name
+        from kiln.emergency import get_emergency_coordinator
         from kiln.server import emergency_trip_input as _trip
 
+        printer_name = configured_printer_name(printer_name) or printer_name
+        _reach_saved_printers({printer_name: printer_name})
         result = _trip(
             printer_name=printer_name,
             input_name=input_name,
             token=token,
             note=note,
         )
-        if not result.get("success", False):
-            click.echo(
-                format_error(
-                    result.get("error", "Failed to record emergency trip."),
-                    code=result.get("code"),
-                    json_mode=json_mode,
-                )
-            )
+        if (record := result.get("emergency_stop")) is None:  # refused, with no stop sent
+            refused = result.get("error") or "Failed to record emergency trip."
+            if isinstance(refused, dict):
+                refused = refused.get("message") or "Failed to record emergency trip."
+            click.echo(format_error(refused, code=result.get("code"), json_mode=json_mode))
             sys.exit(1)
-        click.echo(format_response("success", data=result, json_mode=json_mode))
+        missed = [] if record.get("success") else [printer_name]
+        held = {m for m in missed if get_emergency_coordinator().is_stopped(m)}
+        _say_the_stop(result, missed, json_mode, held=held)
     except click.ClickException:
         raise
     except Exception as exc:
@@ -6790,15 +6802,12 @@ def _render_smart_monitoring_panel(health_monitor, printer_name: str) -> None:
             if ap_age_s >= 60
             else f"{ap_age_s:.0f}s ago"
         )
-        ap_status = "paused"
-        if ap.get("skipped"):
-            ap_status = f"skipped ({ap['skipped']})"
-        elif ap.get("error"):
-            ap_status = f"error ({ap['error']})"
+        from kiln.print_health_monitor import auto_pause_in_words
+
         body_lines.append((
             "yellow",
             f"Auto-pause: {ap_age} "
-            f"({ap.get('issue_type', 'issue')} -> {ap_status})",
+            f"({ap.get('issue_type', 'issue')} -> {auto_pause_in_words(ap)})",
         ))
 
     if rich_available:
@@ -6816,6 +6825,63 @@ def _render_smart_monitoring_panel(health_monitor, printer_name: str) -> None:
             click.echo(f"    {line}")
 
 
+#: How long ``kiln monitor`` waits for a print to start on a printer that isn't printing.
+_PRINT_START_WAIT_S = 300.0
+
+#: What ``kiln monitor`` says of each way a print ends, and its exit code: the same codes as ``kiln wait``.
+_PRINT_ENDED: dict[str, tuple[str, int]] = {
+    "completed": ("The printer says the print finished.", 0),
+    "failed": ("The printer says the print failed.", 1),
+    "cancelled": ("The printer says the print was canceled.", 1),
+    "unknown": (
+        "The printer is idle and didn't say how the print ended, so Kiln can't tell whether it finished.",
+        4,
+    ),
+}
+
+
+def _printer_did_not_answer(adapter: Any, state: Any, doing: str, printer_name: str) -> PrinterError:
+    """The refusal for a printer whose reading says Kiln can't talk to it: why, and the step that fixes it."""
+    from kiln import printer_reach
+    from kiln.printers.base import PrinterStatus, diagnose_read_failure
+    from kiln.server import _unreachable_evidence
+
+    reading = state.effective_state
+    cause, remedy = state.cause, state.remedy
+    if not (cause and remedy):
+        found = diagnose_read_failure(reading.value, **_unreachable_evidence(printer_name))
+        cause, remedy = cause or found.cause, remedy or found.remedy
+    code = printer_reach.REFUSED_ACCESS if reading is PrinterStatus.UNAUTHORIZED else printer_reach.DID_NOT_ANSWER
+    said = printer_reach.reply(
+        PrinterError(reading.value), printer_reach.Miss(code, cause, remedy),
+        doing=doing, printer=printer_name, backend=getattr(adapter, "name", None),
+    )
+    return PrinterError(said["error"]["message"], code=code)
+
+
+def _how_the_print_ended(state: Any, job: Any) -> str | None:
+    """How the print a watch was on has ended, or ``None`` while nothing says it has."""
+    from kiln.printers.base import PrinterStatus, ending_on_evidence
+
+    if state.confirmed_state is PrinterStatus.IDLE:
+        return ending_on_evidence(state, job)
+    return "failed" if state.confirmed_state is PrinterStatus.ERROR else None
+
+
+def _reports_until_it_stops(health_monitor: Any, session_id: str, deadline: float | None) -> Iterator[Any]:
+    """Every report of a watch, however far apart they come, until the watch stops or *deadline* passes.
+
+    Asked for a second at a time, so Ctrl+C is answered on every system.
+    """
+    while deadline is None or time.monotonic() < deadline:
+        try:
+            yield from health_monitor.iter_reports(session_id, timeout=1.0)
+        except KeyError:  # the watch has stopped
+            return
+        if not health_monitor.get_session(session_id).is_watching:
+            return
+
+
 @cli.command()
 @click.option("--interval", default=10.0, type=float, help="State poll interval in seconds (default: 10).")
 @click.option("--auto-pause/--no-auto-pause", default=True, help="Auto-pause on critical alerts (default: enabled).")
@@ -6827,10 +6893,12 @@ def monitor(ctx: click.Context, interval: float,
             auto_pause: bool, auto_cancel: bool, timeout: float, json_mode: bool) -> None:
     """Monitor a print job for safety anomalies.
 
-    Runs for the duration of the print, polling printer state at --interval.
-    Detects temperature drift, stalls, errors, and connection loss using
-    the same predictive + detective stack the MCP tools use.  Auto-pauses
-    on critical alerts by default.
+    Runs for the duration of the print, polling printer state at --interval,
+    and says how the print ended.  With nothing printing yet, waits up to
+    five minutes for a print to start.  Detects temperature drift, stalls,
+    errors, and connection loss using the same predictive + detective stack
+    the MCP tools use.  Auto-pauses on critical alerts by default; losing
+    touch with the printer never pauses it.
 
     Surfaces the same Tier-1 smart-monitoring fields the MCP
     ``monitor_print`` tool reports — predictive risk, detective failure
@@ -6840,7 +6908,9 @@ def monitor(ctx: click.Context, interval: float,
     \b
     Exit codes:
       0  — print completed successfully
-      1  — print failed, cancelled, or monitoring error
+      1  — print failed or was canceled, no print started, --timeout ran
+           out first, or monitoring error
+      4  — the printer went idle without saying how the print ended
       130 — interrupted by Ctrl+C
 
     \b
@@ -6865,13 +6935,56 @@ def monitor(ctx: click.Context, interval: float,
         MonitorPolicy,
         PrintHealthMonitor,
     )
+    from kiln.printers.base import UNREACHABLE_STATES, silence_in_words
+    from kiln.printers.engagement import current as engaged_with
+    from kiln.printers.engagement import internal_read
+
+    deadline = _time.monotonic() + timeout if timeout > 0 else None
+
+    def say(message: str, **facts: Any) -> None:
+        """The watch's own word, beside its reports: a sentence, or one JSON object with --json."""
+        if json_mode:
+            click.echo(json.dumps({"ts": _time.time(), "printer": printer_name, **facts, "message": message}))
+        else:
+            click.echo(f"  {message}")
 
     try:
-        # Resolve adapter early for friendly error messages, but the
-        # health monitor itself looks the printer up via the registry
-        # singleton when each tick runs.
+        # The health monitor looks the printer up in the registry by name on
+        # every tick, so this command puts it there, under its saved name.
+        from kiln.cli.config import configured_printer_name
+        from kiln.registry import get_printer_registry
+
+        asked_for = ctx.obj.get("printer")
         adapter = _get_adapter_from_ctx(ctx)
-        printer_name = ctx.obj.get("printer") or "default"
+        printer_name = configured_printer_name(asked_for) or asked_for or "default"
+        if printer_name not in get_printer_registry():
+            get_printer_registry().register(printer_name, adapter)
+        # The printer Kiln is already working with, so a plan for one printer is
+        # held to one here too, however many terminals are open.
+        if (working_with := engaged_with()) is not None:
+            _reach_saved_printers({working_with.label: working_with.label})
+
+        state = adapter.get_state()
+        if state.effective_state in UNREACHABLE_STATES:
+            raise _printer_did_not_answer(adapter, state, "watch the print", printer_name)
+        if not state.is_occupied:
+            say(
+                f"Nothing is printing on '{printer_name}' yet. Kiln starts watching when a print does.",
+                waiting_for_a_print=True,
+            )
+            give_up = _time.monotonic() + _PRINT_START_WAIT_S
+            give_up = give_up if deadline is None else min(give_up, deadline)
+            began = _time.monotonic()
+            while not state.is_occupied:
+                if _time.monotonic() >= give_up:
+                    say(
+                        f"No print started on '{printer_name}' in {silence_in_words(_time.monotonic() - began)}, "
+                        "so Kiln stopped watching. Start a print, then run this again.",
+                        ended_as=None,
+                    )
+                    sys.exit(1)
+                _time.sleep(min(max(interval, 0.1), 2.0))
+                state = adapter.get_state()
 
         # Build the policy directly from the CLI flags.  Wall-clock
         # timeout becomes the session timeout; check_count is set high
@@ -6913,30 +7026,26 @@ def monitor(ctx: click.Context, interval: float,
             interval_seconds=float(interval),
             policy=policy,
             output_stream=sys.stdout if json_mode else None,
-            enable_report_queue=not json_mode,
+            enable_report_queue=True,
         )
 
-        # In JSON mode the monitor itself writes the NDJSON stream;
-        # the CLI just blocks until the session ends (timeout, stop,
-        # or terminal status).  In Rich mode, consume the iterator
-        # and render each report.
-        exit_code = 0
-        try:
-            if json_mode:
-                # Wait for the loop to finish or timeout.  Polling on
-                # session.status keeps this dependency-free.
-                start = _time.time()
-                while True:
-                    session = health_monitor.get_session(session_id)
-                    if session.status.value not in ("monitoring",):
-                        break
-                    if timeout > 0 and (_time.time() - start) >= timeout + 5.0:
-                        break  # safety net beyond the policy's own timeout
-                    _time.sleep(0.5)
-            else:
-                from kiln.cli.output import progress_bar
+        # In JSON mode the monitor itself writes the NDJSON stream; in Rich
+        # mode each report is rendered here.  In both, each report is
+        # followed by a look at whether the print is over.
+        from kiln.cli.output import progress_bar
 
-                for report in health_monitor.iter_reports(session_id, timeout=30.0):
+        ended_as: str | None = None
+        try:
+            for report in _reports_until_it_stops(health_monitor, session_id, deadline):
+                job: Any = None
+                try:
+                    with internal_read():
+                        state, job = adapter.get_state(), adapter.get_job()
+                        ended_as = _how_the_print_ended(state, job)
+                except PrinterError as exc:  # not answering: the report says so, and the watch goes on
+                    logger.debug("no reading of the print from %s: %s", printer_name, exc)
+
+                if not json_mode:
                     metrics = {m.metric_name: m for m in report.metrics}
 
                     parts: list[str] = []
@@ -6969,7 +7078,7 @@ def monitor(ctx: click.Context, interval: float,
                     try:
                         from kiln.hardware_stops import observe as _observe_hardware
 
-                        _hw = _observe_hardware(adapter, adapter.get_state(), adapter.get_job(), announce="chat")
+                        _hw = _observe_hardware(adapter, state, job, announce="chat") if job is not None else None
                     except Exception as _hw_exc:  # noqa: BLE001 -- never break a monitor tick
                         logger.debug("hardware plan read skipped: %s", _hw_exc)
                         _hw = None
@@ -6992,24 +7101,23 @@ def monitor(ctx: click.Context, interval: float,
                             _smart_exc,
                         )
 
-                    # End-of-print detection: print_progress >= 99% and
-                    # status is no longer CRITICAL ⇒ treat as completed.
-                    if progress is not None and progress.current_value >= 99.0:
-                        break
-
-            # Determine final exit code from session state.
-            session = health_monitor.get_session(session_id)
-            if session.status.value in ("failed", "stalled", "aborted") or any(
-                issue.get("auto_cancel_triggered")
-                for issue in session.issues
-            ):
-                exit_code = 1
+                if ended_as is not None:
+                    break
         finally:
             # Always tear down the background monitor so the daemon
             # thread stops.  KeyError if it already exited cleanly.
             with contextlib.suppress(KeyError):
                 health_monitor.stop_monitoring(printer_name)
 
+        if ended_as is None:
+            when = f"after {silence_in_words(timeout)}, the time set with --timeout" if timeout > 0 else "early"
+            say(
+                f"Kiln stopped watching {when}. As far as Kiln can tell, the print is not over.",
+                session_id=session_id, ended_as=None,
+            )
+            sys.exit(1)
+        said, exit_code = _PRINT_ENDED[ended_as]
+        say(said, session_id=session_id, ended_as=ended_as)
         sys.exit(exit_code)
 
     except KeyboardInterrupt:
@@ -15193,12 +15301,18 @@ def health(ctx: click.Context, json_mode: bool) -> None:
         checks: dict[str, Any] = {}
 
         # Printer connectivity
+        from kiln.cli.config import configured_printer_name
+        from kiln.printers.base import UNREACHABLE_STATES
+
         try:
             adapter = _get_adapter_from_ctx(ctx)
             state = adapter.get_state()
+            if state.effective_state in UNREACHABLE_STATES:
+                name = configured_printer_name(ctx.obj.get("printer")) or "The printer"
+                raise _printer_did_not_answer(adapter, state, "check it", name)
             checks["printer_online"] = True
-            checks["printer_state"] = state.status.value if hasattr(state.status, "value") else str(state.status)
-        except (PrinterError, click.ClickException, Exception) as exc:
+            checks["printer_state"] = state.effective_state.value
+        except Exception as exc:  # noqa: BLE001 -- the check says why, and the other checks still run
             if why := _engaged_elsewhere(exc):
                 # Unknown, not offline: the rule did not let Kiln look.
                 checks["printer_online"] = None

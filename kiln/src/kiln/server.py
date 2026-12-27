@@ -14189,10 +14189,13 @@ def emergency_trip_input(
                 "input_name": input_name,
             },
         )
+        # The stop's own verdict, as in ``emergency_stop``: one the printer
+        # did not confirm is never a success.
+        stop = record.to_dict()
         return {
-            "success": True,
+            "success": bool(stop.get("success")),
             "printer_name": printer_name,
-            "emergency_stop": record.to_dict(),
+            "emergency_stop": stop,
             "source": source_label,
         }
     except Exception as exc:
