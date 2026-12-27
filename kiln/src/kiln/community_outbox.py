@@ -896,7 +896,7 @@ def contribute_print_outcome(
     if translate_outcome(outcome) is None:
         return {"contributed": False, "reason": "non_quality_outcome"}
     row = _own_row(job_id, printer_file_name, row_id=row_id, printer_name=printer_name)
-    if row and not print_keeping.may_leave(row):
+    if row and not print_keeping.may_leave(row, printer_name=printer_name):
         return {"contributed": False, "reason": "kept_on_this_computer"}
     word: dict[str, Any] = {
         **(extra or {}), "outcome": outcome, "determined_by": determined_by, "print_error": print_error,
