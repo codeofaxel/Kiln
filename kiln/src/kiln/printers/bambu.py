@@ -683,12 +683,12 @@ def _start_failure_sentence(error_code: int | None, *, device_type: str = "") ->
     lead = "Kiln sent the print to the printer, and the printer didn't start it"
     if error_code is None:
         return f"{lead}. {_START_TURNED_DOWN_NEXT}"
+    shown = format_error_code(error_code) or str(error_code)
     known = _KNOWN_PRINT_ERRORS.get(error_code)
     if known:
-        return f"{lead}. {known}"
+        return f"{lead}. {known}" if shown in known else f"{lead}: it reported error {shown}. {known}"
     if _is_nozzle_clump_error(error_code):
         return f"{lead}. {_NOZZLE_CLUMP_MESSAGE}"
-    shown = format_error_code(error_code) or str(error_code)
     try:
         fault = read_bambu_fault(shown, kind="print_error", wait=False, device_type=device_type)
         reading = fault.reading.strip()

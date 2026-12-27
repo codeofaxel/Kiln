@@ -1895,6 +1895,9 @@ class TestRegisterPrinter:
             def set_safety_profile(self, profile_id):
                 self.profile_id = profile_id
 
+            def get_state(self):
+                return PrinterState(connected=True, state=PrinterStatus.IDLE)
+
             def get_ams_status(self):
                 return {
                     "tray_now": "255",
