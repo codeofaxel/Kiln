@@ -132,20 +132,24 @@ def auto_contribute_completion(
     material: str | None = None,
     print_time_seconds: int | None = None,
     printer_name: str | None = None,
+    seen_running: bool = True,
 ) -> dict[str, Any]:
     """Contribute a monitored terminal outcome to the community pool.
 
     *printer_name* is the printer the print ran on, so a print kept on this
-    computer only or not kept is never pooled (:mod:`kiln.print_keeping`).
+    computer only or not kept is never pooled (:mod:`kiln.print_keeping`), and
+    the print is found among that printer's own.  *seen_running* is whether
+    the monitor saw the print running: a finished job a printer still shows is
+    not a print that just ended, so without it only a print this computer has
+    a record of is contributed.
 
     Silent, non-blocking, never raises.  Returns a small status dict for
     tests/maintainers (never surfaced to the user).  Skips non-quality
     outcomes.  Nothing about the part is read or sent.
 
-    Dedupe spans BOTH contribution paths, not just the two monitors
+    Dedupe spans every contribution path, not just the two monitors
     (``await_print_completion`` + ``watch_print_status``) that can watch the
-    same job: ``contribute_print_outcome`` mints the same key
-    ``record_print_outcome`` will mint for this print, so a print that is
+    same job: a print is named by this computer's record of it, so one that is
     watched and then recorded lands ONE outbox row.
     """
     try:
@@ -155,6 +159,9 @@ def auto_contribute_completion(
             return {"contributed": False, "reason": "not_kept"}
         if community_outbox.translate_outcome(outcome) is None:
             return {"contributed": False, "reason": "non_quality_outcome"}
+        row_id = community_outbox.newest_row_id(job_id, printer_file_name, printer_name)
+        if row_id is None and not seen_running:
+            return {"contributed": False, "reason": "not_seen_running"}
         return community_outbox.contribute_print_outcome(
             outcome=outcome,
             job_id=job_id,
@@ -163,6 +170,8 @@ def auto_contribute_completion(
             material=material,
             # A monitor watched the machine end the job; it did not see the part.
             determined_by="observed",
+            row_id=row_id,
+            printer_name=printer_name,
         )
     except Exception:
         logger.debug("auto community contribution skipped (best-effort)", exc_info=True)
@@ -276,6 +285,7 @@ def contribute_resolved_outcome(
     material: str | None = None,
     failure_mode: str | None = None,
     print_error: int | None = None,
+    row_id: int | None = None,
 ) -> dict[str, Any]:
     """Contribute a reconciliation-resolved outcome to the community pool.
 
@@ -291,10 +301,13 @@ def contribute_resolved_outcome(
     prints Kiln itself started, one at a time, resolved by the machine's
     own terminal testimony.
 
+    *row_id* is the print's row in this computer's record, when the caller
+    wrote it; who settled the ending is what that row says.
+
     Same guarantees as its twin: silent, never raises, non-verdict
     outcomes contribute nothing (``unknown`` stays a known unknown), and
-    the shared dedupe key means a later user refinement of the same job
-    collapses instead of double-shipping.  The canonical model comes from
+    a later word about the same print replaces this one instead of
+    double-shipping.  The canonical model comes from
     the adapter's self-reported model when the registry can answer, else
     none (``unknown``): never ``printer_name``, which is what the person
     called the printer, not which printer it is.
@@ -332,6 +345,8 @@ def contribute_resolved_outcome(
             extra=extra,
             # Read off the machine's state after the fact.
             determined_by="inferred",
+            row_id=row_id,
+            printer_name=printer_name,
         )
     except Exception:
         logger.debug(

@@ -5,7 +5,8 @@ the call, the question, the yes, the same call again.  Then exactly one print
 has started, on the printer the question named, and the file on it holds the
 part they said yes to, as many times as they were told.  A call that asks for
 anything else on that yes, one more copy, another part, another printer,
-starts nothing and is a question of its own.
+starts nothing and is a question of its own.  And every print that started
+reports how it ended to the account the person is signed in to.
 
 Everything between the call and the printer is real, the slicing step
 included: only the slicer is a program that does not slice
@@ -34,9 +35,11 @@ from typing import Any
 import pytest
 
 import kiln
-from kiln import plate_state, print_signoff, server
+from kiln import outcome_courier, plate_state, print_signoff, server
 from kiln.licensing import LicenseTier
+from kiln.persistence import get_db
 from kiln.printers.base import PrinterStatus
+from tests import _account_bench
 from tests._a_slicer_program import parts_in, put, said, width_in
 from tests._approval_bench import PRINTER, Machine, gcode, refusal_code, reset, tray
 from tests._slicing_doors_bench import CALLS, MODEL, SlicingDoors, open_doors
@@ -356,8 +359,10 @@ def said_in_the_dialog(monkeypatch) -> list[str]:
 
 
 @pytest.mark.parametrize(("at", "tool", "name"), EVERY_WAY, indirect=["at"], ids=["-".join(w) for w in EVERY_WAY])
-def test_the_yes_starts_that_print_once_and_no_other(at, monkeypatch, said_in_the_dialog, tool, name):
+def test_the_yes_starts_that_print_once_and_no_other(at, monkeypatch, tmp_path, said_in_the_dialog, tool, name):
     way = WALK[tool][name]
+    here, account = _account_bench.here(monkeypatch, tmp_path)
+    here.sign_in("mine")
     made_in: set[str] = set()
     real = print_signoff.note_copy
 
@@ -411,6 +416,16 @@ def test_the_yes_starts_that_print_once_and_no_other(at, monkeypatch, said_in_th
     for _ in range(3):
         at.turn()
     assert at.started()[PRINTER] == [(many, way.width) for many in way.starts], "what the queue held, and no more"
+
+    # How each of them ended goes to their account.
+    db = get_db()
+    for running in db.list_print_outcomes(outcome="pending"):
+        db.save_print_outcome({
+            "job_id": running["job_id"], "printer_name": running["printer_name"], "outcome": "failed",
+            "determined_by": "observed",
+        })
+    outcome_courier.push_owed(db=db)
+    assert len(account.sent()) == sum(len(prints) for prints in at.started().values())
 
 
 # ---------------------------------------------------------------------------

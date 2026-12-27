@@ -481,16 +481,18 @@ class _PrinterManagementToolsPlugin:
             answer_to: str = "",
             answer: str = "",
         ) -> dict:
-            """Tell Kiln a printer needs repair, or that you have repaired it.
+            """Tell Kiln a printer is broken, out of use or needs repair, or that it works again.
 
             Kiln judges a printer by its own prints.  Mark it ``needed`` when
-            you are taking it out of service: Kiln starts no queued job,
-            standing-window or always-allow print on it, a new job for it is
-            not queued, and routing stops choosing it.  A print you start on
-            it yourself still runs, with a warning.
-            Mark it ``done`` once it is fixed: from that moment it is judged
-            by what it prints next, and its earlier prints stop counting
-            against it.  Nothing is deleted, and the record stays yours.
+            the person says it is broken, out of use or needs repair (their
+            saying so is the yes), or that they are taking it out of service:
+            Kiln starts no queued job, standing-window or always-allow print
+            on it, a new job for it is not queued, and routing stops choosing
+            it.  A print you start on it yourself still runs, with a warning.
+            Mark it ``done`` once it is back to normal: from that moment it is
+            judged by what it prints next, and its earlier prints stop
+            counting against it.  Nothing is deleted, and the record stays
+            yours.
 
             Signed in, a mark follows the printer to your Kiln account and
             to your other computers, and marks made elsewhere (another

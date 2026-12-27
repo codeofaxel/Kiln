@@ -604,8 +604,8 @@ SENDERS: dict[str, tuple[str, str]] = {
     "kiln/community_sync.py": (
         "own_schema",
         "shared print outcomes, by design anonymous: printer model, material, nozzle "
-        "size, outcome, grade, failure word and firmware code, built through one "
-        "allowlist that also checks each value's kind",
+        "size, outcome, who said so, grade, failure word and firmware code, built "
+        "through one allowlist that also checks each value's kind",
     ),
     "kiln/usage_ledger.py": ("own_schema", "tool names, plan refusals by tool name, and counts"),
     "kiln/auth_session.py": ("person's_own", "the sign-in's own refresh token, to Kiln's sign-in service"),
@@ -641,11 +641,15 @@ SENDERS: dict[str, tuple[str, str]] = {
         "(a PDF or a 3MF, nothing else) a manual check names, sent whole with that call and "
         "not kept; its request "
         "helper also carries kiln/outcome_courier.py's print endings, built field by field "
-        "(a random id, version ids, the id Kiln's servers gave the print's start, whether "
-        "any plastic was laid, the machine as machine_code(), model and material "
-        "words, nozzle, ending, who settled it, a failure word, two times, a one-way code "
-        "of the sliced file's settings, how far the print got, the spool as spool_code() "
-        "and the firmware version) and scrubbed; the firmware field is declared in "
+        "(a random id, the id Kiln's servers gave the print's start, the ending, who settled "
+        "it, a failure word, whether any plastic was laid, how far the print got, the machine "
+        "as machine_code(), model and material words, two times, and what was said of each "
+        "spool it used: the file's plastic, and the plastic, color, maker and product name the "
+        "printer or a spool tracker reports and the person's own words for it, never a tag's "
+        "number or a spool's id; and only for a print of a "
+        "kept version its version ids, nozzle, a one-way code of the sliced file's settings, "
+        "the spool as spool_code(), the firmware version, how much plastic it used and the "
+        "note on it) and scrubbed; the firmware field is declared in "
         "VERSION_FIELDS, so it leaves only when version_text() accepts it (a bare "
         "version holding none of this computer's printer addresses, serials or codes) "
         "and is dropped otherwise; "
@@ -669,7 +673,8 @@ SENDERS: dict[str, tuple[str, str]] = {
         "id (job_code()), the ending, who settled it, a failure word, two times, the "
         "design id, the file's name as file_code() and its fingerprint as "
         "file_hash_code(), the material word, the nozzle size, a one-way code of the "
-        "sliced settings, the spool as spool_code(), how far the print got, and the "
+        "sliced settings, the spool as spool_code(), how far the print got, the fault "
+        "code the printer showed as it ended, and the "
         "firmware version, declared in VERSION_FIELDS -- never a file's name, path or "
         "fingerprint, a job id, a serial, an address, a note, or settings; "
         "and kiln/print_keeping.py's team printer changes, built field by field: a printer "

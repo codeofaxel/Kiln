@@ -502,10 +502,12 @@ def _apply_bed_fit_gate(
 # A slice must not move the new part to the center of the plate whatever is
 # already there -- onto the part the last print left behind.  The plate
 # record (kiln.plate_state) says when that part is still there; from here
-# every slice door takes a ``placement`` and, on an occupied plate, refuses
-# until a spot is named, asks kiln-pro whether that spot is safe
-# (kiln._pro_placement_bridge), moves the part there in a temp copy, slices,
-# and looks at the sliced file once more before it is handed on.  Nothing
+# every slice door takes a ``placement``.  On an occupied plate with no spot
+# named, a door that goes on to print refuses, and a door that starts nothing
+# slices for an empty bed and says what the record holds.  A named spot is
+# asked of kiln-pro (kiln._pro_placement_bridge): when it is safe the part is
+# moved there in a temp copy and sliced, and the sliced file is looked at
+# once more before it is handed on.  Nothing
 # here computes clearance: the verdict is the engine's; the doors, the
 # translation and every refusal's wording are public Kiln's.
 #
@@ -887,6 +889,144 @@ def _bench_offer(state: Any, verdict: dict[str, Any] | None) -> dict[str, Any] |
         return None
 
 
+#: What the note of a slice that starts nothing says after the record's own
+#: sentence.  It names no plan: no verdict is asked for in that mode, and a
+#: plan is named only where a verdict says a start would stand.
+_SLICED_FOR_AN_EMPTY_BED = (
+    "This file is sliced for an empty bed, and Kiln checks the bed before any print starts. "
+    "Name a spot and Kiln checks a place beside what is there instead."
+)
+
+#: What an assistant passes to slice beside what the record holds: beside the
+#: note, never in it.
+_NAME_A_SPOT = {"tool": "slice_model", "input": "placement", "value": "<the spot the person names>"}
+
+#: How a note opens, and ends, when no plate was read for the slice.
+_NO_BED_CHECKED = "Kiln checked no bed for this slice"
+_CHECKED_AT_THE_START = "It checks the bed of the printer a print starts on, before the print starts."
+
+
+def _machines_set_up_as(model_row: str) -> tuple[list[tuple[str, Any]], bool]:
+    """``([(name, machine)], claimed)``: one entry for each machine set up as
+    the catalog row *model_row*, and whether any saved printer's settings
+    name that model.
+
+    The machines read are the ones this process has open, under the name
+    their owner chose and by the adapter's own declared model
+    (:func:`kiln.plate_state.declared_model_of`), and each saved printer the
+    settings give that model whose machine and name are not open here, read
+    from its settings alone (:class:`kiln.registry.SavedMachine`).  Each
+    counts once, by its identity (:func:`kiln.plate_state.machine_id`): a
+    name can be held by another machine.  No printer is opened, asked or
+    waited for.  Raises whatever the registry or the settings raise.
+    """
+    import kiln.server as _srv
+    from kiln import plate_state
+    from kiln.printers.bed_fit import catalog_printer_id
+
+    registry = _srv._get_registry()
+    open_now = registry.list_all()
+    machines: dict[str, tuple[str, Any]] = {}
+    open_here: set[str] = set()
+    for name in registry.list_machines():
+        held = open_now.get(name)
+        identity = plate_state.machine_id(held) if held is not None else ""
+        if not identity:
+            continue
+        open_here.add(identity)
+        declared = plate_state.declared_model_of(held)
+        if declared and catalog_printer_id(declared, typos=False) == model_row:
+            machines.setdefault(identity, (name, held))
+    claimed = False
+    for name, entry in (_srv._read_config_printers() or {}).items():
+        if catalog_printer_id(str(entry.get("printer_model") or ""), typos=False) != model_row:
+            continue
+        claimed = True
+        saved = _srv._saved_entry_machine(entry) if str(name) not in open_now else None
+        identity = plate_state.machine_id(saved) if saved is not None else ""
+        if identity and identity not in open_here:
+            machines.setdefault(identity, (str(name), saved))
+    return list(machines.values()), claimed
+
+
+def _printer_the_slice_is_for(
+    adapter: Any, effective_printer_id: str | None,
+) -> tuple[Any | None, str | None, str | None]:
+    """``(printer, saved name, why not)`` for a slice that names no printer:
+    the one whose plate is the slice's, for its record to be read by.
+
+    *adapter*, the printer in hand, with no name, unless it is declared as
+    another model than the slice is for -- both spelling a catalog row
+    (:func:`kiln.printers.bed_fit.catalog_printer_id`).  Then the one
+    machine set up as the slice's model (:func:`_machines_set_up_as`), with
+    its name; with none or several, ``(None, None, sentence)``.  A model
+    either side does not spell reads as the same printer.  Never raises.
+    """
+    from kiln import plate_state
+    from kiln.printers.bed_fit import catalog_printer_id, get_printer_display_name
+
+    try:
+        wanted = catalog_printer_id(effective_printer_id, typos=False) if effective_printer_id else None
+        declared = plate_state.declared_model_of(adapter)
+        in_hand = catalog_printer_id(declared, typos=False) if declared else None
+        if wanted is None or in_hand is None or wanted == in_hand:
+            return adapter, None, None
+        machines, claimed = _machines_set_up_as(wanted)
+        model = get_printer_display_name(wanted) or wanted
+    except Exception:  # noqa: BLE001 -- a model that cannot be compared reads as the printer in hand
+        _logger.debug("the printer a slice is for was not settled", exc_info=True)
+        return adapter, None, None
+    if len(machines) == 1:
+        name, held = machines[0]
+        return held, name, None
+    if machines:
+        why = f"more than one of your saved printers is set up as {model}"
+        return None, None, f"{_NO_BED_CHECKED}: {why}. It checks the bed of the one a print starts on, before the print starts."
+    if claimed:
+        why = f"it could not read the bed record of the printer you set up as {model}"
+    else:
+        why = f"none of your saved printers is set up as {model}"
+    return None, None, f"{_NO_BED_CHECKED}: {why}. {_CHECKED_AT_THE_START}"
+
+
+def _note_the_plate(adapter: Any, effective_printer_id: str | None, printer_name: str | None) -> dict[str, Any]:
+    """The plate gate's ``info`` for a slice that starts nothing and names
+    no spot: the record is read and said, never refused on.
+
+    The record is the named printer's; with none named, the one of the
+    printer the slice is for (:func:`_printer_the_slice_is_for`).  A clear
+    or unrecorded plate, and a call whose question also asks about the bed,
+    answer as the gate answers them for any door.  A record that holds a
+    part answers ``plate: "not_checked"`` with ``note`` (what the record
+    holds, that the file is for an empty bed, that the bed is checked
+    before a start), ``record`` and, when the printer was found by its
+    model, ``printer``.  No plate read answers ``plate: "not_checked"``
+    with ``note`` saying why.  Asks no server and takes no look.
+    """
+    from kiln import plate_state
+
+    saved_as = None
+    if not printer_name:
+        adapter, saved_as, why_not = _printer_the_slice_is_for(adapter, effective_printer_id)
+        if adapter is None:
+            return {"plate": "not_checked", "gate": "no_plate_read", "note": why_not}
+    state = plate_state.read(adapter)
+    if not state.occupied:
+        return {"plate": state.status}
+    if plate_yes.asks_about_the_bed(printer_name):
+        return {"plate": "unknown", "gate": "person_asked"}
+    whose = f"Kiln's record for your printer `{saved_as}` says:" if saved_as else "Kiln's record says:"
+    info: dict[str, Any] = {
+        "plate": "not_checked", "gate": "noted",
+        "note": f"{whose} {_plate_holds_sentence(state)} {_SLICED_FOR_AN_EMPTY_BED}",
+        "record": state.to_dict(),
+        "next": dict(_NAME_A_SPOT),
+    }
+    if saved_as:
+        info["printer"] = saved_as
+    return info
+
+
 def _apply_plate_placement(
     input_path: str,
     *,
@@ -897,6 +1037,7 @@ def _apply_plate_placement(
     adapter: Any | None = None,
     copies: int | None = None,
     spacing_mm: float = 10.0,
+    starts_nothing: bool = False,
 ) -> tuple[str, dict | None, dict]:
     """Pre-slice gate for a plate that still holds the last print.
 
@@ -939,6 +1080,14 @@ def _apply_plate_placement(
     that is the effective input, and ``info["fill"]`` says how many
     (:func:`_fill_plate_placement`).  ``copies=1`` is the one-part path.
 
+    With *starts_nothing* -- the caller makes a file, and nothing in its
+    call can go on to a start -- a slice that names no spot is never
+    refused on the record: the input passes through unchanged, to be
+    sliced for an empty bed, and ``info`` is :func:`_note_the_plate`'s.
+    Every door that starts a print refuses on the same record at the start
+    (:func:`kiln.plate_state.start_refusal`).  A spot, a region, ``"keep"``
+    and *copies* of 2 or more are judged the same either way.
+
     The caller runs :func:`_verify_plate_placement` on the sliced file and
     :func:`_attach_placement` on its success response.
     """
@@ -979,6 +1128,8 @@ def _apply_plate_placement(
         )
     if adapter is None:
         return input_path, None, {"plate": "unknown", "gate": "skipped_no_printer"}
+    if starts_nothing and kind == "auto":
+        return input_path, None, _note_the_plate(adapter, effective_printer_id, printer_name)
     state = plate_state.read(adapter)
     if not state.occupied:
         return input_path, None, {"plate": state.status}
@@ -2005,9 +2156,20 @@ def _placed_slice(
     plate_number: int | None = None,
     finish: bool = True,
     trays: list[int] | None = None,
+    starts_nothing: bool = False,
     **slice_kwargs: Any,
 ) -> tuple[Any | None, dict | None, dict[str, Any]]:
     """The slice every door shares: plate gate, bed-fit gate, slicer, second verdict.
+
+    Every door states *starts_nothing*: true for a door that makes a file
+    and stops, false for one whose call can go on to start a print.  True,
+    a slice that names no spot is not refused on the plate record
+    (:func:`_apply_plate_placement`): the part is sliced for an empty bed,
+    and the result's ``plate_note`` says what the record holds, or why no
+    plate was read.  A record that holds a part is also said on the
+    result's message, right after the slicer's own sentence, and rides as
+    ``plate_record``.  ``tests/test_slice_notes_the_plate.py`` pins which
+    door passes which.
 
     *plate_number* names one plate of a project that holds several
     (:mod:`kiln.project_plates`): that plate is taken out first, so every
@@ -2091,7 +2253,7 @@ def _placed_slice(
         placed, err, place_info = _apply_plate_placement(
             input_path, effective_printer_id=effective_printer_id, printer_name=printer_name,
             placement=placement, profile_path=profile_path, adapter=adapter,
-            copies=copies, spacing_mm=spacing_mm,
+            copies=copies, spacing_mm=spacing_mm, starts_nothing=starts_nothing,
         )
     else:
         placed, err, place_info = input_path, None, {"plate": "not_checked"}
@@ -2165,6 +2327,15 @@ def _placed_slice(
         )
     if edge_err is not None:
         return None, edge_err, info
+    if place_info.get("note"):
+        # A slice that starts nothing, made without judging the plate: on
+        # the result, for every door that carries it, and what a record
+        # holds on the slice's own message, which every door shows.
+        result.plate_note = place_info["note"]
+        result.plate_record = place_info.get("record")
+        result.plate_next = place_info.get("next")
+        if place_info.get("gate") == "noted":
+            result.message = f"{result.message.rstrip('.')}. {result.plate_note}" if result.message else result.plate_note
     say_project_plate(result, taken)
     say_colored_model(result, colored)
     if nozzle_said:
@@ -3464,9 +3635,11 @@ class _SlicerToolsPlugin:
                     last print.  ``[x, y]`` in mm (where the part's footprint
                     origin lands), a named region (``"front-left"``,
                     ``"center"``, ``"back-right"``, …), or ``"keep"`` to leave
-                    it where the file puts it.  Omitted, an occupied plate
-                    refuses and lists the spots that would work; a clear
-                    plate slices as before.  The response's ``placement``
+                    it where the file puts it.  Omitted, the part is sliced
+                    for an empty bed; when Kiln's record says the last print
+                    is still on the plate, the message and ``plate_note``
+                    say so, and the bed is checked before any print
+                    starts.  With a spot named, the response's ``placement``
                     block is the clearance verdict, and the sliced file is
                     checked against the plate once more before it is handed
                     on.  The clearance verdict is always given; placing and
@@ -3522,14 +3695,15 @@ class _SlicerToolsPlugin:
                 # Bed-fit safety gate (Layer 1).  Blocks off-bed / oversized
                 # geometry before it hits the slicer.  May auto-translate
                 # an origin-centered STL into a bed-centered temp copy.
-                # One shared step: the plate gate (a plate that still holds
-                # the last print refuses until a spot is named, and the part
-                # is moved beside the occupant), the bed-fit gate (which
+                # One shared step: the plate gate (a named spot moves the
+                # part beside what the plate holds; with none named this
+                # door, which starts nothing, slices for an empty bed and
+                # says what the record holds), the bed-fit gate (which
                 # never re-centers a placed part), the slicer, and the
                 # second verdict on the sliced file.
                 result, slice_err, sinfo = _placed_slice(
                     input_path, effective_printer_id=effective_printer_id,
-                    printer_name=printer_name, placement=placement,
+                    printer_name=printer_name, placement=placement, starts_nothing=True,
                     profile_path=effective_profile, auto_center=auto_center,
                     output_dir=output_dir, slicer_path=slicer_path, material=material,
                     loaded_material=_loaded_material_for(printer_name, material),
@@ -3769,9 +3943,10 @@ class _SlicerToolsPlugin:
                 placement: Where the part goes when the plate still holds the
                     last print: ``[x, y]`` in mm (the part's footprint
                     origin), a named region (``"front-left"``, ``"center"``,
-                    ``"back-right"``, …), or ``"keep"``.  Omitted, an
-                    occupied plate refuses and lists the spots that would
-                    work; a clear plate reslices as before.  The response's
+                    ``"back-right"``, …), or ``"keep"``.  Omitted, the part
+                    is resliced for an empty bed, and a part Kiln's record
+                    still has on the plate is said in the message and
+                    ``plate_note``.  With a spot named, the response's
                     ``placement`` block is the clearance verdict, checked
                     again on the sliced file.  The clearance verdict is
                     always given; placing and starting a second print on an
@@ -3924,7 +4099,7 @@ class _SlicerToolsPlugin:
                 # one shared step (see _placed_slice) --
                 result, slice_err, sinfo = _placed_slice(
                     input_abs, effective_printer_id=effective_printer_id,
-                    printer_name=printer_name, placement=placement,
+                    printer_name=printer_name, placement=placement, starts_nothing=True,
                     profile_path=effective_profile, auto_center=auto_center,
                     output_dir=output_dir, slicer_path=slicer_path, material=material,
                     loaded_material=_loaded_material_for(printer_name, material),
@@ -4621,7 +4796,7 @@ class _SlicerToolsPlugin:
                 # shared step (see _placed_slice).
                 result, slice_err, sinfo = _placed_slice(
                     input_path, effective_printer_id=effective_printer_id,
-                    printer_name=printer_name, placement=placement,
+                    printer_name=printer_name, placement=placement, starts_nothing=False,
                     profile_path=effective_profile, auto_center=auto_center,
                     slicer_path=slicer, material_id=material, material=declared_material,
                     loaded_material=loaded_material,

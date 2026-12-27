@@ -1338,6 +1338,10 @@ class CrealityAdapter(PrinterAdapter):
         """``(size, time stamp)`` of *file_name*, from the Moonraker backend."""
         return self._backend.print_file_identity(file_name)
 
+    def spool_on_the_feed(self) -> dict[str, Any] | None:
+        """The spool active in Spoolman, from the Moonraker backend."""
+        return self._backend.spool_on_the_feed()
+
     def get_multi_material_status(self) -> Any:
         """The CFS as a :class:`~kiln.multi_material.MultiMaterialStatus`."""
         from kiln.multi_material import from_creality_cfs

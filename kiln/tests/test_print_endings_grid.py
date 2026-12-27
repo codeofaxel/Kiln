@@ -7,19 +7,24 @@ over a stand-in for the wire (the HTTP session, the serial port).  Each row
 then checks three things:
 
 * the word on this computer's print row, and who decided it;
-* the row the courier sends is keyed to the start it ends (``print_event_id``
-  is the id the start carried);
+* the row the courier sends names the start it ends (``print_event_id`` is
+  the id the start carried), or, for a yes the account recorded no start for,
+  goes under the print's own id and names none;
 * an ending nobody could name is ``unknown`` on the row and on the wire, and
   is never a success.
 
+Every row runs both ways: most yeses are given at the computer, and the
+account has no record of those starts.
+
 The start is opened the way ``PrinterAdapter.start_print`` opens it: the
 identity read at the start, under the yes the start rests on, then the
-pending row.
+pending row, on a computer signed in to a Kiln account.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlparse
@@ -30,12 +35,13 @@ import requests
 # Imported at module scope so the tool plugins load before the fixture below
 # points KILN_DB_PATH at a throwaway database.
 import kiln.server  # noqa: F401  (registers the tool plugins)
-from kiln import auth_session, outcome_courier
 from kiln import auto_record_hook as hook
+from kiln import outcome_courier
 from kiln.print_consent import PrintConsent, as_start_event_id, reset_consent, set_consent
 from kiln.printers import progress_motion as pm
 from kiln.printers.base import outcome_printer_name
 from kiln.registry import PrinterRegistry
+from tests import _account_bench
 
 EVT = "evt_0123456789abcdef"
 #: Two fault codes: one whose reading names the kind of failure, and one whose reading names none.
@@ -73,26 +79,27 @@ def bench(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def account(monkeypatch):
-    """A signed-in account whose server records every row pushed to it."""
-    pushed: list[dict[str, Any]] = []
+def account(monkeypatch, tmp_path):
+    """The person's account, recording every row pushed to it."""
+    computer, account = _account_bench.here(monkeypatch, tmp_path)
+    computer.sign_in("acct-1")
+    return account
 
-    def fake_request(tool, method, path, body=None, **kw):
-        if path == "/api/cloud/user/prefs":
-            return {"status": "success", "print_history": "account"}
-        rows = (body or {}).get("rows") or []
-        pushed.extend(rows)
-        return {"status": "success", "success": True,
-                "kept": [r["source_job_id"] for r in rows], "held": [], "refused": 0}
 
-    import kiln.history_courier as hc
+#: The start the account recorded for the print under test; ``None`` when it
+#: recorded none.
+_recorded: dict[str, str | None] = {"start": EVT}
 
-    monkeypatch.setattr(hc, "_request", fake_request)
-    monkeypatch.setattr(
-        auth_session, "resolve_api_bearer",
-        lambda *a, **k: auth_session.ApiBearer(token="tok", state="license"),
-    )
-    return pushed
+
+@pytest.fixture(autouse=True, params=[EVT, None], ids=["a start on record", "no start on record"])
+def recorded(request):
+    _recorded["start"] = request.param
+    yield request.param
+    _recorded["start"] = EVT
+
+
+#: For a test about the start record itself.
+on_record = pytest.mark.parametrize("recorded", [EVT], indirect=True, ids=["a start on record"])
 
 
 def _db():
@@ -101,9 +108,10 @@ def _db():
     return get_db()
 
 
-def _start(adapter, file_name: str, event_id: str | None = EVT) -> str:
+def _start(adapter, file_name: str, event_id: str | None = "") -> str:
     """Open the print's row as a start does, under a yes that carries
-    *event_id* (or under no yes at all)."""
+    *event_id* (or under no yes at all); left out, the start on record."""
+    event_id = _recorded["start"] if event_id == "" else event_id
     token = None
     if event_id:
         token = set_consent(PrintConsent(
@@ -119,21 +127,26 @@ def _start(adapter, file_name: str, event_id: str | None = EVT) -> str:
     return job_id
 
 
-def _row(event_id: str = EVT) -> dict[str, Any]:
+def _row() -> dict[str, Any]:
     rows = _db()._conn.execute(
-        "SELECT * FROM print_outcomes WHERE start_event_id = ?", (event_id,)
+        "SELECT * FROM print_outcomes WHERE COALESCE(start_event_id, '') = ?", (_recorded["start"] or "",)
     ).fetchall()
     assert len(rows) == 1, f"one row per start, found {len(rows)}"
     return dict(rows[0])
 
 
 def _send(account) -> dict[str, Any] | None:
-    """Run the courier now; the row it sent for the start, or ``None``."""
-    del account[:]
+    """Run the courier now; the row it sent for the start, or ``None``.  It
+    names the start on record, or none, and always carries the print's own id."""
+    account.sent()
     outcome_courier.push_owed(db=_db())
-    keyed = [r for r in account if r.get("print_event_id") == EVT]
-    assert len(keyed) <= 1
-    return keyed[0] if keyed else None
+    rows = account.sent()
+    assert len(rows) <= 1, rows
+    if not rows:
+        return None
+    assert rows[0].get("print_event_id") == _recorded["start"], rows[0]
+    assert re.fullmatch(r"[0-9a-f]{32}", rows[0]["source_job_id"]), rows[0]
+    return rows[0]
 
 
 def _no_success_anywhere() -> None:
@@ -330,7 +343,6 @@ def test_finished_on_a_bambu(monkeypatch, account):
     assert (row["outcome"], row["determined_by"]) == ("success", "observed")
     assert row["reached_plastic"] == 1
     sent = _send(account)
-    assert sent["print_event_id"] == EVT
     assert sent["ending"] == "success" and sent["reached_plastic"] is True
     _assert_private(sent, "garage", "bracket", "00M09A000000000", "192.0.2.20")
 
@@ -346,7 +358,7 @@ def test_finished_on_moonraker(account):
     row = _row()
     assert (row["outcome"], row["determined_by"]) == ("success", "observed")
     sent = _send(account)
-    assert (sent["print_event_id"], sent["ending"]) == (EVT, "success")
+    assert sent["ending"] == "success"
     assert "version_id" not in sent, "a print of no kept version names no version"
     _assert_private(sent, "shop", "bracket", "192.0.2.30")
 
@@ -372,7 +384,7 @@ def test_a_fault_mid_print_on_a_bambu_is_a_failure(monkeypatch, account, ran_out
     assert row["failure_mode"] == "filament_runout" and row["print_error"] == NAMED_FAULT
     assert row["reached_plastic"] == 1
     sent = _send(account)
-    assert (sent["print_event_id"], sent["ending"], sent["failure_mode"]) == (EVT, "failed", "filament_runout")
+    assert (sent["ending"], sent["failure_mode"]) == ("failed", "filament_runout")
     assert sent["reached_plastic"] is True
 
 
@@ -399,7 +411,7 @@ def test_an_error_state_on_prusalink_is_a_failure(account):
     assert (row["outcome"], row["determined_by"]) == ("failed", "observed")
     assert row["reached_plastic"] == 1
     sent = _send(account)
-    assert (sent["print_event_id"], sent["ending"]) == (EVT, "failed")
+    assert sent["ending"] == "failed"
 
 
 # ---------------------------------------------------------------------------
@@ -419,7 +431,7 @@ def test_a_cancel_from_kiln_is_cancelled(account):
     row = _row()
     assert (row["outcome"], row["determined_by"]) == ("cancelled", "observed")
     sent = _send(account)
-    assert (sent["print_event_id"], sent["ending"]) == (EVT, "cancelled")
+    assert sent["ending"] == "cancelled"
 
 
 def test_a_stop_at_the_printer_on_prusalink_is_cancelled(account):
@@ -446,7 +458,7 @@ def test_a_cancel_at_the_printer_on_moonraker_is_cancelled(account):
     row = _row()
     assert (row["outcome"], row["determined_by"]) == ("cancelled", "observed")
     sent = _send(account)
-    assert (sent["print_event_id"], sent["ending"]) == (EVT, "cancelled")
+    assert sent["ending"] == "cancelled"
 
 
 # ---------------------------------------------------------------------------
@@ -464,7 +476,7 @@ def test_a_fault_in_the_start_routine_is_a_failure_before_plastic(monkeypatch, a
     assert (row["outcome"], row["determined_by"]) == ("failed", "observed")
     assert row["reached_plastic"] == 0
     sent = _send(account)
-    assert (sent["print_event_id"], sent["ending"]) == (EVT, "failed")
+    assert sent["ending"] == "failed"
     assert sent["reached_plastic"] is False
 
 
@@ -478,7 +490,7 @@ def test_an_idle_out_of_the_start_routine_is_unknown_before_plastic(monkeypatch,
     assert (row["outcome"], row["determined_by"]) == ("unknown", "inferred")
     assert row["reached_plastic"] == 0
     sent = _send(account)
-    assert (sent["print_event_id"], sent["ending"]) == (EVT, "unknown")
+    assert sent["ending"] == "unknown"
     assert sent["reached_plastic"] is False
     _no_success_anywhere()
 
@@ -503,7 +515,7 @@ def test_offline_mid_print_then_idle_is_unknown_until_the_person_says(account):
     row = _row()
     assert (row["outcome"], row["determined_by"]) == ("unknown", "inferred")
     first = _send(account)
-    assert (first["print_event_id"], first["ending"]) == (EVT, "unknown")
+    assert first["ending"] == "unknown"
     _no_success_anywhere()
 
     # The person says it was a power cut.
@@ -515,7 +527,7 @@ def test_offline_mid_print_then_idle_is_unknown_until_the_person_says(account):
     assert (row["outcome"], row["failure_mode"], row["determined_by"]) == ("failed", "power_loss", "user_reported")
     again = _send(account)
     assert again is not None, "a surer word is sent again"
-    assert (again["print_event_id"], again["ending"], again["failure_mode"]) == (EVT, "failed", "power_loss")
+    assert (again["ending"], again["failure_mode"]) == ("failed", "power_loss")
     assert again["determined_by"] == "user_reported"
     assert again["source_job_id"] == first["source_job_id"]
 
@@ -534,7 +546,7 @@ def test_offline_mid_print_then_shown_finished_is_a_success(account):
     row = _row()
     assert (row["outcome"], row["determined_by"]) == ("success", "inferred")
     sent = _send(account)
-    assert (sent["print_event_id"], sent["ending"]) == (EVT, "success")
+    assert sent["ending"] == "success"
 
 
 def test_the_watcher_gone_is_unknown_on_the_next_connection(account):
@@ -553,7 +565,7 @@ def test_the_watcher_gone_is_unknown_on_the_next_connection(account):
     row = _row()
     assert (row["outcome"], row["determined_by"]) == ("unknown", "inferred")
     sent = _send(account)
-    assert (sent["print_event_id"], sent["ending"]) == (EVT, "unknown")
+    assert sent["ending"] == "unknown"
     _no_success_anywhere()
 
 
@@ -574,7 +586,7 @@ def test_a_bare_idle_on_octoprint_is_unknown_never_success(account):
     assert (row["outcome"], row["determined_by"]) == ("unknown", "inferred")
     assert row["reached_plastic"] == 1
     sent = _send(account)
-    assert (sent["print_event_id"], sent["ending"]) == (EVT, "unknown")
+    assert sent["ending"] == "unknown"
     _no_success_anywhere()
 
 
@@ -589,7 +601,7 @@ def test_a_bare_idle_on_usb_is_unknown_never_success(monkeypatch, account):
     row = _row()
     assert (row["outcome"], row["determined_by"]) == ("unknown", "inferred")
     sent = _send(account)
-    assert (sent["print_event_id"], sent["ending"]) == (EVT, "unknown")
+    assert sent["ending"] == "unknown"
     _no_success_anywhere()
 
 
@@ -625,18 +637,21 @@ def test_usb_names_a_finish_when_the_file_ran_out(monkeypatch, account):
 # ---------------------------------------------------------------------------
 
 
-def test_a_start_with_no_record_sends_no_ending_keyed_to_a_start(monkeypatch, account):
+@pytest.mark.parametrize("recorded", [None], indirect=True, ids=["no start on record"])
+def test_a_start_with_no_record_sends_its_ending_and_names_no_start(monkeypatch, account):
     adapter = _bambu(monkeypatch)
-    _start(adapter, "bracket.3mf", event_id=None)
+    _start(adapter, "bracket.3mf")
     _frame(adapter, "RUNNING", layer=12, percent=40)
     _frame(adapter, "FINISH", layer=80, percent=100)
 
-    rows = [dict(r) for r in _db()._conn.execute("SELECT * FROM print_outcomes").fetchall()]
-    assert [r["outcome"] for r in rows] == ["success"]
-    assert rows[0]["start_event_id"] is None
-    del account[:]
-    outcome_courier.push_owed(db=_db())
-    assert account == []
+    row = _row()
+    assert (row["outcome"], row["start_event_id"]) == ("success", None)
+    sent = _send(account)
+    assert (sent["ending"], sent["determined_by"]) == ("success", "observed")
+    assert "print_event_id" not in sent and "version_id" not in sent
+    assert sent["source_job_id"] not in (row["job_id"], "bracket")
+    _assert_private(sent, "garage", "bracket", "00M09A000000000", "192.0.2.20")
+    assert _send(account) is None, "sent once"
 
 
 def test_a_print_is_sent_when_it_ends_and_not_before(monkeypatch, account):
@@ -647,9 +662,10 @@ def test_a_print_is_sent_when_it_ends_and_not_before(monkeypatch, account):
     assert _row()["outcome"] == "pending"
     assert _send(account) is None
     _frame(adapter, "FINISH", layer=80, percent=100)
-    assert _send(account)["print_event_id"] == EVT
+    assert _send(account)["ending"] == "success"
 
 
+@on_record
 def test_one_start_keys_one_row(monkeypatch):
     adapter = _bambu(monkeypatch)
     _start(adapter, "first.3mf")
@@ -658,6 +674,7 @@ def test_one_start_keys_one_row(monkeypatch):
     assert _row()["file_name"] == "first.3mf"
 
 
+@on_record
 def test_an_id_that_is_not_a_start_record_is_dropped(monkeypatch):
     for bad in ("evt_123", "EVT_0123456789ABCDEF", "evt_0123456789abcdef; drop", "auth_0123456789abcdef", 7, None):
         assert as_start_event_id(bad) == ""
@@ -667,6 +684,7 @@ def test_an_id_that_is_not_a_start_record_is_dropped(monkeypatch):
     assert [r[0] for r in held] == [None]
 
 
+@on_record
 def test_a_relayed_start_carries_the_servers_record_onto_its_yes():
     from kiln.bridge_client import _consent_from_authority
 
@@ -677,6 +695,7 @@ def test_a_relayed_start_carries_the_servers_record_onto_its_yes():
     assert consent.start_event_id == ""
 
 
+@on_record
 def test_a_local_start_keeps_the_record_the_account_answered(monkeypatch):
     from kiln import bridge_client
 
@@ -693,6 +712,7 @@ def test_a_local_start_keeps_the_record_the_account_answered(monkeypatch):
     assert bridge_client.record_start(**ask) is False
 
 
+@on_record
 def test_an_older_database_gains_the_two_columns(tmp_path):
     import sqlite3
 

@@ -21,6 +21,7 @@ import pytest
 
 from kiln import after_print_question, auth_session, ending_question, outcome_courier
 from kiln.persistence import KilnDB
+from tests import _account_bench
 
 RULE = "Ask once, when they have the part in hand. Record what they say and never pick an answer for them."
 CALL = ('ingest_measurement(measurement_kind="joint_fit", payload={"result": "stuck", "joint": "lid", '
@@ -44,11 +45,8 @@ def db(tmp_path):
 
 
 @pytest.fixture
-def signed_in(monkeypatch):
-    monkeypatch.setattr(
-        auth_session, "resolve_api_bearer",
-        lambda *a, **k: auth_session.ApiBearer(token="tok", state="license"),
-    )
+def signed_in(monkeypatch, tmp_path):
+    return _account_bench.signed_in(monkeypatch, tmp_path)
 
 
 @pytest.fixture

@@ -52,6 +52,7 @@ from kiln.printers.base import (
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
+from kiln.spool_said import from_prusa_material
 
 logger = logging.getLogger(__name__)
 
@@ -860,6 +861,19 @@ class PrusaLinkAdapter(PrinterAdapter):
         except Exception as exc:  # pragma: no cover - defensive
             raise PrinterError(f"Kiln couldn't read the printer's info: {_plain_words.said(exc)}.") from exc
         return from_prusa_info(info)
+
+    def spool_on_the_feed(self) -> dict[str, Any] | None:
+        """The plastic a printer that prints one filament says is loaded; it names no color."""
+        from kiln.printer_feeds import printer_feeds
+
+        feeds = printer_feeds(self.declared_printer_model())
+        if feeds.count != 1 or feeds.most is not None:
+            return None
+        try:
+            return from_prusa_material(_safe_get(self._get_json("/api/printer"), "telemetry", "material", default=None))
+        except Exception:  # noqa: BLE001 -- a printer that does not say has none
+            logger.debug("loaded plastic not read", exc_info=True)
+            return None
 
     def get_state(self) -> PrinterState:
         """Retrieve the current printer state and temperatures."""

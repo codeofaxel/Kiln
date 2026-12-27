@@ -69,6 +69,8 @@ from kiln.print_consent import (
     SOURCE_TERMINAL,
     SOURCE_WINDOW,
     Copies,
+    as_start_event_id,
+    start_event_of_this_call,
 )
 from kiln.spool_pick import GIVEN_BEFORE
 
@@ -314,6 +316,10 @@ class Clearance:
     #: How many copies of the part the yes is for: a plate of any other
     #: number is not covered.
     copies: Copies = ONE_COPY
+    #: The record Kiln's servers made of the start this yes is for
+    #: (:attr:`kiln.print_consent.PrintConsent.start_event_id`), or ``""``.
+    #: It goes with the yes to whichever print it starts.
+    start_event_id: str = ""
 
     def covers_printer(self, printer_name: str | None) -> bool:
         return _scope_covers(self.scope, self.printer_name, printer_name)
@@ -559,6 +565,7 @@ def grant(
     spool: dict[str, Any] | None = None,
     plate_number: int | None = None,
     copies: Copies = ONE_COPY,
+    start_event_id: str = "",
 ) -> Clearance:
     """Record that this call may start *file_name* on *printer_name*:
     *copies* of it, when the yes was for more than one."""
@@ -570,7 +577,7 @@ def grant(
         yes_sha256=str(yes_sha256 or ""), preview_sha256=str(preview_sha256 or ""),
         from_record=bool(from_record), approval_id=str(approval_id or ""), tool_slot_approval=tool_slot_approval,
         spool=spool if isinstance(spool, dict) and spool else None,
-        plate_number=plate_number, copies=copies,
+        plate_number=plate_number, copies=copies, start_event_id=as_start_event_id(start_event_id),
     )
     _current.set(clearance)
     if source in PERSON_NOW_SOURCES and not from_record:
@@ -810,6 +817,7 @@ def record_for(clearance: Clearance | None) -> dict[str, Any] | None:
         **({"approval_id": clearance.approval_id} if clearance.approval_id else {}),
         **({"plate_number": clearance.plate_number} if clearance.plate_number else {}),
         **({"copies": list(clearance.copies)} if clearance.copies != ONE_COPY else {}),
+        **({"start_event_id": clearance.start_event_id} if clearance.start_event_id else {}),
         **({"given_in": call} if not clearance.from_record and (call := _this_call()) else {}),
     }
 
@@ -1015,6 +1023,7 @@ def grant_from_record(
         spool=spool if spool is None or isinstance(spool, dict) else {"unread": True},
         plate_number=record.get("plate_number") if isinstance(record.get("plate_number"), int) else None,
         copies=_copies_from_record(record),
+        start_event_id=record.get("start_event_id") or "",
     )
 
 
@@ -1430,6 +1439,19 @@ def starting_spool() -> dict[str, Any] | None:
     """The spool the approval taken by this adapter start names, or ``None``."""
     clearance = _starting.get()
     return clearance.spool if clearance is not None else None
+
+
+def starting_event() -> str:
+    """The record Kiln's servers made of the start now being made, or ``""``:
+    the one that came with the yes this start used.
+
+    A yes stored for a later start answers for itself alone, whatever call it
+    is started from.  Any other was given in this call, whose own consent is
+    asked when the clearance names no record."""
+    clearance = _starting.get()
+    if clearance is not None and (clearance.start_event_id or clearance.from_record):
+        return clearance.start_event_id
+    return start_event_of_this_call()
 
 
 def adapter_verdict(

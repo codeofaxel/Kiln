@@ -17,6 +17,7 @@ from kiln.bambu_trays import tray_id as _bambu_tray_id
 from kiln.color_distance import delta_e_76, hex_to_lab, normalize_hex
 from kiln.gcode import slicer_filament_types
 from kiln.gcode_metadata import read_member_text, sliced_gcode_member
+from kiln.spool_said import from_bambu_tray, from_slot
 from kiln.untrusted_zip import UntrustedZipFile
 
 __all__ = [
@@ -293,6 +294,15 @@ class Tray:
     unlabeled: bool = False
     #: The one nozzle its unit feeds (``"left"``, ``"right"``), where the printer says so.
     feeds: str | None = None
+    #: All the printer states of the spool itself, for a print's record; never read to plan one.
+    spool: dict[str, Any] | None = field(default=None, compare=False)
+
+    @property
+    def said(self) -> dict[str, Any] | None:
+        """The spool as this reading states it (:mod:`kiln.spool_said`)."""
+        if self.spool is not None:
+            return self.spool
+        return from_slot("" if self.material == UNREAD_MATERIAL else self.material, None if self.unlabeled else self.hex6)
 
     @property
     def tray_id(self) -> int:
@@ -342,6 +352,7 @@ def loaded_trays(ams_info: dict[str, Any] | None) -> list[Tray]:
                 own_tool=box is not None, prints_from=box is not None and found.slot in box.prints_from,
                 unlabeled=box is not None and hex6 == UNPICKED_COLOR,
                 feeds=found.unit_record.get("feeds_nozzle"),
+                spool=None if box is not None and hex6 == UNPICKED_COLOR else from_bambu_tray(tray),
             )
         )
     out.sort(key=lambda t: (t.unit, t.slot))

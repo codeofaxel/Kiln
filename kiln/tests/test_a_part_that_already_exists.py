@@ -34,7 +34,7 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setenv("KILN_AUTH_HOME", str(tmp_path))
     monkeypatch.delenv("KILN_LICENSE_KEY", raising=False)
     monkeypatch.setattr("kiln.terms.sync_to_account", lambda **k: None)
-    monkeypatch.setattr(server, "_get_registry", lambda: types.SimpleNamespace(list_names=lambda: ["garage"]))
+    monkeypatch.setattr(server, "_get_registry", lambda: types.SimpleNamespace(list_machines=lambda: ["garage"]))
     monkeypatch.setattr(server, "_marketplace_registry", types.SimpleNamespace(connected=[]))
     return server
 

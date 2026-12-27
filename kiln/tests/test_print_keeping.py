@@ -24,6 +24,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from kiln import monitor_twin, print_keeping
+from tests import _account_bench
+from tests._account_bench import owed_here
 
 
 @pytest.fixture
@@ -164,7 +166,8 @@ class TestAPrintNotKept:
         assert stats.get("prints", 0) == 1, "counted, anonymously"
         assert not stats.get("pending_starts"), "no token naming the print"
 
-    def test_nothing_of_it_is_left_once_it_ends(self, home):
+    def test_nothing_of_it_is_left_once_it_ends(self, home, monkeypatch):
+        _account_bench.signed_in(monkeypatch, home)
         adapter = _printer()
         _start(adapter, keep_record=False)
         _end(adapter)
@@ -173,7 +176,7 @@ class TestAPrintNotKept:
         assert _rows() == []
         from kiln.persistence import get_db
 
-        assert get_db().outcomes_owed_to_account() == []
+        assert owed_here(get_db()) == []
         # The ending reported by hand afterwards is not recorded either.
         from kiln.plugins.learning_tools import record_print_outcome
 
@@ -221,6 +224,7 @@ class TestAPrintNotKept:
 
 class TestThisComputerOnly:
     def test_rows_stay_here_and_nothing_goes_up(self, home, monkeypatch):
+        _account_bench.signed_in(monkeypatch, home)
         print_keeping.remember_account_choice(print_keeping.COMPUTER)
         adapter = _printer()
         out = _start(adapter, version_id="v1", design_id="d1")
@@ -230,13 +234,12 @@ class TestThisComputerOnly:
         assert rows and all(r["kept"] == "local" for r in rows)
         from kiln.persistence import get_db
 
-        assert get_db().outcomes_owed_to_account() == []
+        assert owed_here(get_db()) == []
         from kiln import outcome_courier
 
         calls: list[Any] = []
         monkeypatch.setattr("kiln.history_courier._request", lambda *a, **k: calls.append(a) or {
             "status": "success", "print_history": "computer"})
-        monkeypatch.setattr("kiln.auth_session.resolve_api_bearer", lambda: MagicMock(token="t"))
         answer = outcome_courier.push_owed(wait=1)
         assert answer["sent"] == 0
         assert all(c[2] != outcome_courier.PUSH_PATH for c in calls), "nothing pushed"
@@ -618,6 +621,7 @@ class TestWhenSomethingGoesWrongTheAskStands:
             raise RuntimeError("the team rules could not be read")
 
         monkeypatch.setattr(print_keeping, "_team_rule_at_start", _boom)
+        _account_bench.signed_in(monkeypatch, home)
         adapter = _printer()
         out = _start(adapter, keep_record=False, design_id="team-design")
         assert out["success"] is True and out["print_kept"] == "none"
@@ -626,7 +630,7 @@ class TestWhenSomethingGoesWrongTheAskStands:
         assert _rows() == []
         from kiln.persistence import get_db
 
-        assert get_db().outcomes_owed_to_account() == []
+        assert owed_here(get_db()) == []
         assert monitor_twin.active_twin("shop-x1") is None
         assert "secret_part" not in _everything_on_disk(home)
 

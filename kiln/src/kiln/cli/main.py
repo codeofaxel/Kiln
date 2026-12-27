@@ -497,6 +497,7 @@ def _cli_placed_slice(
     plan: dict[str, Any],
     placement: str | None,
     json_mode: bool,
+    starts_nothing: bool,
     slicer: Any | None = None,
     **slice_kwargs: Any,
 ) -> tuple[Any, dict[str, Any]]:
@@ -508,6 +509,10 @@ def _cli_placed_slice(
     Returns ``(result, placement_info)``.  No configured printer means no
     plate record, and the slice proceeds as it always did.  *slicer* lets
     the multi-color path slice its copies through the same gate.
+
+    Each command states *starts_nothing*: true when it makes a file and
+    stops, so a part on the plate record is said on the result and not
+    refused on; false when the command can go on to send or start the file.
     """
     from kiln.plugins.slicer_tools import _placed_slice
 
@@ -523,6 +528,7 @@ def _cli_placed_slice(
         profile_path=plan.get("profile_path"),
         adapter=adapter,
         slicer=slicer,
+        starts_nothing=starts_nothing,
         **slice_kwargs,
     )
     if err is not None:
@@ -2868,6 +2874,11 @@ def auth(
         raise click.UsageError(f"{needs_sentence(printer_type, gaps)} Pass it with {flags}.")
     # A new name holding the printer's address or serial goes wherever the
     # name goes; it is held before anything is saved, with a clean one offered.
+    from kiln.printer_names import reserved_name_said
+
+    reserved = None if saved_name(name) else reserved_name_said(name)
+    if reserved:
+        raise click.UsageError(f"{reserved} Nothing was saved.")
     advice = None if keep_name or saved_name(name) else name_advice(
         name,
         printer_model=printer_model,
@@ -5514,6 +5525,11 @@ def printers(json_mode: bool) -> None:
     """List configured printers."""
     result = _list_printers()
     click.echo(format_printers(result, json_mode=json_mode))
+    if not json_mode:
+        from kiln.saved_as_default import listing
+
+        for note in listing("terminal")["notes"]:
+            click.echo(note)
 
 
 @cli.command()
@@ -5762,8 +5778,9 @@ def _echo_ironing_notes(result: Any) -> None:
     default=None,
     help=(
         "Where the part goes when the plate still holds the last print: '[x, y]' in mm, "
-        "a region such as front-left or center, or 'keep'. Omitted, an occupied plate refuses "
-        "and lists the spots that would work."
+        "a region such as front-left or center, or 'keep'. Omitted, the part is sliced for an "
+        "empty bed and the result says what Kiln's record of the plate holds; with --print-after, "
+        "an occupied plate refuses and lists the spots that would work."
     ),
 )
 @click.option(
@@ -5986,6 +6003,7 @@ def slice(
 
             result, placement_info = _cli_placed_slice(
                 ctx, input_file, plan=plan, placement=placement, json_mode=json_mode,
+                starts_nothing=not print_after,
                 slicer=lambda path, **kw: slice_multicolor_copies(path, copies, spacing_mm=spacing, **kw),
                 **owner_asks(soft_nozzle_confirmed),
                 slicer_path=slicer,
@@ -6027,6 +6045,7 @@ def slice(
             fill_kwargs: dict[str, Any] = {"copies": copies, "spacing_mm": spacing} if fill else {}
             result, placement_info = _cli_placed_slice(
                 ctx, actual_input, plan=plan, placement=placement, json_mode=json_mode,
+                starts_nothing=not print_after,
                 **fill_kwargs,
                 **owner_asks(
                     soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
@@ -6074,6 +6093,9 @@ def slice(
                 click.echo(_json.dumps({"status": "success", "data": payload}, indent=2))
             else:
                 click.echo(result.message)
+                plate_note = getattr(result, "plate_note", None)
+                if plate_note and plate_note not in (result.message or ""):
+                    click.echo(f"Plate: {plate_note}")
                 click.echo(f"Output: {result.output_path}")
                 click.echo(f"Material: {plan['material']}")
                 if placement_info.get("approval_note"):
@@ -7046,8 +7068,8 @@ def history(limit: int, filter_status: str | None, json_mode: bool) -> None:
     """Show print history from the local database, newest first.
 
     Every print this computer saw end, started from the queue or directly,
-    with how it ended, how long it took and, for a print Kiln started whose
-    file stated it, how much plastic it used.
+    with how it ended, how long it took and, for a print Kiln started, the
+    plastic and color it was made in and how much it used, where known.
     """
     try:
         from kiln.persistence import get_db
@@ -10882,6 +10904,12 @@ def setup(skip_discovery: bool, discovery_timeout: float) -> None:
     name = click.prompt("  Friendly name for this printer", default=suggested_name)
     # Sanitize: lowercase, no spaces
     name = name.strip().lower().replace(" ", "-")
+    from kiln.printer_names import reserved_name_said
+
+    while not saved_name(name) and reserved_name_said(name):
+        click.echo(click.style(f"  {reserved_name_said(name)}", fg="yellow"))
+        name = click.prompt("  Friendly name for this printer", default=suggested_name)
+        name = name.strip().lower().replace(" ", "-")
     # A new name holding the printer's address or serial is said once, with
     # a clean one offered; typing their own name again keeps it.
     advice = None if saved_name(name) else name_advice(
@@ -12188,6 +12216,8 @@ def generate_and_print_cmd(
 
         slice_result, _placement_info = _cli_placed_slice(
             ctx, model_path, plan=plan, placement=placement, json_mode=json_mode,
+            # The file is sent to the printer here, and --auto-print starts it.
+            starts_nothing=False,
             **owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
             slicer_path=slicer,
             extra_args=plan["extra_args"] or None,
@@ -13567,6 +13597,12 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
         checks.append({"name": "config", "ok": False, "detail": str(exc)})
     except Exception as exc:
         checks.append({"name": "config", "ok": False, "detail": str(exc)})
+    # A printer saved under the word "default" beside the active printer, or
+    # one Kiln gave a name of its own (kiln.saved_as_default, the one reader).
+    from kiln.saved_as_default import listing as _default_word_listing
+
+    for _note in _default_word_listing("terminal")["notes"]:
+        checks.append({"name": "printer_names", "ok": True, "warn": True, "detail": _note})
 
     # 5b. Printer names: a saved name holding a printer's address or serial
     # goes wherever the name goes.  A checkup says so on every run.
