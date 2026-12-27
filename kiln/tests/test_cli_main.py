@@ -2187,9 +2187,9 @@ class TestMonitor:
         with p1, p2, p3, patch(
             "kiln.print_health_monitor.PrintHealthMonitor", return_value=mock_instance,
         ):
-            # --timeout caps the wait in case anything blocks.
+            # --timeout caps the wait in case anything blocks; the print is over long before it.
             result = runner.invoke(
-                cli, ["--printer", "test-printer", "monitor", "--json", "--timeout", "1"],
+                cli, ["--printer", "test-printer", "monitor", "--json", "--timeout", "60"],
             )
 
         assert mock_instance.start_monitoring.called, result.output
@@ -2210,18 +2210,19 @@ class TestMonitor:
             "kiln.print_health_monitor.PrintHealthMonitor", return_value=mock_instance,
         ), patch("kiln.server._coverage_line_for", return_value=line):
             result = runner.invoke(
-                cli, ["--printer", "test-printer", "monitor", "--timeout", "1"],
+                cli, ["--printer", "test-printer", "monitor", "--timeout", "60"],
             )
         assert line in result.output, result.output
         assert result.output.index("Monitoring printer") < result.output.index("What is watching")
 
+        self._prints_then_finishes(mock_adapter)
         with p1, p2, p3, patch(
             "kiln.print_health_monitor.PrintHealthMonitor", return_value=mock_instance,
         ), patch("kiln.server._coverage_line_for", return_value=None):
             result = runner.invoke(
-                cli, ["--printer", "test-printer", "monitor", "--timeout", "1"],
+                cli, ["--printer", "test-printer", "monitor", "--timeout", "60"],
             )
-        assert "What is watching" not in result.output, result.output
+        assert "Monitoring printer" in result.output and "What is watching" not in result.output, result.output
 
     def test_monitor_command_passes_interval_flag(
         self, runner, mock_adapter, config_file
@@ -2233,7 +2234,7 @@ class TestMonitor:
             "kiln.print_health_monitor.PrintHealthMonitor", return_value=mock_instance,
         ):
             result = runner.invoke(
-                cli, ["monitor", "--interval", "5", "--json", "--timeout", "1"],
+                cli, ["monitor", "--interval", "5", "--json", "--timeout", "60"],
             )
 
         assert mock_instance.start_monitoring.called, result.output
@@ -2254,7 +2255,7 @@ class TestMonitor:
             "kiln.print_health_monitor.PrintHealthMonitor", return_value=mock_instance,
         ):
             result = runner.invoke(
-                cli, ["monitor", "--auto-cancel", "--json", "--timeout", "1"],
+                cli, ["monitor", "--auto-cancel", "--json", "--timeout", "60"],
             )
 
         assert mock_instance.start_monitoring.called, result.output
@@ -2400,7 +2401,7 @@ class TestMonitor:
                     "--printer", "test-printer",
                     "monitor", "--json",
                     "--interval", "0.1",
-                    "--timeout", "1",
+                    "--timeout", "60",
                 ],
             )
 
@@ -2489,7 +2490,7 @@ class TestMonitor:
         ):
             result = runner.invoke(
                 cli,
-                ["--printer", "test-printer", "monitor", "--timeout", "1"],
+                ["--printer", "test-printer", "monitor", "--timeout", "60"],
             )
 
         # Either the Rich panel title shows up, or (if Rich isn't
