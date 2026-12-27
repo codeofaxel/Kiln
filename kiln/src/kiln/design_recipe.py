@@ -261,10 +261,18 @@ def save_recipe(recipe: DesignRecipe, directory: str) -> str:
     # rewritten to the ~/.kiln home BEFORE the recipe + its versioned snapshot
     # are written.  Single chokepoint — see kiln.asset_store + the
     # audit_asset_durability gate.
+    from kiln import part_notes
     from kiln.asset_store import persist_asset
     from kiln.slicer_layer import keep_on_record
 
     if recipe.stl_path:
+        # What is known of the part is on the version, read from the file it
+        # was saved from: the design's own copy can stand for two versions.
+        given = os.path.abspath(os.path.expanduser(recipe.stl_path))
+        recipe.provenance = part_notes.on_record(
+            recipe.provenance, part_notes.of_file(given),
+            record_first=os.path.dirname(given) == os.path.abspath(directory),
+        )
         recipe.stl_path = persist_asset(recipe.stl_path, directory, prefix="mesh")
     # The layer height the mesh was designed in rides on the version, so a
     # copy of the version anywhere slices in it (kiln.slicer_layer).
@@ -524,6 +532,7 @@ PART_FACT_KEYS = frozenset({
     "mesh_conversion",
     "origin",
     "original_step",
+    "part_color",
     "piece_of",
     "pose",
     "product_type",

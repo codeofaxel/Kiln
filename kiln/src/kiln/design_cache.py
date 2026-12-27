@@ -38,6 +38,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kiln import part_notes
 from kiln.plain_words import listed as _listed
 
 logger = logging.getLogger(__name__)
@@ -398,6 +399,7 @@ class DesignCache:
             # Same bytes, so the same notes; a note written since the first
             # add reaches the cached copy too.
             carry_companions(os.path.abspath(file_path), existing.file_path)
+            part_notes.copied(os.path.abspath(file_path), existing.file_path, first=False)
             self._hits += 1
             logger.info(
                 "File already cached (hash=%s, id=%s)",
@@ -430,6 +432,7 @@ class DesignCache:
         from kiln.asset_store import carry_companions
 
         carry_companions(os.path.abspath(file_path), dest_path)
+        part_notes.copied(os.path.abspath(file_path), dest_path)
         file_size = os.path.getsize(dest_path)
 
         design_id = secrets.token_hex(8)

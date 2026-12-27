@@ -402,6 +402,8 @@ def _not_kept(pending: Pending) -> dict[str, Any]:
 def _keep(pending: Pending, output: str) -> dict[str, Any]:
     """Keep *output* as the next version of the design whose newest version
     the edit started from; the ``saved_version`` block."""
+    from kiln import part_notes
+    from kiln.asset_store import carry_companions
     from kiln.design_recipe import create_new_version, load_recipe, save_recipe
     from kiln.history_courier import after_local_save
 
@@ -411,10 +413,13 @@ def _keep(pending: Pending, output: str) -> dict[str, Any]:
     head_path = folder / ".kiln_recipe.json"
     suffix = Path(output).suffix.lower() or ".stl"
     copy = folder / f"mesh.{_sha256(output)[:16]}{suffix}"
-    if not copy.is_file():
+    first = not copy.is_file()
+    if first:
         tmp = copy.with_name(copy.name + ".part")
         shutil.copyfile(output, tmp)
         os.replace(tmp, copy)
+    carry_companions(output, str(copy))
+    part_notes.copied(output, str(copy), first=first)
     from kiln.version_numbers import numbers_lock
 
     # Held from taking the version's number until its file is written, so a
@@ -443,6 +448,7 @@ def _keep(pending: Pending, output: str) -> dict[str, Any]:
             # of this one, and what the design itself is stays with it.
             recipe.source_scad, recipe.parameters, recipe.parts = "", {}, []
             recipe.provenance = {k: provenance[k] for k in _OF_THE_DESIGN if k in provenance} or None
+        recipe.provenance = part_notes.on_record(recipe.provenance, part_notes.of_file(output))
         save_recipe(recipe, str(folder))
     extra = after_local_save(parent.design_id)
     from kiln.print_links import link_soon
@@ -544,6 +550,9 @@ class Edit:
     """One edit of one file, in progress (see :func:`around`)."""
 
     def __init__(self, door: str, path: str) -> None:
+        from kiln import part_notes
+
+        self._noted = part_notes.begin(door, {"file_path": path})
         self._pending: Any = None
         self._here: Pending | None = None
         try:
@@ -558,6 +567,9 @@ class Edit:
         """*result* -- the edit's answer, a dict naming the edited file under
         ``path`` or ``output_path`` -- plus ``saved_version`` when the edit was
         kept, or why it was not."""
+        from kiln import part_notes
+
+        part_notes.finish(self._noted, result)
         here, self._here = self._here, None
         if here is not None:
             return finish_here(here, result)
