@@ -64,6 +64,8 @@ _SD_PROGRESS_RE = re.compile(r"SD printing byte\s+(?P<current>\d+)\s*/\s*(?P<tot
 #: What firmwares answer M27 with no print on, and with one held.
 _NO_CARD_PRINT = ("not sd printing", "not currently playing")
 _CARD_PRINT_HELD = ("sd print paused", "sd print is paused", "print saved")
+#: Words about a print, which "printer" and "display" are not.
+_ABOUT_A_PRINT_RE = re.compile(r"print(?!er)|(?<!dis)play")
 
 _FIRMWARE_RE = re.compile(r"FIRMWARE_NAME:(?P<name>[^\s]+)")
 _FIRMWARE_VER_RE = re.compile(r"FIRMWARE_VERSION:(?P<version>[^\s]+)")
@@ -662,23 +664,24 @@ class SerialPrinterAdapter(PrinterAdapter):
 
         Idle is what it says, never what is left when it says nothing.
         """
-        try:
-            said = self._send_command("M27")
-        except UnsupportedCommand:
-            return PrinterStatus.IDLE, None  # it prints from no card
-        except PrinterError:
-            logger.debug("M27 query failed; whether it is printing is not known", exc_info=True)
-            return PrinterStatus.UNKNOWN, None
-        counted = _SD_PROGRESS_RE.search(said)
-        words = said.lower()
-        if counted is None and any(held in words for held in _CARD_PRINT_HELD):
-            self._says_its_card = True
-            return PrinterStatus.PAUSED, None
-        if counted is None and not any(none in words for none in _NO_CARD_PRINT):
-            # Not an answer: words about a print that Kiln does not know, or a bare ok from one that has said more
-            unsaid = self._says_its_card or "printing" in words or "playing" in words
+        unsaid = self._says_its_card
+        for _ in range(3):  # a bare ok may be an answer cut short: asked again
+            try:
+                said = self._send_command("M27")
+            except UnsupportedCommand:
+                return PrinterStatus.IDLE, None  # it prints from no card
+            except PrinterError:
+                logger.debug("M27 query failed; whether it is printing is not known", exc_info=True)
+                return PrinterStatus.UNKNOWN, None
+            counted, words = _SD_PROGRESS_RE.search(said), said.lower()
+            if counted or any(known in words for known in (*_NO_CARD_PRINT, *_CARD_PRINT_HELD)):
+                break
+            unsaid = unsaid or _ABOUT_A_PRINT_RE.search(words) is not None
+        else:
             return (PrinterStatus.UNKNOWN if unsaid else PrinterStatus.IDLE), None
         self._says_its_card = True
+        if counted is None and any(held in words for held in _CARD_PRINT_HELD):
+            return PrinterStatus.PAUSED, None
         current, total = (int(counted.group("current")), int(counted.group("total"))) if counted else (0, 0)
         if current < total:
             return (PrinterStatus.PAUSED if self._paused else PrinterStatus.PRINTING), None
@@ -690,11 +693,7 @@ class SerialPrinterAdapter(PrinterAdapter):
     def _refuse_on_a_card_print(self, doing: str) -> None:
         """Raise while a print is on the card, or when the printer does not
         say: writing or deleting any file there ends the print."""
-        for _ in range(3):  # a bare ok may be an answer cut short: asked again
-            card = self._card_print()[0]
-            if self._says_its_card and card is not PrinterStatus.UNKNOWN:
-                break
-        refuse_on_a_print(PrinterState(connected=True, state=card), doing)
+        refuse_on_a_print(PrinterState(connected=True, state=self._card_print()[0]), doing)
 
     def get_job(self) -> JobProgress:
         """Retrieve progress info for the active SD print job."""

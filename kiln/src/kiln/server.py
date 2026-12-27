@@ -328,6 +328,7 @@ from kiln.printers.base import (
     apply_declared_model,
     nothing_behind,
     read_machine_identity_bounded,
+    unsaid_note,
     why_it_stopped,
 )
 from kiln.printers.command_verdict import CommandVerdict
@@ -14036,11 +14037,13 @@ def clear_printer_error(printer_name: str | None = None) -> dict:
         # acknowledgement that resets a board would end it far less gracefully
         # than cancel_print would.
         state = adapter.get_state()
-        # A reading too old to vouch for shows neither a fault nor a clear
-        # bed, so nothing is sent on it.
-        unread = unread_note(state)
-        if unread:
-            return _error_dict(unread, code=_printer_reach.DID_NOT_ANSWER)
+        # A printer that does not say, or does not answer, may be printing,
+        # so nothing is sent.  One that answers that it is off, or that its
+        # own program has lost, has no print on it.
+        answers_off = nothing_behind(state) or (state.connected and status_is_unreachable(state.state))
+        unsaid = None if answers_off else unsaid_note(state)
+        if unsaid:
+            return _error_dict(unsaid, code=_printer_reach.DID_NOT_ANSWER)
         # ``effective_state``: a fault takes the headline while the machine
         # goes on doing what it was doing, and this asks what it is doing.
         # The bare state word would read a faulted live print as not-live and
@@ -14082,8 +14085,8 @@ def clear_printer_error(printer_name: str | None = None) -> dict:
             # Read back rather than claimed: some firmware takes a moment, so
             # a caller that needs certainty polls printer_status again.
             "printer_state": after.state.value,
-            # Not known from a read-back too old to vouch for.
-            "cleared": None if unread_note(after) else (
+            # Not known from a read-back that does not say.
+            "cleared": None if unsaid_note(after) else (
                 after.state is not PrinterStatus.ERROR and getattr(after, "cancel_code", None) is None
             ),
             "printer_name": _reported_printer_name(printer_name),

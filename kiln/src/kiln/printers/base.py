@@ -1453,14 +1453,21 @@ def unread_note(state: Any, *, last_heard: str = "") -> str | None:
     )
 
 
-def refuse_unless_it_says(state: Any, doing: str) -> None:
-    """Raise when *state* does not tell whether the printer is printing, or
-    is no answer at all: it may be, so *doing* waits."""
+def unsaid_note(state: Any) -> str | None:
+    """Why *state* does not tell whether a print is on the printer: it is
+    unread (:func:`unread_note`), or no answer at all."""
     unread = unread_note(state)
     if unread is None and status_is_unreachable(getattr(state, "state", None)):
-        unread = getattr(state, "remedy", None) or PRINTER_NOT_REACHED
-    if unread is not None:
-        raise PrinterError(f"Kiln did not {doing}. {unread}")
+        return getattr(state, "remedy", None) or PRINTER_NOT_REACHED
+    return unread
+
+
+def refuse_unless_it_says(state: Any, doing: str) -> None:
+    """Raise when *state* does not tell whether a print is on the printer:
+    one may be, so *doing* waits."""
+    unsaid = unsaid_note(state)
+    if unsaid is not None:
+        raise PrinterError(f"Kiln did not {doing}. {unsaid}")
 
 
 def refuse_on_a_print(state: Any, doing: str) -> None:

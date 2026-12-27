@@ -16,7 +16,7 @@ serial = pytest.importorskip("serial", reason="the USB adapter needs pyserial")
 
 from kiln import monitor_twin  # noqa: E402
 from kiln.printers import serial_adapter  # noqa: E402
-from kiln.printers.base import PrinterError  # noqa: E402
+from kiln.printers.base import PrinterError, PrinterStatus  # noqa: E402
 from kiln.printers.serial_adapter import SerialPrinterAdapter  # noqa: E402
 
 from ._marlin_stand_in import MarlinStandIn, port_factory  # noqa: E402
@@ -68,6 +68,32 @@ def test_nothing_on_the_card_is_written_or_deleted_while_a_print_runs_from_it(
             change()
     assert sorted(printer.files) == ["OLD.GCO", "PART.GCO"] and uploads == []
     assert not any(word in line for line in printer.received for word in ("M28", "M30"))
+
+
+@pytest.mark.parametrize("says", ["Printing file PART.GCO", "SD print is running", "Currently playing: part.gco"])
+def test_words_about_a_print_kiln_does_not_know_are_not_no_print(
+    says: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uploads: list[tuple[str, str]],
+) -> None:
+    """Said once and followed by a bare ``ok``, they still leave Kiln not knowing."""
+    printer = MarlinStandIn(files={"PART.GCO": b"G28\n"}, printing="PART.GCO", says_printing=says)
+    usb, asked = _printer(monkeypatch, printer), []
+    send = usb._send_command
+
+    def cut_short_after_the_first(command: str, **how: float) -> str:
+        asked.append(command)
+        return "ok" if command == "M27" and asked.count("M27") % 3 != 1 else send(command, **how)
+
+    monkeypatch.setattr(usb, "_send_command", cut_short_after_the_first)
+    assert usb.get_state().state is PrinterStatus.UNKNOWN
+    with pytest.raises(PrinterError, match="without saying what it is doing"):
+        usb.upload_file(_gcode(tmp_path))
+    assert sorted(printer.files) == ["PART.GCO"] and uploads == []
+
+
+@pytest.mark.parametrize("says", ["echo:Printer has no card", "echo:Display ready", ""])
+def test_a_printer_that_prints_from_no_card_is_idle(says: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    usb = _printer(monkeypatch, MarlinStandIn(printing="PART.GCO", says_printing=says))
+    assert usb.get_state().state is PrinterStatus.IDLE
 
 
 def test_a_clean_upload_stores_every_line_numbered_and_checks_the_size(
