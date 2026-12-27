@@ -1,8 +1,6 @@
-"""An A1 or P1 camera that is slow to send its first picture still gives it.
+"""``get_snapshot`` returns the picture from an A1 or P1 camera stand-in.
 
-Covered through ``get_snapshot`` against a stand-in camera that speaks the
-printer's own protocol.  A camera that sends none is told to close other apps
-showing it.
+When a camera sends none, the person is told to close other apps showing it.
 """
 
 from __future__ import annotations

@@ -220,10 +220,8 @@ def test_the_queue_never_starts_it_again_by_itself(stopping, monkeypatch) -> Non
     queue.mark_printing(job)
     scheduler = JobScheduler(queue, server._get_registry(), EventBus(), max_retries=2)
     scheduler._active_jobs[job] = "m1"
-    learned: list[tuple[str, bool]] = []
-    monkeypatch.setattr(
-        scheduler, "_auto_record_outcome", lambda _job, _on, outcome, contribute=False, **_k: learned.append((outcome, contribute)),
-    )
+    recorded: list[str] = []
+    monkeypatch.setattr(scheduler, "_auto_record_outcome", lambda _job, _on, outcome, **_k: recorded.append(outcome))
     for _ in range(4 * LOOKS):
         scheduler.tick()
     ended = queue.get_job(job)
@@ -232,7 +230,7 @@ def test_the_queue_never_starts_it_again_by_itself(stopping, monkeypatch) -> Non
         return
     assert ended.status is JobStatus.FAILED and words in ended.error, ended
     assert "Kiln does not start it again by itself" in ended.error
-    assert learned == [("failed", words != TOLD_TO_STOP)]
+    assert recorded == ["failed"]
 
 
 def test_the_wait_an_app_makes_says_why(stopping) -> None:

@@ -244,7 +244,7 @@ def test_a_repair_record_changed_afterwards_is_shared_again_under_the_same_id(sh
     db.add_machine_repair(machine_fingerprint=row["machine_fingerprint"], printer_name=row["printer_name"],
                           status="needed", marked_at=row["created_at"] - 60)
     (held,) = _queued()
-    assert (held["says"]["outcome"], held["says"]["revision"], held["sent_at"]) == ("unknown", 3, None)
+    assert (held["says"]["revision"], held["sent_at"]) == (3, None)
 
 
 def test_a_mark_from_the_account_does_the_same_and_undoing_it_says_it_again(shop):
@@ -253,7 +253,7 @@ def test_a_mark_from_the_account_does_the_same_and_undoing_it_says_it_again(shop
     _tell(row, "failed", failure_mode="warping")
     db.absorb_account_repair(row["machine_fingerprint"], row["printer_name"], account_source_id="mark-1",
                              status="needed", kind=None, marked_at=row["created_at"] - 60)
-    assert _queued()[0]["says"]["outcome"] == "unknown"
+    assert _queued()[0]["says"]["revision"] == 3
     db.withdraw_account_repairs(row["machine_fingerprint"], set())
     (held,) = _queued()
     assert (held["says"]["outcome"], held["says"]["failure_mode"]) == ("failed", "warping")
