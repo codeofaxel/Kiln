@@ -73,11 +73,14 @@ class FakeBambuCamera:
         interval: float = 0.05,
         repeat: bool = True,
         video_enabled: bool = True,
+        first_after: float = 0.0,
     ) -> None:
         self.access_code = access_code
         self.frames = frames or [make_jpeg(i) for i in range(4)]
         self.interval = interval
         self.repeat = repeat
+        #: Seconds a viewer waits for its first frame after the code is accepted.
+        self.first_after = first_after
         #: With the printer's video toggle off the port does not answer.
         self.video_enabled = video_enabled
         self.connections = 0
@@ -160,6 +163,8 @@ class FakeBambuCamera:
                 self.rejected += 1
                 return  # closes with no data, as the printer does
             self.connections += 1
+            if self._stop.wait(self.first_after):
+                return
             i = 0
             while not self._stop.is_set():
                 if i >= len(self.frames):

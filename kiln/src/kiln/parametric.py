@@ -34,8 +34,9 @@ _ASSIGN_RE = re.compile(
 
 # A line that only sets OpenSCAD's own special variables (``$fn``, ``$fa``,
 # ``$fs``...), one or several: a render setting inside the parameter block,
-# never a parameter and never the end of the block.
-_SPECIAL_ONLY_RE = re.compile(r"^(?:\$\w+\s*=\s*[^;]+;\s*)+(?://.*)?$")
+# never a parameter and never the end of the block.  The space after ``=`` is
+# part of the value, so a line has one way to be read however long it is.
+_SPECIAL_ONLY_RE = re.compile(r"^(?:\$\w+\s*=[^;]+;\s*)+(?://.*)?$")
 
 # Identifiers inside an expression, once string literals are removed.
 _IDENT_RE = re.compile(r"[a-zA-Z_]\w*")

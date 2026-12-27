@@ -176,7 +176,7 @@ class TestThePort6000FrameSource:
             with pytest.raises(CameraStreamError) as excinfo:
                 next(iter(source.frames(threading.Event())))
         assert excinfo.value.code == "CAMERA_UNREACHABLE"
-        assert "6000" in str(excinfo.value) or "liveview" in str(excinfo.value).lower()
+        assert "wouldn't finish connecting" in str(excinfo.value)
 
     def test_a_closed_port_is_unreachable_too(self):
         from kiln.printers.base import CameraStreamError

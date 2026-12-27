@@ -1146,7 +1146,10 @@ _ORCA_REFUSAL_WORDS = (
     (REFUSED_PATHS_COLLIDE, re.compile(r"path conflicts? found", re.IGNORECASE)),
     (REFUSED_KEPT_CLEAR, re.compile(r"too close to exclusion area", re.IGNORECASE)),
     (REFUSED_NOZZLE_REACH, re.compile(r"cannot be mapped to correct extruders", re.IGNORECASE)),
-    (REFUSED_DOES_NOT_FIT, re.compile(r"has no object fully inside it", re.IGNORECASE)),
+    # Bambu Studio's words, then OrcaSlicer's and Creality Print's.
+    (REFUSED_DOES_NOT_FIT, re.compile(
+        r"has no object fully inside it|no object is fully inside the print volume", re.IGNORECASE,
+    )),
     (REFUSED_LAYER_TOO_TALL, re.compile(
         r"layer height (?:cannot exceed|can't be greater than) nozzle diameter|too small line width", re.IGNORECASE,
     )),
@@ -1245,11 +1248,7 @@ def _orca_refusal(slicer_name: str, returncode: int, said: str) -> SlicerRefusal
             kind=kind, code="NOZZLE_CANNOT_REACH", slicer=slicer_name,
         )
     if kind == REFUSED_DOES_NOT_FIT:
-        return SlicerRefusal(
-            f"{slicer_name} refused to slice: the part does not fit in the space this print has, side to side "
-            f"or in height. Make it smaller, turn it, or split it into parts that fit, and slice again.",
-            kind=kind, code="DOES_NOT_FIT", slicer=slicer_name,
-        )
+        return _does_not_fit(slicer_name)
     if kind == REFUSED_LAYER_TOO_TALL:
         return _layer_too_tall(slicer_name)
     if kind == REFUSED_FILAMENT_PLATE:
@@ -1259,6 +1258,16 @@ def _orca_refusal(slicer_name: str, returncode: int, said: str) -> SlicerRefusal
             kind=kind, code="FILAMENT_NOT_FOR_PLATE", slicer=slicer_name,
         )
     return None
+
+
+def _does_not_fit(slicer_name: str) -> SlicerRefusal:
+    """The refusal of a part bigger than the printer it was sliced for, in the
+    person's terms, whichever slicer gave it."""
+    return SlicerRefusal(
+        f"{slicer_name} refused to slice: the part does not fit in the space this print has, side to side "
+        f"or in height. Make it smaller, turn it, or split it into parts that fit, and slice again.",
+        kind=REFUSED_DOES_NOT_FIT, code="DOES_NOT_FIT", slicer=slicer_name,
+    )
 
 
 def _layer_too_tall(slicer_name: str) -> SlicerRefusal:
@@ -5588,6 +5597,8 @@ def _slice_with_slic3r(
         reason = (result.stderr or "").strip() or (result.stdout or "").strip()
         if dict(_ORCA_REFUSAL_WORDS)[REFUSED_LAYER_TOO_TALL].search(reason):
             raise _layer_too_tall(os.path.basename(slicer.path))
+        if "outside of the print volume" in reason:
+            raise _does_not_fit(os.path.basename(slicer.path))
         raise slicer_stopped(0, reason)
 
     _note_unstated_color(out_file, one_color)

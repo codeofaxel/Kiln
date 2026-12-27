@@ -365,7 +365,7 @@ CASES: list[tuple[str, Callable[[], PrinterError], str | None, tuple[str, ...]]]
      ("8-byte",)),
     ("bambu-frame-header-of-nothing", lambda: _port6000(frames=[b""]), "CAMERA_UNREACHABLE", ("0 bytes",)),
     ("bambu-connected-then-silence", lambda: _scripted(TimeoutError()), "CAMERA_UNREACHABLE",
-     ("no frame within 5s",)),
+     ("no frame within 15s",)),
     ("bambu-connection-dropped", lambda: _scripted(ConnectionResetError(54, "Connection reset by peer")),
      "CAMERA_UNREACHABLE", ("ConnectionResetError",)),
     ("bambu-live-video-goes-quiet", _live_video_goes_quiet, "CAMERA_UNREACHABLE", ("30s",)),

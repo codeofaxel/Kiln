@@ -615,6 +615,8 @@ FIX_THE_DESIGN = "Fix this in the design's code, then draw it again: {reason}"
 NO_SHAPE_REASON = "the code runs but produces no geometry (nothing is called, or every shape is cut away)"
 
 _MISTAKE_LINE = re.compile(r"(?:Parser error|ERROR)[^\n]*?line (\d+)")
+#: What a design names and nothing defines, as the compile lists it.
+_LEFT_OUT = re.compile(r"left part of this model out \((missing [^)]*)")
 
 
 def _why_not_drawn(file_path: str, views: list[dict]) -> tuple[str, str, str | None]:
@@ -637,6 +639,11 @@ def _why_not_drawn(file_path: str, views: list[dict]) -> tuple[str, str, str | N
             )
             reason = f"a syntax error on line {found.group(1)}" if found else "a syntax error OpenSCAD could not place"
             return "DESIGN_HAS_A_MISTAKE", sentence, FIX_THE_DESIGN.format(reason=reason)
+        if left_out := _LEFT_OUT.search(said_by_openscad):
+            return (
+                "DESIGN_HAS_A_MISTAKE", NOT_DRAWN_MISTAKE_NO_LINE.format(name=name),
+                FIX_THE_DESIGN.format(reason=left_out.group(1)),
+            )
         if any("came out empty" in str(v.get("error") or "") for v in views):
             return (
                 "NOTHING_TO_DRAW", NOT_DRAWN_NO_SHAPE.format(name=name),
@@ -655,6 +662,8 @@ def _why_not_drawn(file_path: str, views: list[dict]) -> tuple[str, str, str | N
 
 #: For the assistant, when the time ran out before any picture was drawn.
 RETRY_WITH_ONE = "No picture fit in the time this call had. On the next try, ask for one angle."
+#: The same, when one angle is what was asked for.
+RETRY_LIGHTER = "One picture did not fit in the time this call had: the part is heavy. On the next try, draw a lighter copy of it."
 
 #: Sliced print files that hold printed lines and no model.
 _PRINT_FILE_SUFFIXES = frozenset({".gcode", ".gco", ".bgcode"})
@@ -1304,6 +1313,7 @@ def _visualize_model(
                     "angle": label,
                     "description": description,
                     "path": None,
+                    "timed_out": True,
                     "error": (
                         f"Render timed out after {view_timeout:.0f}s"
                         + (
@@ -1403,9 +1413,12 @@ def _visualize_model(
         if not successful:
             # Nothing was drawn: one plain sentence, a reason, and (out of
             # time) what the assistant changes on the next try.
-            out_of_time = bool(skipped) and not broken
+            # The view in flight when the time ran out is out of time too, not
+            # a drawing that failed.
+            out_of_time = all(v.get("skipped") or v.get("timed_out") for v in failed)
             if out_of_time:
-                why, said, note = "RENDER_TIMEOUT", NOT_DRAWN.format(name=Path(file_path).name), RETRY_WITH_ONE
+                why, said = "RENDER_TIMEOUT", NOT_DRAWN.format(name=Path(file_path).name)
+                note = RETRY_WITH_ONE if len(selected) > 1 else RETRY_LIGHTER
             else:
                 why, said, note = _why_not_drawn(file_path, views)
             # The count and what happened to each angle stay, as the detail.

@@ -88,6 +88,7 @@ from kiln.printers.base import (
     NOT_A_PICTURE,
     SLOTS_NOTICE,
     STALE_STATE_WARN_AGE,
+    STREAM_FIRST_FRAME_WAIT,
     CameraHandshake,
     CameraStreamError,
     CodedPrintResult,
@@ -1709,6 +1710,9 @@ _LIVEVIEW_OFF = (
 
 _LIVEVIEW_HINT = "If LAN Only Liveview is off on the printer's screen, turn it on."
 
+#: The same for a camera that switch does not gate: the port-6000 feed.
+_TRY_AGAIN_HINT = "Close any other app that is showing this camera, then try again in a minute."
+
 _CHECK_ON_NETWORK = "Check the printer is on and on the same network as this computer."
 
 _NO_PICTURE = f"The printer's camera sent no picture. {_CHECK_ON_NETWORK}"
@@ -1753,6 +1757,7 @@ def _read_port6000_frames(
     *,
     first_frame_timeout: float,
     idle_timeout: float = _CAMERA_IDLE_SECONDS,
+    then: str = _LIVEVIEW_HINT,
 ) -> Iterator[bytes]:
     """Yield whole JPEGs from an authenticated camera socket."""
     buf = bytearray()
@@ -1768,7 +1773,7 @@ def _read_port6000_frames(
                 raise _not_the_camera(not_pictures[-1]) from None
             if frames == 0:
                 raise CameraStreamError(
-                    f"The printer's camera connected but sent no picture. {_LIVEVIEW_HINT}",
+                    f"The printer's camera connected but sent no picture in time. {then}",
                     code="CAMERA_UNREACHABLE",
                     detail=f"no frame within {first_frame_timeout:g}s after the access code was sent",
                 ) from None
@@ -1836,8 +1841,10 @@ def _not_the_camera(size: int) -> CameraStreamError:
     )
 
 
-def _connect_camera_tls(host: str, port: int, ctx: ssl.SSLContext, *, timeout: float) -> ssl.SSLSocket:
-    """Open the camera port and complete its TLS handshake, nothing more."""
+def _connect_camera_tls(
+    host: str, port: int, ctx: ssl.SSLContext, *, timeout: float, then: str = _LIVEVIEW_HINT
+) -> ssl.SSLSocket:
+    """Open the camera port and complete its TLS handshake, nothing more; a refusal says *then*."""
     try:
         sock = socket.create_connection((host, port), timeout=timeout)
     except OSError as exc:
@@ -1851,7 +1858,7 @@ def _connect_camera_tls(host: str, port: int, ctx: ssl.SSLContext, *, timeout: f
     except (ssl.SSLError, OSError) as exc:
         sock.close()
         raise CameraStreamError(
-            f"The printer's camera answered but wouldn't finish connecting. {_LIVEVIEW_HINT}",
+            f"The printer's camera answered but wouldn't finish connecting. {then}",
             code="CAMERA_UNREACHABLE",
             detail=(
                 f"TLS handshake with {host}:{port}: {exc.__class__.__name__}: {exc}; "
@@ -1873,19 +1880,24 @@ class BambuPort6000Source:
         *,
         port: int = _CAMERA_PORT,
         timeout: float = 5.0,
+        first_picture: float | None = None,
+        then: str = _LIVEVIEW_HINT,
     ) -> None:
         self._host = host
         self._port = port
         self._auth = auth_packet
         self._ctx = tls_context
         self._timeout = timeout
+        #: How long a camera that let Kiln in is given for its first picture.
+        self._first_picture = timeout if first_picture is None else first_picture
+        self._then = then
         self.label = f"bambu-port6000://{host}:{port}"
 
     def frames(self, stop: threading.Event) -> Iterator[bytes]:
-        ssock = _connect_camera_tls(self._host, self._port, self._ctx, timeout=self._timeout)
+        ssock = _connect_camera_tls(self._host, self._port, self._ctx, timeout=self._timeout, then=self._then)
         try:
             ssock.sendall(self._auth)
-            yield from _read_port6000_frames(ssock, stop, first_frame_timeout=self._timeout)
+            yield from _read_port6000_frames(ssock, stop, first_frame_timeout=self._first_picture, then=self._then)
         except (TimeoutError, OSError) as exc:
             raise CameraStreamError(
                 f"The connection to the printer's camera dropped. {_CHECK_ON_NETWORK}",
@@ -7945,7 +7957,7 @@ class BambuAdapter(PrinterAdapter):
         if transport == "rtsps":
             return self._rtsps_still()
         if transport == "port6000":
-            frame = self._capture_jpeg_frame(raise_errors=True)
+            frame = self._capture_jpeg_frame(first_picture=STREAM_FIRST_FRAME_WAIT, raise_errors=True)
             if frame:
                 return frame
             raise CameraStreamError(_NO_PICTURE, code="CAMERA_UNREACHABLE", detail=_NO_FRAME)
@@ -8042,8 +8054,12 @@ class BambuAdapter(PrinterAdapter):
         ctx.verify_mode = ssl.CERT_NONE
         return ctx
 
+    def _camera_then(self) -> str:
+        """What to do when this printer's camera lets Kiln down."""
+        return _TRY_AGAIN_HINT if self._camera_transport() == "port6000" else _LIVEVIEW_HINT
+
     def camera_frame_source(
-        self, *, port: int | None = None, timeout: float | None = None
+        self, *, port: int | None = None, timeout: float | None = None, first_picture: float | None = None
     ) -> BambuPort6000Source:
         """The relay's continuous port-6000 source for this printer."""
         return BambuPort6000Source(
@@ -8052,11 +8068,15 @@ class BambuAdapter(PrinterAdapter):
             self._camera_tls_context(),
             port=_CAMERA_PORT if port is None else port,
             timeout=float(self._timeout if timeout is None else timeout),
+            first_picture=first_picture,
+            then=self._camera_then(),
         )
 
-    def _capture_jpeg_frame(self, *, timeout: float = 5.0, raise_errors: bool = False) -> bytes | None:
+    def _capture_jpeg_frame(
+        self, *, timeout: float = 5.0, first_picture: float | None = None, raise_errors: bool = False
+    ) -> bytes | None:
         """Capture ONE JPEG frame via the TLS+JPEG protocol on port 6000."""
-        source = self.camera_frame_source(timeout=timeout)
+        source = self.camera_frame_source(timeout=timeout, first_picture=first_picture)
         stop = threading.Event()
         try:
             for frame in source.frames(stop):
@@ -8095,7 +8115,8 @@ class BambuAdapter(PrinterAdapter):
             )
         try:
             ssock = _connect_camera_tls(
-                self._host, port, self._camera_tls_context(), timeout=CAMERA_HANDSHAKE_ADDRESS_TIMEOUT
+                self._host, port, self._camera_tls_context(), timeout=CAMERA_HANDSHAKE_ADDRESS_TIMEOUT,
+                then=self._camera_then(),
             )
         except CameraStreamError as exc:
             detail = _LIVEVIEW_OFF if self._liveview_reported_off() else str(exc)

@@ -2022,6 +2022,15 @@ class JobScheduler:
                     machine_reported = job_id in self._seen_printing
                     with self._lock:
                         self._active_jobs.pop(job_id, None)
+                    if machine_reported and not isinstance((self._queue.get_job(job_id).metadata or {}).get("fill"), dict):
+                        # Kiln watched this one print: what prints next is the person's to ask for.
+                        self._fail_permanently(
+                            job_id,
+                            f"{printer_name} reported an error while this was printing, so Kiln did not print it "
+                            "again. Look at the printer and the part, then queue it again when you are ready.",
+                            failed, printer_name=printer_name, contribute=True,
+                        )
+                        continue
                     self._requeue_or_fail(
                         job_id, error_msg, failed, printer_name=printer_name,
                         machine_reported=machine_reported,

@@ -28,7 +28,7 @@ from kiln import plate_state as _plate_state
 from kiln import plate_yes, print_keeping, slicer_choice
 from kiln.plate_state import pretty_job_name as _pretty_job_name
 from kiln.preview_evidence import name_stage_file
-from kiln.print_start_verdict import resolve_print_start
+from kiln.print_start_verdict import CODE_START_NOT_CONFIRMED, resolve_print_start
 from kiln.tool_annotations import creates, destructive, read_only
 from kiln.tool_args import parse_json_object
 from kiln.tool_results import unwrap_tool_result
@@ -4522,7 +4522,7 @@ class _SlicerToolsPlugin:
             try:
                 from kiln.printers import PrinterError
                 from kiln.registry import PrinterNotFoundError
-                from kiln.slicer import SlicerError, SlicerNotFoundError
+                from kiln.slicer import REFUSED_DOES_NOT_FIT, SlicerError, SlicerNotFoundError
                 from kiln.slicer_profiles import (
                     profile_with_overrides,
                     resolve_slicer_profile,
@@ -4544,6 +4544,8 @@ class _SlicerToolsPlugin:
                     printer_id=printer_id,
                     printer_name=printer_name,
                 )
+                # No settings for this printer: what follows is sliced for a small one.
+                sized_for_it = effective_profile is not None
 
                 # The as-given input, for the multicolor-flatten advisory:
                 # the validation gate below may swap input_path for a
@@ -5092,6 +5094,9 @@ class _SlicerToolsPlugin:
                         f"{base_name}. The printer has not confirmed it is "
                         f"running yet — call `printer_status` to watch it start."
                     )
+                elif verdict.code == CODE_START_NOT_CONFIRMED:
+                    # Sent, and the printer has not said it started.  It may have.
+                    outer_message = f"Sliced and uploaded {base_name}. {verdict.message}"
                 else:
                     outer_message = (
                         f"Sliced and uploaded {base_name}, but the printer did "
@@ -5222,6 +5227,17 @@ class _SlicerToolsPlugin:
                     code="SLICER_NOT_FOUND",
                 )
             except SlicerError as exc:
+                if getattr(exc, "kind", None) == REFUSED_DOES_NOT_FIT and locals().get("sized_for_it") is False:
+                    unknown = (
+                        f"Kiln has no settings for the model saved for this printer (`{effective_printer_id}`)"
+                        if effective_printer_id else "Kiln doesn't know which printer this is"
+                    )
+                    return _srv._error_dict(
+                        f"{unknown}, so it got this print ready for a small one, and the part doesn't fit that. "
+                        "It may still fit yours. Nothing was printed. Tell Kiln the printer's exact model with the "
+                        "`set_printer_model` tool, then print it again.",
+                        code="DOES_NOT_FIT",
+                    )
                 refused = _srv._error_dict(f"Kiln couldn't slice and print: {_plain_words.said(exc)}.", code=getattr(exc, "code", "SLICER_ERROR"))
                 # A refusal over a filament nobody named says where it came from.
                 if (settled := locals().get("made_of")) is not None:
