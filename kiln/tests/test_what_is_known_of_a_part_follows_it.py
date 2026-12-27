@@ -2,9 +2,8 @@
 
 A part keeps notes beside its file: the color it was asked for, who designed it
 and under which license, the goal it was made for, and the layer height a
-relief on it was designed in.  Each note names the bytes it describes, so a
-mirrored, repaired, hollowed or saved part started over with none: a red part
-was gray, and a part somebody else designed lost their name and license.
+relief on it was designed in.  Each note names the bytes it describes; a
+mirrored, repaired, hollowed or saved part still says all of it.
 
 These tests call the registered tools through the MCP door, as a host does, on
 an install without kiln-pro, signed out.

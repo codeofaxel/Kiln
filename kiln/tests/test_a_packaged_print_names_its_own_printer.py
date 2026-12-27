@@ -1,6 +1,6 @@
 """A print file Kiln packages names the printer it is for, and lists the nozzles that printer has.
 
-The plate's record in the file carries the id Bambu Studio gives the model,
+The plate's record in the file carries the model's own id,
 for every model Kiln packages a file for.  For a model with a nozzle on each
 side the record lists both nozzles and says the print comes out of the left
 one.  A model with one nozzle lists one, as before.

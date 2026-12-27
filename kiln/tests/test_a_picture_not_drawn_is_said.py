@@ -70,8 +70,7 @@ def test_running_out_of_time_says_the_same_and_tells_the_assistant_what_to_chang
 def test_the_picture_in_flight_when_the_time_ran_out_is_out_of_time_too(
     tmp_stl: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, angles: list[str] | None, next_try: str,  # noqa: F811
 ) -> None:
-    """A heavy part's first picture is cut off part way.  That was read as a
-    drawing that failed, so the person was only told to try again."""
+    """A heavy part's first picture is cut off part way, and the reply says so."""
     import subprocess
 
     from kiln import model_visualizer

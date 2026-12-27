@@ -17,7 +17,7 @@ from kiln.printers.bambu import BambuAdapter
 from kiln.printers.base import STREAM_FIRST_FRAME_WAIT, CameraStreamError
 from tests._fake_bambu_camera import FakeBambuCamera
 
-#: Longer than the wait a still used to be given, in seconds.
+#: A slow camera's wait, in seconds.
 SLOW = 5.6
 SWITCH = "LAN Only Liveview"
 

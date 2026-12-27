@@ -110,7 +110,7 @@ _MODEL_END_VALUES: dict[str, dict[str, Any]] = {
     },
 }
 
-#: The id Bambu Studio stamps each model's files with, as its own printer list names the model.
+#: The id a print file names each model by.
 #: A file for a model not listed here carries the A1's.
 _MODEL_IDS: dict[str, str] = {
     "bambu_a1": "N2S",
@@ -129,8 +129,8 @@ _MODEL_IDS: dict[str, str] = {
 }
 _DEFAULT_MODEL_ID = "N2S"
 
-#: The models with a nozzle on each side, and the kind of extruder that feeds each, left first, as
-#: Bambu Studio writes it in a plate's record (0 in the tool head, 1 through a tube).
+#: The models with a nozzle on each side, and the kind of extruder that feeds each, left first
+#: (0 in the tool head, 1 through a tube).
 _TWO_NOZZLE_EXTRUDERS: dict[str, str] = {
     "bambu_x2d": "0 1",
     "bambu_h2d": "0 0",
@@ -339,8 +339,7 @@ def _load_model_template(filename: str) -> str:
     return cached
 
 
-#: A model its maker starts, changes filament on and ends exactly as another:
-#: Bambu Studio's own files for the two are the same lines.
+#: A model that starts, changes filament and ends exactly as another.
 _SAME_ROUTINES: dict[str, str] = {"bambu_x1": "bambu_x1c"}
 
 
@@ -1691,7 +1690,7 @@ def _build_slice_info(
 
     The plate's record names *printer_model* by its own id.  For a model with
     a nozzle on each side it lists both nozzles and says the print comes out
-    of the left one, the nozzle every file Kiln packages is sliced for.
+    of the left one.
     """
     model = _normalize_model(printer_model)
     model_id = _MODEL_IDS.get(model, _DEFAULT_MODEL_ID)
