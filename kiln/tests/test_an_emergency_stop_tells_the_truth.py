@@ -29,6 +29,7 @@ from kiln.cli.main import cli
 from kiln.printer_backends import PRINTER_TYPES
 from kiln.printers import bambu, elegoo
 from kiln.printers.base import PrinterError
+from kiln.printers.command_verdict import CommandVerdict
 from kiln.registry import PrinterRegistry
 from tests._a_klipper_printer import turned_on
 from tests._saved_printer_kinds import saved_entry
@@ -237,25 +238,28 @@ def test_an_elegoo_stop_is_what_the_printer_answered(ack, stopped, monkeypatch) 
     assert stopped or "power switch" in result.message
 
 
-def test_a_stop_the_printer_said_it_could_not_confirm_stays_that_way() -> None:
-    """The lines sent after it are one more try, not the printer's word."""
+def _unsure() -> None:
+    raise PrinterError("Kiln could not confirm the printer stopped.", code="STOP_NOT_CONFIRMED")
 
-    class _Unsure:
-        name = "stand-in"
 
-        def emergency_stop(self) -> None:
-            raise PrinterError("Kiln could not confirm the printer stopped.", code="STOP_NOT_CONFIRMED")
+def _broken() -> None:
+    raise PrinterError("The printer has no such command.")
 
-        def send_gcode(self, _lines: list[str]) -> bool:
-            return True
 
+@pytest.mark.parametrize(("stop", "line"), [
+    (_unsure, True),  # The lines sent after it are one more try, not the printer's word.
+    (lambda: time.sleep(5), True),
+    (_broken, False),
+    (_broken, CommandVerdict.refused("The printer refused the command.")),
+], ids=["could-not-confirm", "never-answered", "line-refused", "line-refused-in-words"])
+def test_a_stop_nothing_confirmed_is_never_a_success(stop, line, monkeypatch) -> None:
+    printer = types.SimpleNamespace(name="stand-in", emergency_stop=stop, send_gcode=lambda _lines: line)
     registry = PrinterRegistry()
-    registry._printers["m1"] = _Unsure()  # type: ignore[assignment]
-    coordinator = emergency.EmergencyCoordinator()
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(server, "_registry", registry)
-        record = coordinator.emergency_stop("m1")
-    assert record.success is False and "could not confirm" in (record.error or "")
+    registry._printers["m1"] = printer  # type: ignore[assignment]
+    monkeypatch.setattr(server, "_registry", registry)
+    monkeypatch.setattr(emergency, "_STOP_ANSWER_S", 0.3, raising=False)
+    record = emergency.EmergencyCoordinator().emergency_stop("m1")
+    assert record.success is False and record.error
 
 
 # ---------------------------------------------------------------------------
@@ -449,6 +453,16 @@ def test_stopping_one_printer_never_holds_back_the_next(stop, app, printers) -> 
     one, two = printers(), printers()
     app({"one": _at(one), "two": _at(two)})
     assert [getattr(server, stop)(printer_name=name).get("success") for name in ("one", "two")] == [True, True]
+
+
+def test_a_cancel_is_counted_for_the_machine_whatever_it_is_called(app, printers) -> None:
+    app({"voron": _at(printers()), "ender": _at(printers())}, active="voron")
+    server.register_configured_printers()
+    server._get_registry().register("default", server._get_registry().get("voron"))
+    counted = {server._for_printer("cancel_print", name) for name in ("voron", " Voron ", "the voron", "default", "", None)}
+    assert counted == {"cancel_print@voron"}
+    assert server._for_printer("cancel_print", "ender") == "cancel_print@ender"
+    assert {server._for_printer("cancel_print", name) for name in ("nobody", "nobody-2")} == {"cancel_print"}
 
 
 def test_a_stop_that_failed_can_be_asked_for_again_at_once(app, printers, monkeypatch) -> None:

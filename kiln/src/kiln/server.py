@@ -7158,9 +7158,15 @@ def _no_stop_sent(refusal: dict[str, Any]) -> dict[str, Any]:
 
 def _for_printer(tool_name: str, printer_name: str | None) -> str:
     """*tool_name* as :func:`_check_rate_limit` counts it for one printer, so
-    a call for one printer never holds back the same call for another."""
-    named = (printer_name or "").strip()
-    return f"{tool_name}@{named}" if named else tool_name
+    a call for one printer never holds back the same call for another.
+
+    Counted by the machine, whichever of its names a call uses; every name no
+    printer here has shares one count."""
+    aimed = _resolve_effective_printer_name((printer_name or "").strip() or None)
+    registry = _get_registry()
+    if aimed in registry:
+        return f"{tool_name}@{registry.machine_name(aimed)}"
+    return f"{tool_name}@{aimed}" if aimed in _read_config_printers() else tool_name
 
 
 def _check_rate_limit(tool_name: str) -> dict | None:

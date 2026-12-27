@@ -149,7 +149,8 @@ def _answer_within(seconds: float, send: Callable[[], Any]) -> Any:
     """What *send* returns, waited on for at most *seconds*.
 
     Raises what *send* raises, and :class:`~kiln.printers.base.PrinterError`
-    when it has not answered by then; it is left to end on its own.
+    (``STOP_NOT_CONFIRMED``) when it has not answered by then; it is left to
+    end on its own.
     """
     from kiln.printers.base import PrinterError
 
@@ -171,7 +172,7 @@ def _answer_within(seconds: float, send: Callable[[], Any]) -> Any:
     if failures:
         raise failures[0]
     if not answers:
-        raise PrinterError(f"The printer did not answer within {seconds:.0f} seconds.")
+        raise PrinterError(f"The printer did not answer within {seconds:.0f} seconds.", code="STOP_NOT_CONFIRMED")
     return answers[0]
 
 
@@ -1174,7 +1175,9 @@ class EmergencyCoordinator:
                 last_error = last_error or PrinterError("The printer did not answer in time.")
                 break
             try:
-                _answer_within(min(left, _STOP_LINE_S), lambda cmd=cmd: adapter.send_gcode([cmd]))
+                taken = _answer_within(min(left, _STOP_LINE_S), lambda cmd=cmd: adapter.send_gcode([cmd]))
+                if taken is False or getattr(taken, "ok", True) is False:
+                    raise PrinterError(str(getattr(taken, "message", "") or "The printer refused the command."))
             except Exception as exc:
                 logger.error(
                     "Failed to send G-code %r to %s: %s",
