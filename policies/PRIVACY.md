@@ -298,9 +298,9 @@ collected — for that, use the rights process in §9.
 **Subprocessors:** Meta Platforms, Inc. and Google LLC — see §5.
 
 **California residents:** you may opt out of cross-context
-behavioral advertising at the cookie banner. We honor this by
-sending Limited Data Use (LDU) signals to Meta and equivalent
-flags to Google.
+behavioral advertising at the cookie banner. If you do, nothing
+about your visit goes to Meta, and if you allow analytics alone,
+Google is told not to use it for ads.
 
 ## 4. How we use it (processing purposes)
 
