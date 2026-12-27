@@ -117,11 +117,16 @@ def persist_asset(
     sha = _sha256_file(abs_src)
     ext = os.path.splitext(abs_src)[1] or ""
     dest = os.path.join(os.path.abspath(dest_dir), f"{prefix}.{sha[:16]}{ext}")
-    if not os.path.exists(dest):
+    first = not os.path.exists(dest)
+    if first:
         tmp = f"{dest}.{os.getpid()}.part"
         shutil.copy2(abs_src, tmp)
         os.replace(tmp, dest)  # atomic publish
     carry_companions(abs_src, dest)
+    # What is known of the part itself: its color, and where it came from.
+    from kiln.part_notes import copied
+
+    copied(abs_src, dest, first=first)
     return dest
 
 

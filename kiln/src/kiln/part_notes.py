@@ -46,6 +46,23 @@ COLOR_KEY, ARRIVAL_KEY, CREDIT_KEY = "part_color", "arrival", "source_attributio
 
 _HEX_RE = re.compile(r"#[0-9a-f]{6}")
 
+#: What an arrival note says of the part (:mod:`kiln.arrival`): where it came
+#: from, which way up it stands, and the goal it was made for.
+_SAID = ("arrival", "pose", "goal")
+
+
+def _color_kept_elsewhere() -> bool:
+    """Whether kiln-pro is here, which hands a part's color on itself."""
+    from kiln.edit_lineage import _kiln_pro_here
+
+    return _kiln_pro_here()
+
+
+def _came_from(noted: Any) -> dict[str, Any]:
+    """The parts of an arrival note that are what they should be."""
+    held = noted if isinstance(noted, dict) else {}
+    return {name: dict(held[name]) for name in _SAID if isinstance(held.get(name), dict) and held[name]}
+
 
 # ---------------------------------------------------------------------------
 # What is known of one part
@@ -79,11 +96,10 @@ def of_dict(kept: Any) -> Known:
     """The :class:`Known` that :meth:`Known.to_dict` wrote; empty for anything else."""
     try:
         color, layer = kept.get("color"), kept.get("layer")
-        came_from = kept.get("came_from")
         return Known(
             color=declared_color.ShownColor(**color) if color else None,
             filaments=tuple(kept.get("filaments") or ()),
-            came_from=dict(came_from) if isinstance(came_from, dict) else {},
+            came_from=_came_from(kept.get("came_from")),
             layer=slicer_layer.DesignedLayer(**layer) if layer else None,
         )
     except (AttributeError, TypeError, ValueError):
@@ -96,11 +112,10 @@ def of_file(path: str | None) -> Known:
     if not path or not os.path.isfile(path):
         return Known()
     try:
-        noted = arrival.hold(path).body or {}
         return Known(
             color=declared_color.read(path),
             filaments=tuple(declared_color.read_several(path)),
-            came_from={k: v for k, v in noted.items() if k not in ("schema", "file")},
+            came_from=_came_from(arrival.hold(path).body),
             layer=slicer_layer.read(path),
         )
     except Exception:  # noqa: BLE001 -- a file that cannot be read says nothing
@@ -130,6 +145,8 @@ def lay(known: Known, path: str, *, first: bool = True) -> None:
 
 
 def _lay_color(known: Known, path: str, *, first: bool) -> None:
+    if _color_kept_elsewhere():
+        return
     here = declared_color.read(path)
     if not first:
         if known.color is not None and here is not None and here.hex6 != known.color.hex6:
@@ -176,7 +193,7 @@ def on_record(
     than one version).  A credit somebody typed is never replaced.
     """
     out = dict(provenance or {})
-    if known.color is not None and not (record_first and out.get(COLOR_KEY)):
+    if known.color is not None and not (record_first and out.get(COLOR_KEY)) and not _color_kept_elsewhere():
         out[COLOR_KEY] = {
             "state": "named",
             "by": "code" if known.color.source == "scad" else "call",
@@ -190,6 +207,15 @@ def on_record(
             out[CREDIT_KEY] = source.line()
         out[ARRIVAL_KEY] = source.to_dict()
     return out if (out or provenance is not None) else None
+
+
+def from_before(provenance: dict[str, Any] | None, before: Any) -> dict[str, Any] | None:
+    """*provenance* with the color of the version it follows, *before*, and
+    who that one is credited to, where it says neither itself."""
+    held = before if isinstance(before, dict) else {}
+    keys = (CREDIT_KEY,) if _color_kept_elsewhere() else (COLOR_KEY, CREDIT_KEY)
+    missing = {key: held[key] for key in keys if held.get(key) and not (provenance or {}).get(key)}
+    return {**(provenance or {}), **missing} if missing else provenance
 
 
 def from_record(provenance: Any) -> Known:
@@ -306,13 +332,8 @@ class Call:
 
 def begin(tool: str, arguments: Any) -> Call | None:
     """What is known of the part *tool* is handed, read before the tool may
-    write over it.  ``None`` on Kiln's servers, where the person's account
-    keeps these.  Never raises."""
+    write over it.  Never raises."""
     try:
-        from kiln.print_lineage import _hosted
-
-        if _hosted():
-            return None
         said = arguments if isinstance(arguments, dict) else {}
         door = door_of(tool, said)
         for name in door.part if door else ():
@@ -331,7 +352,11 @@ def _part(named: str) -> Known:
     path = os.path.expanduser(named)
     if os.path.isfile(path):
         return of_file(path)
+    from kiln.print_lineage import _hosted
     from kiln.served_makes import part_noted
+
+    if _hosted():
+        return Known()
 
     return of_dict(part_noted(named))
 

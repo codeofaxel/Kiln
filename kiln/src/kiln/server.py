@@ -1568,11 +1568,13 @@ async def _served_or_here(
     call (:func:`kiln.reading_notes.attach`), and is converted for the wire
     here rather than inside the SDK, so a note can still be added to it.
     """
-    from kiln import edit_lineage, made_from, reading_notes, served_public
+    from kiln import edit_lineage, made_from, part_notes, reading_notes, served_public
 
     # The files this call is handed, as they are before it runs: whatever it
     # writes from them can then be followed back to them.
     handed = await asyncio.to_thread(made_from.begin, name, arguments)
+    # What is known of the part it is handed, for the file it answers with.
+    noted = await asyncio.to_thread(part_notes.begin, name, arguments)
     # An edit of a design kept on this computer, read before the tool may
     # write over its file (a no-op where kiln-pro keeps edits itself).
     edit = await asyncio.to_thread(edit_lineage.begin_here, name, arguments)
@@ -1593,6 +1595,7 @@ async def _served_or_here(
         edit_lineage.discard_here(edit)
         raise
     await asyncio.to_thread(made_from.finish, handed, answer)
+    await asyncio.to_thread(part_notes.finish, noted, answer)
     if edit is not None:
         answer = await asyncio.to_thread(edit_lineage.finish_here, edit, answer)
     # What the mesh readers noted about the files this call read (a size in
