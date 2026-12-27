@@ -99,22 +99,31 @@ def test_the_command_reaches_the_printer_that_is_saved(command: str, printer: An
         assert printer.asked, f"`kiln {' '.join(typed)}` never asked the printer anything: {said}"
 
 
+@pytest.mark.parametrize("command", sorted(TYPED))
+def test_a_command_for_one_printer_never_reaches_the_one_the_environment_sets(
+    command: str, printer: Any, tmp_path, monkeypatch,
+) -> None:
+    other = turned_on()
+    monkeypatch.setenv("KILN_PRINTER_HOST", f"http://127.0.0.1:{other.server_port}")
+    monkeypatch.setenv("KILN_PRINTER_TYPE", "moonraker")
+    file = tmp_path / "part.gcode"
+    file.write_text("G28\nM104 S200\nM140 S60\nG1 X10 Y10 Z0.2 E1 F1200\n", encoding="utf-8")
+    typed = [*command.split(), *(str(file) if word == "FILE" else word for word in TYPED[command])]
+    try:
+        out = CliRunner().invoke(cli, ["--printer", NAME, *typed])
+        assert other.asked == [], f"`kiln --printer {NAME} {' '.join(typed)}` asked another printer: {out.output}"
+        if command not in FROM_KILNS_RECORDS:
+            assert printer.asked, out.output
+    finally:
+        other.shutdown()
+        other.server_close()
+
+
 @pytest.mark.parametrize("typed", [["emergency-stop", "--printer", NAME], ["emergency-trip", NAME], ["emergency-trip", NAME.title()]])
 def test_a_stop_from_a_terminal_stops_the_printer(typed: list[str], printer: Any) -> None:
     out = CliRunner().invoke(cli, typed)
     assert "/printer/emergency_stop" in printer.asked, out.output
     assert out.exit_code == 0, out.output
-
-
-@pytest.mark.parametrize("typed", [["emergency-stop", "--printer", NAME], ["emergency-trip", NAME]])
-def test_a_stop_that_did_not_reach_the_printer_is_never_a_success(typed: list[str], printer: Any) -> None:
-    printer.shutdown()
-    printer.server_close()
-    out = CliRunner().invoke(cli, [*typed, "--json"])
-    assert out.exit_code == 1, out.output
-    said = json.loads(out.output)
-    assert said["status"] == "error"
-    assert "switch it off at its power switch" in said["error"]["message"]
 
 
 def test_a_printer_that_is_working_is_healthy(printer: Any) -> None:

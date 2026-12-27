@@ -1709,6 +1709,7 @@ class MoonrakerAdapter(PrinterAdapter):
             "Kiln could not confirm the printer stopped: it tried every way of stopping it Kiln knows. "
             "Use the printer's own stop control or switch it off now.",
             cause=first,
+            code="STOP_NOT_CONFIRMED",
             detail="; ".join(tried),
         )
 

@@ -38,6 +38,7 @@ from kiln.printers.base import (
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.elegoo import (
+    _CMD_CANCEL_PRINT,
     _CMD_LIST_FILES,
     _CMD_START_PRINT,
     _CMD_STATUS_REQUEST,
@@ -481,11 +482,13 @@ class TestPrintControl:
         assert "resumed" in result.message.lower()
 
     def test_emergency_stop(self, adapter_with_ws: ElegooAdapter) -> None:
-        with mock.patch.object(adapter_with_ws, "_send_command"):
-            with mock.patch.object(adapter_with_ws, "send_gcode"):
+        with mock.patch.object(adapter_with_ws, "_send_command_checked") as asked:
+            with mock.patch.object(adapter_with_ws, "send_gcode") as sent:
                 result = adapter_with_ws.emergency_stop()
         assert result.success is True
         assert "emergency" in result.message.lower()
+        assert asked.call_args[0][0] == _CMD_CANCEL_PRINT
+        sent.assert_called_once_with(["M112"])
 
     def test_start_print_strips_path(
         self, adapter_with_ws: ElegooAdapter, printer_holds_test_gcode: list[str],

@@ -8,6 +8,10 @@ Precedence (highest first):
     1. CLI flags (``--printer``, ``--host``, etc.)
     2. Environment variables (``KILN_PRINTER_HOST``, etc.)
     3. Config file (``~/.kiln/config.yaml``)
+
+So a printer named with ``--printer`` is that saved printer, whatever the
+environment sets; the environment's printer is the one meant when no printer
+is named.
 """
 
 from __future__ import annotations
@@ -283,7 +287,9 @@ def _validate_config_schema(data: dict[str, Any], path: Path) -> None:
 
 
 def _read_config_file(path: Path) -> dict[str, Any]:
-    """Read and parse the YAML config file; return ``{}`` on any failure."""
+    """Read and parse the YAML config file; return ``{}`` when it is missing,
+    cannot be opened or is not valid YAML.  One not saved as UTF-8 raises
+    :class:`ValueError`, saying so."""
     if not path.is_file():
         return {}
     _check_file_permissions(path)
@@ -295,6 +301,11 @@ def _read_config_file(path: Path) -> dict[str, Any]:
             return {}
         _validate_config_schema(data, path)
         return data
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"Kiln can't read its saved printers: {path} is not saved as UTF-8 text. Open it in a text editor, "
+            "save it as UTF-8, and try again."
+        ) from exc
     except yaml.YAMLError as exc:
         logger.warning(
             "Config file %s has invalid YAML: %s — run 'kiln setup' to regenerate, or fix manually.",
@@ -356,6 +367,12 @@ def _resolve_printer_name(printer_name: str | None, raw: dict[str, Any], printer
             )
 
     if name not in printers:
+        if os.environ.get("KILN_PRINTER_HOST", ""):
+            others = f"Saved printers: {', '.join(printers)}. " if printers else ""
+            raise ValueError(
+                f"Printer {name!r} not found in config. {others}The printer set by `KILN_PRINTER_HOST` is called "
+                "`default`; leave --printer off to use it."
+            )
         raise ValueError(
             f"Printer {name!r} not found in config. "
             f"Available: {', '.join(printers.keys())}. "
@@ -363,6 +380,21 @@ def _resolve_printer_name(printer_name: str | None, raw: dict[str, Any], printer
         )
 
     return name
+
+
+def _means_the_environments_printer(printer_name: str | None, printers: dict[str, Any] | None = None) -> bool:
+    """Whether a call naming *printer_name* is about the printer set by
+    environment variables.
+
+    It is when one is set and the call names no printer, or names it
+    (``default``) and no saved printer in *printers* is called that.  Any
+    other name is a saved printer's or nobody's, and never this one.
+    """
+    from kiln.registry import ACTIVE_ALIAS
+
+    if not os.environ.get("KILN_PRINTER_HOST", ""):
+        return False
+    return not printer_name or (printer_name.strip().lower() == ACTIVE_ALIAS and printer_name not in (printers or {}))
 
 
 def printer_is_set_up(*, config_path: Path | None = None) -> bool:
@@ -377,9 +409,9 @@ def printer_is_set_up(*, config_path: Path | None = None) -> bool:
 def configured_printer_name(printer_name: str | None = None, *, config_path: Path | None = None) -> str | None:
     """The name the printer :func:`load_printer_config` resolves for
     *printer_name* is saved under, the same name the tools register it
-    under: ``"default"`` for a printer set by environment variables,
+    under: ``"default"`` for the printer set by environment variables,
     ``None`` when no saved printer can be resolved."""
-    if os.environ.get("KILN_PRINTER_HOST", ""):
+    if _means_the_environments_printer(printer_name or None):
         return "default"
     raw = _read_config_file(config_path or get_config_path())
     printers = raw.get("printers", {})
@@ -391,6 +423,19 @@ def configured_printer_name(printer_name: str | None = None, *, config_path: Pat
         return None
 
 
+def _environments_printer() -> dict[str, Any]:
+    """The configuration of the printer set by environment variables."""
+    ptype = _normalize_printer_type(os.environ.get("KILN_PRINTER_TYPE", "octoprint"))
+    return {
+        "type": ptype,
+        "host": _normalize_host(os.environ.get("KILN_PRINTER_HOST", ""), ptype),
+        "api_key": os.environ.get("KILN_PRINTER_API_KEY", ""),
+        "access_code": os.environ.get("KILN_PRINTER_ACCESS_CODE", ""),
+        "serial": os.environ.get("KILN_PRINTER_SERIAL", ""),
+        "printer_model": os.environ.get("KILN_PRINTER_MODEL", ""),
+    }
+
+
 def load_printer_config(
     printer_name: str | None = None,
     *,
@@ -399,10 +444,13 @@ def load_printer_config(
     """Resolve the configuration for a single printer.
 
     Resolution order:
-        1. If ``KILN_PRINTER_HOST`` is set, build config from env vars
-           (ignores config file entirely).
-        2. Otherwise look up *printer_name* (or the active printer) in
-           the config file.
+        1. A saved printer *printer_name* names.
+        2. The printer set by environment variables (``KILN_PRINTER_HOST``),
+           when no printer is named or it is named ``default``.
+        3. The active printer in the config file.
+
+    A name that is neither a saved printer's nor ``default`` is refused, so
+    a command never reaches a printer it was not given.
 
     Returns a dict with at minimum ``type`` and ``host`` keys.  A printer
     read from the config file also carries ``name``: the saved name the
@@ -411,17 +459,8 @@ def load_printer_config(
     Raises :class:`ValueError` if no usable config is found.
     """
     # --- Env var fast path ------------------------------------------------
-    env_host = os.environ.get("KILN_PRINTER_HOST", "")
-    if env_host:
-        ptype = _normalize_printer_type(os.environ.get("KILN_PRINTER_TYPE", "octoprint"))
-        return {
-            "type": ptype,
-            "host": _normalize_host(env_host, ptype),
-            "api_key": os.environ.get("KILN_PRINTER_API_KEY", ""),
-            "access_code": os.environ.get("KILN_PRINTER_ACCESS_CODE", ""),
-            "serial": os.environ.get("KILN_PRINTER_SERIAL", ""),
-            "printer_model": os.environ.get("KILN_PRINTER_MODEL", ""),
-        }
+    if not printer_name and _means_the_environments_printer(None):
+        return _environments_printer()
 
     # --- Config file path -------------------------------------------------
     path = config_path or get_config_path()
@@ -429,6 +468,8 @@ def load_printer_config(
     printers = raw.get("printers", {})
     if not isinstance(printers, dict):
         printers = {}
+    if _means_the_environments_printer(printer_name, printers):
+        return _environments_printer()
 
     settings = raw.get("settings", {})
     if not isinstance(settings, dict):

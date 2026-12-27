@@ -21,13 +21,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import deque
 from collections.abc import Iterator
 from datetime import datetime as _dt
 from datetime import timezone as _tz
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import click
 
@@ -972,14 +973,14 @@ def _door_adapter(cfg: dict[str, Any], name: str | None):
     return adapter
 
 
-def _reach_saved_printers(wanted: dict[str, str | None]) -> None:
+def _reach_saved_printers(wanted: dict[str, str | None]) -> dict[str, str]:
     """Register saved printers in the registry a stop reaches printers
     through, the way the server registers them.  *wanted* maps each name to
     register to the saved printer it is (``None``: the active one).  A name
-    already registered is left as it is; a printer that cannot be built from
-    its saved settings is left out, and the stop says it was not reached.
-    Each machine is opened once: two names for one printer (the active one
-    and ``default``) share one connection."""
+    already registered is left as it is; one that is not saved, or cannot be
+    opened from its saved settings, is left out and comes back with why, in
+    a sentence.  Each machine is opened once: two names for one printer (the
+    active one and ``default``) share one connection."""
     from kiln.registry import (
         MACHINE_KEY_ATTR,
         get_printer_registry,
@@ -988,12 +989,23 @@ def _reach_saved_printers(wanted: dict[str, str | None]) -> None:
     )
 
     registry = get_printer_registry()
+    left_out: dict[str, str] = {}
     for name, saved in wanted.items():
         if not name or name in registry:
             continue
         try:
-            cfg = load_printer_config(saved)
-            if not validate_printer_config(cfg)[0]:
+            try:
+                cfg = load_printer_config(saved)
+            except ValueError:
+                names = _list_configured_printer_names()
+                left_out[name] = (
+                    f"No printer called {name!r} is saved on this computer. Saved printers: {', '.join(names)}."
+                    if names else "Kiln found no saved printer on this computer."
+                )
+                continue
+            usable, lacking = validate_printer_config(cfg)
+            if not usable:
+                left_out[name] = f"{name} can't be opened with its saved settings: {lacking}"
                 continue
             ptype = _normalize_printer_type(str(cfg.get("type") or "octoprint"))
             address = str(cfg.get("port") or cfg.get("host") or "") if ptype == "usb" else str(cfg.get("host") or "")
@@ -1006,8 +1018,10 @@ def _reach_saved_printers(wanted: dict[str, str | None]) -> None:
                 adapter = _door_adapter(cfg, name)
                 mark_machine_key(adapter, key)
             registry.register(name, adapter)
-        except Exception:  # noqa: BLE001 -- the stop reports the printer it could not reach
+        except Exception as exc:  # noqa: BLE001 -- the stop reports the printer it could not reach
+            left_out[name] = f"{name} can't be opened with its saved settings: {_plain_words.said(exc)}"
             logger.debug("saved printer %r not put in reach of the stop", name, exc_info=True)
+    return left_out
 
 
 def _drop_print_records() -> None:
@@ -2156,6 +2170,12 @@ _TERMS_GATE_EXEMPT = frozenset({
     "auth",         # save printer credentials (config, setup-family)
     "self-update",  # maintenance — don't gate updating Kiln
     "sharing",      # a privacy choice that sends nothing; never gate saying no
+    # Stopping or pausing a printer: never held back for anything a person has
+    # yet to read, and never made to wait on the account's answer.
+    "emergency-stop",
+    "emergency-trip",
+    "cancel",
+    "pause",
     # setup / diagnostics — config-wiring + read-only checks that do NO
     # substantive print/design work.  Gating these only bricks a fresh install
     # before the user can wire Kiln up; consent still happens at first real tool
@@ -2577,23 +2597,12 @@ def _team_printer_refusal(answer: dict[str, Any]) -> None:
 def _saved_printer(ctx: click.Context, printer: str | None) -> tuple[Any, str | None]:
     """The saved printer *printer* (or ``--printer``, or the active one)
     names, as an adapter, with the name it is saved under here."""
-    from kiln.cli.config import _read_config_file, get_config_path
-    from kiln.registry import resolve_saved_printer_mention
-
     aimed = printer or ((ctx.obj or {}).get("printer") if ctx else None)
     try:
         cfg = load_printer_config(aimed)
     except ValueError as exc:
         raise click.ClickException(_plain_words.sentence(exc)) from exc
-    name = None
-    if not os.environ.get("KILN_PRINTER_HOST"):
-        raw = _read_config_file(get_config_path()) or {}
-        saved = raw.get("printers") if isinstance(raw.get("printers"), dict) else {}
-        if aimed:
-            name = aimed if aimed in saved else (resolve_saved_printer_mention(aimed, saved) or aimed)
-        else:
-            name = raw.get("active_printer") or (next(iter(saved)) if len(saved) == 1 else None)
-    return _make_adapter(cfg), name
+    return _make_adapter(cfg), cfg.get("name")
 
 
 @sharing_team_printers.command(name="list")
@@ -4494,24 +4503,103 @@ def resume(ctx: click.Context, json_mode: bool, force: bool, hardware_confirmed:
 # ---------------------------------------------------------------------------
 
 
+#: How long a stop typed at a terminal runs before the person is told to go
+#: to the machine.  The stop goes on being sent, and its answer still comes.
+_STOP_HEADS_UP_S = 5.0
+
+
+@contextlib.contextmanager
+def _heads_up_when_slow(printer: str | None = None) -> Iterator[None]:
+    """While a stop is out, say once on stderr that the printer has not
+    answered it, when it has not within :data:`_STOP_HEADS_UP_S`."""
+    who = printer if printer and printer != "default" else "the printer"
+
+    def _say() -> None:
+        with contextlib.suppress(Exception):
+            click.echo(
+                f"No answer from {who} yet. If it is still moving or heating, switch it off at its power switch "
+                "now. Kiln is still trying to stop it.",
+                err=True,
+            )
+
+    waiting = threading.Timer(_STOP_HEADS_UP_S, _say)
+    waiting.daemon = True
+    waiting.start()
+    try:
+        yield
+    finally:
+        waiting.cancel()
+
+
+def _refuse_a_stop(why: str, code: str, json_mode: bool) -> NoReturn:
+    """Say why no stop went out, that none did, and what to do at the machine; exit 1."""
+    from kiln.emergency import no_stop_sent
+
+    click.echo(format_error(no_stop_sent(why), code=code, json_mode=json_mode))
+    sys.exit(1)
+
+
+def _say_a_stop_failed(exc: Exception, sending: bool, json_mode: bool) -> NoReturn:
+    """A stop that ended in *exc*, in words, with what to do at the machine;
+    exit 1.  *sending* is whether it had begun to go out."""
+    why = f"Kiln couldn't carry out the emergency stop: {_plain_words.said(exc)}"
+    if not sending:
+        _refuse_a_stop(why, "EMERGENCY_STOP_FAILED", json_mode)
+    message = f"{why.rstrip('.')}. If a printer is still moving or heating, switch it off at its power switch."
+    click.echo(format_error(message, code="EMERGENCY_STOP_FAILED", json_mode=json_mode))
+    sys.exit(1)
+
+
+def _saved_for_a_stop(printer_name: str | None) -> str | None:
+    """The saved printer a stop's *printer_name* is about, the way
+    :func:`_reach_saved_printers` takes it: ``None``, the active one, when it
+    names none or is ``default``, the name the tools give the active one."""
+    from kiln.registry import ACTIVE_ALIAS
+
+    named = (printer_name or "").strip()
+    return None if named.lower() == ACTIVE_ALIAS and named not in _list_configured_printer_names() else named or None
+
+
+def _refuse_a_blank_name(printer_name: str | None, json_mode: bool) -> None:
+    """A stop given an empty printer name is refused: it names nobody, and
+    stopping the active printer instead would leave the one meant running."""
+    if printer_name is not None and not printer_name.strip():
+        _refuse_a_stop(
+            "The printer name given is empty, so Kiln can't tell which printer to stop.", "INVALID_ARGS", json_mode,
+        )
+
+
 def _say_the_stop(
     data: dict[str, Any], missed: list[str], json_mode: bool, *, held: set[str] | None = None,
+    left_out: dict[str, str] | None = None,
 ) -> None:
     """Say how an emergency stop went: success only when every printer it
     was aimed at confirmed it, the records either way.  A stop that did not
     reach a printer exits 1 and tells the person to stop it at the machine.
     Only a printer in *held* (its stop latched) is said to be held; a stop
     Kiln declined sent nothing, holds nothing, and is said in its record's
-    own words."""
+    own words.  One that never went out is said with why: from *left_out*
+    (:func:`_reach_saved_printers`), else its record's own words."""
     if not missed:
         click.echo(format_response("success", data=data, json_mode=json_mode))
         return
+    from kiln.emergency import NO_STOP_SENT, no_stop_sent
     from kiln.registry import printer_names
 
     def _name(printer: str) -> str:
         return next((n for n in printer_names(printer) if n != "default"), "the printer")
 
-    held_names = [m for m in missed if held is None or m in held]
+    records = data.get("results") or ([data["emergency_stop"]] if data.get("emergency_stop") else [])
+
+    def _never_sent(printer: str) -> str | None:
+        """What to say of a stop that did not go out at all, else ``None``."""
+        said = next((str(r.get("error") or "") for r in records if r.get("printer_id") == printer), None)
+        if said is not None and NO_STOP_SENT not in said:
+            return None
+        why = (left_out or {}).get(printer) or said
+        return no_stop_sent(why) if why else None
+
+    held_names = [m for m in missed if (held is None or m in held) and _never_sent(m) is None]
     sentences: list[str] = []
     if held_names:
         names = ", ".join(_name(m) for m in held_names)
@@ -4519,16 +4607,19 @@ def _say_the_stop(
             f"Kiln could not confirm the emergency stop reached {names}. Kiln will start nothing on "
             f"{'it' if len(held_names) == 1 else 'them'} until the stop is cleared."
         )
-    records = data.get("results") or ([data["emergency_stop"]] if data.get("emergency_stop") else [])
     for missed_name in missed:
         if missed_name in held_names:
+            continue
+        if never := _never_sent(missed_name):
+            sentences.append(never)
             continue
         said = next(
             (str(r.get("error") or "") for r in records if r.get("printer_id") == missed_name and r.get("error")),
             "",
         )
         sentences.append(said or f"Kiln did not stop {_name(missed_name)}.")
-    sentences.append("If a printer is still moving or heating, switch it off at its power switch.")
+    if not any(NO_STOP_SENT in sentence for sentence in sentences):
+        sentences.append("If a printer is still moving or heating, switch it off at its power switch.")
     error = {"code": "EMERGENCY_STOP_NOT_CONFIRMED", "message": " ".join(sentences)}
     click.echo(format_response("error", data=data, error=error, json_mode=json_mode))
     sys.exit(1)
@@ -4557,30 +4648,19 @@ def emergency_stop_cmd(
 ) -> None:
     """Trigger emergency stop for one printer or all printers."""
     if all_printers and printer_name:
-        click.echo(
-            format_error(
-                "Use either --printer or --all, not both.",
-                code="INVALID_ARGS",
-                json_mode=json_mode,
-            )
-        )
-        sys.exit(1)
+        _refuse_a_stop("Use either --printer or --all, not both.", "INVALID_ARGS", json_mode)
+    if not all_printers:
+        _refuse_a_blank_name((ctx.obj or {}).get("printer") if printer_name is None else printer_name, json_mode)
 
+    sending = False
     try:
-        from kiln.emergency import NO_PRINTER_STOPPED, EmergencyReason, get_emergency_coordinator
+        from kiln.emergency import NO_PRINTER_STOPPED, EmergencyReason, get_emergency_coordinator, no_stop_sent
 
         try:
             reason_enum = EmergencyReason(str(reason or "user_request").strip().lower())
         except ValueError:
             valid = ", ".join(r.value for r in EmergencyReason)
-            click.echo(
-                format_error(
-                    f"Invalid reason {reason!r}. Valid reasons: {valid}.",
-                    code="INVALID_ARGS",
-                    json_mode=json_mode,
-                )
-            )
-            sys.exit(1)
+            _refuse_a_stop(f"Invalid reason {reason!r}. Valid reasons: {valid}.", "INVALID_ARGS", json_mode)
 
         coord = get_emergency_coordinator()
         if all_printers:
@@ -4589,12 +4669,22 @@ def emergency_stop_cmd(
             saved: dict[str, str | None] = {name: name for name in _list_configured_printer_names()}
             if configured_printer_name(None):
                 saved["default"] = None
-            _reach_saved_printers(saved)
-            records = coord.emergency_stop_all(reason=reason_enum, source=source, note=note)
-            payload = {
+            with _heads_up_when_slow():
+                left_out = _reach_saved_printers(saved)
+                sending = True
+                records = coord.emergency_stop_all(reason=reason_enum, source=source, note=note)
+            payload: dict[str, Any] = {
                 "count": len(records),
                 "results": [r.to_dict() for r in records],
             }
+            # A saved printer that could not be opened got no stop, so a stop
+            # of every printer did not stop it.
+            answered = {r.printer_id for r in records}
+            never_sent = [n for n in left_out if n not in answered and (n != "default" or len(left_out) == 1)]
+            if never_sent:
+                payload["not_reached"] = [
+                    {"printer_name": n, "error": no_stop_sent(left_out[n])} for n in never_sent
+                ]
             if not records:
                 click.echo(
                     format_response(
@@ -4605,29 +4695,29 @@ def emergency_stop_cmd(
                     )
                 )
                 sys.exit(1)
-            missed = [r.printer_id for r in records if not r.success]
-            _say_the_stop(payload, missed, json_mode, held={m for m in missed if coord.is_stopped(m)})
+            missed = [r.printer_id for r in records if not r.success] + never_sent
+            _say_the_stop(
+                payload, missed, json_mode, held={m for m in missed if coord.is_stopped(m)}, left_out=left_out,
+            )
             return
 
         target = _resolve_emergency_printer_name(ctx, printer_name)
-        _reach_saved_printers({target: (printer_name or "").strip() or (ctx.obj or {}).get("printer") or None})
-        record = coord.emergency_stop(target, reason=reason_enum, source=source, note=note)
+        with _heads_up_when_slow(target):
+            left_out = _reach_saved_printers(
+                {target: _saved_for_a_stop(printer_name or (ctx.obj or {}).get("printer"))}
+            )
+            sending = True
+            record = coord.emergency_stop(target, reason=reason_enum, source=source, note=note)
         missed = [] if record.success else [record.printer_id]
         _say_the_stop(
             {"printer": target, "emergency_stop": record.to_dict()},
             missed,
             json_mode,
             held={m for m in missed if coord.is_stopped(m)},
+            left_out=left_out,
         )
     except Exception as exc:
-        click.echo(
-            format_error(
-                f"Failed to execute emergency stop: {_plain_words.said(exc)}",
-                code="EMERGENCY_STOP_FAILED",
-                json_mode=json_mode,
-            )
-        )
-        sys.exit(1)
+        _say_a_stop_failed(exc, sending, json_mode)
 
 
 @cli.command("emergency-status")
@@ -5338,6 +5428,11 @@ def machine_repair_cmd(machine_name: str, status: str | None, kind: str | None, 
     """
     from kiln.server import ensure_runtime_config
 
+    if not machine_name.strip():
+        click.echo(format_error(
+            "The printer name given is empty, so nothing was recorded. Name the printer the repair is about.",
+            code="INVALID_ARGS", json_mode=json_mode))
+        sys.exit(1)
     ensure_runtime_config()
     try:
         from kiln.cli.config import configured_printer_name
@@ -5404,33 +5499,39 @@ def emergency_trip_cmd(
     Stops the printer.  Exits 1, and says to stop it at the machine, when the
     printer did not confirm it.
     """
+    _refuse_a_blank_name(printer_name, json_mode)
+    sending = False
     try:
         from kiln.cli.config import configured_printer_name
         from kiln.emergency import get_emergency_coordinator
         from kiln.server import emergency_trip_input as _trip
 
         printer_name = configured_printer_name(printer_name) or printer_name
-        _reach_saved_printers({printer_name: printer_name})
-        result = _trip(
-            printer_name=printer_name,
-            input_name=input_name,
-            token=token,
-            note=note,
-        )
+        with _heads_up_when_slow(printer_name):
+            left_out = _reach_saved_printers({printer_name: _saved_for_a_stop(printer_name)})
+            sending = True
+            result = _trip(
+                printer_name=printer_name,
+                input_name=input_name,
+                token=token,
+                note=note,
+            )
         if (record := result.get("emergency_stop")) is None:  # refused, with no stop sent
-            refused = result.get("error") or "Failed to record emergency trip."
-            if isinstance(refused, dict):
-                refused = refused.get("message") or "Failed to record emergency trip."
-            click.echo(format_error(refused, code=result.get("code"), json_mode=json_mode))
+            refused = result.get("error") or {}
+            if not isinstance(refused, dict):
+                refused = {"message": str(refused)}
+            click.echo(format_error(
+                refused.get("message") or "Kiln couldn't carry out the emergency stop.",
+                code=refused.get("code") or result.get("code"), json_mode=json_mode,
+            ))
             sys.exit(1)
-        missed = [] if record.get("success") else [printer_name]
+        missed = [] if record.get("success") else [record.get("printer_id") or printer_name]
         held = {m for m in missed if get_emergency_coordinator().is_stopped(m)}
-        _say_the_stop(result, missed, json_mode, held=held)
+        _say_the_stop(result, missed, json_mode, held=held, left_out=left_out)
     except click.ClickException:
         raise
     except Exception as exc:
-        click.echo(format_error(f"Failed to record emergency trip: {_plain_words.said(exc)}", json_mode=json_mode))
-        sys.exit(1)
+        _say_a_stop_failed(exc, sending, json_mode)
 
 
 # ---------------------------------------------------------------------------
