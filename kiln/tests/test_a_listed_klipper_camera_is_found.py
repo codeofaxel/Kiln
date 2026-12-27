@@ -15,7 +15,8 @@ from typing import Any
 import pytest
 import requests
 
-from kiln.printers.base import CAMERA_REFUSED, CAMERA_UNREACHABLE, CameraStreamError, PrinterError
+from kiln.printers.base import CAMERA_REFUSED, CAMERA_UNREACHABLE, CameraStreamError, PrinterError, camera_request
+from kiln.printers.camera_places import from_here
 from kiln.printers.creality import CrealityAdapter
 from kiln.printers.moonraker import MoonrakerAdapter
 
@@ -73,7 +74,8 @@ class Printer:
         self.asked.append(prepared.url)
         self.keys[prepared.url] = prepared.headers.get("X-Api-Key")
         where = prepared.url.split("/")[2].rpartition("@")[2]
-        where = where if ":" in where.rpartition("]")[2] else f"{where}:80"
+        usual = 443 if prepared.url.startswith("https:") else 80
+        where = where if ":" in where.rpartition("]")[2] else f"{where}:{usual}"
         if where not in self.ports:
             raise requests.ConnectionError("refused")
         return self.ports[where]
@@ -179,6 +181,38 @@ def test_a_printer_that_lists_itself_as_localhost_is_asked_and_not_this_computer
     printer = klipper({"voron.local:8080": PICTURE}, webcams=webcams)
     assert printer.adapter.get_snapshot() == JPEG
     assert printer.asked == [f"http://voron.local:8080{SNAPSHOT}"]
+
+
+THIS_COMPUTER = (
+    "localhost", "LOCALHOST", "localhost.", "cam.localhost", "127.0.0.1", "127.0.1.1", "127.1", "0x7f.1", "2130706433",
+    "0177.0.0.1", "0.0.0.0", "0", "[::1]", "[::]", "[::ffff:127.0.0.1]", "%6cocalhost", "me:pass@127.0.0.1", "localhost\\@192.0.2.50",
+)
+
+
+@pytest.mark.parametrize("printer", ["http://voron.local:7125", "http://octopi.local:5000", "http://[fd00::9]:7125"])
+@pytest.mark.parametrize("itself", THIS_COMPUTER)
+def test_no_spelling_of_localhost_is_ever_this_computer(itself: str, printer: str) -> None:
+    """The machine asked is read as the web library that connects reads it, so no spelling gets by."""
+    reached = camera_request(from_here(f"http://{itself}:8080{SNAPSHOT}", printer))
+    assert reached.host == camera_request(printer).host
+
+
+@pytest.mark.parametrize("other", ["192.0.2.50", "cam.local", "[fd00::7]", "notlocalhost", "localhost.example.com"])
+def test_a_camera_on_another_machine_is_asked_there(other: str) -> None:
+    listed = f"http://{other}:8080{SNAPSHOT}"
+    assert from_here(listed, "http://voron.local:7125") == listed
+
+
+def test_a_printer_saved_with_a_secure_address_is_never_asked_over_an_open_one() -> None:
+    page = {"voron.local:80": PICTURE, "voron.local:4408": video()}
+    secure = klipper({**page, "voron.local:443": PICTURE}, host="https://voron.local:7130")
+    assert secure.adapter.get_snapshot() == JPEG
+    assert secure.asked == [f"https://voron.local{SNAPSHOT}"]
+    open_only = klipper(page, host="https://voron.local:7130")
+    with pytest.raises(CameraStreamError, match="starts with http://, add it to this printer"):
+        open_only.adapter.get_snapshot()
+    assert open_only.adapter.get_stream_url().startswith("https://")
+    assert open_only.asked and all(address.startswith("https://") for address in open_only.asked)
 
 
 def test_kiln_running_on_the_printer_itself_asks_localhost() -> None:

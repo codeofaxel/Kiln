@@ -108,6 +108,10 @@ _JOB_RESULT_MAP: dict[str, JobResult] = {
 _ANSWERED_WITH_NO_PICTURE = (
     "The printer's camera answered, but gave no picture. Check that the camera is running, then try again."
 )
+_ONLY_SECURE_PLACES = (
+    " This printer is saved with a secure (https) address, so Kiln looks for its camera at secure addresses only. "
+    "If the camera's own address starts with http://, add it to this printer in Kiln yourself."
+)
 
 
 def _camera_trouble(exc: Exception) -> PrinterError:
@@ -2427,6 +2431,7 @@ class MoonrakerAdapter(PrinterAdapter):
         The webcam list is written from the printer's side.  An address that
         names no machine is on the printer, at its web page's port and not at
         Moonraker's own; one that names ``localhost`` is on the printer too.
+        A printer saved with an ``https`` address is asked over ``https`` only.
         """
         if names_a_machine(listed):
             return [from_here(listed, self._host)]
@@ -2440,7 +2445,10 @@ class MoonrakerAdapter(PrinterAdapter):
         beside_moonraker = f"{self._host}{path}"
         if home_port in (None, 443, *_PAGE_PORTS):
             return [beside_moonraker]  # saved by its web page's address, with the camera and Moonraker both behind it
-        pages = [f"http://{printer}{path}" if port == 80 else f"http://{printer}:{port}{path}" for port in _PAGE_PORTS]
+        if home.scheme == "https":
+            pages = [f"https://{printer}{path}"]
+        else:
+            pages = [f"http://{printer}{path}" if port == 80 else f"http://{printer}:{port}{path}" for port in _PAGE_PORTS]
         places = [*pages, beside_moonraker] if home_port in _MOONRAKER_OWN_PORTS else [beside_moonraker, *pages]
         if (found := self._camera_found.get(listed)) in places:
             places.insert(0, found)
@@ -2473,7 +2481,8 @@ class MoonrakerAdapter(PrinterAdapter):
                 return picture
         self._camera_found.pop(listed, None)
         assert first is not None
-        raise CameraStreamError(str(first), code=first.code or CAMERA_UNREACHABLE, detail="; ".join(asked))
+        reason = f"{first}{_ONLY_SECURE_PLACES}" if places[0].startswith("https://") else str(first)
+        raise CameraStreamError(reason, code=first.code or CAMERA_UNREACHABLE, detail="; ".join(asked))
 
     def _camera_get(self, address: str, *, timeout: float | tuple[float, float]) -> requests.Response:
         """A streamed GET of a camera address, its key and redirects kept to Moonraker's own origin."""

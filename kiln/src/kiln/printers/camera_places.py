@@ -1,14 +1,18 @@
 """A camera address a printer lists, as this computer reaches it.
 
 The software on a printer writes its cameras' addresses from its own side: an
-address may name no machine at all, or name the printer ``localhost``.
+address may name no machine at all, or name the printer ``localhost``.  Neither
+is ever read as this computer.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 from urllib.parse import urlsplit, urlunsplit
+
+from kiln.printers.base import CameraStreamError, camera_request
 
 _NAMES_A_MACHINE = re.compile(r"\w+://[^/]+")
 
@@ -19,32 +23,44 @@ def names_a_machine(address: str) -> bool:
 
 
 def is_the_machine_itself(host: str | None) -> bool:
-    """Whether *host* is what a machine calls itself (``localhost``, ``127.0.0.1``)."""
-    if not host or host == "localhost" or host.endswith(".localhost"):
-        return bool(host)
+    """Whether *host* is what a machine calls itself, in any spelling a connection accepts.
+
+    ``localhost``, ``127.0.0.1``, ``127.1``, ``0.0.0.0`` and ``[::1]`` all are.
+    """
+    name = (host or "").strip("[]").rstrip(".").lower()
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        address = ipaddress.ip_address(name)
     except ValueError:
-        return False
+        try:
+            address = ipaddress.ip_address(socket.inet_aton(name))
+        except (OSError, ValueError):
+            return False
+    address = getattr(address, "ipv4_mapped", None) or address
+    return address.is_loopback or address.is_unspecified
 
 
 def in_an_address(host: str | None) -> str:
     """*host* as an address spells it: an IPv6 one in brackets."""
-    return f"[{host}]" if ":" in (host or "") else host or ""
+    bare = (host or "").strip("[]")
+    return f"[{bare}]" if ":" in bare else bare
 
 
 def from_here(address: str, printer: str) -> str:
     """*address*, which names a machine, with the *printer*'s own host where it names ``localhost``.
 
-    Left as it is when it names another machine, when Kiln reaches the
-    printer by ``localhost`` too, and when it cannot be read.
+    The machine judged is the one a connection would reach.  Left as it is
+    when that is another machine, when Kiln reaches the printer by
+    ``localhost`` too, and when it cannot be read.
     """
     try:
-        home, named = urlsplit(printer), urlsplit(address)
-        port = f":{named.port}" if named.port else ""
-    except ValueError:
+        asked, home = camera_request(address), camera_request(printer)
+    except CameraStreamError:
         return address
-    if not is_the_machine_itself(named.hostname) or is_the_machine_itself(home.hostname):
+    if not is_the_machine_itself(asked.host) or is_the_machine_itself(home.host):
         return address
-    login, at, _machine = named.netloc.rpartition("@")
-    return urlunsplit(named._replace(netloc=f"{login}{at}{in_an_address(home.hostname)}{port}"))
+    parts = urlsplit(asked.request.url)
+    login, at, _machine = parts.netloc.rpartition("@")
+    port = "" if parts.port is None else f":{parts.port}"
+    return urlunsplit(parts._replace(netloc=f"{login}{at}{in_an_address(home.host)}{port}"))
