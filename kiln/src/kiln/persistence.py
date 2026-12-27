@@ -35,7 +35,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -229,6 +229,27 @@ def _retry_on_locked(operation: Callable[[], Any]) -> Any:
                 raise
             time.sleep(delay)
             delay = min(delay * 2, _SQLITE_LOCK_RETRY_MAX_S)
+
+
+@contextlib.contextmanager
+def _set_up_by_one_kiln(db_path: str) -> Iterator[None]:
+    """Hold the setting up of the database at *db_path* for the block.
+
+    Kilns that start together (one for each AI app, and the login service)
+    each look for a missing table or column and add it; without this, all but
+    the first find it there already and do not start."""
+    from kiln.file_lock import DEFAULT_WINDOWS_WAIT_S, exclusive_file_lock
+
+    # The directory comes first: the lock and the database both live in it.
+    os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    try:
+        beside = open(f"{db_path}.setup.lock", "a+b")  # noqa: SIM115 -- closed by the block below
+    except OSError:
+        logger.debug("the database at %s is set up without a lock", db_path, exc_info=True)
+        yield
+        return
+    with beside, exclusive_file_lock(beside, timeout=DEFAULT_WINDOWS_WAIT_S):
+        yield
 
 
 class SQLiteBackend:
@@ -588,6 +609,12 @@ class KilnDB:
     ) -> None:
         self._db_path = db_path or os.environ.get("KILN_DB_PATH", _DEFAULT_DB_PATH)
         self._db_path = _redirect_if_test_runner(self._db_path)
+        in_a_file = backend is None and not os.environ.get("KILN_POSTGRES_DSN")
+        with _set_up_by_one_kiln(self._db_path) if in_a_file else contextlib.nullcontext():
+            self._open_and_set_up(backend)
+
+    def _open_and_set_up(self, backend: StorageBackend | None) -> None:
+        """Open the database, and give it every table and column this version uses."""
         self._is_postgres = False
 
         if backend is not None:
@@ -602,8 +629,6 @@ class KilnDB:
             self._is_postgres = True
             logger.info("KilnDB using PostgreSQL backend (from KILN_POSTGRES_DSN)")
         else:
-            # Ensure the parent directory exists for the SQLite file.
-            os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
             self._conn = SQLiteBackend(self._db_path)
             logger.info("KilnDB using SQLite backend (%s)", self._db_path)
 
